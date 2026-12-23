@@ -16,22 +16,34 @@
 //! program that runs an app's file: it asks bundled (`run-of`), on a
 //! connection authd opened for the account.
 //!
+//! On the same connection it asks which apps the account can run (`apps`), and
+//! hears `changed` when a bundle of the account's, or of everyone's, is
+//! installed, updated or removed.
+//!
 //! What is known is lost when bundled starts again. An app that ran before
 //! is then no app to `run-of`, which refuses it, and is one again when it
 //! is next started. Nothing is taken from a program's own word instead.
 
-use std::io::{BufRead, BufReader, Cursor, Read, Write};
-use std::os::fd::AsFd;
+use std::collections::BTreeSet;
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
-use std::time::Instant;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use super::{Shared, new_name, readable, runnable};
+use sysapi::deadline::Deadline;
+use sysapi::poll::{self, PollFd};
+
+use super::{Shared, bundle_folder, new_name, readable, runnable};
+use crate::bundles::catalogs;
 use crate::bundles::folder::Dir;
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    Answer, LINE_MAX, Request, RunOf, STARTED_MAX, Started, app_socket, started_process,
+    Answer, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started, app_socket, started_process,
 };
-use crate::bundles::registry::Place;
+use crate::bundles::registry::{Installed, Place, Registry};
 use crate::{signin, util};
 
 /// The most runs of apps one person's connections follow, of those that
@@ -40,6 +52,48 @@ use crate::{signin, util};
 /// end costs bundled little. Any program of theirs opens a `watch`
 /// connection, so those are counted apart, and push out no run of authd's.
 pub(super) const WATCHERS_MAX: usize = 256;
+
+/// The catalog whose bundles Dukovo checks.
+const DUKOVO: &str = "dukovo";
+
+/// How long a `changed` line or an answer waits for a service that takes
+/// nothing, which is then let go rather than hold up an install.
+const ACCOUNT_WAIT: Duration = Duration::from_secs(2);
+
+/// A connection that speaks for an account.
+pub(super) struct Account {
+    uid: u32,
+    /// Held for each whole answer, so that no `changed` line falls inside
+    /// one. Taken before the registry's lock, never while holding it.
+    writer: Mutex<UnixStream>,
+}
+
+impl Account {
+    fn writer(&self) -> MutexGuard<'_, UnixStream> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Writes all of `bytes` on `stream`, with `fds` in the first of them.
+fn send(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+    Deadline::new(stream, ACCOUNT_WAIT)?.send_with_fds(bytes, fds)
+}
+
+/// Reads a stream that [`send`] made non-blocking, and waits for what comes.
+struct Waits(UnixStream);
+
+impl Read for Waits {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.0.read(bytes) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    poll::poll(&mut [PollFd::new(self.0.as_fd(), libc::POLLIN)], None)?;
+                }
+                read => return read,
+            }
+        }
+    }
+}
 
 /// A run of an app, by its runner's connection.
 pub(super) struct Watcher {
@@ -148,38 +202,134 @@ pub(super) fn started(
 /// Answers the lines of a connection that speaks for the account `uid`,
 /// until it ends. `first` came with the line that said so: authd hands the
 /// connection on as soon as it wrote that, and the service may ask at once.
-pub(super) fn serve_account(shared: &Shared, uid: u32, mut stream: &UnixStream, first: Vec<u8>) {
-    let Ok(input) = stream.try_clone() else { return };
-    let mut input = BufReader::new(Cursor::new(first).chain(input));
+pub(super) fn serve_account(shared: &Shared, uid: u32, stream: UnixStream, first: Vec<u8>) {
+    let writer = match stream.try_clone() {
+        Ok(writer) => writer,
+        Err(e) => {
+            eprintln!("bundled: account {uid}'s service for AI clients is let go: {e}");
+            return;
+        }
+    };
+    let account = Arc::new(Account { uid, writer: Mutex::new(writer) });
+    shared.accounts().push(Arc::clone(&account));
+    let mut input = BufReader::new(Cursor::new(first).chain(Waits(stream)));
     loop {
         let mut line = Vec::new();
         match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
             Ok(read) if read > 0 && line.pop() == Some(b'\n') => {}
-            _ => return,
+            _ => break,
         }
         let request = String::from_utf8(line).map_err(|_| "not text".to_string());
-        let sent = match request.and_then(|line| Request::read(&line)) {
-            Ok(Request::RunOf { process }) => match run_of(shared, uid, process) {
-                Ok(run) => stream.write_all(&Answer::Run(run).bytes()),
-                Err(why) => stream.write_all(&Answer::Error(why).bytes()),
-            },
-            Ok(Request::Reach { id }) => match reach(shared, uid, &id) {
-                Ok(app) => {
-                    let answer = Answer::Ok(format!("reached {id}")).bytes();
-                    sysapi::net::send_with_fds(stream, &answer, &[app.as_fd()])
-                }
-                Err(why) => stream.write_all(&Answer::Error(why).bytes()),
-            },
-            Ok(_) => {
-                let why = "a connection for an account asks run-of and reach alone";
-                stream.write_all(&Answer::Error(why.into()).bytes())
-            }
-            Err(why) => stream.write_all(&Answer::Error(why).bytes()),
-        };
-        if sent.is_err() {
-            return;
+        if answer(shared, &account, request.and_then(|line| Request::read(&line))).is_err() {
+            break;
         }
     }
+    shared.accounts().retain(|other| !Arc::ptr_eq(other, &account));
+}
+
+/// Writes the whole answer to one request of an account's connection.
+fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) -> io::Result<()> {
+    let uid = account.uid;
+    let stream = account.writer();
+    let mut link = None;
+    let bytes = match request {
+        Ok(Request::RunOf { process }) => {
+            run_of(shared, uid, process).map_or_else(Answer::Error, Answer::Run).bytes()
+        }
+        Ok(Request::Reach { id }) => match reach(shared, uid, &id) {
+            Ok(app) => {
+                link = Some(app);
+                Answer::Ok(format!("reached {id}")).bytes()
+            }
+            Err(why) => Answer::Error(why).bytes(),
+        },
+        Ok(Request::Apps) => {
+            let apps = apps(shared, uid).into_iter().map(Answer::App);
+            apps.chain([Answer::End]).flat_map(|line| line.bytes()).collect()
+        }
+        Ok(_) => {
+            let why = "a connection for an account asks run-of, reach and apps alone";
+            Answer::Error(why.into()).bytes()
+        }
+        Err(why) => Answer::Error(why).bytes(),
+    };
+    let link: Vec<BorrowedFd<'_>> = link.iter().map(AsFd::as_fd).collect();
+    send(&stream, &bytes, &link)
+}
+
+/// Says `changed` to the accounts whose apps a change in `place` is one
+/// of: everyone's, or that person's alone, who hears nothing of another's.
+/// The caller holds no lock of the registry's.
+pub(super) fn changed(shared: &Shared, place: Place) {
+    let told: Vec<Arc<Account>> = shared
+        .accounts()
+        .iter()
+        .filter(|account| place == Place::Everyone || place == Place::User(account.uid))
+        .cloned()
+        .collect();
+    for account in told {
+        let stream = account.writer();
+        if send(&stream, &Answer::Changed.bytes(), &[]).is_err() {
+            // Part of a line may have gone, so nothing more can be said.
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// Whether the catalog set as Dukovo's starts from the root the system
+/// came with: an administrator may have added another of that name, whose
+/// bundles Dukovo has not checked.
+fn is_dukovos(settings: &Path, defaults: &Path) -> bool {
+    let root = |folder: &Path| std::fs::read(folder.join(DUKOVO).join(catalogs::ROOT_FILE)).ok();
+    root(defaults).is_some_and(|shipped| root(settings) == Some(shipped))
+}
+
+/// The apps the account `uid` can run. Those without actions are listed
+/// too: a client can be a program in one, and its card names the app.
+fn apps(shared: &Shared, uid: u32) -> Vec<Offering> {
+    let dukovos = is_dukovos(Path::new(catalogs::SETTINGS), Path::new(catalogs::DEFAULTS));
+    let registry = shared.lock();
+    offering(&registry, uid, dukovos, |installed| {
+        let (place, id) = (installed.place, &installed.id);
+        let (path, entry) = bundle_folder(&registry, place, id).ok()?;
+        Some(format!("{path}/{entry}"))
+    })
+}
+
+/// The apps of `registry` that the account `uid` can run: their own of an
+/// ID before everyone's, as `run` chooses. `folder_of` gives the folder of
+/// one, and nothing for one that cannot be found.
+fn offering(
+    registry: &Registry,
+    uid: u32,
+    dukovos: bool,
+    folder_of: impl Fn(&Installed) -> Option<String>,
+) -> Vec<Offering> {
+    let mut seen = BTreeSet::new();
+    let mut apps = Vec::new();
+    for place in [Place::User(uid), Place::Everyone] {
+        for installed in registry.installed.iter().filter(|i| i.place == place) {
+            let id = &installed.id;
+            if !seen.insert(id) || registry.stopped(place, id).is_some() {
+                continue;
+            }
+            // A home's path holds the person's name, which must not make a
+            // line or a word of its own.
+            let Some(folder) = folder_of(installed).filter(|f| !f.contains(char::is_control))
+            else {
+                continue;
+            };
+            let bound = registry.catalog_bound(place, id);
+            apps.push(Offering {
+                id: id.clone(),
+                version: installed.version.clone(),
+                key: installed.key,
+                dukovo: dukovos && bound.is_some_and(|bound| bound.catalog == DUKOVO),
+                folder,
+            });
+        }
+    }
+    apps
 }
 
 /// `run-of`: the app of `uid`'s whose first process is `process`.
@@ -220,6 +370,7 @@ mod tests {
             registry: Mutex::new(Registry::default()),
             grants: Mutex::new(Grants::default()),
             watchers: Mutex::new(Vec::new()),
+            accounts: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
             catalogs: Mutex::new(()),
             wake: (Mutex::new(Wake::default()), Condvar::new()),
@@ -341,15 +492,94 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_for_an_account_asks_two_things_alone() {
+    fn an_account_hears_of_its_own_changes_and_everyones() {
+        let shared = shared();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let account = Account { uid: 1000, writer: Mutex::new(ours) };
+        shared.accounts().push(Arc::new(account));
+        changed(&shared, Place::User(1001));
+        changed(&shared, Place::User(1000));
+        changed(&shared, Place::Everyone);
+        shared.accounts().clear();
+        let mut heard = String::new();
+        BufReader::new(theirs).read_to_string(&mut heard).unwrap();
+        assert_eq!(heard, "changed\nchanged\n");
+    }
+
+    #[test]
+    fn apps_are_those_the_account_runs_and_dukovos_by_the_registry_alone() {
+        let key = SecretKey::generate(&[7; 40]).unwrap().public();
+        let mut registry = Registry::default();
+        let mut install = |place, id: &str, version: &str, catalog| {
+            let installed = Installed {
+                place,
+                id: id.into(),
+                version: version.into(),
+                key,
+                list: "ab".repeat(32),
+                when: 1,
+            };
+            registry.record(installed, catalog);
+        };
+        install(Place::Everyone, "org.example.notes", "1.0", None);
+        install(Place::User(1000), "org.example.notes", "2.0", Some("dukovo"));
+        install(Place::Everyone, "org.example.mail", "1.0", Some("other"));
+        install(Place::Everyone, "org.example.plain", "1.0", None);
+        install(Place::User(1001), "org.example.theirs", "1.0", None);
+        let folder = |i: &Installed| {
+            (i.id != "org.example.plain").then(|| format!("/applications/{}", i.id))
+        };
+        let said = |dukovos| {
+            let apps = offering(&registry, 1000, dukovos, folder);
+            apps.into_iter().map(|a| (a.id, a.version, a.dukovo)).collect::<Vec<_>>()
+        };
+        let notes = ("org.example.notes".to_string(), "2.0".to_string(), true);
+        let mail = ("org.example.mail".to_string(), "1.0".to_string(), false);
+        assert_eq!(said(true), [notes.clone(), mail.clone()]);
+        assert_eq!(said(false), [(notes.0, notes.1, false), mail]);
+    }
+
+    #[test]
+    fn a_catalog_of_dukovos_name_with_another_root_is_not_dukovos() {
+        let base = std::env::temp_dir().join(format!("bundled-dukovo-{}", std::process::id()));
+        let (settings, defaults) = (base.join("settings"), base.join("defaults"));
+        for folder in [&settings, &defaults] {
+            std::fs::create_dir_all(folder.join(DUKOVO)).unwrap();
+        }
+        assert!(!is_dukovos(&settings, &defaults), "no root at all");
+        std::fs::write(defaults.join("dukovo/root.json"), "first").unwrap();
+        std::fs::write(settings.join("dukovo/root.json"), "first").unwrap();
+        assert!(is_dukovos(&settings, &defaults));
+        std::fs::write(settings.join("dukovo/root.json"), "another").unwrap();
+        assert!(!is_dukovos(&settings, &defaults));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_connection_for_an_account_is_waited_on_between_its_requests() {
+        let shared = shared();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve_account(&shared, 1000, ours, Vec::new()));
+            let mut input = BufReader::new(theirs.try_clone().unwrap());
+            for _ in 0..3 {
+                (&theirs).write_all(b"run-of\t71\n").unwrap();
+                assert!(matches!(Answer::read(&mut input), Ok(Some(Answer::Error(_)))));
+            }
+            theirs.shutdown(Shutdown::Write).unwrap();
+        });
+        assert!(shared.accounts().is_empty());
+    }
+
+    #[test]
+    fn a_connection_for_an_account_asks_three_things_alone() {
         let shared = shared();
         let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
         runner.write_all(started_line(71).as_bytes()).unwrap();
         let (ours, theirs) = UnixStream::pair().unwrap();
         (&theirs).write_all(b"run-of\t71\nrun-of\t72\nlist\nreach\torg.example.mail\n").unwrap();
         theirs.shutdown(Shutdown::Write).unwrap();
-        serve_account(&shared, 1000, &ours, Vec::new());
-        drop(ours);
+        serve_account(&shared, 1000, ours, Vec::new());
         let mut input = BufReader::new(theirs);
         let mut next = || Answer::read(&mut input).unwrap();
         assert!(matches!(next(), Some(Answer::Run(run)) if run.id == "org.example.mail"));

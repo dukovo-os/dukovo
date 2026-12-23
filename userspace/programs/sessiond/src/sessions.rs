@@ -151,6 +151,9 @@ pub enum Do {
     /// Ask authd to start a terminal in the session, as its person
     /// (`screen-terminal`).
     Terminal(Number),
+    /// Ask authd to start a terminal in the session that shows the actions
+    /// log (`screen-terminal`).
+    ActionsLog(Number),
     /// Ask authd to start an app in the session (`screen-app`).
     App {
         /// The session.
@@ -166,8 +169,9 @@ pub enum Do {
     /// session (`screen-ai-service`).
     AiService(Number),
     /// Ask authd what the session's person's managers allow AI clients
-    /// (`ai-actions`), for the window server's request of this number.
-    AiActions(Number, u32),
+    /// (`ai-actions`), for the window server's request of this number:
+    /// every client, or, with a name, that one.
+    AiActions(Number, u32, String),
     /// File an ask for a manager's yes to the AI client of this name
     /// (`ask-ai-actions`).
     AskManager(Number, String),
@@ -246,8 +250,23 @@ impl Sessions {
         self.prompting
     }
 
+    /// Whether a prompt of session `number` may show now: the session is
+    /// the person's, up, unlocked and in front, or under the secure key's
+    /// screen, or its prompts show already.
+    pub fn may_prompt(&self, number: Number) -> bool {
+        if self.prompting == Some(number) {
+            return true;
+        }
+        let working = self.chosen == Some(number)
+            && self.sessions.get(&number).is_some_and(|session| {
+                session.phase == Phase::Up && !session.locked && !session.signing_out
+            });
+        let raised_over = self.raised && self.lent == Some(number);
+        working && !self.dark && (self.front() == Some(number) || raised_over)
+    }
+
     /// Session `number` has a prompt to show, at `now`: whether it may
-    /// show now, with the steps that bring sessiond in front for it. It
+    /// show now ([`Sessions::may_prompt`]), with the steps that bring sessiond in front for it. It
     /// may while the session is the person's, up, unlocked and in front,
     /// or under the secure key's screen, which shows it in place of the
     /// secure screen's choices; then the session is asked for the front
@@ -257,14 +276,10 @@ impl Sessions {
         if self.prompting == Some(number) {
             return (true, Vec::new());
         }
-        let working = self.chosen == Some(number)
-            && self.sessions.get(&number).is_some_and(|session| {
-                session.phase == Phase::Up && !session.locked && !session.signing_out
-            });
-        let raised_over = self.raised && self.lent == Some(number);
-        if !working || self.dark || !(self.front() == Some(number) || raised_over) {
+        if !self.may_prompt(number) {
             return (false, Vec::new());
         }
+        let raised_over = self.raised && self.lent == Some(number);
         self.prompting = Some(number);
         // The raise holds the front already; else it is asked back.
         let done = if raised_over { Vec::new() } else { self.settle(now) };
@@ -440,19 +455,26 @@ impl Sessions {
             }
             // What the person asks of the session in front, and of no
             // other: a window server behind hears no keys.
-            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal if !in_front => {
+            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal | Says::ActionsLog
+                if !in_front =>
+            {
                 return Err(OutOfTurn("asked while not in front"));
             }
             // In front is unlocked; a lock is taken as asked first.
-            Says::Terminal if session.locked => return Err(OutOfTurn("asked while locked")),
+            Says::Terminal | Says::ActionsLog if session.locked => {
+                return Err(OutOfTurn("asked while locked"));
+            }
             Says::Terminal => return Ok(vec![Do::Terminal(number)]),
+            Says::ActionsLog => return Ok(vec![Do::ActionsLog(number)]),
             // An AI client's call may start an app while the person is
             // away; its window server says when a client may act.
             Says::App { serial, id, quiet } => {
                 return Ok(vec![Do::App { number, serial, id, quiet }]);
             }
             Says::AiService => return Ok(vec![Do::AiService(number)]),
-            Says::AiActions(serial) => return Ok(vec![Do::AiActions(number, serial)]),
+            Says::AiActions(serial, client) => {
+                return Ok(vec![Do::AiActions(number, serial, client)]);
+            }
             Says::AskManager(client) => return Ok(vec![Do::AskManager(number, client)]),
             Says::Lock => return Ok(self.lock(number, Locks::Asked, now)),
             Says::Switch => return Ok(self.switch(now)),
@@ -473,7 +495,11 @@ impl Sessions {
             }
             // sessiond's prompts take these, before the session table
             // hears the rest.
-            Says::Verify { .. } | Says::Picture | Says::Brightness(_) | Says::Sleep => {
+            Says::Verify { .. }
+            | Says::WhoAsked { .. }
+            | Says::Picture
+            | Says::Brightness(_)
+            | Says::Sleep => {
                 return Err(OutOfTurn("not the table's"));
             }
         }
@@ -1073,9 +1099,10 @@ mod tests {
         let mut sessions = ana_in_front();
         // A terminal is the session in front's, started as its person.
         assert_eq!(sessions.said(40, Says::Terminal, 2 * S), Ok(vec![Do::Terminal(40)]));
+        assert_eq!(sessions.said(40, Says::ActionsLog, 2 * S), Ok(vec![Do::ActionsLog(40)]));
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
-        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal] {
+        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal, Says::ActionsLog] {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
         // An AI client's call goes on while the person is elsewhere.
@@ -1083,7 +1110,12 @@ mod tests {
         let started = Do::App { number: 40, serial: 3, id: "org.dukovo.notes".into(), quiet: true };
         assert_eq!(sessions.said(40, app, 5 * S), Ok(vec![started]));
         assert_eq!(sessions.said(40, Says::AiService, 5 * S), Ok(vec![Do::AiService(40)]));
-        assert_eq!(sessions.said(40, Says::AiActions(4), 5 * S), Ok(vec![Do::AiActions(40, 4)]));
+        let rule = Says::AiActions(4, String::new());
+        let asks = Do::AiActions(40, 4, String::new());
+        assert_eq!(sessions.said(40, rule, 5 * S), Ok(vec![asks]));
+        let rule = Says::AiActions(5, "claw".into());
+        let asks = Do::AiActions(40, 5, "claw".into());
+        assert_eq!(sessions.said(40, rule, 5 * S), Ok(vec![asks]));
         let ask = Says::AskManager("Desk Helper".into());
         let asks = Do::AskManager(40, "Desk Helper".into());
         assert_eq!(sessions.said(40, ask, 5 * S), Ok(vec![asks]));

@@ -510,13 +510,14 @@ mod tests {
         let mut bytes = Vec::new();
         prompts.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"prompts\x00screen\x00");
-        prompts.write_all(b"ok\nscreen-ask 7 40 ana elevate terminal ls\nsome").unwrap();
+        prompts.write_all(b"ok\nscreen-ask 7 40 ana elevate terminal - ls\nsome").unwrap();
         let ask = Prompt::ScreenAsk {
             id: 7,
             session: 40,
             name: "ana".into(),
             asker: "elevate".into(),
             app: "terminal".into(),
+            bundle: String::new(),
             shown: "ls".into(),
         };
         assert_eq!(authd.heard(1), [Heard::PromptsConnected, Heard::Prompt(ask)]);

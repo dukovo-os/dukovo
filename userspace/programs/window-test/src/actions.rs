@@ -112,7 +112,7 @@ pub fn serve(handed: [RawFd; 4]) -> Outcome {
         serial: 0,
     };
     let serial = service.serial();
-    service.consent.ask_rule(serial).map_err(|err| err.to_string())?;
+    service.consent.ask_rule(serial, "").map_err(|err| err.to_string())?;
     let rule = service.told(|told| match told {
         Told::Rule { rule, .. } => Some(*rule),
         _ => None,
@@ -351,7 +351,7 @@ fn card(lineage: &Lineage) -> Card {
         path: path.unwrap_or_else(|| "/".to_owned()),
         command: String::new(),
     };
-    Card { client, asks: Asks::Use { rule: Rule::Allowed } }
+    Card { client, name: "Terminal's client".to_owned(), asks: Asks::Use { rule: Rule::Allowed } }
 }
 
 /// `actions call ASK`, which says what the service answered.

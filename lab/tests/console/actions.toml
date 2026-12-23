@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# actions(1) on a machine in the lab with no desktop: it has nobody to ask,
+# and says so, naming the web console's own server for AI clients. What it
+# does on a desktop is the boot test dukui-actions.
+about = "actions says how it is used, and with no desktop says that there is nobody to ask (ADR 1045)"
+time = "2m"
+
+[[step]]
+run = "actions --help"
+expect = "actions mcp"
+[[step]]
+run = "sh -c 'actions log 2>&1; echo \"status $?\"'"
+expect = "there is no desktop on which to ask you"
+# actionsd(8) is a desktop's to start: without one only the image has it.
+[[step]]
+run = "sh -c 'test -x /system/commands/actionsd && echo actionsd is in the image'"
+expect = "actionsd is in the image"

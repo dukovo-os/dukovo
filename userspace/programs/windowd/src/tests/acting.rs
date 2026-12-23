@@ -5,10 +5,10 @@
 //! in a corner of the screen and its list, and the mark on the title bar
 //! of the window the client acts in.
 
+use display::screen_link::Says;
 use input::abi::{BTN_LEFT, KEY_A, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_HOME, KEY_LEFTMETA};
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::Theme;
-use window_protocols::client::ConsentTold as Told;
 
 use super::consent::Actionsd;
 use super::screens::{set, to_second};
@@ -96,7 +96,7 @@ fn the_mark_opens_the_list_of_what_each_client_does_which_leads_to_the_log() {
     let log_row = world.desktop.clients_listed()[2].1.unwrap();
     press(&mut world, log_row);
     assert_eq!(listed(&world), [""; 0]);
-    assert_eq!(actionsd.told(&mut world), [Told::OpenLog]);
+    assert!(world.desktop.take_says().contains(&Says::ActionsLog));
     // A second press on the mark puts the list away.
     press(&mut world, area);
     assert_eq!(listed(&world).len(), 3);
@@ -116,7 +116,7 @@ fn super_and_a_opens_the_list_while_no_card_asks() {
     world.chord(KEY_LEFTMETA, KEY_A);
     world.tap(KEY_ENTER);
     world.settle();
-    assert_eq!(actionsd.told(&mut world), [Told::OpenLog]);
+    assert!(world.desktop.take_says().contains(&Says::ActionsLog));
     world.chord(KEY_LEFTMETA, KEY_A);
     world.tap(KEY_ESC);
     assert_eq!(listed(&world), [""; 0]);

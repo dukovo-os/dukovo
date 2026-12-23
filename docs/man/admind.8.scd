@@ -710,15 +710,17 @@ command reads it from its standard input, and it is one line of at most
 
 *GET /api/1/accounts/{name}/rules* (*accounts.rules*, area *accounts*)
 	*user rules --json NAME*: the managers, the preset, the rules of
-	installs, places and hours, and when the person may stay or sign in.
+	installs, AI clients, places and hours, and when the person may stay or sign in.
 	ACC-101, and ACC-106 when the account is not managed.
 
 *POST /api/1/accounts/{name}/rules/set* (*accounts.rules-set*, area *accounts*)
 	*user rules* with a change: say at least one of *preset*, *installs*
-	(*allowed*, *ask* or *never*), *places* (*screen*, *ssh* and *shares*,
-	with commas between them, at least one), *hours* (windows as *mon-fri
-	07:00-20:00*, with semicolons between them, up to fourteen; empty
-	means any time) and *more* (1 to 240 minutes of more time). ACC-106.
+	(*allowed*, *ask* or *never*), *ai_actions* (whether an AI client may
+	act for the person: *allowed*, *ask* or *never*), *places* (*screen*,
+	*ssh* and *shares*, with commas between them, at least one), *hours*
+	(windows as *mon-fri 07:00-20:00*, with semicolons between them, up
+	to fourteen; empty means any time) and *more* (1 to 240 minutes of
+	more time). ACC-106.
 	*changed* is always true.
 
 *GET /api/1/asks* (*accounts.asks*, area *accounts*)

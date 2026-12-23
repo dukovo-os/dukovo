@@ -63,6 +63,11 @@ pub struct Owned {
     pub group: u32,
 }
 
+/// How many bytes of files wait to be written to the Btrfs at most. Until
+/// then they hold the room they take uncompressed, so a tree that fits once
+/// it is compressed would find the disk full.
+const WAITING_MOST: u64 = 32 << 20;
+
 /// Makes a Btrfs labelled `label` in the file `output`, of `bytes`, at
 /// the time `ids` has (seconds since 1970): the subvolumes `subvolumes`
 /// in its top directory, each holding what the directory of its name in
@@ -113,11 +118,23 @@ pub fn make(
         .map_err(|err| failed(&shown, err))?;
     fs.set_compress(true);
     let top = radix_vfs::FileSystem::root(&*fs);
+    let sync = || {
+        radix_vfs::FileSystem::sync(&*fs).map_err(|err| failed(&format!("writing {shown}"), err))
+    };
+    let mut waiting = 0;
+    let mut wrote = |bytes: u64| {
+        waiting += bytes;
+        if waiting < WAITING_MOST {
+            return Ok(());
+        }
+        waiting = 0;
+        sync()
+    };
     for name in subvolumes {
         identity::for_crates(ids, &format!("btrfs-subvol:{name}"));
         top.make_subvolume(name).map_err(|err| failed(&format!("making {name}"), err))?;
         let subvolume = top.lookup(name).map_err(|err| failed(name, err))?;
-        copy_owned(&staging.join(name), &subvolume, Path::new(name), owned)?;
+        copy_owned(&staging.join(name), &subvolume, Path::new(name), owned, &mut wrote)?;
     }
     if let Some(first) = subvolumes.first() {
         let node = top.lookup(first).map_err(|err| failed(first, err))?;
@@ -125,7 +142,7 @@ pub fn make(
             .ok_or_else(|| Error::new(format!("{first} is not a Btrfs directory")))?;
         btrfs.make_read_only().map_err(|err| failed(&format!("making {first} read-only"), err))?;
     }
-    radix_vfs::FileSystem::sync(&*fs).map_err(|err| failed(&format!("writing {shown}"), err))?;
+    sync()?;
     Ok(options.fsid)
 }
 
@@ -153,12 +170,19 @@ fn modified(meta: &std::fs::Metadata) -> u64 {
 /// names, so the same tree is the same filesystem: the Dukovo root's
 /// Btrfs, or an image's EFI system partition (FAT). Every file is root's.
 pub fn copy(from: &Path, to: &NodeRef) -> Result<()> {
-    copy_owned(from, to, Path::new(""), &[])
+    copy_owned(from, to, Path::new(""), &[], &mut |_| Ok(()))
 }
 
 /// As [`copy`], `from` being `at` in the staging folder, with the trees
-/// `owned` names given to their accounts.
-fn copy_owned(from: &Path, to: &NodeRef, at: &Path, owned: &[Owned]) -> Result<()> {
+/// `owned` names given to their accounts, and `wrote` told the bytes of
+/// each file once it is written.
+fn copy_owned(
+    from: &Path,
+    to: &NodeRef,
+    at: &Path,
+    owned: &[Owned],
+    wrote: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<()> {
     let mut names: Vec<_> = std::fs::read_dir(from)
         .context(|| format!("reading {}", from.display()))?
         .map(|entry| entry.map(|e| e.file_name()))
@@ -185,7 +209,7 @@ fn copy_owned(from: &Path, to: &NodeRef, at: &Path, owned: &[Owned]) -> Result<(
             let dir = to
                 .create(name, Kind::Directory, access_of(&meta, &staged, owned))
                 .map_err(|err| failed(&shown, err))?;
-            copy_owned(&path, &dir, &staged, owned)?;
+            copy_owned(&path, &dir, &staged, owned, wrote)?;
             // A folder is dated when it was made, which is whenever the
             // staging was: every one has the time of the image.
             let made = limit().unwrap_or_else(|| modified(&meta));
@@ -203,6 +227,7 @@ fn copy_owned(from: &Path, to: &NodeRef, at: &Path, owned: &[Owned]) -> Result<(
             }
             let when = modified(&meta);
             file.set_times(Some(when), Some(when)).map_err(|err| failed(&shown, err))?;
+            wrote(data.len() as u64)?;
         } else {
             return Err(Error::new(format!("{shown} is neither a file, a directory nor a link")));
         }
@@ -304,6 +329,31 @@ mod tests {
         for node in [&home, &keys] {
             assert_eq!((node.access().owner, node.access().group), (1001, 1002));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tree is larger than the disk and fits once it is compressed.
+    #[test]
+    fn a_tree_takes_the_room_it_has_compressed() {
+        let dir = std::env::temp_dir().join(format!("ob-rootfs-room-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(staging.join("@a")).unwrap();
+        let bytes = 128 << 20;
+        let text = "every file is root's\n".repeat(400_000);
+        let files = bytes / text.len() as u64 + 1;
+        for file in 0..files {
+            std::fs::write(staging.join(format!("@a/{file}")), &text).unwrap();
+        }
+        let output = dir.join("root.btrfs");
+        let ids = Ids::new("0.15.0", 1_793_592_777, "installed");
+        make(&staging, &output, bytes, "test-root", &["@a"], &ids, &[]).unwrap();
+
+        let file = std::fs::OpenOptions::new().read(true).open(&output).unwrap();
+        let device = disk::Device::whole(file, bytes, 512);
+        let fs = BtrfsFs::mount(BlockFile::new(device, true).into_ref()).unwrap();
+        let last = fs.root().lookup("@a").unwrap().lookup(&(files - 1).to_string()).unwrap();
+        assert_eq!(last.stat().size, text.len() as u64);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

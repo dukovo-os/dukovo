@@ -12,6 +12,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "actions"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "mcp",
+ "serde",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
+name = "actionsd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "actions",
+ "consent",
+ "dkv",
+ "dukui-actions-protocol",
+ "fluent-bundle",
+ "fluent-langneg",
+ "icu_normalizer",
+ "libc",
+ "manifest",
+ "mcp",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysapi",
+ "unic-langid",
+ "wayland-client",
+ "window-protocols",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -60,6 +94,15 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "block-buffer"
@@ -147,6 +190,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "consent"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -203,6 +255,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -214,6 +267,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "dkv"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "blake2",
+ "ed25519-compact",
+ "libc",
+ "manifest",
+ "miniz_oxide 0.9.1",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
 ]
 
 [[package]]
@@ -260,6 +329,16 @@ dependencies = [
  "tokio",
  "toml",
  "unic-langid",
+]
+
+[[package]]
+name = "dukui-actions-protocol"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "consent",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -331,6 +410,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed25519-compact"
+version = "2.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1454db4f2edb7f0e8fe0c5b375b0c978fc63244cc9f010d160e417eb10139aa8"
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -357,7 +442,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1578,7 +1663,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1620,6 +1705,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu"
@@ -2045,8 +2136,11 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "update-fuzz"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "actionsd",
  "authenticode",
+ "consent",
  "dukui",
+ "dukui-actions-protocol",
  "dukui-render",
  "dukui-text",
  "fatmap",
@@ -2054,6 +2148,7 @@ dependencies = [
  "gif",
  "libfuzzer-sys",
  "linuxd",
+ "manifest",
  "mcp",
  "moxcms",
  "png",

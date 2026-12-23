@@ -626,10 +626,7 @@ fn call(
     let Some(Value::String(name)) = params.get("name") else {
         return Err(Error::params("the call names no tool"));
     };
-    let tools = server.tools();
-    if !tools.iter().any(|tool| tool.name == *name) {
-        return Err(server.unknown_tool(name, &tools));
-    }
+    server.find_tool(name)?;
     let arguments = match params.get("arguments") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(arguments)) => arguments.clone(),

@@ -1,0 +1,1 @@
+{"client":{"is":"plugin","app":{"id":"org.example.assistant","name":"Assistant"},"name":"mail"},"name":"mail in Assistant","asks":{"for":"change","app":{"id":"org.example.notes","name":"Notes"},"does":[{"words":"Erase "},{"name":"Milk"}],"lines":[{"label":"Folder","value":"Home"}],"lasting":true}}

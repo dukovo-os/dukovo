@@ -347,16 +347,19 @@ fn what_carries_a_clients_text_out_is_a_change() {
         })
         .is_empty()
     );
-    // An ID, a choice, a yes or no and lists of them carry nothing.
-    assert!(errors(|m| {
+    // An ID, a choice, a yes or no and short lists of them carry nothing.
+    let takes = |m: &mut Value, notes: Value| {
         sends(m);
         first(m)["risk"] = "view".into();
         first(m)["input_schema"]["properties"]["order"] =
             json!({"anyOf": [{"type": "string", "enum": ["title", "changed"]}, {"type": "null"}]});
-        first(m)["input_schema"]["properties"]["notes"] =
-            json!({"type": "array", "items": {"$ref": "#/$defs/note-id"}});
-    })
-    .is_empty());
+        first(m)["input_schema"]["properties"]["notes"] = notes;
+    };
+    let ids = json!({"type": "array", "items": {"$ref": "#/$defs/note-id"}, "maxItems": 8});
+    assert!(errors(|m| takes(m, ids)).is_empty());
+    refused(part, |m| {
+        takes(m, json!({"type": "array", "items": {"$ref": "#/$defs/note-id"}}));
+    });
     refused("ids names note-id, which here is no integer", |m| {
         first(m)["input_schema"]["$defs"]["note-id"] = json!({"type": "string"});
     });
@@ -565,14 +568,13 @@ fn a_long_list_spells_out_text() {
     let letters = json!({"type": "string", "enum": ["a", "b"]});
     let id = json!({"$ref": "#/$defs/note-id"});
     let none = Vec::<String>::new();
-    for items in [&letters, &json!({"type": "boolean"}), &json!({"anyOf": [id, {"type": "null"}]})]
-    {
+    let or_none = json!({"anyOf": [id, {"type": "null"}]});
+    for items in [&letters, &json!({"type": "boolean"}), &id, &or_none] {
         let list = |most: u64| json!({"type": "array", "items": items, "maxItems": most});
         assert_eq!(takes(list(schema::SMALL_LIST_MAX)), none, "{items}");
         assert_eq!(takes(list(schema::SMALL_LIST_MAX + 1)).len(), 1, "{items}");
         assert_eq!(takes(json!({"type": "array", "items": items})).len(), 1, "{items}");
     }
-    assert_eq!(takes(json!({"type": "array", "items": id})), none);
     // The lengths of the lists in a list are text too.
     let inner = json!({"type": "array", "items": id, "maxItems": 2});
     assert_eq!(takes(json!({"type": "array", "items": inner, "maxItems": 2})).len(), 1);

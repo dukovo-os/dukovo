@@ -1302,13 +1302,16 @@ fn known_id(id: &str, actions: &[&'static dyn Registered]) -> bool {
     own || actions.iter().any(|action| action.errors().contains(&id))
 }
 
-/// Whether `answer` is a response of JSON-RPC 2.0: the request's ID or
-/// null, and a result or an error with its code and its words, never both.
+/// Whether `answer` is a response of JSON-RPC 2.0 as MCP has it: the
+/// request's ID, and a result or an error with its code and its words,
+/// never both. Only what no request could be read from is answered without
+/// an ID, which JSON-RPC alone would have null.
 fn is_rpc_answer(answer: &Value) -> bool {
     let error = &answer["error"];
     let said = error["code"].is_i64() && error["message"].as_str().is_some_and(|m| !m.is_empty());
+    let unread = matches!(error["code"].as_i64(), Some(-32700 | -32600));
     answer["jsonrpc"] == "2.0"
-        && answer.get("id").is_some()
+        && answer.get("id").map_or(unread, |id| !id.is_null())
         && answer["result"].is_object() != error.is_object()
         && (said || !error.is_object())
 }

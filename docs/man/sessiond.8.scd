@@ -209,6 +209,17 @@ that is wiped when the screen is done with it, goes to *authd* alone,
 and is never spoken by the screen reader, written to braille or logged.
 The field reads as *password, N characters*.
 
+A password that a program asks for on the person's behalf is typed here
+too (ADR 1123). The prompt names the program, the app it was started in
+and the command. Before the prompt of a program that runs within an app
+shows, sessiond asks the session's window server what the app is called
+and which AI client may be behind the ask, and waits a second at the most.
+The app's name stands where no program the session started is known, and
+a client is named on a line of its own: *Terminal's client ran Repair
+Disk in Disk Manager 2 hours ago. This may be its request.* Without an
+answer in time the prompt shows without it, and a prompt that shows does
+not change.
+
 # SIGNING OUT
 
 Sign out on the secure screen, or *session sign-out*, sends the window
@@ -441,6 +452,11 @@ From sessiond:
 *ai-actions* _SERIAL_ *allowed*|*ask*|*never*|*unknown*
 	The answer to *ai-actions*; *unknown* when authd could not say.
 
+*who-asks* _SERIAL_ _ID_
+	The app _ID_ asks for an administrator's rights, and the prompt is
+	to say which AI client may be behind it. The window server answers
+	*who-asked*.
+
 *ai-service comes*|*none*
 	The answer to *ai-service*. With *comes* the line carries two
 	descriptors: the folder the service of AI clients keeps what it
@@ -471,13 +487,27 @@ From the window server:
 	(*screen-terminal*), and logs *sessiond: session* _N_ *has a new
 	terminal: process* _P_, or why it did not start.
 
+*actions-log*
+	The person chose *Open the actions log* in the status area. As for
+	*terminal*, with a terminal that shows the log (*screen-terminal*
+	_N_ *log*).
+
 *app* _SERIAL_ *shown*|*quiet* _ID_
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
-*ai-actions* _SERIAL_
-	What do the account's managers allow AI clients? sessiond asks
-	*authd*(8) and answers with the same word.
+*ai-actions* _SERIAL_ [_NAME_]
+	What do the account's managers allow AI clients, or, with _NAME_,
+	the client of that name? sessiond asks *authd*(8) and answers with
+	the same word.
+
+*who-asked* _SERIAL_ _APP_[<tab>_NAME_<tab>_COMMAND_<tab>_SECONDS_]
+	The answer to *who-asks*: what the app is called and, if an AI
+	client may be behind what it asks, the client's name, the title of
+	the command it called in the app, and how many seconds ago. The
+	name of the app is at most 64 bytes, the other texts at most 200.
+	sessiond takes no line whose texts hold a control character or a
+	mark that turns the direction of the text around it.
 
 *ai-service*
 	An AI client connected, and the window server is to start their

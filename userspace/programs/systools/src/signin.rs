@@ -1066,6 +1066,14 @@ pub fn start_screen(
 /// with unless its person set another command, and Ctrl+Alt+T starts.
 pub const TERMINAL: &str = "/system/commands/terminal";
 
+/// The terminal's arguments when it starts with the person's shell.
+const SHELL_TERMINAL: &[&[u8]] = &[b"terminal"];
+
+/// The terminal's arguments when it shows the actions log: actions(1) in
+/// the shell's place, which waits for a key so that the window stays.
+/// actionsd takes what a system terminal runs itself for the person's own.
+const LOG_TERMINAL: &[&[u8]] = &[b"terminal", b"/system/commands/actions", b"log", b"--wait"];
+
 /// Starts [`TERMINAL`] in `user`'s screen session `number`, for
 /// Ctrl+Alt+T or as what the session starts with, as [`start_screen`]
 /// starts its first program: acting for
@@ -1074,7 +1082,8 @@ pub const TERMINAL: &str = "/system/commands/terminal";
 /// 2. It is started itself, with no `login` waiting for it: a first
 /// program's end signs the session out, and one that waits for each
 /// terminal would stay until then. Returns the number of its process, a
-/// child of authd's, which the session's end hangs up with the rest.
+/// child of authd's, which the session's end hangs up with the rest. With
+/// `log` its first program shows the actions log.
 pub fn start_terminal(
     names: u32,
     user: &User,
@@ -1082,11 +1091,12 @@ pub fn start_terminal(
     number: u64,
     null: BorrowedFd<'_>,
     domain: Option<u32>,
+    log: bool,
 ) -> Result<u64, String> {
     let program = Program {
         what: "the terminal",
         path: TERMINAL,
-        args: &[b"terminal"],
+        args: if log { LOG_TERMINAL } else { SHELL_TERMINAL },
         folder: b"/",
         env: screen_environment(user, number),
         descriptors: &[(null, 0), (null, 1), (null, 2)],

@@ -8,6 +8,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "argon2",
  "base64ct",
+ "manifest",
 ]
 
 [[package]]

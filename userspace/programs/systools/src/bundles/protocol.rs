@@ -152,7 +152,7 @@ pub enum Request {
     Started { id: String, uid: u32, how: Started },
     /// Has the rest of this connection speak for the account `uid`: root's
     /// alone, which authd opens for the service that answers AI clients on
-    /// a person's desktop. Only `RunOf` and `Reach` come after it.
+    /// a person's desktop. Only `RunOf`, `Reach` and `Apps` come after it.
     Account { uid: u32 },
     /// Which app the process is, if it is one that bundled knows as an
     /// app's first, of a run of the account's.
@@ -160,6 +160,9 @@ pub enum Request {
     /// A connection to the socket on which app `id` of the account's, which
     /// runs, takes what other programs hand it ([`app_socket`]).
     Reach { id: String },
+    /// Which apps the account can run: a
+    /// line for each ([`Answer::App`]), then [`Answer::End`].
+    Apps,
 }
 
 /// How an app that authd starts came to be started.
@@ -448,6 +451,7 @@ impl Request {
             Request::Account { uid } => format!("account\t{uid}\n"),
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
+            Request::Apps => "apps\n".into(),
         }
     }
 
@@ -588,6 +592,7 @@ impl Request {
                 process: process.parse().map_err(|_| format!("{process:?} is no process"))?,
             }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
+            ["apps"] => Ok(Request::Apps),
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
                 Ok(Request::Folders {
                     ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
@@ -709,6 +714,20 @@ pub struct RunOf {
     pub key: PublicKey,
     pub how: Started,
     pub version: String,
+}
+
+/// An app the account can run, as `apps` says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offering {
+    pub id: String,
+    pub version: String,
+    /// The key that signed the version installed.
+    pub key: PublicKey,
+    /// Whether it is bound to Dukovo's own catalog, which its manifest
+    /// cannot say of itself.
+    pub dukovo: bool,
+    /// The folder of the version installed.
+    pub folder: String,
 }
 
 /// A command of a line's add-ons, as `run` finds it (ADR 0388): the
@@ -857,6 +876,14 @@ pub enum Answer {
     Folder { id: String, name: String },
     /// The app a process is.
     Run(RunOf),
+    /// An app of an `apps` request's.
+    App(Offering),
+    /// The last of an `apps` request's answer.
+    End,
+    /// On a connection for an account, at any time between answers: a
+    /// bundle of its was installed, updated or removed, so `apps` answers
+    /// anew.
+    Changed,
     /// What the asker said of one of its permissions.
     Granted(Grant),
     /// A permission the person took away, on a `watch` connection.
@@ -896,6 +923,17 @@ impl Answer {
                 format!("sheet {}\n{text}", text.len()).into_bytes()
             }
             Answer::Question => b"question\n".to_vec(),
+            Answer::App(app) => format!(
+                "app\t{}\t{}\t{}\t{}\t{}\n",
+                app.id,
+                app.version,
+                app.key.encoded(),
+                if app.dukovo { "dukovo" } else { "other" },
+                app.folder
+            )
+            .into_bytes(),
+            Answer::End => b"end\n".to_vec(),
+            Answer::Changed => b"changed\n".to_vec(),
             Answer::Document(text) => format!("document {}\n{text}", text.len()).into_bytes(),
             Answer::Listed(l) => format!(
                 "listed\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -1130,6 +1168,25 @@ impl Answer {
                 folder: checked_folder(folder).map_err(|why| bad(&why))?,
                 name: checked_folder(name).map_err(|why| bad(&why))?,
             })));
+        }
+        if let ["app", id, version, key, from, folder] = words.as_slice() {
+            return Ok(Some(Answer::App(Offering {
+                id: checked_id(id).map_err(|why| bad(&why))?,
+                version: one_line(version),
+                key: PublicKey::decode(key).map_err(|why| bad(&why))?,
+                dukovo: match *from {
+                    "dukovo" => true,
+                    "other" => false,
+                    _ => return Err(bad("neither dukovo nor other")),
+                },
+                folder: one_line(folder),
+            })));
+        }
+        if words == ["end"] {
+            return Ok(Some(Answer::End));
+        }
+        if words == ["changed"] {
+            return Ok(Some(Answer::Changed));
         }
         if let ["run", id, key, how, version] = words.as_slice() {
             return Ok(Some(Answer::Run(RunOf {
@@ -1484,6 +1541,7 @@ mod tests {
             Request::Account { uid: 1000 },
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
+            Request::Apps,
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
@@ -1723,6 +1781,15 @@ mod tests {
                 how: Started::Launched,
                 version: "1.2.0".into(),
             }),
+            Answer::App(Offering {
+                id: "org.example.notes@2".into(),
+                version: "2.0.0".into(),
+                key: key(),
+                dukovo: true,
+                folder: "/users/alice/applications/notes@2".into(),
+            }),
+            Answer::End,
+            Answer::Changed,
             Answer::Granted(Grant {
                 permission: "files.folder".into(),
                 said: Said::Allow,
