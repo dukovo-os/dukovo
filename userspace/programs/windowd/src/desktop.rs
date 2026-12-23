@@ -208,6 +208,9 @@ where
     /// Whether a Super key is down and nothing else was pressed since:
     /// letting it go shows the list of windows.
     super_alone: bool,
+    /// Whether windowd kept a key that was pressed with Alt and no Ctrl,
+    /// since Alt went down.
+    alt_used: bool,
     /// The keys whose press was a chord of windowd's: their release
     /// reaches no program either.
     kept: Vec<u16>,
@@ -392,6 +395,7 @@ where
             pointer_picture: 0,
             curve: Curve::default(),
             super_alone: false,
+            alt_used: false,
             kept: Vec::new(),
             held: Vec::new(),
             banners: Banners::default(),
@@ -1887,6 +1891,18 @@ where
                 kept.push(code);
                 FilterResult::Intercept(Some(what))
             });
+        if keys::is_alt(code) && pressed {
+            self.alt_used = false;
+        }
+        // A program takes an Alt that goes down and up with nothing between
+        // as asking for its menu bar. It was not told of a key windowd kept
+        // meanwhile, so it loses the keyboard before Alt comes up, and hears
+        // of no Alt let go.
+        let had = keyboard.current_focus();
+        let spent = keys::is_alt(code) && !pressed && std::mem::take(&mut self.alt_used);
+        if spent {
+            keyboard.set_focus(&mut self.shell, None, SERIAL_COUNTER.next_serial());
+        }
         let what = match what {
             FilterResult::Intercept(what) => what,
             // The key is the program's that has the keyboard.
@@ -1918,6 +1934,8 @@ where
         // Super pressed and let go with nothing between shows the list.
         let tapped = !pressed && keys::is_super(code) && self.super_alone;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
+        let held = keyboard.modifier_state();
+        self.alt_used |= what.is_some() && held.alt && !held.ctrl;
         match what {
             Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
@@ -1932,8 +1950,13 @@ where
             Some(Kept::Drag) => self.shell.end_drag(),
             Some(Kept::Secure | Kept::BesideCard) | None => {}
         }
+        let active = self.shell.active().cloned();
         if !keyboard.modifier_state().alt {
             self.manager.alt_let_go(&mut self.shell);
+        }
+        if spent && self.shell.active() == active.as_ref() && keyboard.current_focus().is_none() {
+            // The window the person works in is the same.
+            keyboard.set_focus(&mut self.shell, had, SERIAL_COUNTER.next_serial());
         }
         self.manager.hint(&self.shell, time_ns);
         self.settle();

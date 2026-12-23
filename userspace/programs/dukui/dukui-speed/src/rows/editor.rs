@@ -120,7 +120,7 @@ fn typing_end(stage: &mut Stage) -> Result<Step, String> {
     let text = stage.find(window, "field", "Text")?;
     drop(file);
     stage.click(Button::Left, text)?;
-    stage.wait_for_text_field()?;
+    stage.wait_for_field(window, "Text")?;
     stage.press("Ctrl+End")?;
     Ok(letters())
 }
@@ -129,6 +129,6 @@ fn typing_canvas(stage: &mut Stage) -> Result<Step, String> {
     let window = stage.open(DRAWING, &[])?;
     let field = stage.find(window, "field", "Text")?;
     stage.click(Button::Left, field)?;
-    stage.wait_for_text_field()?;
+    stage.wait_for_field(window, "Text")?;
     Ok(letters())
 }

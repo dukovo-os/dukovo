@@ -467,14 +467,20 @@ impl Stage {
         }
     }
 
-    /// Waits for the window that has the keyboard to edit a text.
+    /// Waits for the text field called `name` in `window` to have the
+    /// keyboard.
     ///
     /// # Errors
     ///
     /// When it does not in time.
-    pub fn wait_for_text_field(&mut self) -> Result<(), String> {
+    pub fn wait_for_field(&mut self, window: u32, name: &str) -> Result<(), String> {
+        let missing = format!("the text field {name} did not take the keyboard");
+        self.look(window, &missing, |tree| {
+            let focused = tree::focused(&tree.json)?;
+            Ok(focused.filter(|(role, of)| role == "field" && of == name).map(drop))
+        })?;
         let said = self.driver.wait_for_text_input(PATIENCE).map_err(|why| why.to_string())?;
-        said.map(drop).ok_or_else(|| "no text field took the keyboard".to_owned())
+        said.map(drop).ok_or_else(|| format!("windowd was told of no text field {name}"))
     }
 
     /// Presses the keys `keys` names, such as `Ctrl+N`.

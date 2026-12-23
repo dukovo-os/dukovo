@@ -308,6 +308,11 @@ pub fn is_super(code: u16) -> bool {
     matches!(code, KEY_LEFTMETA | KEY_RIGHTMETA)
 }
 
+/// Whether the key of Linux code `code` is an Alt key.
+pub fn is_alt(code: u16) -> bool {
+    matches!(code, KEY_LEFTALT | KEY_RIGHTALT)
+}
+
 /// The lock lights `lights` asks for, as INPUT_LIGHTS takes them
 /// (radix-input(2)).
 pub fn light_bits(lights: LedState) -> u32 {
