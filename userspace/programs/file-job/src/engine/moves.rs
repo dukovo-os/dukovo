@@ -24,7 +24,7 @@ const WAITING: (usize, u64) = if cfg!(test) { (3, 64) } else { (1000, 64 << 20) 
 
 /// How often a file that was just made is looked at before a job goes on
 /// without having seen it.
-const LOOKS: usize = 3;
+pub(super) const LOOKS: usize = 3;
 
 /// How a copy came to be where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

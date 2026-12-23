@@ -489,7 +489,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             if self.again
                 && let Some(own) = self.next_own(into, &to.name, facts, &path)
             {
-                to.name = own;
+                (to.name, to.free, to.over) = (own, true, Over::Nothing);
                 continue;
             }
             let itself = there.id() == facts.id() && from.id == into.id;
@@ -555,16 +555,19 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     /// The name after `name` in `into` that this job gave the file at `path`
-    /// before a drive went, since another of its files had that name.
+    /// before a drive went, since something else had that name.
     fn next_own(&mut self, into: &At<F>, name: &str, facts: &Facts, path: &str) -> Option<String> {
         let mut name = name.to_owned();
-        while self.is_ours(into, &name) {
+        loop {
             name = names::next(&name, facts.kind == Kind::Folder);
             if self.is_own(&into.path_of(&name), path) {
                 return Some(name);
             }
+            let is_taken = matches!(self.files.facts(&into.folder, &name), Ok(Some(_)));
+            if !is_taken && !self.is_ours(into, &name) {
+                return None;
+            }
         }
-        None
     }
 
     /// Whether what has the name in `into` was put there by this job, of

@@ -14,6 +14,7 @@ use file_work::said::{Answer, Choice, Clash, Report, Side, Why};
 use file_work::{join, split};
 
 use super::copy::{To, is_like};
+use super::moves::LOOKS;
 use super::{At, Done, Halt, Job, Next};
 use crate::files::{Facts, Files, Kind};
 use crate::talk::Talk;
@@ -273,7 +274,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// and its like `A` and `a` are one.
     pub(super) fn known_name(&mut self, into: &At<F>, name: &str) -> String {
         if self.drive(into).names == Names::Windows {
-            let names = self.files.names(&into.folder).unwrap_or_default();
+            // Undone, it is to have its own name again, and not one like it.
+            let mut looks = (0..LOOKS).map(|_| self.files.names(&into.folder));
+            let names = looks.find_map(Result::ok).unwrap_or_default();
             let like = name.to_lowercase();
             if !names.iter().any(|known| known == name)
                 && let Some(known) = names.into_iter().find(|known| known.to_lowercase() == like)

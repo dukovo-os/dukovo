@@ -434,6 +434,59 @@ fn a_full_drive_holds_the_job_until_there_is_room() {
     assert!(held > 5, "{held} of {calls}");
 }
 
+/// The copy got a number, the drive went, and the file that was there first
+/// holds the same: undone, no copy stays.
+#[test]
+fn a_copy_with_a_number_is_known_again_when_its_drive_is_back() {
+    let mut computer = computer(1);
+    computer.put("/volumes/STICK/a", file("one"));
+    computer.put("/shared/a", file("one"));
+    let before = computer.tree();
+    let items = [Item::going("/volumes/STICK/a", "/shared/a")];
+    let model = Model::new(computer.clone());
+    run(&model, &plan(Act::Move), &items, Choice::KeepBoth);
+    for at in 1..=model.now().calls {
+        computer.trouble = Some((at, Trouble::Gone(2)));
+        let model = Model::new(computer.clone());
+        let came = run(&model, &plan(Act::Move), &items, Choice::KeepBoth);
+        model.now().put_in();
+        undo(&model, came.steps);
+        assert_eq!(model.now().tree(), before, "at {at}");
+    }
+}
+
+/// A folder has a number since a file has its name, and the power went while
+/// a file was copied into it.
+#[test]
+fn half_a_file_goes_from_a_folder_with_a_number_too() {
+    let items = [Item::going("/shared/from", "/shared/to")];
+    let mut half = 0;
+    // What a drive keeps of the last calls is up to chance.
+    for seed in 1..20 {
+        let mut computer = computer(seed);
+        computer.put("/shared/from/a/a", file("one that takes some time"));
+        computer.put("/shared/to/a", file("a file"));
+        let model = Model::new(computer.clone());
+        run(&model, &plan(Act::Copy), &items, Choice::KeepBoth);
+        for at in 1..=model.now().calls {
+            computer.trouble = Some((at, Trouble::Cut));
+            let model = Model::new(computer.clone());
+            run(&model, &plan(Act::Copy), &items, Choice::KeepBoth);
+            let Some(cut) = model.cut.lock().unwrap().take() else { continue };
+            let model = Model::new(cut);
+            let parts = || {
+                let now = list(&model, "/shared/to/a (2)");
+                now.iter().filter(|path| path.contains(".part-")).count()
+            };
+            half += parts();
+            let clearing = Plan { clearing: true, ..plan(Act::Copy) };
+            run(&model, &clearing, &items, Choice::KeepBoth);
+            assert_eq!(parts(), 0, "seed {seed}, at {at}");
+        }
+    }
+    assert!(half > 0);
+}
+
 #[test]
 fn only_an_older_file_is_replaced_if_that_is_the_choice() {
     let mut computer = computer(1);
