@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use file_work::lines::grouped;
 use file_work::names::Names;
+use file_work::places;
 use file_work::plan::{Act, Item, Word};
 use file_work::said::{Answer, Choice, Clash, Report, Side, Why};
 use file_work::{join, split};
@@ -228,6 +229,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         over: Over,
     ) -> Done<Result<Option<PutAway>, Why>> {
         let path = join(&into.path, name);
+        if let Some(keeper) = places::keeper(&path, &self.plan.person.home) {
+            return Ok(Err(Why::Kept(keeper)));
+        }
         let there = loop {
             match self.files.facts(&into.folder, name) {
                 Ok(there) => break there,

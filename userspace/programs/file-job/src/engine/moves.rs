@@ -156,6 +156,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let Some((source, _)) = self.enter(from, name, Some(facts.id()))? else { return Ok(()) };
         let new = self.known_name(into, new);
         let Some((target, _)) = self.enter(into, &new, None)? else { return Ok(()) };
+        if let Some(keeper) = self.closed(&target.path) {
+            self.leave(&path, Some(&target.path), Why::Kept(keeper));
+            return Ok(());
+        }
         let (source, target) = (Arc::new(source), Arc::new(target));
         let names = self.tried(&path, None, |files| files.names(&source.folder))?;
         for name in names.unwrap_or_default() {

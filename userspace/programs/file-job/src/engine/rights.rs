@@ -71,6 +71,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let names = self.tried(&path, None, |files| files.names(&inner.folder))?;
         for name in names.unwrap_or_default() {
             let path = inner.path_of(&name);
+            if let Some(keeper) = self.closed(&path) {
+                self.leave(&path, None, Why::Kept(keeper));
+                continue;
+            }
             let facts = self.tried(&path, None, |files| files.facts(&inner.folder, &name))?;
             let Some(Some(facts)) = facts else { continue };
             // A link has no rights of its own, and what another drive has

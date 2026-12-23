@@ -266,6 +266,7 @@ pub fn why(why: &Why) -> Text {
         Why::Differs => t!("file-kit-why-differs"),
         Why::DriveGone => t!("file-kit-why-drive-gone"),
         Why::ServerGone => t!("file-kit-why-server-gone"),
+        Why::Kept(keeper) => kept(*keeper),
         Why::Other(words) => t!("file-kit-why-other", words = words.clone()),
     }
 }

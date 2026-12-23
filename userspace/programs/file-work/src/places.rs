@@ -13,7 +13,7 @@ use crate::is_in;
 use crate::plan::{Act, Item};
 
 /// Whose a place is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Keeper {
     /// Dukovo itself: by hand it is only looked at and copied from.
@@ -47,15 +47,19 @@ const SYSTEM: [&str; 6] =
 /// Folders in which each thing is a home, a drive or an app that a program
 /// of the system put there.
 const LOOKED_AFTER: [&str; 3] = ["/users", "/volumes", "/applications"];
+/// What the path of a home starts with, but for one that somebody chose
+/// another place for.
+const USERS: &str = "/users/";
 
 /// Whose `path` itself is, for one who would move, rename or delete it;
 /// none when it is a file or folder like any other. `home` is the home of
-/// the person who asks.
+/// the person who asks; those of others in `/users` are known.
 #[must_use]
 pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     if path == home {
         return Some(Keeper::Home);
     }
+    let home = home_of(path, home);
     if let Some(app) = keeper_in(path, home) {
         return Some(app);
     }
@@ -65,20 +69,48 @@ pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     }
     // The folders at the top, and what stands in those that are looked
     // after.
-    (folder == "/" || LOOKED_AFTER.contains(&folder)).then_some(Keeper::System)
-}
-
-/// Whose `folder` is, for one who would put something in it; none when
-/// whoever has the right may.
-#[must_use]
-pub fn closed(folder: &str, home: &str) -> Option<Keeper> {
     if folder == "/" || LOOKED_AFTER.contains(&folder) {
         return Some(Keeper::System);
     }
-    if is_in(folder, home) && folder[home.len()..].trim_start_matches('/') == "applications" {
+    // A home may be anywhere: what it is in stays with it.
+    is_in(home, path).then_some(Keeper::Home)
+}
+
+/// Whose `folder` is, for one who would put something in it, or change all
+/// that is in it; none when whoever has the right may.
+#[must_use]
+pub fn closed(folder: &str, home: &str) -> Option<Keeper> {
+    if folder == SETTINGS {
+        return None;
+    }
+    if folder == "/" || LOOKED_AFTER.contains(&folder) {
+        return Some(Keeper::System);
+    }
+    if folder == crate::join(home_of(folder, home), "applications") {
         return Some(Keeper::App);
     }
     keeper_in(folder, home)
+}
+
+/// Whether `folder` is where the system's settings are, or in there. A
+/// program that can change a file in it can change the system.
+#[must_use]
+pub fn is_of_settings(folder: &str) -> bool {
+    is_in(folder, SETTINGS)
+}
+
+/// The home that `path` is in: `home`, or that of somebody else.
+fn home_of<'a>(path: &'a str, home: &'a str) -> &'a str {
+    if is_in(path, home) {
+        return home;
+    }
+    let of = |rest: &'a str| {
+        let name = rest.split('/').next().unwrap_or_default();
+        // What starts with a dot is the system's.
+        let is_home = !name.is_empty() && !name.starts_with('.');
+        is_home.then(|| &path[..USERS.len() + name.len()])
+    };
+    path.strip_prefix(USERS).and_then(of).unwrap_or(home)
 }
 
 /// Whose all of the place is that `path` is in.
@@ -87,9 +119,9 @@ fn keeper_in(path: &str, home: &str) -> Option<Keeper> {
         return None;
     }
     if SYSTEM.iter().any(|place| is_in(path, place)) {
-        // Files may be put straight into the settings' folder.
         return Some(Keeper::System);
     }
+    let home = home_of(path, home);
     let of_app = |apps: &str| path != apps && is_in(path, apps);
     (of_app("/applications") || of_app(&crate::join(home, "applications"))).then_some(Keeper::App)
 }
@@ -107,19 +139,22 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
         | Act::Undo
         | Act::Look => None,
         Act::Rename => keeper(&item.path, home).filter(|&keeper| keeper != Keeper::HomeFolder),
+        Act::Rights(rights) if rights.inside => {
+            keeper_in(&item.path, home).or_else(|| closed(&item.path, home))
+        }
         Act::Rights(_) | Act::Point(_) => keeper_in(&item.path, home),
         Act::Move | Act::Trash | Act::PutBack | Act::Delete => keeper(&item.path, home),
     };
     away.or_else(|| {
         let (folder, _) = crate::split(item.to.as_deref()?)?;
-        closed(folder, home).filter(|_| folder != SETTINGS)
+        closed(folder, home)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Keeper, closed, in_the_way, keeper};
-    use crate::plan::{Act, Item};
+    use crate::plan::{Act, Item, Rights};
 
     const HOME: &str = "/users/dana";
 
@@ -134,6 +169,8 @@ mod tests {
             ("/users", Some(Keeper::System)),
             ("/users/sam", Some(Keeper::System)),
             ("/users/sam/notes.txt", None),
+            ("/users/sam/documents", Some(Keeper::HomeFolder)),
+            ("/users/sam/applications/game", Some(Keeper::App)),
             ("/users/.app-data/1000/meander", Some(Keeper::System)),
             ("/users/dana", Some(Keeper::Home)),
             ("/users/dana/documents", Some(Keeper::HomeFolder)),
@@ -164,7 +201,10 @@ mod tests {
             ("/applications", Some(Keeper::System)),
             ("/applications/meander", Some(Keeper::App)),
             ("/users/dana/applications", Some(Keeper::App)),
+            ("/users/sam/applications", Some(Keeper::App)),
+            ("/users/sam", None),
             ("/system/commands", Some(Keeper::System)),
+            ("/system/settings", None),
             ("/system/settings/smbd", None),
             ("/shared", None),
             ("/users/dana", None),
@@ -194,5 +234,40 @@ mod tests {
         assert_eq!(refused(&Act::Copy, "/users/dana/a", Some("/system/settings/a")), None);
         assert_eq!(refused(&Act::Trash, "/system/settings/a", None), None);
         assert_eq!(refused(&Act::Trash, "/system/settings", None), Some(Keeper::System));
+    }
+    #[test]
+    fn a_home_may_be_anywhere() {
+        let home = "/volumes/BIG/homes/dana";
+        let below = |rest: &str| format!("{home}{rest}");
+        assert_eq!(keeper(&below(""), home), Some(Keeper::Home));
+        assert_eq!(keeper(&below("/documents"), home), Some(Keeper::HomeFolder));
+        assert_eq!(keeper(&below("/a"), home), None);
+        assert_eq!(closed(&below("/applications"), home), Some(Keeper::App));
+        assert_eq!(keeper("/volumes/BIG/homes", home), Some(Keeper::Home));
+        assert_eq!(keeper("/volumes/BIG/other", home), None);
+        assert_eq!(keeper("/users/sam/documents", home), Some(Keeper::HomeFolder));
+    }
+
+    #[test]
+    fn rights_reach_into_no_such_place() {
+        let refused = |path: &str, inside: bool| {
+            let act = Act::Rights(Rights { inside, ..Rights::default() });
+            in_the_way(&act, &Item::new(path), HOME)
+        };
+        for (path, whose) in [
+            ("/users", Keeper::System),
+            ("/applications", Keeper::System),
+            ("/volumes", Keeper::System),
+            ("/users/dana/applications", Keeper::App),
+            ("/users/sam/applications", Keeper::App),
+        ] {
+            assert_eq!(refused(path, false), None, "{path}");
+            assert_eq!(refused(path, true), Some(whose), "{path}");
+        }
+        for path in ["/users/dana", "/users/dana/documents", "/shared", "/system/settings/smbd"] {
+            assert_eq!(refused(path, true), None, "{path}");
+        }
+        assert_eq!(refused("/users/sam/applications/game", false), Some(Keeper::App));
+        assert_eq!(refused("/system/settings", true), Some(Keeper::System));
     }
 }

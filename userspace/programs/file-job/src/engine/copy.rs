@@ -262,6 +262,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let own = made || self.is_own(&at.path, &path);
         let goal = self.hash(&at.path);
         let covered = to.covered || self.given.contains_key(&goal);
+        if !own && let Some(keeper) = self.closed(&at.path) {
+            self.leave(&path, Some(&at.path), Why::Kept(keeper));
+            return Ok(());
+        }
         let unnoted = self.unnoted.remove(&goal);
         if self.given.get(&goal) != Some(&self.hash(&path)) {
             self.joined.insert(goal);

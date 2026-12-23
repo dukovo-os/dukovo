@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use file_work::lines::{ROWS_BYTES, grouped};
 use file_work::names::Names;
+use file_work::places::{self, Keeper};
 use file_work::plan::{Act, Item, Moment, Plan, Seen, Step, Word};
 use file_work::said::{Checked, Ended, How, Left, Limits, NotKept, Report, Why};
 use file_work::{is_in, join, split};
@@ -718,6 +719,12 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// Whether this job runs as root for a person.
     fn as_root(&self) -> bool {
         self.plan.as_of.is_some()
+    }
+
+    /// Whose the folder at `path` is, if nobody puts something in it by
+    /// hand.
+    fn closed(&self, path: &str) -> Option<Keeper> {
+        places::closed(path, &self.plan.person.home)
     }
 
     /// Whether the file with these `facts` is as it was when the person
