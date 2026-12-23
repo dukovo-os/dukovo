@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
+use std::time::Duration;
 
 use crate::{Ctx, Error, Result};
 
@@ -52,6 +53,20 @@ pub fn run(ctx: &Ctx, cmd: &mut Command) -> Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+/// Runs `cmd`, which asks another machine for something, as [`run`] does,
+/// and if it fails, again after each of `waits`: a host that refuses once
+/// often answers a moment later.
+pub fn run_patiently(ctx: &Ctx, cmd: &mut Command, waits: &[Duration]) -> Result<()> {
+    for wait in waits {
+        match run(ctx, cmd) {
+            Ok(()) => return Ok(()),
+            Err(err) => eprintln!("ob: {err}; trying again in {} s", wait.as_secs()),
+        }
+        std::thread::sleep(*wait);
+    }
+    run(ctx, cmd)
 }
 
 /// Runs `cmd`, captures its output and fails on a non-zero exit.
@@ -169,6 +184,10 @@ pub const CURL_DOWNLOAD: [&str; 11] = [
     "10",
 ];
 
+/// How long to wait before each new try of what curl does not fetch, such
+/// as a git fetch: as [`CURL_DOWNLOAD`] waits.
+pub const DOWNLOAD_WAITS: [Duration; 5] = [Duration::from_secs(10); 5];
+
 /// Creates `path` and its parents.
 pub fn create_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)
@@ -208,6 +227,28 @@ mod tests {
         let mut cmd = Command::new("qemu-system-x86_64");
         cmd.args(["-m", "1G", "-name", "Dukovo test", "it's"]);
         assert_eq!(render(&cmd), r"qemu-system-x86_64 -m 1G -name 'Dukovo test' 'it'\''s'");
+    }
+
+    #[test]
+    fn a_refused_command_is_tried_again_and_fails_only_when_the_tries_are_used_up() {
+        let ctx = Ctx {
+            root: "/".into(),
+            out: "/out".into(),
+            target: "/target".into(),
+            config: crate::config::Config::default(),
+            verbose: false,
+        };
+        let tries = std::env::temp_dir().join(format!("ob-tries-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tries);
+        // Fails twice, then succeeds.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo x >> \"$0\"; test $(wc -l < \"$0\") -ge 3"]).arg(&tries);
+        let count = || std::fs::read_to_string(&tries).unwrap().lines().count();
+        assert!(run_patiently(&ctx, &mut cmd, &[Duration::ZERO]).is_err());
+        assert_eq!(count(), 2);
+        assert!(run_patiently(&ctx, &mut cmd, &[Duration::ZERO; 5]).is_ok());
+        assert_eq!(count(), 3, "it stops at the first success");
+        std::fs::remove_file(&tries).unwrap();
     }
 
     #[test]

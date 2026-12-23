@@ -4,13 +4,18 @@
 // What the palette finds of the hardware: the check, with the state of its
 // last result to filter by (`state:warning`), the temperatures, and, for an
 // administrator, what uses power, the sleep, the restart and the shut down,
-// each of which opens its card to ask first.
+// each of which opens its card to ask first, and sharing a hardware profile,
+// which opens its dialog.
 
 // The states the last result is in, the ones to look at first.
 export const STATES = ['failed', 'warning', 'passed'];
 
-/** The rows for the last check `last` (`GET /api/1/hardware/check`) and whether `admin` may restart. */
-export function itemsOf(last, admin) {
+/**
+ * The rows for the last check `last` (`GET /api/1/hardware/check`), whether
+ * `admin` may restart, and whether `shares`, that is, report.toml lets a
+ * hardware profile be sent.
+ */
+export function itemsOf(last, admin, shares = true) {
   const checks = Array.isArray(last?.checks) ? last.checks : [];
   const state = STATES.find((word) => checks.some((one) => one.result === word)) ?? null;
   return [
@@ -26,6 +31,7 @@ export function itemsOf(last, admin) {
       { key: 'restart', title: 'Restart this machine…', detail: 'It restarts a minute after you ask', href: '/hardware#power' },
       { key: 'shutdown', title: 'Shut down this machine…', detail: 'It stays off until someone turns it on', href: '/hardware#power' },
     ] : []),
+    ...(admin && shares ? [{ key: 'share', title: 'Share hardware profile', detail: 'You see every line before anything is sent', href: '/hardware#share' }] : []),
   ];
 }
 
@@ -63,8 +69,12 @@ export const providers = [{
   kind: 'hardware',
   filters: { state: STATES },
   items: async (cx) => {
-    const last = await read(cx, '/api/1/hardware/check');
-    return itemsOf(last, cx.session?.admin === true);
+    const admin = cx.session?.admin === true;
+    // One that cannot be read offers the dialog, which says why it cannot draft.
+    const [last, profiles] = await Promise.all([
+      read(cx, '/api/1/hardware/check'), admin ? cx.api.get('/api/1/hardware/profiles').catch(() => null) : null,
+    ]);
+    return itemsOf(last, admin, profiles?.enabled !== false);
   },
 }, {
   group: 'Hardware parts',

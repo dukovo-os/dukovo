@@ -676,8 +676,8 @@ fields show:
 - a *local* action that *uses* what sends data out;
 - in an app whose *sends_out* is *true*, a *"read"*, *"sensitive"* or
   *"view"* action that is not *local* and takes from a client anything but
-  an ID, a *bool*, one of a fixed set of words, a list of IDs, or a list
-  with a *maxItems* of 8 or less of these;
+  an ID, a *bool*, one of a fixed set of words, or a list with a
+  *maxItems* of 8 or less of these;
 - a command that is *scriptable* and takes what only the person can give,
   or has the label of a standard command that clients may not send;
 - a command with the label of *Revert* whose *risk* is not

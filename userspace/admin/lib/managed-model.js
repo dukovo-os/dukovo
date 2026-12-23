@@ -44,6 +44,13 @@ export const INSTALLS = Object.freeze([
   { value: 'never', label: 'Never installs', words: 'The person installs nothing for themselves.' },
 ]);
 
+/** Whether an AI client may act for the person: the values of the rule, with their words. */
+export const AI_ACTIONS = Object.freeze([
+  { value: 'allowed', label: 'Allowed', words: 'The person decides which AI clients use their apps, and what each may do.' },
+  { value: 'ask', label: 'Asks a manager first', words: 'An AI client waits for a manager\'s yes before it uses the person\'s apps.' },
+  { value: 'never', label: 'Never', words: 'No AI client uses the person\'s apps.' },
+]);
+
 /** The places a person signs in from: the values of the rule, with their words. */
 export const PLACES = Object.freeze([
   { value: 'screen', label: 'This machine', words: 'The machine\'s own screen, consoles and serial lines.' },
@@ -91,6 +98,9 @@ export const managersArg = (names) => names.join(',');
 
 /** What the installs rule `value` says. */
 export const installsWords = (value) => label(INSTALLS, value);
+
+/** What the AI actions rule `value` says. */
+export const aiActionsWords = (value) => label(AI_ACTIONS, value);
 
 /** Where the places `list` let a person sign in, in a line. */
 export function placesWords(list) {

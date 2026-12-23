@@ -22,7 +22,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 use consent::Card;
-use display::screen_link::AiRule;
+use display::screen_link::{AiRule, Behind};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
@@ -36,7 +36,7 @@ use window_protocols::consent::{
 
 use crate::cards::{Cards, Id, Owner, Place, Told};
 use crate::clients::{Peer, Serves};
-use crate::session_protocol::Sessions;
+use crate::session_protocol::{Sessions, app_of_bundle};
 use crate::shell::Shell;
 
 mod acting;
@@ -78,6 +78,22 @@ struct Question {
     theirs: u32,
 }
 
+/// The most questions of sessiond's who had an app ask that wait at once.
+/// sessiond has no more prompts than this waiting, so more are questions
+/// it gave up on.
+const WHO_MOST: usize = 32;
+
+/// A question sessiond asked that actionsd answers.
+#[derive(Debug)]
+struct Who {
+    /// windowd's number for it, which actionsd knows it by.
+    ours: u32,
+    /// sessiond's number for it.
+    theirs: u32,
+    /// What the app is called.
+    app: String,
+}
+
 /// What windowd does for actionsd.
 #[derive(Debug)]
 pub struct Consents {
@@ -93,6 +109,10 @@ pub struct Consents {
     /// The apps that are being started, and the rules asked for.
     starts: Vec<Question>,
     rules: Vec<Question>,
+    /// sessiond's questions that actionsd has, the oldest first.
+    whos: Vec<Who>,
+    /// The last number given to one of them.
+    asked_who: u32,
     /// What the clients do now.
     pub acting: Acting,
 }
@@ -139,6 +159,8 @@ impl Consents {
             allowed: None,
             starts: Vec::new(),
             rules: Vec::new(),
+            whos: Vec::new(),
+            asked_who: 0,
             acting: Acting::default(),
         }
     }
@@ -179,11 +201,6 @@ impl Consents {
         self.tell(object::TERMINAL, halves(process));
     }
 
-    /// The person wants to see the log of what clients did.
-    pub fn open_log(&self) {
-        self.tell(object::OPEN_LOG, []);
-    }
-
     /// actionsd made its object `object`: it hears how things are now, with
     /// `terminals` the ones the system started.
     fn bound(&mut self, object: ObjectId, terminals: impl Iterator<Item = u64>) {
@@ -195,9 +212,13 @@ impl Consents {
         }
     }
 
-    /// actionsd is done, or gone: every mark goes. Its cards go with their
-    /// own objects or with this, whichever is first.
-    fn unbound(&mut self) -> Vec<Asked> {
+    /// actionsd is done, or gone: every mark goes, and what sessiond asked
+    /// it is answered. Its cards go with their own objects or with this,
+    /// whichever is first.
+    fn unbound(&mut self, sessions: &mut Sessions) -> Vec<Asked> {
+        for who in std::mem::take(&mut self.whos) {
+            sessions.who_asked(who.theirs, who.app, None);
+        }
         self.object = None;
         self.allowed = None;
         self.starts.clear();
@@ -232,11 +253,11 @@ impl Consents {
                 .allowed
                 .take_if(|(whose, _)| *whose == client)
                 .is_some_and(|(_, at)| now_ns.saturating_sub(at) < FOLLOWS_NS);
-        let Worded { sheet, means, client: name } = words::worded(&card, follows);
+        let Worded { sheet, means } = words::worded(&card, follows);
         let picks = sheet.picks();
         let place = if follows { Place::Next } else { Place::InLine };
         let id = cards.ask(now_ns, Owner::Client(client), place, sheet);
-        self.asked.push(Asked { object, id, client, means, picks, name });
+        self.asked.push(Asked { object, id, client, means, picks, name: card.name });
         Ok(())
     }
 
@@ -278,6 +299,32 @@ impl Consents {
         true
     }
 
+    /// sessiond asks, as its question `theirs`, which client had the app
+    /// of the bundle `bundle` ask for an administrator's rights. With no
+    /// actionsd to know it, the answer is at once that none did.
+    pub fn who_asks(&mut self, sessions: &mut Sessions, theirs: u32, bundle: &str) {
+        let app = app_of_bundle(bundle);
+        if self.object.is_none() {
+            return sessions.who_asked(theirs, app, None);
+        }
+        if self.whos.len() >= WHO_MOST {
+            self.whos.remove(0);
+        }
+        self.asked_who = self.asked_who.wrapping_add(1);
+        let ours = self.asked_who;
+        self.whos.push(Who { ours, theirs, app });
+        // sessiond's line was checked: the ID has no NUL.
+        let bundle = CString::new(bundle).unwrap_or_default();
+        self.tell(object::WHO_ASKS, [Argument::Uint(ours), Argument::Str(Some(Box::new(bundle)))]);
+    }
+
+    /// actionsd answered the question windowd numbered `ours`.
+    fn who_asked(&mut self, sessions: &mut Sessions, ours: u32, client: Option<Behind>) {
+        let Some(at) = self.whos.iter().position(|who| who.ours == ours) else { return };
+        let who = self.whos.remove(at);
+        sessions.who_asked(who.theirs, who.app, client);
+    }
+
     /// sessiond answered the start windowd numbered `ours`: the process of
     /// the app's runner, or why there is none. Returns whether actionsd
     /// asked for it.
@@ -316,6 +363,8 @@ impl Consents {
     /// There is no sessiond to answer any more: what waits for it is
     /// answered now.
     pub fn unlinked(&mut self) {
+        // Nobody hears their answers.
+        self.whos.clear();
         for Question { theirs, .. } in std::mem::take(&mut self.starts) {
             self.tell_started(theirs, Err("The session lost its sign-in screen."));
         }
@@ -433,7 +482,7 @@ impl ObjectData<Shell> for Offer {
         object: ObjectId,
     ) {
         if shell.consents.object == Some(object) {
-            let asked = shell.consents.unbound();
+            let asked = shell.consents.unbound(&mut shell.sessions);
             shell.withdraw(asked);
         }
     }
@@ -554,9 +603,28 @@ impl Shell {
                 let args = [Argument::Uint(*serial), Argument::Uint(typed.into())];
                 self.consents.tell(object::WAS_TYPED, args);
             }
-            (object::ASK_RULE, [Argument::Uint(serial)]) => {
-                let ours = self.sessions.ask_rule();
+            (object::ASK_RULE, [Argument::Uint(serial), Argument::Str(Some(client))]) => {
+                let client = if client.is_empty() { "" } else { text_of(client)? };
+                let ours = self.sessions.ask_rule(client);
                 self.consents.rules.push(Question { ours, theirs: *serial });
+            }
+            (
+                object::WHO_ASKED,
+                [
+                    Argument::Uint(serial),
+                    Argument::Str(Some(name)),
+                    Argument::Str(Some(command)),
+                    Argument::Uint(ago),
+                ],
+            ) => {
+                let client = if name.is_empty() {
+                    None
+                } else {
+                    let (name, command) = (text_of(name)?, text_of(command)?);
+                    let (name, command) = (name.to_owned(), command.to_owned());
+                    Some(Behind { name, command, ago: *ago })
+                };
+                self.consents.who_asked(&mut self.sessions, *serial, client);
             }
             _ => {}
         }

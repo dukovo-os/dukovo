@@ -21,7 +21,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 
 use radix_abi::file::{self, LINEAGE_MAX, LineageEntry};
-use radix_abi::process::LoginKind;
+pub use radix_abi::process::LoginKind;
 
 use crate::kernel::{SYS, io_error, slot_of};
 
@@ -108,6 +108,18 @@ pub fn of(stream: impl AsFd) -> io::Result<Lineage> {
     let written = (read.written as usize).min(LINEAGE_MAX as usize);
     let entries = buffer.as_chunks::<{ LineageEntry::SIZE }>().0;
     Ok(Lineage { processes: entries[..written].iter().map(process).collect(), cut: read.cut })
+}
+
+/// The process at the other end of `stream`, a connected local socket: the
+/// one that connected, or that listened as this process did. Its number is
+/// no other process's while the machine runs.
+///
+/// # Errors
+///
+/// `ErrorKind::InvalidInput` for what is no connected local socket.
+pub fn peer(stream: impl AsFd) -> io::Result<u64> {
+    let peer = file::socket_peer(&SYS, slot_of(stream)).map_err(io_error)?;
+    Ok(peer.process)
 }
 
 /// The process `entry` tells of, as the kernel wrote it.

@@ -147,6 +147,8 @@ pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n")
 /// The programs on Rust's standard library that the boot archive holds:
 /// each one's path in it, and its package in userspace/programs.
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
+    ("system/commands/actions", "actions"),
+    ("system/commands/actionsd", "actionsd"),
     ("system/commands/consoled", "consoled"),
     ("system/commands/desktop-reader", "desktop-reader"),
     ("system/commands/dukovo-install", "dukovo-install"),
@@ -442,6 +444,11 @@ pub const THEMES_DIR: &str = "system/resources/themes";
 pub const POINTERS: &str = "userspace/programs/window-pointers/pointers";
 pub const POINTERS_DIR: &str = "system/resources/pointers";
 
+/// What actionsd(8) reads of the sealed image: `managed`, the commands of
+/// its apps that an administrator can set too.
+pub const ACTIONS: &str = "userspace/actions";
+pub const ACTIONS_DIR: &str = "system/resources/actions";
+
 /// The system's icons (section 15.5 of the DukUI design), and where in the
 /// boot archive they go: where DukUI's programs read `index.toml` and the
 /// icons it lists. `extract-icons.py` beside the folder writes them from the
@@ -702,6 +709,8 @@ pub const TEST_FEATURES: &[(&str, &str)] = &[
 /// host: what they test does not need Radix.
 pub const HOST_TESTED: &[&str] = &[
     "accounts",
+    "actions",
+    "actionsd",
     "aids",
     "audio",
     "authenticode",
@@ -967,6 +976,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;
     install_tree(ctx, POINTERS, POINTERS_DIR, &[], &mut files)?;
     install_tree(ctx, ICONS, ICONS_DIR, &[], &mut files)?;
+    install_tree(ctx, ACTIONS, ACTIONS_DIR, &[], &mut files)?;
     install_admin(ctx, &mut files)?;
     files.extend(dukovo_catalog(ctx)?);
     files.push(os_release(ctx)?);

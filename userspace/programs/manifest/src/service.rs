@@ -91,6 +91,7 @@ pub const KEYS: &[&str] = &[
     "runs-with-your-access",
     "admin.network",
     "admin.hardware",
+    "admin.hardware-read",
     "admin.time",
     "admin.firewall",
     "admin.tune",
@@ -832,7 +833,7 @@ impl Permissions {
 }
 
 /// The administration group: `admin.network`, `admin.hardware`,
-/// `admin.time`, `admin.firewall` and `admin.tune`.
+/// `admin.hardware-read`, `admin.time`, `admin.firewall` and `admin.tune`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admin {
@@ -845,6 +846,11 @@ pub struct Admin {
     /// fans, LEDs and ARGB header (ADR 0208).
     #[serde(default)]
     pub hardware: bool,
+    /// Whether it gets the platform capability to read only: the
+    /// firmware's SMBIOS tables and variables, and the fan curves (ADR
+    /// 0208). `admin.hardware` includes it.
+    #[serde(default, rename = "hardware-read")]
+    pub hardware_read: bool,
     /// Whether it gets the clock capability, which sets and slews the
     /// time of day and writes the real-time clock (ADR 0194).
     #[serde(default)]
@@ -1524,6 +1530,9 @@ runs-with-your-access = false
 admin.network = false
 # Whether it may set the machine's fans, LEDs and ARGB header.
 admin.hardware = false
+# Whether it may read the firmware's tables and variables and the fan
+# curves, and change none of them.
+admin.hardware-read = false
 # Whether it may set the time of day and the real-time clock, as timed(8)
 # does.
 admin.time = false

@@ -243,6 +243,43 @@ fn parse(text: &str, sources: &Sources) -> Screens {
     Screens { format: 1, front, cards }
 }
 
+/// A monitor as a hardware profile lists it (ADR 0750): what its EDID says
+/// of its model, and its mode, the one it prefers where it says, as a
+/// panel's own size is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Monitor {
+    pub(crate) maker: Option<String>,
+    pub(crate) product: Option<u32>,
+    pub(crate) name: Option<String>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Frames in 1000 seconds; 0 where the mode does not say.
+    pub(crate) refresh_mhz: u32,
+}
+
+/// The monitors plugged into the screens of the kernel's account `state`
+/// that say what they are and have a mode.
+pub(crate) fn monitors(state: &str) -> Vec<Monitor> {
+    let nowhere = Sources { state: PathBuf::new(), processes: PathBuf::new() };
+    let screens = parse(state, &nowhere).cards.into_iter().flat_map(|card| card.screens);
+    screens
+        .filter(|screen| screen.plugged)
+        .filter(|s| s.maker.is_some() || s.product.is_some() || s.monitor.is_some())
+        .filter_map(|screen| {
+            let first = screen.modes.first();
+            let mode = first.filter(|mode| mode.preferred).or(screen.mode.as_ref()).or(first)?;
+            Some(Monitor {
+                width: mode.width,
+                height: mode.height,
+                refresh_mhz: mode.refresh_mhz,
+                maker: screen.maker,
+                product: screen.product,
+                name: screen.monitor,
+            })
+        })
+        .collect()
+}
+
 /// How many screens of the kernel's account `state` have a monitor
 /// plugged in, or `None` if it has no card: for `hardware show`.
 pub(crate) fn plugged_in(state: &str) -> Option<u32> {

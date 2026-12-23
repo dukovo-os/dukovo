@@ -5,7 +5,7 @@ report.toml(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-report.toml - where problem reports are sent
+report.toml - where problem reports and hardware profiles are sent
 
 # SYNOPSIS
 
@@ -15,7 +15,8 @@ _/system/settings/report.toml_
 
 *reportd*(8) sends the problem reports that people approve to a reports
 server, and encrypts the ones for the security team to the keys of that
-team (ADR 0531). This file names the server, the authorities that signed
+team (ADR 0531). It sends the hardware profiles that administrators
+approve to the same server (ADR 0750). This file names the server, the authorities that signed
 its certificate when the system does not know them, and the file of those
 keys. The file is TOML. The system works without it: reports go to the
 project's server.
@@ -29,6 +30,7 @@ leave the default.
 server = "https://reports.example.org:8443"
 ca = ["/system/settings/ssl/reports-ca.pem"]
 security-recipients = "/system/settings/report-security.txt"
+profiles = false
 ```
 
 The file holds no secret: a report is not signed, and has no account. It
@@ -65,6 +67,19 @@ company's, or to a staging server that tests the reports of a build.
 	or holds no key makes *report --security* refuse and say to write to
 	security@dukovo.org instead (*RPT-103*).
 
+*profiles =* _true or false_
+	Whether an administrator may send a list of this machine's parts to
+	the server, a hardware profile (*hardware share*, *hardware*(8)).
+	The default is *true*: one is sent only by a person who read it. A
+	value that is neither, or a file that cannot be read or has a mistake
+	that hides what it says, counts as *false*.
+	*false* takes the offer off the web console and refuses to draft or
+	send one (*RPT-107*); a profile that waits is kept until its 30 days
+	have passed, and those sent can still be read and deleted, but one
+	whose try got no answer cannot, as that takes sending it again. A server
+	that takes no profiles, as one of an organization's own may, answers
+	so, and the person is told (*RPT-106*).
+
 # FILES
 
 _/system/settings/report.toml_
@@ -75,5 +90,5 @@ _/system/resources/report/security-recipients.txt_
 
 # SEE ALSO
 
-*reportd*(8), *report*(1), *service*(8), *dukovo-certificates*(7),
+*reportd*(8), *report*(1), *hardware*(8), *service*(8), *dukovo-certificates*(7),
 *dukovo-privacy*(7)

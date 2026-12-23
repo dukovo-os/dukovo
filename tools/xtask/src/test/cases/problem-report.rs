@@ -294,13 +294,24 @@ impl Host {
         Ok(host)
     }
 
-    fn reports(&self) -> PathBuf {
+    /// The folder the staging server keeps what it is sent in.
+    pub(super) fn reports(&self) -> PathBuf {
         self.dir.join("reports")
+    }
+
+    /// Gives the machine one more file to fetch.
+    pub(super) fn put_file(&self, name: &str, text: &str) -> Result<(), String> {
+        fs::write(self.dir.join("web").join(name), text).map_err(|err| format!("{name}: {err}"))
     }
 
     /// Runs the staging server, which keeps its reports and their numbers
     /// from one run to the next, and waits until it says it listens.
     pub(super) fn start_server(&mut self) -> Result<(), String> {
+        self.start_server_with(&[])
+    }
+
+    /// [`Host::start_server`], with more of the server's options.
+    pub(super) fn start_server_with(&mut self, options: &[&str]) -> Result<(), String> {
         let log = self.dir.join("server.log");
         let before = ready_lines(&log);
         let output = fs::OpenOptions::new()
@@ -316,6 +327,7 @@ impl Host {
             .arg(self.dir.join("server.key"))
             .arg("--dir")
             .arg(self.reports())
+            .args(options)
             .stdin(Stdio::null())
             .stdout(output.try_clone().map_err(|err| err.to_string())?)
             .stderr(output)
@@ -431,7 +443,7 @@ pub(super) fn report(vm: &mut Vm, args: &str, answers: [&str; 3], key: Option<&s
 /// The 64 hexadecimal digits that follow `label ` on the screen, as `echo
 /// "label $(sha256sum FILE | cut -c1-64)"` shows them: the command line the
 /// shell echoes holds no such digits.
-fn hash_after(vm: &mut Vm, label: &str) -> Result<String, String> {
+pub(super) fn hash_after(vm: &mut Vm, label: &str) -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let screen = vm.screen()?;

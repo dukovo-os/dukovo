@@ -8,17 +8,17 @@
 # pages are under the GPL or the GFDL, and Dukovo takes them under the
 # GPL.
 name = "nano"
-version = "9.2"
+version = "9.4"
 summary = "the text editor"
 license = "GPL-3.0-or-later"
 homepage = "https://www.nano-editor.org/"
 depends = ["mlibc", "ncurses"]
 
 [source]
-url = "https://www.nano-editor.org/dist/v9/nano-9.2.tar.xz"
-sha256 = "05ecb99247b782e8a5b3a25ed4101dd034b0236902f7449bc9795b717642f7e9"
-mirrors = ["https://archive.ubuntu.com/ubuntu/pool/main/n/nano/nano_9.2.orig.tar.xz"]
+url = "https://www.nano-editor.org/dist/v9/nano-9.4.tar.xz"
+sha256 = "f3b688f50d7458cd6cfcea1200a8dad7405fe92da7036200eb7ecf42480c99be"
+mirrors = ["https://mirrors.kernel.org/gnu/nano/nano-9.4.tar.xz"]
 
 [upstream]
 git = "https://git.savannah.gnu.org/git/nano.git"
-tag = "v9.2"
+tag = "v9.4"

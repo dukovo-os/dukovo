@@ -404,6 +404,7 @@ consoles userspace/programs/systools/src/xxd.rs
 consent-cards userspace/programs/consent/ userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/window-protocols/ userspace/programs/window-frame/
 consent-cards userspace/programs/sessiond/ userspace/programs/screen-loan/ userspace/programs/display/src/screen_link.rs userspace/programs/terminal/ userspace/programs/nukesh/src/typed.rs
 consent-cards userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/systools/src/signin.rs
+consent-cards userspace/actions/ userspace/programs/actionsd/ userspace/programs/actions/
 consent-cards userspace/programs/sysapi/src/lineage.rs kernel/radix/src/user/posix/lineage.rs kernel/radix/src/fs/socket.rs
 containers-checkpoint kernel/radix/src/user/checkpoint/ kernel/lib/checkpoint/ kernel/radix/src/user/memory/ kernel/radix/src/user/linux/
 containers-checkpoint kernel/radix/src/fs/ kernel/radix/src/net/ kernel/radix/src/domains.rs kernel/sched/
@@ -676,6 +677,11 @@ dukovo-check userspace/programs/systools/src/elevate.rs userspace/programs/systo
 dukovo-check userspace/programs/systools/src/snap.rs userspace/programs/systools/src/alerts/command.rs
 dukovo-check userspace/programs/systools/src/timed.rs userspace/programs/systools/src/sysupdate/checked.rs
 dukovo-check userspace/programs/sshd/
+dukui-actions userspace/programs/actionsd/ userspace/programs/actions/ userspace/programs/dukui/dukui-actions-protocol/ userspace/actions/
+dukui-actions userspace/programs/consent/ userspace/programs/mcp/ userspace/programs/manifest/ userspace/programs/window-test/
+dukui-actions userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/nukesh/src/typed.rs
+dukui-actions userspace/programs/sessiond/ userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+dukui-actions userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/
 dukui-window userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-window kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -799,6 +805,14 @@ hardware-check userspace/programs/systools/src/priority.rs userspace/programs/sy
 hardware-check userspace/programs/systools/src/sensors.rs userspace/programs/systools/src/elevate.rs
 hardware-check userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 hardware-check abi/block.ridl kernel/fs/block/ kernel/radix/src/fs/disk/ahci.rs kernel/radix/src/fs/disk/mod.rs
+hardware-profile userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
+hardware-profile userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/
+hardware-profile userspace/programs/systools/src/reports.rs userspace/programs/systools/src/reports/
+hardware-profile userspace/programs/systools/src/hwinfo.rs userspace/programs/systools/src/admin_about.rs
+hardware-profile userspace/programs/systools/src/lsusb.rs userspace/programs/systools/src/lscpu.rs
+hardware-profile userspace/defaults/spark/services/reportd.toml
+hardware-profile kernel/radix/src/fs/sysfs.rs kernel/radix/src/fs/sysfs/ kernel/radix/src/fs/disk/ kernel/radix/src/usb/
+hardware-profile tools/xtask/src/test/cases/problem-report.rs
 hardware-screens userspace/programs/screen-check/ userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
 hardware-screens userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/inputd/ userspace/programs/display/
 hardware-screens userspace/programs/input/ userspace/programs/keymap/ userspace/programs/systools/src/elevate.rs

@@ -167,7 +167,10 @@ pub fn bind(function: &Function) {
     let address = function.address();
     match try_bind(function) {
         Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
-        Err(why) => warn!("Input: could not set up the virtio input device at {address}: {why}"),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, "radix-virtio", &why);
+            warn!("Input: could not set up the virtio input device at {address}: {why}");
+        }
     }
 }
 

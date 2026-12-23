@@ -5,8 +5,9 @@
 //! kernel found, each with what it is to the system, the driver that took
 //! it where the system can tell, its state and where it is.
 //!
-//! The driver of a PCI function is the one its `driver` link names, and a
-//! function with no link has none. A network card's link state is told by
+//! The driver of a PCI function is the one its `driver` link names. A
+//! function with no link has none, and where a driver knows it and could not
+//! set it up its `bind_error` says why. A network card's link state is told by
 //! `class/net/*/card`, a USB controller's by its root hubs' serial number,
 //! and a USB interface has a link to the driver that took it, or has none.
 //! Where each function sits, its NUMA node and whether its link runs at what
@@ -17,8 +18,8 @@
 //! `sd` disks are a SATA controller's only when it is the only one and no
 //! USB interface is taken by a mass storage driver.
 //!
-//! Bridges and hubs work and need nothing, so they are `hidden`: the
-//! page folds them.
+//! Bridges, hubs and the chipset's functions that take no driver work and
+//! need nothing, so they are `hidden`: the page folds them.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::admin_about;
 use crate::lspci::{self, Function, Ids, vendor_device};
 use crate::lsusb::{self, Device as UsbDevice, RootHub};
 
@@ -40,6 +42,8 @@ const NET: &str = "/kernel/class/net";
 const AHCI: &str = "radix-ahci";
 const NVME: &str = "radix-nvme";
 const MEGARAID: &str = "radix-megaraid";
+/// The kernel's word for a display whose screen the firmware set up.
+const FIRMWARE_SCREEN: &str = "simple-framebuffer";
 
 /// A PCI function's base class and subclass for a USB controller, and
 /// the base classes of the rest.
@@ -50,6 +54,10 @@ const DISPLAY: u8 = 0x03;
 const BRIDGE: u8 = 0x06;
 /// A USB interface's class for a hub.
 const HUB: u8 = 0x09;
+/// The classes of USB interfaces a device works without a driver for: a
+/// keyboard's second one for its extra keys, and those that are the maker's
+/// own or for loading firmware, of which nothing says what they are.
+const SPARE: [u8; 3] = [0x03, 0xfe, 0xff];
 
 /// Where each source is, so that tests can read their own.
 pub(crate) struct Sources {
@@ -66,15 +74,20 @@ pub(crate) struct Sources {
 impl Sources {
     /// Where the system keeps them.
     pub(crate) fn system() -> Sources {
+        Sources::of(&admin_about::Sources::machine())
+    }
+
+    /// Where `machine` keeps them.
+    pub(crate) fn of(machine: &admin_about::Sources) -> Sources {
         Sources {
-            pci: PathBuf::from(lspci::DEVICES),
-            usb: PathBuf::from(lsusb::DEVICES),
-            net: PathBuf::from(NET),
-            blocks: PathBuf::from(BLOCKS),
-            pci_ids: PathBuf::from(lspci::IDS),
-            usb_ids: PathBuf::from(lsusb::IDS),
-            slots: PathBuf::from("/kernel/firmware/slots"),
-            raid: PathBuf::from(crate::raid::ROOT),
+            pci: machine.at(lspci::DEVICES),
+            usb: machine.at(lsusb::DEVICES),
+            net: machine.at(NET),
+            blocks: machine.at(BLOCKS),
+            pci_ids: machine.at(lspci::IDS),
+            usb_ids: machine.at(lsusb::IDS),
+            slots: machine.at("/kernel/firmware/slots"),
+            raid: machine.at(crate::raid::ROOT),
         }
     }
 }
@@ -100,16 +113,23 @@ enum Group {
 
 /// How a device is doing, where that can be told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-enum State {
+pub(crate) enum State {
     /// Its driver took it, and it is in use.
     #[serde(rename = "working")]
     Working,
     /// A network card whose link is down.
     #[serde(rename = "no-link")]
     NoLink,
-    /// The system knows no driver took it: a USB interface with none.
+    /// No driver took it.
     #[serde(rename = "no-driver")]
     NoDriver,
+    /// A driver knows it and could not set it up.
+    #[serde(rename = "failed")]
+    Failed,
+    /// A display whose screen shows as the firmware set it up, with no
+    /// driver of its own.
+    #[serde(rename = "basic")]
+    Basic,
 }
 
 /// A PCI function or a USB device.
@@ -133,6 +153,9 @@ struct Device {
     /// told", true with a null driver is "none took it".
     driver_told: bool,
     state: Option<State>,
+    /// Why its driver could not set it up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     /// Its address: `PCI 0000:03:00.0`, `USB 1-3.2`.
     #[serde(rename = "where")]
     address: String,
@@ -143,7 +166,7 @@ struct Device {
     link: Option<Link>,
     /// The version of its firmware, where it says.
     firmware: Option<String>,
-    /// Whether the page folds it away: bridges and hubs.
+    /// Whether the page folds it away: what works and needs nothing.
     hidden: bool,
     /// What the kernel counted of its PCIe errors and whether it stopped
     /// it; only on a PCI function that has error counts or has failed.
@@ -277,12 +300,6 @@ pub(crate) fn pci_name(f: &Function, names: &lspci::Names) -> String {
     vendor_device(vendor, device, (f.vendor, f.device), Ids::Names)
 }
 
-/// The driver the function in `dir` has a link to.
-fn driver_of(dir: &Path) -> Option<String> {
-    let link = fs::read_link(dir.join("driver")).ok()?;
-    Some(link.file_name()?.to_string_lossy().into_owned())
-}
-
 /// The firmware's version of the NVMe disk or the network card in `system`,
 /// or of the one RAID controller, where the kernel says it.
 fn firmware_of(
@@ -311,8 +328,20 @@ fn firmware_of(
     }
 }
 
+/// Whether a function of `class` works without a driver: a bridge, an
+/// IOMMU, which the kernel sets up as it starts, the interrupt controllers,
+/// timers and the like of a chipset, but its SD card reader (08 05), and
+/// what counts or measures for whoever asks.
+fn needs_no_driver(class: (u8, u8)) -> bool {
+    match class {
+        (0x08, subclass) => subclass != 0x05,
+        (BRIDGE | 0x13, _) | (0x11, 0x01) => true,
+        _ => false,
+    }
+}
+
 /// The device a PCI function is.
-fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<String>) -> Device {
+fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
     let address = f.address();
     let class = (f.base_class(), f.subclass());
     let group = match class {
@@ -328,23 +357,40 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<
         ids: format!("{:04x}:{:04x}", f.vendor, f.device),
         class: names.class(f).map(str::to_string),
         system: Vec::new(),
-        driver,
+        driver: f.driver.clone(),
         driver_told: true,
         state: None,
+        error: None,
         address: format!("PCI {address}"),
         place: None,
         node: None,
         link: None,
         firmware: None,
-        hidden: f.base_class() == BRIDGE,
+        hidden: f.base_class() == BRIDGE || f.driver.is_none() && needs_no_driver(class),
         pcie_errors: None,
+    };
+    if let Some(failure) = &f.bind_error {
+        let (driver, why) = failure.split_once(": ").unwrap_or((failure, ""));
+        found.driver = Some(driver.to_string());
+        found.state = Some(State::Failed);
+        found.error = Some(why.to_string()).filter(|why| !why.is_empty());
+        found.hidden = false;
+        return found;
+    }
+    // One that needs no driver and has none has no state.
+    found.state = match found.driver.as_deref() {
+        Some(FIRMWARE_SCREEN) => Some(State::Basic),
+        Some(_) => Some(State::Working),
+        None => (!found.hidden).then_some(State::NoDriver),
     };
     let disks_of = |prefix: &str| {
         known.disks.iter().filter(|disk| disk.starts_with(prefix)).cloned().collect()
     };
     if group == Group::Network {
         if let Some(card) = known.cards.iter().find(|card| card.bus.as_deref() == Some(&address)) {
-            found.state = Some(if card.link_down { State::NoLink } else { State::Working });
+            if card.link_down {
+                found.state = Some(State::NoLink);
+            }
             found.system = vec![card.name.clone()];
         }
     } else if found.driver.as_deref() == Some(AHCI) && known.ahci == 1 && !known.usb_disks {
@@ -354,9 +400,6 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<
     } else if group == Group::Usb {
         let roots = known.roots.iter().filter(|r| r.controller.as_deref() == Some(&address));
         found.system = roots.map(|root| format!("usb{}", root.bus)).collect();
-    }
-    if found.state.is_none() && found.driver.is_some() && !found.system.is_empty() {
-        found.state = Some(State::Working);
     }
     found
 }
@@ -379,6 +422,13 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
             drivers.push(driver);
         }
     }
+    // A camera whose microphone alone has a driver has none.
+    let whole = d.interfaces.iter().all(|interface| {
+        let class = interface.class;
+        SPARE.contains(&class)
+            || d.interfaces.iter().any(|other| other.class == class && other.driver.is_some())
+    });
+    let working = whole && !drivers.is_empty();
     let ports: Vec<String> = d.ports.iter().map(u8::to_string).collect();
     Device {
         group: Group::Usb,
@@ -392,7 +442,8 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
         system: Vec::new(),
         driver: (!drivers.is_empty()).then(|| drivers.join(", ")),
         driver_told: true,
-        state: Some(if drivers.is_empty() { State::NoDriver } else { State::Working }),
+        state: Some(if working { State::Working } else { State::NoDriver }),
+        error: None,
         address: format!("USB {}-{}", d.bus, ports.join(".")),
         place: None,
         node: None,
@@ -403,17 +454,24 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
     }
 }
 
-/// What the machine's devices are, read from `sources`.
-pub(crate) fn gather(sources: &Sources) -> Devices {
+/// The PCI functions and USB devices the kernel lists, what the databases
+/// call them, and what else is known of the machine.
+struct Lists {
+    functions: Vec<Function>,
+    pci_names: lspci::Names,
+    usb: Vec<UsbDevice>,
+    usb_names: lsusb::Names,
+    known: Known,
+}
+
+fn read(sources: &Sources) -> Lists {
     let functions = lspci::functions(&sources.pci).unwrap_or_default();
     let (roots, usb) = lsusb::read_devices(&sources.usb).unwrap_or_default();
     let pci_names =
         lspci::Names::read(&fs::read_to_string(&sources.pci_ids).unwrap_or_default(), &functions);
     let usb_names =
         lsusb::Names::read(&fs::read_to_string(&sources.usb_ids).unwrap_or_default(), &usb);
-    let drivers: Vec<Option<String>> =
-        functions.iter().map(|f| driver_of(&sources.pci.join(f.address()))).collect();
-    let count = |name: &str| drivers.iter().filter(|d| d.as_deref() == Some(name)).count();
+    let count = |name| functions.iter().filter(|f| f.driver.as_deref() == Some(name)).count();
     let known = Known {
         cards: cards(&sources.net),
         disks: disks(&sources.blocks),
@@ -426,20 +484,111 @@ pub(crate) fn gather(sources: &Sources) -> Devices {
             .any(|interface| matches!(interface.driver.as_deref(), Some("usb-storage" | "uas"))),
         roots,
     };
+    Lists { functions, pci_names, usb, usb_names, known }
+}
+
+/// The bus a [`Part`] is on, with what a profile says of a device there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bus {
+    Pci {
+        /// The vendor and device of the card or machine it is part of.
+        subsystem: Option<(u16, u16)>,
+        class: (u8, u8),
+    },
+    Usb {
+        /// Its class, and its interfaces' where they have their own.
+        classes: Vec<u8>,
+        /// Whether it can be unplugged, by itself or with a hub it is on,
+        /// where its port and those of its hubs say.
+        removable: Option<bool>,
+    },
+}
+
+/// A PCI function or a USB device as a hardware profile lists it (ADR
+/// 0750): the driver and the state are those `hardware devices` says, and
+/// there is no address, no serial number and no name of an interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub(crate) bus: Bus,
+    pub(crate) vendor: u16,
+    pub(crate) device: u16,
+    pub(crate) driver: Option<String>,
+    /// None for one without a driver that needs none, as a bridge.
+    pub(crate) state: Option<State>,
+    /// What it is called, what kind of thing it is, and why its driver
+    /// could not set it up: for the person who reads the profile, and not
+    /// part of it.
+    pub(crate) name: String,
+    pub(crate) class: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+/// Whether `device` can be unplugged from the machine: it can if it or a
+/// hub of `all` it is on can, and it cannot if each says so.
+fn unplugs(device: &UsbDevice, all: &[UsbDevice]) -> Option<bool> {
+    let way = all
+        .iter()
+        .filter(|d| d.bus == device.bus && device.ports.starts_with(&d.ports))
+        .map(|d| d.removable)
+        .collect::<Vec<_>>();
+    if way.contains(&Some(true)) {
+        return Some(true);
+    }
+    (way.len() == device.ports.len() && !way.contains(&None)).then_some(false)
+}
+
+/// The PCI functions and USB devices of `sources`, without the root hubs,
+/// which are their controllers' own.
+pub(crate) fn parts(sources: &Sources) -> Vec<Part> {
+    let lists = read(sources);
+    let part = |bus, vendor, device, driver, shown: Device| Part {
+        bus,
+        vendor,
+        device,
+        driver,
+        state: shown.state,
+        name: shown.name,
+        class: shown.class,
+        error: shown.error,
+    };
+    let pci = lists.functions.iter().map(|f| {
+        let shown = pci_device(f, &lists.pci_names, &lists.known);
+        let bus = Bus::Pci { subsystem: f.subsystem, class: (f.base_class(), f.subclass()) };
+        part(bus, f.vendor, f.device, shown.driver.clone(), shown)
+    });
+    let usb = lists.usb.iter().map(|d| {
+        let own = Some(d.class).filter(|&class| class != 0);
+        let classes = own.into_iter().chain(d.interfaces.iter().map(|i| i.class)).collect();
+        let bus = Bus::Usb { classes, removable: unplugs(d, &lists.usb) };
+        let shown = usb_device(d, &lists.usb_names);
+        // The first interface's driver stands for a device of several.
+        let driver = d
+            .interfaces
+            .iter()
+            .find_map(|interface| interface.driver.clone())
+            .filter(|_| shown.state != Some(State::NoDriver));
+        part(bus, d.vendor, d.product, driver, shown)
+    });
+    pci.chain(usb).collect()
+}
+
+/// What the machine's devices are, read from `sources`.
+pub(crate) fn gather(sources: &Sources) -> Devices {
+    let Lists { functions, pci_names, usb, usb_names, known } = read(sources);
     let places = Places::read(&sources.pci, &sources.slots);
     let mut devices: Vec<Device> = functions
         .iter()
-        .zip(&drivers)
-        .map(|(f, driver)| {
+        .map(|f| {
             let address = f.address();
             let dir = sources.pci.join(&address);
-            let mut device = pci_device(f, &pci_names, &known, driver.clone());
+            let mut device = pci_device(f, &pci_names, &known);
             device.place = places.place(&address);
             device.link = places.link(&address);
             device.node = fs::read_to_string(dir.join("numa_node"))
                 .ok()
                 .and_then(|node| node.trim().parse().ok());
-            device.firmware = driver
+            device.firmware = f
+                .driver
                 .as_deref()
                 .and_then(|driver| firmware_of(sources, driver, &device.system, &known));
             device.pcie_errors = pcie_errors(&dir);
@@ -466,7 +615,7 @@ impl Devices {
     }
 
     /// The text a terminal shows: each group, a line for each device in
-    /// it, then how many bridges and hubs are left out.
+    /// it, then how many that need nothing are left out.
     pub(crate) fn text(&self) -> String {
         let groups = [
             (Group::Network, "Network"),
@@ -494,13 +643,29 @@ impl Devices {
         if hidden > 0 {
             let _ = write!(
                 text,
-                "\n{hidden} bridges and hubs that work and need nothing are not listed.\n"
+                "\n{hidden} bridges, hubs and parts of the chipset that work and need nothing are \
+                 not listed.\n"
             );
         }
         if text.is_empty() {
             return "The kernel found no device.\n".to_string();
         }
         text
+    }
+
+    /// What follows the text on a machine with a device that no driver
+    /// took: where to tell the developers which (ADR 0750).
+    pub(crate) fn share_line(&self) -> Option<String> {
+        let count = self.devices.iter().filter(|d| d.state == Some(State::NoDriver)).count();
+        let (devices, which) = match count {
+            0 => return None,
+            1 => ("device has", "one"),
+            _ => ("devices have", "ones"),
+        };
+        Some(format!(
+            "{count} {devices} no driver. \"hardware share\" tells the Dukovo developers which \
+             {which}, and shows every line first."
+        ))
     }
 }
 
@@ -516,15 +681,20 @@ impl Device {
         let state = match self.state {
             Some(State::Working) => ", working",
             Some(State::NoLink) => ", no link",
+            Some(State::Failed) => ", failed",
+            Some(State::Basic) => ", the screen as the firmware set it up",
+            // A USB device with a driver for one thing it is alone.
+            Some(State::NoDriver) if self.driver.is_some() => ", none for the rest of it",
             Some(State::NoDriver) | None => "",
         };
+        let why = self.error.as_ref().map_or_else(String::new, |why| format!(" ({why})"));
         let system = if self.system.is_empty() {
             String::new()
         } else {
             format!(" as {}", self.system.join(", "))
         };
         let mut line =
-            format!("{} ({}){system}: {driver}{state}; {}", self.name, self.ids, self.address);
+            format!("{} ({}){system}: {driver}{state}{why}; {}", self.name, self.ids, self.address);
         if let Some(place) = &self.place {
             let _ = write!(line, ", {place}");
         }
@@ -664,11 +834,17 @@ mod tests {
             self.put(&format!("net/{name}/operstate"), &format!("{state}\n"));
         }
 
+        /// A USB device, with the next number, as the kernel numbers them:
+        /// devices are listed by it, and a folder's entries have no order.
         fn usb_device(&self, name: &str, ids: (u16, u16), hub_ports: u8, product: &str) {
             let bus: u8 = name.split('-').next().unwrap().parse().unwrap();
+            let is_device =
+                |entry: &fs::DirEntry| !entry.file_name().to_string_lossy().contains(':');
+            let before = fs::read_dir(self.root.join("usb"))
+                .map_or(0, |entries| entries.flatten().filter(is_device).count());
             self.put(&format!("usb/{name}/idVendor"), &format!("{:04x}\n", ids.0));
             self.put(&format!("usb/{name}/idProduct"), &format!("{:04x}\n", ids.1));
-            self.put(&format!("usb/{name}/devnum"), &format!("{}\n", 2 + hub_ports));
+            self.put(&format!("usb/{name}/devnum"), &format!("{}\n", 2 + before));
             self.put(&format!("usb/{name}/busnum"), &format!("{bus}\n"));
             self.put(&format!("usb/{name}/maxchild"), &format!("{hub_ports}\n"));
             self.put(&format!("usb/{name}/speed"), "480\n");
@@ -677,14 +853,19 @@ mod tests {
 
         /// An interface of a USB device, taken by `driver` or by none.
         fn interface(&self, device: &str, class: u8, driver: Option<&str>) {
-            let name = format!("{device}:1.0");
-            self.put(&format!("usb/{name}/bInterfaceNumber"), "00\n");
+            self.interface_as(&format!("{device}:1.0"), class, driver);
+        }
+
+        /// The same for the interface `name`, `1-3:1.2`.
+        fn interface_as(&self, name: &str, class: u8, driver: Option<&str>) {
+            let number = name.rsplit('.').next().unwrap();
+            self.put(&format!("usb/{name}/bInterfaceNumber"), &format!("0{number}\n"));
             self.put(&format!("usb/{name}/bInterfaceClass"), &format!("{class:02x}\n"));
             if let Some(driver) = driver {
                 self.put(&format!("usbdrivers/{driver}/.keep"), "");
                 std::os::unix::fs::symlink(
                     self.root.join("usbdrivers").join(driver),
-                    self.root.join("usb").join(&name).join("driver"),
+                    self.root.join("usb").join(name).join("driver"),
                 )
                 .unwrap();
             }
@@ -845,7 +1026,7 @@ mod tests {
         let unknown = by_place(&value, "PCI 0000:05:00.0");
         assert_eq!(unknown["driver"], Value::Null);
         assert_eq!(unknown["driver_told"], json!(true));
-        assert_eq!(unknown["state"], Value::Null);
+        assert_eq!(unknown["state"], json!("no-driver"));
         assert_eq!(unknown["name"], json!("Device 10ec:8168"));
         assert_eq!(unknown["system"], json!([]));
     }
@@ -899,7 +1080,7 @@ mod tests {
             assert_eq!(controller["driver"], json!("radix-ahci"));
             assert_eq!(
                 (controller["system"].clone(), controller["state"].clone()),
-                (json!([]), Value::Null)
+                (json!([]), json!("working"))
             );
         }
         // One, but a USB stick is named `sd` too.
@@ -929,9 +1110,142 @@ mod tests {
         assert_eq!(controller["state"], json!("working"));
         // A bridge is hidden, with no driver.
         let bridge = by_place(&value, "PCI 0000:00:1d.0");
+        assert_eq!((bridge["hidden"].clone(), bridge["state"].clone()), (json!(true), Value::Null));
+    }
+
+    #[test]
+    fn a_failed_driver_says_why_and_the_firmwares_screen_is_basic() {
+        let machine = Machine::new("bind-error");
+        machine.function("0000:00:17.0", 0x8086, 0xa102, 0x010601);
+        machine.function("0000:00:02.0", 0x8086, 0x1912, 0x030000);
+        let why = "radix-ahci: it did not reset: 0x80";
+        machine.put("pci/0000:00:17.0/bind_error", &format!("{why}\n"));
+        machine.bind("0000:00:02.0", "simple-framebuffer");
+        let value = found(&machine);
+        let controller = by_place(&value, "PCI 0000:00:17.0");
+        assert_eq!(controller["driver"], json!("radix-ahci"));
+        assert_eq!(controller["state"], json!("failed"));
+        assert_eq!(controller["error"], json!("it did not reset: 0x80"));
+        let display = by_place(&value, "PCI 0000:00:02.0");
+        assert_eq!(display["state"], json!("basic"));
+        assert_eq!(display.get("error"), None);
+        let text = gather(&machine.sources()).text();
+        assert!(
+            text.contains(": driver radix-ahci, failed (it did not reset: 0x80); PCI"),
+            "{text}"
+        );
+    }
+
+    /// An IOMMU, a chipset's timer, its counters and its instrumentation
+    /// are none of the devices that miss a driver; its SD card reader is.
+    #[test]
+    fn a_function_that_needs_no_driver_has_no_state() {
+        let machine = Machine::new("chipset");
+        for (n, class) in [0x08_0600, 0x08_0200, 0x08_8000, 0x11_0100, 0x13_0000].iter().enumerate()
+        {
+            let address = format!("0000:00:{n:02x}.0");
+            machine.function(&address, 0x1022, 0x1481, *class);
+            let value = found(&machine);
+            let device = by_place(&value, &format!("PCI {address}"));
+            assert_eq!((&device["state"], &device["hidden"]), (&Value::Null, &json!(true)));
+        }
+        assert_eq!(gather(&machine.sources()).share_line(), None);
+        machine.function("0000:01:00.0", 0x1022, 0x7906, 0x08_0501);
+        // One that failed is not folded away, whatever it is.
+        machine.function("0000:01:00.1", 0x1022, 0x1481, 0x08_0600);
+        machine.put("pci/0000:01:00.1/bind_error", "radix-iommu: it did not start\n");
+        let value = found(&machine);
+        for (place, state) in [("PCI 0000:01:00.0", "no-driver"), ("PCI 0000:01:00.1", "failed")] {
+            let device = by_place(&value, place);
+            assert_eq!((&device["state"], &device["hidden"]), (&json!(state), &json!(false)));
+        }
+    }
+
+    #[test]
+    fn a_camera_whose_microphone_alone_has_a_driver_has_none() {
+        let machine = Machine::new("camera");
+        machine.usb_device("1-1", (0x046d, 0x0825), 0, "Webcam C270");
+        for (name, class, driver) in [
+            ("1-1:1.0", 0x0e, None),
+            ("1-1:1.1", 0x0e, None),
+            ("1-1:1.2", 0x01, Some("usb-audio")),
+            ("1-1:1.3", 0x01, None),
+        ] {
+            machine.interface_as(name, class, driver);
+        }
+        // A keyboard whose extra keys nothing took works, as does one whose
+        // interface is the maker's own.
+        machine.usb_device("1-2", (0x046d, 0xc31c), 0, "Keyboard K120");
+        machine.interface_as("1-2:1.0", 0x03, Some("usbhid"));
+        machine.interface_as("1-2:1.1", 0x03, None);
+        machine.interface_as("1-2:1.2", 0xff, None);
+        let devices = gather(&machine.sources());
+        let value: Value = serde_json::from_str(&devices.json().unwrap()).unwrap();
+        assert_eq!(by_place(&value, "USB 1-1")["state"], json!("no-driver"));
+        assert_eq!(by_place(&value, "USB 1-1")["driver"], json!("usb-audio"));
+        assert_eq!(by_place(&value, "USB 1-2")["state"], json!("working"));
+        let text = devices.text();
+        assert!(text.contains(": driver usb-audio, none for the rest of it; USB 1-1\n"), "{text}");
+        // A profile says that it has none.
+        let drivers: Vec<_> = parts(&machine.sources()).into_iter().map(|p| p.driver).collect();
+        assert_eq!(drivers, [None, Some("usbhid".to_string())]);
+    }
+
+    #[test]
+    fn what_is_on_a_hub_that_can_be_unplugged_can_be_too() {
+        let machine = Machine::new("unplugs");
+        let removable = |name: &str, hub_ports: u8, says: &str| {
+            machine.usb_device(name, (0x05e3, 0x0608), hub_ports, name);
+            machine.put(&format!("usb/{name}/removable"), &format!("{says}\n"));
+        };
+        // The board's own hub, a dock, and a port that does not say.
+        removable("1-1", 4, "fixed");
+        removable("1-1.1", 0, "fixed");
+        removable("1-1.2", 0, "removable");
+        removable("1-1.3", 0, "unknown");
+        removable("1-2", 4, "removable");
+        removable("1-2.4", 4, "fixed");
+        removable("1-2.4.1", 0, "unknown");
+        removable("1-3", 4, "unknown");
+        removable("1-3.1", 0, "fixed");
+        // One that is on no hub the kernel lists.
+        removable("2-1.1", 0, "fixed");
+        let (_, usb) = lsusb::read_devices(&machine.sources().usb).unwrap();
+        for (ports, unplugged) in [
+            ((1, &[1][..]), Some(false)),
+            ((1, &[1, 1]), Some(false)),
+            ((1, &[1, 2]), Some(true)),
+            ((1, &[1, 3]), None),
+            ((1, &[2]), Some(true)),
+            ((1, &[2, 4]), Some(true)),
+            ((1, &[2, 4, 1]), Some(true)),
+            ((1, &[3]), None),
+            ((1, &[3, 1]), None),
+            ((2, &[1, 1]), None),
+        ] {
+            let device = usb.iter().find(|d| (d.bus, d.ports.as_slice()) == ports).unwrap();
+            assert_eq!(unplugs(device, &usb), unplugged, "{ports:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_without_a_driver_is_followed_by_where_to_tell_of_it() {
+        let machine = Machine::new("share");
+        let line = |machine: &Machine| gather(&machine.sources()).share_line();
+        machine.function("0000:00:1d.0", 0x8086, 0xa110, 0x060400);
+        assert_eq!(line(&machine), None);
+        machine.function("0000:05:00.0", 0x10ec, 0x8168, 0x020000);
         assert_eq!(
-            (bridge["hidden"].clone(), bridge["driver_told"].clone()),
-            (json!(true), json!(true))
+            line(&machine).unwrap(),
+            "1 device has no driver. \"hardware share\" tells the Dukovo developers which one, \
+             and shows every line first."
+        );
+        machine.usb_device("1-2", (0x1234, 0x0001), 0, "Strange Gadget");
+        machine.interface("1-2", 0xff, None);
+        assert_eq!(
+            line(&machine).unwrap(),
+            "2 devices have no driver. \"hardware share\" tells the Dukovo developers which \
+             ones, and shows every line first."
         );
     }
 
@@ -987,7 +1301,10 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.ends_with("\n1 bridges and hubs that work and need nothing are not listed.\n"),
+            text.ends_with(
+                "\n1 bridges, hubs and parts of the chipset that work and need nothing are not \
+                 listed.\n"
+            ),
             "{text}"
         );
         assert_eq!(devices.devices.len(), 3);

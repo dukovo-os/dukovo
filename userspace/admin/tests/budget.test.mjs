@@ -152,6 +152,9 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 // Security's is 2,500 more than 147,000: 1,500 for the rows of its Alerts card, one for each kind of alert, and 1,000 for the steps' rules in pages.css.
 // It is 300 more again for the trial banner's count of its journal reads, so that a late answer does not hide who began a trial.
 // It is 100 more again for the weight of the check that the processor has a flaw nothing closes, SEC-180.
+// Hardware's row is 4,000 more than it was, for the card that asks to share a
+// hardware profile and the profiles sent, with their words; the dialog is read
+// when it is opened and is not in the row.
 // Add an app, Websites and Databases each keep about 1,000 of room over what
 // they bring; Websites' list reads the whole model of a site, its words and checks.
 // Databases' row is 4,200 more than it was, for the firewall's row and its rule that
@@ -164,7 +167,7 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 const PAGE_LIMITS = {
   updates: 82_700,
   apps: 62_700,
-  hardware: 73_000,
+  hardware: 76_500,
   certificates: 60_000,
   report: 67_000,
   alerts: 65_000,

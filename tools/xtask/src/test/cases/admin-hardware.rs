@@ -80,6 +80,14 @@
 //! reads which programs woke the processors in ten seconds, and chooses
 //! throughput, whose slice the kernel then has, and balanced again.
 //!
+//! The hardware profile (ADR 0750). `GET /api/1/hardware/profiles` is for
+//! alice what `hardware share list --json` prints in her pane, and lists
+//! nothing sent; `POST /api/1/hardware/profiles/drafts` has the text and
+//! hash that the command `hardware share draft --json` prints there. bob, who
+//! is no administrator, is answered neither. A send of a draft that reportd never
+//! made is RPT-101, and a text and a delete of a profile that was never sent
+//! are ADM-123. Nothing is sent: the boot test hardware-profile does that.
+//!
 //! What the pane's commands print reaches the host through nc, to a port on
 //! the host's loopback that QEMU's user network gives the guest at
 //! 10.0.2.2.
@@ -319,6 +327,7 @@ fn admin_hardware(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // The PS/2 mouse is probed once the firmware's USB is handed off.
     vm.expect_anywhere(super::input_follow::PS2_MOUSE)?;
     the_inputs(vm, &mut test)?;
+    the_profile(vm, &mut test)?;
     the_powers_use(vm, &mut test)?;
     the_sleep(vm, &mut test)?;
     //
@@ -808,6 +817,50 @@ fn the_sleep(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     let slept = number(&last["seconds"], "the length of the sleep")?;
     if last["woken_by"] != json!("timer") || !(55..=65).contains(&slept) {
         return Err(format!("the machine was to sleep for a minute, and its last sleep is {last}"));
+    }
+    Ok(())
+}
+
+/// The hardware profile, which only an administrator is answered: the list
+/// and a draft as the command prints them, and the refusals of what was
+/// never drafted or sent. Nothing leaves the machine.
+fn the_profile(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    let list = "/api/1/hardware/profiles";
+    let drafts = "/api/1/hardware/profiles/drafts";
+    let profiles = test.read(Who::Alice, list)?;
+    let typed = test.typed(vm, "hardware share list --json")?;
+    if typed != profiles || profiles["sent"] != json!([]) || profiles["waiting"] != json!([]) {
+        return Err(format!("the pane has {typed}, and the route {profiles}"));
+    }
+    let drafted = test.post(Who::Alice, drafts, &json!({}))?.must("alice's draft", 200)?.json()?;
+    let typed = test.typed(vm, "hardware share draft --json")?;
+    if typed["text"] != drafted["text"] || typed["sha256"] != drafted["sha256"] {
+        return Err(format!("the pane drafted {typed}, and the route {drafted}"));
+    }
+    for (what, reply) in [
+        ("the list", test.get(Who::Bob, list)?),
+        ("a draft", test.post(Who::Bob, drafts, &json!({}))?),
+    ] {
+        let reply =
+            reply.refused(&format!("{what} for bob, who is no administrator"), 422, "ADM-123")?;
+        if !reply.body.contains("only an administrator shares") {
+            return Err(format!("bob is refused {what} in other words: {}", reply.body));
+        }
+    }
+    let never = "0".repeat(32);
+    let send = format!("{drafts}/{never}/send");
+    test.post(Who::Alice, &send, &json!({"sha256": "0".repeat(64)}))?.refused(
+        "a send of a draft that was never made",
+        422,
+        "RPT-101",
+    )?;
+    for verb in ["text", "delete"] {
+        test.unlocked()?;
+        test.post(Who::Alice, &format!("{list}/{never}/{verb}"), &json!({}))?.refused(
+            &format!("the {verb} of a profile that was never sent"),
+            422,
+            "ADM-123",
+        )?;
     }
     Ok(())
 }

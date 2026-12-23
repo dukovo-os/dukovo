@@ -28,6 +28,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Screens](screens.md)
 - [Keyboards and mice](input.md)
 - [The desktop](desktop.md)
+- [What AI clients may do](ai-clients.md)
 - [Signing in, locking and switching people](signing-in.md)
 - [Laptops](laptops.md)
 - [The screen reader](screen-reader.md)

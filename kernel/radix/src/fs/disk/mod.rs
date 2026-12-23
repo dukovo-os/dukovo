@@ -48,6 +48,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::{Mutex, SpinLock};
 use radix_virtio::device_type;
 
+pub use self::failures::{Failure, failure, set_failure};
 pub use self::floppy::find as find_floppy_drives;
 use self::removable::Drive;
 use crate::Arch;
@@ -55,6 +56,7 @@ use crate::Arch;
 pub mod account;
 pub mod ahci;
 pub mod bay;
+mod failures;
 mod floppy;
 mod handed;
 mod ide;
@@ -219,6 +221,7 @@ pub fn add_function(function: &Function, numa_root: (u16, u8)) {
 
 /// Takes the function at `address` off the list: its card was taken out.
 pub fn remove_function(address: Address) {
+    failures::forget(address);
     let mut functions = FUNCTIONS.lock();
     let mut listed = functions.0.iter_mut();
     if let Some(gone) =
@@ -429,6 +432,9 @@ pub struct Entry {
     pub device: DeviceRef,
     /// For a partition, where it is on its disk.
     pub place: Option<Place>,
+    /// For a disk, how it is attached, as lsblk's TRAN names it (`sata`,
+    /// `nvme`, `usb`); `raid` for a volume of a RAID controller.
+    pub transport: Option<&'static str>,
     /// For a disk that says, what it is.
     pub ident: Option<Ident>,
 }
@@ -532,6 +538,8 @@ pub fn init() {
                     crate::serial::pci::bind(&function, kind);
                 } else if let Some(card) = crate::net::identify(&function) {
                     crate::net::bind_card(&function, card);
+                } else if crate::display::firmware_shows_on(&function) {
+                    set_driver(function.address(), "simple-framebuffer");
                 } else {
                     crate::usb::found(&function);
                 }
@@ -567,14 +575,17 @@ pub fn init() {
     SCANNED.store(true, Ordering::Release);
 }
 
-/// Records that `driver` took `function`, or logs why `what` could not be
-/// set up. Kept out of the frame of `init`'s scan.
+/// Records that `driver` took `function`, or records and logs why `what`
+/// could not be set up. Kept out of the frame of `init`'s scan.
 #[inline(never)]
 fn bound(function: &Function, driver: &'static str, what: &str, set_up: Result<(), &'static str>) {
     let address = function.address();
     match set_up {
         Ok(()) => set_driver(address, driver),
-        Err(why) => warn!("Disk: could not set up the {what} at {address}: {why}"),
+        Err(why) => {
+            set_failure(address, driver, &why);
+            warn!("Disk: could not set up the {what} at {address}: {why}");
+        }
     }
 }
 
@@ -791,7 +802,7 @@ fn partition_entry(name: &Name, device: &DeviceRef, part: &partition::Partition)
     let device: DeviceRef = slice;
     let place =
         Place { number: part.number, first: part.first, kind: part.kind, unique: part.unique };
-    Some(Entry { name: part_name, device, place: Some(place), ident: None })
+    Some(Entry { name: part_name, device, place: Some(place), transport: None, ident: None })
 }
 
 /// A size for the log, in the largest binary unit it reaches, with a
@@ -1655,7 +1666,7 @@ fn unlock(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), Stat
             (false, false) => "",
         }
     );
-    register(Entry { name: unlocked_name, device, place: None, ident: None });
+    register(Entry { name: unlocked_name, device, place: None, transport: None, ident: None });
     Ok(())
 }
 

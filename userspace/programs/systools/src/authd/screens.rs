@@ -58,6 +58,7 @@ use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use super::people::{self, People};
+use super::run_notes;
 use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
 use crate::signin::{self, Keeper, Spares, Starts};
@@ -206,16 +207,31 @@ impl Screens {
         self.open.iter_mut().find(|screen| screen.number == number)
     }
 
-    /// The programs a secure screen's prompt names for process `process`
-    /// of screen session `number` ([`asker_in`]).
-    pub(super) fn asker_of(&self, process: u64, number: u64) -> (String, String) {
+    /// What a secure screen's prompt names for process `process` of screen
+    /// session `number` ([`asker_in`]).
+    pub(super) fn asker_of(&self, process: u64, number: u64) -> Behind {
         let screen = self.open.iter().find(|screen| screen.number == number);
         let first = screen.and_then(|screen| screen.first);
         let terminals = screen.map_or(&[][..], |screen| &screen.terminals[..]);
-        asker_in(process, number, first, terminals, |at| {
-            proc::process(at).ok().map(|p| (p.name, p.parent, p.login))
-        })
+        let uid = screen.map(|screen| screen.uid);
+        let read = |at| proc::process(at).ok().map(|p| (p.name, p.parent, p.login));
+        let ran = |at| {
+            let note = run_notes::read(Path::new(run_notes::FOLDER), at, uid?)?;
+            (note.screen == Some(number)).then_some(note.id)
+        };
+        asker_in(process, number, first, terminals, read, ran)
     }
+}
+
+/// What a secure screen's prompt names of the program that asks.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Behind {
+    /// The asker's file name.
+    pub(super) asker: String,
+    /// The file name of the program it was started in.
+    pub(super) app: String,
+    /// The full ID of the app in whose run it is.
+    pub(super) bundle: String,
 }
 
 /// Whether `peer` is sessiond: the account [`SESSION`], numbered as a
@@ -228,55 +244,60 @@ pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
     })
 }
 
-/// The programs a secure screen's prompt names for process `process` of
-/// screen session `number` (ADR 1123): its own name, and the app it was
-/// started in, as the terminal a command was typed in. A process's name
-/// in /processes is the file name the process that built it gave it,
-/// which a program of the person's may choose for what it starts, so the
-/// app is named only from a program the session itself started: one its
-/// first program `first`, `login --screen`, started (the person's
-/// `at_sign_in`, the terminal unless they set another), or one of the
-/// `terminals` authd started for Ctrl+Alt+T. The nearest such ancestor
-/// is the app; with none, as for an orphan or after authd started
-/// again, the app is empty and the prompt says "A program". Both are
-/// empty when the process cannot be read or is not of the session. The
-/// asker's own name is the one its parent gave it; the command the
-/// prompt shows is what runs. `read` gives a process's name, parent and
-/// login session.
+/// What a secure screen's prompt names for process `process` of screen
+/// session `number` (ADR 1123): its own name, the app it was started in,
+/// as the terminal a command was typed in, and the bundle whose run it is
+/// in. A process's name in /processes is the file name the process that
+/// built it gave it, which a program of the person's may choose for what it
+/// starts, so the app is named only from a program the session itself
+/// started: one its first program `first`, `login --screen`, started (the
+/// person's `at_sign_in`, the terminal unless they set another), or one of
+/// the `terminals` authd started for Ctrl+Alt+T. The nearest such ancestor
+/// is the app; with none, as for an orphan or after authd started again,
+/// the app is empty. The bundle is the one authd noted for the nearest
+/// process that is a runner of an app ([`run_notes`]), which no program can
+/// claim by a name or its environment. All are empty when the process
+/// cannot be read or is not of the session. The asker's own name is the one
+/// its parent gave it; the command the prompt shows is what runs. `read`
+/// gives a process's name, parent and login session, and `ran` the full ID
+/// of the app authd started a process as the runner of.
 fn asker_in(
     process: u64,
     number: u64,
     first: Option<u64>,
     terminals: &[u64],
     read: impl Fn(u64) -> Option<(String, u64, u64)>,
-) -> (String, String) {
+    ran: impl Fn(u64) -> Option<String>,
+) -> Behind {
     // Each process and its parent, up to the session's top, at most as
     // deep as any chain of programs goes.
     const DEEPEST: usize = 64;
-    let mut asker = None;
-    let mut app = String::new();
+    let mut behind = Behind::default();
+    let mut bundle = None;
+    let mut named = false;
     let mut at = process;
     for _ in 0..DEEPEST {
         let Some((name, parent, login)) = read(at) else { break };
         if login != number {
             break;
         }
-        let started = terminals.contains(&at) || first == Some(parent);
-        if started {
-            app.clone_from(&name);
+        if behind.asker.is_empty() {
+            behind.asker.clone_from(&name);
         }
-        if asker.is_none() {
-            asker = Some(name);
+        if bundle.is_none() {
+            bundle = ran(at);
         }
-        if started || parent == 0 || parent == at {
+        if !named && (terminals.contains(&at) || first == Some(parent)) {
+            behind.app = name;
+            named = true;
+        }
+        if (named && bundle.is_some()) || parent == 0 || parent == at {
             break;
         }
         at = parent;
     }
-    match asker {
-        Some(asker) => (asker, app),
-        None => (String::new(), String::new()),
-    }
+    behind.bundle = bundle.unwrap_or_default();
+    behind
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -842,7 +863,7 @@ impl Authd {
         }
         // A session with no terminal is one its person can still press
         // Ctrl+Alt+T in.
-        match self.start_terminal(files, number, &user) {
+        match self.start_terminal(files, number, &user, false) {
             Ok(process) => Answer::Done(process.to_string()),
             Err(why) => {
                 audit!("the terminal of screen session {number} did not start: {why}");
@@ -923,26 +944,39 @@ impl Authd {
     /// and joined to the session. The window server does not start it
     /// itself: what it starts runs in the screen domain, out of the
     /// person's limits and able to signal it (ADR 1120).
-    pub(super) fn screen_terminal(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
+    pub(super) fn screen_terminal(
+        &mut self,
+        files: &Files,
+        number: u64,
+        log: bool,
+        peer: Peer,
+    ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
-        match self.start_terminal(files, number, &user) {
+        match self.start_terminal(files, number, &user, log) {
             Ok(process) => Answer::Done(process.to_string()),
             Err(why) => failed(&why),
         }
     }
 
     /// Starts the system's terminal in `user`'s screen session `number`:
-    /// its process number.
-    fn start_terminal(&mut self, files: &Files, number: u64, user: &User) -> Result<u64, String> {
+    /// its process number. With `log` it shows the actions log.
+    fn start_terminal(
+        &mut self,
+        files: &Files,
+        number: u64,
+        user: &User,
+        log: bool,
+    ) -> Result<u64, String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
         let null = fs::File::open("/devices/null")
             .map_err(|err| format!("cannot open /devices/null: {err}"))?;
         let groups = guest::other_groups(files, user);
         let domain = self.people.of(user);
-        let process = signin::start_terminal(names, user, &groups, number, null.as_fd(), domain)?;
+        let process =
+            signin::start_terminal(names, user, &groups, number, null.as_fd(), domain, log)?;
         if let Some(screen) = self.screens.by_number(number) {
             screen.terminals.push(process);
         }
@@ -1397,8 +1431,12 @@ mod tests {
             };
             Some((name.into(), parent, login))
         };
-        let named = |asker: &str, app: &str| (asker.to_string(), app.to_string());
-        let asker = |process, number| asker_in(process, number, Some(10), &[60], tree);
+        let named = |asker: &str, app: &str| {
+            let (asker, app) = (asker.to_string(), app.to_string());
+            Behind { asker, app, bundle: String::new() }
+        };
+        let none = |_| None;
+        let asker = |process, number| asker_in(process, number, Some(10), &[60], tree, none);
         assert_eq!(asker(40, 10), named("elevate", "terminal"));
         assert_eq!(asker(20, 10), named("terminal", "terminal"));
         assert_eq!(asker(61, 10), named("elevate", "terminal"));
@@ -1410,7 +1448,40 @@ mod tests {
         assert_eq!(asker(40, 11), named("", ""));
         assert_eq!(asker(99, 10), named("", ""));
         // Not knowing the first program, after authd started again.
-        assert_eq!(asker_in(40, 10, None, &[], tree), named("elevate", ""));
+        assert_eq!(asker_in(40, 10, None, &[], tree, none), named("elevate", ""));
+    }
+
+    #[test]
+    fn a_prompt_names_the_bundle_of_the_nearest_runner_in_the_session() {
+        // elevate 40, started by the app 30, which its runner 20 runs, which
+        // authd 1 started. 25 is a runner too, of another session, where the
+        // program 41 of this one was left after it.
+        let tree = |at: u64| -> Option<(String, u64, u64)> {
+            let (name, parent, login) = match at {
+                40 => ("elevate", 30, 10),
+                30 => ("disks", 20, 10),
+                20 => ("bundle", 1, 10),
+                41 => ("elevate", 25, 10),
+                25 => ("bundle", 1, 11),
+                _ => return None,
+            };
+            Some((name.into(), parent, login))
+        };
+        let bundle = |process, noted: &[(u64, &str)]| {
+            let ran = |at| noted.iter().find(|(of, _)| *of == at).map(|(_, id)| (*id).to_owned());
+            asker_in(process, 10, None, &[], tree, ran).bundle
+        };
+        assert_eq!(bundle(40, &[(20, "org.dukovo.disks")]), "org.dukovo.disks");
+        assert_eq!(bundle(20, &[(20, "org.dukovo.disks")]), "org.dukovo.disks");
+        // The nearest, where one app runs another.
+        let both = [(30, "org.dukovo.repair"), (20, "org.dukovo.disks")];
+        assert_eq!(bundle(40, &both), "org.dukovo.repair");
+        assert_eq!(bundle(40, &[]), "");
+        assert_eq!(bundle(41, &[(25, "org.dukovo.disks")]), "");
+        // The walk goes on past the terminal the session started.
+        let ran = |at| (at == 20).then(|| "org.dukovo.terminal".to_owned());
+        let behind = asker_in(40, 10, None, &[30], tree, ran);
+        assert_eq!((behind.app.as_str(), behind.bundle.as_str()), ("disks", "org.dukovo.terminal"));
     }
 
     #[test]

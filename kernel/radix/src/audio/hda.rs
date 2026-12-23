@@ -166,10 +166,9 @@ pub fn bind(function: &Function) {
             info!("Audio: the HD Audio controller at {} is not used: {why}", function.address());
         }
         Err(why) => {
-            warn!(
-                "Audio: could not set up the HD Audio controller at {}: {why}",
-                function.address()
-            );
+            let address = function.address();
+            crate::fs::disk::set_failure(address, "radix-hda", &why);
+            warn!("Audio: could not set up the HD Audio controller at {address}: {why}");
         }
     }
 }

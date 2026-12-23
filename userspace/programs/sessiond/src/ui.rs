@@ -14,6 +14,7 @@
 
 use accounts::request::{Choice, Question};
 use accounts::screens::{ScreenRefusal, Tile};
+use display::screen_link::ago;
 use session_screens::Secret;
 use session_screens::view::{
     Aid, Battery, Button, ChangePassword, Command, Control, Corners, Entry, Field, FieldText,
@@ -23,7 +24,7 @@ use session_screens::view::{
 
 use window_frame::level::Level;
 
-use crate::prompts::{Asked, Key, What};
+use crate::prompts::{Asked, Key, Named, What};
 use crate::sessions::Number;
 
 /// The most characters of a command line a prompt shows on its one
@@ -490,6 +491,16 @@ impl Ui {
         });
     }
 
+    /// Shows nothing but the ground while a prompt waits to be named, so
+    /// that nothing is there to choose. With `proven`, the secure key
+    /// brought it, and counts as pressed.
+    pub fn wait_screen(&mut self, proven: bool) {
+        self.secure_key_pressed |= proven;
+        if !matches!(&self.page, Page::Note { words, .. } if words.is_empty()) {
+            self.note_screen("", None);
+        }
+    }
+
     /// What the page waits for authd to answer, if it waits.
     pub fn checking(&self) -> Option<Checking<'_>> {
         match &self.page {
@@ -929,7 +940,13 @@ impl Ui {
         checking: bool,
     ) -> Prompt {
         match &asked.what {
-            What::Password { name, asker, app, shown } => {
+            What::Password { name, asker, app, shown, named, .. } => {
+                // An app authd started has no terminal above it: the window
+                // server's name for it stands then.
+                let app = match named {
+                    Some(named) if known(app).is_none() => &named.app,
+                    _ => app,
+                };
                 let app_shown = program_shown(app);
                 let heading = if shown.is_empty() {
                     format!("{app_shown} asks for {name}'s password")
@@ -945,6 +962,13 @@ impl Ui {
                     (None, _) => None,
                 };
                 let mut lines = Vec::new();
+                if let Some(Named { app, client: Some(behind) }) = named {
+                    let (name, command) = (&behind.name, &behind.command);
+                    let (app, ago) = (program_shown(app), ago(behind.ago.into()));
+                    let words =
+                        format!("{name} ran {command} in {app} {ago}. This may be its request.");
+                    lines.push(Line { mark: Mark::Warning, words });
+                }
                 if self.caps_lock {
                     lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
                 }
@@ -1502,6 +1526,8 @@ fn shown(tile: &Tile) -> String {
 
 #[cfg(test)]
 mod tests {
+    use display::screen_link::Behind;
+
     use super::*;
 
     fn tile(name: &str, full: &str, signed_in: Option<Number>) -> Tile {
@@ -1535,7 +1561,9 @@ mod tests {
                 name: "ana".into(),
                 asker: "elevate".into(),
                 app: "terminal".into(),
+                bundle: String::new(),
                 shown: shown.into(),
+                named: None,
             },
         }
     }
@@ -1585,6 +1613,58 @@ mod tests {
         };
         assert_eq!(*password, Password::from(b"s3cret".to_vec()));
         assert!(!format!("{given:?}").contains("s3cret"));
+    }
+
+    /// A prompt of an app authd started, which the window server named
+    /// `Disks`.
+    fn named_prompt(client: Option<Behind>) -> Asked {
+        let mut asked = password_prompt(7, "ls");
+        if let What::Password { app, asker, named, .. } = &mut asked.what {
+            (*app, *asker) = ("?".into(), "elevate".into());
+            *named = Some(Named { app: "disks".into(), client });
+        }
+        asked
+    }
+
+    #[test]
+    fn a_prompt_names_the_client_that_may_be_behind_it() {
+        let mut ui = two();
+        let behind =
+            Behind { name: "Terminal's client".into(), command: "Repair Disk".into(), ago: 7200 };
+        ui.prompt_screen(&named_prompt(Some(behind)), false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.heading, "Disks wants to run a command as administrator");
+        assert_eq!(view.asked_by.as_deref(), Some("Asked by elevate, started in Disks by ana"));
+        let words = "Terminal's client ran Repair Disk in Disks 2 hours ago. This may be its \
+                     request.";
+        assert_eq!(view.lines, [Line { mark: Mark::Warning, words: words.into() }]);
+    }
+
+    #[test]
+    fn a_named_app_stands_for_a_program_only_where_none_is_known() {
+        let mut ui = two();
+        ui.prompt_screen(&named_prompt(None), false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.heading, "Disks wants to run a command as administrator");
+        assert_eq!(view.lines, []);
+        // Started in a terminal, the prompt names that.
+        let mut asked = named_prompt(None);
+        asked.id = Key::Authd(8);
+        if let What::Password { app, .. } = &mut asked.what {
+            *app = "terminal".into();
+        }
+        ui.prompt_screen(&asked, false);
+        assert_eq!(prompt_view(&ui).heading, "Terminal wants to run a command as administrator");
+    }
+
+    #[test]
+    fn a_prompt_that_waits_leaves_nothing_to_choose() {
+        let mut ui = two();
+        ui.secure_screen("ana");
+        ui.wait_screen(true);
+        assert_eq!(ui.shown(), "the note ``");
+        assert_eq!(ui.press(Press::Enter, 0), []);
+        assert_eq!(ui.prompt_shown(), None);
     }
 
     #[test]

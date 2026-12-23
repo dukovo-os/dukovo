@@ -594,6 +594,9 @@ pub fn answer(prepared: &Prepared, ran: &Ran, changed: bool) -> Result<Value, Fa
                 format!("{} printed something that is not JSON", prepared.argv.join(" ")),
             )
         };
+        if action.text_answer() {
+            return Ok(json!({ "text": ran.output }));
+        }
         if action.lines() {
             return ran
                 .output

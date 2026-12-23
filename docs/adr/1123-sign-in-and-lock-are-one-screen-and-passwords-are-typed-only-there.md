@@ -44,7 +44,9 @@ lock screen of its own and keep what is typed into it.
   the count is the one it had when it asked.
 
 The prompts for a password that other programs ask for on the person's
-behalf (the keyring, confirming the person) come with the next step.
+behalf (the keyring, confirming the person) come with the next step. The
+prompt for an administrator's rights that an app asks for names the app,
+and the AI client that may be behind the ask, as actionsd knows it.
 
 ## Consequences
 

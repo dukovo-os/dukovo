@@ -69,7 +69,7 @@ static void show(const char *what, const char *path) {
 
 // The client's version, and a key of its own.
 static void keys(void) {
-	CONTAINS("OpenSSH_10.6p1", "/bin/sh", "-c", "ssh -V 2>&1");
+	CONTAINS("OpenSSH_10.6p2", "/bin/sh", "-c", "ssh -V 2>&1");
 	STATUS(0, "/bin/sh", "-c",
 			"mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -C sshtest@dukovo -f ~/.ssh/id_ed25519");
 	CONTAINS("256 SHA256:", "/bin/sh", "-c", "ssh-keygen -l -f ~/.ssh/id_ed25519.pub");

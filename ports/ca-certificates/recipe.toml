@@ -14,7 +14,7 @@
 # Community Data License Agreement - Permissive 2.0. pem.py writes them out
 # as they are, each after its name.
 name = "ca-certificates"
-version = "1.0.11"
+version = "1.0.12"
 summary = "the root certificates Mozilla trusts for TLS servers"
 license = "CDLA-Permissive-2.0"
 homepage = "https://www.ccadb.org/"
@@ -24,5 +24,5 @@ notices = ["LICENSE-CCADB"]
 # The repository of the webpki-roots and webpki-root-certs crates.
 [source]
 git = "https://github.com/rustls/webpki-roots.git"
-commit = "7ebfa0b377fd0c7e0a2848f9d9b2867a4c2198cf"
-tag = "v/1.0.11"
+commit = "b5d2438fce188490ae60193c187a3b0b02f61d54"
+tag = "v/1.0.12"

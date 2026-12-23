@@ -9,13 +9,12 @@
 # and reads the routers' answers from their queue of errors (IP_RECVERR),
 # as it does on Linux. Matt Kimball's and its other authors' code is
 # under version 2 of the GPL only; queue.h is the University of
-# California's (BSD-3-Clause), in BSDCOPYING. The release archive is the
-# v0.96 tag's, from Ubuntu's pool, which keeps it unchanged. Upstream's
-# fix of CVE-2026-14461, which no release holds, is patches/0001;
-# patches/0002 skips the check of an IP header's byte order that a
-# datagram socket does not need, as mtr does on Linux.
+# California's (BSD-3-Clause), in BSDCOPYING. The source is the release's
+# commit in mtr's repository. patches/0001 skips the check of an IP
+# header's byte order that a datagram socket does not need, as mtr does on
+# Linux.
 name = "mtr"
-version = "0.96"
+version = "0.97"
 summary = "mtr, which traces the way to a machine and measures each hop"
 license = "GPL-2.0-only AND BSD-3-Clause"
 homepage = "https://www.bitwizard.nl/mtr/"
@@ -29,9 +28,6 @@ image = [
 ]
 
 [source]
-url = "https://archive.ubuntu.com/ubuntu/pool/main/m/mtr/mtr_0.96.orig.tar.gz"
-sha256 = "73e6aef3fb6c8b482acb5b5e2b8fa7794045c4f2420276f035ce76c5beae632d"
-
-[upstream]
 git = "https://github.com/traviscross/mtr.git"
-tag = "v0.96"
+commit = "46bad4f9bc0428f4790c77a901ee50e69c4ac436"
+tag = "v0.97"

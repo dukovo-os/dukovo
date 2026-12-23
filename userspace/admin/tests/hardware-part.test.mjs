@@ -93,7 +93,9 @@ test('the palette has the check, with the state of its last result, the temperat
     ['sleep', 'Put this machine to sleep…', undefined, '/hardware#sleep'],
     ['restart', 'Restart this machine…', undefined, '/hardware#power'],
     ['shutdown', 'Shut down this machine…', undefined, '/hardware#power'],
+    ['share', 'Share hardware profile', undefined, '/hardware#share'],
   ]);
+  assert.equal(palette.itemsOf(last(), true, false).some((one) => one.key === 'share'), false, 'not where report.toml keeps profiles here');
   assert.deepEqual(items(last(), false).map((one) => one.key), ['check', 'temps']);
   assert.equal(items(broken(), false)[0].state, 'failed');
   assert.equal(items(broken(), false)[0].detail, 'The last check has a failure');
@@ -107,9 +109,13 @@ test('the provider reads the last check once and knows who may restart', async (
   assert.deepEqual([provider.group, provider.kind], ['Hardware', 'hardware']);
   assert.deepEqual(provider.filters.state, ['failed', 'warning', 'passed']);
   const cx = fakeCx({ '/api/1/hardware/check': last() });
-  assert.equal((await provider.items(cx)).length, 6);
-  assert.equal((await provider.items(fakeCx({ '/api/1/hardware/check': last() }, { admin: false }))).length, 2);
-  assert.deepEqual(cx.calls, ['/api/1/hardware/check']);
+  assert.equal((await provider.items(cx)).length, 7);
+  const reader = fakeCx({ '/api/1/hardware/check': last() }, { admin: false });
+  assert.equal((await provider.items(reader)).length, 2);
+  assert.deepEqual(reader.calls, ['/api/1/hardware/check'], 'a reader asks nothing of the profiles');
+  assert.deepEqual(cx.calls.sort(), ['/api/1/hardware/check', '/api/1/hardware/profiles']);
+  const off = fakeCx({ '/api/1/hardware/check': last(), '/api/1/hardware/profiles': { enabled: false } });
+  assert.equal((await provider.items(off)).length, 6);
   assert.equal((await provider.items(fakeCx({ '/api/1/hardware/check': new Error('down') }))).at(0).detail, 'Not checked yet');
 });
 

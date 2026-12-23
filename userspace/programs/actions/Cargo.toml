@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "actions"
+description = "The command through which AI clients, scripts and the person reach actionsd(8)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2.191"
+# The revision of MCP that `actions call` speaks.
+mcp = { path = "../mcp" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+sysapi = { path = "../sysapi" }
+
+[lints]
+workspace = true

@@ -25,6 +25,9 @@
 //! typed into it is cut like the rest; what the person sees next is what
 //! reportd gave back.
 //!
+//! hardware(8)'s preview of a hardware profile asks its own keys the same
+//! way, with [`sentence`] and [`press`].
+//!
 //! When the editor does not start: set `EDITOR` to one that is installed.
 
 use std::fs::{self, OpenOptions};
@@ -81,12 +84,34 @@ fn keys(logs: bool) -> String {
 }
 
 /// How wide a line of the keys may be.
-const LINE_WIDTH: usize = 78;
+pub const LINE_WIDTH: usize = 78;
 
-/// The sentence that names the keys, `Press S to send it, ..., or C to
-/// cancel: `, broken into lines of at most [`LINE_WIDTH`] columns between
-/// two keys. The last line is the question the key answers, and has no
-/// end of line.
+/// `lead` and then `pieces`, broken into lines of at most [`LINE_WIDTH`]
+/// columns between two pieces. A piece keeps the space that ends it.
+pub fn fill(lead: &str, pieces: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::from(lead);
+    for piece in pieces {
+        let wide = line.chars().count() + piece.trim_end().chars().count() > LINE_WIDTH;
+        if wide && line != lead {
+            lines.push(line);
+            line = String::new();
+        }
+        line.push_str(&piece);
+    }
+    lines.push(line);
+    lines
+}
+
+/// The sentence that names `keys`, `Press S to send it, ..., ` and then
+/// `last`, broken between two keys. The last line is the question a key
+/// answers, and has no end of line.
+pub fn sentence(keys: &[&str], last: &str) -> Vec<String> {
+    let pieces = keys.iter().map(|key| format!("{key}, "));
+    fill("Press ", pieces.chain([last.to_string()]))
+}
+
+/// The sentence that names the keys of a report's preview.
 fn key_lines(logs: bool, security: bool) -> Vec<String> {
     let send =
         if security { "S to send it to the security team, encrypted" } else { "S to send it" };
@@ -95,19 +120,7 @@ fn key_lines(logs: bool, security: bool) -> Vec<String> {
         keys.push("L to leave out the logs");
     }
     keys.extend(["E to edit it", "F to save it to a file", "P to download it on a phone"]);
-    let mut pieces: Vec<String> = keys.iter().map(|key| format!("{key}, ")).collect();
-    pieces.push("or C to cancel: ".to_string());
-    let mut lines = Vec::new();
-    let mut line = String::from("Press ");
-    for piece in pieces {
-        if line.len() + piece.trim_end().len() > LINE_WIDTH && line != "Press " {
-            lines.push(line);
-            line = String::new();
-        }
-        line.push_str(&piece);
-    }
-    lines.push(line);
-    lines
+    sentence(&keys, "or C to cancel: ")
 }
 
 /// Shows `text` as it would leave, in the pager, and says what the person
@@ -151,10 +164,24 @@ fn notes(text: &str, cuts: u32, security: bool) -> Vec<String> {
 ///
 /// # Errors
 ///
+/// As [`press`].
+pub fn ask(logs: bool, security: bool) -> Result<Choice, Fail> {
+    let again = format!("Press {}: ", keys(logs));
+    press(key_lines(logs, security), &again, |key| choose(key, logs))
+}
+
+/// Shows `lines`, the last of which is the question, and reads keys until
+/// `choose` takes one, asking with `again` after any other.
+///
+/// # Errors
+///
 /// If the terminal cannot be read, or the input ended or Ctrl+C stopped
 /// the question: no key was pressed, so nothing was chosen.
-pub fn ask(logs: bool, security: bool) -> Result<Choice, Fail> {
-    let mut lines = key_lines(logs, security);
+pub fn press<T>(
+    mut lines: Vec<String>,
+    again: &str,
+    choose: impl Fn(u8) -> Option<T>,
+) -> Result<T, Fail> {
     let mut prompt_text = lines.pop().unwrap_or_default();
     for line in lines {
         println!("{}", line.trim_end());
@@ -162,10 +189,10 @@ pub fn ask(logs: bool, security: bool) -> Result<Choice, Fail> {
     loop {
         match prompt::key(&prompt_text) {
             Ok(Pressed::Key(key)) => {
-                if let Some(choice) = choose(key, logs) {
+                if let Some(choice) = choose(key) {
                     return Ok(choice);
                 }
-                prompt_text = format!("Press {}: ", keys(logs));
+                prompt_text = again.to_string();
             }
             Ok(Pressed::Stopped) => {
                 return Err(fail("stopped: nothing was sent or saved".into()));

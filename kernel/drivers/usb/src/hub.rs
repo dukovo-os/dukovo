@@ -76,6 +76,10 @@ pub struct HubDescriptor {
     /// How long a port takes to have good power after it is powered on, in
     /// milliseconds (bPwrOn2PwrGood, in units of 2 ms).
     pub power_good_ms: u16,
+    /// DeviceRemovable for the ports the driver uses: bit `n` set if port
+    /// `n`'s device cannot be removed. None if the descriptor is too short
+    /// to hold it.
+    pub not_removable: Option<u16>,
 }
 
 impl HubDescriptor {
@@ -90,11 +94,29 @@ impl HubDescriptor {
         if bytes.len() < 7 || usize::from(bytes[0]) < 7 || bytes[1] != kind {
             return None;
         }
+        let ports = bytes[2];
+        // A USB 3 hub's DeviceRemovable is a 16-bit field after its latency
+        // and delay fields. A USB 2 hub's starts at byte 7 and has a bit per
+        // port above the reserved bit 0.
+        let (at, size) =
+            if usb3 { (10, 2) } else { (7, usize::from(ports.min(MAX_PORTS)) / 8 + 1) };
+        let whole = &bytes[..bytes.len().min(usize::from(bytes[0]))];
+        let not_removable = whole
+            .get(at..at + size)
+            .map(|bitmap| bitmap.iter().rev().fold(0, |bits, &byte| bits << 8 | u16::from(byte)));
         Some(HubDescriptor {
-            ports: bytes[2],
+            ports,
             characteristics: u16::from_le_bytes([bytes[3], bytes[4]]),
             power_good_ms: u16::from(bytes[5]) * 2,
+            not_removable,
         })
+    }
+
+    /// Whether the device on port `port` can be removed, if the
+    /// descriptor says.
+    pub fn removable(&self, port: u8) -> Option<bool> {
+        let used = (1..=self.usable_ports()).contains(&port);
+        self.not_removable.filter(|_| used).map(|bits| bits & (1 << port) == 0)
     }
 
     /// The ports the driver uses: the first [`MAX_PORTS`].

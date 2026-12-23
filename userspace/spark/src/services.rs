@@ -23,7 +23,8 @@
 //! names the ports it may listen on. `admin.network = true` lets it set
 //! the interfaces up, their addresses and routers, as ip(8) does (ADR
 //! 0190). `admin.hardware = true` gives it the platform capability, which
-//! sets the fans, the LEDs and the ARGB header (ADR 0208), and
+//! sets the fans, the LEDs and the ARGB header (ADR 0208),
+//! `admin.hardware-read = true` the same capability to read only, and
 //! `admin.time = true` the clock capability, which sets the time of day
 //! and the real-time clock (ADR 0194), `admin.firewall = true` the
 //! firewall capability, which gives the packet filter its rules (ADR
@@ -107,6 +108,9 @@ pub struct Spec {
     pub configure: bool,
     /// Whether it gets the platform capability: admin.hardware.
     pub hardware: bool,
+    /// Whether it gets the platform capability to read only:
+    /// admin.hardware-read.
+    pub hardware_read: bool,
     /// Whether it gets the clock capability: admin.time.
     pub time: bool,
     /// Whether it gets the firewall capability: admin.firewall.
@@ -269,6 +273,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         listen: network.listen.iter().map(|p| (u32::from(p.first), p.count())).collect(),
         configure: file.permissions.admin.network,
         hardware: file.permissions.admin.hardware,
+        hardware_read: file.permissions.admin.hardware_read,
         time: file.permissions.admin.time,
         firewall: file.permissions.admin.firewall,
         tune: file.permissions.admin.tune,

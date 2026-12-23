@@ -9,9 +9,9 @@
 set -eu
 
 cd "$PORT_BUILD"
-# memfd_create is only for the temporary file of closures without static
-# trampolines, which Radix never maps (patch 0001).
-ac_cv_func_memfd_create=no \
+# memfd_create and mkostemp are only for the temporary file of closures
+# without static trampolines, which Radix never maps (patch 0001).
+ac_cv_func_memfd_create=no ac_cv_func_mkostemp=no \
 	x86_64-radix-configure "$PORT_SRC" --disable-shared --enable-static --with-pic \
 	--disable-docs --disable-multi-os-directory >configure.log 2>&1 || {
 	tail -n 40 configure.log >&2

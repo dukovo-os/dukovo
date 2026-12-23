@@ -694,7 +694,8 @@ person asked for, or any task for an administrator.
 A person's preferences are their own: the console's colours (*theme*), the
 size of its text (*text*), whether things move (*motion*), the time zone
 it shows times in (*zone*), whether pages show the command an action runs
-(*commands*, *hidden* or *shown*) and the terminal's (a *[terminal]* table:
+(*commands*, *hidden* or *shown*), whether the Hardware page asks to share a
+hardware profile (*profile-offer*) and the terminal's (a *[terminal]* table:
 *size*, *scrollback*, *copy-on-select*, *keep-days*, *announce* and
 *shortcuts*). They are in _~/.config/dukovo-admin/settings.toml_,
 which the person's worker reads and writes as them, and which they may edit

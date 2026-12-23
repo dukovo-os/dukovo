@@ -139,7 +139,10 @@ pub fn bind(function: &Function) {
     let address = function.address();
     match try_bind(function) {
         Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
-        Err(why) => warn!("Audio: could not set up the virtio sound card at {address}: {why}"),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, "radix-virtio", &why);
+            warn!("Audio: could not set up the virtio sound card at {address}: {why}");
+        }
     }
 }
 

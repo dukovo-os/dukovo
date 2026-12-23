@@ -53,7 +53,7 @@ table and say what the area is, in two to five capitals.
 | `HW` | Hardware: the checks of `hardware check` | 0.16.0 |
 | `MET` | The machine's history and its early warnings: a full disk, a missing one, memory, heat and certificates | 0.16.0 |
 | `NET` | Networking: the layers `netcheck` checks, the network settings and the firewall | 0.16.0 |
-| `RPT` | Problem reports: report(1) and reportd(8) | 0.16.0 |
+| `RPT` | Problem reports and hardware profiles: report(1), hardware(8) and reportd(8) | 0.16.0 |
 | `SEC` | Security and health checks: the findings of `dukovo-check` | 0.16.0 |
 | `SES` | Graphical sessions: the sessions authd opens at the screen, and their desktops | 1.0.0 |
 | `UPD` | Updates of the system | 0.15.0 |

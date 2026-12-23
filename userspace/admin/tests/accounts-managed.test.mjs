@@ -122,6 +122,21 @@ test('what the person installs is chosen from three, with the rule now chosen, a
   assert.equal(app.calls.filter((path) => path === '/api/1/accounts/kid/rules').length, 2);
 });
 
+test('whether AI clients act for the person is shown with the other rules, and a manager chooses it', async (context) => {
+  const app = await openKid(context);
+  assert.ok(app.view.main.querySelector('.acc-rules-board').textContent.includes('AI clients'));
+  await press(app, 'rules-ai-actions');
+  const cards = app.dialog().querySelectorAll('.radio-card');
+  assert.deepEqual(cards.map((one) => one.querySelector('b').textContent), ['Allowed', 'Asks a manager first', 'Never']);
+  const radios = app.dialog().querySelectorAll('input');
+  assert.deepEqual(radios.map((one) => one.checked), [false, true, false]);
+  radios[2].checked = true;
+  radios[2].fire('change');
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.rules-set'), [{ name: 'kid', ai_actions: 'never' }]);
+  assert.equal(app.dialog(), null);
+});
+
 test('the places are chosen from three, and one at least is', async (context) => {
   const app = await openKid(context);
   await press(app, 'rules-places');

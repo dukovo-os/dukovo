@@ -71,7 +71,7 @@ const BUNDLES: &[(&str, &str, &str)] = &[
     ("org.gnu.make-4.4.1.dkv", "make --version", "GNU Make 4.4.1"),
     ("org.gnu.gawk-5.4.2.dkv", "gawk --version", "GNU Awk 5.4.2"),
     ("org.gnu.bison-3.8.2.dkv", "bison --version", "bison (GNU Bison) 3.8.2"),
-    ("io.github.westes.flex-2.7.24.dkv", "flex --version", "flex 2.7.24"),
+    ("io.github.westes.flex-2.7.25.dkv", "flex --version", "flex 2.7.25"),
     ("site.srht.sircmpwn.scdoc-1.11.5.dkv", "scdoc -v", "scdoc 1.11.5"),
 ];
 

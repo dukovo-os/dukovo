@@ -6,7 +6,7 @@
 # it. Its license is Lucent's, which SPDX has no identifier for: SMLNJ's
 # is the closest, with other words for who may not be named.
 name = "onetrueawk"
-version = "20260426"
+version = "20261106"
 summary = "awk, the pattern scanning and processing language"
 license = "LicenseRef-onetrueawk"
 homepage = "https://github.com/onetrueawk/awk"
@@ -14,5 +14,5 @@ depends = ["mlibc"]
 
 [source]
 git = "https://github.com/onetrueawk/awk.git"
-commit = "5739fd79bcfc75ba7526773d0cf634521f8aca3c"
-tag = "20260426"
+commit = "72e9b56caddb4a6f8d1405315a5183c26b8650a4"
+tag = "20261106"

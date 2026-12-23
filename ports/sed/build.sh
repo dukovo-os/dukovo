@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Builds sed for Radix (ob(1), PORTS), without translations, and
-# installs it and its manual page.
+# installs it and its manual page; not gnulib's tests, which are not run
+# here.
 set -eu
 
 cd "$PORT_BUILD"
@@ -11,11 +12,11 @@ x86_64-radix-configure "$PORT_SRC" --disable-nls --without-selinux >configure.lo
 	tail -n 40 configure.log >&2
 	exit 1
 }
-make -j"$JOBS" >make.log 2>&1 || {
+make -j"$JOBS" SUBDIRS=. >make.log 2>&1 || {
 	tail -n 60 make.log >&2
 	exit 1
 }
-make install DESTDIR="$SYSROOT" >/dev/null
+make install SUBDIRS=. DESTDIR="$SYSROOT" >/dev/null
 
 : >"$PORT_INFO/image"
 $STRIP "$SYSROOT/system/commands/sed"
