@@ -44,12 +44,15 @@ _connection_
 Of *windowd*(1): surfaces for its panels; the list of the windows and the
 desktop's own keys; to show, minimize or close a window, and to clear the
 desk; to start a launcher by its ID, with a task, a new window or as the
-administrator (ADR 1203); and to show a picture behind the windows.
+administrator (ADR 1203); to show a picture behind the windows; and for a
+connection to *notifyd*(8) that speaks for the person, on which it hears
+their notifications and answers them (ADR 1205).
 
 Of *sessiond*(8), on _/system/live/sessiond/socket_, one line each:
 *lock*, *switch*, *sign-out*, *sleep*, *restart* or *shut-down*. It waits
 2 seconds at most for the answer, and shows the person the reason for a
-refusal.
+refusal. For the quick settings it asks *volume*, *power-mode* and *eject*
+there too (*sessiond*(8), THE SOCKET).
 
 Of *bundled*(8), on _/system/live/bundled/socket_: the launchers of the
 person's bundles and of everyone's, followed as they change; their icons;
@@ -83,6 +86,15 @@ _/system/state/audio/audio.toml_, _/devices/audio_
 _/kernel/class/power_supply_, _/kernel/class/net_, _/processes/net/route_
 	The battery and the network.
 
+_/system/live/audio/state.json_
+	The sound and its outputs (*audiod*(8)).
+
+_/system/live/disk/volumes.json_, _/volumes_
+	The volumes that can be ejected (*volumed*(8)), and their free room.
+
+_/kernel/class/backlight_, _/processes_
+	The brightness, and what uses the most power.
+
 _~/.config/windowd.json_, _~/.config/windowd-session.json_
 	Whether there is either, which tells a new person from one who used
 	the desktop without a taskbar, for the first notice.
@@ -94,7 +106,11 @@ _~/.config/desktop.json_
 	lock.
 
 _~/.config/windowd.json_
-	_look.theme_, when the person turns *Dark theme* on or off.
+	What the person turns on or off in the quick settings: the theme,
+	the screen tint and its warmth, and what *Accessibility* lists.
+
+_~/.local/state/desktopd/theme-before-contrast_
+	The theme to go back to when high contrast is turned off.
 
 _~/.local/state/desktopd/usage.json_
 	How often and how lately each app was started, and the text typed

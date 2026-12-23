@@ -523,7 +523,8 @@ For a person who uses no mouse (*desktop*(1), *MOUSE KEYS*, ADR 0893):
 # NOTIFICATIONS
 
 How windowd shows the notifications of *notifyd*(8) while the desktop's
-shell does not (*desktop*(1), *NOTIFICATIONS*, ADR 0845). Do not disturb is
+shell does not (*desktop*(1), *NOTIFICATIONS*, ADR 0845). The shell takes
+*timeout_seconds* for its banners too, and not *position*. Do not disturb is
 notifyd's to keep (*notifications*(1)):
 
 *notifications.position*

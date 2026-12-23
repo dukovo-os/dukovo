@@ -201,9 +201,18 @@ taskbar to pin it there. When the buttons have no room, they become
 smaller, and then a button with an arrow lists those that do not show.
 
 The notification area is on one screen, the main one (*desktop.json*(5),
-_main_screen_). It shows a mark for the network, one for the volume on a
-machine with a sound output, and one for the battery on a machine that
-has one. The clock is on every screen,
+_main_screen_). It shows, where there is something to show, the mark of
+the AI clients that act (*windowd*(1), *AI CLIENTS*), a sign for the
+sticks, cards and discs that can be pulled out (*STICKS, CARDS AND
+DISCS*), a mark for the network, one for the volume on a machine with a
+sound output, and one for the battery on a machine that has one; and
+always a bell, with the number of notifications not yet seen, or a moon
+while do not disturb is on. A press on the network, the volume, the
+battery, the bell or the clock opens the center (*THE CENTER*). On the
+volume's mark the wheel changes the volume by 2 in a hundred, the middle
+button mutes, and a right press lists the outputs, *Mute* and *Settings*.
+A right press on the battery offers the power modes, one on the bell
+*Do not disturb* and *Clear all*. The clock is on every screen,
 the time over the date in the person's formats. A pointer resting on a
 button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
@@ -407,8 +416,22 @@ icon, the name of the program that sent it, its title in bold and up
 to three lines of its body.
 
 In a graphical session with its taskbar the shell, *desktopd*(8), shows them
-and keeps them in its center, which *Super+N* opens. What follows is how the
-desktop shows them itself while no shell does, or one that hangs.
+and keeps them in its center (*THE CENTER*). Its banners stand beside the
+notification area, at the bottom right, or at the bottom left in a language
+written from right to left: at most three, the newest lowest. One whose
+sender asked for no time stays 6 seconds, or what
+*notifications.timeout_seconds* says (*windowd.json*(5)), longer with
+larger text or more time to react, and while the pointer or the keyboard is
+in it. A critical one stays until it is answered. A banner has its
+sender's buttons and its field for a reply. Its ✕, or a swipe, puts it into
+the center. While the center is open none shows, and over a window that
+fills a screen only a critical one does. The first notifications of an app
+also ask *Keep these?*: *Keep*, *Quietly*, which keeps them to the center,
+or *Turn off* (ADR 1208). A right press on one offers its buttons, the same
+three choices, *Remove* and *Remove all from this app*.
+
+What follows is how the desktop shows them itself while no shell does, or
+one that hangs.
 
 Banners stack from a corner of the screen the pointer was on when the
 first of them came, the newest nearest the corner: the top right corner
@@ -433,6 +456,65 @@ A desktop shows its own person's notifications and the system's: those
 whose sender the kernel says acted for the person's account or for
 root's. Another person's program puts no words on this person's
 screens. Those sent before the desktop started do not show.
+
+# THE CENTER
+
+The center stands beside the screen's edge over the taskbar, as high as the
+screen. *Super+N*, a tap of four fingers, the clock, the bell and the marks
+of the network, the volume and the battery open it; the same, *Esc* or a
+press elsewhere closes it. From the top it has the quick settings, the
+notifications and the month.
+
+The notifications are listed by sender, the one with the newest first. More
+than three of a sender are folded into one line with their number, which a
+press unfolds. The ✕ of one, or *Delete*, is done with it, and *Clear all*
+with all of them. The month shows today's date; its arrows and the wheel go
+to other months, and its menu goes back to today, copies the date and shows
+the week numbers.
+
+# QUICK SETTINGS
+
+The tiles at the top of the center:
+
+*Do not disturb*
+	On or off. Its arrow offers *On*, *For an hour*, *Until tomorrow
+	morning* and *Off*.
+
+*Night light*
+	The screen tint, on or off (*SCREEN TINT*). Its arrow has how warm it
+	is, and says its hours.
+
+*Dark theme*
+	The dark or the light scheme.
+
+*Accessibility*
+	Lists the magnifier, high contrast, large text, sticky keys and color
+	filters.
+
+*Power mode*
+	A press goes to the next of saver, balanced and full speed. Its arrow
+	lists them and what uses the most power. Who may change it is
+	*power-mode* of *session.toml*(5).
+
+*Network*
+	Lists each network card and WireGuard tunnel with its state and
+	address. An administrator changes them with *network*(8).
+
+A tile that the computer cannot have does not show. The gear, or a tile's
+menu, chooses the tiles and their order (*center.tiles*,
+*desktop.json*(5)). Under the tiles are the volume, with its output, the
+brightness where there is a backlight, and the battery with the time it has
+left. The volume, the power mode and the eject of a volume are asked of
+*sessiond*(8), which does them for the person in front alone (ADR 1209).
+
+# STICKS, CARDS AND DISCS
+
+A USB stick or disk, a memory card or a disc that is put in is mounted and
+told of in a notification with *Open* and *Eject* (*volumed*(8)). While one
+is there, its sign in the notification area lists them, each with its free
+room, *Open*, which opens a terminal in its folder, and *Eject*. A
+notification says when it can be pulled out, or which programs still use
+it.
 
 # SCREEN READER
 
@@ -862,6 +944,11 @@ These keys are the desktop's own and reach no program:
 
 The brightness keys
 	Ask *sessiond*(8) for a step brighter or darker.
+
+The volume keys, louder, quieter and mute
+	Ask *sessiond*(8) to change the volume by 5 in a hundred, or to mute
+	or unmute, in a graphical session, which shows the level on the
+	screen. Elsewhere they are *audiod*(8)'s.
 
 The sleep key
 	Asks *sessiond*(8) to put the machine to sleep.
