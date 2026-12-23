@@ -24,6 +24,8 @@ use crate::unlock::Locked;
 use crate::util;
 use crate::{df, eject, volumed};
 
+pub(crate) mod ask;
+
 /// The types of partitions that hold nothing for a person, as
 /// `/kernel/block` gives them: Microsoft's reserved one, and the one GRUB
 /// starts from.

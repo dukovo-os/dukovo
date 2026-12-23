@@ -60,6 +60,12 @@ atlas-drives userspace/defaults/spark/services/sessiond.toml userspace/spark/src
 atlas-drives kernel/fs/fat/ kernel/fs/exfat/ kernel/fs/ntfs/
 atlas-drives userspace/programs/disk/src/label.rs userspace/programs/systools/src/drives.rs
 atlas-drives userspace/programs/systools/src/label.rs
+atlas-unlock kernel/fs/bitlocker/ kernel/fs/ntfs/ userspace/programs/sessiond/src/
+atlas-unlock userspace/programs/session-screens/ userspace/programs/disk/src/label.rs
+atlas-unlock userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+atlas-unlock userspace/programs/systools/src/drives.rs userspace/programs/systools/src/drives/
+atlas-unlock userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/label.rs
+atlas-unlock userspace/programs/systools/src/unlock.rs userspace/programs/systools/src/volumed.rs
 admin userspace/programs/systools/src/admin.rs userspace/admin/ userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml
 admin userspace/programs/accounts/ userspace/programs/consoled/ userspace/programs/systools/src/admind.rs
 admin userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
