@@ -10,9 +10,10 @@
 //! hold a character of a password: a field is read as its label and
 //! its count. The words match what [`crate::draw`] shows.
 
-use crate::draw::{NEW_PASSWORD_HEADING, PROMPT_FOOT, SECURE_KEY_WORDS, button_words};
+use crate::draw::{KEEP_WORDS, NEW_PASSWORD_HEADING, PROMPT_FOOT, SECURE_KEY_WORDS, button_words};
 use crate::view::{
-    Button, Control, Entry, Field, FieldText, FieldView, Line, Mark, Page, Purpose, View,
+    Button, Control, DriveKey, Entry, Field, FieldText, FieldView, Line, Mark, Page, Prompt,
+    Purpose, View,
 };
 
 /// The page whole: what it is, who it is for, each control with its
@@ -121,6 +122,14 @@ pub fn control(view: &View, control: Control) -> String {
             }
             _ => "Sign in, button".to_owned(),
         },
+        Control::Keep => {
+            let kept = matches!(
+                &view.page,
+                Page::Prompt(Prompt { key: Some(DriveKey { keep: Some(true), .. }), .. })
+            );
+            let state = if kept { "ticked" } else { "not ticked" };
+            format!("{KEEP_WORDS}, {state}, tick box")
+        }
         Control::Button(button) => format!("{}, button", button_words(view, button)),
         Control::Aids => "Accessibility, button".to_owned(),
         Control::Aid(aid) => {
@@ -221,7 +230,7 @@ mod tests {
     use crate::secret::Secret;
     use crate::view::{
         Aid, ChangePassword, Command, Corners, Files, Leaving, NewPassword, Note, Panel, People,
-        Person, PowerCheck, PowerItem, Prompt, Secure, TileView, Unfinished,
+        Person, PowerCheck, PowerItem, Secure, TileView, Unfinished,
     };
 
     fn person() -> Person {
@@ -266,6 +275,7 @@ mod tests {
             words: "Type ana's password to allow it.".into(),
             warning: false,
             password: Some(hidden(Field::Password, count)),
+            key: None,
             lines: Vec::new(),
             choices: vec![Button::Allow, Button::Cancel],
             checking: false,
@@ -499,5 +509,24 @@ mod tests {
         assert_eq!(control(&screen, Control::Go), "Allow, button");
         assert_eq!(control(&screen, Control::Button(Button::ShowAll)), "Show all, button");
         assert_eq!(control(&screen, Control::Field(Field::Password)), "Password, empty, field");
+    }
+
+    #[test]
+    fn a_locked_drives_prompt_is_read_with_its_tick_box() {
+        let drive = Prompt {
+            heading: "Unlock Old laptop".into(),
+            command: None,
+            asked_by: None,
+            words: "465 GB, locked with BitLocker.".into(),
+            password: Some(hidden(Field::DrivePassword, 2)),
+            key: Some(DriveKey { keep: Some(true), instead: Some(Button::UseRecoveryKey) }),
+            choices: vec![Button::Unlock, Button::Cancel],
+            ..prompt(0)
+        };
+        let said = page(&view(Page::Prompt(drive)));
+        let controls = "Password, 2 characters, field\nUnlock, button\nKeep it in my keyring, \
+                        ticked, tick box\nUse the recovery key instead, button\nUnlock, button\n\
+                        Cancel, button";
+        assert!(said.contains(controls), "{said}");
     }
 }
