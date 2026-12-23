@@ -40,6 +40,7 @@ use keymap::Keymap;
 use radix_abi::input::{PRESSED, RELEASED};
 use reading::{Pressed, ReaderKey};
 use serde_json::Value;
+use settings_file::screens::entry_key;
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
@@ -1119,11 +1120,8 @@ where
         if now == zoom {
             return;
         }
-        // The entry of the monitor, which goes with it to any socket,
-        // unless the one of the screen's name says the scale now: that
-        // one is read over the monitor's.
         let by_name = self.screens_set.screens.get(name).is_some_and(|set| set.zoom.is_some());
-        let entry = if by_name || monitor.is_empty() { name } else { monitor }.to_owned();
+        let entry = entry_key(name, monitor, by_name).to_owned();
         self.screens_set.screens.entry(entry.clone()).or_default().zoom = Some(now);
         // A frame is due, before which the screens are arranged.
         self.rescaled = true;

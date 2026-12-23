@@ -37,6 +37,10 @@ pub struct Computer {
     pub timedatectl: PathBuf,
     /// hardware(8).
     pub hardware: PathBuf,
+    /// brightness(1).
+    pub brightness: PathBuf,
+    /// The kernel's folder of the backlights.
+    pub backlight: PathBuf,
     /// The kernel's folder of the power supplies.
     pub power_supply: PathBuf,
     /// The kernel's list of the input devices.
@@ -60,6 +64,8 @@ impl Computer {
             session: "/system/commands/session".into(),
             timedatectl: "/system/commands/timedatectl".into(),
             hardware: "/system/commands/hardware".into(),
+            brightness: "/system/commands/brightness".into(),
+            backlight: "/kernel/class/backlight".into(),
             power_supply: "/kernel/class/power_supply".into(),
             inputs: "/kernel/class/input/state".into(),
             zoneinfo: "/system/resources/zoneinfo".into(),
@@ -78,6 +84,8 @@ impl Computer {
             session: at("session"),
             timedatectl: at("timedatectl"),
             hardware: at("hardware"),
+            brightness: at("brightness"),
+            backlight: at("backlight"),
             power_supply: at("power_supply"),
             inputs: at("inputs"),
             zoneinfo: at("zoneinfo"),

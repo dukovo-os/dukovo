@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+mod arrange;
 pub mod change;
 pub mod computer;
 pub mod host;

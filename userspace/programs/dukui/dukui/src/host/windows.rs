@@ -505,7 +505,11 @@ impl<P: Platform> AppHost<P> {
                     if focused && self.app.inspector != Some(root) {
                         self.app.runtime.window_used(root);
                     }
+                    let returned = focused && context::person_is_elsewhere();
                     context::window_active(self.windows[index].public, focused);
+                    if returned {
+                        self.app.runtime.tell_of_system(SystemEvent::Returned);
+                    }
                     self.handle_at(index, event);
                 }
             }

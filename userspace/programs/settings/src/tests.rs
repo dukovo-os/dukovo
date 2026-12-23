@@ -194,7 +194,7 @@ fn a_picture_a_color_and_a_screen_s_own_are_chosen_for_the_wallpaper() {
     stage.app.click(Role::ListItem, "Ember");
     stage.app.settle();
     let screens = Key::Desktop("wallpaper.screens");
-    assert_eq!(stage.folder.has(screens), Some(json!({"virtio0/2": {"picture": "ember"}})));
+    assert_eq!(stage.folder.has(screens), Some(json!({"virtio0/1": {"picture": "ember"}})));
     stage.app.click(Role::CheckBox, "One picture across all screens");
     stage.app.settle();
     stage.app.expect_none(Role::ComboBox, "Screen 2");
@@ -1177,4 +1177,200 @@ fn a_page_put_back_keeps_the_folders_over_the_system_s_places_unless_ticked() {
             assert_eq!((&has["added"], &has["hidden"]), (&json!(["/data"]), &json!(["help"])));
         }
     }
+}
+
+/// The document of `hardware screens` for a built-in panel and, with
+/// `two`, a monitor of 27 inches.
+fn screens_document(two: bool) -> String {
+    let screen = |number: u32, name: &str, (w, h): (u32, u32), (mw, mh): (u32, u32)| {
+        let mode = |w: u32, h: u32, preferred: bool| json!({"width": w, "height": h, "refresh_mhz": 60000, "preferred": preferred});
+        json!({"number": number, "plugged": true, "maker": "EXM", "monitor": name,
+            "width_mm": mw, "height_mm": mh, "mode": mode(w, h, true),
+            "modes": [mode(w, h, true), mode(1280, 720, false)]})
+    };
+    let mut screens = vec![screen(1, "Panel", (1920, 1080), (345, 194))];
+    if two {
+        screens.push(screen(2, "Desk", (2560, 1440), (597, 336)));
+    }
+    json!({"cards": [{"name": "virtio0", "screens": screens}]}).to_string()
+}
+
+/// A window on Display of a machine with those screens, and, with `light`,
+/// a backlight, whose brightness(1) writes what it is asked to set.
+fn on_displays(two: bool, light: bool, desktop: &str, windows: &str) -> Stage {
+    let folder = Folder::with(desktop, "");
+    let files = folder.files();
+    if !windows.is_empty() {
+        fs::write(&files.windows.1, windows).unwrap();
+    }
+    let machine = files.computer;
+    let document = screens_document(two);
+    program(&machine.hardware, &format!("cat <<'END'\n{document}\nEND"));
+    if light {
+        fs::create_dir_all(machine.backlight.join("acpi_video0")).unwrap();
+        let level = folder.path().join("level");
+        fs::write(&level, "80").unwrap();
+        let level = level.display();
+        program(
+            &machine.brightness,
+            &format!(
+                "if [ \"$1\" != --json ]; then echo \"$1\" > '{level}'; fi\n\
+                 printf '{{\"percent\":%s}}\\n' \"$(cat '{level}')\""
+            ),
+        );
+    }
+    let mut stage = Stage::opened(folder);
+    stage.go("Display");
+    stage
+}
+
+impl Stage {
+    fn screens(&self) -> Option<Value> {
+        self.folder.has(Key::Windows("screens"))
+    }
+
+    fn layouts(&self) -> Option<Value> {
+        self.folder.has(Key::Windows("layouts"))
+    }
+}
+
+const NIGHTS: &str = r#"{"tint": {"on": true, "from": "21:30", "to": "06:00"}}"#;
+
+#[test]
+fn display_with_two_screens_as_the_drawing_has_it() {
+    let main = r#"{"main_screen": "virtio0/1"}"#;
+    let mut stage = on_displays(true, true, main, NIGHTS);
+    stage.app.expect(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    stage.app.expect(Role::CheckBox, "It is my main screen");
+    stage.app.snapshot("display");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::Light, 100, Direction::LeftToRight))
+        .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft));
+    stage.app.snapshot_in("display-looks", looks);
+}
+
+#[test]
+fn display_with_one_screen_has_nothing_to_drag_and_no_brightness_without_a_backlight() {
+    let mut stage = on_displays(false, false, "", "");
+    stage.app.expect_none(Role::Label, "Drag them to match how they stand on your desk.");
+    stage.app.expect_none(Role::CheckBox, "Use this screen");
+    stage.app.expect_none(Role::CheckBox, "It is my main screen");
+    stage.app.expect_none(Role::Slider, "Brightness");
+    stage.app.expect(Role::ComboBox, "Resolution");
+    stage.app.snapshot("display-one");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_screen_is_moved_by_the_arrow_keys_and_the_reader_says_where_it_is() {
+    let mut stage = on_displays(true, false, "", "");
+    stage.app.click(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    stage.app.press("Left");
+    stage.app.settle();
+    let layout = json!([{"screens": {"EXM Desk": [0, 0], "EXM Panel": [2560, 0]}}]);
+    assert_eq!(stage.layouts(), Some(layout));
+    let screen = stage.app.find(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    assert_eq!(screen.description(), "left of Screen 1");
+    stage.app.press("Down");
+    stage.app.settle();
+    let screen = stage.app.find(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    assert_eq!(screen.description(), "below Screen 1");
+}
+
+#[test]
+fn a_screen_is_dragged_to_where_it_stands_and_touches_the_other() {
+    let mut stage = on_displays(true, false, "", "");
+    let second = "Screen 2, Desk, 27 inch, main screen";
+    let [x, y, width, height] = stage.app.find(Role::RadioButton, second).place().unwrap();
+    let from = (f64::from(x + width / 2), f64::from(y + height / 2));
+    // Far to the left of the first screen, which is left of it.
+    stage.app.drag_by(from, Vector::new(-300.0, 0.0));
+    stage.app.settle();
+    let layouts = stage.layouts().expect("a layout");
+    let places = &layouts[0]["screens"];
+    assert_eq!(places["EXM Desk"][0], 0);
+    assert_eq!(places["EXM Panel"][0], 2560);
+    assert_eq!(layouts.as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn what_is_set_of_a_screen_is_written_in_its_monitor_s_entry() {
+    let mut stage = on_displays(true, false, "", "");
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::RadioButton, "Screen 1, Panel, 15.6 inch");
+    stage.app.click(Role::ComboBox, "Resolution");
+    stage.app.click(Role::ListItem, "1280 × 720, 60 Hz");
+    stage.app.settle();
+    stage.app.click(Role::ComboBox, "Turned");
+    stage.app.click(Role::ListItem, "Upside down");
+    stage.app.settle();
+    let entry = json!({"mode": "1280x720@60", "turn": 180});
+    assert_eq!(stage.screens(), Some(json!({"EXM Panel": entry})));
+    stage.app.click(Role::CheckBox, "It is my main screen");
+    stage.app.settle();
+    let main = stage.folder.has(Key::Desktop("main_screen"));
+    assert_eq!(main, Some(json!("virtio0/0")));
+    assert!(!stage.app.find(Role::CheckBox, "It is my main screen").is_enabled());
+    stage.app.click(Role::CheckBox, "Use this screen");
+    stage.app.settle();
+    assert_eq!(stage.screens().unwrap()["EXM Panel"]["use"], false);
+    stage.app.expect_none(Role::ComboBox, "Turned");
+    stage.app.click(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    assert!(!stage.app.find(Role::CheckBox, "Use this screen").is_enabled());
+}
+
+#[test]
+fn a_scale_is_written_once_it_rests() {
+    let mut stage = on_displays(false, false, "", "");
+    stage.app.click(Role::Slider, "Size of everything");
+    stage.app.press("End");
+    assert_eq!(stage.screens(), None);
+    stage.app.advance(Duration::from_millis(300));
+    stage.app.settle();
+    assert_eq!(stage.screens(), Some(json!({"EXM Panel": {"scale": 4.0}})));
+}
+
+#[test]
+fn what_goes_back_in_the_file_shows_again_when_the_keyboard_comes_back() {
+    let turned = r#"{"screens": {"EXM Panel": {"turn": 90}}}"#;
+    let mut stage = on_displays(false, false, "", turned);
+    assert_eq!(stage.app.find(Role::ComboBox, "Turned").value(), "A quarter to the right");
+    // windowd puts the file back, and another monitor is plugged in.
+    fs::write(stage.folder.files().windows.1, "{}").unwrap();
+    let document = screens_document(true);
+    let hardware = stage.folder.files().computer.hardware;
+    program(&hardware, &format!("cat <<'END'\n{document}\nEND"));
+    for focused in [true, false, true] {
+        stage.app.window(0).set_focused(focused);
+    }
+    stage.app.settle();
+    stage.app.expect(Role::CheckBox, "Use this screen");
+}
+
+#[test]
+fn the_brightness_is_set_by_its_program() {
+    let mut stage = on_displays(false, true, "", "");
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::Slider, "Brightness");
+    stage.app.press("Home");
+    stage.app.settle();
+    let level = fs::read_to_string(stage.folder.path().join("level")).unwrap();
+    assert_eq!(level.trim(), "1");
+}
+
+#[test]
+fn the_night_light_is_turned_on_with_the_hours_it_shows() {
+    let mut stage = on_displays(false, false, "", "");
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::CheckBox, "Warmer colors from");
+    stage.app.settle();
+    let tint = |stage: &Stage, key| stage.folder.has(Key::Windows(key));
+    assert_eq!(tint(&stage, "tint.on"), Some(json!(true)));
+    assert_eq!(tint(&stage, "tint.from"), Some(json!("21:30")));
+    assert_eq!(tint(&stage, "tint.to"), Some(json!("06:00")));
+    stage.app.click(Role::ComboBox, "Warmer colors end");
+    stage.app.click(Role::ListItem, "05:30");
+    stage.app.settle();
+    assert_eq!(tint(&stage, "tint.to"), Some(json!("05:30")));
 }

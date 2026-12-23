@@ -13,79 +13,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+use settings_file::screens::lay_layout;
+pub use settings_file::screens::{ModeSet, Places, Turn};
 pub use window_frame::Zoom;
 
 use super::Reading;
-
-/// How far a screen's picture is turned, clockwise, for a monitor that
-/// stands turned as far the other way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Turn {
-    /// Not at all.
-    #[default]
-    None,
-    /// By 90 degrees.
-    Quarter,
-    /// By 180 degrees.
-    Half,
-    /// By 270 degrees.
-    ThreeQuarters,
-}
-
-impl Turn {
-    /// The turn by `degrees`, if a screen can be turned so.
-    pub fn of_degrees(degrees: u64) -> Option<Turn> {
-        match degrees {
-            0 => Some(Turn::None),
-            90 => Some(Turn::Quarter),
-            180 => Some(Turn::Half),
-            270 => Some(Turn::ThreeQuarters),
-            _ => None,
-        }
-    }
-
-    /// Whether the picture's width is the screen's height.
-    pub fn sideways(self) -> bool {
-        matches!(self, Turn::Quarter | Turn::ThreeQuarters)
-    }
-}
-
-/// The mode a screen is set to: its size in pixels and, if the person
-/// names one, its frames a second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModeSet {
-    /// The width and the height.
-    pub size: (u32, u32),
-    /// The frames a second, to the nearest whole number.
-    pub hz: Option<u32>,
-}
-
-impl ModeSet {
-    /// The mode `text` names: `1920x1080` or `1920x1080@60`.
-    pub fn of(text: &str) -> Option<ModeSet> {
-        let (size, hz) = match text.split_once('@') {
-            Some((size, hz)) => (size, Some(hz)),
-            None => (text, None),
-        };
-        let (width, height) = size.split_once('x')?;
-        let number = |digits: &str| {
-            let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
-            digits.parse::<u32>().ok().filter(|number| plain && *number > 0)
-        };
-        let hz = match hz {
-            Some(hz) => Some(number(hz)?),
-            None => None,
-        };
-        Some(ModeSet { size: (number(width)?, number(height)?), hz })
-    }
-}
-
-impl core::fmt::Display for ModeSet {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}x{}", self.size.0, self.size.1)?;
-        self.hz.map_or(Ok(()), |hz| write!(f, "@{hz}"))
-    }
-}
 
 /// What is set of one screen. What is not set is as the screen and
 /// windowd have it: the mode the monitor prefers, no zoom, no turn,
@@ -149,10 +81,6 @@ impl ScreenSet {
     }
 }
 
-/// The places of a set of screens: for each, by its name or its
-/// monitor, where its corner is on the desktop.
-pub type Places = BTreeMap<String, (i32, i32)>;
-
 /// What is set of the screens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreensSet {
@@ -194,11 +122,7 @@ impl ScreensSet {
         for (at, value) in list.iter().enumerate() {
             let key = format!("layouts[{at}]");
             let Some(places) = places(reading, &key, value) else { continue };
-            let same = |layout: &&mut Places| layout.keys().eq(places.keys());
-            match self.layouts.iter_mut().find(same) {
-                Some(layout) => *layout = places,
-                None => self.layouts.push(places),
-            }
+            lay_layout(&mut self.layouts, places);
         }
     }
 }
@@ -253,15 +177,6 @@ mod tests {
             wrong.extend(settings.lay(&format!("file{at}"), text, Whose::Person));
         }
         (settings.screens, wrong)
-    }
-
-    #[test]
-    fn a_mode_is_a_size_and_perhaps_a_rate() {
-        assert_eq!(ModeSet::of("1920x1080"), Some(ModeSet { size: (1920, 1080), hz: None }));
-        assert_eq!(ModeSet::of("1280x800@75"), Some(ModeSet { size: (1280, 800), hz: Some(75) }));
-        for wrong in ["", "1920", "1920x", "x1080", "0x600", "800x600@", "800x600@0", "+8x6"] {
-            assert_eq!(ModeSet::of(wrong), None, "{wrong}");
-        }
     }
 
     #[test]

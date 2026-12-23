@@ -367,7 +367,7 @@ impl Store {
             times: Vec::new(),
             show: None,
             looked: None,
-            machine: Machine::of(&files.computer.inputs),
+            machine: Machine::of(&files.computer.inputs).with_backlight(&files.computer.backlight),
             files,
         };
         store.take(OnDisk::of(&store.files));

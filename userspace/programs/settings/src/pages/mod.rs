@@ -23,6 +23,7 @@ mod added;
 mod clipboard;
 mod colors;
 mod date_time;
+mod display;
 mod keyboard;
 mod mouse;
 mod power;
@@ -35,6 +36,7 @@ mod wallpaper;
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
     clipboard::PAGE,
+    display::PAGE,
     power::PAGE,
     wallpaper::PAGE,
     colors::PAGE,

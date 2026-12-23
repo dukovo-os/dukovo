@@ -121,6 +121,7 @@ fn keys() -> Vec<Row> {
             (Windows("keyboard.slow_keys"), t!("slow-keys")),
         ]),
         slider(Windows("keyboard.slow_keys_delay_ms"), t!("slow-keys-wait"))
+            .seconds()
             .ends(t!("short"), t!("long"))
             .dimmed(|store| off(store, "keyboard.slow_keys", t!("slow-keys-off"))),
         ticks([(Windows("keyboard.mouse_keys"), t!("mouse-keys"))]),
@@ -129,6 +130,7 @@ fn keys() -> Vec<Row> {
             .ends(t!("slow"), t!("fast"))
             .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off"))),
         slider(Windows("keyboard.mouse_keys_ramp_ms"), t!("mouse-keys-ramp"))
+            .seconds()
             .ends(t!("short"), t!("long"))
             .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off"))),
     ]

@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the machine has to point with, which says what of the mouse's page
-//! is there. It is read from the kernel's account of its input devices,
-//! _/kernel/class/input/state_ (radix-sysfs(5)), which any program may
-//! read and which opens no device. What a device is, the `input` library
-//! says, as it does for inputd(8) and `hardware inputs`.
+//! is there, and whether it has a backlight, which says whether the
+//! display's page has a brightness. The pointing devices are read from the
+//! kernel's account of its input devices, _/kernel/class/input/state_
+//! (radix-sysfs(5)), which any program may read and which opens no device.
+//! What a device is, the `input` library says, as it does for inputd(8) and
+//! `hardware inputs`.
 
 use std::path::Path;
 
@@ -19,13 +21,15 @@ pub const STATE: &str = "/kernel/class/input/state";
 /// machine take.
 const MOST: u64 = 64 * 1024;
 
-/// The pointing devices there are besides mice.
+/// The devices there are that some rows need.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
     /// Whether there is a touchpad.
     pub touchpad: bool,
     /// Whether there is a pointing stick.
     pub stick: bool,
+    /// Whether there is a backlight whose brightness can be set.
+    pub backlight: bool,
 }
 
 impl Machine {
@@ -40,6 +44,14 @@ impl Machine {
             Ok(_) => Machine::listed(&text),
             Err(_) => Machine::default(),
         }
+    }
+
+    /// This with a backlight if the kernel's folder of them, `folder`,
+    /// names one.
+    #[must_use]
+    pub fn with_backlight(self, folder: &Path) -> Machine {
+        let backlight = std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some());
+        Machine { backlight, ..self }
     }
 
     /// What the lines of the account `text` name.
@@ -125,7 +137,7 @@ pub(crate) mod tests {
     fn a_touchpad_and_a_stick_are_known_by_what_they_have_and_not_by_their_names() {
         for (pad, stick) in [(false, false), (true, false), (false, true), (true, true)] {
             let machine = Machine::listed(&account(pad, stick));
-            assert_eq!(machine, Machine { touchpad: pad, stick });
+            assert_eq!(machine, Machine { touchpad: pad, stick, backlight: false });
         }
         assert_eq!(Machine::of(Path::new("/nowhere")), Machine::default());
         assert_eq!(Machine::listed("device 1 prop=zz key=1 name=x"), Machine::default());

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a page asks of the machine that no settings file has: its screens
-//! (`hardware screens`, hardware(8)), and the screen reader, which sessiond
+//! (`hardware screens`, hardware(8)), the panel's brightness
+//! (brightness(1)), and the screen reader, which sessiond
 //! turns on and off (session(1)) and whose voice and speed are the
 //! computer's (reader.toml(5), written by reader(1) through elevate(8)).
 //! Every call waits, so none is for the thread that draws.
@@ -21,6 +22,10 @@ const FILE_MOST: u64 = 256 * 1024;
 /// The most screens taken: more than any machine has sockets for.
 const SCREENS_MOST: usize = 16;
 
+/// The most modes taken of a screen: a monitor's descriptions name a few
+/// dozen.
+const MODES_MOST: usize = 128;
+
 /// The most characters of a screen's name or a voice.
 const WORDS_MOST: usize = 80;
 
@@ -28,13 +33,50 @@ const WORDS_MOST: usize = 80;
 const RATE: u32 = 175;
 
 /// A screen that shows a picture.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
-    /// Its key in the settings files, such as `virtio0/1`.
+    /// Its name as programs are told it and as the settings files have it,
+    /// such as `virtio0/0`.
     pub key: String,
     /// What its monitor calls itself, if it says.
     pub monitor: Option<String>,
+    /// Its monitor's maker and model, as the settings files name it, or
+    /// nothing.
+    pub known_as: String,
+    /// The picture's width and height in millimeters, if the monitor says.
+    pub millimeters: Option<(u32, u32)>,
+    /// The modes it offers, in the monitor's order.
+    pub modes: Vec<Mode>,
+    /// The mode it shows, if it is in use.
+    pub mode: Option<Mode>,
 }
+
+/// A mode of a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// Its frames in a thousand seconds.
+    pub refresh_mhz: u32,
+    /// Whether the monitor prefers it.
+    pub preferred: bool,
+}
+
+fn mode_of(mode: &Value) -> Option<Mode> {
+    let number = |key: &str| mode[key].as_u64().and_then(|it| u32::try_from(it).ok());
+    let size = |key| number(key).filter(|it| (1..=SIDE_MOST).contains(it));
+    Some(Mode {
+        width: size("width")?,
+        height: size("height")?,
+        refresh_mhz: number("refresh_mhz")?,
+        preferred: mode["preferred"] == true,
+    })
+}
+
+/// The most pixels a side of a mode has: more than any screen's.
+const SIDE_MOST: u32 = 32_768;
 
 fn cut(words: &str) -> String {
     words.chars().filter(|c| !c.is_control()).take(WORDS_MOST).collect()
@@ -55,12 +97,45 @@ fn screens_of(document: &str) -> Vec<Screen> {
         let name = card["name"].as_str().unwrap_or_default();
         let its = card["screens"].as_array().into_iter().flatten();
         its.filter(|screen| screen["plugged"] == true).filter_map(move |screen| {
-            let number = screen["number"].as_u64()?;
+            // hardware(8) counts a card's screens from 1, and the names
+            // programs are told count them from 0.
+            let index = screen["number"].as_u64()?.checked_sub(1)?;
             let monitor = screen["monitor"].as_str().map(cut);
-            Some(Screen { key: cut(&format!("{name}/{number}")), monitor })
+            let maker = cut(screen["maker"].as_str().unwrap_or_default());
+            let known_as = format!("{maker} {}", monitor.as_deref().unwrap_or_default());
+            let side = |key: &str| screen[key].as_u64().and_then(|it| u32::try_from(it).ok());
+            let millimeters = side("width_mm").zip(side("height_mm"));
+            let modes = screen["modes"].as_array().into_iter().flatten();
+            Some(Screen {
+                key: cut(&format!("{name}/{index}")),
+                known_as: known_as.trim().to_owned(),
+                monitor,
+                millimeters: millimeters.filter(|(width, height)| *width > 0 && *height > 0),
+                modes: modes.filter_map(mode_of).take(MODES_MOST).collect(),
+                mode: mode_of(&screen["mode"]),
+            })
         })
     });
     screens.take(SCREENS_MOST).collect()
+}
+
+/// The panel's brightness in percent; none where it cannot be asked, as on
+/// a machine with no backlight.
+#[must_use]
+pub fn brightness(computer: &Computer) -> Option<u32> {
+    let said = ask(&computer.brightness, &["--json"]).ok()?;
+    let document: Value = serde_json::from_str(&said).ok()?;
+    let percent = document["percent"].as_u64()?;
+    u32::try_from(percent.min(100)).ok()
+}
+
+/// Sets the panel's brightness to `percent`.
+///
+/// # Errors
+///
+/// Why it was not done.
+pub fn set_brightness(computer: &Computer, percent: u32) -> Result<(), Text> {
+    ask(&computer.brightness, &[&percent.to_string()]).map(drop)
 }
 
 /// Whether the screen reader reads to who is at the screen; none where
@@ -138,8 +213,23 @@ mod tests {
             {"number": 3, "plugged": true, "monitor": null}]}]}"#;
         let screens = screens_of(document);
         let of: Vec<_> = screens.iter().map(|s| (&s.key[..], s.monitor.as_deref())).collect();
-        assert_eq!(of, [("virtio0/1", Some("Example 24")), ("virtio0/3", None)]);
+        assert_eq!(of, [("virtio0/0", Some("Example 24")), ("virtio0/2", None)]);
         assert!(screens_of("no document").is_empty());
+    }
+
+    #[test]
+    fn a_screen_says_its_monitor_its_size_and_the_modes_it_can_have() {
+        let document = r#"{"cards": [{"name": "virtio0", "screens": [{"number": 1,
+            "plugged": true, "maker": "EXM", "monitor": "Big\n27", "width_mm": 597,
+            "height_mm": 336, "mode": {"width": 800, "height": 600, "refresh_mhz": 60000},
+            "modes": [{"width": 1920, "height": 1080, "refresh_mhz": 60000, "preferred": true},
+                {"width": 0, "height": 1, "refresh_mhz": 1}]}]}]}"#;
+        let screen = screens_of(document).remove(0);
+        assert_eq!(screen.known_as, "EXM Big27");
+        assert_eq!(screen.millimeters, Some((597, 336)));
+        assert_eq!(screen.modes.len(), 1);
+        assert!(screen.modes[0].preferred);
+        assert_eq!(screen.mode.map(|mode| (mode.width, mode.height)), Some((800, 600)));
     }
 
     #[test]

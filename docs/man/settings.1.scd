@@ -103,6 +103,15 @@ with no row.
 	Whether the desktop keeps what was copied, to be pasted again, and for
 	how many hours.
 
+*display*
+	The screens, as pictures that are dragged to where they stand on the
+	desk, or moved with the arrow keys; which is the main one; and for
+	each whether it is used, the size of everything on it, its resolution
+	and its turn. A change of resolution, use or turn is undone after 15
+	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
+	backlight, the panel's brightness (*brightness*(1)). The night light,
+	its hours and its warmth.
+
 *power*
 	When the screen locks and, for everyone who uses the computer, when
 	the screens turn off and it sleeps, and what its lid, its power
@@ -193,5 +202,6 @@ wrong.
 
 # SEE ALSO
 
-*desktop*(1), *elevate*(8), *reader*(1), *session*(1), *desktop.json*(5),
+*brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *reader*(1),
+*session*(1), *desktop.json*(5),
 *windowd.json*(5)

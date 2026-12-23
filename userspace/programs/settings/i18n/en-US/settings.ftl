@@ -61,6 +61,53 @@ copies-never = What never gets into it
 copies-secret = What a program marks as a secret when it is copied, such as a password.
 copies-elevated = What is copied in a program that runs as the administrator.
 
+## Display
+
+display = Display
+display-words = monitor screen resolution scale zoom rotate brightness night light
+your-screens = Your screens
+screens-page-words = resolution size of everything scale turn rotate main screen arrange
+drag-screens = Drag them to match how they stand on your desk.
+screen-inches = Screen { $number }, { $inches } inch
+screen-said-main = Screen { $number }, { $monitor }, main screen
+monitor = Monitor
+monitor-inches = { $monitor }, { $inches } inch
+screen-main-badge = Main
+screen-not-used = Not used
+left-of = left of Screen { $number }
+right-of = right of Screen { $number }
+above = above Screen { $number }
+below = below Screen { $number }
+use-screen = Use this screen
+use-only = The only screen in use stays in use
+main-screen = It is my main screen
+main-already = Tick this box on another screen to move it there
+size-of-everything = Size of everything
+resolution = Resolution
+mode = { $size }, { $hz } Hz
+mode-best = { $size }, { $hz } Hz (best)
+turned = Turned
+turn-none = Not turned
+turn-right = A quarter to the right
+turn-over = Upside down
+turn-left = A quarter to the left
+screen-tried = A new resolution is undone after 15 seconds unless you keep it.
+comfort = Comfort
+brightness = Brightness
+dim = Dim
+bright = Bright
+night-light = Night light
+night-words = warm blue light evening tint
+warmer-from = Warmer colors from
+warmer-start = Warmer colors begin
+warmer-end = Warmer colors end
+hours-to = to
+all-day = All day
+night-off = Turn on the night light first
+warmth = Warmth
+cool = Cool
+warm = Warm
+
 ## Wallpaper
 
 wallpaper = Wallpaper
@@ -558,7 +605,7 @@ voice-cs = Czech
 keys = Keys
 sticky-keys = Sticky keys: press one at a time
 slow-keys = Slow keys: ignore quick presses
-slow-keys-wait = Slow keys wait, ms
+slow-keys-wait = Slow keys wait
 slow-keys-off = Slow keys are off
 short = Short
 long = Long
@@ -567,7 +614,7 @@ fast = Fast
 mouse-keys = Move the pointer with the number pad
 mouse-keys-by = { $keys } turns this on and off.
 mouse-keys-speed = Pointer speed
-mouse-keys-ramp = Time to full speed, ms
+mouse-keys-ramp = Time to full speed
 mouse-keys-off = The number pad does not move the pointer
 
 ## Date and time

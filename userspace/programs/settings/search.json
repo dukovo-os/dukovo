@@ -7,6 +7,12 @@
   },
   {
     "group": "System",
+    "id": "display",
+    "title": "Display",
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens resolution size of everything scale turn rotate main screen arrange Brightness Night light warm blue light evening tint Warmth"
+  },
+  {
+    "group": "System",
     "id": "power",
     "title": "Power and lock",
     "words": "sleep suspend screen off blank battery lid password Lock the screen turn the screen off sleep lid power button battery"
@@ -75,6 +81,6 @@
     "group": "Accessibility",
     "id": "accessibility",
     "title": "Accessibility",
-    "words": "a11y vision hearing disability ease of access Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Read the screen aloud Mark what is being read speech voice speak narrator Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait, ms Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed, ms"
+    "words": "a11y vision hearing disability ease of access Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Read the screen aloud Mark what is being read speech voice speak narrator Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
   }
 ]
