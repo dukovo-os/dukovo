@@ -50,6 +50,10 @@ fn row(id: u64, state: State) -> Row {
     }
 }
 
+fn left(path: &str, why: Why) -> Left {
+    Left { path: path.into(), to: None, why }
+}
+
 fn copies(count: usize, path: &str) -> Vec<Item> {
     (0..count).map(|n| Item::going(format!("/{n}{path}"), "/b")).collect()
 }
@@ -130,6 +134,84 @@ fn what_docd_was_doing_when_it_ended_is_lost_and_what_is_followed_goes_on() {
 }
 
 #[test]
+fn work_that_docd_heard_only_half_of_is_lost_whole() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut told = docd.act(Act::Copy, copies(3_000, &"/long".repeat(200)));
+    played.accept();
+    let Ask::Do(work) = played.asked().ask else { panic!("no work") };
+    assert!(work.items.more, "the rest is still to be said");
+    played.end();
+    assert_eq!(next(&mut told), Step::Lost);
+    let mut told = docd.undo(1);
+    played.accept();
+    let id = played.asked_for(&Ask::Undo { act: 1 });
+    played.answer(id, Answer::Ended(end(0)));
+    assert_eq!(next(&mut told), Step::Ended(end(0)));
+}
+
+#[test]
+fn a_list_that_was_cut_off_begins_anew() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut jobs = docd.jobs();
+    played.accept();
+    let id = played.asked_for(&Ask::Jobs);
+    let rows = |id, more| Answer::Jobs(Group { rows: vec![row(id, State::Running)], more });
+    played.answer(id, rows(1, true));
+    played.end();
+    assert_eq!(next(&mut jobs), JobsNews::Away);
+    played.accept();
+    played.asked_for(&Ask::Jobs);
+    played.answer(id, rows(1, false));
+    assert_eq!(next(&mut jobs), JobsNews::All(vec![row(1, State::Running)]));
+}
+
+#[test]
+fn the_last_answers_of_a_docd_that_ends_are_heard() {
+    for _ in 0..20 {
+        let mut played = Played::new();
+        let docd = played.docd();
+        let mut told = docd.undo(1);
+        played.accept();
+        let id = played.asked_for(&Ask::Undo { act: 1 });
+        // It ends with a request of ours unread.
+        let _other = docd.undo(2);
+        played.answer(id, Answer::Ended(end(4)));
+        played.end();
+        assert_eq!(next(&mut told), Step::Ended(end(4)));
+    }
+}
+
+#[test]
+fn a_docd_that_ends_again_and_again_is_not_asked_all_the_time() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let _jobs = docd.jobs();
+    let mut waits = Vec::new();
+    for _ in 0..4 {
+        let began = std::time::Instant::now();
+        played.accept();
+        waits.push(began.elapsed());
+        played.end();
+    }
+    assert!(waits[3] > std::time::Duration::from_millis(900), "{waits:?}");
+    // The next try would be in two seconds, but a person asks now.
+    let began = std::time::Instant::now();
+    let mut told = docd.undo(1);
+    played.accept();
+    assert!(began.elapsed() < waits[3], "{:?}", began.elapsed());
+    let id = loop {
+        let asked = played.asked();
+        if asked.ask != Ask::Jobs {
+            break asked.id;
+        }
+    };
+    played.answer(id, Answer::Ended(end(1)));
+    assert_eq!(next(&mut told), Step::Ended(end(1)));
+}
+
+#[test]
 fn without_a_docd_the_person_is_told_after_a_few_tries() {
     let docd = super::Docd::new("/nowhere/docd");
     let mut told = docd.act(Act::Trash, copies(1, ""));
@@ -186,7 +268,7 @@ fn a_word_to_a_job_is_answered_and_what_it_left_comes_whole() {
     assert_eq!(finish(paused), Ok(()));
     let left = begin(docd.left(3));
     let id = played.asked_for(&Ask::Left { job: 3 });
-    let row = |path: &str| Left { path: path.into(), to: None, why: Why::Denied };
+    let row = |path: &str| self::left(path, Why::Denied);
     played.answer(id, Answer::Left(Group { rows: vec![row("/a")], more: true }));
     played.answer(id, Answer::Left(Group { rows: vec![row("/b")], more: false }));
     assert_eq!(finish(left), Ok(vec![row("/a"), row("/b")]));
@@ -232,12 +314,22 @@ fn what_is_done_and_what_was_left_out_is_said_in_words() {
     assert_eq!(said(&words::done(&trashed, &places)), "a.txt moved to the Trash");
     assert_eq!(said(&words::undo(&trashed)), "Undo moving a.txt to the Trash");
     let some = |left: Vec<Left>| End { left, ended: ended(212, 2), ..*end(0) };
-    let left = |why| Left { path: "/a".into(), to: None, why };
+    let left = |why| self::left("/a", why);
     let words = |end: &End| said(&words::ended(&copied, end, &places));
     let one_reason = some(vec![left(Why::Unreadable), left(Why::Unreadable)]);
     assert_eq!(words(&one_reason), "212 of 214 copied. 2 could not be read");
     let two_reasons = some(vec![left(Why::Unreadable), left(Why::Denied)]);
     assert_ne!(words(&two_reasons), words(&one_reason), "no reason is one for both");
+    let stayed = |done, stayed, left| {
+        let ended = Ended { stayed, ..ended(done, left) };
+        End { ended, left: vec![self::left("/a", Why::Denied); left as usize], ..*end(0) }
+    };
+    assert_eq!(words(&stayed(14, 2, 0)), "12 of 14 copied. 2 were there already");
+    assert_eq!(words(&stayed(1, 1, 0)), "Nothing was copied. One was there already");
+    assert_eq!(
+        words(&stayed(13, 2, 1)),
+        "11 of 14 copied. One is not yours to change. 2 were there already"
+    );
     let held = State::Held { why: Why::Full, path: "/volumes/SANDISK/a".into(), by_itself: true };
     let held = Row { doing: copied, ..row(1, held) };
     assert!(said(&words::state(&held, &places)).starts_with("SANDISK is full"));

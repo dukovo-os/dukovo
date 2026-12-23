@@ -554,10 +554,31 @@ file-kit-held-other = It cannot go on: { $why }
 file-kit-ended-stopped = Stopped after { $done } of { $of }
 file-kit-ended-checked = { $done } and checked
 file-kit-ended-some-checked = { $done }, { $count } of them checked
-file-kit-ended-some-copied = { $done } of { $of } copied. { $left }
-file-kit-ended-some-moved = { $done } of { $of } moved. { $left }
-file-kit-ended-some-deleted = { $done } of { $of } deleted. { $left }
-file-kit-ended-some-done = { $done } of { $of } done. { $left }
+file-kit-ended-some-copied = { $done ->
+    [0] Nothing was copied. { $left }
+   *[other] { $done } of { $of } copied. { $left }
+}
+file-kit-ended-some-moved = { $done ->
+    [0] Nothing was moved. { $left }
+   *[other] { $done } of { $of } moved. { $left }
+}
+file-kit-ended-some-deleted = { $done ->
+    [0] Nothing was deleted. { $left }
+   *[other] { $done } of { $of } deleted. { $left }
+}
+file-kit-ended-some-done = { $done ->
+    [0] Nothing was done. { $left }
+   *[other] { $done } of { $of } done. { $left }
+}
+file-kit-left-and-there = { $left }. { $there }
+file-kit-were-there = { $count ->
+    [1] One was there already
+   *[other] { $count } were there already
+}
+file-kit-not-kept-times = { $drive } does not keep when a file was changed
+file-kit-not-kept-rights = { $drive } does not keep who may use a file
+file-kit-not-kept-notes = { $drive } does not keep what is noted with a file, such as where it was downloaded
+file-kit-not-kept-names = A file with several names was copied for each of them
 file-kit-left-out = { $count ->
     [1] One was left out
    *[other] { $count } were left out
