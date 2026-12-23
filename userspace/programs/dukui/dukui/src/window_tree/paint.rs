@@ -140,6 +140,11 @@ pub(crate) fn paint_node(
     painter: &mut Painter<'_>,
     around: Inherited<'_>,
 ) {
+    // A surface of its own is no part of the window's scene: it covers
+    // nothing there, and its fade is drawn on it, not in a layer here.
+    if node.state.as_ref().is_some_and(|widget| widget.apart()) {
+        return;
+    }
     if lift(walk, node, around) {
         return;
     }

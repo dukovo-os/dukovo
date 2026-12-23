@@ -265,6 +265,43 @@ impl Component for Moving {
     }
 }
 
+/// The same word below a button whose popover opens as the word is sent.
+struct Under {
+    far: bool,
+}
+
+impl Component for Under {
+    type Command = FadeCommand;
+
+    fn view(&self) -> Element<FadeCommand> {
+        let over = || text(Text::verbatim("Over the window")).into_element();
+        let send = button(FadeCommand::Hide).popover(self.far, |_| FadeCommand::Hide, over);
+        let word = text(Text::verbatim("Going")).offset_x(if self.far { 100.0 } else { 0.0 });
+        col![send, word.animate(Motion::spring(10.0, 1.0))]
+    }
+
+    fn run(&mut self, command: FadeCommand, _cx: &mut Cx<Under>) {
+        match command {
+            FadeCommand::Hide => self.far = true,
+        }
+    }
+}
+
+#[test]
+fn what_moves_under_an_open_popover_is_still_the_render_thread_s_to_move() {
+    NOW.set(10 * MS);
+    let mut host = host_of(Under { far: false });
+    run_for(2_000, &mut host);
+    hide(&mut host);
+    host.turn().unwrap();
+    let fades = run_for(500, &mut host);
+    assert_eq!(host.windows[0].surfaces.roots().len(), 1, "the popover is open");
+    assert!(fades.len() >= 6, "it fades in on its own surface: {fades:?}");
+    let book = host.windows[0].tree.motion();
+    assert_eq!((book.lifted.len(), book.held_flat.len()), (1, 0));
+    assert_eq!(run_for(500, &mut host), [0_u64; 0], "the window is not drawn for it");
+}
+
 /// Has the screen show the last frame `host` built, at `time`, and waits
 /// until the render thread knows of it.
 fn show(host: &mut AppHost<Headless>, time: u64) {

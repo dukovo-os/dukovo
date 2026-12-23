@@ -1795,6 +1795,10 @@ impl AnyWidget for LayerWidget {
         // The content is drawn on its surface, not in the window.
     }
 
+    fn apart(&self) -> bool {
+        true
+    }
+
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
         Handled::No
     }
