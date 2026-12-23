@@ -31,13 +31,20 @@ person's to whoever sat at the screen.
   in `/system/live/notify/apps`, which takes `send` and refuses `list`.
   The runner attaches that folder where the app's view had notifyd's, at
   `/system/live/notify`, so an app sends as before and cannot reach the
-  other socket.
+  other socket. What an app that root runs sends goes to root alone, as
+  the app does not speak for the system.
+- **Root's programs address what is one person's.** authd's warning that
+  an account ends goes to that account. A root shell's word that a long
+  command ended, which has the command in it, goes to the account that
+  opened the shell through elevate, or to root.
 - **A console shows what is for whoever is signed in on it.** consoled
   runs as root and is sent everything, with the accounts a notification is
   addressed to. It shows a console's person what notifyd would send them,
   and a console that asks for a name the system's alone. It keeps the
   newest for each set of readers, so one account's notification takes
-  nothing of another's off the line.
+  nothing of another's off the line. One that waits for a key goes after a
+  day unless it is the system's, as the person it is for may never come to
+  a console.
 
 ## Alternatives
 

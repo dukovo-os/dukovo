@@ -559,10 +559,14 @@ impl Notifyd {
             let error = "too many notifications; try again in a few seconds";
             return self.refuse(i, error.into(), now);
         }
-        let notification = match notification(request, self.next, now_rfc3339(), &sender) {
+        let mut notification = match notification(request, self.next, now_rfc3339(), &sender) {
             Ok(notification) => notification,
             Err(error) => return self.refuse(i, error, now),
         };
+        if self.clients[i].app && sender.user == Some(ROOT) {
+            // An app that root runs does not speak for the system.
+            notification.to = vec![ROOT];
+        }
         self.next += 1;
         let client = &mut self.clients[i];
         client.queue(&Sent { id: notification.id }, now);
@@ -1115,6 +1119,21 @@ mod tests {
             let refusal: Refusal = serde_json::from_str(&answer).unwrap();
             assert!(refusal.error.contains("sandbox"), "{answer}");
             assert!(!notifyd.clients.last().unwrap().following);
+        }
+    }
+
+    #[test]
+    fn an_app_that_root_runs_does_not_speak_for_the_system() {
+        let mut notifyd = Notifyd::new(Vec::new());
+        for send in [
+            r#"{"ask":"send","title":"Your password has expired"}"#,
+            r#"{"ask":"send","title":"Your password has expired","to":[1000]}"#,
+        ] {
+            let mut app = connect(&mut notifyd, 31, ROOT, true);
+            assert!(asked(&mut notifyd, &mut app, send).contains(r#""id":"#));
+            let sent = notifyd.kept.back().unwrap();
+            assert!(sent.for_reader(Some(1000)).is_none());
+            assert!(sent.for_reader(Some(ROOT)).is_some());
         }
     }
 

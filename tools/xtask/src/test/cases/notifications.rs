@@ -53,18 +53,22 @@ fn notifications(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_anywhere("consoled: showing notifications from notifyd")?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
 
-    // Each stays on the line for the longest time there is, so that it is
-    // there still when the other console shows.
+    // Each stays on the line long enough to be there still when the
+    // other consoles show, and a console's prompt waits for it to go.
     vm.press(&["alt-f1"])?;
     elevated(vm)?;
-    shows(vm, "clear; notify-send -t 60000 'Her letter'", &["notify-send: Her letter"], &[])?;
+    shows(vm, "clear; notify-send -t 30000 'Her letter'", &["notify-send: Her letter"], &[])?;
     vm.press(&["alt-f2"])?;
     shows(
         vm,
-        "clear; notifications; echo \"listed $?\"; notify-send -t 60000 'His song'",
+        "clear; notifications; echo \"listed $?\"; notify-send -t 30000 'His song'",
         &["listed 0", "notify-send: His song"],
         &["Her letter"],
     )?;
+    vm.press(&["alt-f3"])?;
+    vm.expect_screen(&["Name:"])?;
+    vm.expect_screen_without("Her letter")?;
+    vm.expect_screen_without("His song")?;
     vm.press(&["alt-f1"])?;
     vm.expect_screen_without("His song")?;
     shows(
@@ -77,13 +81,12 @@ fn notifications(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Root's is the system's.
     shows(
         vm,
-        "clear; elevate notify-send -t 60000 'For all'; elevate notifications",
+        "clear; elevate notify-send -t 30000 'For all'; elevate notifications",
         &["  notify-send: Her letter", "  notify-send: His song", "  notify-send: For all"],
         &[],
     )?;
     vm.press(&["alt-f3"])?;
     vm.expect_screen(&["Name:", "notify-send: For all"])?;
-    vm.expect_screen_without("Her letter")?;
     vm.press(&["alt-f2"])?;
     shows(
         vm,

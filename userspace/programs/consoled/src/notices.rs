@@ -6,7 +6,8 @@
 //! consoled follows notifyd(8)'s notifications and shows the newest on
 //! the bottom line of the screen, over the shown console's last line, for
 //! as long as it asks (8 seconds unless it says otherwise), or a critical
-//! one, or one of 0 seconds, until a key is pressed. A newer notification
+//! one, or one of 0 seconds, until a key is pressed, though for a day at
+//! most if it is not the system's. A newer notification
 //! takes the line at once; `notifications` lists them. While notifyd is
 //! not running, consoled tries again every 5 seconds.
 //!
@@ -35,6 +36,10 @@ const FOLLOW: &[u8] = b"{\"ask\":\"list\",\"count\":0,\"follow\":true}\n";
 
 /// Root's account: its notifications are the system's, and it sees all.
 const ROOT: u32 = 0;
+
+/// How long one account's notification waits for a key, as that person
+/// may never come to a console. The system's waits for whoever comes.
+const WAITS_MOST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most bytes of a line from notifyd; a longer one is dropped.
 const LINE_MAX: usize = 64 * 1024;
@@ -97,8 +102,10 @@ pub struct Shown {
     /// The line's text: who sent it, its title and its body.
     pub text: String,
     pub urgency: Urgency,
-    /// When it goes; None for when a key is pressed.
+    /// When it goes, if no key takes it before; None for never.
     pub until: Option<Instant>,
+    /// Whether a key takes it off the line.
+    pub waits: bool,
     /// The terminal it is about, as `pts/3`: it is not shown while that
     /// terminal's console is (ADR 0263), as the person sees it already.
     pub terminal: Option<String>,
@@ -131,10 +138,15 @@ impl Shown {
             "critical" => Urgency::Critical,
             _ => Urgency::Normal,
         };
-        let until = (urgency != Urgency::Critical && notification.seconds > 0)
-            .then(|| now + Duration::from_secs(u64::from(notification.seconds)));
         let readers = Readers { sender: notification.user, to: notification.to };
-        Shown { text, urgency, until, terminal: notification.terminal, readers }
+        let waits = urgency == Urgency::Critical || notification.seconds == 0;
+        let time = match waits {
+            false => Some(Duration::from_secs(u64::from(notification.seconds))),
+            true if readers.include(None) => None,
+            true => Some(WAITS_MOST),
+        };
+        let until = time.map(|time| now + time);
+        Shown { text, urgency, until, waits, terminal: notification.terminal, readers }
     }
 
     /// The bottom line's `cols` cells: the text after a space, in white on
@@ -300,7 +312,7 @@ impl Notices {
         self.shown.retain(|shown| {
             let seen = on_line == Some(std::ptr::from_ref(shown))
                 || (shown.terminal.is_some() && shown.terminal.as_deref() == terminal);
-            !(seen && shown.until.is_none() && shown.readers.include(person))
+            !(seen && shown.waits && shown.readers.include(person))
         });
     }
 }
@@ -404,6 +416,21 @@ mod tests {
     }
 
     #[test]
+    fn one_nobody_comes_for_goes_after_a_day() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        notices.retry_at = None;
+        send(&mut notices, "full", r#""user":0,"seconds":0"#, now);
+        send(&mut notices, "ready", r#""user":300,"seconds":0"#, now);
+        notices.tick(now + WAITS_MOST - Duration::from_secs(1));
+        assert!(notices.shown_to(Some(300), None).unwrap().text.contains("ready"));
+        notices.tick(now + WAITS_MOST);
+        // The system's stays: whoever comes to the machine next reads it.
+        assert!(notices.shown_to(Some(300), None).unwrap().text.contains("full"));
+        assert_eq!(notices.deadline(), None);
+    }
+
+    #[test]
     fn one_about_a_console_shows_on_the_others() {
         let now = Instant::now();
         let mut notices = Notices::new(now);
@@ -417,55 +444,33 @@ mod tests {
 
     #[test]
     fn fits_the_line() {
-        let shown = Shown {
-            text: "a: b".into(),
-            urgency: Urgency::Normal,
+        let line = |text: &str, urgency| Shown {
+            text: text.into(),
+            urgency,
             until: None,
+            waits: true,
             terminal: None,
             readers: Readers::default(),
         };
+        let shown = line("a: b", Urgency::Normal);
         let cells = shown.cells(10);
         assert_eq!(text(&cells), " a: b     ");
         assert_eq!((cells[0].fg, cells[0].bg), (15, 4));
-        let shown = Shown {
-            text: "x: 0123456789".into(),
-            urgency: Urgency::Critical,
-            until: None,
-            terminal: None,
-            readers: Readers::default(),
-        };
+        let shown = line("x: 0123456789", Urgency::Critical);
         let cells = shown.cells(10);
         assert_eq!(text(&cells), " x: 012...");
         assert_eq!(cells.len(), 10);
         assert_eq!((cells[1].bg, cells[1].flags), (1, BOLD));
         // Exactly full: no dots.
-        let shown = Shown {
-            text: "x: 012345".into(),
-            urgency: Urgency::Low,
-            until: None,
-            terminal: None,
-            readers: Readers::default(),
-        };
+        let shown = line("x: 012345", Urgency::Low);
         assert_eq!(text(&shown.cells(10)), " x: 012345");
         // Wide characters take two cells; control characters show as `?`.
-        let shown = Shown {
-            text: "日本\u{1b}[2J".into(),
-            urgency: Urgency::Normal,
-            until: None,
-            terminal: None,
-            readers: Readers::default(),
-        };
+        let shown = line("日本\u{1b}[2J", Urgency::Normal);
         let cells = shown.cells(12);
         assert_eq!(text(&cells), " 日本?[2J   ");
         assert_eq!(cells[2].flags & WIDE_TAIL, WIDE_TAIL);
         // A wide character that would not fit before the dots goes.
-        let shown = Shown {
-            text: "ab日本語です".into(),
-            urgency: Urgency::Normal,
-            until: None,
-            terminal: None,
-            readers: Readers::default(),
-        };
+        let shown = line("ab日本語です", Urgency::Normal);
         let cells = shown.cells(8);
         assert_eq!((cells.len(), text(&cells).as_str()), (8, " ab日..."));
     }

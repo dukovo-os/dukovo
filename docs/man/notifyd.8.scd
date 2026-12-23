@@ -47,7 +47,8 @@ alone are shown the notification, besides root: *{"to":[1002,1000]}*.
 notifyd sends it to no one else, neither at once nor in a list, puts the
 reader's own number on it as its account, so that a desktop shows it, and
 tells no reader but root who else has it. *authd*(8) addresses so what
-tells that an account is managed (ADR 1110).
+tells that an account is managed (ADR 1110) and that one ends, and a
+root shell what tells that a long command ended.
 
 A process may send 10 notifications in any 10 seconds; notifyd refuses
 more, and logs once that it does.
@@ -95,6 +96,8 @@ comes:
 A program in a bundle's sandbox (*bundle*(1)) sends notifications and
 reads none. What it finds at _/system/live/notify_ is the folder
 _/system/live/notify/apps_, whose socket takes *send* and refuses *list*.
+What a bundle's program that root runs sends is not the system's: it goes
+to root alone.
 
 # FILES
 

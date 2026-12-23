@@ -178,8 +178,9 @@ console's last line: the name of the program that sent it, its title
 and its body on one line, cut with *...* if it is too long, in white on
 blue, or in red for a critical one and grey for a low one (ADR 0212). It
 stays for its time, 8 seconds unless it asked for another; a critical
-one, or one of 0 seconds, stays until a key is pressed, and the key
-still goes to the console. A newer notification takes the line at once,
+one, or one of 0 seconds, stays until a key is pressed, though for a day
+at most if it is not the system's, and the key still goes to the
+console. A newer notification takes the line at once,
 and *notifications*(1) lists them.
 
 A console shows whoever is signed in on it their own notifications and
