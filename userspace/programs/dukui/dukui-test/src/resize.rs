@@ -344,7 +344,8 @@ impl ResizeWindow {
     /// say.
     pub fn told(&mut self, platform: &mut impl Platform, told: Told) -> Vec<String> {
         match told {
-            Told::Color(_) => Vec::new(),
+            // The window of this mode has colors of its own and copies nothing.
+            Told::Color(_) | Told::Secret => Vec::new(),
             Told::Timeline => timeline_lines(&self.name, &self.frames.timeline(self.id)),
             Told::Quit => self.close(platform),
         }

@@ -646,6 +646,16 @@ desktop-windows kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ 
 desktop-windows kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-windows tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-windows userspace/programs/systools/src/signals.rs
+desktop-yours userspace/programs/desktopd/ userspace/programs/desktop-keys/ userspace/programs/launchers/ userspace/launchers/ userspace/programs/settings/ userspace/programs/settings-file/
+desktop-yours userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/dukui/ userspace/programs/terminal/
+desktop-yours userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/consoled/ userspace/programs/systools/src/signin.rs
+desktop-yours userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/logger.rs userspace/programs/systools/src/service.rs
+desktop-yours userspace/programs/systools/src/reader.rs userspace/defaults/spark/services/readerd.toml userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/audio/ ports/espeak-ng/
+desktop-yours userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-yours kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs kernel/radix/src/audio/
+desktop-yours kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-yours tools/xtask/src/userspace.rs tools/xtask/src/screen.rs tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs
+desktop-yours tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 developer-tools ports/shfmt/ ports/git-lfs/ ports/gh/ ports/glab/ ports/go/ ports/go-modules/
 developer-tools ports/git/ tools/xtask/src/ports.rs tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
 developer-tools userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/rdisk.rs
