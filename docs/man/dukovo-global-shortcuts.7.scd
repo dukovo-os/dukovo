@@ -94,6 +94,9 @@ The window server refuses a key it keeps, as *refused* with reason 2:
 - Super with no other modifier, and the other keys the window manager
   takes (*desktop*(1));
 - Alt with the key above Tab, which switches among one app's windows;
+- the keys that the person gave the desktop instead of those, or to an app
+  of their choice (*keys* in *windowd.json*(5)). One of the keys above that
+  the person took from the desktop can be had;
 - the keys of the screen reader (*reader*(1)).
 
 A key that another app holds is refused with reason 3: the first app to

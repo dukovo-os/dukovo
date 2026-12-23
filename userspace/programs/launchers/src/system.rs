@@ -27,6 +27,9 @@ pub const FILES_MAX: usize = 64;
 /// The most bytes of a file, which every key at its longest fits in.
 pub const FILE_MAX: u64 = 32 * 1024;
 
+/// The most pages of a launcher.
+const PAGES_MAX: usize = 64;
+
 /// A launcher of the system's and what it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
@@ -38,15 +41,26 @@ pub struct System {
     pub arguments: Vec<String>,
     /// The arguments of each of the launcher's tasks, by the task's ID.
     pub task_arguments: BTreeMap<String, Vec<String>>,
+    /// The pages its program opens at when one is its only argument. The
+    /// desktop's own menus lead to them; the launcher's does not list them.
+    pub pages: Vec<String>,
 }
 
 impl System {
     /// The command that starts it, a path and its arguments: with those of
-    /// its task `task`, if one is named. Nothing when it has no such task.
+    /// its task `task`, or at the page of that name, if one is named.
+    /// Nothing when it has neither.
     #[must_use]
     pub fn command(&self, task: Option<&str>) -> Option<Vec<String>> {
+        let page = |name: &str| {
+            let place = self.pages.iter().position(|page| page == name)?;
+            self.pages.get(place..=place)
+        };
         let arguments = match task {
-            Some(task) => self.task_arguments.get(task)?,
+            Some(task) => match self.task_arguments.get(task) {
+                Some(arguments) => arguments,
+                None => page(task)?,
+            },
             None => &self.arguments,
         };
         Some([std::slice::from_ref(&self.program), arguments].concat())
@@ -120,6 +134,10 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
         Some(toml::Value::Boolean(listed)) => listed,
         Some(_) => return Err("listed is true or false".into()),
     };
+    let pages = match table.remove("pages") {
+        None => Vec::new(),
+        Some(pages) => pages_of(pages).ok_or("pages is a list of at most 64 names")?,
+    };
     let keys: Keys = toml::Value::Table(table).try_into().map_err(|e| format!("{e}"))?;
     keys.check()?;
     if keys.id.0 != name {
@@ -160,7 +178,15 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
         program: keys.program,
         arguments: words(keys.arguments),
         task_arguments,
+        pages,
     })
+}
+
+/// The pages that the key of that name lists, each named as a launcher is.
+fn pages_of(listed: toml::Value) -> Option<Vec<String>> {
+    let pages: Vec<String> = listed.try_into().ok()?;
+    let read = pages.len() <= PAGES_MAX && pages.iter().all(|page| check_launcher_id(page).is_ok());
+    read.then_some(pages)
 }
 
 #[cfg(test)]
@@ -192,6 +218,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("help", true),
                 ("logs", false),
                 ("network", false),
+                ("settings", true),
                 ("terminal", true)
             ]
         );
@@ -218,6 +245,21 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
         assert_eq!(logs.command(None).unwrap(), ["/system/commands/log", "-f"]);
         assert_eq!(logs.command(Some("boot")).unwrap(), ["/system/commands/log", "-b"]);
         assert_eq!(logs.command(Some("week")), None);
+    }
+
+    #[test]
+    fn a_page_is_the_only_argument_and_no_task_of_the_menus() {
+        let text = format!("{LOGS}pages = [\"boot\", \"this-week\"]\n");
+        let logs = parse("logs", &text, Path::new(DIR)).unwrap();
+        assert_eq!(logs.launcher.tasks.len(), 1);
+        assert_eq!(logs.command(Some("this-week")).unwrap(), ["/system/commands/log", "this-week"]);
+        assert_eq!(logs.command(Some("boot")).unwrap(), ["/system/commands/log", "-b"]);
+        for wrong in ["[\"--since\"]", "[\"\"]", "[1]", "\"boot\"", "[\"a b\"]"] {
+            let text = format!("{LOGS}pages = {wrong}\n");
+            assert!(parse("logs", &text, Path::new(DIR)).is_err(), "{wrong}");
+        }
+        let many = vec!["\"a\""; PAGES_MAX + 1].join(", ");
+        assert!(parse("logs", &format!("{LOGS}pages = [{many}]\n"), Path::new(DIR)).is_err());
     }
 
     #[test]

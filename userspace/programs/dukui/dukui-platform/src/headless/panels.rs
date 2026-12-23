@@ -16,7 +16,8 @@
 
 use super::{Headless, refused};
 use crate::shell::{
-    Panel, PanelKeyboard, PanelPlace, Screen, ScreenId, ShellEvent, ShellRequest, check_place, edge,
+    Panel, PanelKeyboard, PanelManner, PanelPlace, Screen, ScreenId, ShellEvent, ShellRequest,
+    check_place, edge,
 };
 use crate::{
     Area, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId, WindowState,
@@ -209,6 +210,30 @@ impl Headless {
         let panel = *panel;
         self.lay(window, &panel);
         Ok(())
+    }
+
+    /// Has the panel `window` be as `manner` says.
+    pub(super) fn manner_is(
+        &mut self,
+        window: WindowId,
+        manner: PanelManner,
+    ) -> Result<(), PlatformError> {
+        let screenless = self.windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))?;
+        if !matches!(screenless.role, Role::Panel(_)) {
+            return Err(PlatformError::Lacks("a panel's manner for a window"));
+        }
+        screenless.manner = manner;
+        Ok(())
+    }
+
+    /// Where the panel `window` was last told to lie, and how it is.
+    #[must_use]
+    pub fn panel(&self, window: WindowId) -> Option<(PanelPlace, PanelManner)> {
+        let screenless = self.windows.get(&window)?;
+        match &screenless.role {
+            Role::Panel(panel) => Some((panel.place, screenless.manner)),
+            _ => None,
+        }
     }
 
     /// Keeps `request`, which is for the person if `by_person`.

@@ -13,7 +13,7 @@ use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
-use dukui_platform::shell::PanelPlace;
+use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
 use crate::element::{Act, Node};
@@ -105,6 +105,8 @@ pub(crate) struct Modifiers {
     pub(crate) taskbar_progress: Option<Option<f64>>,
     /// What `.panel_place(..)` says.
     pub(crate) panel_place: Option<PanelPlace>,
+    /// What `.panel_manner(..)` says.
+    pub(crate) panel_manner: Option<PanelManner>,
     /// Whether `.own_focus_ring()` keeps the focus ring from it.
     pub(crate) own_ring: bool,
 }

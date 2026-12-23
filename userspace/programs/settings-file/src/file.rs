@@ -21,10 +21,11 @@
 //! file it leads to is the one that changes.
 
 use std::fmt::Display;
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, fchown};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,15 @@ fn text_of(bytes: Vec<u8>) -> io::Result<String> {
 /// Why it cannot be read: also that it is no file, is no text in UTF-8 or
 /// has more than [`FILE_MOST`] bytes.
 pub fn read(file: &Path) -> io::Result<Option<String>> {
+    read_within(file, FILE_MOST)
+}
+
+/// As [`read`], of a file that has at most `most` bytes.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_within(file: &Path, most: u64) -> io::Result<Option<String>> {
     // A named pipe there is not waited for.
     let opened = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file);
     let opened = match opened {
@@ -76,11 +86,46 @@ pub fn read(file: &Path) -> io::Result<Option<String>> {
         return Err(io::Error::other("not a file"));
     }
     let mut bytes = Vec::new();
-    opened.take(FILE_MOST + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_MOST {
-        return Err(io::Error::other(format!("more than {FILE_MOST} bytes")));
+    opened.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(io::Error::other(format!("more than {most} bytes")));
     }
     text_of(bytes).map(Some)
+}
+
+/// Writes `bytes` to `path` through a new file and a rename, for the person
+/// alone: the folder has mode 0700 and the file 0600. For a file that one
+/// program writes whole, which no other's change is to be kept of.
+///
+/// # Errors
+///
+/// Why it was not written. The old file is whole.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let beside = folder.join(format!(".{}.{}.{write}", name.to_string_lossy(), std::process::id()));
+    // A file of this name is one a run that ended in the middle left.
+    let _ = fs::remove_file(&beside);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&beside)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&beside, path));
+    if written.is_err() {
+        // The failure is returned, and the old file is whole.
+        let _ = fs::remove_file(&beside);
+    }
+    written
 }
 
 /// The file `file` leads to: itself, or what the symbolic links at its

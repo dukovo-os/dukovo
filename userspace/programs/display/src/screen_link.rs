@@ -624,6 +624,21 @@ pub enum Says {
         /// How it starts.
         how: Launches,
     },
+    /// The person chose a command of their own on the desktop (launchers(5)):
+    /// authd is to start it in the session. The command comes with the line,
+    /// in a sealed memory file, as no line is long enough for one.
+    /// [`Said::Started`] answers.
+    Run {
+        /// The window server's number for the request, one of those
+        /// [`Says::App`] counts.
+        serial: u32,
+        /// Whether it runs in the system's terminal, which stays once it
+        /// ended.
+        terminal: bool,
+        /// Whether it runs as the administrator, once the secure screen has
+        /// a password.
+        administrator: bool,
+    },
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
     /// name, what they allow that client; empty, every client.
@@ -825,6 +840,7 @@ impl Says {
                 Says::App { serial: number_of(serial)?, id, opens }
             }
             ("launch", rest) => launch_of(rest)?,
+            ("run", rest) => run_of(rest)?,
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
                 None => Says::AiActions(number_of(rest)?, String::new()),
@@ -879,6 +895,11 @@ impl fmt::Display for Says {
             Says::Launch { serial, launcher, task, how } => {
                 write!(f, "launch {serial} {} {launcher}", how.word())?;
                 task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))
+            }
+            Says::Run { serial, terminal, administrator } => {
+                let place = if *terminal { "terminal" } else { "window" };
+                let whose = if *administrator { "administrator" } else { "person" };
+                write!(f, "run {serial} {place} {whose}")
             }
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
@@ -985,6 +1006,22 @@ fn launch_of(rest: &str) -> Option<Says> {
         launcher: launcher.to_owned(),
         task: task.map(str::to_owned),
         how: Launches::of(how)?,
+    })
+}
+
+/// The `run` of `SERIAL window|terminal person|administrator`.
+fn run_of(rest: &str) -> Option<Says> {
+    let mut words = rest.split(' ');
+    let (serial, place, whose) = (words.next()?, words.next()?, words.next()?);
+    let one_of =
+        |word: &str, not: &str, is: &str| (word == not || word == is).then_some(word == is);
+    if words.next().is_some() {
+        return None;
+    }
+    Some(Says::Run {
+        serial: number_of(serial)?,
+        terminal: one_of(place, "window", "terminal")?,
+        administrator: one_of(whose, "person", "administrator")?,
     })
 }
 
@@ -1310,6 +1347,8 @@ mod tests {
                 task: None,
                 how: Launches::Administrator,
             },
+            Says::Run { serial: 9, terminal: false, administrator: false },
+            Says::Run { serial: 10, terminal: true, administrator: true },
             Says::AiActions(5, String::new()),
             Says::AiActions(6, "Terminal's client".into()),
             Says::AskManager("Desk Helper".into()),
@@ -1371,6 +1410,14 @@ mod tests {
             "settings lock_after=60 lock_on_lid=no\n"
         );
         assert_eq!(Says::Look(look()).line(), "look light duke 60 larger\n");
+    }
+
+    #[test]
+    fn a_run_of_no_known_words_is_none() {
+        let wrong = ["", "1", "1 window", "x window person", "1 full person", "1 window root"];
+        for rest in wrong.into_iter().chain(["1 window person ls"]) {
+            assert_eq!(Says::parse(&format!("run {rest}")), None, "{rest:?}");
+        }
     }
 
     #[test]

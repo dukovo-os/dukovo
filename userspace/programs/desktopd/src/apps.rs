@@ -22,6 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use launchers::own::Own;
 use launchers::{Launcher, System};
 use sysapi::deadline::Deadline;
 
@@ -48,6 +49,17 @@ pub struct App {
     pub launcher: Launcher,
     /// Whether it is one of the system's own and not a bundle's.
     pub systems: bool,
+    /// What it starts, if it is one of the person's own launchers.
+    pub own: Option<Own>,
+}
+
+impl App {
+    /// Whether an administrator may start it as one, which nothing of a
+    /// bundle's is.
+    #[must_use]
+    pub fn elevates(&self) -> bool {
+        self.systems || self.own.is_some()
+    }
 }
 
 /// The apps, in the order of "All apps".
@@ -58,27 +70,27 @@ pub struct Apps {
 }
 
 impl Apps {
-    /// Joins bundled's list and the system's files, sorted by name in
-    /// `language` and then by ID. A bundle's launcher has its bundle in its
+    /// Joins bundled's list, the system's files and the person's `own`
+    /// launchers, sorted by name in `language` and then by ID. A bundle's launcher has its bundle in its
     /// ID, so one without is passed over: it cannot take the place of an app
     /// of the system's. Of two launchers with one ID the first counts. A
     /// bundle's that is called as another app is shows with its publisher,
     /// so that nobody takes it for the other.
     #[must_use]
-    pub fn join(bundles: &[Launcher], system: &[System], language: &Language) -> Apps {
-        let system = system.iter().map(|s| App { launcher: s.launcher.clone(), systems: true });
-        let bundles = bundles
-            .iter()
-            .filter(|l| l.id.contains('/'))
-            .map(|l| App { launcher: l.clone(), systems: false });
+    pub fn join(bundles: &[Launcher], system: &[System], own: &[Own], language: &Language) -> Apps {
+        let app = |launcher: Launcher, systems| App { launcher, systems, own: None };
+        let system = system.iter().map(|s| app(s.launcher.clone(), true));
+        let bundles = bundles.iter().filter(|l| l.id.contains('/')).map(|l| app(l.clone(), false));
+        let own = own.iter().map(|o| App { own: Some(o.clone()), ..app(o.launcher(), false) });
         let mut seen = HashSet::new();
-        let mut apps: Vec<App> =
-            system.chain(bundles).filter(|app| seen.insert(app.launcher.id.clone())).collect();
+        // The person's own come before a bundle that takes the ID of one.
+        let all = system.chain(own).chain(bundles);
+        let mut apps: Vec<App> = all.filter(|app| seen.insert(app.launcher.id.clone())).collect();
         let mut called: HashMap<String, u32> = HashMap::new();
         for app in &apps {
             *called.entry(language.plain(&app.launcher.name)).or_default() += 1;
         }
-        for app in apps.iter_mut().filter(|app| !app.systems) {
+        for app in apps.iter_mut().filter(|app| !app.elevates()) {
             let launcher = &mut app.launcher;
             if called.get(&language.plain(&launcher.name)).is_some_and(|&n| n > 1) {
                 launcher.name = format!("{} ({})", launcher.name, launcher.publisher);
@@ -329,11 +341,34 @@ mod tests {
             program: "/system/commands/log".into(),
             arguments: vec!["-f".into()],
             task_arguments: std::collections::BTreeMap::new(),
+            pages: Vec::new(),
         }
     }
 
     fn joined(bundles: &[Launcher], system: &[System]) -> Apps {
-        Apps::join(bundles, system, &Language::new("de"))
+        Apps::join(bundles, system, &[], &Language::new("de"))
+    }
+
+    #[test]
+    fn the_persons_own_launchers_keep_the_names_and_the_ids_they_have() {
+        let command =
+            launchers::run::Command { words: vec!["./b.sh".into()], ..Default::default() };
+        let mut own = Own { file: "b".into(), name: "Zed".into(), command, ..Own::default() };
+        own.icon = "backup".into();
+        // A bundle cannot take the ID of one, and is the one of two with a
+        // name that says whose it is.
+        let bundles = [
+            Launcher { publisher: "Eve".into(), ..launcher("own/b", "Other", "1") },
+            Launcher { publisher: "Zed Industries".into(), ..launcher("a.b/zed", "Zed", "1") },
+        ];
+        let system = [system("logs", "Logs")];
+        let apps = Apps::join(&bundles, &system, &[own.clone()], &Language::new("en"));
+        assert_eq!(ids(&apps), ["logs", "own/b", "a.b/zed"]);
+        let of = |id: &str| apps.get(id).unwrap();
+        assert_eq!(of("own/b").own.as_ref(), Some(&own));
+        assert_eq!(of("own/b").launcher.name, "Zed");
+        assert_eq!(of("a.b/zed").launcher.name, "Zed (Zed Industries)");
+        assert_eq!(["logs", "own/b", "a.b/zed"].map(|id| of(id).elevates()), [true, true, false]);
     }
 
     fn ids(apps: &Apps) -> Vec<&str> {

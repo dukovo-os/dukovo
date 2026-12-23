@@ -63,6 +63,7 @@ pub const TARGETS: [&str; 29] = [
     "consent-card",
     "desktop-json",
     "launchers",
+    "own-launcher",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

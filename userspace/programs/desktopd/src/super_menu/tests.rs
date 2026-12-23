@@ -27,19 +27,17 @@ fn apps_in(language: &str, names: &[&str]) -> Apps {
         program: "/system/commands/man".into(),
         arguments: vec![],
         task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
     };
     let bundles: Vec<Launcher> =
         names.iter().enumerate().map(|(at, name)| launcher(&format!("b{at}/x"), name)).collect();
-    Apps::join(&bundles, &[help], &Language::new(language))
+    Apps::join(&bundles, &[help], &[], &Language::new(language))
 }
 
 fn settings(pinned: &[&str]) -> Settings {
     Settings {
         pinned: pinned.iter().map(|&id| id.to_owned()).collect(),
-        show_pinned: true,
-        show_recent: true,
-        show_all: true,
-        power_button: settings_file::desktop::PowerButton::ShutDown,
+        ..settings_file::desktop::Desktop::default().super_menu
     }
 }
 

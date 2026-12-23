@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The picture behind the windows: which picture and which cut of it goes
-//! on each screen ([`assign`]), and a screen's pixels ([`Painter`]).
+//! on each screen ([`assign`]), a screen's pixels ([`Painter`]), and how
+//! light they are where a taskbar lies ([`behind`]).
 //!
 //! The system's pictures are the SVG drawings in [`DIR`], each drawn at the
 //! screen's size. A picture that does not read gives way to `twilight`, and
@@ -10,6 +11,7 @@
 //! that took long to make are kept in `~/.cache/desktopd/`; removing that
 //! folder only costs the time to make them again.
 
+pub mod behind;
 mod draw;
 
 use std::collections::BTreeSet;
@@ -268,6 +270,10 @@ impl Painter {
         let chosen = match &shown.picture {
             Picture::Named(name) => self.named(name, side),
             Picture::File(path) => Ok(path.clone()),
+            Picture::Color(color) => {
+                let [_, r, g, b] = color.to_be_bytes();
+                return Drawn { pixels: plain([r, g, b]), said };
+            }
         };
         let mut tried = None;
         for chosen in [chosen, self.named(DEFAULT, side)] {

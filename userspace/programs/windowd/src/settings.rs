@@ -8,7 +8,9 @@
 //! key by key. Neither has to be there. What a file has wrong is said
 //! on the standard error, by the file's name and the key's, and the
 //! value from before it stays: a mistake in one key costs that key
-//! alone.
+//! alone. The system's file may fix keys (`fixed`): the person's own are
+//! then said and passed over, and what a key or a menu of the desktop's
+//! turns on is not kept.
 //!
 //! windowd writes one thing itself: the person's choice, from a
 //! window's menu, of whether an application may draw a part of its
@@ -27,8 +29,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aids::settings::Access;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use settings_file::desktop::Whose;
 use settings_file::region::{Region, is_tag};
+use settings_file::windows::{fixed_keys, fixes, takes};
 use settings_file::{Reading, object_of, with};
 use touchpad::{ClickMethod, PalmRule, ThreeFingerTap};
 use window_frame::theme::{self, Chosen, Scheme};
@@ -41,9 +45,11 @@ use crate::mouse_keys;
 use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
+mod desktop_keys;
 mod files;
 pub mod screens;
 
+pub use desktop_keys::DesktopKeys;
 pub use files::Files;
 use screens::ScreensSet;
 
@@ -603,6 +609,10 @@ pub struct Pads {
     pub touchpad: touchpad::Settings,
     /// How a pointing stick feels.
     pub stick: touchpad::stick::Settings,
+    /// Whether the right button of a mouse is the main one
+    /// (`pointer.main_button`). A touchpad's buttons and taps are as they
+    /// are.
+    pub right_is_main: bool,
 }
 
 /// What is set of when a screen session locks, which sessiond acts on
@@ -667,6 +677,8 @@ pub struct Settings {
     pub magnifier: Magnifying,
     /// What is set of the keyboard's aids.
     pub keys: Keys,
+    /// What is set of the desktop's keys.
+    pub desktop_keys: DesktopKeys,
     /// What is set of when the screen locks.
     pub session: Locking,
     /// Whether the desktop has its shell: the program that shows the
@@ -677,6 +689,9 @@ pub struct Settings {
     /// The shortcuts that work from anywhere that the person allowed
     /// or refused, by bundle ID and command ID.
     pub global_shortcuts: Kept,
+    /// The keys and the groups of keys that the system's file alone sets,
+    /// such as `session.lock_after`.
+    pub fixed: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -700,10 +715,12 @@ impl Default for Settings {
             tint: Tint::default(),
             magnifier: Magnifying::default(),
             keys: Keys::default(),
+            desktop_keys: DesktopKeys::default(),
             session: Locking::default(),
             shell: true,
             pads: Pads::default(),
             global_shortcuts: Kept::new(),
+            fixed: BTreeSet::new(),
         }
     }
 }
@@ -832,15 +849,54 @@ fn names(reading: &mut Reading<'_>, key: &str, value: &Value) -> Vec<String> {
 }
 
 impl Settings {
+    /// Takes `fixed` out of `root`, the keys of the file `whose`, and out
+    /// of the person's each key that the system's file fixes, which is
+    /// said in `reading`.
+    fn settle_fixed(
+        &mut self,
+        reading: &mut Reading<'_>,
+        root: &mut Map<String, Value>,
+        whose: Whose,
+    ) {
+        let list = root.remove("fixed");
+        if whose == Whose::System {
+            self.fixed.extend(list.iter().flat_map(|list| fixed_keys(reading, list)));
+            return;
+        }
+        if list.is_some() {
+            reading.complain("fixed", format_args!("counts in {SYSTEM} alone"));
+        }
+        let mut may_set = |key: &str| {
+            let fixed = fixes(&self.fixed, key);
+            if fixed {
+                reading
+                    .complain(key, format_args!("is fixed in {SYSTEM}, and stays as it is there"));
+            }
+            !fixed
+        };
+        root.retain(|key, value| {
+            // The groups that are fixed as one, and those with a key that is.
+            may_set(key) && {
+                if let Some(group) = value.as_object_mut().filter(|_| takes(key).is_none()) {
+                    group.retain(|within, _| may_set(&format!("{key}.{within}")));
+                }
+                true
+            }
+        });
+    }
+
     /// Lays the settings of `text`, the JSON of the file `file`, over
-    /// these. Returns what is wrong in the text, a line for each
-    /// thing; a key that is wrong stays as it was.
-    pub fn lay(&mut self, file: &str, text: &str) -> Vec<String> {
-        let root = match object_of(file, text) {
+    /// these: `whose` says if it is the system's file or the person's.
+    /// Returns what is wrong in the text, a line for each thing; a key
+    /// that is wrong stays as it was, and so does one that is fixed.
+    pub fn lay(&mut self, file: &str, text: &str, whose: Whose) -> Vec<String> {
+        let mut root = match object_of(file, text) {
             Ok(root) => root,
             Err(why) => return vec![why],
         };
         let mut reading = Reading::new(file);
+        self.settle_fixed(&mut reading, &mut root, whose);
+        let clashes = self.desktop_keys.clashes();
         for (key, value) in &root {
             match key.as_str() {
                 "screens" => {
@@ -873,6 +929,10 @@ impl Settings {
             let Some(group) = reading.object(key, value) else { continue };
             for (within, value) in group {
                 let key = name(within);
+                if takes(&key).is_none() {
+                    reading.complain(&key, "is not a setting windowd knows");
+                    continue;
+                }
                 match key.as_str() {
                     "title_bars.apps" => match value.as_str() {
                         Some("decide") => self.title_bars.all_full = false,
@@ -886,6 +946,10 @@ impl Settings {
                     "pointer.speed" => {
                         let speed = reading.number(&key, value, &SPEED);
                         self.pointer_speed = speed.unwrap_or(self.pointer_speed);
+                    }
+                    "pointer.main_button" => {
+                        let right = reading.word(&key, value, &[("left", false), ("right", true)]);
+                        self.pads.right_is_main = right.unwrap_or(self.pads.right_is_main);
                     }
                     "pointer.double_click_ms" => {
                         let ms = reading.whole(&key, value, &DOUBLE_CLICK_MS);
@@ -1073,6 +1137,8 @@ impl Settings {
                         let ms = reading.whole(&key, value, &MOUSE_RAMP_MS);
                         self.keys.mouse_ramp_ms = ms.unwrap_or(self.keys.mouse_ramp_ms);
                     }
+                    "keys.changed" => self.desktop_keys.lay_changed(&mut reading, &key, value),
+                    "keys.own" => self.desktop_keys.lay_own(&mut reading, &key, value),
                     "magnifier.on" => {
                         let on = reading.flag(&key, value);
                         self.magnifier.on = on.unwrap_or(self.magnifier.on);
@@ -1232,48 +1298,64 @@ impl Settings {
             if key == "title_bars" {
                 // `full` last: an application in both lists of one
                 // file has the full bar.
+                let fixed = ["full", "shared"].map(|list| fixes(&self.fixed, &name(list)));
                 for (list, lets) in [("shared", true), ("full", false)] {
                     let Some(value) = group.get(list) else { continue };
                     for app in names(&mut reading, &name(list), value) {
-                        self.title_bars.set(&app, lets);
+                        // An application stays in the list that is fixed.
+                        let [full, shared] = [&self.title_bars.full, &self.title_bars.shared];
+                        let stays =
+                            fixed[0] && full.contains(&app) || fixed[1] && shared.contains(&app);
+                        if whose == Whose::System || !stays {
+                            self.title_bars.set(&app, lets);
+                        }
                     }
                 }
+            }
+        }
+        for clash in self.desktop_keys.clashes() {
+            // One that the files before had is not this one's.
+            if !clashes.contains(&clash) {
+                reading.note(clash);
             }
         }
         reading.into_wrong()
     }
 
-    /// The settings of the files `files`, each laid over those before
-    /// it, with what is wrong in them. A file that is not there is not
-    /// wrong. What they leave open of sticky keys and slow keys is as
-    /// the consoles' file has it, whose mistakes consoled(8) says.
-    pub fn read<'a>(files: impl IntoIterator<Item = &'a Path>) -> (Settings, Vec<String>) {
+    /// The settings of the system's file `system` with the person's
+    /// `personal` laid over them, and what is wrong in the two. A file
+    /// that is not there is not wrong. What they leave open of sticky keys
+    /// and slow keys is as the consoles' file has it, whose mistakes
+    /// consoled(8) says.
+    pub fn read(system: &Path, personal: Option<&Path>) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
-        let texts = files.into_iter().filter_map(|file| {
+        let files = [(Some(system), Whose::System), (personal, Whose::Person)];
+        let texts = files.into_iter().filter_map(|(file, whose)| {
+            let file = file?;
             let text = settings_file::read(file).transpose()?;
-            Some((file.display().to_string(), text))
+            Some((file.display().to_string(), whose, text))
         });
         let wrong = settings.lay_each(texts);
         settings.keys = settings.keys.following(&Access::read().0);
         (settings, wrong)
     }
 
-    /// Lays the files `files`, each a name and what reading it gave, over
-    /// these settings one after another. Returns what is wrong in them.
-    /// The tint's hours may have
-    /// an end in each of two files, so what is wrong of them is said once
-    /// all are laid, of the last file that set either end.
+    /// Lays the files `files`, each a name, whose it is and what reading it
+    /// gave, over these settings one after another. Returns what is wrong
+    /// in them. The tint's hours may have an end in each of two files, so
+    /// what is wrong of them is said once all are laid, of the last file
+    /// that set either end.
     fn lay_each(
         &mut self,
-        files: impl IntoIterator<Item = (String, io::Result<String>)>,
+        files: impl IntoIterator<Item = (String, Whose, io::Result<String>)>,
     ) -> Vec<String> {
         let mut wrong = Vec::new();
         let mut hours_in = None;
-        for (name, text) in files {
+        for (name, whose, text) in files {
             match text {
                 Ok(text) => {
                     let ends = (self.tint.from, self.tint.to);
-                    wrong.extend(self.lay(&name, &text));
+                    wrong.extend(self.lay(&name, &text, whose));
                     if (self.tint.from, self.tint.to) != ends {
                         hours_in = Some(name);
                     }
@@ -1307,22 +1389,29 @@ pub struct SignIn {
 impl SignIn {
     /// Turns on in `settings` what was on at the sign-in, except what
     /// the person's own settings file, whose text is `personal`, sets
-    /// itself: what a person set is theirs, whatever the sign-in had.
+    /// itself, and what the system's fixes: what a person set is theirs,
+    /// and what an administrator fixed is so for everyone, whatever the
+    /// sign-in had.
     pub fn lay(self, settings: &mut Settings, personal: Option<&str>) {
         let root = personal.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let fixed = &settings.fixed;
         let sets = |group: &str, key: &str| {
-            root.as_ref().and_then(|root| root.get(group)?.get(key)).is_some()
+            fixes(fixed, &format!("{group}.{key}"))
+                || root.as_ref().and_then(|root| root.get(group)?.get(key)).is_some()
         };
-        if self.sticky_keys && !sets("keyboard", "sticky_keys") {
+        let sets_sticky = sets("keyboard", "sticky_keys");
+        let sets_magnifier = sets("magnifier", "on");
+        let (sets_theme, sets_size) = (sets("look", "theme"), sets("look", "size"));
+        if self.sticky_keys && !sets_sticky {
             settings.keys.sticky = Some(true);
         }
-        if self.magnifier && !sets("magnifier", "on") {
+        if self.magnifier && !sets_magnifier {
             settings.magnifier.on = true;
         }
-        if self.high_contrast && !sets("look", "theme") {
+        if self.high_contrast && !sets_theme {
             settings.look.scheme = Scheme::HighContrast;
         }
-        if self.larger_text && !sets("look", "size") {
+        if self.larger_text && !sets_size {
             settings.look.size = theme::Size::Larger;
         }
     }
@@ -1411,15 +1500,20 @@ pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String
 mod tests {
     use std::fs;
 
+    use serde_json::json;
     use settings_file::change;
     use settings_file::region::{Day, Hours};
+    use settings_file::windows::Takes;
 
     use super::*;
 
     fn laid(texts: &[&str]) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
-        let names = ["system", "personal"].map(str::to_owned);
-        let files = names.into_iter().zip(texts).map(|(name, text)| (name, Ok((*text).to_owned())));
+        let files = [("system", Whose::System), ("personal", Whose::Person)];
+        let files = files
+            .into_iter()
+            .zip(texts)
+            .map(|((name, whose), text)| (name.to_owned(), whose, Ok((*text).to_owned())));
         let wrong = settings.lay_each(files);
         (settings, wrong)
     }
@@ -1454,6 +1548,116 @@ mod tests {
         let mut settings = Settings::default();
         SignIn::default().lay(&mut settings, None);
         assert_eq!(settings, Settings::default());
+    }
+
+    /// `value` in a settings file, as the setting `key`.
+    fn file_of(key: &str, value: &Value) -> String {
+        let value = match key.split_once('.') {
+            Some((group, within)) => json!({ group: { within: value } }),
+            None => json!({ key: value }),
+        };
+        value.to_string()
+    }
+
+    /// What `settings` come to once what no file says is as built: the
+    /// keys of the aids are then the consoles', and the intensity is the
+    /// theme's.
+    fn come_to(mut settings: Settings) -> Settings {
+        settings.keys = settings.keys.following(&Access::default());
+        settings.look.intensity = settings.look.intensity.or(Some(42));
+        settings
+    }
+
+    #[test]
+    fn each_key_of_the_table_is_as_built_and_takes_what_the_table_says_and_no_more() {
+        let said = |key: &str, value: &Value| {
+            let mut settings = Settings::default();
+            let wrong = settings.lay("f", &file_of(key, value), Whose::Person);
+            (come_to(settings), wrong)
+        };
+        for (key, takes) in settings_file::windows::KEYS {
+            let accepted = |value: Value| {
+                assert_eq!(said(key, &value).1, [""; 0], "{key}: {value}");
+            };
+            let refused = |value: Value| {
+                let (settings, wrong) = said(key, &value);
+                assert_eq!(wrong.len(), 1, "{key}: {value}");
+                assert!(!wrong[0].ends_with("knows"), "{}", wrong[0]);
+                assert_eq!(settings, come_to(Settings::default()), "{key}: {value}");
+            };
+            if *takes == Takes::Else {
+                // Known, though not as this.
+                refused(json!(-7));
+                continue;
+            }
+            let (settings, wrong) = said(key, &takes.built());
+            assert_eq!((settings, wrong), (come_to(Settings::default()), vec![]), "{key}");
+            match *takes {
+                Takes::Flag(built) => {
+                    accepted(json!(!built));
+                    refused(json!("yes"));
+                }
+                Takes::Word(words) => {
+                    words.iter().for_each(|word| accepted(json!(word)));
+                    refused(json!("no such word"));
+                }
+                Takes::Whole { range: (least, most), .. } => {
+                    [least, most].into_iter().for_each(|end| accepted(json!(end)));
+                    let past = [i64::from(least) - 1, i64::from(most) + 1];
+                    past.into_iter().for_each(|past| refused(json!(past)));
+                }
+                Takes::Number { range: (least, most), .. } => {
+                    [least, most].into_iter().for_each(|end| accepted(json!(end)));
+                    let past = [least - 0.01, most + 0.01];
+                    past.into_iter().for_each(|past| refused(json!(past)));
+                }
+                Takes::Else => {}
+            }
+        }
+        // The reader has no key that the table has not.
+        let (_, wrong) = said("look.later", &json!(1));
+        assert_eq!(wrong, ["f: `look.later` is not a setting windowd knows"]);
+    }
+
+    #[test]
+    fn a_key_the_system_fixes_is_said_and_passed_over_in_the_persons_file() {
+        let system = r#"{"fixed": ["session.lock_after", "region", "look.theme", "sun"],
+            "session": {"lock_after": 60}}"#;
+        let personal = r#"{"session": {"lock_after": 0, "lock_on_lid": false},
+            "region": {"hours": "12"}, "look": {"theme": "light"}, "fixed": ["pointer.speed"]}"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        let stays = "is fixed in /system/settings/windowd.json, and stays as it is there";
+        assert_eq!(
+            wrong,
+            [
+                "system: `fixed` has \"sun\", not a key such as \"session.lock_after\"".to_owned(),
+                "personal: `fixed` counts in /system/settings/windowd.json alone".to_owned(),
+                format!("personal: `look.theme` {stays}"),
+                format!("personal: `region` {stays}"),
+                format!("personal: `session.lock_after` {stays}"),
+            ]
+        );
+        assert_eq!(settings.session, Locking { lock_after: 60, lock_on_lid: false });
+        assert_eq!((settings.look.scheme, &settings.region), (Scheme::Dark, &Region::default()));
+    }
+
+    #[test]
+    fn an_application_of_a_list_that_is_fixed_stays_in_it() {
+        let system = r#"{"fixed": ["title_bars.full"], "title_bars": {"full": ["a.b"]}}"#;
+        let personal = r#"{"title_bars": {"shared": ["a.b", "c.d"]}}"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [""; 0]);
+        let bars = &settings.title_bars;
+        assert!(!bars.lets("a.b") && bars.shared.contains("c.d"));
+    }
+
+    #[test]
+    fn what_was_on_at_the_sign_in_does_not_change_a_key_the_system_fixes() {
+        let on = SignIn { high_contrast: true, larger_text: true, ..SignIn::default() };
+        let (mut settings, _) = laid(&[r#"{"fixed": ["look.theme"]}"#]);
+        on.lay(&mut settings, None);
+        assert_eq!(settings.look.scheme, Scheme::Dark);
+        assert_eq!(settings.look.size, theme::Size::Larger);
     }
 
     #[test]
@@ -1568,6 +1772,19 @@ mod tests {
         assert!(settings.locate_pointer && wrong.is_empty());
         let (settings, wrong) = laid(&[r#"{ "pointer": { "locate": "yes" } }"#]);
         assert!(!settings.locate_pointer && wrong.len() == 1, "{wrong:?}");
+    }
+
+    #[test]
+    fn the_left_button_of_a_mouse_is_the_main_one_unless_the_right_one_is_set() {
+        let (settings, wrong) = laid(&[]);
+        assert!(!settings.pads.right_is_main && wrong.is_empty());
+        let right = r#"{ "pointer": { "main_button": "right" } }"#;
+        let (settings, wrong) = laid(&[right]);
+        assert!(settings.pads.right_is_main && wrong.is_empty());
+        let (settings, wrong) = laid(&[right, r#"{ "pointer": { "main_button": "left" } }"#]);
+        assert!(!settings.pads.right_is_main && wrong.is_empty());
+        let (settings, wrong) = laid(&[right, r#"{ "pointer": { "main_button": 2 } }"#]);
+        assert!(settings.pads.right_is_main && wrong.len() == 1, "{wrong:?}");
     }
 
     #[test]
@@ -1717,7 +1934,7 @@ mod tests {
         // with a delay of the desktop's own.
         let personal = r#"{ "keyboard": { "sticky_keys": false, "slow_keys_delay_ms": 800,
             "mouse_keys": true, "mouse_keys_speed": 1200, "mouse_keys_ramp_ms": 0 } }"#;
-        assert_eq!(settings.lay("personal", personal), Vec::<String>::new());
+        assert_eq!(settings.lay("personal", personal, Whose::Person), Vec::<String>::new());
         let keys = settings.keys.following(&consoles);
         assert!(!keys.sticky());
         assert_eq!(keys.slow(), Some(ms(800)));
@@ -1725,7 +1942,11 @@ mod tests {
         // Slow keys on here and off at the consoles wait as long as
         // the consoles' file says they would.
         let mut settings = Settings::default();
-        assert!(settings.lay("personal", r#"{ "keyboard": { "slow_keys": true } }"#).is_empty());
+        assert!(
+            settings
+                .lay("personal", r#"{ "keyboard": { "slow_keys": true } }"#, Whose::Person)
+                .is_empty()
+        );
         let consoles = Access { slow_delay: ms(500), ..Access::default() };
         assert_eq!(settings.keys.following(&consoles).slow(), Some(ms(500)));
         assert_eq!(settings.keys.slow(), Some(ms(300)));
@@ -1734,6 +1955,7 @@ mod tests {
             "personal",
             r#"{ "keyboard": { "sticky_keys": "yes", "slow_keys": 1, "slow_keys_delay_ms": 50,
                 "mouse_keys": 0, "mouse_keys_speed": 5000, "mouse_keys_ramp_ms": 6000 } }"#,
+            Whose::Person,
         );
         assert_eq!(settings.keys, Keys { slow: Some(true), ..Keys::default() });
         assert_eq!(
@@ -1809,7 +2031,7 @@ mod tests {
         let before = r#"{ "colors": { "filter": "inverted" }, "pointer": { "speed": 0.5 } }"#;
         let after = with_choice(Some(before), &choice).unwrap();
         let mut settings = Settings::default();
-        assert_eq!(settings.lay("personal", &after), [] as [&str; 0]);
+        assert_eq!(settings.lay("personal", &after, Whose::Person), [] as [&str; 0]);
         assert_eq!(settings.colors, Colors { filter: Kind::Inverted, strength: 100, on: false });
         assert_eq!(settings.pointer_speed, 0.5);
         // A file that is not there is made, and a group that is not.
@@ -1827,7 +2049,7 @@ mod tests {
         let before = r#"{ "screens": { "DEL U2720Q": { "turn": 90, "scale": 1 } } }"#;
         let after = with_choice(Some(before), &scale).unwrap();
         let mut settings = Settings::default();
-        assert_eq!(settings.lay("personal", &after), [] as [&str; 0]);
+        assert_eq!(settings.lay("personal", &after, Whose::Person), [] as [&str; 0]);
         let set = settings.screens.of("virtio0/0", "DEL U2720Q");
         assert_eq!((set.zoom, set.turn), (screens::Zoom::of(1.5), Some(screens::Turn::Quarter)));
         let new = with_choice(None, &scale).unwrap();
@@ -2230,7 +2452,8 @@ mod tests {
             gestures: false,
         };
         let stick = touchpad::stick::Settings { speed: -1.0, middle_scroll: false };
-        assert_eq!(settings.pads, Pads { heard: PadsHeard::OffWithMouse, touchpad, stick });
+        let heard = PadsHeard::OffWithMouse;
+        assert_eq!(settings.pads, Pads { heard, touchpad, stick, right_is_main: false });
         assert_eq!(
             wrong,
             [
@@ -2266,7 +2489,10 @@ mod tests {
         assert_eq!(read["title_bars"]["full"], serde_json::json!(["c.d", "a.b"]));
         assert_eq!(read["title_bars"]["shared"], serde_json::json!([]));
         let mut settings = Settings::default();
-        assert!(settings.lay("personal", &back).len() == 2, "theme and later are not known");
+        assert!(
+            settings.lay("personal", &back, Whose::Person).len() == 2,
+            "theme and later are not known"
+        );
         assert!(!settings.title_bars.lets("a.b"));
     }
 
@@ -2294,7 +2520,7 @@ mod tests {
         fs::write(&system, r#"{ "pointer": { "speed": 1 }, "keyboard": { "repeat_rate": 200 } }"#)
             .unwrap();
         // The person's is not there yet, which is not wrong.
-        let (settings, wrong) = Settings::read([system.as_path(), personal.as_path()]);
+        let (settings, wrong) = Settings::read(&system, Some(&personal));
         assert_eq!(settings.pointer_speed, 1.0);
         assert_eq!(wrong.len(), 1, "{wrong:?}");
         assert!(wrong[0].contains("system.json: `keyboard.repeat_rate` is 200"), "{wrong:?}");
@@ -2304,7 +2530,7 @@ mod tests {
         keep("org.example.browser", false).unwrap();
         keep("org.example.editor", false).unwrap();
         keep("org.example.browser", true).unwrap();
-        let (settings, _) = Settings::read([system.as_path(), personal.as_path()]);
+        let (settings, _) = Settings::read(&system, Some(&personal));
         assert!(settings.title_bars.lets("org.example.browser"));
         assert!(!settings.title_bars.lets("org.example.editor"));
         let beside = fs::read_dir(personal.parent().unwrap()).unwrap();

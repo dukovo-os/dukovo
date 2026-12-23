@@ -21,10 +21,15 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 
 use display::screen_link::{PICTURE_SIDE_MOST, Said, Says};
+use launchers::run::Command;
 use screen_loan::LineLink;
 use sysapi::memory::MemoryFile;
 
 use crate::sessions::Number;
+
+/// The most commands kept that came with `run` lines sessiond has not read
+/// yet: as many as a window server has started at a time.
+const COMMANDS_MOST: usize = 16;
 
 /// A session's link and holder.
 #[derive(Debug)]
@@ -47,6 +52,7 @@ impl Link {
     /// What fcntl(2) fails with.
     pub fn new(number: Number, end: OwnedFd, holder: OwnedFd) -> io::Result<Link> {
         let line = LineLink::new("sessiond", format!("session {number}"), end)?;
+        let line = line.keeping_fds(COMMANDS_MOST);
         Ok(Link { line, holder, picture: None })
     }
 
@@ -126,6 +132,16 @@ impl Link {
         Some((pixels, *size))
     }
 
+    /// The command that came with a `run` line, the oldest not taken yet.
+    ///
+    /// # Errors
+    ///
+    /// When none came, or it is no sealed file that holds one, in words for
+    /// the person.
+    pub fn take_command(&mut self) -> Result<Command, &'static str> {
+        Command::unseal(self.line.take_fd().ok_or("The command could not be read.")?)
+    }
+
     /// What the window server said that sessiond knows. The rest is
     /// dropped, with a line in the log.
     pub fn hear(&mut self, number: Number) -> Vec<Says> {
@@ -175,6 +191,27 @@ mod tests {
             assert_eq!(link.hear(40), []);
             link.is_gone()
         }));
+    }
+
+    #[test]
+    fn a_command_comes_with_its_line_and_only_in_a_sealed_file() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (holder, _) = UnixStream::pair().unwrap();
+        let mut link = Link::new(40, OwnedFd::from(ours), OwnedFd::from(holder)).unwrap();
+        let mut windowd =
+            LineLink::new("desktop", "sessiond".into(), OwnedFd::from(theirs)).unwrap();
+        let says = |serial| Says::Run { serial, terminal: false, administrator: false };
+        let words = vec!["./back up.sh".to_owned(), "a b".to_owned()];
+        let command = Command { folder: "/users/ana".into(), words };
+        let sealed = command.seal().unwrap();
+        // One a window server could still change is not read.
+        let open = MemoryFile::new().and_then(MemoryFile::into_fd).unwrap();
+        for (serial, file) in [(1, &sealed), (2, &open)] {
+            assert!(windowd.say_with(&says(serial).line(), &[file.as_fd()]));
+        }
+        assert_eq!(link.hear(40), [says(1), says(2)]);
+        assert_eq!(link.take_command(), Ok(command));
+        assert!(link.take_command().is_err() && link.take_command().is_err());
     }
 
     #[test]

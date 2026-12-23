@@ -406,6 +406,21 @@ impl ObjectData<Shell> for Offer {
                 let asked = launch::Asked { token, launcher: &launcher, task: &task, how, serial };
                 launch::ask(shell, asked).map(|()| None)
             }
+            (manager::RUN, Some(Argument::Uint(token))) => {
+                let (
+                    Some(Argument::Fd(command)),
+                    Some(Argument::Str(Some(launcher))),
+                    Some(Argument::Uint(terminal)),
+                    Some(Argument::Uint(how)),
+                    Some(Argument::Uint(serial)),
+                ) = (args.next(), args.next(), args.next(), args.next(), args.next())
+                else {
+                    return None;
+                };
+                let (launcher, terminal) = (&launcher, terminal != 0);
+                let asked = launch::AskedRun { token, command, launcher, terminal, how, serial };
+                launch::ask_run(shell, &asked).map(|()| None)
+            }
             (manager::PONG, Some(Argument::Uint(serial))) => {
                 if shell.desktopd.object.as_ref() == Some(&sender) {
                     shell.desktopd.answered(serial);

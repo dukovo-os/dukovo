@@ -31,6 +31,7 @@ use smithay::wayland::presentation::PresentationFeedbackCachedState;
 use window_protocols::shell::{Layer, surface};
 
 use super::super::send;
+use super::place::Edge;
 use super::{Panel, Surfaces};
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
@@ -44,6 +45,9 @@ pub struct Seen {
     /// Whether the session is locked.
     locked: bool,
 }
+
+/// How many points lie between a bar and what opens from it.
+const ROOM: i32 = 2;
 
 /// Whether desktopd waits for a frame of a surface of the tree of
 /// `root`, or to hear when one showed.
@@ -63,17 +67,35 @@ impl Panel {
     /// last drew it.
     pub fn at(&self) -> Point<i32, Logical> {
         let drawn = with_renderer_surface_state(&self.surface, |state| state.surface_size());
-        self.now.corner(self.place, drawn.flatten().unwrap_or(self.place.size))
+        self.now.corner(self.place, drawn.flatten().unwrap_or(self.place.size)) + self.slid()
     }
 
     /// Whether it is drawn on `screen`.
     pub fn shows_on(&self, screen: &Output) -> bool {
-        self.mapped && self.screen == *screen
+        self.mapped && !self.hiding.is_away() && self.screen == *screen
     }
 
     /// Whether it is on `screen`, and somebody can see it.
     fn seen_on(&self, screen: &Output) -> bool {
         self.shows_on(screen) && !self.unseen
+    }
+
+    /// What of `work` is for what opens from it, if it is a bar along an
+    /// edge: one that keeps windows off, or slides away.
+    fn leaves(&self, work: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let is_bar = self.now.reserve > 0 || self.now.hides;
+        let Some(edge) = self.now.lies_along().filter(|_| is_bar) else { return work };
+        let (from, to) = (work.loc, work.loc + work.size.to_point());
+        let (its_from, its_to) = (self.place.loc, self.place.loc + self.place.size.to_point());
+        let (mut from, mut to) = ((from.x, from.y), (to.x, to.y));
+        match edge {
+            Edge::Top => from.1 = from.1.max(its_to.y + ROOM),
+            Edge::Bottom => to.1 = to.1.min(its_from.y - ROOM),
+            Edge::Left => from.0 = from.0.max(its_to.x + ROOM),
+            Edge::Right => to.0 = to.0.min(its_from.x - ROOM),
+        }
+        let size = ((to.0 - from.0).max(1), (to.1 - from.1).max(1));
+        Rectangle::new(from.into(), size.into())
     }
 
     /// Its surfaces and those of its popups.
@@ -85,7 +107,10 @@ impl Panel {
 
     /// The surface of it, or of a popup of it, that hears the pointer at
     /// `at`, and where that surface's corner is.
-    fn under(&self, at: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    pub(super) fn under(
+        &self,
+        at: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let corner = self.at();
         let from = |surface: &WlSurface, offset: Point<i32, Logical>| {
             let all = WindowSurfaceType::ALL;
@@ -256,7 +281,9 @@ impl Shell {
         let covered =
             |windows: &Windows, panel: &Panel| windows.over_panels(&panel.screen.name()) > 0;
         for panel in &mut surfaces.panels {
-            panel.unseen = hidden || (panel.layer != Layer::Top && covered(&self.windows, panel));
+            panel.unseen = hidden
+                || panel.hiding.is_away()
+                || (panel.layer != Layer::Top && covered(&self.windows, panel));
             let asks = panel.animates || panel.clock.is_kept();
             let suspended = panel.unseen && panel.mapped;
             if asks && suspended != panel.suspended {
@@ -268,14 +295,17 @@ impl Shell {
     }
 
     /// Where a popup of the panel of `root` may lie, from the corner the
-    /// popup is reckoned from: in what the panels leave of its screen.
+    /// popup is reckoned from: in what the panels leave of its screen, and
+    /// [`ROOM`] from a panel that is a bar.
     pub fn room_of_panel(
         &self,
         root: &WlSurface,
     ) -> Option<(Point<i32, Logical>, Rectangle<i32, Logical>)> {
         let panel = self.desktopd.surfaces.of(root)?;
         let area = self.windows.space.output_geometry(&panel.screen)?;
-        Some((panel.at(), self.windows.work_of(&(panel.screen.name(), area))))
+        let work = self.windows.work_of(&(panel.screen.name(), area));
+        // The popup slides back with its panel.
+        Some((panel.at(), panel.leaves(work)))
     }
 
     /// Tells desktopd the zoom and the turn `surface` is to be drawn for,

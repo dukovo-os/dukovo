@@ -42,6 +42,7 @@ use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
 use accounts::request::{Launched, Opens};
+use launchers::run::Command;
 
 use crate::proc;
 use crate::sys::{self, SYS};
@@ -1121,13 +1122,70 @@ pub fn start_in_screen(
     let name = path.rsplit('/').next().unwrap_or(path);
     let args = [&[name], arguments].concat();
     let args: Vec<&[u8]> = args.iter().map(|argument| argument.as_bytes()).collect();
+    in_screen(names, user, groups, number, domain, (path, &args), &standard(null))
+}
+
+/// `null` as a program's 0, 1 and 2.
+fn standard(null: BorrowedFd<'_>) -> [(BorrowedFd<'_>, u32); 3] {
+    [(null, 0), (null, 1), (null, 2)]
+}
+
+/// The descriptor on which `login --run` says why its command does not
+/// start. It closes as the command starts, with nothing said.
+pub const RUN_SAYS: u32 = 3;
+
+/// The arguments of the `login --run` that starts `command` (launchers(5)):
+/// in the system's terminal, or as the administrator in it, where asked.
+fn run_arguments(command: &Command, terminal: bool, administrator: bool) -> Vec<&[u8]> {
+    let mut args: Vec<&[u8]> = vec![b"login", b"--run", command.folder.as_bytes()];
+    args.extend(terminal.then_some(&b"--terminal"[..]));
+    args.extend(administrator.then_some(&b"--administrator"[..]));
+    args.push(b"--");
+    args.extend(command.words.iter().map(String::as_bytes));
+    args
+}
+
+/// Starts `command`, one of `user`'s own (launchers(5)), in their screen
+/// session `number`, as [`start_in_screen`] starts a program of the
+/// system's. Which file its name means and whether its folder can be
+/// entered are the person's to find out, and not root's, so `login --run`
+/// does both as them and becomes the program: the number returned is the
+/// program's process. It says on `says` why it cannot.
+#[expect(clippy::too_many_arguments, reason = "what start_in_screen takes, and the command")]
+pub fn run_in_screen(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    null: BorrowedFd<'_>,
+    domain: Option<u32>,
+    (command, terminal, administrator): (&Command, bool, bool),
+    says: BorrowedFd<'_>,
+) -> Result<u64, String> {
+    let args = run_arguments(command, terminal, administrator);
+    let [input, output, error] = standard(null);
+    let descriptors = [input, output, error, (says, RUN_SAYS)];
+    in_screen(names, user, groups, number, domain, (FIRST_PROGRAM, &args), &descriptors)
+}
+
+/// Starts `command`, a path of the system's and the program's arguments,
+/// its name first, with `descriptors`, in `user`'s screen session `number`.
+fn in_screen(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    domain: Option<u32>,
+    (path, args): (&str, &[&[u8]]),
+    descriptors: &[(BorrowedFd<'_>, u32)],
+) -> Result<u64, String> {
     let program = Program {
         what: "the program",
         path,
-        args: &args,
+        args,
         folder: b"/",
         env: screen_environment(user, number),
-        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        descriptors,
         network: true,
         jit: true,
         shares: None,

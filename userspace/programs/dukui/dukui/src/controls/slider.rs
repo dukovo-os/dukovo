@@ -12,7 +12,13 @@
 //! The keys move one hundredth of the range, or `.step(..)` when the view
 //! gives one, Page Up and Page Down a tenth, and Home and End to the ends.
 //! A click on the track puts the thumb there and the person may go on
-//! dragging.
+//! dragging. `.page(..)` says how far Page Up and Page Down go instead.
+//!
+//! `.mark(..)` draws a small line under the track at a value worth finding
+//! again, such as the one the system is built with, and a thumb that is
+//! dragged near it catches on it. `.ends(..)` has a word at each end of the
+//! track, and `.said(..)` says what a value reads as, in the tip and to the
+//! screen reader.
 //!
 //! While the thumb is dragged or moved by keys, a tip over it shows the
 //! value in the slider's format, on a surface of its own (`tip`), until a
@@ -30,13 +36,16 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size, Vector};
+use dukui_render::glyph::Antialias;
 use dukui_render::painter::Shadow;
 use dukui_render::stroke::StrokeStyle;
+use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{Shown, control_height, four_stops, from_start, spoken_shortcut, two_stops};
@@ -61,6 +70,20 @@ const TRACK: f64 = 5.0;
 
 /// The thumb's diameter.
 const THUMB: f64 = 13.0;
+
+/// The mark's line under the track: its height, and how far below the
+/// thumb it begins.
+const MARK: f64 = 4.0;
+const MARK_GAP: f64 = 1.0;
+
+/// How near the mark a dragged thumb catches on it, on either side.
+const CATCH: f64 = 5.0;
+
+/// The room for the word at each end of the track, which a longer word
+/// widens, and the gap between a word and the track. Sliders under one
+/// another line up while their words fit.
+const END: f64 = 42.0;
+const END_GAP: f64 = 10.0;
 
 /// How long the value's tip stays after the last change, and how far above
 /// the thumb it floats.
@@ -166,6 +189,8 @@ struct Scale {
     page: f64,
     /// The step the view gave, which values snap to from `low`.
     grid: Option<f64>,
+    /// The place of the mark, which values may have off the grid.
+    mark: Option<f64>,
 }
 
 impl Scale {
@@ -175,7 +200,7 @@ impl Scale {
         let span = high - low;
         let small = step.unwrap_or(span / STEPS).max(least);
         let page = (span / PAGES / small).round().max(1.0) * small;
-        Scale { low, high, small, page, grid: step }
+        Scale { low, high, small, page, grid: step, mark: None }
     }
 
     /// How far along the track `position` is, from 0 to 1.
@@ -187,6 +212,9 @@ impl Scale {
     /// The nearest place the slider may hold to `position`: on the step's
     /// grid when the view gave a step, and within the range.
     fn settle(&self, position: f64) -> f64 {
+        if self.mark == Some(position) {
+            return position;
+        }
         let on_grid = match self.grid {
             Some(step) => self.low + ((position - self.low) / step).round() * step,
             None => position,
@@ -202,12 +230,19 @@ impl Scale {
     }
 }
 
+/// A place on the track as the tip and the screen reader say it.
+type Spoken = Rc<dyn Fn(f64) -> Text>;
+
 /// A slider, as `slider(value, make)` makes it.
 pub struct Slider<C, G, V> {
     value: V,
     command: G,
     range: Option<(V, V)>,
     step: Option<V>,
+    page: Option<V>,
+    mark: Option<V>,
+    ends: Option<(Text, Text)>,
+    said: Option<Spoken>,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -236,7 +271,18 @@ where
              command's value field: it must make the same command for either value"
         );
     }
-    Slider { value, command, range: None, step: None, made: MadeAt::here(), _commands: PhantomData }
+    Slider {
+        value,
+        command,
+        range: None,
+        step: None,
+        page: None,
+        mark: None,
+        ends: None,
+        said: None,
+        made: MadeAt::here(),
+        _commands: PhantomData,
+    }
 }
 
 /// A value of the type other than `value`, for the check of `make`; none
@@ -269,6 +315,40 @@ impl<C, G, V: SliderValue> Slider<C, G, V> {
     #[must_use]
     pub fn step(mut self, step: V) -> Slider<C, G, V> {
         self.step = Some(step);
+        self
+    }
+
+    /// Moves by `page` for Page Up and Page Down, in place of a tenth of the
+    /// range.
+    #[must_use]
+    pub fn page(mut self, page: V) -> Slider<C, G, V> {
+        self.page = Some(page);
+        self
+    }
+
+    /// Marks `value` with a small line under the track, such as the one the
+    /// system is built with. A thumb dragged near it catches on it, also
+    /// where the steps pass it by. One outside the range has no mark.
+    #[must_use]
+    pub fn mark(mut self, value: V) -> Slider<C, G, V> {
+        self.mark = Some(value);
+        self
+    }
+
+    /// Shows a word at each end of the track: `low` at its start and `high`
+    /// at its end, such as "Small" and "Large".
+    #[must_use]
+    pub fn ends(mut self, low: impl Into<Text>, high: impl Into<Text>) -> Slider<C, G, V> {
+        self.ends = Some((low.into(), high.into()));
+        self
+    }
+
+    /// Reads a value as `said` gives it, in the tip over the thumb and to
+    /// the screen reader, in place of the number in the person's formats:
+    /// "40, as built".
+    #[must_use]
+    pub fn said(mut self, said: impl Fn(V) -> Text + 'static) -> Slider<C, G, V> {
+        self.said = Some(Rc::new(move |position| said(V::at_position(position))));
         self
     }
 }
@@ -309,7 +389,13 @@ impl<C, G: Commands, V: SliderValue> Slider<C, G, V> {
             }
             fits
         });
-        Scale::new(low, high, step, V::LEAST_STEP)
+        let mut scale = Scale::new(low, high, step, V::LEAST_STEP);
+        if let Some(page) = self.page.map(sealed::Position::position) {
+            scale.page = page.max(scale.small);
+        }
+        let mark = self.mark.map(sealed::Position::position);
+        scale.mark = mark.filter(|mark| (low..=high).contains(mark));
+        scale
     }
 }
 
@@ -338,7 +424,8 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
             shown,
             send: Rc::new(send),
             normalize: |position| V::at_position(position).position(),
-            spoken: V::spoken,
+            ends: self.ends,
+            spoken: self.said.unwrap_or_else(|| Rc::new(V::spoken)),
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -354,8 +441,10 @@ pub(crate) struct SliderKind {
     send: Rc<dyn Fn(f64) -> Act>,
     /// A place as the value type holds it: whole for an integer.
     normalize: fn(f64) -> f64,
-    /// A place as the screen reader says it.
-    spoken: fn(f64) -> Text,
+    /// The words at the ends of the track.
+    ends: Option<(Text, Text)>,
+    /// A place as the tip and the screen reader say it.
+    spoken: Spoken,
 }
 
 impl ElementKind for SliderKind {
@@ -397,6 +486,8 @@ struct SliderWidget {
     /// where the thumb is.
     size: Size,
     direction: Direction,
+    /// The words at the ends as they were laid out.
+    ends: Option<(Arc<Laid>, Arc<Laid>)>,
 }
 
 /// The tip over the thumb.
@@ -419,6 +510,7 @@ impl SliderWidget {
             tip_version: 0,
             size: Size::default(),
             direction: Direction::LeftToRight,
+            ends: None,
         };
         widget.read(env);
         widget
@@ -427,6 +519,13 @@ impl SliderWidget {
     fn read(&mut self, env: &Env) {
         self.shortcut = spoken_shortcut(&*self.kind.shown.command);
         self.shown = Shown::of(env, &self.kind.shown);
+    }
+
+    /// How much of each side of the widget the word there takes.
+    fn beside(&self) -> f64 {
+        self.ends.as_ref().map_or(0.0, |(low, high)| {
+            low.size().width.max(high.size().width).ceil().max(END) + END_GAP
+        })
     }
 
     /// Where the thumb's middle is from the start edge of a widget `width`
@@ -438,7 +537,9 @@ impl SliderWidget {
     /// Where the thumb's middle is from the start edge of a widget `width`
     /// wide when the slider holds `value`.
     fn along_at(&self, value: f64, width: f64) -> f64 {
-        THUMB / 2.0 + self.kind.scale.fraction(value) * (width - THUMB).max(0.0)
+        let beside = self.beside();
+        let travel = (width - 2.0 * beside - THUMB).max(0.0);
+        beside + THUMB / 2.0 + self.kind.scale.fraction(value) * travel
     }
 
     /// Where the thumb's middle is from the widget's left edge, in a
@@ -458,10 +559,16 @@ impl SliderWidget {
             Direction::LeftToRight => x,
             Direction::RightToLeft => width - x,
         };
-        let travel = width - THUMB;
-        let fraction =
-            if travel > 0.0 { ((along - THUMB / 2.0) / travel).clamp(0.0, 1.0) } else { 0.0 };
         let scale = &self.kind.scale;
+        if let Some(mark) = scale.mark
+            && (along - self.along_at(mark, width)).abs() <= CATCH
+        {
+            return mark;
+        }
+        let beside = self.beside();
+        let travel = width - 2.0 * beside - THUMB;
+        let from = along - beside - THUMB / 2.0;
+        let fraction = if travel > 0.0 { (from / travel).clamp(0.0, 1.0) } else { 0.0 };
         scale.low + fraction * (scale.high - scale.low)
     }
 
@@ -572,9 +679,14 @@ impl AnyWidget for SliderWidget {
         let Some(kind) = element.downcast_ref::<SliderKind>() else { return };
         let (available, reason) = (self.shown.available, self.shown.reason.clone());
         let changed = kind.value != self.kind.value || kind.scale != self.kind.scale;
-        let renamed = !names_the_same(&kind.shown, &self.kind.shown);
+        let renamed = !names_the_same(&kind.shown, &self.kind.shown)
+            || (kind.spoken)(kind.value) != (self.kind.spoken)(kind.value);
+        let reworded = kind.ends != self.kind.ends;
         self.kind = kind.clone();
         self.read(cx.env);
+        if reworded {
+            cx.relayout();
+        }
         if changed || available != self.shown.available {
             cx.repaint();
             cx.accessibility_changed();
@@ -585,7 +697,13 @@ impl AnyWidget for SliderWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        let size = room.fit(Size::new(NATURAL_WIDTH, height));
+        let small = TextStyle::caption();
+        let ends = self.kind.ends.as_ref();
+        self.ends = ends.map(|(low, high)| {
+            let (low, high) = (cx.env().text(low), cx.env().text(high));
+            (cx.line(&low, &small, None), cx.line(&high, &small, None))
+        });
+        let size = room.fit(Size::new(NATURAL_WIDTH + 2.0 * self.beside(), height));
         self.size = size;
         self.direction = cx.inherited.direction;
         size
@@ -599,7 +717,14 @@ impl AnyWidget for SliderWidget {
         };
         painter.opacity(dim, |painter| {
             let along = self.along(bounds.width());
-            SliderWidget::paint_track(cx, painter, bounds, along);
+            self.paint_ends(cx, painter, bounds);
+            let beside = self.beside();
+            let track = Rect::new(
+                Point::new(bounds.left() + beside, bounds.top()),
+                Size::new((bounds.width() - 2.0 * beside).max(0.0), bounds.height()),
+            );
+            SliderWidget::paint_track(cx, painter, track, along - beside);
+            self.paint_mark(cx, painter, bounds);
             self.paint_thumb(cx, painter, bounds, along);
         });
     }
@@ -706,6 +831,27 @@ impl SliderWidget {
             cx.color(line),
             &StrokeStyle::new(1.0),
         );
+    }
+
+    /// Draws the words at the ends of the track, each beside it.
+    fn paint_ends(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+        let Some((low, high)) = &self.ends else { return };
+        let near = self.beside() - END_GAP;
+        for (word, start) in [(low, near - low.size().width), (high, bounds.width() - near)] {
+            let left = from_start(bounds, cx.direction(), start, word.size().width);
+            let top = bounds.top() + ((bounds.height() - word.size().height) / 2.0).round();
+            word.paint(painter, Point::new(left, top), cx.color(Token::Muted), Antialias::Gray);
+        }
+    }
+
+    /// Draws the mark's line under the track.
+    fn paint_mark(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+        let Some(mark) = self.kind.scale.mark else { return };
+        let along = self.along_at(mark, bounds.width()).floor();
+        let left = from_start(bounds, cx.direction(), along, 1.0);
+        let thumb = bounds.top() + ((bounds.height() - THUMB) / 2.0).round();
+        let line = Rect::new(Point::new(left, thumb + THUMB + MARK_GAP), Size::new(1.0, MARK));
+        painter.fill(&line, cx.color(Token::Muted));
     }
 
     /// Draws the thumb with its middle `along` from the start edge: lit

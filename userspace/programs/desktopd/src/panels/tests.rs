@@ -23,9 +23,11 @@ use crate::desk::{DeskCommand, Follows};
 use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
 
+mod bar;
 mod dialogs;
 mod keys;
 mod notice;
+mod run;
 mod states;
 mod super_menu;
 mod taskbar;
@@ -97,9 +99,12 @@ impl Stage {
         let places = Places {
             launchers: launchers_at(&home.join("launchers")),
             settings: home.join("system.json"),
+            windows: home.join("windowd.json"),
             wallpapers: wallpapers_at(&home.join("wallpapers")),
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
+            programs: vec![home.join("commands"), home.join("bin")],
+            commands: home.join("commands"),
             home: home.clone(),
         };
         let mut app =

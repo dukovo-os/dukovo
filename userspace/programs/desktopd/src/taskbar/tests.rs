@@ -23,10 +23,12 @@ fn apps() -> Apps {
         program: "/system/commands/x".into(),
         arguments: vec![],
         task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
     };
     Apps::join(
         &[launcher("a/x", "Alpha"), launcher("b/x", "Beta"), launcher("c/x", "Gamma")],
         &[system("terminal", "Terminal"), system("help", "Help")],
+        &[],
         &Language::new("en"),
     )
 }
@@ -49,6 +51,10 @@ fn on(window: Window, bits: u32) -> Window {
     Window { state: window.state | bits, ..window }
 }
 
+/// The sizes of a button.
+const SIZE: u32 = 36;
+const SIZE_SMALL: u32 = 28;
+
 /// The screen whose taskbar is asked for.
 const SCREEN: ScreenId = ScreenId(1);
 
@@ -59,7 +65,7 @@ fn pins(ids: &[&str]) -> Vec<String> {
 fn made(pins: &[String], windows: &[Window], history: &History) -> Vec<Button> {
     let apps = apps();
     let inputs = Inputs { pins, apps: &apps, windows, history, administrator: true };
-    buttons(&inputs, SCREEN, 0)
+    buttons(&inputs, &[(SCREEN, 0)])
 }
 
 fn history(windows: &[Window]) -> History {
@@ -223,7 +229,8 @@ fn buttons_shrink_and_then_go_to_more_with_the_active_one_on_the_bar() {
         for (at, button) in list.iter_mut().enumerate() {
             button.active = (active == Some(at)).then_some(1);
         }
-        let row = fit(&list, width, 2);
+        let active = list.iter().position(|b| b.active.is_some());
+        let row = fit(list.len(), active, (width, 2), [SIZE, SIZE_SMALL]);
         assert_eq!((row.size, &row.shown[..], &row.more[..]), (size, shown, more), "{width}");
     }
 }

@@ -884,6 +884,12 @@ static void links(void) {
 	STATUS(0, "/bin/rm", "-r", DIR);
 }
 
+// The pages of Settings, whose window needs a window server.
+static void settings_pages(void) {
+	CONTAINS("super-menu  Super menu\n", "/bin/settings", "--list");
+	RUN_WITH(2, "", "", 0, "/bin/settings", "no-such-page");
+}
+
 int main(void) {
 	check_start("admin");
 	RUN(proc);
@@ -904,5 +910,6 @@ int main(void) {
 	RUN(storage);
 	RUN(bundles);
 	RUN(links);
+	RUN(settings_pages);
 	return check_end();
 }

@@ -34,6 +34,9 @@ pub const WINDOWS_MOST: usize = 4096;
 /// The longest side of a surface, in logical pixels.
 pub const LENGTH_MOST: u32 = 16384;
 
+/// All of a glass's blur, in the thousandths that `set_blur` counts.
+pub const BLUR_WHOLE: u32 = 1000;
+
 /// How long a picture takes at the most to come in the place of
 /// another, in milliseconds.
 pub const FADE_MOST_MS: u32 = 1000;
@@ -97,6 +100,7 @@ pub static MANAGER: Interface = Interface {
         message("launch", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Uint, Uint]),
         message("pong", &[Uint]),
         message("say", &[Str(AllowNull::No)]),
+        message("run", &[Uint, Fd, Str(AllowNull::No), Uint, Uint, Uint]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -124,6 +128,8 @@ pub static SURFACE: Interface = Interface {
         message("leave_keyboard", &[]),
         about("get_popup", &[Object(AllowNull::No)], None, &[&XDG_POPUP]),
         message("ack_configure", &[Uint]),
+        message("set_blur", &[Uint]),
+        message("set_auto_hide", &[Uint]),
     ],
     events: &[
         message("configure", &[Uint, Uint, Uint]),
@@ -200,6 +206,8 @@ pub mod manager {
     pub const PONG: u16 = 6;
     /// The request `say`: words.
     pub const SAY: u16 = 7;
+    /// The request `run`: token, command, launcher, terminal, how, serial.
+    pub const RUN: u16 = 8;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -244,6 +252,10 @@ pub mod surface {
     pub const GET_POPUP: u16 = 10;
     /// The request `ack_configure`: serial.
     pub const ACK_CONFIGURE: u16 = 11;
+    /// The request `set_blur`: permille.
+    pub const SET_BLUR: u16 = 12;
+    /// The request `set_auto_hide`: hide.
+    pub const SET_AUTO_HIDE: u16 = 13;
     /// The event `configure`: serial, width, height.
     pub const CONFIGURE: u16 = 0;
     /// The event `suspended`: suspended.
@@ -486,6 +498,13 @@ pub enum Key {
     Area = 5,
     /// Alt+F4 while no window has the keyboard.
     Leave = 6,
+    /// The Run box: Super+R.
+    Run = 7,
+    /// One of the person's own, by its place in their list from 1 (`keys.own`
+    /// in windowd.json(5)).
+    Own = 8,
+    /// Settings: Super+I.
+    Settings = 9,
 }
 
 impl Key {
@@ -499,6 +518,9 @@ impl Key {
             4 => Some(Key::Taskbar),
             5 => Some(Key::Area),
             6 => Some(Key::Leave),
+            7 => Some(Key::Run),
+            8 => Some(Key::Own),
+            9 => Some(Key::Settings),
             _ => None,
         }
     }
@@ -567,6 +589,9 @@ mod tests {
             ("kind.taskbar", Key::Taskbar as u32),
             ("kind.area", Key::Area as u32),
             ("kind.leave", Key::Leave as u32),
+            ("kind.run", Key::Run as u32),
+            ("kind.own", Key::Own as u32),
+            ("kind.settings", Key::Settings as u32),
         ];
         let tables = [
             xml::written(&MANAGER, &manager_entries),
@@ -591,6 +616,7 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::LAUNCH)].name, "launch");
         assert_eq!(MANAGER.requests[usize::from(manager::PONG)].name, "pong");
         assert_eq!(MANAGER.requests[usize::from(manager::SAY)].name, "say");
+        assert_eq!(MANAGER.requests[usize::from(manager::RUN)].name, "run");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
@@ -607,6 +633,8 @@ mod tests {
         assert_eq!(SURFACE.requests[usize::from(surface::LEAVE_KEYBOARD)].name, "leave_keyboard");
         assert_eq!(SURFACE.requests[usize::from(surface::GET_POPUP)].name, "get_popup");
         assert_eq!(SURFACE.requests[usize::from(surface::ACK_CONFIGURE)].name, "ack_configure");
+        assert_eq!(SURFACE.requests[usize::from(surface::SET_BLUR)].name, "set_blur");
+        assert_eq!(SURFACE.requests[usize::from(surface::SET_AUTO_HIDE)].name, "set_auto_hide");
         assert_eq!(SURFACE.events[usize::from(surface::CONFIGURE)].name, "configure");
         assert_eq!(SURFACE.events[usize::from(surface::SUSPENDED)].name, "suspended");
         assert_eq!(SURFACE.events[usize::from(surface::DISMISSED)].name, "dismissed");
@@ -646,7 +674,10 @@ mod tests {
         assert_eq!(Backdrop::of(Backdrop::Glass as u32), Some(Backdrop::Glass));
         assert_eq!(Belongs::of(Belongs::Launcher as u32), Some(Belongs::Launcher));
         assert_eq!(Key::of(Key::Leave as u32), Some(Key::Leave));
-        assert_eq!(Key::of(7), None);
+        assert_eq!(Key::of(Key::Run as u32), Some(Key::Run));
+        assert_eq!(Key::of(Key::Own as u32), Some(Key::Own));
+        assert_eq!(Key::of(Key::Settings as u32), Some(Key::Settings));
+        assert_eq!(Key::of(10), None);
     }
 
     #[test]

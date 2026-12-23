@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the desktop does for desktopd's panels and its pictures: it lays
-//! them, gives a panel the keys that were held for it, and steps a
-//! picture that comes ([`crate::shell_protocol`], ADR 1202).
+//! them, gives a panel the keys that were held for it, and steps a panel
+//! that slides and a picture that comes ([`crate::shell_protocol`], ADR 1202).
 
 use smithay::backend::input::KeyState;
 use smithay::backend::renderer::Bind;
@@ -30,6 +30,7 @@ where
         if self.shell.held_keys_can_go() {
             self.give_held();
         }
+        self.shell.settle_hiding(!self.held.is_empty());
     }
 
     /// What is left of a screen changed: the boxes windowd shows over the
@@ -113,16 +114,22 @@ where
     /// program and no input brings about, on the monotonic clock.
     pub(super) fn panels_due(&self) -> Option<u64> {
         let desktopd = &self.shell.desktopd;
-        [desktopd.surfaces.keys_due(), desktopd.wallpapers.due()].into_iter().flatten().min()
+        let surfaces = &desktopd.surfaces;
+        let due = [surfaces.keys_due(), surfaces.hiding_due(), desktopd.wallpapers.due()];
+        due.into_iter().flatten().min()
     }
 
     /// Does what of that is due at `now_ns`. Returns whether a picture
-    /// comes, and is due another frame.
+    /// comes or a panel slides, and is due another frame.
     pub(super) fn panels_step(&mut self, now_ns: u64) -> bool {
         if self.shell.held_keys_are_due(now_ns) {
             self.give_held();
         }
-        self.shell.desktopd.wallpapers.step(now_ns)
+        let slides = self.shell.step_hiding(now_ns);
+        if slides {
+            self.settle();
+        }
+        slides | self.shell.desktopd.wallpapers.step(now_ns)
     }
 
     /// What windowd does as it sends desktopd, at `now_ns`, a key that

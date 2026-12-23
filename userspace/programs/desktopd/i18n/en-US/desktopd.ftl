@@ -6,10 +6,10 @@
 ## The taskbar
 
 super-menu = Super menu
-super-menu-tip = { super-menu }, Super
+# What a tip names, with the keys that do it, such as Super+D.
+with-keys = { $name }, { $keys }
 more-apps = More apps
 show-desktop = Show the desktop
-show-desktop-tip = { show-desktop }, Super+D
 
 # The button of an app that runs as the administrator.
 app-elevated = { $app } as administrator
@@ -18,11 +18,17 @@ app-windows = { $count ->
    *[other] { $app }, { $count } windows
 }
 app-starting = { $app }, starting
+# The button of one window, where each has its own.
+app-window = { $title }, { $app }
 app-attention = { $app }, wants your attention
-# Its tip, with the keys that press it.
-app-tip = { $app }, Super+{ $number }
 # A program that gave itself no name.
 a-program = Program
+# The menu of an empty part of it.
+lock-taskbar = Lock the taskbar
+hide-taskbar = Hide it until I need it
+taskbar-settings = Taskbar settings
+settings = Settings
+super-menu-settings = Super menu settings
 
 ## The notification area
 
@@ -37,6 +43,10 @@ volume-muted = Sound muted
 # What the screen reader calls it: "9:41 AM, Wednesday, December 23, 2026".
 clock = { $time }, { $date }
 clock-tip = { $date }, week { $week }
+# Its menu.
+show-date = Show the date
+show-seconds = Show seconds
+copy-time = Copy the date and time
 
 ## The Super menu
 
@@ -130,6 +140,25 @@ terminal-as-administrator = Terminal as administrator
 desktop = Desktop
 leave = Shut down or sign out
 
+power-options = Power options
+run-line = Run...
+change = Change...
+remove = Remove
+
+## The Run box
+
+run = Run
+# What the screen reader calls its field, and what is in it while it is empty.
+run-field = Command
+run-hint = Type a command, an app or a folder
+run-in-terminal = Run in a terminal
+add-to-menu = Add to Super menu
+added = Added.
+change-it = Change it
+run-not-there = There is no program called { $program }.
+run-open = A { $quote } is not closed.
+run-shell = This box starts one program, and gives it the words behind its name. For |, >, $ and the like, open a terminal.
+
 ## The dialogs
 
 cancel = Cancel
@@ -168,8 +197,10 @@ moved-overview = shows every window side by side.
 moved-rest = Everything you set is as it was.
 see-keys = See every key
 not-done = That did not work
+own-removed = It is no longer in the Super menu or on the taskbar.
+undo = Undo
 # What the screen reader says after a notice: what gives it the keyboard.
-notice-key = Super+B goes to this notice.
+notice-key = { $keys } goes to this notice.
 
 ## Why something was not done
 
@@ -183,4 +214,5 @@ administrator-not-asked = The administrator could not be asked: { $why }.
 administrator-refused = The administrator did not allow it.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
+own-full = No more than { $most } launchers of your own are kept.
 pins-full = No more than { $most } apps can be pinned there.

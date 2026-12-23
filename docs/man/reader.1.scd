@@ -54,7 +54,9 @@ setting when given no value.
 what it says and forgets what was to come.
 
 Only root changes the settings, starts and stops the service, and talks
-to readerd.
+to readerd. A person at the screen turns the reader on and off for
+themselves at the sign-in screen, or in their session with *session reader*
+(*session*(1)); *off* ends that too.
 
 # IN THE DESKTOP
 

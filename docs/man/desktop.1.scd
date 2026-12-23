@@ -158,8 +158,9 @@ last one does not close.
 
 # THE TASKBAR
 
-The taskbar lies along the bottom of every screen. Windows keep above
-it, except one that fills the screen. It has, from the left, the Super
+The taskbar lies along the bottom of every screen, or along the edge
+that _taskbar.edge_ in *desktop.json*(5) says. Windows keep beside it,
+except one that fills the screen. It has, from the left, the Super
 button, the buttons of apps, the notification area, the clock and, at
 the very end, a strip that shows the desktop.
 
@@ -209,6 +210,14 @@ that says it in words: a pinned app's name and keys, "Connected by
 cable, 192.168.1.20", "Volume 60%", or the whole date and the week.
 
 The strip at the end does what *Super+D* does (*KEYS*).
+
+The taskbar is locked until *Lock the taskbar* is taken off in the menu
+of an empty part of it. It is then dragged by an empty part to another
+edge of the screen, where an outline shows its place before it is
+dropped, and by its inner edge to another size. With *Hide it until I
+need it* it slides away, and comes when the pointer rests at its edge or
+*Super+B* gives it the keyboard. How clear it is, whether its buttons
+have titles and which screens have one are in *desktop.json*(5).
 
 # THE SUPER MENU
 
@@ -269,12 +278,16 @@ A right press, or the *Menu* key or *Shift+F10* on what has the
 keyboard, shows a menu. A line that cannot be done is left out.
 
 - The Super button, as *Super+X*: *All apps*, *Logs*, *Network*, *Disks*;
-  *Terminal*, *Terminal as administrator*; *Search*, *Shut down or sign
-  out*; *Desktop*.
+  *Terminal*, *Terminal as administrator*; *Search*, *Run...*; *Shut down
+  or sign out*, *Desktop*.
 - A button of the taskbar: the app's tasks; its name, for a new window;
   *Run as administrator*; *Pin to the taskbar* or *Unpin from the
   taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
-- An empty part of the taskbar: *Show the desktop*.
+- An empty part of the taskbar: *Show the desktop*; whether to *Lock the
+  taskbar* and to *Hide it until I need it*.
+- The clock: whether to *Show the date* and to *Show seconds*; *Copy the
+  date and time*.
+- The strip at the taskbar's end: *Show the desktop*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the Super menu and the taskbar; *App
   details*; *Uninstall...*.
@@ -766,7 +779,13 @@ the same.
 
 # KEYS
 
-These keys are the desktop's own and reach no program:
+These keys are the desktop's own and reach no program. They are as built:
+*keys.changed* in *windowd.json*(5) gives one another key or none, and
+*keys.own* gives keys to apps. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
+*Ctrl+Alt+F12*, *Super+Esc* and the screen reader's keys stay as they are,
+and *Super* alone can only be turned off. A letter is the key that types it
+in the keyboard's layout, or in the layout *us* where the layout has no such
+letter.
 
 *Alt+Tab*, *Alt+Shift+Tab*
 	Shows the list of windows, the one last worked in first, and goes
@@ -787,16 +806,25 @@ These keys are the desktop's own and reach no program:
 *Super+X*
 	Shows the menu of the Super button.
 
+*Super+R*
+	Shows the Run box, where a command is typed to run it.
+
+*Super+I*
+	Opens Settings, on the page used last (*settings*(1)).
+
 *Super+1* to *Super+9*
 	Does what a press on the button of that number in the taskbar does.
-	With Shift held too, opens a new window of its app. The keys are the
-	digits' by their place in the row, whatever the layout types with
-	them; the number pad's are not.
+	The keys are the digits' by their place in the row, whatever the
+	layout types with them; the number pad's are not.
+
+*Super+Shift+1* to *Super+Shift+9*
+	Opens a new window of that button's app.
 
 *Super+T*, *Super+B*
 	Gives the keyboard to the taskbar's buttons; to the desktop's own
-	notice, while one shows, and else to the notification area. These, *Super+S*, *Super+X* and the digits are the program's
-	that has the keyboard while no shell takes them.
+	notice, while one shows, and else to the notification area. These,
+	*Super+S*, *Super+X*, *Super+R*, *Super+I* and the digits are the
+	program's that has the keyboard while no shell takes them.
 
 *Super+D*
 	Minimizes the windows that show, on every screen. Pressed again,
@@ -833,8 +861,11 @@ These keys are the desktop's own and reach no program:
 	is on, and shows it.
 
 *Super+Ctrl+Left*, *Super+Ctrl+Right*
-	Shows the desktop before or after it. With Shift held too, the
-	window worked in goes along.
+	Shows the desktop before or after it.
+
+*Super+Ctrl+Shift+Left*, *Super+Ctrl+Shift+Right*
+	Shows the desktop before or after it, and the window worked in goes
+	along.
 
 *Super+Ctrl+F4*
 	Closes the desktop that shows: its windows go to the one before it,

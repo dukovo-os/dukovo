@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use dukui::image::Image;
 use dukui::style::Color;
+use dukui_render::icon::SYSTEM_ICONS;
 
 use crate::apps::{App, Apps, fetch_icon, read_icon};
 
@@ -68,7 +69,9 @@ impl File {
         if launcher.icon.is_empty() {
             return None;
         }
-        Some(if app.systems {
+        Some(if app.own.is_some() && !launcher.icon.starts_with('/') {
+            File::System(Path::new(SYSTEM_ICONS).join(format!("{}.svg", launcher.icon)))
+        } else if app.elevates() {
             File::System(launcher.icon.clone().into())
         } else {
             File::Bundle { id: launcher.id.clone(), file: launcher.icon.clone() }
@@ -267,6 +270,22 @@ mod tests {
     use crate::text::Language;
 
     #[test]
+    fn an_own_launchers_icon_is_a_picture_or_one_of_the_systems_set() {
+        let icons = [("", None), ("backup", Some("/system/resources/icons/backup.svg"))];
+        for (icon, path) in icons.into_iter().chain([("/u/me.png", Some("/u/me.png"))]) {
+            let own = launchers::own::Own {
+                file: "a".into(),
+                name: "A".into(),
+                icon: icon.into(),
+                ..launchers::own::Own::default()
+            };
+            let apps = Apps::join(&[], &[], &[own], &Language::new("en"));
+            let file = File::of(apps.get("own/a").unwrap());
+            assert_eq!(file, path.map(|path| File::System(path.into())), "{icon}");
+        }
+    }
+
+    #[test]
     fn plain_icons_leave_out_those_of_bundles() {
         let launcher = |id: &str| Launcher {
             id: id.into(),
@@ -279,8 +298,9 @@ mod tests {
             program: "/system/commands/terminal".into(),
             arguments: Vec::new(),
             task_arguments: BTreeMap::new(),
+            pages: Vec::new(),
         };
-        let apps = Apps::join(&[launcher("a.b/main")], &[system], &Language::new("en"));
+        let apps = Apps::join(&[launcher("a.b/main")], &[system], &[], &Language::new("en"));
         // Neither file is there, so what could not be drawn is what was tried.
         let tried = |mut icons: Icons| {
             let work = icons.list(&apps, &[], 1.0, Path::new("/nonexistent/socket")).unwrap();

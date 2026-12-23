@@ -5,6 +5,9 @@
 //! is told of the windows, and what the session asks of it
 //! ([`crate::shell_protocol`]).
 
+use std::os::fd::OwnedFd;
+
+use launchers::run::Command;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::output::Output;
@@ -154,8 +157,11 @@ where
 
     /// Tells the person at `now_ns` that desktopd ended again and again.
     pub fn desktopd_stopped(&mut self, now_ns: u64) {
-        let body = "Ctrl+Alt+T opens a terminal; signing out starts it again.";
-        self.notified(now_ns, own_notice("The desktop stopped.", body));
+        let body = match self.shell.shortcuts.own.words("terminal", "Ctrl+Alt+T") {
+            Some(keys) => format!("{keys} opens a terminal; signing out starts it again."),
+            None => "Signing out starts it again.".to_owned(),
+        };
+        self.notified(now_ns, own_notice("The desktop stopped.", &body));
     }
 
     /// The system's own launchers are `system`.
@@ -187,9 +193,21 @@ where
     /// asked.
     pub fn launch_by_sessiond(&mut self) {
         for start in self.take_launches() {
-            let serial = self.shell.sessions.launch(&start);
+            let serial = match start.command.as_ref().map(Command::seal) {
+                None => self.shell.sessions.launch(&start),
+                Some(Ok(file)) => self.shell.sessions.run(&start, file),
+                Some(Err(_)) => {
+                    self.launched(start.token, Err("There is no memory to start it with."));
+                    continue;
+                }
+            };
             self.shell.desktopd.launches.sessiond_has(start.token, serial);
         }
+    }
+
+    /// The file that goes with the `run` line to sessiond numbered `serial`.
+    pub fn take_command(&mut self, serial: u32) -> Option<OwnedFd> {
+        self.shell.sessions.take_command(serial)
     }
 
     /// sessiond answered what windowd numbered `serial`. Returns whether

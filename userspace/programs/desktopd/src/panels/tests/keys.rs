@@ -106,3 +106,58 @@ fn the_leave_key_asks_before_shutting_down() {
     stage.app.window(1);
     stage.app.expect(Role::Heading, "Shut down this computer?");
 }
+
+#[test]
+fn a_tip_names_the_keys_as_the_person_changed_them_and_none_that_there_are_not() {
+    let tip = |changed: &str| {
+        let mut stage = windows("{}", changed);
+        stage.app.find(Role::Button, "Show the desktop").description()
+    };
+    assert_eq!(tip("{}"), "Show the desktop, Super+D");
+    assert_eq!(tip(r#"{"keys": {"changed": {"clear": "Super+E"}}}"#), "Show the desktop, Super+E");
+    assert_eq!(tip(r#"{"keys": {"changed": {"clear": ""}}}"#), "Show the desktop");
+}
+
+/// A desktop whose window server's settings are `person`, over the system's
+/// `system`.
+fn windows(system: &str, person: &str) -> Stage {
+    Stage::made(r#"{"taskbar": {"pinned": ["terminal"]}}"#, |home| {
+        crate::first_time::shown(home).unwrap();
+        fs::write(home.join("windowd.json"), system).unwrap();
+        let own = home.join(settings_file::windows::PERSONAL);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(own, person).unwrap();
+    })
+}
+
+#[test]
+fn a_key_of_the_person_s_own_starts_what_stands_at_its_place() {
+    let own = r#"{"keys": {"own": [
+        {"keys": "Super+E", "launcher": "notes"},
+        {"keys": "Super+F8", "launcher": 3},
+        {"keys": "Super+F9", "launcher": "web", "task": "private"}]}}"#;
+    let mut stage = windows("{}", own);
+    stage.asked();
+    stage.key(ShellKeyKind::Own, 1);
+    assert_eq!(stage.launched(), [launch("notes")]);
+    stage.key(ShellKeyKind::Own, 3);
+    let asked = stage.asked();
+    let [ShellRequest::Launch { launcher, task, .. }] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!((launcher.as_str(), task.as_deref()), ("web", Some("private")));
+    for place in [0, 2, 4, u32::MAX] {
+        stage.key(ShellKeyKind::Own, place);
+        assert_eq!(stage.launched(), [], "{place}");
+    }
+}
+
+#[test]
+fn a_theme_that_the_system_fixes_is_not_changed_and_the_person_is_told() {
+    let mut stage = windows(r#"{"fixed": ["look"]}"#, "{}");
+    stage.app.run(DeskCommand::DarkTheme);
+    let system = stage.home.join("windowd.json").display().to_string();
+    stage.app.window(1);
+    let why = format!("look.theme is set for everyone in {system} and cannot be changed.");
+    stage.app.expect(Role::Label, &why);
+    let own = fs::read_to_string(stage.home.join(settings_file::windows::PERSONAL)).unwrap();
+    assert_eq!(own, "{}");
+}

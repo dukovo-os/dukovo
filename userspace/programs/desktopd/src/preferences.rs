@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, PINS_MOST, Whose, names_a_launcher};
+use settings_file::desktop::{Desktop, Edge, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
 
 /// Which list of pins.
@@ -47,6 +47,50 @@ impl Pins {
         match self {
             Pins::Taskbar => &desktop.taskbar.pinned,
             Pins::SuperMenu => &desktop.super_menu.pinned,
+        }
+    }
+}
+
+/// A setting of the taskbar that the taskbar itself changes, with what it is
+/// to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bar {
+    /// `taskbar.edge`.
+    Edge(Edge),
+    /// `taskbar.size`.
+    Size(u32),
+    /// `taskbar.locked`.
+    Locked(bool),
+    /// `taskbar.hide`.
+    Hide(bool),
+    /// `taskbar.date`.
+    Date(bool),
+    /// `taskbar.seconds`.
+    Seconds(bool),
+}
+
+impl Bar {
+    /// Its key within `taskbar`.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Bar::Edge(_) => "edge",
+            Bar::Size(_) => "size",
+            Bar::Locked(_) => "locked",
+            Bar::Hide(_) => "hide",
+            Bar::Date(_) => "date",
+            Bar::Seconds(_) => "seconds",
+        }
+    }
+
+    /// As the file has it.
+    fn value(self) -> Value {
+        match self {
+            Bar::Edge(edge) => {
+                Edge::WORDS.iter().find(|(_, of)| *of == edge).map(|(word, _)| *word).into()
+            }
+            Bar::Size(size) => size.into(),
+            Bar::Locked(on) | Bar::Hide(on) | Bar::Date(on) | Bar::Seconds(on) => on.into(),
         }
     }
 }
@@ -167,6 +211,12 @@ impl Preferences {
             writing: false,
         };
         (preferences, wrong)
+    }
+
+    /// Watches the files in `folder` as well, for the caller to read when a
+    /// look is due, as those beside the settings.
+    pub fn watch_folder(&mut self, folder: &Path) {
+        self.watched.watch_folder(folder);
     }
 
     /// The settings.
@@ -329,6 +379,15 @@ impl Preferences {
         self.set("super_menu", part.key(), move |_| Value::from(shown))
     }
 
+    /// Has the taskbar be as `bar` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn set_bar(&mut self, bar: Bar) -> Result<(), Text> {
+        self.set("taskbar", bar.key(), move |_| bar.value())
+    }
+
     /// The person's file.
     #[must_use]
     pub fn file(&self) -> &Path {
@@ -384,12 +443,12 @@ mod tests {
         write(&mut set);
         set.pin(Pins::Taskbar, "a/x").unwrap();
         assert!(set.next_write().is_none(), "it is pinned");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings", "a/x"]);
         let text = fs::read_to_string(set.file()).unwrap();
         assert!(text.contains("\"fit\": \"tile\"") && text.contains("\"later\": 1"), "{text}");
         set.unpin(Pins::Taskbar, &["terminal".into()]).unwrap();
         write(&mut set);
-        assert_eq!(set.desktop().taskbar.pinned, ["a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["settings", "a/x"]);
         set.set_pins(Pins::SuperMenu, vec!["b/x".into()]).unwrap();
         write(&mut set);
         set.show(Part::Recent, false).unwrap();
@@ -399,11 +458,30 @@ mod tests {
     }
 
     #[test]
+    fn what_the_taskbar_changes_of_itself_is_read_as_it_was_set() {
+        let (mut set, _) = files("bar", "{}", "");
+        for bar in [
+            Bar::Edge(Edge::Left),
+            Bar::Size(56),
+            Bar::Locked(false),
+            Bar::Hide(true),
+            Bar::Date(false),
+            Bar::Seconds(true),
+        ] {
+            set.set_bar(bar).unwrap();
+        }
+        write(&mut set);
+        let bar = &set.desktop().taskbar;
+        assert_eq!((bar.edge, bar.size, bar.locked, bar.hide), (Edge::Left, 56, false, true));
+        assert_eq!((bar.date, bar.seconds), (false, true));
+    }
+
+    #[test]
     fn a_fixed_key_is_not_changed_and_says_so() {
         let (mut set, _) = files("fixed", r#"{"fixed": ["taskbar.pinned"]}"#, "");
         let why = english(&set.pin(Pins::Taskbar, "a/x").unwrap_err());
         assert!(why.starts_with("taskbar.pinned is set for everyone in /"), "{why}");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings"]);
         assert!(!set.file().exists());
         set.pin(Pins::SuperMenu, "a/x").unwrap();
         write(&mut set);
@@ -438,7 +516,8 @@ mod tests {
         set.pin(Pins::Taskbar, "a/x").unwrap();
         set.pin(Pins::Taskbar, "b/x").unwrap();
         fs::create_dir_all(set.file()).unwrap();
-        for pinned in [vec!["terminal", "a/x", "b/x"], vec!["terminal"]] {
+        let built = vec!["terminal", "settings"];
+        for pinned in [[&built[..], &["a/x", "b/x"]].concat(), built] {
             assert!(set.next_write().unwrap().write().is_err());
             set.wrote(None);
             assert_eq!(set.desktop().taskbar.pinned, pinned);

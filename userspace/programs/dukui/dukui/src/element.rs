@@ -22,7 +22,7 @@ use std::panic::Location;
 use std::rc::Rc;
 
 #[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::PanelPlace;
+use dukui_platform::shell::{PanelManner, PanelPlace};
 use dukui_text::edit::Changes;
 
 use crate::command::{AnyCommand, Route};
@@ -870,6 +870,15 @@ pub trait IntoElement<C>: Sized {
     #[track_caller]
     fn panel_place(self, place: PanelPlace) -> Element<C> {
         self.into_element().modified(|m| m.panel_place = Some(place))
+    }
+
+    /// How the panel of the desktop's that shows this is: how much of the
+    /// blur there is behind it, and whether it slides away while nobody
+    /// needs it. A window modifier, as `.window_title` is (section 7.3).
+    #[cfg(any(test, feature = "shell"))]
+    #[track_caller]
+    fn panel_manner(self, manner: PanelManner) -> Element<C> {
+        self.into_element().modified(|m| m.panel_manner = Some(manner))
     }
 
     /// Draws no focus ring around the element, which shows by itself that

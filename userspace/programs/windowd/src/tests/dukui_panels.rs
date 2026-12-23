@@ -223,8 +223,9 @@ fn a_press_on_a_panel_opens_a_menu_above_it_that_a_press_elsewhere_dismisses() {
         menu
     });
     world.settle();
+    // Two points from the taskbar.
     for (x, y) in [(0, 0), (159, 199)] {
-        assert_eq!(world.colour(80 + x, 520 + y), pattern::colour(21, x, y), "({x}, {y})");
+        assert_eq!(world.colour(80 + x, 518 + y), pattern::colour(21, x, y), "({x}, {y})");
     }
     world.click(100, 600);
     ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, menu)));
@@ -419,7 +420,8 @@ fn a_press_opens_a_menu_after_others_were_closed_by_keys() {
             menu_of(pump, bar, size, seed)
         });
         world.settle();
-        assert_eq!(world.colour(1, 521), pattern::colour(seed, 1, 1), "at {x}");
+        // Two points from the taskbar.
+        assert_eq!(world.colour(1, 519), pattern::colour(seed, 1, 1), "at {x}");
         escape(&mut world, &app, menu);
     }
 }

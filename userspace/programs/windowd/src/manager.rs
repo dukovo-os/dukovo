@@ -933,7 +933,8 @@ impl Manager {
         }
     }
 
-    /// Alt was let go: a list that waited for that has its choice.
+    /// Alt, or what else the keys for the list hold, was let go: a list that
+    /// waited for that has its choice.
     pub fn alt_let_go(&mut self, shell: &mut Shell) {
         if let Hold::List { panel, held: true, .. } = &self.hold {
             match panel.chosen() {

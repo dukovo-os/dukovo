@@ -734,9 +734,10 @@ _target/userspace/_).
 	*actionsd*(8) read from each other), *actions-arguments* (a tool
 	call's arguments against an action's schema), *consent-card* (the
 	file of a card that asks the person), *desktop-json* (the desktop's
-	settings file, read and changed one key at a time) and *launchers* (the
+	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
-	*bundled*(8) lists them).
+	*bundled*(8) lists them) and *own-launcher* (a person's own launcher,
+	as its file and as the command it starts).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

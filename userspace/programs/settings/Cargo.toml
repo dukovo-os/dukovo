@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "settings"
+description = "Dukovo's Settings: what the desktop and the window server do as the person wants it (settings(1))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The window, its controls and the pages' own widgets.
+dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
+# What is waited for on the watched files.
+libc = "0.2.191"
+serde_json = "1.0.140"
+# The two files (desktop.json(5), windowd.json(5)): their keys, what each
+# takes, and how one is changed.
+settings-file = { path = "../settings-file" }
+# Waiting on a descriptor, and the clock that only goes on.
+sysapi = { path = "../sysapi" }
+
+[dev-dependencies]
+# The window driven without a window server, with golden pictures of it.
+dukui = { path = "../dukui/dukui", features = ["testing", "unstable-widget-api"] }
+
+[lints]
+workspace = true

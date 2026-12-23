@@ -57,11 +57,13 @@ pub enum Action {
     ShutDown,
     /// Turn the dark theme on or off.
     DarkTheme,
+    /// Open the Run box.
+    Run,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Action; 7] = [
+    pub const ALL: [Action; 8] = [
         Action::Lock,
         Action::SwitchUser,
         Action::SignOut,
@@ -69,6 +71,7 @@ impl Action {
         Action::Restart,
         Action::ShutDown,
         Action::DarkTheme,
+        Action::Run,
     ];
 
     /// The ID that [`Usage`] counts it by.
@@ -82,6 +85,7 @@ impl Action {
             Action::Restart => "action:restart",
             Action::ShutDown => "action:shut-down",
             Action::DarkTheme => "action:dark-theme",
+            Action::Run => "action:run",
         }
     }
 
@@ -96,6 +100,7 @@ impl Action {
             Action::Restart => "Restart",
             Action::ShutDown => "Shut down",
             Action::DarkTheme => "Dark theme",
+            Action::Run => "Run",
         }
     }
 
@@ -110,6 +115,7 @@ impl Action {
             Action::Restart => &["reboot"],
             Action::ShutDown => &["power off", "turn off"],
             Action::DarkTheme => &["light", "night", "appearance", "colors"],
+            Action::Run => &["command", "execute", "program"],
         }
     }
 }

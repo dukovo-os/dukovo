@@ -103,9 +103,10 @@ fn index(apps: &[Launcher]) -> Index {
             program: "/system/commands/log".into(),
             arguments: Vec::new(),
             task_arguments: std::collections::BTreeMap::new(),
+            pages: Vec::new(),
         })
         .collect();
-    Index::new(&Apps::join(apps, &system, &language), &language)
+    Index::new(&Apps::join(apps, &system, &[], &language), &language)
 }
 
 fn made_up() -> Index {

@@ -110,6 +110,8 @@ pub fn keep(file: &Path, command: &[String]) -> Result<(), String> {
 mod tests {
     use std::fs;
 
+    use settings_file::desktop::Whose;
+
     use super::super::Settings;
     use super::*;
 
@@ -163,8 +165,15 @@ mod tests {
         // The window server, which reads the same files, says what is
         // wrong with the key and is not stopped by it.
         let mut settings = Settings::default();
-        assert_eq!(settings.lay("personal", r#"{ "at_sign_in": ["files"] }"#), [""; 0]);
-        let wrong = settings.lay("personal", r#"{ "at_sign_in": 3, "pointer": { "speed": 1 } }"#);
+        assert_eq!(
+            settings.lay("personal", r#"{ "at_sign_in": ["files"] }"#, Whose::Person),
+            [""; 0]
+        );
+        let wrong = settings.lay(
+            "personal",
+            r#"{ "at_sign_in": 3, "pointer": { "speed": 1 } }"#,
+            Whose::Person,
+        );
         assert_eq!(wrong, ["personal: `at_sign_in` is not a list of a command's words"]);
         assert_eq!(settings.pointer_speed, 1.0);
     }

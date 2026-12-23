@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Settings, on the page used last (launchers(5), settings(1)). Its pages are
+# those that "settings --list" has.
+id = "settings"
+name = "Settings"
+summary = "Set how the desktop looks and works"
+program = "/system/commands/settings"
+icon = "icons/settings.svg"
+pages = ["taskbar", "super-menu"]
+keywords = ["preferences", "options", "control", "personalize"]

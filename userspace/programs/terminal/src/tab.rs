@@ -20,6 +20,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
@@ -147,6 +149,13 @@ pub struct Tab {
     /// What is owed to the program.
     owed: VecDeque<u8>,
     ended: bool,
+    /// Whether it stays once its program ended, until a key.
+    stays: bool,
+    /// Whether nothing holds the terminal of a tab that stays open any more:
+    /// its terminal has no more to read.
+    closed: bool,
+    /// Whether the program of a tab that stays ended.
+    over: bool,
     number: u32,
     /// The pseudo-terminal's number, or 0 before it is set, which is no
     /// pseudo-terminal's.
@@ -189,6 +198,9 @@ impl Tab {
             size,
             owed: VecDeque::new(),
             ended: false,
+            stays: false,
+            closed: false,
+            over: false,
             number: NEXT.fetch_add(1, Ordering::Relaxed),
             terminal: 0,
             names: Names::default(),
@@ -253,14 +265,38 @@ impl Tab {
         self.ended
     }
 
-    /// The program ended: the tab takes nothing more.
-    pub fn end(&mut self) {
-        self.ended = true;
+    /// The tab stays once its program ended, until a key.
+    pub fn stay(&mut self) {
+        self.stays = true;
     }
 
-    /// The terminal's side, to wait on.
-    pub fn waited(&self) -> BorrowedFd<'_> {
-        self.master.as_fd()
+    /// Whether the program of a tab that stays ended.
+    pub fn is_over(&self) -> bool {
+        self.over
+    }
+
+    /// The program ended as `status` says: the tab takes nothing more. One
+    /// that stays says how it ended. Returns whether the screen changed.
+    pub fn end(&mut self, status: ExitStatus) -> bool {
+        if !self.stays {
+            self.ended = true;
+            return false;
+        }
+        self.over = true;
+        self.owed.clear();
+        self.parser.stop_sync(&mut self.screen);
+        // What the program left the screen as does not hide the line: the
+        // other screen, its colors, or half a line of its own.
+        let line = format!("\x1b[?1049l\x1b[?25l\x1b[0m\r\n{}\r\n", how_it_ended(status));
+        self.parser.advance(&mut self.screen, line.as_bytes());
+        self.names.hear(line.as_bytes());
+        self.heard.0.borrow_mut().clear();
+        true
+    }
+
+    /// The terminal's side, to wait on, while something may be read of it.
+    pub fn waited(&self) -> Option<BorrowedFd<'_>> {
+        (!self.closed && !self.over).then(|| self.master.as_fd())
     }
 
     /// Whether something is owed to the program.
@@ -277,6 +313,10 @@ impl Tab {
     /// ([`label::name`]); `home` is the person's home folder. Returns
     /// whether the name changed.
     pub fn rename(&mut self, home: &[u8]) -> bool {
+        // The number of a process that ended may be another's.
+        if self.over {
+            return false;
+        }
         let shell = u64::try_from(self.child).unwrap_or(u64::MAX);
         let name = label::name(self.title.as_deref(), shell, &self.started, home);
         let changed = name != self.name;
@@ -288,6 +328,9 @@ impl Tab {
     /// a tab opened from this one starts.
     pub fn folder(&self) -> Option<std::path::PathBuf> {
         use std::os::unix::ffi::OsStringExt;
+        if self.over {
+            return None;
+        }
         let status = label::Status::of(u64::try_from(self.child).ok()?)?;
         status.directory.map(|folder| std::ffi::OsString::from_vec(folder).into())
     }
@@ -299,9 +342,9 @@ impl Tab {
     pub fn take(&mut self, buffer: &mut [u8], front: bool) -> Took {
         let mut took = Took::default();
         let mut read = 0;
-        while !self.ended && read < READ_MOST {
+        while self.reads() && read < READ_MOST {
             match fd::read(&self.master, buffer) {
-                Ok(0) => self.ended = true,
+                Ok(0) => self.close(),
                 Ok(count) => {
                     self.parser.advance(&mut self.screen, &buffer[..count]);
                     self.names.hear(&buffer[..count]);
@@ -311,7 +354,7 @@ impl Tab {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 // A pseudo-terminal whose programs are all gone reads
                 // as an error (EIO), not as an end.
-                Err(_) => self.ended = true,
+                Err(_) => self.close(),
             }
         }
         took.changed = read > 0;
@@ -323,6 +366,19 @@ impl Tab {
             self.mark = Mark::Bell;
         }
         took
+    }
+
+    /// Whether more may be read of the terminal.
+    fn reads(&self) -> bool {
+        !self.ended && !self.closed && !self.over
+    }
+
+    /// Nothing holds the terminal open any more. The process says how it
+    /// ended as it is taken out of the process table, which a tab that stays
+    /// waits for.
+    fn close(&mut self) {
+        self.closed = true;
+        self.ended = !self.stays;
     }
 
     /// Acts on what the screen said while it took the program's
@@ -401,7 +457,7 @@ impl Tab {
     /// `ErrorKind::StorageFull` when that would owe the program more
     /// than [`OWED_MOST`]: nothing of `bytes` is sent then.
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if self.ended {
+        if !self.reads() {
             return Ok(());
         }
         if self.owed.len() + bytes.len() > OWED_MOST {
@@ -415,13 +471,13 @@ impl Tab {
     /// Writes what is owed to the program, as much as the terminal
     /// takes.
     pub fn write_owed(&mut self) {
-        while !self.owed.is_empty() && !self.ended {
+        while !self.owed.is_empty() && self.reads() {
             let (first, _) = self.owed.as_slices();
             match fd::write(&self.master, first) {
                 Ok(count) => drop(self.owed.drain(..count)),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => self.ended = true,
+                Err(_) => self.close(),
             }
         }
     }
@@ -442,6 +498,16 @@ impl Tab {
     pub fn mode(&self) -> TermMode {
         *self.screen.mode()
     }
+}
+
+/// What a tab that stays says once its program ended as `status` says.
+fn how_it_ended(status: ExitStatus) -> String {
+    let ended = match (status.code(), status.signal()) {
+        (Some(code), _) => format!("The program ended with exit status {code}."),
+        (None, Some(signal)) => format!("The program was ended by signal {signal}."),
+        (None, None) => "The program ended.".to_owned(),
+    };
+    format!("{ended} Press a key to close.")
 }
 
 /// A colour as the screen's answers take it.
@@ -496,6 +562,30 @@ pub(crate) mod tests {
         // Nothing new changes nothing.
         assert_eq!(take(&mut tab, true), Took::default());
         assert!(!tab.ended());
+    }
+
+    #[test]
+    fn a_tab_that_stays_says_how_its_program_ended_and_takes_nothing_more() {
+        // An exit status as waitpid(2) has it: the code above the signal.
+        let exited = |code: i32| ExitStatus::from_raw(code << 8);
+        let (mut tab, mut program) = tab(60, 6);
+        tab.stay();
+        program.write_all(b"ls\r\n\x1b[?1049hfull\x1b[31m").unwrap();
+        drop(program);
+        take(&mut tab, true);
+        // Its terminal closes before its process is known to have ended.
+        assert!(!tab.ended() && !tab.is_over() && tab.waited().is_none());
+        assert!(tab.end(exited(3)) && tab.is_over() && !tab.ended());
+        let text: Vec<_> = (0..4).map(|line| line_of(&tab, line)).collect();
+        let said = "The program ended with exit status 3. Press a key to close.";
+        assert_eq!(text, ["ls", "", said, ""]);
+        assert!(!tab.rename(b"/users/ana") && tab.folder().is_none());
+        assert!(tab.write(b"x").is_ok() && !tab.owes());
+        let said = how_it_ended(ExitStatus::from_raw(9));
+        assert_eq!(said, "The program was ended by signal 9. Press a key to close.");
+        // Any other tab ends with its program, and says nothing.
+        let (mut tab, _program) = tab_of(0, 60, 6);
+        assert!(!tab.end(exited(0)) && tab.ended() && line_of(&tab, 1).is_empty());
     }
 
     #[test]

@@ -232,6 +232,17 @@ impl Client {
         Ok(self.panel_object(number)?.behave(keyboard, backdrop, dismiss)?)
     }
 
+    /// Says from the next commit of the panel `number` how much of the
+    /// blur there is behind it, in thousandths, and whether it slides away
+    /// while nobody needs it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::lay_panel`].
+    pub fn panel_manner(&mut self, number: usize, blur: u32, hides: bool) -> Outcome {
+        Ok(self.panel_object(number)?.manner(blur, hides)?)
+    }
+
     /// Commits the panel `number` with nothing drawn.
     ///
     /// # Errors

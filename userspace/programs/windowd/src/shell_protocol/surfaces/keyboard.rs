@@ -91,6 +91,12 @@ impl Keys {
         self.hold.as_ref().is_some_and(|hold| hold.over || hold.until_ns <= now_ns)
     }
 
+    /// Whether the panel of `surface` has the keyboard, or is to have it.
+    pub(super) fn are_for(&self, surface: &WlSurface) -> bool {
+        let asked = self.asked.as_ref().map(|(asked, _)| asked);
+        [self.has.as_ref(), asked].contains(&Some(surface))
+    }
+
     /// When keys that are held go, if any are.
     pub fn due(&self) -> Option<u64> {
         let hold = self.hold.as_ref().filter(|hold| !hold.keys.is_empty())?;

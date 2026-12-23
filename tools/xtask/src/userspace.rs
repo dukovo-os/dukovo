@@ -160,6 +160,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/nukesh", "nukesh"),
     ("system/commands/screen-check", "screen-check"),
     ("system/commands/sessiond", "sessiond"),
+    ("system/commands/settings", "settings"),
     ("system/commands/smb", "smb"),
     ("system/commands/smbd", "smbd"),
     ("system/commands/sshd", "sshd"),
@@ -416,6 +417,12 @@ pub const LAUNCHERS_DIR: &str = "system/resources/launchers";
 /// they go: where desktopd looks for a wallpaper named in desktop.json(5).
 pub const WALLPAPERS: &str = "userspace/wallpapers";
 pub const WALLPAPERS_DIR: &str = "system/resources/wallpapers";
+
+/// What the search of Settings finds, as settings(1) prints it with
+/// `--search-list`, and where in the boot archive it goes: where the
+/// desktop's own search reads it. A test of settings holds it to the pages.
+pub const SETTINGS_SEARCH: &str = "userspace/programs/settings/search.json";
+pub const SETTINGS_SEARCH_PATH: &str = "system/resources/settings/search.json";
 
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
@@ -750,6 +757,7 @@ pub const HOST_TESTED: &[&str] = &[
     "catalog-repo",
     "consent",
     "consoled",
+    "desktop-keys",
     "desktop-reader",
     "desktopd",
     "disk",
@@ -792,6 +800,7 @@ pub const HOST_TESTED: &[&str] = &[
     "screen-loan",
     "session-screens",
     "sessiond",
+    "settings",
     "settings-file",
     "slots",
     "smb",
@@ -1004,6 +1013,9 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
     install_tree(ctx, LAUNCHERS, LAUNCHERS_DIR, &[], &mut files)?;
     install_tree(ctx, WALLPAPERS, WALLPAPERS_DIR, &[], &mut files)?;
+    let search = ctx.out.join("sysroot").join(SETTINGS_SEARCH_PATH);
+    process::copy(&ctx.root.join(SETTINGS_SEARCH), &search)?;
+    files.push((SETTINGS_SEARCH_PATH.into(), search));
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;

@@ -27,11 +27,22 @@ Each is one JSON object, which has no comments:
 ```
 {
   "taskbar": {
-    "pinned": ["terminal"]
+    "edge": "bottom",
+    "size": 40,
+    "transparency": 25,
+    "locked": true,
+    "hide": false,
+    "labels": "never",
+    "screens": "all",
+    "windows": "this-screen",
+    "date": true,
+    "seconds": false,
+    "battery_percent": false,
+    "pinned": ["terminal", "settings"]
   },
   "main_screen": "DEL U2720Q",
   "super_menu": {
-    "pinned": ["terminal", "help"],
+    "pinned": ["terminal", "settings", "help"],
     "show_pinned": true,
     "show_recent": true,
     "show_all": true,
@@ -64,7 +75,57 @@ monitor's maker and model, or by its name.
 *taskbar.pinned*
 	The launchers that are always on the taskbar, in their order, 256 at
 	the most, each ID of 256 bytes at the most. A launcher written twice
-	counts once. *["terminal"]* as built.
+	counts once. *["terminal", "settings"]* as built.
+
+*taskbar.edge*
+	The edge of the screen it lies along: *"bottom"*, *"top"*, *"left"* or
+	*"right"*. *"bottom"* as built.
+
+*taskbar.size*
+	How high it is, in points, from 28 to 72. At the left or the right it
+	sets the size of what is in the column, which is 22 points wider, or
+	240 points wide with titles. *40* as built.
+
+*taskbar.transparency*
+	How clear it is, in percent: with *0* nothing shows through, and with
+	*100* the wallpaper shows as it is. The words on it are light or dark
+	by what is behind them, with a soft shade behind them where neither
+	is read well. *25* as built.
+
+*taskbar.locked*
+	Whether it cannot be dragged to another edge or size. *true* as
+	built.
+
+*taskbar.hide*
+	Whether it slides away until the pointer rests at its edge. Windows
+	then have the whole screen. *false* as built.
+
+*taskbar.labels*
+	When its buttons have titles.
+
+	*"never"*: an app has one button, whatever its windows. As built.
+
+	*"when-room"*: each window has a button with its title while there is
+	room for all, and an app has one when there is not.
+
+	*"always"*: each window always has a button with its title.
+
+*taskbar.screens*
+	The screens that have a taskbar: *"all"*, or *"main"* for the main one
+	alone, which then has the windows of every screen. *"all"* as built.
+
+*taskbar.windows*
+	The windows it has buttons for: *"this-screen"* for those on its own
+	screen, or *"every"*. *"this-screen"* as built.
+
+*taskbar.date*, *taskbar.seconds*
+	Whether its clock has the date, *true* as built, and the seconds,
+	*false* as built. A bar lower than 36 points at the top or the bottom
+	has no room for the date.
+
+*taskbar.battery_percent*
+	Whether what the battery holds is written beside its mark. *false* as
+	built.
 
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on
@@ -78,7 +139,7 @@ The menu that the Super button and the Super key open.
 
 *super_menu.pinned*
 	The launchers pinned in it, in their order, with the same bounds as
-	*taskbar.pinned*. *["terminal", "help"]* as built.
+	*taskbar.pinned*. *["terminal", "settings", "help"]* as built.
 
 *super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
 	Whether it shows what is pinned, what was used last, and the list
@@ -138,8 +199,8 @@ The menu that the Super button and the Super key open.
 # CHANGING THE SETTINGS
 
 *desktopd*(8) follows both files while it runs, and writes to the person's
-what the person does in the menus and by dragging: the pins and what the
-Super menu shows.
+what the person does in the menus and by dragging: the pins, what the Super
+menu shows, and the taskbar's edge, size, lock, hiding and clock.
 
 A program that changes a key writes the whole file beside the old one, which
 the new one then replaces, under a lock on _.desktop.json.lock_ in the same
@@ -154,7 +215,7 @@ had from before:
 
 ```
 /users/ada/.config/desktop.json: `wallpaper.fit` is "zoom", not "fill", "fit", "stretch", "center" or "tile"
-/users/ada/.config/desktop.json: `taskbar.edge` is not a setting the desktop knows
+/users/ada/.config/desktop.json: `taskbar.color` is not a setting the desktop knows
 /users/ada/.config/desktop.json: `wallpaper.picture` is fixed in /system/settings/desktop.json, and stays as it is there
 ```
 

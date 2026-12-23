@@ -188,6 +188,18 @@ pub enum Do {
         /// How it starts.
         how: Launches,
     },
+    /// Ask authd to start the command of the person's own that came with a
+    /// `run` line (`screen-run`).
+    Run {
+        /// The session.
+        number: Number,
+        /// The window server's number for the request.
+        serial: u32,
+        /// Whether it runs in a terminal.
+        terminal: bool,
+        /// Whether it runs as the administrator.
+        administrator: bool,
+    },
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
     AiService(Number),
@@ -496,12 +508,17 @@ impl Sessions {
             }
             // Asked before the window server heard that the session was
             // locked or left, so it is answered and not out of turn.
-            Says::Launch { serial, .. } if !in_front || session.locked => {
+            Says::Launch { serial, .. } | Says::Run { serial, .. }
+                if !in_front || session.locked =>
+            {
                 let process = Err("The session is not in front, or it is locked.".to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
             Says::Launch { serial, launcher, task, how } => {
                 return Ok(vec![Do::Launch { number, serial, launcher, task, how }]);
+            }
+            Says::Run { serial, terminal, administrator } => {
+                return Ok(vec![Do::Run { number, serial, terminal, administrator }]);
             }
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             Says::AiActions(serial, client) => {
@@ -1181,6 +1198,11 @@ mod tests {
             Says::Launch { serial: 2, launcher: launcher.clone(), task: task.clone(), how };
         let asks = Do::Launch { number: 40, serial: 2, launcher, task, how };
         assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
+        // So does a command of the person's own.
+        let (terminal, administrator) = (true, false);
+        let run = Says::Run { serial: 2, terminal, administrator };
+        let asks = Do::Run { number: 40, serial: 2, terminal, administrator };
+        assert_eq!(sessions.said(40, run.clone(), 2 * S), Ok(vec![asks]));
         let refused = |told: Result<Vec<Do>, OutOfTurn>, of: Number| {
             let told = told.unwrap();
             let [Do::Say(to, Said::Started { serial: 2, process: Err(_) })] = &told[..] else {
@@ -1190,9 +1212,13 @@ mod tests {
         };
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
-        refused(sessions.said(41, launch.clone(), 5 * S), 41);
+        for says in [&launch, &run] {
+            refused(sessions.said(41, says.clone(), 5 * S), 41);
+        }
         sessions.lock(40, Locks::Asked, 6 * S);
-        refused(sessions.said(40, launch, 6 * S), 40);
+        for says in [launch, run] {
+            refused(sessions.said(40, says, 6 * S), 40);
+        }
     }
 
     #[test]

@@ -177,7 +177,8 @@ pub use controls::{
 };
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,
-    breadcrumb, disclosure, info_bar, nav_item, nav_pane, nav_section, pages, tab, tabs,
+    breadcrumb, disclosure, info_bar, nav_group, nav_item, nav_pane, nav_pane_within, nav_section,
+    pages, tab, tabs,
 };
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};

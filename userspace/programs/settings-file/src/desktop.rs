@@ -19,11 +19,19 @@
 //! default, and a line there.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::{Reading, object_of, read};
+
+mod bar;
+mod places;
+mod value;
+
+pub use bar::{BarScreens, BarWindows, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES, Taskbar};
+pub use places::{Hidden, PLACES_MOST, Places, SYSTEM_PLACES};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";
@@ -50,6 +58,21 @@ const SCREEN_MOST: usize = 128;
 /// How many bytes the path of a picture has at the most, which is the
 /// kernel's limit.
 const PATH_MOST: usize = 4096;
+
+/// How many apps start at a sign-in at the most: they start one after
+/// another, and more would take a minute.
+pub const STARTUP_MOST: usize = 64;
+
+/// How many minutes a picture of a slide show stays, up to a day; 0 is no
+/// slide show.
+pub const SLIDE_MINUTES: RangeInclusive<u32> = 0..=1440;
+
+/// How many hours a copy stays in the clipboard's history.
+pub const CLIPBOARD_HOURS: RangeInclusive<u32> = 1..=72;
+
+/// How many desktops of a screen have a picture of their own at the most:
+/// as many as a screen has.
+const DESKTOPS_MOST: u32 = 64;
 
 /// Whose file is laid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,13 +145,20 @@ pub enum Picture {
     Named(String),
     /// A file of the person's, by its whole path.
     File(PathBuf),
+    /// One color, `0xRRGGBB`.
+    Color(u32),
 }
 
-/// `taskbar`: the bar with the windows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Taskbar {
-    /// The launchers that are always on it, by their IDs, in order.
-    pub pinned: Vec<String>,
+impl Picture {
+    /// As the file has it: a name, a path, or `#rrggbb`.
+    #[must_use]
+    pub fn word(&self) -> String {
+        match self {
+            Picture::Named(name) => name.clone(),
+            Picture::File(path) => path.display().to_string(),
+            Picture::Color(color) => format!("#{color:06x}"),
+        }
+    }
 }
 
 /// `super_menu`: the menu of the Super button.
@@ -142,8 +172,12 @@ pub struct SuperMenu {
     pub show_recent: bool,
     /// Whether it shows the list of all apps.
     pub show_all: bool,
+    /// Whether it shows the person's name and picture.
+    pub show_person: bool,
     /// What its power button does.
     pub power_button: PowerButton,
+    /// What the person changed of the places on its left.
+    pub places: Places,
 }
 
 /// The wallpaper of one screen, where it is not every screen's.
@@ -153,6 +187,9 @@ pub struct ScreenWallpaper {
     pub picture: Option<Picture>,
     /// How that is laid, if in a way of its own.
     pub fit: Option<Fit>,
+    /// The pictures of those of its desktops that have their own, by the
+    /// desktop's number from 1.
+    pub desktops: BTreeMap<u32, Picture>,
 }
 
 /// `wallpaper`: what is behind the windows.
@@ -167,9 +204,42 @@ pub struct Wallpaper {
     /// Whether a picture that has a light and a dark side shows the one
     /// the theme has.
     pub match_theme: bool,
+    /// How many minutes each picture of a slide show stays; 0 without one.
+    pub slide_minutes: u32,
+    /// The folder whose pictures the slide show has; the system's own
+    /// pictures without one.
+    pub slide_folder: Option<PathBuf>,
     /// What a screen has of its own, by the screen's key, as windowd.json
     /// names it: its name or its monitor's maker and model.
     pub screens: BTreeMap<String, ScreenWallpaper>,
+}
+
+/// `clipboard`: what is kept of what was copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clipboard {
+    /// Whether the last copies are kept, until the person signs out.
+    pub history: bool,
+    /// How many hours one of them stays.
+    pub hours: u32,
+}
+
+/// `session`: what starts at a sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// Whether the apps that were open at the last sign-out open again.
+    pub open_again: bool,
+    /// The launchers that start, by their IDs, in order.
+    pub startup: Vec<String>,
+    /// Those of them that are turned off, and wait to be turned on again.
+    pub startup_off: Vec<String>,
+}
+
+impl Session {
+    /// The launchers that start at the next sign-in, in order.
+    pub fn starts(&self) -> impl Iterator<Item = &str> {
+        let on = |id: &&String| !self.startup_off.contains(id);
+        self.startup.iter().filter(on).map(String::as_str)
+    }
 }
 
 /// What desktop.json sets.
@@ -184,6 +254,12 @@ pub struct Desktop {
     pub super_menu: SuperMenu,
     /// What is behind the windows.
     pub wallpaper: Wallpaper,
+    /// The lines that the person took out of the menus.
+    pub hidden_lines: Hidden,
+    /// What is kept of what was copied.
+    pub clipboard: Clipboard,
+    /// What starts at a sign-in.
+    pub session: Session,
     /// The keys that the person's file does not change, such as
     /// `wallpaper.picture`.
     pub fixed: BTreeSet<String>,
@@ -193,22 +269,29 @@ impl Default for Desktop {
     fn default() -> Desktop {
         let pins = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect();
         Desktop {
-            taskbar: Taskbar { pinned: pins(&["terminal"]) },
+            taskbar: Taskbar::default(),
             main_screen: None,
             super_menu: SuperMenu {
-                pinned: pins(&["terminal", "help"]),
+                pinned: pins(&["terminal", "settings", "help"]),
                 show_pinned: true,
                 show_recent: true,
                 show_all: true,
+                show_person: true,
                 power_button: PowerButton::ShutDown,
+                places: Places::default(),
             },
             wallpaper: Wallpaper {
                 picture: Picture::Named("twilight".to_owned()),
                 fit: Fit::Fill,
                 span: false,
                 match_theme: true,
+                slide_minutes: 0,
+                slide_folder: None,
                 screens: BTreeMap::new(),
             },
+            hidden_lines: Hidden::new(),
+            clipboard: Clipboard { history: false, hours: 8 },
+            session: Session { open_again: true, startup: Vec::new(), startup_off: Vec::new() },
             fixed: BTreeSet::new(),
         }
     }
@@ -225,6 +308,39 @@ const KEYS: &[(&str, Lay)] = &[
     ("taskbar.pinned", |set, file, key, value| {
         put(&mut set.taskbar.pinned, file.pins(key, value));
     }),
+    ("taskbar.edge", |set, file, key, value| {
+        put(&mut set.taskbar.edge, file.word(key, value, &Edge::WORDS));
+    }),
+    ("taskbar.size", |set, file, key, value| {
+        put(&mut set.taskbar.size, file.whole(key, value, &SIZES));
+    }),
+    ("taskbar.transparency", |set, file, key, value| {
+        put(&mut set.taskbar.transparency, file.whole(key, value, &TRANSPARENCIES));
+    }),
+    ("taskbar.locked", |set, file, key, value| {
+        put(&mut set.taskbar.locked, file.flag(key, value));
+    }),
+    ("taskbar.hide", |set, file, key, value| {
+        put(&mut set.taskbar.hide, file.flag(key, value));
+    }),
+    ("taskbar.labels", |set, file, key, value| {
+        put(&mut set.taskbar.labels, file.word(key, value, &Labels::WORDS));
+    }),
+    ("taskbar.screens", |set, file, key, value| {
+        put(&mut set.taskbar.screens, file.word(key, value, &BarScreens::WORDS));
+    }),
+    ("taskbar.windows", |set, file, key, value| {
+        put(&mut set.taskbar.windows, file.word(key, value, &BarWindows::WORDS));
+    }),
+    ("taskbar.date", |set, file, key, value| {
+        put(&mut set.taskbar.date, file.flag(key, value));
+    }),
+    ("taskbar.seconds", |set, file, key, value| {
+        put(&mut set.taskbar.seconds, file.flag(key, value));
+    }),
+    ("taskbar.battery_percent", |set, file, key, value| {
+        put(&mut set.taskbar.battery_percent, file.flag(key, value));
+    }),
     ("super_menu.pinned", |set, file, key, value| {
         put(&mut set.super_menu.pinned, file.pins(key, value));
     }),
@@ -236,6 +352,12 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("super_menu.show_all", |set, file, key, value| {
         put(&mut set.super_menu.show_all, file.flag(key, value));
+    }),
+    ("super_menu.show_person", |set, file, key, value| {
+        put(&mut set.super_menu.show_person, file.flag(key, value));
+    }),
+    ("super_menu.places", |set, file, key, value| {
+        put(&mut set.super_menu.places, file.places(key, value));
     }),
     ("super_menu.power_button", |set, file, key, value| {
         put(&mut set.super_menu.power_button, file.word(key, value, &PowerButton::WORDS));
@@ -252,8 +374,32 @@ const KEYS: &[(&str, Lay)] = &[
     ("wallpaper.match_theme", |set, file, key, value| {
         put(&mut set.wallpaper.match_theme, file.flag(key, value));
     }),
+    ("wallpaper.slide_minutes", |set, file, key, value| {
+        put(&mut set.wallpaper.slide_minutes, file.whole(key, value, &SLIDE_MINUTES));
+    }),
+    ("wallpaper.slide_folder", |set, file, key, value| {
+        put(&mut set.wallpaper.slide_folder, file.folder(key, value));
+    }),
     ("wallpaper.screens", |set, file, key, value| {
         file.wallpapers(key, value, &mut set.wallpaper.screens);
+    }),
+    ("menus.hidden", |set, file, key, value| {
+        put(&mut set.hidden_lines, file.hidden_lines(key, value));
+    }),
+    ("clipboard.history", |set, file, key, value| {
+        put(&mut set.clipboard.history, file.flag(key, value));
+    }),
+    ("clipboard.hours", |set, file, key, value| {
+        put(&mut set.clipboard.hours, file.whole(key, value, &CLIPBOARD_HOURS));
+    }),
+    ("session.open_again", |set, file, key, value| {
+        put(&mut set.session.open_again, file.flag(key, value));
+    }),
+    ("session.startup", |set, file, key, value| {
+        put(&mut set.session.startup, file.launchers(key, value, STARTUP_MOST));
+    }),
+    ("session.startup_off", |set, file, key, value| {
+        put(&mut set.session.startup_off, file.launchers(key, value, STARTUP_MOST));
     }),
 ];
 
@@ -294,6 +440,11 @@ fn names_a_screen(key: &str) -> bool {
 /// The picture `text` names.
 fn picture_of(text: &str) -> Option<Picture> {
     let plain = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
+    if let Some(color) = text.strip_prefix('#') {
+        let right = color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let color = right.then(|| u32::from_str_radix(color, 16).ok()).flatten();
+        return color.map(Picture::Color);
+    }
     if text.starts_with('/') {
         let right = text.len() <= PATH_MOST && !text.chars().any(char::is_control);
         return right.then(|| Picture::File(PathBuf::from(text)));
@@ -356,11 +507,43 @@ impl Reading<'_> {
             self.complain(
                 key,
                 format_args!(
-                    "is {value}, not a picture's name such as \"twilight\" or a file's whole path"
+                    "is {value}, not a picture's name such as \"twilight\", a file's whole path or \
+                     a color such as \"#1b3a5c\""
                 ),
             );
         }
         picture
+    }
+
+    /// `value`, which is to be a folder's whole path, or nothing for none.
+    fn folder(&mut self, key: &str, value: &Value) -> Option<Option<PathBuf>> {
+        if value.is_null() {
+            return Some(None);
+        }
+        let path = match value.as_str().and_then(picture_of) {
+            Some(Picture::File(path)) => Some(path),
+            _ => None,
+        };
+        if path.is_none() {
+            self.complain(key, format_args!("is {value}, not a folder's whole path or null"));
+        }
+        path.map(Some)
+    }
+
+    /// `value`, which is to be an object of desktops' numbers and the
+    /// picture of each, which is laid over `desktops`.
+    fn desktops(&mut self, key: &str, value: &Value, desktops: &mut BTreeMap<u32, Picture>) {
+        let Some(entries) = self.object(key, value) else { return };
+        for (number, value) in entries {
+            let Some(at) = number.parse().ok().filter(|at| (1..=DESKTOPS_MOST).contains(at)) else {
+                let range = format_args!("a desktop's number from 1 to {DESKTOPS_MOST}");
+                self.complain(key, format_args!("has an entry whose key is not {range}"));
+                continue;
+            };
+            if let Some(picture) = self.picture(&format!("{key}.{number}"), value) {
+                desktops.insert(at, picture);
+            }
+        }
     }
 
     /// `value`, which is to be an object of screens' keys and what each
@@ -389,6 +572,7 @@ impl Reading<'_> {
                 match within.as_str() {
                     "picture" => set.picture = self.picture(&key, value).or(set.picture.take()),
                     "fit" => set.fit = self.word(&key, value, &Fit::WORDS).or(set.fit),
+                    "desktops" => self.desktops(&key, value, &mut set.desktops),
                     _ => self.complain(&key, "is not a setting the desktop knows"),
                 }
             }
@@ -444,21 +628,7 @@ impl Desktop {
             reading.complain("fixed", format_args!("counts in {SYSTEM} alone"));
             return;
         }
-        let Some(list) = value.as_array() else {
-            reading.complain("fixed", format_args!("is {value}, not a list of keys"));
-            return;
-        };
-        for entry in list {
-            match entry.as_str().filter(|key| is_key(key)) {
-                Some(key) => {
-                    self.fixed.insert(key.to_owned());
-                }
-                None => reading.complain(
-                    "fixed",
-                    format_args!("has {entry}, not a key such as \"wallpaper.picture\""),
-                ),
-            }
-        }
+        self.fixed.extend(reading.fixed(value, is_key, "wallpaper.picture"));
     }
 
     /// Whether the system's file fixes the key `key`, such as
@@ -536,7 +706,9 @@ mod tests {
             show_pinned: true,
             show_recent: true,
             show_all: false,
+            show_person: true,
             power_button: PowerButton::Sleep,
+            places: Places::default(),
         };
         assert_eq!(desktop.super_menu, menu);
         let wallpaper = &desktop.wallpaper;
@@ -546,9 +718,16 @@ mod tests {
         let named = |name: &str| Some(Picture::Named(name.into()));
         assert_eq!(
             of("DEL U2720Q"),
-            ScreenWallpaper { picture: named("dusk"), fit: Some(Fit::Center) }
+            ScreenWallpaper {
+                picture: named("dusk"),
+                fit: Some(Fit::Center),
+                ..ScreenWallpaper::default()
+            }
         );
-        assert_eq!(of("virtio0/0"), ScreenWallpaper { picture: named("fog"), fit: None });
+        assert_eq!(
+            of("virtio0/0"),
+            ScreenWallpaper { picture: named("fog"), ..ScreenWallpaper::default() }
+        );
     }
 
     #[test]
@@ -577,7 +756,7 @@ mod tests {
                 "person: `wallpaper.fit` is \"zoom\", not \"fill\", \"fit\", \"stretch\", \
                  \"center\" or \"tile\"",
                 "person: `wallpaper.picture` is \"../sea.jpg\", not a picture's name such as \
-                 \"twilight\" or a file's whole path",
+                 \"twilight\", a file's whole path or a color such as \"#1b3a5c\"",
                 "person: `wallpaper.screens` has an entry whose key cannot be a screen's",
                 "person: `wallpaper.screens.a` is not an object",
                 "person: `wallpaper.screens.b.fit` is \"no\", not \"fill\", \"fit\", \"stretch\", \
@@ -662,12 +841,12 @@ mod tests {
 
     #[test]
     fn a_key_no_version_here_knows_stays_when_another_is_changed() {
-        let before = r#"{"taskbar": {"edge": "top"}, "wallpaper": {"fit": "fit"}}"#;
+        let before = r#"{"taskbar": {"glow": "top"}, "wallpaper": {"fit": "fit"}}"#;
         let fit = Value::from("tile");
         let after = crate::with(Some(before), &["wallpaper"], "fit", &fit).unwrap();
         assert_eq!(after.trim_end(), before.replace("\"fit\"}", "\"tile\"}"));
         let (desktop, wrong) = laid("{}", &after);
-        assert_eq!(wrong, ["person: `taskbar.edge` is not a setting the desktop knows"]);
+        assert_eq!(wrong, ["person: `taskbar.glow` is not a setting the desktop knows"]);
         assert_eq!(desktop.wallpaper.fit, Fit::Tile);
     }
 }

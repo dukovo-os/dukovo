@@ -34,8 +34,9 @@ use std::path::{Path, PathBuf};
 
 use input::abi::{
     ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TOOL_TYPE, ABS_MT_TRACKING_ID, ABS_X,
-    ABS_Y, BUS_I8042, BUS_USB, EV_KEY, EV_SYN, INPUT_PROP_BUTTONPAD, INPUT_PROP_POINTING_STICK,
-    INPUT_PROP_SEMI_MT, INPUT_PROP_TOPBUTTONPAD, InputEvent, SYN_DROPPED, SYN_PAUSED, SYN_RESUMED,
+    ABS_Y, BTN_LEFT, BTN_RIGHT, BUS_I8042, BUS_USB, EV_KEY, EV_SYN, INPUT_PROP_BUTTONPAD,
+    INPUT_PROP_POINTING_STICK, INPUT_PROP_SEMI_MT, INPUT_PROP_TOPBUTTONPAD, InputEvent,
+    SYN_DROPPED, SYN_PAUSED, SYN_RESUMED,
 };
 use input::kind::Kinds;
 use input::service::{DEVICE, GONE, Inbox, READY, REFUSED, REFUSED_FULL, Record, SOCKET};
@@ -124,6 +125,39 @@ struct Out {
     sticks_let_go: bool,
 }
 
+/// Which of a mouse's first two buttons is the main one, for the presses
+/// that are under way: a change of the settings waits until neither is held,
+/// so that each is let go as the button it was pressed as.
+#[derive(Debug, Default)]
+struct MainButton {
+    /// Whether the two are exchanged.
+    right: bool,
+    /// Which of the two are held, the left and the right.
+    held: [bool; 2],
+}
+
+impl MainButton {
+    /// What `heard` is with the right button the main one, if it is set to
+    /// be, `right`.
+    fn exchanged(&mut self, right: bool, heard: Heard) -> Heard {
+        let (at, pressed) = match heard {
+            Heard::Button { code: BTN_LEFT, pressed } => (0, pressed),
+            Heard::Button { code: BTN_RIGHT, pressed } => (1, pressed),
+            Heard::LetGo => {
+                self.held = [false; 2];
+                return heard;
+            }
+            heard => return heard,
+        };
+        if self.held == [false; 2] {
+            self.right = right;
+        }
+        self.held[at] = pressed;
+        let is_right = (at == 1) != self.right;
+        Heard::Button { code: if is_right { BTN_RIGHT } else { BTN_LEFT }, pressed }
+    }
+}
+
 /// One device inputd handed out.
 #[derive(Debug)]
 struct Handed {
@@ -144,6 +178,10 @@ struct Handed {
     /// Whether an inputd that is gone handed it out. It is heard until
     /// the inputd asked in its place first speaks.
     before: bool,
+    /// Whether its right button is to be the main one, as is set of a
+    /// mouse, and which are exchanged now.
+    right_is_main: bool,
+    main: MainButton,
 }
 
 impl Handed {
@@ -180,6 +218,8 @@ impl Handed {
             report: Report::default(),
             spans,
             before: false,
+            right_is_main: pads.right_is_main && !kinds.is(Kinds::TOUCHPAD),
+            main: MainButton::default(),
         })
     }
 
@@ -266,6 +306,7 @@ impl Handed {
                         Heard::LetGo => out.keys_let_go = true,
                         _ => {}
                     }
+                    let heard = self.main.exchanged(self.right_is_main, heard);
                     tell(desktop, &self.spans, time_ns, heard);
                 }
             }
@@ -410,6 +451,7 @@ impl Devices {
     {
         self.pads = pads;
         for handed in &mut self.handed {
+            handed.right_is_main = pads.right_is_main && !handed.kinds.is(Kinds::TOUCHPAD);
             match &mut handed.feel {
                 Feel::Touchpad(pad) => pad.engine.set(pads.touchpad),
                 Feel::Stick(stick) => stick.set(pads.stick),
@@ -893,6 +935,23 @@ mod tests {
     use input::abi::BUS_I2C;
 
     use super::*;
+
+    #[test]
+    fn a_mouse_s_two_buttons_are_exchanged_and_one_that_is_held_is_let_go_as_it_was_pressed() {
+        let mut main = MainButton::default();
+        let button = |code, pressed| Heard::Button { code, pressed };
+        assert_eq!(main.exchanged(true, button(BTN_LEFT, true)), button(BTN_RIGHT, true));
+        assert_eq!(main.exchanged(false, button(BTN_RIGHT, true)), button(BTN_LEFT, true));
+        assert_eq!(main.exchanged(false, button(BTN_LEFT, false)), button(BTN_RIGHT, false));
+        assert_eq!(main.exchanged(false, button(BTN_RIGHT, false)), button(BTN_LEFT, false));
+        assert_eq!(main.exchanged(false, button(BTN_LEFT, true)), button(BTN_LEFT, true));
+        // Every button let go at once, as when events were lost.
+        assert_eq!(main.exchanged(true, Heard::LetGo), Heard::LetGo);
+        assert_eq!(main.exchanged(true, button(BTN_RIGHT, true)), button(BTN_LEFT, true));
+        for heard in [button(BTN_LEFT + 2, true), Heard::Moved { dx: 1, dy: 2 }] {
+            assert_eq!(main.exchanged(true, heard), heard);
+        }
+    }
 
     #[test]
     fn a_mouse_that_turns_the_touchpads_off_is_a_plain_pointer_of_usb_or_bluetooth() {

@@ -1,0 +1,502 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The window: the way through the pages, the path and the search on its
+//! glass, the tree of the pages on the left and one page on the right.
+//!
+//! It knows of a page only what [`PAGES`] says. The settings are the
+//! [`Store`]'s, to which it hands on what the rows change.
+
+use dukui::Attributes;
+use dukui::icon::decorative;
+use dukui::prelude::*;
+
+use crate::key::Key;
+use crate::last::{Last, WentTo};
+use crate::look::{Face, Ground, Step, press, title};
+use crate::pages::{Group, PAGES, Page};
+use crate::rows::{Owns, Row};
+use crate::search::{Found, found};
+use crate::store::{Store, StoreCommand};
+
+/// The window's size as it opens, and the least it is made.
+const SIZE: (f64, f64) = (1040.0, 690.0);
+const LEAST: (f64, f64) = (640.0, 480.0);
+
+/// The width below which the tree is behind a button.
+const NARROW: f64 = 860.0;
+
+/// How wide the tree is, and the search box, which is narrower beside the
+/// tree's button.
+const TREE: f64 = 210.0;
+const SEARCH: (f64, f64) = (190.0, 150.0);
+
+/// How high the row on the glass is.
+const BAR: f64 = 43.0;
+
+/// How high the tree is that opens from its button, at the most.
+const TREE_HIGH: f64 = 380.0;
+
+/// How high the line under a page is.
+const FOOT: f64 = 44.0;
+
+/// The room around a page, how far apart its rows are, and how high one is at least.
+const AROUND: f64 = 20.0;
+const APART: f64 = 10.0;
+const ROW: f64 = 24.0;
+
+/// How long a row stays lit that a search found.
+const LIT: Duration = Duration::from_millis(1600);
+
+/// How many pages Back goes through at the most: more than a person looks
+/// at before they close the window.
+const BACK_MOST: usize = 100;
+
+/// What is done in the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WindowCommand {
+    /// A row changes the settings.
+    Store(StoreCommand),
+    /// Goes to the page with this ID.
+    Go(&'static str),
+    /// Goes to a page, and to the row of this name there.
+    Find(&'static str, Option<&'static str>),
+    /// Goes to the page looked at before.
+    Back,
+    /// Goes to the page that Back left.
+    Forward,
+    /// Goes to the search box.
+    Search,
+    /// The search box holds this.
+    Asked(String),
+    /// Goes to the first that the search found.
+    First,
+    /// The tree behind its button shows or does not.
+    Tree(bool),
+    /// Puts the page back as it was built, or asks about the pins first.
+    PutBack,
+    /// The pins are put back too, or stay.
+    PinsToo(bool),
+    /// Puts the page back, after it asked.
+    PutBackSo,
+    /// The page stays as it is.
+    Keep,
+    /// The row that was found is lit no longer.
+    Unlit,
+    /// The program was started again, for the page with this ID.
+    Opened(Option<&'static str>),
+}
+
+impl Commands for WindowCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            WindowCommand::Store(command) => command.id(),
+            WindowCommand::Go(_) => "settings.go",
+            WindowCommand::Find(..) => "settings.find",
+            WindowCommand::Back => "settings.back",
+            WindowCommand::Forward => "settings.forward",
+            WindowCommand::Search => "settings.search",
+            WindowCommand::Asked(_) => "settings.asked",
+            WindowCommand::First => "settings.first",
+            WindowCommand::Tree(_) => "settings.tree",
+            WindowCommand::PutBack => "settings.put-back",
+            WindowCommand::PinsToo(_) => "settings.pins-too",
+            WindowCommand::PutBackSo => "settings.put-back-so",
+            WindowCommand::Keep => "settings.keep",
+            WindowCommand::Unlit => "settings.unlit",
+            WindowCommand::Opened(_) => "settings.opened",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        let its = Attributes::new();
+        match self {
+            WindowCommand::Store(command) => command.attributes(),
+            WindowCommand::Back => its.standard("navigate.back").shortcuts(&["Alt+Left"]),
+            WindowCommand::Forward => its.standard("navigate.forward").shortcuts(&["Alt+Right"]),
+            WindowCommand::Search => its.standard("edit.find").shortcuts(&["Ctrl+F"]),
+            WindowCommand::Opened(_) | WindowCommand::Unlit => its.internal(),
+            _ => its,
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            WindowCommand::Store(command) => return command.message(),
+            WindowCommand::Go(_) | WindowCommand::Find(..) => t!("go-to-page"),
+            WindowCommand::Back => t!("back"),
+            WindowCommand::Forward => t!("forward"),
+            WindowCommand::Search | WindowCommand::Asked(_) => t!("search"),
+            WindowCommand::Tree(_) => t!("pages"),
+            WindowCommand::PutBack => t!("put-page-back"),
+            WindowCommand::PinsToo(_) => t!("pins-too"),
+            WindowCommand::PutBackSo => t!("put-back-so"),
+            _ => return None,
+        })
+    }
+}
+
+impl SetsValue<&'static str> for WindowCommand {
+    fn with_value(self, page: &'static str) -> WindowCommand {
+        WindowCommand::Go(page)
+    }
+}
+
+impl SetsValue<bool> for WindowCommand {
+    fn with_value(self, value: bool) -> WindowCommand {
+        match self {
+            WindowCommand::Store(command) => WindowCommand::Store(command.with_value(value)),
+            WindowCommand::Tree(_) => WindowCommand::Tree(value),
+            WindowCommand::PinsToo(_) => WindowCommand::PinsToo(value),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<String> for WindowCommand {
+    fn with_value(self, value: String) -> WindowCommand {
+        match self {
+            WindowCommand::Store(command) => WindowCommand::Store(command.with_value(value)),
+            _ => WindowCommand::Asked(value),
+        }
+    }
+}
+
+impl SetsValue<u32> for WindowCommand {
+    fn with_value(self, value: u32) -> WindowCommand {
+        match self {
+            WindowCommand::Store(command) => WindowCommand::Store(command.with_value(value)),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<f64> for WindowCommand {
+    fn with_value(self, value: f64) -> WindowCommand {
+        match self {
+            WindowCommand::Store(command) => WindowCommand::Store(command.with_value(value)),
+            other => other,
+        }
+    }
+}
+
+/// The window's content, around whichever page it is on.
+pub struct Frame {
+    store: Shared<Store>,
+    last: Shared<Last>,
+    page: &'static Page,
+    back: Vec<&'static str>,
+    forward: Vec<&'static str>,
+    asked: String,
+    /// The row that a search found, and until when it is lit.
+    lit: Option<(&'static str, DateTime)>,
+    /// Whether the tree behind its button shows.
+    tree: bool,
+    /// While it asks how to put the page back, whether the pins go too.
+    asks: Option<bool>,
+    owns: Owns,
+}
+
+/// The tree beside the page, in a window with room for both. In a narrow one
+/// the tree is not shown, as it opens from a button then.
+struct Beside;
+
+impl Layout for Beside {
+    fn size(&self, room: Constraints, _children: &mut Children<'_>) -> Size {
+        room.fit(Size::new(room.max_width(), room.max_height()))
+    }
+
+    fn place(&self, bounds: Rect, children: &mut Children<'_>) {
+        let tree = if bounds.width() < NARROW { 0.0 } else { TREE };
+        let sizes = [tree, bounds.width() - tree].map(|wide| Size::new(wide, bounds.height()));
+        for (child, size) in sizes.into_iter().enumerate() {
+            children.measure(child, Constraints::tight(size));
+        }
+        if tree > 0.0 {
+            children.place(0, bounds.origin, sizes[0]);
+        }
+        children.place(1, Point::new(bounds.left() + tree, bounds.top()), sizes[1]);
+    }
+}
+
+/// The name that a row of the page is scrolled to by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct RowOf(&'static str);
+
+/// The search box's name, where the keyboard goes.
+const SEARCH_BOX: &str = "search";
+
+impl Frame {
+    /// The window on the page used last.
+    #[must_use]
+    pub fn window(store: Shared<Store>, last: Shared<Last>) -> Window<Frame> {
+        let page = Page::named(&last.get().page).unwrap_or(&PAGES[0]);
+        let rows = PAGES.iter().flat_map(|page| (page.rows)());
+        let owns = Owns::of_rows(rows, &store);
+        let frame = Frame {
+            store,
+            last,
+            page,
+            back: Vec::new(),
+            forward: Vec::new(),
+            asked: String::new(),
+            lit: None,
+            tree: false,
+            asks: None,
+            owns,
+        };
+        Window::new(frame).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
+    }
+
+    /// The elements that the pages draw themselves.
+    pub(crate) fn owns_mut(&mut self) -> &mut Owns {
+        &mut self.owns
+    }
+
+    /// Shows the page `id`, and what goes with leaving the one before.
+    fn show(&mut self, id: &'static str, cx: &mut Cx<Frame>) {
+        self.tree = false;
+        self.lit = None;
+        self.asks = None;
+        let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
+        self.page = page;
+        cx.send(&self.store, StoreCommand::Settle);
+        cx.send(&self.last, WentTo(id));
+    }
+
+    /// Goes to the page `id`, from which Back leads here.
+    fn go(&mut self, id: &'static str, cx: &mut Cx<Frame>) {
+        let from = self.page.id;
+        self.show(id, cx);
+        if self.page.id != from {
+            self.forward.clear();
+            self.back.push(from);
+            if self.back.len() > BACK_MOST {
+                self.back.remove(0);
+            }
+        }
+    }
+
+    /// Goes to the row `row` of the page `id`, which is lit for a moment.
+    fn find(&mut self, id: &'static str, row: Option<&'static str>, cx: &mut Cx<Frame>) {
+        self.asked.clear();
+        self.go(id, cx);
+        if let Some(row) = row {
+            self.lit = Some((row, cx.now().plus(LIT)));
+            cx.scroll_into_sight(RowOf(row));
+        }
+    }
+
+    /// Puts the page back, and its pins if `pins`.
+    fn put_back(&mut self, pins: bool, cx: &mut Cx<Frame>) {
+        self.asks = None;
+        let page = self.page;
+        let store = self.store.get();
+        let stays = |key: Key| store.personal(key).and_then(|value| (page.stays)(key, &value));
+        let keys = page.keys().into_iter().map(|key| (key, stays(key)));
+        let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
+        let keys = keys.chain(too).collect();
+        drop(store);
+        cx.send(&self.store, StoreCommand::Reset(keys));
+        cx.announce(t!("put-back"));
+    }
+
+    fn suggestions(_: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
+        let suggest = |Found { page, row, title, icon }| {
+            Suggestion::new(title).icon(icon).command(WindowCommand::Find(page, row))
+        };
+        found(asked).into_iter().map(suggest).collect()
+    }
+
+    /// What is on the window's glass.
+    fn bar(&self, narrow: bool) -> Element<WindowCommand> {
+        let way = |forward, name, command, pages: &Vec<&'static str>| {
+            let nowhere = pages.is_empty().then(|| t!("no-page"));
+            press(Face::Orb { forward }, name, command).dimmed(nowhere)
+        };
+        let tree = narrow.then(|| {
+            popover_button(self.tree, WindowCommand::Tree, || {
+                scroll(self.tree(TREE_HIGH)).height(Length::Fixed(TREE_HIGH))
+            })
+        });
+        let search = search_field(&self.asked, WindowCommand::Asked)
+            .placeholder(t!("search"))
+            .suggestions(Self::suggestions)
+            .on_submit(WindowCommand::First)
+            .id(SEARCH_BOX);
+        row![
+            tree,
+            way(false, t!("back"), WindowCommand::Back, &self.back),
+            way(true, t!("forward"), WindowCommand::Forward, &self.forward),
+            self.path().width(Length::Fill),
+            search.width(Length::Fixed(if narrow { SEARCH.1 } else { SEARCH.0 })),
+        ]
+        .spacing(8.0)
+        .align(Align::Center)
+        .padding(8.0)
+        .extend_glass()
+    }
+
+    /// Where the page is.
+    fn path(&self) -> Element<WindowCommand> {
+        let group = (!self.page.group.is_page()).then(|| self.page.group.title());
+        let steps = [Some(t!("settings")), group, Some((self.page.title)())];
+        let steps = steps
+            .into_iter()
+            .flatten()
+            .map(|step| row![Step, text(step).single_line()].spacing(8.0).align(Align::Center));
+        let path = row![decorative("preferences-system"), wrap(steps).spacing(9.0)]
+            .spacing(8.0)
+            .align(Align::Center)
+            .padding(Space::Tight)
+            .min_height(ROW);
+        Ground::Sunken.under(path).read_as_one()
+    }
+
+    /// The tree of the pages, in a scroll that is `height` high.
+    fn tree(&self, height: f64) -> Element<WindowCommand> {
+        let groups = Group::ALL.into_iter().flat_map(|group| {
+            let its = PAGES.iter().filter(move |page| page.group == group);
+            let items: Vec<_> =
+                its.map(|page| nav_item(group.icon(), (page.title)(), page.id)).collect();
+            if group.is_page() || items.is_empty() {
+                return items;
+            }
+            vec![nav_group(group.icon(), group.title(), items)]
+        });
+        nav_pane_within(height, &self.page.id, WindowCommand::Go, groups)
+            .accessible_name(t!("pages"))
+    }
+
+    /// The page, with what stands over and under its rows.
+    fn page(&self) -> Element<WindowCommand> {
+        let store = self.store.get();
+        let rows = (self.page.rows)();
+        let rows = rows.iter().enumerate();
+        let rows = rows.map(|(at, row)| self.row(row, &store).key((self.page.id, at)));
+        let heading = title((self.page.title)(), TextStyle::heading().size(18.0), 1);
+        let head = std::iter::once(heading.key("title"));
+        let page = scroll(col(head.chain(rows)).spacing(APART).padding(AROUND)).id(self.page.id);
+        let trouble = store.trouble().map(|why| {
+            info_bar(InfoKind::Error, why.clone())
+                .command(WindowCommand::Store(StoreCommand::Dismiss))
+        });
+        col![trouble, page.height(Length::Fill), Self::foot(&store)].spacing(0.0)
+    }
+
+    fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
+        let shown = row.shown(store, &self.owns).min_height(ROW);
+        if row.begins() {
+            return col![Element::empty().height(Length::Fixed(4.0)), shown].spacing(0.0);
+        }
+        let Some(name) = row.name() else { return shown };
+        let lit = self.lit.is_some_and(|(lit, _)| lit == name);
+        Ground::Lit(lit).under(shown).id(RowOf(name))
+    }
+
+    /// The line at the foot of every page.
+    fn foot(store: &Store) -> Element<WindowCommand> {
+        let (said, command, name) = if store.was_reset() {
+            (t!("put-back"), WindowCommand::Store(StoreCommand::Undo), t!("undo"))
+        } else {
+            (t!("shows-at-once"), WindowCommand::PutBack, t!("put-page-back"))
+        };
+        let line = wrap([
+            text(said).caption().into_element(),
+            press(Face::Link, name, command).into_element(),
+        ]);
+        let side = Element::empty().width(Length::Fixed(AROUND));
+        row![side, line.spacing(Space::Tight)].spacing(0.0).align(Align::Center).min_height(FOOT)
+    }
+
+    /// Asks whether the pins are put back too.
+    fn question(&self, pins: bool) -> Dialog<WindowCommand> {
+        task_dialog(t!("put-back-question", page = (self.page.title)()))
+            .content(t!("put-back-content"))
+            .verification(pins, WindowCommand::PinsToo)
+            .button(WindowCommand::PutBackSo)
+            .on_cancel(WindowCommand::Keep)
+    }
+}
+
+impl Component for Frame {
+    type Command = WindowCommand;
+
+    fn view(&self) -> Element<WindowCommand> {
+        // The page is no part of what is made for its room, as an element of
+        // its own is a component, which only a whole view holds.
+        let bar = responsive(|frame: &Frame, room: Room| frame.bar(room.width() < NARROW))
+            .height(Length::Fixed(BAR));
+        let tree = responsive(|frame: &Frame, room: Room| {
+            if room.width() < TREE {
+                return Element::empty();
+            }
+            scroll(frame.tree(room.height())).height(Length::Fill)
+        });
+        let body = layout(Beside, [tree, self.page()]).height(Length::Fill);
+        col![bar, body]
+            .spacing(0.0)
+            .window_title(t!("settings"))
+            .dialog(self.asks.map(|pins| self.question(pins)))
+            .offer(WindowCommand::Search)
+            .offer(WindowCommand::Back)
+            .offer(WindowCommand::Forward)
+    }
+
+    fn command_state(&self, command: &WindowCommand) -> CommandState {
+        let goes = |pages: &[&'static str]| {
+            if pages.is_empty() {
+                return CommandState::unavailable(t!("no-page"));
+            }
+            CommandState::available()
+        };
+        match command {
+            WindowCommand::Store(command) => self.store.get().command_state(command),
+            WindowCommand::Back => goes(&self.back),
+            WindowCommand::Forward => goes(&self.forward),
+            _ => CommandState::available(),
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<WindowCommand> {
+        subscriptions![self.lit.map(|(_, until)| subscription::at(until, |_| WindowCommand::Unlit))]
+    }
+
+    fn run(&mut self, command: WindowCommand, cx: &mut Cx<Frame>) {
+        match command {
+            WindowCommand::Store(command) => {
+                cx.send(&self.store, command);
+            }
+            WindowCommand::Go(id) => self.go(id, cx),
+            WindowCommand::Find(id, row) => self.find(id, row, cx),
+            WindowCommand::Back => {
+                if let Some(id) = self.back.pop() {
+                    self.forward.push(self.page.id);
+                    self.show(id, cx);
+                }
+            }
+            WindowCommand::Forward => {
+                if let Some(id) = self.forward.pop() {
+                    self.back.push(self.page.id);
+                    self.show(id, cx);
+                }
+            }
+            WindowCommand::Search => cx.focus(SEARCH_BOX),
+            WindowCommand::Asked(asked) => self.asked = asked,
+            WindowCommand::First => {
+                if let Some(first) = found(&self.asked).into_iter().next() {
+                    self.find(first.page, first.row, cx);
+                }
+            }
+            WindowCommand::Tree(shows) => self.tree = shows,
+            WindowCommand::PutBack if self.page.pins.is_empty() => self.put_back(false, cx),
+            WindowCommand::PutBack => self.asks = Some(false),
+            WindowCommand::PinsToo(too) => self.asks = Some(too),
+            WindowCommand::PutBackSo => self.put_back(self.asks == Some(true), cx),
+            WindowCommand::Keep => self.asks = None,
+            WindowCommand::Unlit => self.lit = None,
+            WindowCommand::Opened(Some(id)) => self.go(id, cx),
+            WindowCommand::Opened(None) => {}
+        }
+    }
+}

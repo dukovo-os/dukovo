@@ -943,6 +943,7 @@ impl WindowHost {
         self.mods = mods;
         self.tell_title_and_hints(app, retitle, hints);
         self.tell_place(app);
+        self.tell_manner(app);
         let Some(full) = full else { return };
         if first {
             // The window opened as its kind has it, a game's full screen:

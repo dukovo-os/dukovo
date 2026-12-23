@@ -566,6 +566,24 @@ closes the connection, but for a session (below):
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask.
 
+*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _folder_ _words_
+	Starts a command that the person typed on the desktop, or one of the
+	launchers they made (*launchers*(5)), in session _N_: the program that
+	the first of the _words_ names, found on the person's _PATH_ when it is
+	no path, with the others as its arguments, and no shell in between. It
+	starts in _folder_, a whole path, or in the person's home when that is
+	empty. The program is looked for and the folder entered as the person,
+	never as root, by *login --run* (*login*(1)). With *terminal* it runs
+	in a terminal's window that stays once it ended (*terminal --stay*);
+	as *administrator* it runs there too, through *elevate*(8), which has
+	the secure screen ask for a password. The folder and the words have at
+	most 32768 bytes together, and there are at most 256 words. The answer
+	is *ok* and the process number, with the word *terminal* after the
+	number of a terminal, or why it did not start: that there is no such
+	program, or that the folder cannot be opened. The start is in the audit
+	log with the program's name and without its arguments, which can hold a
+	secret. Refused as *screen-terminal* is. Only *sessiond* may ask.
+
 *screen-ai-service* _N_
 	What session _N_'s window server starts *actionsd* with
 	(*windowd*(1), *AI CLIENTS*): the answer *ok* comes with two

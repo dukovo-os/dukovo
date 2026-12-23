@@ -19,8 +19,8 @@ pub use window_protocols::client::{
     Lies as PanelPlace, ShellDesktops, ShellList, ShellSession, ShellWindow,
 };
 pub use window_protocols::shell::{
-    Backdrop, EVERY_DESKTOP, How, Key as ShellKeyKind, Keyboard as PanelKeyboard, LENGTH_MOST,
-    Layer, ScreenId, edge, state,
+    BLUR_WHOLE, Backdrop, EVERY_DESKTOP, How, Key as ShellKeyKind, Keyboard as PanelKeyboard,
+    LENGTH_MOST, Layer, ScreenId, edge, state,
 };
 
 use crate::{PlatformError, Scheme, Size};
@@ -71,6 +71,23 @@ pub struct Panel {
     pub dismiss: bool,
 }
 
+/// What a panel can change of itself while it shows, beside its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelManner {
+    /// How much of the blur there is behind a panel of glass, up to
+    /// [`BLUR_WHOLE`].
+    pub blur: u32,
+    /// Whether it slides off the edge it lies along while nobody needs it,
+    /// and comes back when the pointer rests there.
+    pub hides: bool,
+}
+
+impl Default for PanelManner {
+    fn default() -> PanelManner {
+        PanelManner { blur: BLUR_WHOLE, hides: false }
+    }
+}
+
 /// What of the person's look the pictures that the desktop makes itself
 /// follow; its panels follow the whole look as every window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +111,7 @@ pub enum ShellEvent {
     Windows(Arc<ShellList>),
     /// A key that is the desktop's own was pressed.
     Key(ShellKey),
-    /// What became of a [`ShellRequest::Launch`].
+    /// What became of a [`ShellRequest::Launch`] or a [`ShellRequest::Run`].
     Launched {
         /// The request's token.
         token: u32,
@@ -146,6 +163,19 @@ pub enum ShellRequest {
         /// As whom.
         how: How,
     },
+    /// Starts a command of the person's own.
+    Run {
+        /// What [`ShellEvent::Launched`] names it by.
+        token: u32,
+        /// The command, in a memory file sealed against every change.
+        command: Arc<OwnedFd>,
+        /// The ID of the person's own launcher it is started for, or empty.
+        launcher: String,
+        /// Whether it runs in a terminal that stays once it ended.
+        terminal: bool,
+        /// As whom.
+        how: How,
+    },
     /// Has the screen reader say this, whatever has the keyboard: the
     /// reader reads the window that does, which a panel may not.
     Say(String),
@@ -173,7 +203,9 @@ impl ShellRequest {
             ShellRequest::Clear | ShellRequest::ShowDesktop(..) => {
                 Some("only the person clears the desk and goes to another desktop")
             }
-            ShellRequest::Launch { .. } => Some("only the person starts apps from the desktop"),
+            ShellRequest::Launch { .. } | ShellRequest::Run { .. } => {
+                Some("only the person starts apps from the desktop")
+            }
             _ => None,
         }
     }
@@ -247,12 +279,20 @@ mod tests {
             task: None,
             how: How::Person,
         };
+        let run = ShellRequest::Run {
+            token: 2,
+            command: Arc::new(std::fs::File::open(sysapi::fd::NULL_DEVICE).unwrap().into()),
+            launcher: String::new(),
+            terminal: false,
+            how: How::Person,
+        };
         let theirs = [
             ShellRequest::Activate(1),
             ShellRequest::Close(1),
             ShellRequest::Clear,
             ShellRequest::ShowDesktop(ScreenId(1), 0),
             launch,
+            run,
         ];
         for request in &theirs {
             assert!(request.check(true).is_ok(), "{request:?}");

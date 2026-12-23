@@ -85,7 +85,7 @@ use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelManner, PanelPlace, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
     Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
@@ -804,6 +804,10 @@ impl Platform for Wayland {
 
     fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
         self.ask(|link| link.told.place_panel(window, place))
+    }
+
+    fn set_manner(&mut self, window: WindowId, manner: PanelManner) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.set_manner(window, manner))
     }
 
     fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {

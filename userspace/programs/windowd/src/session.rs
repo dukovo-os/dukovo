@@ -517,10 +517,20 @@ impl Session {
         self.desktop.sessiond_is_there(linked);
         self.desktop.sign_out_step(now_ns);
         let says = self.desktop.take_says();
-        if let Some(screen) = &mut self.screen {
-            for says in says {
+        let Some(screen) = &mut self.screen else { return };
+        let mut unsaid = Vec::new();
+        for says in says {
+            let Says::Run { serial, .. } = says else {
                 screen.link.say(&says);
+                continue;
+            };
+            let command = self.desktop.take_command(serial);
+            if !command.is_some_and(|command| screen.link.say_with(&says, &[command.as_fd()])) {
+                unsaid.push(serial);
             }
+        }
+        for serial in unsaid {
+            self.desktop.app_started(serial, Err("The session is busy. Try again."));
         }
     }
 
@@ -572,12 +582,22 @@ impl Session {
         if start.how == How::Administrator {
             return Err("This desktop starts nothing as the administrator.".to_owned());
         }
-        let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
-        let command = command.ok_or("This desktop starts only the system's own programs.")?;
+        let (command, folder) = match &start.command {
+            Some(own) => {
+                let terminal = [terminal::PROGRAM, "--stay", "--"].map(str::to_owned);
+                let terminal = terminal.into_iter().filter(|_| start.terminal);
+                (terminal.chain(own.words.iter().cloned()).collect(), Some(&*own.folder))
+            }
+            None => {
+                let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
+                let only = "This desktop starts only the system's own programs.";
+                (command.ok_or(only)?, None)
+            }
+        };
         let socket = self.listening.listener.local_addr().ok();
         let path = socket.as_ref().and_then(|socket| socket.as_pathname());
         let path = path.ok_or("The desktop's socket has no path.")?;
-        let started = terminal::start_program(&command, path);
+        let started = terminal::start_program(&command, folder, path);
         started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
     }
 

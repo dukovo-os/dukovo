@@ -45,6 +45,8 @@ pub struct Launch {
     /// The folder it starts in: the terminal's own when none is named
     /// or it is gone.
     pub folder: Option<PathBuf>,
+    /// Whether the tab stays once the command ended, and closes at a key.
+    pub stays: bool,
 }
 
 /// What was started in a tab.

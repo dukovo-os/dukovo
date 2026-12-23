@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use launchers::{Launcher, System, Task};
+use settings_file::desktop::Whose;
 use window_protocols::shell::ScreenId;
 
 use super::*;
@@ -25,17 +26,24 @@ fn apps() -> Apps {
         program: "/system/commands/x".into(),
         arguments: vec![],
         task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
     };
     let tasks = (0..9).map(|n| Task { id: format!("t{n}"), name: format!("Task {n}") }).collect();
     let own = Launcher { tasks, ..launcher("a/x", "Alpha") };
     let everyones = Launcher { everyones: true, ..launcher("e/x", "Echo") };
     let systems =
         [("terminal", "Terminal"), ("logs", "Logs"), ("network", "Network"), ("disks", "Disks")];
-    Apps::join(&[own, everyones], &systems.map(|(id, name)| system(id, name)), &Language::new("en"))
+    let mine = launchers::own::Own {
+        file: "mine".into(),
+        name: "Mine".into(),
+        ..launchers::own::Own::default()
+    };
+    let systems = systems.map(|(id, name)| system(id, name));
+    Apps::join(&[own, everyones], &systems, &[mine], &Language::new("en"))
 }
 
 fn rules() -> Rules {
-    Rules { administrator: true, uninstall: true }
+    Rules { administrator: true, uninstall: true, settings: true }
 }
 
 /// The IDs of the lines, a separator as "-", tasks left out.
@@ -79,9 +87,25 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
 }
 
 #[test]
+fn a_launcher_of_the_persons_own_is_changed_and_removed_in_place_of_details() {
+    let (apps, desktop) = (apps(), Desktop::default());
+    let menu = app("own/mine", &apps, &desktop, rules());
+    let all = ["pin-menu", "pin-taskbar", "-", "change", "remove"];
+    let start = ["open", "run-as-administrator", "-"];
+    assert_eq!(ids(&menu), [&start[..], &all].concat());
+    assert_eq!(found(&menu, "remove").action, Some(Action::Remove("own/mine".into())));
+    let page = Action::Settings(OWN_PAGE.into());
+    assert_eq!(found(&menu, "change").action, Some(page));
+    // Without a Settings program there is no page to open.
+    let menu = app("own/mine", &apps, &desktop, Rules { settings: false, ..rules() });
+    assert!(!ids(&menu).contains(&"change"));
+    assert!(ids(&menu).contains(&"remove"));
+}
+
+#[test]
 fn what_the_rules_and_fixed_keys_forbid_is_left_out() {
     let apps = apps();
-    let guest = Rules { administrator: false, uninstall: false };
+    let guest = Rules::default();
     let standard = Rules { administrator: false, ..rules() };
     for (rules, id, removes) in [
         (rules(), "a/x", true),
@@ -97,20 +121,22 @@ fn what_the_rules_and_fixed_keys_forbid_is_left_out() {
     let mut fixed = Desktop::default();
     fixed.fixed.extend(["taskbar.pinned", "super_menu.show_all"].map(String::from));
     assert!(!ids(&app("a/x", &apps, &fixed, rules())).contains(&"pin-taskbar"));
-    assert_eq!(ids(&empty_part(&fixed)), ["show-pinned", "show-recent"]);
+    assert_eq!(ids(&empty_part(&fixed, Rules::default())), ["show-pinned", "show-recent"]);
 }
 
 #[test]
 fn an_empty_part_ticks_what_shows_and_a_line_turns_it_over() {
     let mut desktop = Desktop::default();
     desktop.super_menu.show_recent = false;
-    let menu = empty_part(&desktop);
+    let menu = empty_part(&desktop, rules());
     let recent = found(&menu, "show-recent");
     assert_eq!(
         (recent.ticked, &recent.action),
         (Some(false), &Some(Action::Show(Part::Recent, true)))
     );
     assert_eq!(found(&menu, "show-pinned").ticked, Some(true));
+    let page = Action::Settings("super-menu".into());
+    assert_eq!(found(&menu, "super-menu-settings").action, Some(page));
 }
 
 #[test]
@@ -121,6 +147,7 @@ fn the_super_buttons_menu_shows_only_what_exists() {
         [
             "apps",
             "-",
+            "power-options",
             "logs",
             "network",
             "disks",
@@ -128,7 +155,10 @@ fn the_super_buttons_menu_shows_only_what_exists() {
             "terminal",
             "terminal-administrator",
             "-",
+            "settings",
+            "super-menu-settings",
             "search",
+            "run",
             "-",
             "leave",
             "desktop"
@@ -141,7 +171,7 @@ fn the_super_buttons_menu_shows_only_what_exists() {
         ["lock", "switch", "sign-out", "-", "sleep", "restart", "shut-down"]
     );
     let bare = orb(&Apps::default(), Rules::default());
-    assert_eq!(ids(&bare), ["apps", "-", "search", "-", "leave", "desktop"]);
+    assert_eq!(ids(&bare), ["apps", "-", "search", "run", "-", "leave", "desktop"]);
 }
 
 #[test]
@@ -152,7 +182,7 @@ fn the_other_menus_have_their_lines() {
     assert_eq!(ids(&recent("terminal", &apps, &desktop)), ["open", "-", "forget", "clear"]);
     assert_eq!(ids(&place("terminal", &apps)), ["open"]);
     assert!(place("help", &apps).is_empty());
-    assert_eq!(ids(&taskbar()), ["desktop"]);
+    assert_eq!(ids(&strip()), ["desktop"]);
 }
 
 #[test]
@@ -177,7 +207,7 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
             history: &history,
             administrator: true,
         };
-        let list = buttons(&inputs, ScreenId(1), 0);
+        let list = buttons(&inputs, &[(ScreenId(1), 0)]);
         button(&list[0], &apps, &Desktop::default(), rules())
     };
     let menu = menu_of(Some("a/x"), 3);
@@ -205,4 +235,54 @@ fn a_windows_menu_shows_it_or_closes_it() {
     assert_eq!(ids(&menu), ["show", "-", "close"]);
     assert_eq!(found(&menu, "show").action, Some(Action::Raise(7)));
     assert_eq!(found(&menu, "close").action, Some(Action::Close(vec![7])));
+}
+
+#[test]
+fn a_menu_names_the_keys_as_built_and_none_for_a_line_whose_keys_the_person_changed() {
+    let keys = |changes: &[(&'static str, &'static str)]| {
+        let table = Table::new(changes.iter().copied()).0;
+        let menu = keyed(orb(&apps(), rules()), &table);
+        [found(&menu, "search").keys(), found(&menu, "desktop").keys(), found(&menu, "logs").keys()]
+    };
+    assert_eq!(keys(&[]), [&["Super+S"][..], &["Super+D"], &[]]);
+    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), [&[""; 0][..], &[], &[]]);
+    let menu = keyed(account(), &Table::default());
+    assert_eq!(found(&menu, "lock").keys(), ["Super+L"]);
+}
+
+#[test]
+fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
+    let mut desktop = Desktop::default();
+    let menu = taskbar(&desktop, rules());
+    assert_eq!(ids(&menu), ["desktop", "-", "locked", "hide", "-", "settings"]);
+    let locked = found(&menu, "locked");
+    assert_eq!(
+        (locked.ticked, &locked.action),
+        (Some(true), &Some(Action::Bar(Bar::Locked(false))))
+    );
+    let hide = found(&menu, "hide");
+    assert_eq!((hide.ticked, &hide.action), (Some(false), &Some(Action::Bar(Bar::Hide(true)))));
+    let _ = desktop.lay("the system's", r#"{"fixed": ["taskbar.hide"]}"#, Whose::System);
+    assert_eq!(ids(&taskbar(&desktop, rules())), ["desktop", "-", "locked", "-", "settings"]);
+}
+
+#[test]
+fn the_clocks_menu_has_what_it_shows_and_a_copy_of_it() {
+    let desktop = Desktop::default();
+    let menu = clock(&desktop, rules(), true);
+    assert_eq!(ids(&menu), ["date", "seconds", "-", "copy", "settings"]);
+    assert_eq!(found(&menu, "date").ticked, Some(true));
+    assert_eq!(ids(&clock(&desktop, rules(), false)), ["seconds", "-", "copy", "settings"]);
+    assert_eq!(found(&menu, "seconds").action, Some(Action::Bar(Bar::Seconds(true))));
+}
+
+#[test]
+fn a_page_of_settings_has_a_line_only_where_there_are_settings() {
+    let desktop = Desktop::default();
+    let without = Rules { settings: false, ..rules() };
+    let page = Some(Action::Settings("taskbar".to_owned()));
+    for menu in [taskbar(&desktop, rules()), clock(&desktop, rules(), true)] {
+        assert_eq!(found(&menu, "settings").action, page);
+    }
+    assert!(!ids(&taskbar(&desktop, without)).contains(&"settings"));
 }

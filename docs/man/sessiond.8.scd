@@ -275,7 +275,13 @@ The button at the bottom left opens a menu of five switches: Screen
 reader, Magnifier, High contrast, Larger text and Sticky keys. They are
 kept for the sign-in screens in _/system/state/sessiond/access_. The
 screen reader speaks sessiond's screens with the same library and speech
-service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on. The
+service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on.
+sessiond has *consoled* start and stop that service, *readerd*(8), with the
+switch (*reader on*, *reader off* on the connection of its loan), so that a
+person hears the screen on a computer whose *reader.toml*(5) has the reader
+off. No password is asked. In a session the person turns it on or off by a
+request to sessiond (*reader*, THE SOCKET), which this menu's switch then
+follows, and it stays as it is until someone at the screen changes it. The
 magnifier shows the screen twice as large around the focus. What is on
 at sign-in is told to the new session's window server (*access* _ID_
 *on*|*off*) for its first start, and the person's own settings take
@@ -512,6 +518,15 @@ From the window server:
 	alone, runs one through *elevate*(8). The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
 
+*run* _SERIAL_ *window*|*terminal* *person*|*administrator*
+	The person started a command of their own on the desktop: one they
+	typed, or a launcher they made (*launchers*(5)). The command comes with
+	the line, as a descriptor of a memory file that is sealed against every
+	change and holds the folder it starts in and its words. sessiond checks
+	the seals and the bounds, and has *authd*(8) start it (*screen-run*).
+	The answer is *started* or *not-started*, as for *launch*. At most 16
+	commands wait at once, and one whose descriptor is missing is refused.
+
 *ai-actions* _SERIAL_ [_NAME_]
 	What do the account's managers allow AI clients, or, with _NAME_,
 	the client of that name? sessiond asks *authd*(8) and answers with
@@ -602,6 +617,11 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	steps it, or sets it to _PERCENT_, from 0 to 100, which the least
 	level bounds. The answer is _PERCENT_ _NAME_ _TYPE_, or *no this
 	machine has no backlight Dukovo can set*.
+
+*reader*, *reader on*|*off*
+	Root, or a program in the session in front. Says whether the screen
+	reader is on, or turns it on or off as the switch of the sign-in
+	screen does. The answer is *on* or *off*.
 
 *settings*
 	Root. sessiond reads _session.toml_ again: *show-people* and

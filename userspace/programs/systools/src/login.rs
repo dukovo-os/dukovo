@@ -29,6 +29,13 @@
 //! is said on standard error, which the null device takes; look for it
 //! with `ps` and the session's `login:` line when no window comes up.
 //!
+//! For a command of the person's own that they chose on the desktop
+//! (launchers(5)), authd runs `login --run FOLDER -- COMMAND...` as them, in
+//! the same way: it goes to the folder, or to their home where FOLDER is
+//! empty, finds the program as a shell finds it, and becomes it, or the
+//! system's terminal that runs it (`--terminal`), through elevate(8)
+//! (`--administrator`). It says on descriptor 3 why it cannot.
+//!
 //! When the account's password is to be changed at this sign-in (ADR
 //! 1115), authd adds `--change-password`: before anything else runs,
 //! login asks for the current password and a new one, twice, and has
@@ -51,13 +58,14 @@
 //! through authd, which tells every administrator at their next sign-in,
 //! or restarts or powers off the computer.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::net::Shutdown;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -72,7 +80,7 @@ use crate::args::{Arg, Args};
 use crate::reports::qr;
 use crate::util::{self, Fail, fail};
 use crate::wake::Wake;
-use crate::{authd, prompt, signin};
+use crate::{authd, elevate, prompt, signin, which};
 
 /// How long login waits for authd to answer at all, as at boot, when
 /// the consoles may come up before it.
@@ -682,6 +690,80 @@ fn hang_up(children: &mut [Child]) {
     }
 }
 
+/// A command of the person's own to become, as `login --run` was asked.
+struct Run {
+    /// The folder it starts in, or empty for the person's home.
+    folder: OsString,
+    /// Whether it runs in the system's terminal.
+    terminal: bool,
+    /// Whether it runs through elevate(8).
+    administrator: bool,
+    /// The program and its arguments.
+    words: Vec<String>,
+}
+
+impl Run {
+    /// Goes to its folder and finds its program in `path`, a `PATH`, both as
+    /// the account this process acts for: what to start, a whole path or a
+    /// name of the system's first, and the name it is started by.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot, in words for the person.
+    fn prepare(&self, home: &OsStr, path: &OsStr) -> Result<(PathBuf, Vec<OsString>), String> {
+        let name = self.words.first().ok_or("The command names no program.")?;
+        let folder = if self.folder.is_empty() { home } else { &self.folder };
+        std::env::set_current_dir(folder).map_err(|err| {
+            let folder = accounts::shown(&folder.to_string_lossy());
+            format!("The folder {folder} cannot be opened: {}.", util::strip_os_error(&err))
+        })?;
+        let none = || format!("There is no program {}.", accounts::shown(name));
+        let program = which::find(OsStr::new(name), path, false).into_iter().next();
+        // Whole, since elevate and the terminal have folders of their own.
+        let program = std::path::absolute(program.ok_or_else(none)?).map_err(|_| none())?;
+        let arguments = self.words[1..].iter().map(OsString::from);
+        if !self.terminal && !self.administrator {
+            return Ok((program, std::iter::once(name.into()).chain(arguments).collect()));
+        }
+        // elevate asks on the secure screen and shows its answer where it
+        // was typed, so it has a terminal too.
+        let elevate = self.administrator.then(|| elevate::HELPER.into());
+        let words = ["terminal", "--stay", "--"].map(OsString::from).into_iter();
+        let words = words.chain(elevate).chain([program.into_os_string()]).chain(arguments);
+        Ok((signin::TERMINAL.into(), words.collect()))
+    }
+
+    /// Becomes the command; why it cannot, in words for the person.
+    fn start(&self) -> String {
+        let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/system/commands".into());
+        let (program, words) = match self.prepare(&home, &path) {
+            Ok(command) => command,
+            Err(why) => return why,
+        };
+        // It leads a session of its own, as what a shell of its own starts.
+        if let Err(err) = sysapi::process::new_session() {
+            return format!("The program cannot start: {}.", util::strip_os_error(&err));
+        }
+        let words = words.iter().map(|word| word.as_bytes());
+        let err = util::program(program.as_os_str().as_bytes(), words).exec();
+        let name = accounts::shown(&self.words[0]);
+        format!("{name} cannot start: {}.", util::strip_os_error(&err))
+    }
+}
+
+/// `login --run`: becomes the command `run`, or says why not on the pipe
+/// authd gave it, which closes as the command starts.
+fn run(run: &Run) -> Fail {
+    // Claimed first: a descriptor claimed closes on exec.
+    let says = sysapi::fd::handed_down(signin::RUN_SAYS.cast_signed());
+    let why = run.start();
+    if let Ok(says) = says {
+        let _ = File::from(says).write_all(why.as_bytes());
+    }
+    fail(why)
+}
+
 /// A screen session's first process after its keeper (ADR 1121): starts
 /// a POSIX session of its own, as every first program of a sign-in does,
 /// starts `command`, or the person's own with none, waits for the
@@ -717,10 +799,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut on_screen = false;
     let mut none = false;
     let mut given = Vec::new();
+    let mut run_in = None;
+    let (mut terminal, mut administrator) = (false, false);
     while let Some(arg) = args.next()? {
         match arg {
-            // A screen session's command, which comes after `--`.
-            Arg::Operand(word) if on_screen => {
+            // A screen session's command, or the one to become, which comes
+            // after `--`.
+            Arg::Operand(word) if on_screen || run_in.is_some() => {
                 for word in std::iter::once(word).chain(args.rest()) {
                     let word = word.into_string();
                     given.push(word.map_err(|_| fail("the command's words are UTF-8".into()))?);
@@ -728,11 +813,23 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             }
             Arg::Long(name) if name == "screen" => on_screen = true,
             Arg::Long(name) if name == "no-command" => none = true,
+            Arg::Long(name) if name == "run" => run_in = Some(args.value()?),
+            Arg::Long(name) if name == "terminal" => terminal = true,
+            Arg::Long(name) if name == "administrator" => administrator = true,
             Arg::Long(name) if name == "session" => in_session = true,
             Arg::Long(name) if name == "command" => command = Some(args.value()?),
             Arg::Long(name) if name == "change-password" => change = true,
             other => return Err(args.unknown(&other)),
         }
+    }
+    if (terminal || administrator) && run_in.is_none() {
+        return Err(fail("--terminal and --administrator go with --run".into()));
+    }
+    if let Some(folder) = run_in {
+        if on_screen || in_session || command.is_some() || change || none {
+            return Err(fail("--run takes no option but --terminal and --administrator".into()));
+        }
+        return Err(run(&Run { folder, terminal, administrator, words: given }));
     }
     if on_screen && (in_session || command.is_some() || change) {
         return Err(fail("--screen takes no other option than --no-command".into()));
@@ -754,6 +851,55 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command to become, of `words` in `folder`.
+    fn run(folder: &str, words: &[&str]) -> Run {
+        let words = words.iter().map(|&word| word.into()).collect();
+        Run { folder: folder.into(), terminal: false, administrator: false, words }
+    }
+
+    #[test]
+    fn a_command_of_the_person_s_is_found_as_a_shell_finds_it_and_else_refused_in_words() {
+        use std::os::unix::fs::PermissionsExt;
+        // One test holds every step, since the working folder is the
+        // process's.
+        let place = std::env::temp_dir().join(format!("login-run-{}", std::process::id()));
+        let place = place.to_str().unwrap();
+        let bin = format!("{place}/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (file, mode) in [("bin/count", 0o755), ("bin/notes", 0o644), ("here.sh", 0o755)] {
+            let file = format!("{place}/{file}");
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let path = OsString::from(format!("/nowhere:{bin}"));
+        let prepare = |run: &Run| {
+            let (program, words) = run.prepare(OsStr::new(place), &path)?;
+            let words: Vec<_> = words.iter().map(|word| word.to_str().unwrap()).collect();
+            Ok::<_, String>(format!("{}: {}", program.display(), words.join("|")))
+        };
+        assert_eq!(
+            prepare(&run("", &["count", "a b"])).unwrap(),
+            format!("{bin}/count: count|a b")
+        );
+        let here = run(place, &["./here.sh"]);
+        assert_eq!(prepare(&here).unwrap(), format!("{place}/here.sh: ./here.sh"));
+        let missing = "There is no program notes.";
+        assert_eq!(prepare(&run("", &["notes"])).unwrap_err(), missing);
+        let folder = prepare(&run(&format!("{place}/none"), &["count"])).unwrap_err();
+        let start = format!("The folder {place}/none cannot be opened: ");
+        assert!(folder.starts_with(&start), "{folder}");
+        // In the terminal the program is a whole path, so that no word of
+        // the command is read as an option of what starts it.
+        let kept = Run { terminal: true, ..run("", &["count", "--stay"]) };
+        let terminal = "/system/commands/terminal: terminal|--stay|--";
+        assert_eq!(prepare(&kept).unwrap(), format!("{terminal}|{bin}/count|--stay"));
+        let elevated = Run { administrator: true, ..run("", &["count"]) };
+        let elevate = "/system/commands/elevate";
+        assert_eq!(prepare(&elevated).unwrap(), format!("{terminal}|{elevate}|{bin}/count"));
+        std::env::set_current_dir("/").unwrap();
+        std::fs::remove_dir_all(place).unwrap();
+    }
 
     #[test]
     fn enter_signs_in_and_r_reports() {

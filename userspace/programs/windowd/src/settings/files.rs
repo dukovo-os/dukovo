@@ -15,6 +15,7 @@ use std::os::fd::BorrowedFd;
 use std::path::PathBuf;
 
 use settings_file::region::{self, Formats};
+use settings_file::windows::fixes;
 use settings_file::{Change, Watched, change, read};
 
 use super::{Choice, SYSTEM, Settings, SignIn, with_app, with_choice};
@@ -32,6 +33,8 @@ pub struct Files {
     /// What was wrong when the settings were last laid, which is said
     /// once and not at every change of another key.
     wrong: BTreeSet<String>,
+    /// The keys and the groups that the system's file alone sets.
+    fixed: BTreeSet<String>,
 }
 
 impl Files {
@@ -47,7 +50,8 @@ impl Files {
     fn at(system: PathBuf, personal: Option<PathBuf>, localtime: PathBuf, zones: PathBuf) -> Files {
         let watched =
             Watched::new([&*system].into_iter().chain(personal.as_deref()), [&*localtime]);
-        Files { system, personal, localtime, zones, watched, wrong: BTreeSet::new() }
+        let (wrong, fixed) = (BTreeSet::new(), BTreeSet::new());
+        Files { system, personal, localtime, zones, watched, wrong, fixed }
     }
 
     /// The descriptor to wait on until it can be read, for a change of the
@@ -91,8 +95,8 @@ impl Files {
     ) -> (Settings, Vec<String>) {
         // What is written from here on is a change again.
         self.watched.look();
-        let files = [Some(&*self.system), self.personal.as_deref()];
-        let (mut settings, mut wrong) = Settings::read(files.into_iter().flatten());
+        let (mut settings, mut wrong) = Settings::read(&self.system, self.personal.as_deref());
+        self.fixed.clone_from(&settings.fixed);
         wrong.extend(self.watched.trouble().map(|why| format!("not watched for changes: {why}")));
         if let Some(sign_in) = sign_in {
             let own = self.personal.as_deref().and_then(|file| read(file).ok().flatten());
@@ -123,6 +127,9 @@ impl Files {
     ///
     /// Why the file was not written, for the person to read.
     pub fn keep_app(&mut self, app: &str, lets: bool) -> Result<(), String> {
+        for list in ["title_bars.full", "title_bars.shared"] {
+            self.is_the_persons(list)?;
+        }
         self.keep(|before| with_app(before, app, lets))
     }
 
@@ -132,7 +139,17 @@ impl Files {
     ///
     /// As [`Files::keep_app`].
     pub fn keep_choice(&mut self, choice: &Choice) -> Result<(), String> {
+        self.is_the_persons(&choice.name())?;
         self.keep(|before| with_choice(before, choice))
+    }
+
+    /// Whether the person's file may set `key`: one that the system's
+    /// fixes would be passed over there.
+    fn is_the_persons(&self, key: &str) -> Result<(), String> {
+        if fixes(&self.fixed, key) {
+            return Err(format!("{} fixes `{key}`", self.system.display()));
+        }
+        Ok(())
     }
 
     /// Has the person's file be what `edit` makes of its text. The desktop
@@ -250,6 +267,27 @@ mod tests {
         assert_eq!(refused, format!("{}: not a JSON object", place.own().display()));
         let nobody = Files::new(None).keep_app("a.b", true);
         assert_eq!(nobody, Err("HOME is not set".to_owned()));
+    }
+
+    #[test]
+    fn what_a_key_or_a_menu_turns_on_is_not_kept_where_the_system_fixes_it() {
+        let place = Place::new("fixed");
+        let system = r#"{"fixed": ["colors.on", "screens", "title_bars.full"],
+            "colors": {"on": false}}"#;
+        fs::write(place.0.join("system/windowd.json"), system).unwrap();
+        let mut files = place.files();
+        assert!(!files.read(None, &plain).0.colors.on);
+        let named = place.0.join("system/windowd.json");
+        let refused = files.keep_choice(&Choice::of("colors", "on", true)).unwrap_err();
+        assert_eq!(refused, format!("{} fixes `colors.on`", named.display()));
+        let scale = Choice { entry: Some("DP-1".into()), ..Choice::of("screens", "scale", 2) };
+        assert!(files.keep_choice(&scale).unwrap_err().contains("fixes `screens.DP-1.scale`"));
+        assert!(files.keep_app("a.b", true).is_err());
+        assert!(!place.own().exists());
+        // A key beside a fixed one is the person's.
+        files.keep_choice(&Choice::of("colors", "strength", 50)).unwrap();
+        let settings = files.read(None, &plain).0;
+        assert_eq!((settings.colors.on, settings.colors.strength), (false, 50));
     }
 
     #[test]

@@ -10,18 +10,23 @@
 //! session's is windowd's, so that the answer to one that a desktopd of
 //! before asked for is not taken for another's.
 //!
+//! A command of the person's own (launchers(5)) comes in a sealed file, and
+//! is started for the person alone, whose serial it always takes.
+//!
 //! The process tells whose the windows are that open ([`super::started`]).
 //! What a person's input led to opens in front, and what came without one
 //! opens behind ([`crate::activation`]).
 
 use std::ffi::CString;
+use std::os::fd::OwnedFd;
 
+use launchers::run::Command;
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{How, ID_MOST, manager, session};
 
 use super::serials::Use;
-use super::started::First;
+use super::started::{First, TERMINAL};
 use super::{Desktopd, Fault, cleaned, text_of};
 use crate::shell::Shell;
 
@@ -51,6 +56,10 @@ pub struct Start {
     pub terminal: bool,
     /// Whether the person's input led to it.
     pub by_person: bool,
+    /// The command of the person's own to start in place of what a launcher
+    /// names. `launcher` is then the one of theirs it was started for, or
+    /// empty.
+    pub command: Option<Command>,
 }
 
 /// A start that waits for its answer.
@@ -61,6 +70,7 @@ struct Waiting {
     asked: Option<u32>,
     /// The number sessiond answers with, once it is asked.
     serial: Option<u32>,
+    /// The launcher its windows belong to, or empty for none.
     launcher: String,
     first: First,
 }
@@ -89,7 +99,38 @@ pub struct Asked<'a> {
     pub serial: u32,
 }
 
+/// What desktopd asked for with `run`.
+#[derive(Debug)]
+pub struct AskedRun<'a> {
+    /// desktopd's number for it, which the answer carries.
+    pub token: u32,
+    /// The file that holds the command.
+    pub command: OwnedFd,
+    /// The ID of the person's own launcher it is started for, or nothing.
+    pub launcher: &'a CString,
+    /// Whether it runs in a terminal.
+    pub terminal: bool,
+    /// The number of whose it is to be.
+    pub how: u32,
+    /// The serial of the input event that led to it.
+    pub serial: u32,
+}
+
 impl Launches {
+    /// The number of the start of `launcher` that desktopd gave the number
+    /// `asked`, which waits from here on.
+    fn wait(&mut self, asked: u32, launcher: &str, first: First) -> u32 {
+        self.last = self.last.wrapping_add(1);
+        self.waiting.push(Waiting {
+            token: self.last,
+            asked: Some(asked),
+            serial: None,
+            launcher: launcher.to_owned(),
+            first,
+        });
+        self.last
+    }
+
     /// What the session is to have started, since this was last asked.
     pub fn take(&mut self) -> Vec<Start> {
         core::mem::take(&mut self.queue)
@@ -165,6 +206,44 @@ impl Desktopd {
         }
     }
 
+    /// Has those that waited too long at `now_ns` wait no more.
+    fn answer_late(&mut self, now_ns: u64) {
+        for late in self.launches.expired(now_ns) {
+            if let Some(token) = late.asked {
+                self.say_not_launched(token, "The app did not start in time.");
+            }
+        }
+    }
+
+    /// Why nothing starts for desktopd now, if nothing does.
+    fn may_start(&self) -> Result<(), &'static str> {
+        if self.session & session::LOCKED != 0 {
+            return Err("The screen is locked.");
+        }
+        if self.session & session::FRONT == 0 {
+            return Err("Another screen session shows.");
+        }
+        Ok(())
+    }
+
+    /// The command in `asked`, and whose it is to be; or why it cannot be
+    /// asked for.
+    fn may_run(
+        &self,
+        asked: &AskedRun<'_>,
+        launcher: &str,
+    ) -> Result<(How, Command), &'static str> {
+        self.may_start()?;
+        if !launcher.is_empty() && launchers::own::file_of(launcher).is_none() {
+            return Err("There is no app of that name.");
+        }
+        let how = How::of(asked.how).ok_or("An app cannot be started that way.")?;
+        if self.launches.waiting.len() == WAITS_MOST {
+            return Err("Too many apps are being started.");
+        }
+        Ok((how, Command::unseal(&asked.command)?))
+    }
+
     /// Why the start of `launcher`, with its `task` if that is not empty,
     /// cannot be asked for, if it cannot; or whose it is to be, and whether
     /// it runs in a terminal.
@@ -174,12 +253,7 @@ impl Desktopd {
         task: &str,
         how: u32,
     ) -> Result<(How, bool), &'static str> {
-        if self.session & session::LOCKED != 0 {
-            return Err("The screen is locked.");
-        }
-        if self.session & session::FRONT == 0 {
-            return Err("Another screen session shows.");
-        }
+        self.may_start()?;
         let known = launchers::check_id(launcher).ok();
         let known = known.and_then(|()| self.owners.launchers.get(launcher));
         let known = known.ok_or("There is no app of that name.")?;
@@ -204,11 +278,7 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
     let (launcher, task) = (id(asked.launcher)?, id(asked.task)?);
     let now_ns = monotonic_ns();
     let desktopd = &mut shell.desktopd;
-    for late in desktopd.launches.expired(now_ns) {
-        if let Some(token) = late.asked {
-            desktopd.say_not_launched(token, "The app did not start in time.");
-        }
-    }
+    desktopd.answer_late(now_ns);
     let (how, terminal) = match desktopd.may_launch(launcher, task, asked.how) {
         Ok(may) => may,
         Err(why) => {
@@ -224,18 +294,45 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
         return Ok(());
     }
     let launches = &mut shell.desktopd.launches;
-    launches.last = launches.last.wrapping_add(1);
-    let token = launches.last;
+    let token = launches.wait(asked.token, launcher, First { by_person, at_ns: now_ns });
     let launcher = launcher.to_owned();
-    launches.waiting.push(Waiting {
-        token,
-        asked: Some(asked.token),
-        serial: None,
-        launcher: launcher.clone(),
-        first: First { by_person, at_ns: now_ns },
-    });
     let task = Some(task.to_owned()).filter(|task| !task.is_empty());
-    launches.queue.push(Start { token, launcher, task, how, terminal, by_person });
+    launches.queue.push(Start { token, launcher, task, how, terminal, by_person, command: None });
+    Ok(())
+}
+
+/// Has the command of the person's own started that `asked` holds. Nothing
+/// but what the person did leads to one: a program that got hold of the
+/// desktop's connection would run anything with it.
+pub fn ask_run(shell: &mut Shell, asked: &AskedRun<'_>) -> Result<(), Fault> {
+    let launcher = text_of(asked.launcher, ID_MOST)?;
+    let now_ns = monotonic_ns();
+    shell.desktopd.answer_late(now_ns);
+    let may = shell.desktopd.may_run(asked, launcher).and_then(|may| {
+        let by_person = shell.person_asked(asked.serial, Use::Request);
+        by_person.then_some(may).ok_or("Only the person can start a command of their own.")
+    });
+    let (how, command) = match may {
+        Ok(may) => may,
+        Err(why) => {
+            shell.desktopd.say_not_launched(asked.token, why);
+            return Ok(());
+        }
+    };
+    // elevate says its answer in a terminal.
+    let terminal = asked.terminal || how == How::Administrator;
+    let owner = if launcher.is_empty() && terminal { TERMINAL } else { launcher };
+    let launches = &mut shell.desktopd.launches;
+    let token = launches.wait(asked.token, owner, First { by_person: true, at_ns: now_ns });
+    launches.queue.push(Start {
+        token,
+        launcher: launcher.to_owned(),
+        task: None,
+        how,
+        terminal,
+        by_person: true,
+        command: Some(command),
+    });
     Ok(())
 }
 
@@ -263,6 +360,7 @@ mod tests {
                 how: How::Person,
                 terminal: false,
                 by_person: true,
+                command: None,
             });
         }
         assert!(launches.expired(5 + WAITS_NS).is_empty());

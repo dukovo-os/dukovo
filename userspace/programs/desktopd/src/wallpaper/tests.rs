@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::collections::BTreeMap;
-
 use dukui_render::image::{Alpha, ImageKind};
 use settings_file::desktop::ScreenWallpaper;
 
@@ -21,9 +19,7 @@ fn settings(picture: &str, fit: Fit) -> Wallpaper {
     Wallpaper {
         picture: Picture::Named(picture.into()),
         fit,
-        span: false,
-        match_theme: true,
-        screens: BTreeMap::new(),
+        ..settings_file::desktop::Desktop::default().wallpaper
     }
 }
 
@@ -32,11 +28,27 @@ fn whole_screen(width: u32, height: u32) -> Canvas {
 }
 
 #[test]
+fn a_color_fills_the_screen_whatever_the_theme() {
+    let folder = crate::scratch::folder("wallpaper-color");
+    let mut painter = Painter::new(folder, None);
+    let set = Wallpaper { picture: Picture::Color(0x1b_3a_5c), ..settings("", Fit::Fill) };
+    let shown = &assign(&set, &[screen("a", 0, 3, 2, 1.0)])[0];
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        let drawn = painter.paint(shown, scheme);
+        assert_eq!((drawn.pixels, drawn.said.len()), ([0x5c, 0x3a, 0x1b, 0xff].repeat(6), 0));
+    }
+}
+
+#[test]
 fn a_screen_of_its_own_picture_has_it_unless_one_spans_them() {
     let mut set = settings("twilight", Fit::Fill);
     set.screens.insert(
         "b".into(),
-        ScreenWallpaper { picture: Some(Picture::Named("tide".into())), fit: Some(Fit::Tile) },
+        ScreenWallpaper {
+            picture: Some(Picture::Named("tide".into())),
+            fit: Some(Fit::Tile),
+            ..ScreenWallpaper::default()
+        },
     );
     let screens = [screen("a", 0, 1920, 1080, 1.0), screen("b", 1920, 2560, 1440, 2.0)];
     let shown = assign(&set, &screens);

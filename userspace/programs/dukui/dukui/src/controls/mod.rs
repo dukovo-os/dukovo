@@ -86,7 +86,7 @@ pub(crate) use field::{Offered, SuggestionsAsk};
 pub use form::{form, section};
 pub use keys_label::{KeysLabel, keys_label};
 pub use meter::{Meter, meter};
-pub use nav::{NavItem, nav_item, nav_pane, nav_section};
+pub use nav::{NavItem, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 pub use pages::{Page, pages};
 pub use picture::{Fit, Picture, image};
 pub(crate) use picture::{note_row, retry_button};

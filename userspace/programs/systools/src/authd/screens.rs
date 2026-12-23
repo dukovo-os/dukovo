@@ -41,7 +41,7 @@
 //! erased, and never takes a guest session back.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
@@ -55,6 +55,7 @@ use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefus
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
 use launchers::System;
+use launchers::run::Command;
 use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -83,6 +84,15 @@ const ENDING_LOOK: Duration = Duration::from_millis(100);
 /// One that has not ended by then is found ended at sessiond's next
 /// request, as a session that ends by itself is.
 const ENDING_LOOK_FOR: Duration = Duration::from_secs(30);
+
+/// How long authd waits for `login --run` to become its command, or to say
+/// why it cannot. It answers nobody else meanwhile, so a folder on a share
+/// that does not answer counts as one that opens.
+const RUN_WAIT: Duration = Duration::from_millis(500);
+
+/// The most bytes authd reads of what `login --run` says: a sentence with a
+/// folder's name in it.
+const RUN_SAID_MAX: usize = 512;
 
 /// What a screen session's sign-in record names as its terminal: who(1)
 /// shows `screen N`, from the login session.
@@ -321,6 +331,30 @@ fn command_of(
     let terminal = launcher.launcher.terminal.then(|| signin::TERMINAL.to_owned());
     let elevate = administrator.then(|| elevate::HELPER.to_owned());
     Ok(terminal.into_iter().chain(elevate).chain(command).collect())
+}
+
+/// The audit line of a command of `person`'s own that started in screen
+/// session `number`, in the terminal and as the administrator as `how` says.
+/// It names the program and none of its arguments, which may be secrets.
+fn ran_line(person: &str, command: &Command, how: (bool, bool), number: u64) -> String {
+    let program = shown(command.words.first().map_or("", String::as_str));
+    let place = if how.0 { " in a terminal" } else { "" };
+    let whose = if how.1 { " as the administrator" } else { "" };
+    format!("{person} ran {program}{place}{whose} in screen session {number}")
+}
+
+/// What `login --run` says on `said` of why its command does not start; none
+/// once it started, which closes the pipe, or after [`RUN_WAIT`].
+fn why_not(said: OwnedFd) -> Option<String> {
+    let mut why = vec![0; RUN_SAID_MAX];
+    if !sysapi::poll::wait_readable(&said, RUN_WAIT).unwrap_or(false) {
+        return None;
+    }
+    let read = fs::File::from(said).read(&mut why).unwrap_or(0);
+    let why = String::from_utf8_lossy(&why[..read]);
+    // It runs as the person, who may have it say anything.
+    let why: String = why.chars().filter(|c| !c.is_control()).collect();
+    (!why.is_empty()).then_some(why)
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -1066,6 +1100,80 @@ impl Authd {
         Ok(process)
     }
 
+    /// `screen-run`: the person in screen session `number` chose a command of
+    /// their own on the desktop, one of their launchers' or one they typed in
+    /// its Run box: it starts as they would start it in a terminal of theirs,
+    /// in no shell, in the system's terminal or as the administrator as `how`
+    /// says. `login --run` finds the program and enters the folder as them.
+    pub(super) fn screen_run(
+        &mut self,
+        files: &Files,
+        number: u64,
+        command: &Command,
+        how: (bool, bool),
+        peer: Peer,
+    ) -> Answer {
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
+        };
+        if let Err(why) = command.check() {
+            return failed(why);
+        }
+        // elevate says its answer where it was typed.
+        let (administrator, terminal) = (how.1, how.0 || how.1);
+        match self.run_in_screen(files, number, &user, command, (terminal, administrator)) {
+            Ok(process) => {
+                let line = ran_line(&user.name, command, (terminal, administrator), number);
+                audit!("{line}: process {process}");
+                let terminal = if terminal { " terminal" } else { "" };
+                Answer::Done(format!("{process}{terminal}"))
+            }
+            Err(why) => failed(&why),
+        }
+    }
+
+    /// Starts `command`, one of `user`'s own, in their screen session
+    /// `number`, in the terminal and as the administrator as `how` says: its
+    /// process number, or what `login --run` said of why not.
+    fn run_in_screen(
+        &mut self,
+        files: &Files,
+        number: u64,
+        user: &User,
+        command: &Command,
+        how: (bool, bool),
+    ) -> Result<u64, String> {
+        let names = self.names.ok_or("authd holds no names capability to start programs with")?;
+        let null = fs::File::open("/devices/null")
+            .map_err(|err| format!("cannot open /devices/null: {err}"))?;
+        let (said, says) =
+            sysapi::fd::pipe().map_err(|err| format!("cannot make a pipe: {err}"))?;
+        let groups = guest::other_groups(files, user);
+        let domain = self.people.of(user);
+        let process = signin::run_in_screen(
+            names,
+            user,
+            &groups,
+            number,
+            null.as_fd(),
+            domain,
+            (command, how.0, how.1),
+            says.as_fd(),
+        )?;
+        // authd's own copy, without which the pipe never ends.
+        drop(says);
+        if let Some(why) = why_not(said) {
+            return Err(why);
+        }
+        if how.0
+            && let Some(screen) = self.screens.by_number(number)
+        {
+            screen.terminals.push(process);
+        }
+        Ok(process)
+    }
+
     /// `screen-start`: opens `name`'s screen session with no password, as
     /// root's `session start` and the boot's automatic sign-in ask
     /// sessiond to, which alone asks it. Every check of a sign-in but the
@@ -1478,6 +1586,8 @@ fn answer_words(answer: &Answer) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     fn person(name: &str, uid: u32) -> User {
@@ -1506,6 +1616,55 @@ mod tests {
         assert_eq!(command("logs", None, false).unwrap(), format!("{terminal} {log}"));
         assert_eq!(command("logs", None, true).unwrap(), format!("{terminal} {elevate} {log}"));
         assert_eq!(command("logs", Some("week"), false).unwrap_err(), "logs has no task week");
+    }
+
+    #[test]
+    fn the_audit_line_of_a_command_names_its_program_and_not_its_arguments() {
+        let command = |words: &[&str]| Command {
+            folder: "/users/ana/secret".into(),
+            words: words.iter().map(|&word| word.into()).collect(),
+        };
+        let line = |words: &[&str], how| ran_line("ana", &command(words), how, 40);
+        assert_eq!(
+            line(&["copy", "--password=pw"], (false, false)),
+            "ana ran copy in screen session 40"
+        );
+        assert_eq!(
+            line(&["/x/a\nb", "pw"], (true, true)),
+            "ana ran /x/a?b in a terminal as the administrator in screen session 40"
+        );
+    }
+
+    #[test]
+    fn a_command_that_does_not_start_is_refused_with_what_its_starter_said() {
+        let why = |said: &[u8]| {
+            let (read, write) = sysapi::fd::pipe().unwrap();
+            fs::File::from(write).write_all(said).unwrap();
+            why_not(read)
+        };
+        // The pipe that ends with nothing said is a command that started.
+        assert_eq!(why(b""), None);
+        assert_eq!(why(b"There is no program x.\n").unwrap(), "There is no program x.");
+        assert_eq!(why(&[b'a'; 4000]).unwrap().len(), RUN_SAID_MAX);
+        // One that says nothing in time counts as started.
+        let (read, _write) = sysapi::fd::pipe().unwrap();
+        assert_eq!(why_not(read), None);
+    }
+
+    #[test]
+    fn sessiond_alone_may_ask_for_a_command_to_run() {
+        let users = "root:x:0:0::/:/bin/sh\nsession:x:300:300::/:/bin/sh\n\
+                     alice:x:1000:1000::/users/alice:/bin/sh\n";
+        let files = Files {
+            users: accounts::users(users),
+            groups: accounts::groups(""),
+            passwords: accounts::passwords(""),
+            sharing: accounts::passwords(""),
+            lifecycle: lifecycle::Lifecycle::default(),
+        };
+        let by = |user| is_sessiond(&files, Peer { process: 7, user, login: 0 });
+        assert!(by(300));
+        assert!(!by(0) && !by(1000));
     }
 
     #[test]

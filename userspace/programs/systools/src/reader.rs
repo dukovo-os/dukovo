@@ -32,9 +32,10 @@
 //! the speech stops at once. After a second with nothing to say readerd
 //! closes the speech file, which gives the output back.
 //!
-//! readerd runs when reader.toml says `on = true` or the kernel has the
-//! flag `speech` (the install stick's "Install with speech"), and ends
-//! with 0 otherwise, which leaves its service stopped. With the kernel
+//! readerd runs when reader.toml says `on = true`, when the kernel has the
+//! flag `speech` (the install stick's "Install with speech"), or when the
+//! person at the screen turned the reader on ([`ASKED`]), and ends with 0
+//! otherwise, which leaves its service stopped. With the kernel
 //! flag `reader-log`, for the boot tests, it writes each thing it says to
 //! its log; otherwise it never does, since the screen's text is nobody
 //! else's business.
@@ -65,6 +66,11 @@ pub const SOCKET: &str = "/system/live/readerd/socket";
 /// Where the settings are: state, as audio.toml(5) is, so that readerd
 /// may keep what the keys change.
 pub const PATH: &str = "/system/state/reader/reader.toml";
+
+/// The file that has readerd run though reader.toml has it off: consoled(8)
+/// makes it when the person at the graphical sign-in or in a session turns
+/// the reader on, and a start of the computer empties its folder.
+const ASKED: &str = "/system/live/readerd/asked";
 
 /// What a new settings file starts with.
 const HEADER: &str = "# The screen reader (reader.toml(5)): whether it starts with the system,\n\
@@ -643,7 +649,8 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
     }
     let settings = load();
     let speech_flag = util::kernel_flag("speech");
-    if !settings.on && !speech_flag {
+    let asked = std::path::Path::new(ASKED).exists();
+    if !settings.on && !speech_flag && !asked {
         println!("the screen reader is off (reader.toml(5)); `reader on` turns it on");
         return Ok(0);
     }
@@ -676,7 +683,11 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         "speaking with eSpeak NG's {} voice at {} words a minute{}",
         settings.voice,
         settings.rate,
-        if settings.on { "" } else { ", for the kernel flag speech" }
+        match (settings.on, speech_flag) {
+            (true, _) => "",
+            (false, true) => ", for the kernel flag speech",
+            (false, false) => ", for the person at the screen",
+        }
     );
 
     let mut clients: Vec<Client> = Vec::new();
@@ -808,6 +819,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some("off") => {
             settings.on = false;
             saved(&settings)?;
+            // Off is off for a person at the screen too.
+            let _ = std::fs::remove_file(ASKED);
             service("stop")?;
             println!("off");
         }

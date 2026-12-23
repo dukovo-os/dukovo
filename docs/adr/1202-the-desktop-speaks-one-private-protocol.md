@@ -103,7 +103,19 @@ stays when the panel's program ends.
   where the person's look has transparency. The panel gets no picture of
   what is behind it. The taskbar asks for it; what opens over the windows,
   the Super menu and the dialogs, is solid, so that nothing behind it is
-  mixed with what is read there.
+  mixed with what is read there. `set_blur` says how much of the blur there
+  is, in thousandths, and takes effect with the next picture, so that a
+  taskbar that the person made clearer has its blur and its colors change
+  together. A panel that does not ask has all of it.
+- **A panel hides at its edge by windowd's hand.** `set_auto_hide` asks for
+  it, for a panel that lies along one edge. windowd knows where the pointer
+  is, what has the keyboard and whether a window fills the screen, and moves
+  the picture itself: no program draws a frame for it, and desktopd learns
+  nothing of a pointer that is not on its panels. The panel comes when the
+  pointer rests at the edge or when it is given the keyboard, stays while
+  anything of the desktop's on that screen is in use, and does not come over
+  a window that fills the screen. windowd keeps a menu or a tip of a bar 2
+  points from it.
 
 ## Consequences
 

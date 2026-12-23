@@ -16,8 +16,10 @@
 //! - [`change`] does that to a file: under a lock, in a new file beside
 //!   the old one, which then takes its place.
 //! - [`Watched`] says when a file holds something else.
-//! - [`desktop`] is what desktop.json holds, and [`region`] how a person
-//!   writes the time and the date, by their country until they choose.
+//! - [`desktop`] is what desktop.json holds, [`windows`] the keys of
+//!   windowd.json for a program that shows them, and [`region`] how a
+//!   person writes the time and the date, by their country until they
+//!   choose.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -31,8 +33,9 @@ mod file;
 mod reading;
 pub mod region;
 mod watched;
+pub mod windows;
 
 pub use edit::{with, without};
-pub use file::{Change, FILE_MOST, change, read};
+pub use file::{Change, FILE_MOST, change, read, read_within, replace};
 pub use reading::{Reading, object_of};
 pub use watched::Watched;

@@ -183,6 +183,27 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="words" type="string"/>
     </request>
 
+    <request name="run">
+      <description summary="start a command of the person's own">
+        Has a program started that the person typed or that a launcher of
+        their own names (launchers(5)). `command` is a memory file sealed
+        against every change that holds the folder it starts in, empty
+        for the person's home, and then the program and its arguments,
+        each ended by a zero byte: at most 256 words and 32 KiB. No shell
+        reads them. `launcher` is the ID of the person's own launcher the
+        window belongs to, or empty for none. With `terminal` 1 it runs
+        in a terminal that stays once it ended. The answer is `launched`
+        or `not_launched` with the same token. Nothing is started without
+        a person's serial, or while the session is locked.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="command" type="fd"/>
+      <arg name="launcher" type="string"/>
+      <arg name="terminal" type="uint"/>
+      <arg name="how" type="uint" enum="how"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -361,6 +382,32 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         Says that the next commit is drawn for the event of the serial.
       </description>
       <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="set_blur">
+      <description summary="say how much of the glass's blur there is">
+        How far what lies behind a surface of glass is blurred, in
+        thousandths of what the look has: 1000, which a surface has until
+        it says otherwise, down to 0, with which it shows as it is. More
+        is the error `bad_value`.
+      </description>
+      <arg name="permille" type="uint"/>
+    </request>
+
+    <request name="set_auto_hide">
+      <description summary="slide away until it is needed">
+        With 1, a surface that lies along one edge slides off the screen
+        there while nobody needs it, and back. It comes when the pointer
+        rests in the two rows or columns at the edge for a tenth of a
+        second with no button held, and when it is given the keyboard. It
+        stays while it, a popup of it, or a surface of `top` on its
+        screen has the pointer or the keyboard, and while one of `top`
+        that asked for `dismissed` shows. It does not come while a window
+        fills the screen. A way takes 150 milliseconds, and none where the
+        person has motion off. It reserves nothing, whatever `set_reserve`
+        says, and while it is away it is `suspended`.
+      </description>
+      <arg name="hide" type="uint"/>
     </request>
 
     <event name="configure">
@@ -594,6 +641,11 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="the keyboard to the notification area: Super+B"/>
       <entry name="leave" value="6"
              summary="Alt+F4 while no window has the keyboard"/>
+      <entry name="run" value="7" summary="the Run box: Super+R"/>
+      <entry name="own" value="8"
+             summary="one of the person's own, by its place in their list,
+                      from 1: keys.own in windowd.json(5)"/>
+      <entry name="settings" value="9" summary="Settings: Super+I"/>
     </enum>
 
     <request name="destroy" type="destructor">

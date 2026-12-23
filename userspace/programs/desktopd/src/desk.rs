@@ -10,8 +10,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
-use std::{io, thread};
+use std::{io, iter, thread};
 
+use desktop_keys::Table;
 use dukui::prelude::*;
 use dukui::shell::{
     self, EVERY_DESKTOP, How, Picture, ScreenId, ShellDesktops, ShellEvent, ShellKey, ShellKeyKind,
@@ -20,7 +21,8 @@ use dukui::shell::{
 use dukui::{Attributes, ModelCommands, Sender};
 use launchers::Launcher;
 use settings_file::Change;
-use settings_file::desktop::Desktop;
+use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
+use settings_file::windows::{self, Windows};
 use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
@@ -34,13 +36,20 @@ use crate::menus::{Action, Rules};
 use crate::person::{Person, Places};
 use crate::pictures::{Own, Pictures, Portrait};
 use crate::preferences::{Pins, Preferences, set_dark};
+use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
+use crate::taskbar::ink::Ink;
 use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
 use crate::uninstall::{self, Data, ELEVATE, bundle_of};
 use crate::usage::Usage;
+use crate::wallpaper::behind::{Behind, Strips};
 use crate::wallpaper::{self, Painter, Shown};
+
+mod own;
+
+pub use own::{Gone, OwnCommand};
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
@@ -59,6 +68,7 @@ pub struct Hung {
     shown: Shown,
     scheme: Scheme,
     picture: Result<Picture, String>,
+    strips: Strips,
 }
 
 impl PartialEq for Hung {
@@ -75,6 +85,8 @@ pub enum Said {
     Refused(Text),
     /// What there is to know the first time.
     First(Notice),
+    /// A launcher of theirs was removed, which can be undone for a moment.
+    Removed(Gone),
 }
 
 /// The Super menu, while it is open.
@@ -160,6 +172,8 @@ pub enum DeskCommand {
     /// The dialog opened that removes the app with this bundle's ID: what
     /// came of one before is not its.
     AsksToRemove(String),
+    /// Something of the Run box, or of the person's own launchers.
+    Own(OwnCommand),
     /// Remove an app, whose windows have closed.
     Remove {
         /// Its bundle's ID.
@@ -208,6 +222,7 @@ impl Commands for DeskCommand {
             DeskCommand::Enlarge(_) => "desk.enlarge",
             DeskCommand::Pins(..) => "desk.pins",
             DeskCommand::AsksToRemove(_) => "desk.asks-to-remove",
+            DeskCommand::Own(_) => "desk.own",
             DeskCommand::Remove { .. } => "desk.remove",
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
@@ -267,6 +282,15 @@ pub struct Desk {
     /// Lets the thread that waits on the settings' files wait again.
     settings_looked: Option<mpsc::Sender<Waited>>,
     preferences: Preferences,
+    /// bundled's list, once it came, and the launchers of the person's own
+    /// with what was wrong in their files.
+    bundles: Option<Vec<Launcher>>,
+    own: Vec<launchers::own::Own>,
+    own_wrong: Vec<String>,
+    runs: Runs,
+    /// The window server's settings, and the desktop's keys by them.
+    windows: Windows,
+    keys: Table,
     apps: Apps,
     index: Index,
     usage: Usage,
@@ -286,6 +310,8 @@ pub struct Desk {
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
     hung: HashMap<ScreenId, (Shown, Scheme)>,
+    /// How light that is along each edge, where a taskbar lies.
+    strips: HashMap<ScreenId, Strips>,
     said: Option<Said>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
@@ -303,6 +329,13 @@ pub struct Desk {
 struct Waited {
     file: OwnedFd,
     due: Option<u64>,
+}
+
+/// The desktop's keys with the changes of `windows` in them. The window
+/// server says which cannot be.
+fn keys_by(windows: &Windows) -> Table {
+    let changes = windows.changed_keys();
+    Table::new(changes.iter().map(|(id, keys)| (&id[..], &keys[..]))).0
 }
 
 fn log_all(words: impl IntoIterator<Item = String>) {
@@ -325,10 +358,21 @@ impl Desk {
     #[must_use]
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
-        let (mut preferences, wrong) =
-            Preferences::new(places.settings.clone(), personal, &[Path::new(AUDIO)]);
+        let own = places.home.join(windows::PERSONAL);
+        let (mut preferences, wrong) = Preferences::new(
+            places.settings.clone(),
+            personal,
+            &[Path::new(AUDIO), &places.windows, &own],
+        );
+        let windows = Windows::read(&places.windows, Some(&own));
         log_all(wrong);
+        let own = places.home.join(launchers::own::PERSONAL);
+        preferences.watch_folder(&own);
+        let (own, own_wrong) = launchers::own::read(&own);
+        log_all(own_wrong.clone());
         log_all(preferences.trouble());
+        let (runs, wrong) = Runs::new(&places.home);
+        log_all(wrong);
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
         log_all(wrong);
         let cache = Some(places.home.join(wallpaper::CACHE));
@@ -347,6 +391,12 @@ impl Desk {
             follow: None,
             settings_looked: None,
             preferences,
+            bundles: None,
+            own,
+            own_wrong,
+            runs,
+            keys: keys_by(&windows),
+            windows,
             apps: Apps::default(),
             usage,
             icons: Icons::default(),
@@ -365,6 +415,7 @@ impl Desk {
             removals: HashMap::new(),
             painter: Arc::new(Mutex::new(painter)),
             hung: HashMap::new(),
+            strips: HashMap::new(),
             said,
             super_menu: Err(None),
             openings: 0,
@@ -390,7 +441,8 @@ impl Desk {
     fn join(&mut self, bundles: &[Launcher]) -> apps::Changes {
         let (system, wrong) = launchers::system(&self.places.launchers);
         log_all(wrong);
-        let joined = Apps::join(bundles, &system, &self.language);
+        self.runs.list(&system);
+        let joined = Apps::join(bundles, &system, &self.own, &self.language);
         let changes = apps::changes(&self.apps, &joined);
         self.index = Index::new(&joined, &self.language);
         self.apps = joined;
@@ -427,6 +479,12 @@ impl Desk {
         self.pictures.get(own)
     }
 
+    /// The mark `own` of the notification area in `ink`.
+    #[must_use]
+    pub fn mark(&self, own: Own, ink: Ink) -> Option<&Image> {
+        self.pictures.in_ink(own, ink)
+    }
+
     /// The person's own picture, if they have one and it was read.
     #[must_use]
     pub fn portrait(&self) -> Option<&Image> {
@@ -443,6 +501,12 @@ impl Desk {
         }
     }
 
+    /// Whether the light theme is on.
+    #[must_use]
+    pub fn light(&self) -> bool {
+        self.look.scheme == Scheme::Light
+    }
+
     /// Whether the dark theme is on.
     #[must_use]
     pub fn dark(&self) -> bool {
@@ -453,6 +517,12 @@ impl Desk {
     #[must_use]
     pub fn settings(&self) -> &Desktop {
         self.preferences.desktop()
+    }
+
+    /// The desktop's keys as the person has them.
+    #[must_use]
+    pub fn keys(&self) -> &Table {
+        &self.keys
     }
 
     /// The machine's state.
@@ -525,14 +595,41 @@ impl Desk {
     /// What the menus go by.
     #[must_use]
     pub fn rules(&self) -> Rules {
-        Rules { administrator: self.person.administrator, uninstall: !self.person.guest }
+        let (administrator, uninstall) = (self.person.administrator, !self.person.guest);
+        Rules {
+            administrator,
+            uninstall,
+            settings: self.apps.get(crate::menus::SETTINGS).is_some(),
+        }
     }
 
-    /// The buttons of the taskbar on `screen`.
+    /// Whether `screen` has a taskbar, which the person can have on the main
+    /// one alone.
+    #[must_use]
+    pub fn has_bar(&self, screen: ScreenId) -> bool {
+        self.settings().taskbar.screens == BarScreens::All || self.main_screen() == Some(screen)
+    }
+
+    /// The picture behind the windows of `screen`, as far as `deep` points
+    /// from `edge`.
+    #[must_use]
+    pub fn behind(&self, screen: ScreenId, edge: Edge, deep: u32) -> Behind {
+        self.strips.get(&screen).map_or_else(Behind::default, |strips| strips.under(edge, deep))
+    }
+
+    /// The buttons of the taskbar on `screen`: of its own windows, or of
+    /// every screen's where the person wants that or this is the only bar.
     #[must_use]
     pub fn buttons(&self, screen: ScreenId) -> Vec<Button> {
-        let shown = |desktops: &&ShellDesktops| desktops.screen == screen;
-        let desktop = self.list.desktops.iter().find(shown).map_or(0, |desktops| desktops.shown);
+        let bar = &self.settings().taskbar;
+        let every = bar.windows == BarWindows::Every || bar.screens == BarScreens::Main;
+        let desktop = |screen: ScreenId| {
+            let shown = |desktops: &&ShellDesktops| desktops.screen == screen;
+            self.list.desktops.iter().find(shown).map_or(0, |desktops| desktops.shown)
+        };
+        let screens = self.screens.iter().map(|of| of.id).filter(|of| every && *of != screen);
+        let shown: Vec<(ScreenId, u32)> =
+            iter::once(screen).chain(screens).map(|of| (of, desktop(of))).collect();
         let inputs = taskbar::Inputs {
             pins: &self.settings().taskbar.pinned,
             apps: &self.apps,
@@ -540,7 +637,7 @@ impl Desk {
             history: &self.history,
             administrator: self.person.administrator,
         };
-        taskbar::buttons(&inputs, screen, desktop)
+        taskbar::buttons(&inputs, &shown)
     }
 
     /// How much of the button of an app is filled that is to be given up as
@@ -616,6 +713,9 @@ impl Desk {
             }
             ShellEvent::Key(key) => self.key(key, cx),
             ShellEvent::Launched { token, refused } => {
+                if self.ran(token, refused.as_deref(), cx) {
+                    return;
+                }
                 let app = self.launches.remove(&token);
                 if let (Some(app), Some(why)) = (app, refused) {
                     self.history.failed(&app);
@@ -638,17 +738,28 @@ impl Desk {
         }
     }
 
-    /// The keys that reach a taskbar's buttons by their number. The panels
-    /// have the others.
+    /// The keys that reach a taskbar's buttons by their number, and the
+    /// person's own. The panels have the others.
     fn key(&mut self, key: ShellKey, cx: &mut ModelCx<Desk>) {
         let how = match key.kind {
             ShellKeyKind::App => Press::Plain,
             ShellKeyKind::NewWindow => Press::Another,
+            ShellKeyKind::Own => return self.own_key(key.number, cx),
             _ => return,
         };
         let numbered = |button: &Button| button.number.map(u32::from) == Some(key.number);
         if let Some(button) = self.buttons(key.screen).iter().find(|button| numbered(button)) {
             self.press(button, how, cx);
+        }
+    }
+
+    /// Starts what the person gave the key at `place` of their own to, from
+    /// 1. The window server says why an app that is not there does not start.
+    fn own_key(&mut self, place: u32, cx: &mut ModelCx<Desk>) {
+        let at = usize::try_from(place).ok().and_then(|place| place.checked_sub(1));
+        let own = at.and_then(|at| self.windows.own_keys().into_iter().nth(at).flatten());
+        if let Some(own) = own {
+            self.start_app(&own.launcher, own.task, How::Person, "", cx);
         }
     }
 
@@ -673,12 +784,14 @@ impl Desk {
         self.launches.insert(self.launched, app.to_owned());
         self.history.starting(app, &self.list.windows, self.now);
         self.usage.opened(app, &self.index.typed(typed), seconds(cx.now()));
-        cx.ask_shell(ShellRequest::Launch {
-            token: self.launched,
-            launcher: app.to_owned(),
-            task,
-            how,
-        });
+        match self.request(app, task, how) {
+            Ok(request) => cx.ask_shell(request),
+            Err(why) => {
+                self.launches.remove(&self.launched);
+                self.history.failed(app);
+                self.refused(why.to_string().into());
+            }
+        }
     }
 
     fn act(&mut self, action: Action, cx: &mut ModelCx<Desk>) {
@@ -706,13 +819,27 @@ impl Desk {
                 Ok(())
             }
             Action::Show(part, shown) => self.preferences.show(part, shown),
+            Action::Bar(bar) => self.preferences.set_bar(bar),
             Action::Desktop => {
                 cx.ask_shell(ShellRequest::Clear);
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
-            // The panels open what shows these.
-            Action::Details(_) | Action::Uninstall(_) | Action::AllApps | Action::Search => Ok(()),
+            Action::Remove(id) => {
+                self.remove_own(&id, cx);
+                Ok(())
+            }
+            Action::Settings(page) => {
+                self.start_app("settings", Some(page), How::Person, "", cx);
+                Ok(())
+            }
+            // The panels open what shows these, and copy.
+            Action::Details(_)
+            | Action::Uninstall(_)
+            | Action::AllApps
+            | Action::Search
+            | Action::Run
+            | Action::CopyTime => Ok(()),
         };
         self.changed(done, cx);
     }
@@ -828,6 +955,7 @@ impl Desk {
             .collect();
         let there = |id: &ScreenId| self.screens.iter().any(|screen| screen.id == *id);
         self.hung.retain(|id, _| there(id));
+        self.strips.retain(|id, _| there(id));
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
         let shown = wallpaper::assign(&settings.wallpaper, &screens);
@@ -859,11 +987,12 @@ impl Desk {
     }
 
     fn hung(&mut self, hung: Vec<Hung>, cx: &mut ModelCx<Desk>) {
-        for Hung { screen, shown, scheme, picture } in hung {
+        for Hung { screen, shown, scheme, picture, strips } in hung {
             // Another may be on its way already.
             if self.hung.get(&screen) != Some(&(shown, scheme)) {
                 continue;
             }
+            self.strips.insert(screen, strips);
             match picture {
                 Ok(picture) => cx.ask_shell(ShellRequest::Wallpaper {
                     screen,
@@ -884,8 +1013,9 @@ impl Desk {
     }
 
     /// The list of the apps is `bundles`, whole.
-    fn listed(&mut self, bundles: &[Launcher], cx: &mut ModelCx<Desk>) {
-        let changes = self.join(bundles);
+    fn listed(&mut self, bundles: Vec<Launcher>, cx: &mut ModelCx<Desk>) {
+        let changes = self.join(&bundles);
+        self.bundles = Some(bundles);
         let now = seconds(cx.now());
         let gone = self.usage.list(self.apps.all().map(|app| app.launcher.id.as_str()), now);
         self.unpin_gone(gone, cx);
@@ -900,10 +1030,15 @@ impl Desk {
         let (other, wrong) = self.preferences.changed(monotonic_ns());
         log_all(wrong);
         log_all(self.preferences.trouble());
+        // What the window server's have wrong is the window server's to say.
+        let own = self.places.home.join(windows::PERSONAL);
+        self.windows = Windows::read(&self.places.windows, Some(&own));
+        self.keys = keys_by(&self.windows);
         if other {
             self.hang(cx);
         }
-        // The volume is among the files.
+        // The person's own launchers and the volume are among the files.
+        self.look_at_own(cx);
         cx.run_next(DeskCommand::Look);
         self.wait_on_settings();
     }
@@ -989,7 +1124,7 @@ impl Model for Desk {
                 }
             }
             DeskCommand::Told(event) => self.told(event, cx),
-            DeskCommand::Apps(Ok(list)) => self.listed(&list, cx),
+            DeskCommand::Apps(Ok(list)) => self.listed(list, cx),
             DeskCommand::Apps(Err(why)) => log::say(&why),
             DeskCommand::Icons(made) => {
                 self.icons.made(&made);
@@ -1044,6 +1179,7 @@ impl Model for Desk {
                 self.remove(bundle, everyones, data, cx);
             }
             DeskCommand::Removed(bundle, done) => self.removed(bundle, done, cx),
+            DeskCommand::Own(command) => self.own_command(command, cx),
             DeskCommand::Done(done) => {
                 if let Err(why) = done {
                     self.refused(why);
@@ -1052,6 +1188,11 @@ impl Model for Desk {
             DeskCommand::Read => self.read(),
             DeskCommand::DarkTheme => {
                 let (home, dark) = (self.places.home.clone(), !self.dark());
+                if self.windows.is_fixed("look.theme") {
+                    let file = self.places.windows.display().to_string();
+                    self.refused(t!("setting-fixed", name = "look.theme", file = file));
+                    return;
+                }
                 cx.spawn_blocking(
                     move || set_dark(&home, dark).map_err(Text::from),
                     DeskCommand::Done,
@@ -1105,7 +1246,9 @@ fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, Scheme)>) -> Vec<H
         let drawn = painter.paint(&shown, scheme);
         log_all(drawn.said);
         let picture = shared(&shown, &drawn.pixels).map_err(|why| why.to_string());
-        Hung { screen, shown, scheme, picture }
+        let size = (shown.screen.width, shown.screen.height);
+        let strips = Strips::of(&drawn.pixels, size, shown.screen.scale);
+        Hung { screen, shown, scheme, picture, strips }
     };
     wanted.into_iter().map(paint).collect()
 }
@@ -1134,10 +1277,13 @@ mod tests {
         let places = Places {
             home: home.to_owned(),
             settings: nowhere.clone(),
+            windows: nowhere.clone(),
             launchers: nowhere.clone(),
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
-            sessiond: nowhere,
+            sessiond: nowhere.clone(),
+            programs: Vec::new(),
+            commands: nowhere,
         };
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };

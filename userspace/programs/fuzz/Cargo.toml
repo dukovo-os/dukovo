@@ -7,7 +7,7 @@
 # Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
 # 0692), of what actionsd(8) reads from apps and clients and writes for
 # the window server (ADRs 1048 and 1098), and of the desktop's settings
-# file (ADR 1207) and launchers (ADR 1203), run by `./ob test fuzz` with cargo-fuzz on the pinned
+# file (ADR 1207), launchers (ADR 1203) and own launchers, run by `./ob test fuzz` with cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
 # their own, apart from the programs' for Radix and from their host builds.
 
@@ -262,6 +262,13 @@ bench = false
 [[bin]]
 name = "launchers"
 path = "fuzz_targets/launchers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "own-launcher"
+path = "fuzz_targets/own-launcher.rs"
 test = false
 doc = false
 bench = false

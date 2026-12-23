@@ -10,11 +10,16 @@ use super::{beside, shown};
 
 pub struct Sliders {
     level: u32,
+    /// The size that the slider with a mark sets.
+    size: u32,
 }
+
+/// The size the marked slider is built with.
+const BUILT: u32 = 40;
 
 impl Default for Sliders {
     fn default() -> Sliders {
-        Sliders { level: 40 }
+        Sliders { level: 40, size: BUILT }
     }
 }
 
@@ -22,6 +27,8 @@ impl Default for Sliders {
 pub enum SlidersCommand {
     /// Sets the level the slider, meter and bar show.
     Level(u32),
+    /// Sets the size, which has a mark where it is built.
+    Size(u32),
     /// Shows an unavailable slider.
     Locked(u32),
 }
@@ -35,6 +42,20 @@ impl Component for Sliders {
                 t!("caption-slider"),
                 slider(self.level, SlidersCommand::Level).range(0..=100),
                 slider(50, SlidersCommand::Locked).range(0..=100),
+            ),
+            shown(
+                t!("caption-marked"),
+                slider(self.size, SlidersCommand::Size)
+                    .range(28..=72)
+                    .step(2)
+                    .page(10)
+                    .mark(BUILT)
+                    .ends(t!("sliders-small"), t!("sliders-large"))
+                    .said(|size| if size == BUILT {
+                        t!("sliders-built", size = size)
+                    } else {
+                        dukui::format::number(size)
+                    })
             ),
             shown(
                 t!("caption-meter"),
@@ -59,6 +80,7 @@ impl Component for Sliders {
     fn run(&mut self, command: SlidersCommand, _cx: &mut Cx<Sliders>) {
         match command {
             SlidersCommand::Level(level) => self.level = level,
+            SlidersCommand::Size(size) => self.size = size,
             SlidersCommand::Locked(_) => {}
         }
     }

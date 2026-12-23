@@ -17,7 +17,7 @@ use settings_file::desktop::SuperMenu as Settings;
 use window_protocols::shell::How;
 
 use crate::apps::Apps;
-use crate::search::{Hit, Results, Target};
+use crate::search::{Action, Hit, Results, Target};
 use crate::session::Ask;
 use crate::text::Language;
 use crate::usage::Usage;
@@ -475,6 +475,8 @@ pub enum Outcome {
     Act(usize),
     /// Turn the dark theme on or off.
     DarkTheme,
+    /// Open the Run box.
+    Run,
     /// Copy a sum's result.
     Copy(String),
     /// Ask the session.
@@ -951,7 +953,8 @@ fn hit(hit: &Hit, key: Key) -> Outcome {
         Target::Task { app, task } => open(app, Some(task), key),
         Target::Window(window) => Outcome::Show(*window),
         Target::Sum(value) => Outcome::Copy(value.clone()),
-        // The one action that is not the session's is the dark theme.
+        Target::Action(Action::Run) => Outcome::Run,
+        // The one action more that is not the session's is the dark theme.
         Target::Action(action) => Ask::of(*action).map_or(Outcome::DarkTheme, Outcome::Session),
     }
 }

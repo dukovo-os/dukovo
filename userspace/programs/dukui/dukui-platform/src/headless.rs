@@ -52,7 +52,7 @@ use crate::access::{Listener, WHOLE_MOST};
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelManner, PanelPlace, ShellRequest};
 use crate::{
     Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
     Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
@@ -99,6 +99,8 @@ struct Screenless {
     before_full: Option<Size>,
     /// The scale a panel was last told, its screen's.
     scale: f64,
+    /// How a panel is.
+    manner: PanelManner,
     limits: Limits,
     above: bool,
     hints: Hints,
@@ -736,6 +738,7 @@ impl Platform for Headless {
             size: options.size,
             before_full: None,
             scale: self.scale,
+            manner: PanelManner::default(),
             limits: options.limits,
             above: options.above,
             hints: options.hints,
@@ -976,6 +979,10 @@ impl Platform for Headless {
 
     fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
         self.move_panel(window, place)
+    }
+
+    fn set_manner(&mut self, window: WindowId, manner: PanelManner) -> Result<(), PlatformError> {
+        self.manner_is(window, manner)
     }
 
     fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {

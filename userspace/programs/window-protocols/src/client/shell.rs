@@ -130,6 +130,19 @@ pub struct Shell {
     heard: Arc<Heard<Told>>,
 }
 
+/// A command of the person's own to start.
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    /// The sealed memory file that holds it.
+    pub command: BorrowedFd<'a>,
+    /// The ID of the person's own launcher its window belongs to, or empty.
+    pub launcher: &'a str,
+    /// Whether it runs in a terminal that stays once it ended.
+    pub terminal: bool,
+    /// Whose it is.
+    pub how: How,
+}
+
 /// Where a surface lies, as its next commit has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lies {
@@ -288,6 +301,28 @@ impl Shell {
         self.send(manager::LAUNCH, args)
     }
 
+    /// Has `run`, a command of the person's own, started for the person's
+    /// `serial`. What [`Shell::told`] says of it carries `token`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the launcher's ID is over [`ID_MOST`] bytes,
+    /// and [`NotSent::Gone`] when the connection is gone.
+    pub fn run(&self, token: u32, run: Run<'_>, serial: u32) -> Result<(), NotSent> {
+        if run.launcher.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [
+            Argument::Uint(token),
+            Argument::Fd(run.command.as_raw_fd()),
+            text(run.launcher),
+            Argument::Uint(u32::from(run.terminal)),
+            Argument::Uint(run.how as u32),
+            Argument::Uint(serial),
+        ];
+        self.send(manager::RUN, args)
+    }
+
     /// Answers [`Told::Ping`].
     ///
     /// # Errors
@@ -399,6 +434,17 @@ impl Surface {
         self.send(surface::SET_KEYBOARD, [Argument::Uint(keyboard as u32)])?;
         self.send(surface::SET_BACKDROP, [Argument::Uint(backdrop as u32)])?;
         self.send(surface::SET_DISMISS, [Argument::Uint(u32::from(dismiss))])
+    }
+
+    /// Says from its next commit how much of its glass's blur there is, in
+    /// thousandths, and whether it slides away while nobody needs it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn manner(&self, blur: u32, hides: bool) -> Result<(), NotSent> {
+        self.send(surface::SET_BLUR, [Argument::Uint(blur)])?;
+        self.send(surface::SET_AUTO_HIDE, [Argument::Uint(u32::from(hides))])
     }
 
     /// Has the keyboard, for the input event of `serial`.

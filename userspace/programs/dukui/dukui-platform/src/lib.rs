@@ -61,7 +61,7 @@ pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
 pub use present::{Canvas, Commit, Held, Presenter};
-use shell::{Panel, PanelPlace, ShellEvent, ShellRequest};
+use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -1162,6 +1162,15 @@ pub trait Platform {
     ///
     /// When the window is not open, or is no panel.
     fn place_panel(&mut self, _window: WindowId, _place: PanelPlace) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
+    }
+
+    /// Has the panel `window` be as `manner` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::place_panel`].
+    fn set_manner(&mut self, _window: WindowId, _manner: PanelManner) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
     }
 

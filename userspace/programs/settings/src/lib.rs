@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Settings (settings(1)): the window in which a person changes what the
+//! desktop and the window server do, which desktop.json(5) and
+//! windowd.json(5) hold.
+//!
+//! - [`pages`] is the one table of the pages. A page is a file there: a
+//!   list of rows, each bound to a key.
+//! - [`rows`] are the rows: a switch, boxes to tick, a choice, a slider,
+//!   or an element of the page's own.
+//! - [`store`] has the settings, shows a change at once and writes it, and
+//!   follows the files.
+//! - [`key`] names the settings and the files they are in.
+//! - [`window`] is the frame around the pages: the tree, the path, the
+//!   search and the line at the foot.
+//! - [`search`] is what finds a page or a row.
+
+#![forbid(unsafe_code)]
+
+pub mod change;
+pub mod key;
+pub mod last;
+mod look;
+pub mod pages;
+pub mod rows;
+pub mod search;
+pub mod store;
+pub mod window;
+
+use dukui::App;
+use dukui::prelude::{Opened, Shared};
+
+use key::Files;
+use last::Last;
+use pages::{PAGES, Page};
+use store::Store;
+use window::{Frame, WindowCommand};
+
+/// The app's ID.
+pub const ID: &str = "org.dukovo.settings";
+
+/// The app, on the settings of `files`, which it follows if `follows`. It
+/// has one window: started again with a page, that window goes to it.
+#[must_use]
+pub fn app(files: Files, follows: bool) -> App {
+    App::new(ID)
+        .stored::<Last>()
+        .model_with(move || Store::new(files, follows))
+        .window(|| Frame::window(Shared::of_app(), Shared::of_app()))
+        .single_window()
+        .on_open(|opened| WindowCommand::Opened(page_of(&opened)))
+}
+
+/// The page that a command line names, which DukUI gives as the file it
+/// would be.
+fn page_of(opened: &Opened) -> Option<&'static str> {
+    let name = opened.files().first()?.name();
+    Page::named(&name).map(|page| page.id)
+}
+
+/// Each page's ID with its title, a line each, for `settings --list`.
+#[must_use]
+pub fn listed() -> String {
+    let wide = PAGES.iter().map(|page| page.id.len()).max().unwrap_or(0);
+    let line = |page: &Page| format!("{:wide$}  {}\n", page.id, (page.title)().in_english());
+    PAGES.iter().map(line).collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

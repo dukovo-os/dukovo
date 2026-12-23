@@ -27,6 +27,8 @@ session - the graphical session: show its state, lock it, switch people, sign ou
 
 *session follow*
 
+*session reader* [*on*|*off*]
+
 *session guest* *on*|*off* [*--now*]
 
 *session settings* [*--json*]
@@ -99,6 +101,14 @@ _/system/live/authd/socket_, which keeps the guest's account.
 	and then exits with a failure. At most 8 follow at once. System
 	services that mute or hold the sessions behind use the same lines
 	(ADR 1130).
+
+*session reader* [*on*|*off*]
+	Says whether the screen reader is on, or turns it on or off for who
+	is at the screen, without a password: it starts or stops speaking
+	and stays so, also at the sign-in and lock screens, whose
+	accessibility menu has the same switch (*sessiond*(8)). Only root and
+	a program in the session in front may. *reader*(1) sets whether it
+	starts with the computer, its voice and its rate.
 
 *session guest on*
 	Root only. Turns the guest on (ADR 1126): the sign-in screen offers

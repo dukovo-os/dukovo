@@ -43,13 +43,16 @@ pub(super) fn has_menu(hit: &Hit) -> bool {
 
 /// The icon of what the session does, or the desktop.
 fn icon_of_action(action: crate::search::Action) -> &'static str {
-    use crate::search::Action::{DarkTheme, Lock, Restart, ShutDown, SignOut, Sleep, SwitchUser};
+    use crate::search::Action::{
+        DarkTheme, Lock, Restart, Run, ShutDown, SignOut, Sleep, SwitchUser,
+    };
     match action {
         Lock => "lock",
         SwitchUser => "system-users",
         SignOut => "go-next",
         Restart => "view-refresh",
         DarkTheme => "paint",
+        Run => "terminal",
         Sleep | ShutDown => "computer",
     }
 }

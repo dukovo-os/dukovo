@@ -8,10 +8,10 @@
 
 use std::cell::RefCell;
 
-use super::{nav_item, nav_pane, nav_section};
+use super::{NavItem, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
-use crate::layout::Length;
+use crate::layout::{Length, scroll};
 use crate::testing::TestApp;
 use crate::window_tree::env::Direction;
 use crate::{
@@ -72,6 +72,32 @@ pub(super) enum Kind {
     Pages,
     /// Files: a folder with folders inside it, and one beside it.
     Folders,
+    /// Settings: two groups of pages and a page beside them.
+    Groups,
+    /// The same in a scroll that is this high.
+    Scrolled(f64),
+}
+
+/// The groups of pages of `Kind::Groups`.
+fn groups() -> [NavItem<Spot>; 3] {
+    let page = |name: &'static str, spot| nav_item("go-home", Text::verbatim(name), spot);
+    [
+        nav_group(
+            "computer",
+            Text::verbatim("System"),
+            [page("Network", Spot::Network), page("Display", Spot::Display)],
+        ),
+        nav_group(
+            "folder",
+            Text::verbatim("Library"),
+            [
+                page("Documents", Spot::Documents),
+                page("Projects", Spot::Projects),
+                page("Reports", Spot::Reports),
+            ],
+        ),
+        page("Music", Spot::Music),
+    ]
 }
 
 pub(super) struct Window {
@@ -110,6 +136,10 @@ impl Component for Window {
                     nav_item("go-home", Text::verbatim("Music"), Spot::Music),
                 ],
             ),
+            Kind::Groups => nav_pane(&self.place, Cmd::Go, groups()),
+            Kind::Scrolled(height) => {
+                scroll(nav_pane_within(height, &self.place, Cmd::Go, groups())).into_element()
+            }
         };
         row![pane.width(Length::Fixed(176.0)), text(Text::verbatim("Content"))].into_element()
     }
@@ -418,4 +448,78 @@ fn a_list_that_becomes_a_tree_makes_room_for_the_chevrons() {
     app.settle();
     app.expect(Role::TreeItem, "Music");
     assert!(width(&mut app, Role::TreeItem) > listed, "the rows are as wide as before");
+}
+
+#[test]
+fn a_page_reads_its_place_in_its_group() {
+    let mut app = app_of(Kind::Groups, Spot::Projects);
+    app.resize(320, 260);
+    let page = app.find(Role::TreeItem, "Projects");
+    assert_eq!(page.description(), "page 2 of 3 in Library");
+    assert!(page.is_selected());
+    assert_eq!(app.find(Role::TreeItem, "Music").description(), "");
+}
+
+#[test]
+fn every_group_is_open_while_the_whole_tree_fits_and_else_the_one_of_the_page_shown() {
+    let mut app = app_of(Kind::Groups, Spot::Projects);
+    app.resize(320, 260);
+    app.expect(Role::TreeItem, "Network");
+    app.resize(320, 180);
+    app.expect_none(Role::TreeItem, "Network");
+    app.expect(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn a_pane_in_a_scroll_goes_by_the_height_it_is_told() {
+    let mut app = app_of(Kind::Scrolled(180.0), Spot::Network);
+    app.resize(320, 180);
+    app.expect(Role::TreeItem, "Display");
+    app.expect_none(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn a_press_opens_and_closes_a_group_and_it_stays_so() {
+    let mut app = app_of(Kind::Groups, Spot::Projects);
+    app.resize(320, 260);
+    app.click(Role::TreeItem, "System");
+    app.expect_none(Role::TreeItem, "Network");
+    app.click(Role::TreeItem, "Music");
+    app.expect_none(Role::TreeItem, "Network");
+    app.click(Role::TreeItem, "System");
+    app.resize(320, 180);
+    app.expect(Role::TreeItem, "Network");
+    app.expect_none(Role::TreeItem, "Reports");
+    assert_eq!(ran(), [Cmd::Go(Spot::Music)], "a group shows no page");
+}
+
+#[test]
+fn the_group_of_the_page_shown_does_not_close() {
+    let mut app = app_of(Kind::Groups, Spot::Projects);
+    app.resize(320, 260);
+    app.click(Role::TreeItem, "Library");
+    app.expect(Role::TreeItem, "Reports");
+    app.click(Role::TreeItem, "Music");
+    app.click(Role::TreeItem, "Library");
+    app.expect_none(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn right_and_left_open_and_close_a_group_and_enter_shows_a_page() {
+    let mut app = app_of(Kind::Groups, Spot::Music);
+    app.resize(320, 260);
+    app.press("Tab");
+    app.press("Home");
+    assert_eq!(focused(&mut app).as_deref(), Some("System"));
+    app.press("Left");
+    app.expect_none(Role::TreeItem, "Network");
+    app.press("Right");
+    app.press("Right");
+    assert_eq!(focused(&mut app).as_deref(), Some("Network"));
+    app.press("Enter");
+    assert_eq!(ran(), [Cmd::Go(Spot::Network)]);
+    app.press("Left");
+    assert_eq!(focused(&mut app).as_deref(), Some("System"));
+    app.press("Enter");
+    app.expect(Role::TreeItem, "Network");
 }

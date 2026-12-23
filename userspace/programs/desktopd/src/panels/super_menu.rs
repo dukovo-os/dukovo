@@ -14,12 +14,13 @@ mod results;
 
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
-use dukui::shell::{Panel, PanelPlace, ScreenId, edge};
+use dukui::shell::{Panel, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, icon};
 
+use super::lay::Over;
 use super::{
-    BAR, Dragged, EDGE, acts, beside, drags, lines, over, own_picture, points, portrait, takes,
+    Dragged, EDGE, acts, beside, drags, lay, lines, over, own_picture, points, portrait, takes,
 };
 use crate::desk::{Desk, DeskCommand, Open, from_seconds};
 use crate::icons::Side;
@@ -160,7 +161,7 @@ fn on(
         At::All => menu.show_all(),
         At::Details(id) => menu.details(id),
     }
-    let place = place(menu.size());
+    let place = place(&held, screen, menu.size());
     let mut shown = SuperMenu {
         desk: desk.clone(),
         screen,
@@ -191,22 +192,18 @@ pub(super) fn open<T: Component>(at: &At, screen: ScreenId, desk: &Shared<Desk>,
 fn size_on(desk: &Desk, screen: ScreenId) -> Sizes {
     let text = system::accessibility().text_size();
     let within = |length: f64| (length / text).max(0.0) as u32;
-    let whole = desk.screen(screen).map_or((0.0, 0.0), |screen| {
-        (f64::from(screen.size.width), f64::from(screen.size.height) - BAR)
+    let bar = lay::covered(desk, screen);
+    let (wide, high) = if desk.settings().taskbar.edge.is_side() { (bar, 0) } else { (0, bar) };
+    let whole = desk.screen(screen).map_or((0, 0), |screen| {
+        (screen.size.width.saturating_sub(wide), screen.size.height.saturating_sub(high))
     });
-    size(within(whole.0), within(whole.1))
+    size(within(f64::from(whole.0)), within(f64::from(whole.1)))
 }
 
-/// In the corner over the Super button. The window server lays it in what
-/// the taskbar leaves, so that its margins count from there.
-fn place(size: Sizes) -> PanelPlace {
-    let margin = points(f64::from(MARGIN)) as i32;
-    PanelPlace {
-        size: (points(f64::from(size.width)), points(f64::from(size.height))),
-        edges: edge::LEFT | edge::BOTTOM,
-        margin: [0, 0, margin, margin],
-        reserve: 0,
-    }
+/// Beside the Super button.
+fn place(desk: &Desk, screen: ScreenId, size: Sizes) -> PanelPlace {
+    let size = (points(f64::from(size.width)), points(f64::from(size.height)));
+    lay::place(desk, screen, Over::Orb, size, MARGIN)
 }
 
 /// The lines of `entries` one after the other, without those in submenus.
@@ -363,7 +360,7 @@ impl SuperMenu {
             .opens(false)
             .holds([inside.spacing(0.0).align(Align::Center)])
             .height(Length::Fixed(NAME))
-            .context_menu(self.menu_of(menus::account()))
+            .context_menu(self.menu_of(menus::keyed(menus::account(), desk.keys())))
             .id(Item::Name);
         if narrow { plate } else { plate.width(Length::Fill) }
     }
@@ -446,7 +443,8 @@ impl SuperMenu {
         .align(Align::Center)
         .width(Length::Fill)
         .height(Length::Fill);
-        let empty = self.menu_of(menus::empty_part(self.desk.get().settings()));
+        let desk = self.desk.get();
+        let empty = self.menu_of(menus::empty_part(desk.settings(), desk.rules()));
         let panel =
             panel.width(Length::Fill).height(Length::Fill).context_menu(empty).id(Part::Empty);
         let sheet = col![
@@ -482,6 +480,7 @@ impl SuperMenu {
             Outcome::DarkTheme => {
                 cx.send(&desk, DeskCommand::DarkTheme);
             }
+            Outcome::Run => acts::act(Action::Run, self.screen, &desk, cx),
             Outcome::Copy(sum) => {
                 cx.copy(ClipboardData::text(sum));
                 cx.announce(t!("copied"));
@@ -677,7 +676,7 @@ impl Component for SuperMenu {
             .width(Length::Fill)
             .height(Length::Fill)
             .offer(SuperCommand::Close)
-            .panel_place(place(size))
+            .panel_place(place(&self.desk.get(), self.screen, size))
     }
 
     fn run(&mut self, command: SuperCommand, cx: &mut Cx<SuperMenu>) {

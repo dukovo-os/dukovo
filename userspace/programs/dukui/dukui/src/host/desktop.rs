@@ -11,7 +11,8 @@
 //! app's log.
 
 use dukui_platform::shell::{
-    LENGTH_MOST, Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellLook, ShellRequest, edge,
+    LENGTH_MOST, Panel, PanelManner, PanelPlace, Screen, ScreenId, ShellEvent, ShellLook,
+    ShellRequest, edge,
 };
 use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
@@ -45,6 +46,8 @@ pub(super) struct Placed {
     pub(super) panel: Panel,
     /// Where it was last told to lie.
     told: PanelPlace,
+    /// How it was last told to be.
+    manner: PanelManner,
 }
 
 impl Placed {
@@ -56,7 +59,7 @@ impl Placed {
         } else {
             panel.place
         };
-        Placed { panel, told }
+        Placed { panel, told, manner: PanelManner::default() }
     }
 
     /// The panel, where it lies first.
@@ -211,6 +214,21 @@ impl WindowHost {
         self.tree.note_said(words.clone(), Politeness::Polite);
         if let Err(error) = app.platform.ask_shell(&ShellRequest::Say(words), false) {
             log::info(format_args!("the screen reader does not hear a panel: {error}"));
+        }
+    }
+
+    /// Has the window, if it is a panel, be how its view says.
+    pub(super) fn tell_manner<P: Platform>(&mut self, app: &mut Common<P>) {
+        let Some(placed) = &mut self.panel else { return };
+        let manner = self.mods.manner.unwrap_or_default();
+        if placed.manner == manner {
+            return;
+        }
+        match app.platform.set_manner(self.id, manner) {
+            Ok(()) => placed.manner = manner,
+            Err(error) => {
+                log::info(format_args!("{} is not as it is to be: {error}", placed.panel.name));
+            }
         }
     }
 

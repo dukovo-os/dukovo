@@ -182,9 +182,11 @@ dukui-format-date-medium = { DATETIME($when, dateStyle: "medium", timeZone: "UTC
 dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
 dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }
 dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
+dukui-format-time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
 dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
+dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
 dukui-format-list = { LIST($items) }
 
 # How long ago or from now an instant is (section 14.3).
@@ -480,6 +482,10 @@ dukui-bar-customize-down-entry = Move { $entry } down
 
 # Breadcrumbs (section 12): the name of the region the screen reader moves
 # to, and of the button that holds the folded part of a path.
+
+# What the reader says after the name of a page in a list whose pages are
+# in groups, as the one of Settings: "Taskbar, page 3 of 5 in Personalize".
+dukui-nav-page = page { $place } of { $count } in { $group }
 
 dukui-breadcrumb = Path
 dukui-breadcrumb-folded = Earlier places

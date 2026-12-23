@@ -1864,6 +1864,29 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             b"screen-program\x00412\0person\0logs\0boot\0".to_vec(),
         ),
         (
+            Request::ScreenRun {
+                number: 412,
+                shown: true,
+                terminal: false,
+                administrator: false,
+                folder: String::new(),
+                words: vec!["./backup photos.sh".into(), String::new(), "--password=pw".into()],
+            },
+            b"screen-run\x00412\0shown\0window\0person\0\0./backup photos.sh\0\0--password=pw\0".to_vec(),
+        ),
+        (
+            Request::ScreenRun {
+                number: 412,
+                shown: false,
+                terminal: true,
+                administrator: true,
+                folder: "/users/ana/scripts".into(),
+                words: vec!["network".into(), "show".into()],
+            },
+            b"screen-run\x00412\0quiet\0terminal\0administrator\0/users/ana/scripts\0network\0show\0"
+                .to_vec(),
+        ),
+        (
             Request::RunApp {
                 id: "org.example.notes".into(),
                 display: b"/system/live/authd/screens/412/wayland-0".to_vec(),
@@ -1905,6 +1928,8 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
     for malformed in [
         b"screen-new-password\0\0new pw\0".as_slice(),
         b"screen-ready\0-1\0",
+        b"screen-run\x00412\0shown\0window\0person\0",
+        b"screen-run\x00412\0shown\0window\0root\0\0vi\0",
         b"end-screen-session\x00412\0maybe\0",
         b"screen-sessions\x00412,,x\0",
     ] {
