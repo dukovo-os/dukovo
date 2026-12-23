@@ -22,6 +22,7 @@
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Blake2b512, Digest};
 use ed25519_compact::{KeyPair, Seed};
+use zeroize::Zeroizing;
 
 use crate::base64;
 
@@ -130,7 +131,8 @@ impl PublicKey {
     }
 }
 
-/// A secret key, with its public half.
+/// A secret key, with its public half. Its bytes are wiped from memory when
+/// it goes, and so is what a file of it is made and read with.
 #[derive(Clone)]
 pub struct SecretKey {
     /// The key's ID, which its signatures name.
@@ -158,8 +160,8 @@ impl SecretKey {
     /// A new key from 40 random bytes: 8 for its ID and 32 for its seed.
     pub fn generate(random: &[u8; 40]) -> Result<SecretKey, String> {
         let id = KeyId(random[..8].try_into().unwrap_or_default());
-        let seed: [u8; 32] = random[8..].try_into().unwrap_or_default();
-        let pair = KeyPair::try_from_seed(Seed::new(seed))
+        let seed = Zeroizing::new(random[8..].try_into().unwrap_or_default());
+        let pair = KeyPair::try_from_seed(Seed::new(*seed))
             .map_err(|_| "the random source gave only zeros".to_string())?;
         Ok(SecretKey { id, pair })
     }
@@ -228,9 +230,9 @@ impl SecretKey {
         }
         let pair = KeyPair::from_slice(secret).map_err(|_| "the key file is damaged")?;
         // The public half is in the file too: it must be the seed's.
-        let seed: [u8; 32] = secret[..32].try_into().unwrap_or_default();
+        let seed = Zeroizing::new(secret[..32].try_into().unwrap_or_default());
         let made =
-            KeyPair::try_from_seed(Seed::new(seed)).map_err(|_| "the key file is damaged")?;
+            KeyPair::try_from_seed(Seed::new(*seed)).map_err(|_| "the key file is damaged")?;
         if made.pk != pair.pk {
             return Err("the key file is damaged: its two halves do not match".into());
         }
@@ -239,7 +241,7 @@ impl SecretKey {
 
     /// The secret key file, without a password, as `minisign -GW` writes
     /// it; `salt` is random, as minisign's, though nothing uses it.
-    pub fn file(&self, comment: &str, salt: &[u8; 32]) -> String {
+    pub fn file(&self, comment: &str, salt: &[u8; 32]) -> Zeroizing<String> {
         let bytes = self.bytes(*b"\0\0", salt, OPSLIMIT, MEMLIMIT);
         key_text(comment, &bytes)
     }
@@ -265,12 +267,19 @@ impl SecretKey {
     ) -> Result<String, String> {
         let mut bytes = self.bytes(*b"Sc", salt, opslimit, memlimit);
         hide(&mut bytes[HIDDEN], password, salt, opslimit, memlimit)?;
-        Ok(key_text(comment, &bytes))
+        Ok(key_text(comment, &bytes).to_string())
     }
 
     /// The bytes of the file, not yet hidden.
-    fn bytes(&self, kdf: [u8; 2], salt: &[u8; 32], opslimit: u64, memlimit: u64) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(158);
+    fn bytes(
+        &self,
+        kdf: [u8; 2],
+        salt: &[u8; 32],
+        opslimit: u64,
+        memlimit: u64,
+    ) -> Zeroizing<Vec<u8>> {
+        // As many as it takes, so that none stay behind where it grew from.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(HIDDEN.end));
         bytes.extend_from_slice(b"Ed");
         bytes.extend_from_slice(&kdf);
         bytes.extend_from_slice(b"B2");
@@ -302,20 +311,29 @@ impl SecretKey {
 }
 
 /// The 158 bytes of a secret key file's second line.
-fn secret_bytes(text: &str) -> Result<Vec<u8>, String> {
+fn secret_bytes(text: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut lines = text.lines();
     let line = match lines.next() {
         Some(first) if first.starts_with(UNTRUSTED) => lines.next().unwrap_or_default(),
         _ => return Err("not a minisign secret key file".into()),
     };
     base64::decode(line.trim())
-        .filter(|b| b.len() == 158 && b.starts_with(b"Ed") && &b[4..6] == b"B2")
+        .map(Zeroizing::new)
+        .filter(|b| b.len() == HIDDEN.end && b.starts_with(b"Ed") && &b[4..6] == b"B2")
         .ok_or_else(|| "not a minisign secret key file".into())
 }
 
 /// The secret key file of `bytes`.
-fn key_text(comment: &str, bytes: &[u8]) -> String {
-    format!("{UNTRUSTED}{}\n{}\n", one_line(comment, COMMENT_MAX), base64::encode(bytes))
+fn key_text(comment: &str, bytes: &[u8]) -> Zeroizing<String> {
+    let comment = one_line(comment, COMMENT_MAX);
+    let key = Zeroizing::new(base64::encode(bytes));
+    // The two line ends are the 2, so that it does not grow either.
+    let length = UNTRUSTED.len() + comment.len() + key.len() + 2;
+    let mut text = Zeroizing::new(String::with_capacity(length));
+    for part in [UNTRUSTED, &comment, "\n", &key, "\n"] {
+        text.push_str(part);
+    }
+    text
 }
 
 /// XORs `hidden` with what scrypt makes of `password` under these limits,
@@ -329,9 +347,9 @@ fn hide(
 ) -> Result<(), String> {
     let (log_n, p) = scrypt_parameters(opslimit, memlimit)?;
     let params = scrypt::Params::new(log_n, 8, p, 32).map_err(|why| why.to_string())?;
-    let mut stream = vec![0; hidden.len()];
+    let mut stream = Zeroizing::new(vec![0; hidden.len()]);
     scrypt::scrypt(password, salt, &params, &mut stream).map_err(|why| why.to_string())?;
-    hidden.iter_mut().zip(&stream).for_each(|(byte, key)| *byte ^= key);
+    hidden.iter_mut().zip(stream.iter()).for_each(|(byte, key)| *byte ^= key);
     Ok(())
 }
 
@@ -468,6 +486,7 @@ mod tests {
         assert!(public.file().starts_with("untrusted comment: minisign public key "));
         assert_eq!(public.id.to_string().len(), 16);
         let file = secret.file("Dukovo developer key", &[9; 32]);
+        assert_eq!(file.capacity(), file.len(), "no copy of it is left where it grew from");
         let read = SecretKey::read(&file).unwrap();
         assert_eq!(read.public(), public);
         assert_eq!(read.id, secret.id);

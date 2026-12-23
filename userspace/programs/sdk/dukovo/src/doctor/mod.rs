@@ -15,19 +15,22 @@ mod computer;
 
 use std::path::{Path, PathBuf};
 
+use app_build::bundle::Bundle;
 use app_build::kit::Kit;
 use app_build::{Error, Result};
+use sdk_index::Number;
 use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
+use crate::packages;
 use crate::permissions;
 use crate::say::{Say, Tone, shown_path, wrap};
 use crate::times;
 use crate::work;
 
-use checks::{DeveloperKey, Row, Sdk, State};
+use checks::{DeveloperKey, News, Row, Sdk, State};
 use computer::{Computer, System, ThisComputer};
 
 /// The characters of the key's public half that its row shows.
@@ -55,8 +58,10 @@ const STATE_COLUMN: usize = 9;
 /// The column a row's text starts in: two spaces, the state and the name.
 const TEXT_COLUMN: usize = 2 + STATE_COLUMN + NAME_COLUMN;
 
-/// The width of a row's text, which keeps a line well inside 80 columns.
+/// The width of a row's text, which keeps a line well inside 80 columns,
+/// and the least it is given where the terminal is narrower.
 const TEXT_WIDTH: usize = 49;
+const TEXT_LEAST: usize = 20;
 
 /// An app's folder holds fewer files than this, its `target` aside, so a
 /// walk of it ends here.
@@ -69,8 +74,8 @@ const FILES_MEASURED_MOST: usize = 500_000;
 struct App {
     /// Its folder, as a person writes it.
     folder: String,
-    /// The permissions it asks for, or why `bundle.toml` cannot be read.
-    asks: std::result::Result<Vec<String>, String>,
+    /// The permissions it asks for, or what is wrong with `bundle.toml`.
+    asks: Result<Vec<String>>,
     /// Whether it has C code of its own.
     has_c: bool,
 }
@@ -81,6 +86,8 @@ struct Found {
     /// The number of the SDK the app is built with.
     number: String,
     sdk: Sdk,
+    /// The SDKs there are, oldest first, when the index could be read.
+    offered: Option<Vec<Number>>,
     /// The room left where the SDK is kept.
     free: Option<u64>,
     /// What the SDKs take.
@@ -89,6 +96,13 @@ struct Found {
     machine_bytes: u64,
     key: Option<DeveloperKey>,
     app: Option<App>,
+}
+
+impl Found {
+    /// How the SDK stands beside those there are.
+    fn news(&self) -> Option<News> {
+        News::of(self.number.parse().ok()?, self.offered.as_deref()?)
+    }
 }
 
 /// The rows under one heading.
@@ -104,12 +118,6 @@ fn developer_key(env: &Env) -> Result<Option<DeveloperKey>> {
     let groups: Vec<String> = public.chunks(4).map(|group| group.iter().collect()).collect();
     let copied = key.copied_on().map(|when| times::day(times::seconds(when)));
     Ok(Some(DeveloperKey { shown: groups.join(" "), copied }))
-}
-
-/// The number of the SDK of this release of `dukovo`, `1.1`.
-fn own_sdk() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    version.split(['.', '-']).take(2).collect::<Vec<_>>().join(".")
 }
 
 /// The bytes of the files below `folder`, links not followed, and of those
@@ -166,22 +174,21 @@ fn there(folder: &Path) -> PathBuf {
 
 fn find(env: &Env, computer: &dyn Computer) -> Result<Found> {
     let home = std::env::home_dir();
-    let mut number = own_sdk();
+    // What an app is built with counts there, and elsewhere what a new one
+    // would be.
+    let mut number = packages::chosen(env)?;
     let app = work::app_folder(env).ok().map(|folder| {
-        let document = permissions::read_bundle(&folder);
-        if let Some(wanted) =
-            document.as_ref().ok().and_then(|document| permissions::text_of(document, "sdk"))
-            && wanted.chars().all(|c| c.is_ascii_digit() || c == '.')
-        {
-            number = wanted;
+        // It is a folder's name below, so nothing but a number is taken.
+        let wanted = permissions::read_bundle(&folder)
+            .ok()
+            .and_then(|document| permissions::text_of(&document, "sdk"))
+            .and_then(|sdk| sdk.parse::<Number>().ok());
+        if let Some(wanted) = wanted {
+            number = wanted.to_string();
         }
         App {
             folder: shown_path(&folder, home.as_deref()),
-            asks: document
-                .map(|document| {
-                    permissions::asked(&document).into_iter().map(|asked| asked.name).collect()
-                })
-                .map_err(|why| why.message),
+            asks: Bundle::read(&folder).map(|bundle| bundle.permissions.into_keys().collect()),
             has_c: has_c(&folder),
         }
     });
@@ -201,6 +208,7 @@ fn find(env: &Env, computer: &dyn Computer) -> Result<Found> {
     Ok(Found {
         number,
         sdk,
+        offered: packages::offered(env),
         free: checks::free_room(computer, &there(&env.home.sdks())),
         sdk_bytes,
         machine_bytes: images.saturating_add(machines),
@@ -216,7 +224,9 @@ fn sections(computer: &dyn Computer, found: &Found) -> Vec<Section> {
         Sdk::Missing | Sdk::Broken(_) => None,
     };
     let has_c = found.app.as_ref().is_some_and(|app| app.has_c);
-    let mut rows = vec![checks::rust(computer, nightly), checks::sdk(&found.number, &found.sdk)];
+    let news = found.news();
+    let mut rows =
+        vec![checks::rust(computer, nightly), checks::sdk(&found.number, &found.sdk, news)];
     // Dukovo runs apps itself and needs no test machine.
     if computer.system() != System::Dukovo {
         rows.push(checks::qemu(computer));
@@ -247,6 +257,10 @@ fn short(say: Say, computer: &dyn Computer, found: &Found) -> String {
     if let Some(app) = &found.app {
         text.push_str(&format!("\n{good}  {}", app.folder));
     }
+    if let Some(News::Newer(newer)) = found.news() {
+        let new = say.tone(Tone::Notice, "new");
+        text.push_str(&format!("\n{new}   SDK {newer} is there: dukovo sdk use {newer}"));
+    }
     text
 }
 
@@ -263,7 +277,8 @@ fn lines(say: Say, row: &Row) -> String {
     let pad = " ".repeat(NAME_COLUMN.saturating_sub(row.name.chars().count()).max(1));
     let mut text = format!("  {}{space}{}{pad}", say.tone(tone, word), row.name);
     let below = format!("\n{}", " ".repeat(TEXT_COLUMN));
-    text.push_str(&wrap(&row.text, TEXT_WIDTH).join(&below));
+    let room = say.columns().saturating_sub(TEXT_COLUMN);
+    text.push_str(&wrap(&row.text, room.clamp(TEXT_LEAST, TEXT_WIDTH)).join(&below));
     // A command is never broken: it is there to be copied.
     for line in row.fix.iter().flat_map(|fix| fix.shown.lines()) {
         text.push_str(&below);
@@ -285,8 +300,9 @@ fn report(say: Say, computer: &dyn Computer, found: &Found, sections: &[Section]
     if sections.iter().flat_map(|section| &section.rows).all(|row| row.state.is_fine()) {
         return short(say, computer, found);
     }
-    let mut about =
-        format!("{}, {} processors", checks::system_name(computer), computer.processors());
+    let processors = computer.processors();
+    let noun = if processors == 1 { "processor" } else { "processors" };
+    let mut about = format!("{}, {processors} {noun}", checks::system_name(computer));
     if let Some(memory) = checks::memory(computer) {
         // Memory is what the system can use, a little less than the
         // computer has.
@@ -306,11 +322,16 @@ fn report(say: Say, computer: &dyn Computer, found: &Found, sections: &[Section]
         }
     }
     let count = to_do(sections).count();
-    if count > 0 {
-        let things = if count == 1 { "thing" } else { "things" };
-        text.push_str(&format!(
+    let things = if count == 1 { "thing" } else { "things" };
+    // Some things only the person can do, such as say where a copy goes.
+    let runs = to_do(sections).any(|row| row.fix.as_ref().is_some_and(|fix| fix.run.is_some()));
+    match (count, runs) {
+        (0, _) => {}
+        (_, false) => text.push_str(&format!("\n{count} {things} to do.")),
+        (1, true) => text.push_str("\n1 thing to do. `dukovo doctor --fix` asks and does it."),
+        (_, true) => text.push_str(&format!(
             "\n{count} {things} to do. `dukovo doctor --fix` does them one by one and asks."
-        ));
+        )),
     }
     text.trim_end().to_string()
 }
@@ -322,7 +343,7 @@ fn say_report(say: Say, computer: &dyn Computer, found: &Found, sections: &[Sect
             say.object(&json!({
                 "kind": row.state.word(),
                 "name": row.name,
-                "text": row.text,
+                "text": row.text.replace('\n', " "),
                 "fix": row.fix.as_ref().map(|fix| &fix.shown),
                 "section": section.heading,
             }));
@@ -352,6 +373,10 @@ fn fix(say: Say, computer: &dyn Computer, sections: &[Section], me: &str) -> Res
         let mut words = words.clone();
         if words.first().is_some_and(|program| program == "dukovo") {
             words[0] = me.to_string();
+            // It asks in its turn, and that was agreed to as well.
+            if say.is_agreed() {
+                words.push("--yes".to_string());
+            }
         }
         ran = true;
         match computer.execute(&words, say.is_json()) {

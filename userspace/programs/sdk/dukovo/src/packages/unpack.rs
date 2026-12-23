@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use app_build::{Context, Error, Result};
 use ruzstd::decoding::StreamingDecoder;
@@ -15,11 +15,6 @@ use ruzstd::decoding::StreamingDecoder;
 /// The most files and folders of a package: the largest, DukUI's and Rust's
 /// libraries, has some tens of thousands.
 const ENTRIES_MAX: u64 = 200_000;
-
-/// The longest a name in a package, and the deepest its folders go: within
-/// what every system takes.
-const NAME_MAX: usize = 512;
-const DEPTH_MAX: usize = 32;
 
 /// What a tar file takes besides its files' bytes, for each entry: a header,
 /// the padding and a long name.
@@ -55,8 +50,11 @@ pub(crate) fn unpack(archive: &Path, into: &Path, unpacked: u64) -> Result<()> {
         let name = entry.path_bytes();
         let name = std::str::from_utf8(&name).map_err(|_| bad("a name is not text"))?;
         let name = name.strip_suffix('/').unwrap_or(name);
-        let path = inside(into, name)
-            .ok_or_else(|| bad(&format!("`{}` is no name for a file in it", printable(name))))?;
+        if !sdk_index::is_name(name) {
+            return Err(bad(&format!("`{}` is no name for a file in it", printable(name))));
+        }
+        // Part by part, so that Windows' separator is between them.
+        let path = name.split('/').fold(into.to_path_buf(), |path, part| path.join(part));
         let writing = || format!("writing {}", path.display());
         match kind {
             tar::EntryType::Directory => fs::create_dir_all(&path).context(writing)?,
@@ -85,39 +83,6 @@ pub(crate) fn unpack(archive: &Path, into: &Path, unpacked: u64) -> Result<()> {
     Ok(())
 }
 
-/// `name`, of parts with `/` between them, below `folder`, if each part is a
-/// plain file's name on every system.
-fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
-    if name.len() > NAME_MAX || name.split('/').count() > DEPTH_MAX {
-        return None;
-    }
-    let mut path = folder.to_path_buf();
-    for part in name.split('/') {
-        // `\` and `:` separate and name drives and streams on Windows,
-        // which also drops a dot or a space at an end.
-        let plain = !part.is_empty()
-            && part != "."
-            && part != ".."
-            && !part.ends_with(['.', ' '])
-            && !part.chars().any(|c| c.is_control() || c == '\\' || c == ':');
-        if !plain || (cfg!(windows) && is_device(part)) {
-            return None;
-        }
-        path.push(part);
-    }
-    Some(path)
-}
-
-/// Whether Windows takes `name` for a device, whatever follows its first
-/// dot.
-fn is_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-    };
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
-}
-
 /// `name` as a message may show it: short, and without control characters.
 fn printable(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(80).collect()
@@ -136,6 +101,8 @@ fn set_mode(_: &File, _: bool) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// A package of entries as written by hand: each a name, a type and its
@@ -188,7 +155,10 @@ mod tests {
     #[test]
     fn no_name_leads_out_of_the_folder_and_no_link_is_made() {
         use tar::EntryType::{Link, Regular, Symlink};
-        let dir = scratch("out");
+        // Both folders above `out` are the test's own.
+        let above = scratch("out");
+        let dir = above.join("in");
+        fs::create_dir(&dir).unwrap();
         for name in ["../x", "a/../../x", "/x", "a//x", ".", "a\\..\\x", "C:x", "x.", "a/\u{1}"] {
             let why =
                 unpack(&archive(&dir, &[(name, Regular, b"x")]), &dir.join("out"), 1).unwrap_err();
@@ -200,8 +170,8 @@ mod tests {
             assert!(why.message.contains("link or a device"), "{why}");
             fs::remove_dir_all(dir.join("out")).unwrap();
         }
-        assert!(!dir.join("x").exists() && !dir.parent().unwrap().join("x").exists());
-        fs::remove_dir_all(dir).unwrap();
+        assert!(!dir.join("x").exists() && !above.join("x").exists());
+        fs::remove_dir_all(above).unwrap();
     }
 
     #[test]

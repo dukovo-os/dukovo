@@ -82,5 +82,5 @@ pub(crate) fn write(env: &Env, choices: &Choices) -> Result<()> {
     let path = path(env);
     let folder = env.home.config();
     std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
-    std::fs::write(&path, document.to_string()).context(|| format!("writing {}", path.display()))
+    outside::replace(&path, document.to_string().as_bytes())
 }

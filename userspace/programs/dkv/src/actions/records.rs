@@ -69,7 +69,7 @@ pub(super) fn check(
         findings.push(Finding::warns(
             "tests-not-run",
             "The app's tests have not run since its commands changed, so what the commands use is \
-             known only from their marks. Run `cargo test` in the app's folder, and build again."
+             known only from their marks. Run `dukovo test` in the app's folder, and build again."
                 .to_owned(),
         ));
         return;

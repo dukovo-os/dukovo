@@ -4,9 +4,9 @@
 //! The VM Generation ID (ADR 1253): the number by which a virtual
 //! machine's host tells it that it was taken up from a snapshot.
 //!
-//! [`find`] looks for the device whose `_CID` is `VM_Gen_Counter`, as
-//! QEMU, Hyper-V and other hosts have it, asks its `ADDR` for the place of
-//! the number, and has the random number generator watch it there
+//! [`find`] looks for the device by its `_CID` ([`IDS`]), as QEMU, Hyper-V
+//! and other hosts have it, asks its `ADDR` for the place of the number,
+//! and has the random number generator watch it there
 //! (`radix_random::watch`). The device also notifies when the number
 //! changes; nothing listens, because the generator compares the number
 //! itself each time before it makes numbers, and an interrupt would come
@@ -14,17 +14,14 @@
 
 use radix_hal::Aml;
 use radix_klog::{info, warn};
-use radix_uacpi::generation::{ID, address};
+use radix_uacpi::generation::{IDS, address};
 
 use crate::Arch;
 
 /// Finds the device and has its number watched. Called once uACPI runs,
 /// from a thread that may sleep. A machine has at most one; most have none.
 pub fn find() {
-    radix_uacpi::find_devices(ID, &mut |node| {
-        if !node.present() {
-            return;
-        }
+    radix_uacpi::find_devices_of(&IDS, &mut |node| {
         let watched = node
             .package(c"ADDR", |package| address(package))
             .ok()

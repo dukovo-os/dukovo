@@ -36,11 +36,12 @@ use std::path::Path;
 
 use dkv::develop::{check_id, id_of, is_developed};
 use manifest::bundle::Manifest;
+use system_release::list::TEST_MACHINE;
 
 use super::{
     About, Connection, Shared, Wanted, account, add_history, asks_more, check_services,
-    commands_in_reach, managed_check, needs_newer, now, runs, save, save_grants, socket_uses,
-    state, whom, write_whole,
+    commands_in_reach, managed_check, needs_newer, now, remove_add_ons, runs, save, save_grants,
+    socket_uses, state, whom, write_whole,
 };
 use crate::bundles::developed::folder::{self, Signed};
 use crate::bundles::developed::{APPS, AddedKey, Developed, Developing, KEYS, check_from};
@@ -57,8 +58,6 @@ use crate::{notifyd, proc, signin, sys};
 
 /// bundled's settings, which an administrator writes.
 pub(super) const SETTINGS: &str = "/system/settings/bundled.toml";
-/// What the image of a test machine holds, and no other system has.
-const TEST_MACHINE: &str = "/system/resources/test-machine";
 
 /// How far up from a program its ancestors are looked at: far more than a
 /// person's programs are nested.
@@ -208,7 +207,7 @@ impl App {
     ) -> Result<App, String> {
         allowed(fs::read_to_string(SETTINGS))?;
         if release_id {
-            on_a_test_machine(Path::new(TEST_MACHINE))?;
+            on_a_test_machine(&Path::new("/system").join(TEST_MACHINE))?;
         }
         let folder = open(path, sent)?;
         let mut signed = folder::read_signed(&folder, uid)?;
@@ -315,6 +314,20 @@ fn save_keys(developing: &Developing) -> Result<(), String> {
     write_whole(&state(KEYS), &developing.keys_text(), 0o600)
 }
 
+/// Makes `change` to what is kept, once `save` wrote it: what cannot be
+/// written is not so, or a key would work that nobody was told of.
+fn keep<T>(
+    registry: &mut Registry,
+    change: impl FnOnce(&mut Developing) -> Result<T, String>,
+    save: fn(&Developing) -> Result<(), String>,
+) -> Result<T, String> {
+    let mut next = registry.developing.clone();
+    let done = change(&mut next)?;
+    save(&next)?;
+    registry.developing = next;
+    Ok(done)
+}
+
 /// Reads what bundled keeps of the apps that run from folders. A file that
 /// does not read is set aside, as `NAME.bad`: its apps are run by their
 /// folders again, and its keys are added again.
@@ -381,12 +394,15 @@ fn run_from(
     managed(asker, &Wanted { manifest, key, update: false, asks_for, from_folder: true })?;
     let one = app.developed(asker, now());
     let id = one.app.id.clone();
-    runs::end_before_the_next(shared, asker, &id)?;
     let (before, name) = keep_new(shared, &one)?;
     tell_history(&one, before.as_ref());
     if before.is_none_or(|b| b.app.list != one.app.list || b.path != one.path) {
         runs::changed(shared, Place::User(asker));
     }
+    // Once nothing refuses this build, and before the data goes from under
+    // the one that runs. An app that has one window would hand what opens it
+    // to that one.
+    runs::end_from_folder(shared, asker, &id, "its next build starts")?;
     if ask.fresh {
         shared.data.purge(&account(asker)?, (&id, &name))?;
     }
@@ -405,16 +421,16 @@ fn keep_new(shared: &Shared, one: &Developed) -> Result<(Option<Developed>, Stri
         }
     }
     let before = registry.developed(uid, id).cloned();
+    let mut next = registry.developing.clone();
+    next.record(one.clone())?;
     let named = registry.names.len();
-    registry.developing.record(one.clone())?;
-    if let Err(why) = registry.name(base_id(id), one.app.when) {
-        registry.developing.forget(uid, id);
+    registry.name(base_id(id), one.app.when)?;
+    let saved = if registry.names.len() == named { Ok(()) } else { save(&registry) };
+    if let Err(why) = saved.and_then(|()| save_apps(&next)) {
+        registry.release_developed_name(base_id(id));
         return Err(why);
     }
-    if registry.names.len() != named {
-        save(&registry)?;
-    }
-    save_apps(&registry.developing)?;
+    registry.developing = next;
     Ok((before, registry.folder_of(id)))
 }
 
@@ -615,9 +631,10 @@ pub(super) fn about(shared: &Shared, uid: u32, id: &str) -> Result<Option<About>
     Ok(Some(About { installed, trust, folder, manifest, files, bytes, refused }))
 }
 
-/// Removes the app `id` that `uid` runs from a folder: bundled runs it no
-/// more, and its data and what they said of it go. The folder stays, as it
-/// is the developer's own. None when they run no such app from one.
+/// Removes the app `id` that `uid` runs from a folder: what runs of it ends,
+/// bundled runs it no more, and its data and what they said of it go. The
+/// folder stays, as it is the developer's own. None when they run no such app
+/// from one.
 pub(super) fn remove(shared: &Shared, uid: u32, id: &str) -> Result<Option<String>, String> {
     if shared.lock().developed(uid, id).is_none() {
         return Ok(None);
@@ -634,7 +651,9 @@ fn remove_of(shared: &Shared, user: &accounts::User, id: &str) -> Result<Option<
     }) else {
         return Ok(None);
     };
+    runs::end_from_folder(shared, uid, id, "you removed it")?;
     let mut gone = Vec::new();
+    let mut add_ons = String::new();
     // Under the ID of its release, all that is the installed app's.
     if is_developed(id) {
         gone = shared.data.purge(user, (id, &name))?;
@@ -645,12 +664,21 @@ fn remove_of(shared: &Shared, user: &accounts::User, id: &str) -> Result<Option<
         if grants.forget(uid, id) {
             save_grants(&grants, uid)?;
         }
+        drop(grants);
+        // What the person added to a line is data of it too (ADR 0388).
+        if id.contains('@') {
+            add_ons = match remove_add_ons(Place::User(uid), (id, &name)) {
+                Ok(Some(folder)) => format!(", and its add-ons in {folder}"),
+                Ok(None) => String::new(),
+                Err(why) => format!("; its add-ons stay: {why}"),
+            };
+        }
     }
     {
         let mut registry = shared.lock();
-        registry.developing.forget(uid, id);
+        let forget = |kept: &mut Developing| Ok(kept.forget(uid, id));
+        keep(&mut registry, forget, save_apps)?;
         registry.release_developed_name(base_id(id));
-        save_apps(&registry.developing)?;
         save(&registry)?;
     }
     runs::changed(shared, Place::User(uid));
@@ -668,7 +696,7 @@ fn remove_of(shared: &Shared, user: &accounts::User, id: &str) -> Result<Option<
         note: format!("{path} stays"),
     });
     let and = if is_developed(id) { ", and its data" } else { "" };
-    Ok(Some(format!("removed {id} {}{and}; {path} stays", app.version)))
+    Ok(Some(format!("removed {id} {}{and}{add_ons}; {path} stays", app.version)))
 }
 
 /// `develop-keys`: the keys that may sign the folders `asker` runs apps
@@ -730,9 +758,7 @@ fn take_key(shared: &Shared, asker: u32, key: PublicKey, from: &str) -> Result<b
                 .into());
         }
         let one = AddedKey { uid: asker, key, from: from.into(), when: now() };
-        let new = registry.developing.add_key(one)?;
-        save_keys(&registry.developing)?;
-        new
+        keep(&mut registry, |kept| kept.add_key(one), save_keys)?
     };
     if new {
         let encoded = key.encoded();
@@ -762,12 +788,9 @@ pub(super) fn remove_key(shared: &Shared, asker: u32, key: &PublicKey) -> Result
         if registry.developer_key(asker) == Some(*key) {
             return Err("this is your developer key on this computer, not one you added".into());
         }
-        let removed = registry
-            .developing
-            .remove_key(asker, key)
-            .ok_or("no such key was added: `bundle develop --keys` lists those that were")?;
-        save_keys(&registry.developing)?;
-        removed
+        let none = "no such key was added: `bundle develop --keys` lists those that were";
+        let remove = |kept: &mut Developing| kept.remove_key(asker, key).ok_or(none.into());
+        keep(&mut registry, remove, save_keys)?
     };
     let (from, encoded) = (removed.from, key.encoded());
     let ended = runs::end_signed_by(shared, asker, key, &format!("you removed the key of {from}"));
@@ -782,15 +805,17 @@ pub(super) fn forget_person(shared: &Shared, uid: u32) -> Result<(), String> {
     let mut registry = shared.lock();
     let ids: Vec<String> =
         registry.developing.apps_of(uid).map(|one| base_id(&one.app.id).to_string()).collect();
-    if !registry.developing.forget_person(uid) {
+    let mut next = registry.developing.clone();
+    if !next.forget_person(uid) {
         return Ok(());
     }
+    save_apps(&next)?;
+    save_keys(&next)?;
+    registry.developing = next;
     for id in &ids {
         registry.release_developed_name(id);
     }
-    save(&registry)?;
-    save_apps(&registry.developing)?;
-    save_keys(&registry.developing)
+    save(&registry)
 }
 
 #[cfg(test)]

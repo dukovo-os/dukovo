@@ -251,6 +251,40 @@ impl Entry {
 /// limit, which a hash and a package's name stay far below.
 const NAME_MAX: usize = 255;
 
+/// The longest a name in a package, and the deepest its folders go: within
+/// what every system takes.
+const PATH_MAX: usize = 512;
+const DEPTH_MAX: usize = 32;
+
+/// Whether `name`, of parts with `/` between them, names a file or a folder
+/// of a package: below its folder, and on every system. A package is the
+/// same for all of them, so what one cannot hold is refused as it is
+/// packed, and again as it is unpacked.
+#[must_use]
+pub fn is_name(name: &str) -> bool {
+    name.len() <= PATH_MAX && name.split('/').count() <= DEPTH_MAX && name.split('/').all(is_part)
+}
+
+/// Whether `part` is a plain file's name. `\` and `:` separate and name
+/// drives and streams on Windows, which also takes none of `<>"|?*` and
+/// drops a dot or a space at an end.
+fn is_part(part: &str) -> bool {
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && !part.chars().any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
+        && !is_device(part)
+}
+
+/// Whether Windows takes `name` for a device, whatever follows its first
+/// dot.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +322,36 @@ mod tests {
         );
         let outside = Entry::Program(Program { version: "1/..".into(), system: "linux".into() });
         assert_eq!(outside.file("cd"), None, "a word of the index leads nowhere else");
+    }
+
+    #[test]
+    fn a_name_in_a_package_is_one_on_every_system_and_leads_nowhere_else() {
+        for name in ["kit.toml", "lib/libstd-0a1b.rlib", ".whole", "a b/c+d", "console.rs"] {
+            assert!(is_name(name), "{name}");
+        }
+        let deep = "a/".repeat(DEPTH_MAX) + "a";
+        let bad = [
+            "",
+            ".",
+            "..",
+            "../x",
+            "a/../../x",
+            "/x",
+            "a//x",
+            "a/",
+            "a\\..\\x",
+            "C:x",
+            "x.",
+            "x ",
+            "a/\u{1}",
+            "what?",
+            "aux.rs",
+            "src/COM1",
+            &deep,
+        ];
+        for name in bad {
+            assert!(!is_name(name), "{name:?}");
+        }
     }
 
     #[test]

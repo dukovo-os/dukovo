@@ -374,6 +374,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -1303,6 +1304,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings-file"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1826,6 +1836,7 @@ dependencies = [
  "sdk-index",
  "serde",
  "serde_json",
+ "settings-file",
  "sha2",
  "slots",
  "startup-image",

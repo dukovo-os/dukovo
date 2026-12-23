@@ -17,14 +17,14 @@
 //! not the same on another computer is written under a name.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 
-use crate::error::{make_folder, not_run};
-use crate::identity::Maps;
+use crate::error::{make_folder, not_run, read, write};
+use crate::identity::{self, Maps};
 use crate::kit::{self, Kit};
-use crate::patches::{self, Patch};
+use crate::patches::{self, Settled, toml_text};
 use crate::toolchain::{self, compiler_name};
-use crate::{Context, Error, Result, TARGET};
+use crate::{Context, Error, Result, TARGET, lock};
 
 /// The variable that makes `dukovo` run rustc for Cargo, and holds the
 /// [`Maps`] of the build.
@@ -43,17 +43,33 @@ const BUILD: &str = "/app-target";
 
 /// The variables that would change what a build writes, or say otherwise
 /// than what it is given here.
-const NOT_THE_CALLERS: [&str; 9] = [
+const NOT_THE_CALLERS: [&str; 14] = [
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
     "CARGO_BUILD_RUSTFLAGS",
     "CARGO_BUILD_TARGET",
+    "CARGO_BUILD_TARGET_DIR",
     "CARGO_ENCODED_RUSTFLAGS",
     "CARGO_TARGET_DIR",
     "CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER",
     "CARGO_TARGET_X86_64_UNKNOWN_RADIX_RUSTFLAGS",
     "RUSTC",
     "RUSTC_BOOTSTRAP",
+    "RUSTC_WORKSPACE_WRAPPER",
     "RUSTFLAGS",
 ];
+
+/// Whether the variable `name`, which is right for a build for the
+/// developer's own computer, would change a `profile` build for Dukovo:
+/// flags for that computer's C code, such as those of its processor, and
+/// for what is packed the settings of a profile, which are the project's to
+/// make.
+fn is_of_the_host(name: &str, profile: Profile) -> bool {
+    ["CFLAGS", "CXXFLAGS"].contains(&name)
+        || (profile == Profile::Release
+            && (name == "CARGO_INCREMENTAL" || name.starts_with("CARGO_PROFILE_")))
+}
 
 /// A package of the developer's, where Cargo finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,8 +145,18 @@ impl Cargo<'_> {
     #[must_use]
     pub fn host(&self, subcommand: &str) -> Command {
         let mut given = self.kit.given();
-        // Before the first build the app has no lock to say which it needs.
-        if let Ok(lock) = std::fs::read_to_string(self.package.workspace.join(kit::LOCK)) {
+        let lock = self.package.workspace.join(kit::LOCK);
+        if !lock.exists() {
+            // An app that is tested before it is built takes the crates the
+            // SDK was tried with too, and not the newest there are. If it
+            // cannot, `subcommand` says why.
+            let _ = self.begin_lock(&lock);
+            let mut settles = self.plain("metadata");
+            settles.args(["--format-version", "1"]).args(patches::configs(&given));
+            let _ = settles.stdin(Stdio::null()).output();
+        }
+        // Cargo warns of each crate it is given that the app does not use.
+        if let Ok(lock) = std::fs::read_to_string(&lock) {
             given = patches::reached(&given, &lock, &self.package.name).unwrap_or(given);
         }
         let mut cmd = self.plain(subcommand);
@@ -146,15 +172,16 @@ impl Cargo<'_> {
     /// If the app's crates cannot be settled, or it does not build. Cargo
     /// has then said why.
     pub fn build(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<PathBuf> {
-        let (used, lock) = self.settle(say)?;
-        let mut cmd = self.radix("build", profile, &used, &lock);
+        let (settled, lock) = self.settle(say)?;
+        let mut cmd = self.radix("build", profile, &settled, &lock);
         cmd.args(["--bin", &self.package.program]);
         let status = cmd
             .stdin(Stdio::null())
             .status()
             .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
         if !status.success() {
-            return Err(Error::new(format!("{} does not build for Dukovo", self.package.name)));
+            let what = format!("{} does not build for Dukovo", self.package.name);
+            return Err(not_built(what, &settled));
         }
         let program = &self.package.program;
         Ok(self.cargo_folder().join(TARGET).join(profile.name()).join(program))
@@ -167,8 +194,8 @@ impl Cargo<'_> {
     ///
     /// As for [`Self::build`].
     pub fn test_programs(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<Vec<PathBuf>> {
-        let (used, lock) = self.settle(say)?;
-        let mut cmd = self.radix("test", profile, &used, &lock);
+        let (settled, lock) = self.settle(say)?;
+        let mut cmd = self.radix("test", profile, &settled, &lock);
         cmd.args(["--no-run", "--message-format", "json-render-diagnostics"]);
         let built = cmd
             .stdin(Stdio::null())
@@ -176,37 +203,65 @@ impl Cargo<'_> {
             .output()
             .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
         if !built.status.success() {
-            return Err(Error::new(format!(
-                "the tests of {} do not build for Dukovo",
-                self.package.name
-            )));
+            let what = format!("the tests of {} do not build for Dukovo", self.package.name);
+            return Err(not_built(what, &settled));
         }
         Ok(test_programs_of(&String::from_utf8_lossy(&built.stdout)))
     }
 
     /// Settles which crates the app takes and writes the lock of its builds
     /// for Dukovo. Gives the changed crates that are used, and that lock.
-    fn settle(&self, say: &dyn Fn(&str)) -> Result<(Vec<Patch>, PathBuf)> {
+    fn settle(&self, say: &dyn Fn(&str)) -> Result<(Settled, PathBuf)> {
         let lock = self.package.workspace.join(kit::LOCK);
         if !lock.exists() {
-            // Cargo keeps the entries the app uses, adds its own and drops
-            // the rest.
-            let ours = self.kit.folder.join(kit::LOCK);
-            std::fs::copy(&ours, &lock).context(|| format!("writing {}", lock.display()))?;
+            self.begin_lock(&lock)?;
         }
-        let mut all = self.kit.given();
-        let given = patches::configs(&all);
-        all.extend(self.kit.changed());
-        let used = patches::settle(&lock, &self.package.name, &all, say, |subcommand| {
+        let (given, changed) = (self.kit.given(), self.kit.changed());
+        let arguments = patches::configs(&given);
+        let patches = (&*given, &*changed);
+        let settled = patches::settle(&lock, &self.package.name, patches, say, |subcommand| {
             let mut cmd = self.plain(subcommand);
-            cmd.args(&given);
+            cmd.args(&arguments);
             cmd
         })?;
         let folder = self.folder();
         make_folder(&folder)?;
+        self.forget_another_kits()?;
         let own_lock = folder.join(kit::LOCK);
         std::fs::copy(&lock, &own_lock).context(|| format!("writing {}", own_lock.display()))?;
-        Ok((used, own_lock))
+        Ok((settled, own_lock))
+    }
+
+    /// Writes the lock the app begins with, the one the SDK was tried with:
+    /// Cargo keeps the entries the app uses, adds its own and drops the
+    /// rest. A crate the app changes itself is left out of it, since Cargo
+    /// takes a `[patch]` of another version than the lock's for one that is
+    /// not used.
+    fn begin_lock(&self, lock: &Path) -> Result<()> {
+        let own = patches::own(&read(&self.package.workspace.join("Cargo.toml"))?);
+        let ours = self.kit.folder.join(kit::LOCK);
+        let text = lock::without(&read(&ours)?, &own).context(|| ours.display().to_string())?;
+        write(lock, &text)
+    }
+
+    /// Takes away what was built with another package of the same SDK, or
+    /// by a `dukovo` that names crates in another way. Cargo builds a crate
+    /// again when the compiler or the crate is another, and does not look
+    /// at the standard library and the C library, which a package signed
+    /// again may have others of.
+    fn forget_another_kits(&self) -> Result<()> {
+        let Some(archive) = self.kit.archive() else { return Ok(()) };
+        let with = format!("{}\n{archive}\n", identity::FORMAT);
+        // A workspace's apps may be of several SDKs, in one folder.
+        let note = self.folder().join(format!("built-with-{}", self.kit.about.sdk));
+        if std::fs::read_to_string(&note).is_ok_and(|before| before == with) {
+            return Ok(());
+        }
+        let built = self.cargo_folder();
+        if built.exists() {
+            std::fs::remove_dir_all(&built).context(|| format!("removing {}", built.display()))?;
+        }
+        write(&note, &with)
     }
 
     /// Where the builds for Dukovo and what `dukovo` makes of them go.
@@ -220,10 +275,15 @@ impl Cargo<'_> {
         self.folder().join("cargo")
     }
 
-    /// Cargo for Dukovo's target, given the crates `used`, with the lock
-    /// `lock`.
-    fn radix(&self, subcommand: &str, profile: Profile, used: &[Patch], lock: &Path) -> Command {
+    /// Cargo for Dukovo's target, given the crates that are `settled`, with
+    /// the lock `lock`.
+    fn radix(&self, subcommand: &str, profile: Profile, settled: &Settled, lock: &Path) -> Command {
         let mut cmd = self.plain(subcommand);
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|name| is_of_the_host(name, profile)) {
+                cmd.env_remove(name);
+            }
+        }
         cmd.args(["--target", TARGET, "--profile", profile.name()])
             .arg("--target-dir")
             .arg(self.cargo_folder());
@@ -233,9 +293,10 @@ impl Cargo<'_> {
         for setting in profile.settings() {
             config(format!("profile.{}.{setting}", profile.name()));
         }
-        config(format!("resolver.lockfile-path={:?}", lock.display().to_string()));
-        config(format!("target.{TARGET}.rustflags={:?}", self.flags()));
-        cmd.args(patches::configs(used));
+        config(format!("resolver.lockfile-path={}", toml_text(&lock.display().to_string())));
+        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
+        config(format!("target.{TARGET}.rustflags=[{}]", flags.join(",")));
+        cmd.args(patches::configs(&settled.used));
         let compiler = self.toolchain.join("bin").join(compiler_name());
         let variable = TARGET.replace('-', "_");
         cmd.env(format!("CC_{variable}"), compiler);
@@ -253,7 +314,10 @@ impl Cargo<'_> {
         for variable in NOT_THE_CALLERS {
             cmd.env_remove(variable);
         }
-        cmd.env("RUSTUP_TOOLCHAIN", toolchain::name(&self.kit.about.sdk))
+        // Where the person has builds go, which their variable said to the
+        // Cargo that was asked for it.
+        cmd.env("CARGO_TARGET_DIR", &self.package.target)
+            .env("RUSTUP_TOOLCHAIN", toolchain::name(&self.kit.about.sdk))
             .env("RUSTC_WRAPPER", self.wrapper)
             .env(MAPS, self.maps().encode());
         cmd
@@ -266,7 +330,7 @@ impl Cargo<'_> {
         let libraries = self.toolchain.join("lib").join("rustlib").join(TARGET).join("lib");
         let mut flags =
             vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())];
-        flags.extend(self.maps().flags());
+        flags.extend(self.maps().flags("--remap-path-prefix"));
         flags
     }
 
@@ -298,6 +362,44 @@ impl Cargo<'_> {
     }
 }
 
+/// The error that `what` did not build, with the crates that are there
+/// without Dukovo's change: rustc says what is wrong in one, and not that
+/// another version of it would do.
+fn not_built(what: String, settled: &Settled) -> Error {
+    if settled.unchanged.is_empty() {
+        return Error::new(what);
+    }
+    Error::new(what).hint(format!(
+        "Dukovo changes these crates so that they run on it, and not at the version the app takes:\n  \
+         {}\nIf the errors are in one of them, give the app a version of the crate that needs it \
+         that takes the changed one.",
+        settled.unchanged.join("\n  ")
+    ))
+}
+
+/// Runs rustc as Cargo asks for it with `argv`, when this program is started
+/// as the wrapper [`Cargo`] names: None when it is not.
+#[must_use]
+pub fn run_rustc(argv: &[String]) -> Option<ExitCode> {
+    let maps = Maps::decode(&std::env::var(MAPS).ok()?);
+    let crate_folder = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let mut argv = argv.to_vec();
+    if is_of_the_sdk(&crate_folder, &maps) && !argv.iter().any(|arg| arg.starts_with(CAP_LINTS)) {
+        argv.push(format!("{CAP_LINTS}=allow"));
+    }
+    identity::run("dukovo", &argv, &maps, std::env::var_os(NEXT))
+}
+
+/// rustc's option for how much of a crate's warnings is said. Cargo has none
+/// said of a crate from crates.io, and takes the SDK's, which are in
+/// folders, for the developer's own.
+const CAP_LINTS: &str = "--cap-lints";
+
+/// Whether the crate in `folder` is one of the SDK's package.
+fn is_of_the_sdk(folder: &str, maps: &Maps) -> bool {
+    maps.normalize(folder).strip_prefix(SDK).is_some_and(|below| below.starts_with('/'))
+}
+
 /// The test programs among the messages `cargo` wrote as it built them.
 fn test_programs_of(messages: &str) -> Vec<PathBuf> {
     messages
@@ -320,6 +422,157 @@ fn cargo_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::About;
+
+    /// A folder with a package in `kit` and an app in `app`, gone when the
+    /// test ends.
+    struct Scratch {
+        folder: PathBuf,
+        kit: Kit,
+        package: Package,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let name = format!("app-build-cargo-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&folder);
+            let app = folder.join("app");
+            let about = About {
+                sdk: "1.1".into(),
+                rust: "nightly-2026-10-15".into(),
+                given: Vec::new(),
+                changed: Vec::new(),
+            };
+            let kit = Kit { folder: folder.join("kit"), about };
+            let entry =
+                |name: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n");
+            write(&kit.folder.join(kit::LOCK), &(entry("mio") + &entry("serde"))).unwrap();
+            write(&app.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+            let package = Package {
+                manifest: app.join("Cargo.toml"),
+                name: "app".into(),
+                program: "app".into(),
+                target: app.join("target"),
+                workspace: app,
+            };
+            Scratch { folder, kit, package }
+        }
+
+        fn cargo(&self) -> Cargo<'_> {
+            let (kit, package) = (&self.kit, &self.package);
+            Cargo { kit, toolchain: &self.folder, wrapper: Path::new("dukovo"), package }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[test]
+    fn a_new_lock_holds_the_sdks_versions_but_of_a_crate_the_app_changes_itself() {
+        let scratch = Scratch::new("lock");
+        let lock = scratch.package.workspace.join(kit::LOCK);
+        scratch.cargo().begin_lock(&lock).unwrap();
+        let text = read(&lock).unwrap();
+        assert!(text.contains("\"mio\"") && text.contains("\"serde\""), "{text}");
+        write(&scratch.package.manifest, "[patch.crates-io]\nmio = { path = \"mio\" }\n").unwrap();
+        scratch.cargo().begin_lock(&lock).unwrap();
+        let text = read(&lock).unwrap();
+        assert!(!text.contains("\"mio\"") && text.contains("\"serde\""), "{text}");
+    }
+
+    #[test]
+    fn what_was_built_with_another_package_of_the_sdk_is_not_used() {
+        let scratch = Scratch::new("another");
+        let cargo = scratch.cargo();
+        let built = cargo.cargo_folder().join("release/app");
+        write(&built, "a program").unwrap();
+        cargo.forget_another_kits().unwrap();
+        assert!(built.exists(), "a package put there by hand says nothing of itself");
+        let package = |hash: &str| write(&scratch.kit.folder.join(kit::WHOLE), hash).unwrap();
+        package(&"a".repeat(64));
+        cargo.forget_another_kits().unwrap();
+        assert!(!built.exists());
+        write(&built, "a program").unwrap();
+        cargo.forget_another_kits().unwrap();
+        assert!(built.exists());
+        package(&"b".repeat(64));
+        cargo.forget_another_kits().unwrap();
+        assert!(!built.exists());
+    }
+
+    #[test]
+    fn a_variable_for_the_persons_own_computer_does_not_reach_what_is_packed() {
+        for name in ["CFLAGS", "CXXFLAGS", "CARGO_INCREMENTAL", "CARGO_PROFILE_RELEASE_DEBUG"] {
+            assert!(is_of_the_host(name, Profile::Release), "{name}");
+        }
+        for name in ["CFLAGS_x86_64_unknown_radix", "CARGO_HOME", "PATH"] {
+            assert!(!is_of_the_host(name, Profile::Release), "{name}");
+        }
+        assert!(is_of_the_host("CFLAGS", Profile::Run));
+        assert!(!is_of_the_host("CARGO_INCREMENTAL", Profile::Run));
+    }
+
+    #[test]
+    fn a_build_that_failed_names_the_crates_without_dukovos_change() {
+        let settled = |unchanged: &[&str]| Settled {
+            used: Vec::new(),
+            unchanged: unchanged.iter().map(ToString::to_string).collect(),
+        };
+        assert_eq!(not_built("it".into(), &settled(&[])).hint, None);
+        let one = not_built("it".into(), &settled(&["rustix 0.38.44 (Dukovo's: 1.1.5)"]));
+        assert!(one.hint.unwrap().contains("\n  rustix 0.38.44 (Dukovo's: 1.1.5)\n"));
+    }
+
+    #[test]
+    fn only_the_warnings_of_the_sdks_own_crates_are_left_out() {
+        let maps = Maps::new([
+            ("/h/sdk/1.1/rust".to_string(), SDK.to_string()),
+            ("/h/app".to_string(), APP.to_string()),
+        ]);
+        assert!(is_of_the_sdk("/h/sdk/1.1/rust/crates/ring-0.17.14", &maps));
+        assert!(!is_of_the_sdk("/h/sdk/1.1/rusty", &maps));
+        assert!(!is_of_the_sdk("/h/app", &maps) && !is_of_the_sdk("", &maps));
+    }
+
+    #[test]
+    fn a_first_test_begins_with_the_lock_of_the_sdk_and_a_later_one_keeps_the_apps() {
+        let folder = std::env::temp_dir().join(format!("app-build-host-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("kit")).unwrap();
+        std::fs::write(folder.join("kit").join(kit::LOCK), "version = 4\n").unwrap();
+        std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"notes\"\n").unwrap();
+        let about = kit::About {
+            sdk: "0.0-of-a-test".into(),
+            rust: "nightly".into(),
+            given: Vec::new(),
+            changed: Vec::new(),
+        };
+        let kit = Kit { folder: folder.join("kit"), about };
+        let package = Package {
+            manifest: folder.join("Cargo.toml"),
+            name: "notes".into(),
+            program: "notes".into(),
+            workspace: folder.clone(),
+            target: folder.join("target"),
+        };
+        let cargo = Cargo {
+            kit: &kit,
+            toolchain: &folder,
+            wrapper: Path::new("dukovo"),
+            package: &package,
+        };
+        let lock = || std::fs::read_to_string(folder.join(kit::LOCK)).unwrap();
+        let _ = cargo.host("test");
+        let first = lock();
+        std::fs::write(folder.join(kit::LOCK), "# the app's\n").unwrap();
+        let _ = cargo.host("test");
+        let later = lock();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!((first.as_str(), later.as_str()), ("version = 4\n", "# the app's\n"));
+    }
 
     #[test]
     fn only_the_programs_of_tests_are_taken_from_what_cargo_built() {

@@ -92,9 +92,21 @@ pub const SERVICE_KEYS: &[&str] = &[
     "logs",
 ];
 
-/// The folders of a bundle that `dukovo` fills itself, which `[files]` may
-/// not name.
-const OWN_FOLDERS: &[&str] = &["bin", "resources", "i18n", "skills", "licenses"];
+/// What of a bundle `dukovo` and the signing make themselves, which `[files]`
+/// may not name, and `target`, where the bundle is made.
+const OWN_FOLDERS: &[&str] = &[
+    "bin",
+    "resources",
+    "i18n",
+    "skills",
+    "licenses",
+    "target",
+    dkv::MANIFEST,
+    dkv::sums::LIST,
+    dkv::sums::SIGNATURE,
+    dkv::sbom::SBOM,
+    dkv::rollover::FILE,
+];
 
 /// What an app is to the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -196,9 +208,31 @@ pub struct Bundle {
     pub uses: Option<Json>,
     /// Its own update feed, as `manifest.json` has it.
     pub update: Option<Json>,
-    /// The line each key is on, by its dotted path, such as
+    /// Where each key is, by its dotted path, such as
     /// `permissions.network.outbound.why`.
-    pub lines: BTreeMap<String, usize>,
+    pub places: BTreeMap<String, At>,
+}
+
+/// A place in a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    /// The line, from 1.
+    pub line: usize,
+    /// The character of the line, from 1.
+    pub column: usize,
+}
+
+impl At {
+    /// Where a file begins.
+    pub const START: At = At { line: 1, column: 1 };
+
+    /// Where the byte `offset` of `text` is.
+    #[must_use]
+    pub fn of(text: &str, offset: usize) -> At {
+        let before = text.get(..offset).unwrap_or(text);
+        let start = before.rfind('\n').map_or(0, |end| end + 1);
+        At { line: before.matches('\n').count() + 1, column: before[start..].chars().count() + 1 }
+    }
 }
 
 /// A name that is wrong and the one it was probably meant to be.
@@ -213,8 +247,8 @@ pub struct Suggestion {
 /// What is wrong with a `bundle.toml`, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// The line, from 1.
-    pub line: usize,
+    /// Where: at the key that is wrong, or the one whose value is.
+    pub at: At,
     /// What is wrong, in a sentence without its full stop.
     pub message: String,
     /// A name it was probably meant to be.
@@ -222,14 +256,15 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(line: usize, message: impl Into<String>) -> Problem {
-        Problem { line, message: message.into(), suggestion: None }
+    fn new(at: At, message: impl Into<String>) -> Problem {
+        Problem { at, message: message.into(), suggestion: None }
     }
 
     /// The problem as an error that names the file at `path`.
     #[must_use]
     pub fn error(&self, path: &Path) -> Error {
-        let error = Error::new(format!("{}:{}: {}", path.display(), self.line, self.message));
+        let line = self.at.line;
+        let error = Error::new(format!("{}:{line}: {}", path.display(), self.message));
         match &self.suggestion {
             Some(near) => error.hint(format!("Did you mean `{}`?", near.meant)),
             None => error,
@@ -246,13 +281,27 @@ impl Bundle {
     pub fn read(folder: &Path) -> Result<Bundle> {
         let path: PathBuf = folder.join(FILE);
         let bundle = Bundle::parse(&read(&path)?).map_err(|problem| problem.error(&path))?;
-        if bundle.sdk.is_empty() {
-            return Err(Error::new(format!("{} has no `sdk` line", path.display())).hint(format!(
-                "Add one that names the SDK, such as sdk = \"{}\".",
-                sdk_of_this_release()
-            )));
-        }
+        bundle.names_its_sdk().map_err(|problem| Error {
+            message: format!("{}: {}", path.display(), problem.message),
+            ..problem
+        })?;
         Ok(bundle)
+    }
+
+    /// Holds that the file names its SDK, which only the tree's own builds
+    /// need not.
+    ///
+    /// # Errors
+    ///
+    /// If it does not, with the line to add.
+    pub fn names_its_sdk(&self) -> Result<()> {
+        if !self.sdk.is_empty() {
+            return Ok(());
+        }
+        Err(Error::new("it has no `sdk` line").hint(format!(
+            "Add one that names the SDK, such as sdk = \"{}\".",
+            sdk_of_this_release()
+        )))
     }
 
     /// What the text of a `bundle.toml` says.
@@ -262,23 +311,23 @@ impl Bundle {
     /// The first thing wrong with it.
     pub fn parse(text: &str) -> std::result::Result<Bundle, Problem> {
         if text.len() > FILE_MAX {
-            return Err(Problem::new(1, format!("it is bigger than {FILE_MAX} bytes")));
+            return Err(Problem::new(At::START, format!("it is bigger than {FILE_MAX} bytes")));
         }
         let table: toml::Table = text.parse().map_err(|why: toml::de::Error| {
-            let line = why.span().map_or(1, |span| line_of(text, span.start));
-            Problem::new(line, why.message().replace('\n', "; "))
+            let at = why.span().map_or(At::START, |span| At::of(text, span.start));
+            Problem::new(at, in_words(why.message(), text, at))
         })?;
-        let lines = lines_of(text);
-        let mut reader = Reader { lines: &lines };
+        let places = places_of(text);
+        let mut reader = Reader { places: &places };
         let mut bundle = reader.bundle(&table)?;
-        bundle.lines = lines;
+        bundle.places = places;
         Ok(bundle)
     }
 
-    /// The line the key `path` is on, or that of the nearest table above it.
+    /// Where the key `path` is, or the nearest table above it.
     #[must_use]
-    pub fn line(&self, path: &str) -> usize {
-        line_at(&self.lines, path)
+    pub fn at(&self, path: &str) -> At {
+        place_of(&self.places, path)
     }
 
     /// The icon's file name in the project, when it names a file.
@@ -300,33 +349,55 @@ pub fn sdk_of_this_release() -> String {
     format!("{major}.{minor}")
 }
 
-/// The line the key `path` is on, or that of the nearest table above it, or
-/// the first.
-fn line_at(lines: &BTreeMap<String, usize>, path: &str) -> usize {
+/// What the TOML reader's `message` about the place `at` of `text` means to
+/// a person who may not know TOML, for the mistakes that people make. Any
+/// other is said in the reader's own words.
+pub(crate) fn in_words(message: &str, text: &str, at: At) -> String {
+    let line = text.lines().nth(at.line - 1).unwrap_or_default();
+    let (key, value) = line.split_once('=').unwrap_or((line, ""));
+    let (key, value) = (key.trim(), value.split('#').next().unwrap_or_default().trim());
+    let is = |start: &str| message.starts_with(start);
+    if is("invalid basic string") || is("invalid literal string") {
+        "the text has no quote at its end".into()
+    } else if is("string values must be quoted") && value.is_empty() {
+        format!("`{key}` has no value after the `=`")
+    } else if is("string values must be quoted") || is("invalid float") || is("invalid integer") {
+        format!("the value of `{key}` is no number: text stands in double quotes")
+    } else if is("key with no value") {
+        "there is no `=` between the key and its value".into()
+    } else if is("duplicate key") {
+        format!("`{key}` is there twice")
+    } else if is("unclosed table") {
+        "the name of the table has no `]` at its end".into()
+    } else if is("unclosed array") {
+        "the list has no `]` at its end".into()
+    } else {
+        message.replace('\n', "; ")
+    }
+}
+
+/// Where the key `path` is, or the nearest table above it, or the start.
+pub(crate) fn place_of(places: &BTreeMap<String, At>, path: &str) -> At {
     let mut path = path;
     loop {
-        if let Some(line) = lines.get(path) {
-            return *line;
+        if let Some(at) = places.get(path) {
+            return *at;
         }
         match path.rsplit_once('.') {
             Some((parent, _)) => path = parent,
-            None => return 1,
+            None => return At::START,
         }
     }
 }
 
-fn line_of(text: &str, offset: usize) -> usize {
-    text.as_bytes()[..offset.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1
-}
-
-/// The line of every key of `text`, by its dotted path. A key of a table
+/// Where every key of `text` is, by its dotted path. A key of a table
 /// inside an array is under the array's path and its place, `provides.0.to`.
-fn lines_of(text: &str) -> BTreeMap<String, usize> {
+pub(crate) fn places_of(text: &str) -> BTreeMap<String, At> {
     fn walk(
         text: &str,
         prefix: &str,
         table: &toml::de::DeTable<'_>,
-        lines: &mut BTreeMap<String, usize>,
+        places: &mut BTreeMap<String, At>,
     ) {
         for (key, value) in table {
             let path = if prefix.is_empty() {
@@ -334,15 +405,15 @@ fn lines_of(text: &str) -> BTreeMap<String, usize> {
             } else {
                 format!("{prefix}.{}", key.get_ref())
             };
-            lines.entry(path.clone()).or_insert_with(|| line_of(text, key.span().start));
+            places.entry(path.clone()).or_insert_with(|| At::of(text, key.span().start));
             match value.get_ref() {
-                toml::de::DeValue::Table(inner) => walk(text, &path, inner, lines),
+                toml::de::DeValue::Table(inner) => walk(text, &path, inner, places),
                 toml::de::DeValue::Array(items) => {
                     for (i, item) in items.iter().enumerate() {
                         let path = format!("{path}.{i}");
-                        lines.insert(path.clone(), line_of(text, item.span().start));
+                        places.insert(path.clone(), At::of(text, item.span().start));
                         if let toml::de::DeValue::Table(inner) = item.get_ref() {
-                            walk(text, &path, inner, lines);
+                            walk(text, &path, inner, places);
                         }
                     }
                 }
@@ -350,22 +421,22 @@ fn lines_of(text: &str) -> BTreeMap<String, usize> {
             }
         }
     }
-    let mut lines = BTreeMap::new();
+    let mut places = BTreeMap::new();
     // The text parsed already, so this cannot fail.
     if let Ok(table) = toml::de::DeTable::parse(text) {
-        walk(text, "", table.get_ref(), &mut lines);
+        walk(text, "", table.get_ref(), &mut places);
     }
-    lines
+    places
 }
 
-/// Reads the values of a parsed file, naming the line of what is wrong.
+/// Reads the values of a parsed file, naming the place of what is wrong.
 struct Reader<'a> {
-    lines: &'a BTreeMap<String, usize>,
+    places: &'a BTreeMap<String, At>,
 }
 
 impl Reader<'_> {
     fn wrong(&self, path: &str, message: impl Into<String>) -> Problem {
-        Problem::new(line_at(self.lines, path), message)
+        Problem::new(place_of(self.places, path), message)
     }
 
     /// Refuses a key of `table`, at `at`, that is not among `known`.
@@ -391,7 +462,8 @@ impl Reader<'_> {
     }
 
     fn needed(&self, table: &toml::Table, key: &str) -> Result<String, Problem> {
-        self.text(table, key)?.ok_or_else(|| Problem::new(1, format!("it has no `{key}` line")))
+        self.text(table, key)?
+            .ok_or_else(|| Problem::new(At::START, format!("it has no `{key}` line")))
     }
 
     fn table<'t>(
@@ -410,7 +482,11 @@ impl Reader<'_> {
         self.only("", table, KEYS)?;
         let kind = self.kind(table)?;
         let id = self.needed(table, "id")?;
-        check_id(&id).map_err(|why| self.wrong("id", why))?;
+        // An install refuses the second kind of ID, which the app itself has
+        // while it runs from its folder.
+        check_id(&id)
+            .and_then(|()| dkv::develop::check_id(&id))
+            .map_err(|why| self.wrong("id", why))?;
         let name = self.needed(table, "name")?;
         let icon = if kind == Kind::Files {
             self.text(table, "icon")?.unwrap_or_default()
@@ -464,7 +540,7 @@ impl Reader<'_> {
             provides: json("provides")?,
             uses: json("uses")?,
             update: json("update")?,
-            lines: BTreeMap::new(),
+            places: BTreeMap::new(),
         })
     }
 
@@ -709,10 +785,12 @@ impl Reader<'_> {
             let path = format!("files.folders.{i}");
             check_bundle_path(folder).map_err(|why| self.wrong(&path, why))?;
             let top = folder.split('/').next().unwrap_or_default();
-            if OWN_FOLDERS.contains(&top) || top == dkv::MANIFEST {
+            // Two names that differ in case alone are one folder on macOS and
+            // Windows.
+            if OWN_FOLDERS.iter().any(|own| own.eq_ignore_ascii_case(top)) {
                 return Err(self.wrong(
                     &path,
-                    format!("`{top}` in a bundle is made from the project's other files"),
+                    format!("`dukovo` makes `{top}` itself, so it is none to carry along"),
                 ));
             }
         }
@@ -795,7 +873,7 @@ mod tests {
         );
         assert_eq!(bundle.permissions["notifications"].need.as_deref(), Some("optional"));
         assert_eq!(bundle.permissions["files.folder"].takes["folders"]["documents"], "read");
-        assert_eq!(bundle.line("permissions.notifications"), 8);
+        assert_eq!(bundle.at("permissions.notifications"), At { line: 8, column: 1 });
     }
 
     #[test]
@@ -809,7 +887,7 @@ mod tests {
             ("kind = \"servic\"\n", 5, "servic", "service"),
         ] {
             let problem = wrong(more);
-            assert_eq!(problem.line, line, "{more}: {}", problem.message);
+            assert_eq!(problem.at.line, line, "{more}: {}", problem.message);
             let near = problem.suggestion.unwrap();
             assert_eq!((near.written.as_str(), near.meant.as_str()), (written, meant), "{more}");
         }
@@ -825,17 +903,61 @@ mod tests {
             ("arguments_reach_data = 1\n", 5, "true or false"),
             ("[actions]\nkind = []\n", 5, "unknown field `kind`"),
             ("[commands]\na = \"sandbox\"\n", 5, "kind = \"command\""),
-            ("[files]\nfolders = [\"bin\"]\n", 6, "made from the project"),
+            ("[files]\nfolders = [\"bin\"]\n", 6, "none to carry along"),
+            ("[files]\nfolders = [\"Resources/x\"]\n", 6, "none to carry along"),
+            ("[files]\nfolders = [\"signature\"]\n", 6, "none to carry along"),
+            ("[files]\nfolders = [\"target\"]\n", 6, "none to carry along"),
             ("[files]\nfolders = [\"../x\"]\n", 6, "not a path"),
         ] {
             let problem = wrong(more);
-            assert_eq!(problem.line, line, "{more}: {}", problem.message);
+            assert_eq!(problem.at.line, line, "{more}: {}", problem.message);
             assert!(problem.message.contains(part), "{more}: {}", problem.message);
         }
         let problem = Bundle::parse("id = \"org.example.a\"\nname = \n").unwrap_err();
-        assert_eq!(problem.line, 2, "a file that is no TOML names the line");
+        assert_eq!(problem.at.line, 2, "a file that is no TOML names the line");
         let big = "#".repeat(FILE_MAX + 1);
         assert!(Bundle::parse(&big).unwrap_err().message.contains("bigger"));
+    }
+
+    #[test]
+    fn a_mistake_of_toml_is_said_in_words_a_person_knows() {
+        for (text, line, words) in [
+            ("id = \"a\nname = \"b\"\n", 1, "the text has no quote at its end"),
+            ("id = 'a\n", 1, "the text has no quote at its end"),
+            ("id = \"a\"\nname = \n", 2, "`name` has no value after the `=`"),
+            ("id = \"a\"\nname = # none\n", 2, "`name` has no value after the `=`"),
+            ("id = org.a.b\n", 1, "the value of `id` is no number: text stands in double quotes"),
+            (
+                "version = 1.0.0\n",
+                1,
+                "the value of `version` is no number: text stands in double quotes",
+            ),
+            ("id \"a\"\n", 1, "there is no `=` between the key and its value"),
+            ("id = \"a\"\nid = \"b\"\n", 2, "`id` is there twice"),
+            ("[permissions\nx = 1\n", 1, "the name of the table has no `]` at its end"),
+            ("a = [1, 2\n", 1, "the list has no `]` at its end"),
+        ] {
+            let problem = Bundle::parse(text).unwrap_err();
+            assert_eq!((problem.at.line, problem.message.as_str()), (line, words), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_id_is_one_that_an_install_takes() {
+        for id in ["notes", "org.Example.notes", "org.example.notes.dev"] {
+            let problem = Bundle::parse(&NOTES.replace("org.example.notes", id)).unwrap_err();
+            assert_eq!(problem.at, At { line: 1, column: 1 }, "{id}: {}", problem.message);
+        }
+    }
+
+    #[test]
+    fn a_place_is_counted_in_characters_from_one() {
+        let text = "a = \"ä\" # ö\n\"b\" = { ü = 1 }\n";
+        assert_eq!(At::of(text, 0), At { line: 1, column: 1 });
+        assert_eq!(At::of(text, text.find('ü').unwrap()), At { line: 2, column: 9 });
+        let places = places_of("one = { two = 1 }\n[three]\nfour = [{ five = 1 }]\n");
+        assert_eq!(places["one.two"], At { line: 1, column: 9 });
+        assert_eq!(places["three.four.0.five"], At { line: 3, column: 11 });
     }
 
     #[test]
@@ -846,7 +968,7 @@ mod tests {
         }
         for icon in ["icon.jpg", "../icon.svg", "Big Icon"] {
             let text = NOTES.replace("accessories-text-editor", icon);
-            assert_eq!(Bundle::parse(&text).unwrap_err().line, 3, "{icon}");
+            assert_eq!(Bundle::parse(&text).unwrap_err().at.line, 3, "{icon}");
         }
         for sdk in ["1", "1.1.1", "one.two", "1.x"] {
             let text = NOTES.replace("1.1", sdk);
@@ -866,6 +988,6 @@ mod tests {
         std::fs::write(folder.join(FILE), files).unwrap();
         let error = Bundle::read(&folder).unwrap_err();
         let _ = std::fs::remove_dir_all(&folder);
-        assert!(error.message.contains("has no `sdk` line"), "{error}");
+        assert!(error.message.ends_with("bundle.toml: it has no `sdk` line"), "{error}");
     }
 }

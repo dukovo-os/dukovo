@@ -192,6 +192,7 @@ impl Sample {
                 "Cargo.toml" => {
                     let mut cargo = parse(path, text)?;
                     cargo["package"]["name"] = value(&words.name);
+                    take_this_dukui(&mut cargo);
                     cargo.to_string()
                 }
                 "bundle.toml" => {
@@ -214,6 +215,30 @@ impl Sample {
             files.push((path.to_string(), text));
         }
         Ok(files)
+    }
+}
+
+/// Has a sample's `cargo` depend on the DukUI of this release, whatever the
+/// sample says.
+fn take_this_dukui(cargo: &mut DocumentMut) {
+    for table in ["dependencies", "dev-dependencies"] {
+        let Some(dukui) = cargo.get_mut(table).and_then(|all| all.get_mut("dukui")) else {
+            continue;
+        };
+        match dukui.get_mut("version") {
+            Some(version) => *version = value(RELEASE),
+            None => *dukui = value(RELEASE),
+        }
+    }
+}
+
+/// The line that runs a project of `kind`, or one begun with the sample
+/// `from`: a command that is given nothing has nothing to show.
+pub fn run_line(kind: Kind, from: Option<&Sample>) -> &'static str {
+    match (kind, from) {
+        (Kind::Command, None) => "dukovo run -- Ada",
+        (Kind::Command, Some(_)) => "dukovo run --open README.md",
+        _ => "dukovo run",
     }
 }
 
@@ -297,7 +322,7 @@ fn command(words: &Words) -> Vec<(String, String)> {
     [
         (".gitignore", GITIGNORE.to_string()),
         ("Cargo.toml", fill(COMMAND_CARGO, &[("name", &words.name)])),
-        ("README.md", readme(&title, about, PROGRAM_COMMANDS)),
+        ("README.md", readme(&title, about, "dukovo run -- Ada\ndukovo test")),
         ("bundle.toml", bundle(Kind::Command, words)),
         ("src/main.rs", COMMAND_MAIN.to_string()),
     ]
@@ -350,7 +375,8 @@ pub fn bundle(kind: Kind, words: &Words) -> String {
         Kind::Files => (
             "files",
             "folder",
-            "# Files for others to use, with no program.\nkind = \"files\"\n\n\
+            "# Files for others to use, with no program.\nkind = \"files\"\n\
+             # Its version: raise it for each one you hand out.\nversion = \"0.1.0\"\n\n\
              # The folders the bundle carries.\n[files]\nfolders = [\"files\"]",
         ),
     };
@@ -476,6 +502,14 @@ mod tests {
             };
             let cargo: toml_edit::DocumentMut = text("Cargo.toml").parse().unwrap();
             assert_eq!(cargo["package"]["name"].as_str(), Some("my-thing"));
+            for table in ["dependencies", "dev-dependencies"] {
+                let Some(dukui) = cargo.get(table).and_then(|all| all.get("dukui")) else {
+                    assert_ne!(kind, Kind::App, "{} has no DukUI in {table}", sample.name);
+                    continue;
+                };
+                let version = dukui.as_str().or_else(|| dukui.get("version")?.as_str());
+                assert_eq!(version, Some(RELEASE), "{} in {table}", sample.name);
+            }
             let bundle: toml_edit::DocumentMut = text("bundle.toml").parse().unwrap();
             assert_eq!(bundle["id"].as_str(), Some("org.example.my-thing"));
             assert_eq!(bundle["name"].as_str(), Some("My Thing"));
@@ -490,6 +524,34 @@ mod tests {
             }
             let old = format!("org.example.{}\"", sample.name);
             assert!(files.iter().all(|(_, text)| !text.contains(&old)), "{}", sample.name);
+        }
+    }
+
+    #[test]
+    fn a_sample_of_another_release_still_takes_the_dukui_of_this_one() {
+        let mut cargo: DocumentMut = "[dependencies]\ndukui = \"0.9.0\"\n[dev-dependencies]\n\
+                                      dukui = { version = \"0.9.0\", features = [\"testing\"] }\n"
+            .parse()
+            .unwrap();
+        take_this_dukui(&mut cargo);
+        assert_eq!(cargo["dependencies"]["dukui"].as_str(), Some(RELEASE));
+        assert_eq!(cargo["dev-dependencies"]["dukui"]["version"].as_str(), Some(RELEASE));
+        assert_eq!(cargo["dev-dependencies"]["dukui"]["features"][0].as_str(), Some("testing"));
+    }
+
+    #[test]
+    fn a_readme_runs_the_project_with_the_line_new_ends_with() {
+        let readme = |files: Vec<(String, String)>| {
+            files.into_iter().find(|(path, _)| path == "README.md").unwrap().1
+        };
+        for kind in Kind::ALL.into_iter().filter(|kind| kind.has_program()) {
+            let text = readme(files(kind, &words("one")).unwrap());
+            assert!(text.contains(&format!("\n{}\n", run_line(kind, None))), "{text}");
+        }
+        for sample in SAMPLES {
+            let text = readme(sample.files_as(&words("one")).unwrap());
+            let line = run_line(sample.kind().unwrap(), Some(sample));
+            assert!(text.contains(&format!("\n{line}\n")), "{text}");
         }
     }
 
@@ -554,6 +616,19 @@ mod tests {
     }
 
     #[test]
+    fn every_kinds_bundle_toml_is_one_dukovo_reads_and_files_say_their_version() {
+        for kind in Kind::ALL {
+            let folder = crate::project::tests::scratch(&format!("bundle-{}", kind.name()));
+            std::fs::write(folder.join("bundle.toml"), bundle(kind, &words("my-notes"))).unwrap();
+            let read = app_build::bundle::Bundle::read(&folder);
+            let _ = std::fs::remove_dir_all(&folder);
+            let read = read.unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+            // A program's is in its Cargo.toml, and `pack` wants one.
+            assert_eq!(read.version.as_deref(), (kind == Kind::Files).then_some("0.1.0"));
+        }
+    }
+
+    #[test]
     fn an_app_depends_on_the_dukui_of_this_release_and_names_its_toolchain() {
         let files = files(Kind::App, &words("notes")).unwrap();
         let text = |path: &str| &files.iter().find(|(known, _)| known == path).unwrap().1;
@@ -571,6 +646,13 @@ mod tests {
         let [(workflow, run), (dependabot, updates)] = github(Kind::App);
         assert_eq!(workflow, ".github/workflows/dukovo.yml");
         assert!(run.contains("uses: dukovo-os/setup-dukovo@v1"), "{run}");
+        // An action of others is one commit, which a moved tag does not
+        // replace, with its release beside it for the person and Dependabot.
+        let checkout = run.lines().find(|line| line.contains("actions/checkout@")).unwrap();
+        let (_, pin) = checkout.split_once('@').unwrap();
+        let (commit, release) = pin.split_once(" # v").unwrap();
+        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "{checkout}");
+        assert!(!release.is_empty(), "{checkout}");
         assert!(run.contains("run: dukovo check && dukovo test && dukovo pack\n"), "{run}");
         assert!(!run.contains("publish"));
         assert_eq!(dependabot, ".github/dependabot.yml");

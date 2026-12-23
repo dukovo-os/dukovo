@@ -19,10 +19,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use app_build::bundle::{self, Bundle, Kind};
+use app_build::bundle::{self, At, Bundle};
 use app_build::cargo::Profile;
 use app_build::facts::{self, Facts, Use};
-use app_build::project::{self, Defaults, Project};
+use app_build::project::{self, Defaults, Project, Wrong};
 use app_build::{Context, Error, Result, stage};
 use dkv::actions::{Severity, breaking_allowed};
 use serde_json::{Value, json};
@@ -30,9 +30,11 @@ use serde_json::{Value, json};
 use crate::Env;
 use crate::advice::Place;
 use crate::cli::{Command, Given, Group, flag};
-use crate::outside;
-use crate::say::Tone;
-use crate::work;
+use crate::pack;
+use crate::say::{Tone, printable};
+use crate::{outside, work};
+
+mod takes;
 
 /// The most source files that are read for places, and the biggest of them:
 /// more than any app has, so that a folder cannot take all of the memory.
@@ -46,12 +48,32 @@ pub const MANIFEST_MOST: u64 = dkv::signed::MANIFEST_MAX;
 const FINDINGS_MAX: usize = 500;
 /// The longest line of code shown beside a place.
 const SNIPPET_MAX: usize = 100;
+/// The longest message shown: some say what stands in a file of the app.
+const MESSAGE_MAX: usize = 2000;
 
 /// Where in `builds`, the folder of builds for Dukovo, the manifest is of the
 /// version last packed of the app `id`: the apps of a workspace share the
 /// folder.
 pub fn packed(builds: &Path, id: &str) -> PathBuf {
     builds.join("packed").join(format!("{id}.json"))
+}
+
+/// The manifest of the version last packed of the app `id`, if there is one.
+/// A record that does not read is said to be none: what it held cannot be
+/// known, and the next `dukovo pack` writes it anew.
+pub fn last_packed(env: &Env, builds: &Path, id: &str) -> Option<String> {
+    let path = packed(builds, id);
+    let text = outside::read_if_there(&path, MANIFEST_MOST);
+    let read = text.map_err(|why| why.message).and_then(|text| match text {
+        Some(text) => dkv::signed::parse_manifest(text.as_bytes()).map(|_| Some(text)),
+        None => Ok(None),
+    });
+    read.unwrap_or_else(|why| {
+        let what = "the record of the last version packed does not read, so this one is not \
+                    compared with it";
+        env.say.news(Tone::Notice, "unread", &format!("{what}: {}: {why}", path.display()), &[]);
+        None
+    })
 }
 
 /// The publisher and the license of an app that says neither.
@@ -99,8 +121,8 @@ impl Level {
 pub struct Edit {
     /// The file, below the project's folder.
     pub file: PathBuf,
-    /// The line, from 1.
-    pub line: usize,
+    /// Where in the file the key is that it is of.
+    pub at: At,
     /// What is there.
     pub from: String,
     /// What is put there.
@@ -133,7 +155,7 @@ impl Finding {
         Finding {
             level,
             rule,
-            message: message.into(),
+            message: printable(&message.into(), MESSAGE_MAX),
             place: None,
             column: None,
             code: None,
@@ -203,46 +225,102 @@ pub fn of_project(folder: &Path) -> Result<Read> {
     // One byte more than is allowed is read, so that the reader says a larger
     // file is one.
     let text = outside::read(&path, bundle::FILE_MAX as u64 + 1)?;
-    if let Err(problem) = Bundle::parse(&text) {
-        let spot = spot_in(&text, Path::new(bundle::FILE), problem.line);
-        let mut finding =
-            Finding::new(Level::Error, "bundle", problem.message.clone()).found_at(spot);
-        if let Some(suggestion) = &problem.suggestion {
-            finding = finding.fixed_by(format!("Did you mean `{}`?", suggestion.meant));
-            finding.edit = Some(Edit {
-                file: bundle::FILE.into(),
-                line: problem.line,
-                from: suggestion.written.clone(),
-                to: suggestion.meant.clone(),
-            });
-        }
-        read.findings.push(finding);
-        return Ok(read);
-    }
-    let project = match Project::read(folder) {
-        Ok(project) => project,
-        Err(error) => {
-            read.findings.push(refused("project", &error));
+    let bundle = match Bundle::parse(&text) {
+        Ok(bundle) => bundle,
+        Err(problem) => {
+            read.findings.push(of_problem(&text, &problem));
             return Ok(read);
         }
     };
-    match project.manifest(&defaults()) {
+    if let Err(error) = bundle.names_its_sdk() {
+        let spot = spot_in(&text, Path::new(bundle::FILE), At::START);
+        let mut finding = Finding::new(Level::Error, "bundle", error.message).found_at(spot);
+        finding.fix = error.hint;
+        read.findings.push(finding);
+    }
+    let project = match Project::of(folder, bundle) {
+        Ok(project) => project,
+        Err(wrong) => {
+            read.findings.push(of_wrong(folder, "project", &wrong));
+            return Ok(read);
+        }
+    };
+    let findings = &mut read.findings;
+    if project.cargo.is_some() && project.bundle.version.is_some() {
+        let spot = spot_in(&text, Path::new(bundle::FILE), project.bundle.at("version"));
+        let what = "the version is Cargo.toml's, and this line is not read";
+        findings.push(
+            Finding::new(Level::Advice, "project", what)
+                .found_at(spot)
+                .fixed_by("Take the line away."),
+        );
+    }
+    match project.made(&defaults()) {
         Ok(manifest) => {
             let actions = stage::add_actions(folder, &manifest, &project.bundle.actions, &[])?;
-            read.findings.extend(actions.findings.iter().map(of_actions));
+            findings.extend(actions.findings.iter().map(of_actions));
             read.manifest = Some(actions.manifest);
         }
-        Err(error) => read.findings.push(refused("manifest", &error)),
+        Err(wrongs) => {
+            findings.extend(wrongs.iter().map(|wrong| of_wrong(folder, "manifest", wrong)));
+        }
     }
-    words(&project, &mut read.findings)?;
-    read.findings.truncate(FINDINGS_MAX);
+    if let Err(wrong) = stage::own_files(&project) {
+        findings.push(of_wrong(folder, "files", &wrong));
+    }
+    words(&project, findings)?;
+    cut(findings);
     read.project = Some(project);
     Ok(read)
 }
 
-fn refused(rule: &'static str, error: &Error) -> Finding {
-    let mut finding = Finding::new(Level::Error, rule, error.message.clone());
-    finding.fix.clone_from(&error.hint);
+/// Cuts `findings` to the most that are shown, and never an error for the
+/// sake of advice: what is cut would be packed.
+fn cut(findings: &mut Vec<Finding>) {
+    let mut room = FINDINGS_MAX.saturating_sub(errors(findings));
+    findings.retain(|finding| {
+        let stays = finding.level == Level::Error || room > 0;
+        if finding.level == Level::Advice {
+            room = room.saturating_sub(1);
+        }
+        stays
+    });
+    findings.truncate(FINDINGS_MAX);
+}
+
+/// The finding of `problem` in `bundle.toml`, whose text is `text`.
+fn of_problem(text: &str, problem: &bundle::Problem) -> Finding {
+    let spot = spot_in(text, Path::new(bundle::FILE), problem.at);
+    let mut finding = Finding::new(Level::Error, "bundle", problem.message.clone()).found_at(spot);
+    if let Some(suggestion) = &problem.suggestion {
+        finding = finding.fixed_by(format!("Did you mean `{}`?", suggestion.meant));
+        finding.edit = Some(Edit {
+            file: bundle::FILE.into(),
+            at: problem.at,
+            from: suggestion.written.clone(),
+            to: suggestion.meant.clone(),
+        });
+    }
+    finding
+}
+
+/// The finding of `wrong` in the project in `folder`, at its place in a file
+/// of the project, or with the file's name.
+fn of_wrong(folder: &Path, rule: &'static str, wrong: &Wrong) -> Finding {
+    let mut finding = match wrong.at.filter(|_| wrong.file.is_relative()) {
+        Some(at) => {
+            // The code is shown when it can be: the place is there without.
+            let text = outside::read(&folder.join(&wrong.file), SOURCE_MAX).unwrap_or_default();
+            let spot = spot_in(&text, &wrong.file, at);
+            Finding::new(Level::Error, rule, wrong.message.clone()).found_at(spot)
+        }
+        None => {
+            let line = wrong.at.map_or_else(String::new, |at| format!(":{}", at.line));
+            let file = Place::new(&wrong.file, 1).file;
+            Finding::new(Level::Error, rule, format!("{file}{line}: {}", wrong.message))
+        }
+    };
+    finding.fix.clone_from(&wrong.hint);
     finding
 }
 
@@ -261,10 +339,10 @@ struct Spot {
     code: Option<String>,
 }
 
-/// Line `line` of the file `name`, whose text is `text`.
-fn spot_in(text: &str, name: &Path, line: usize) -> Spot {
-    let code = text.lines().nth(line.saturating_sub(1)).map(snippet);
-    Spot { place: Place::new(name, line), column: None, code }
+/// The place `at` of the file `name`, whose text is `text`.
+fn spot_in(text: &str, name: &Path, at: At) -> Spot {
+    let code = text.lines().nth(at.line.saturating_sub(1)).map(snippet);
+    Spot { place: Place::new(name, at.line), column: Some(at.column), code }
 }
 
 /// A line of code as it is shown: trimmed, cut and with no control
@@ -347,15 +425,18 @@ fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
     }
     let messages = match project::messages(&project.folder) {
         Ok(messages) => messages,
-        Err(error) => {
-            findings.push(refused("words", &error));
+        Err(wrong) => {
+            let finding = of_wrong(&project.folder, "words", &wrong);
+            // The manifest has words of these files too, and may have said it.
+            let known =
+                |other: &Finding| other.place == finding.place && other.message == finding.message;
+            if !findings.iter().any(known) {
+                findings.push(finding);
+            }
             return Ok(());
         }
     };
-    let place = |message: &project::Message| {
-        let file = message.file.strip_prefix(&project.folder).unwrap_or(&message.file);
-        Place::new(file, message.line)
-    };
+    let place = |message: &project::Message| Place::new(&message.file, message.at.line);
     let english: BTreeMap<&str, &project::Message> =
         messages.iter().filter(|m| m.language == "en-US").map(|m| (m.id.as_str(), m)).collect();
     let translated: BTreeSet<&str> =
@@ -451,12 +532,31 @@ pub fn of_program(
         let facts = facts::read(program)?;
         permissions(project, &facts, &sources(&project.folder)?, &mut findings);
         recorded(project, &facts, &mut findings)?;
+        if project.folder.join(dkv::actions::COMMANDS).is_dir() {
+            let own = stage::own_sockets(&project.bundle.id, program)?;
+            findings.extend(own.iter().map(of_actions));
+        }
     }
     if let (Some(previous), Some(now)) = (previous, &read.manifest) {
         taken_away(previous, now, &mut findings);
     }
-    findings.truncate(FINDINGS_MAX);
+    cut(&mut findings);
     Ok(findings)
+}
+
+/// What is wrong with the icon of `project` that is one of the system's set,
+/// whose files are in `icons`.
+pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
+    let wrong = stage::named_icon(project, icons).err()?;
+    Some(of_wrong(&project.folder, "icon", &wrong))
+}
+
+/// What `used` is of, to end "does not ask for ...".
+const fn of(used: Use) -> &'static str {
+    match used {
+        Use::Notifications | Use::NetworkListen => "them",
+        Use::NetworkOutbound => "that",
+    }
 }
 
 /// A finding for each permission the code uses and `bundle.toml` does not
@@ -472,7 +572,7 @@ fn permissions(project: &Project, facts: &Facts, sources: &[Source], findings: &
         let mut finding = Finding::new(
             Level::Error,
             "permissions",
-            format!("the code {}, and bundle.toml does not ask for it", used.says()),
+            format!("the code {}, and bundle.toml does not ask for {}", used.says(), of(used)),
         )
         .fixed_by(format!(
             "Add it with the reason people will read:\n\
@@ -561,7 +661,7 @@ fn taken_away(before: &str, now: &str, findings: &mut Vec<Finding>) {
     for (id, schema) in ids(before) {
         let how = match current.get(&id) {
             None => "is gone".to_string(),
-            Some(now) => match less(&schema, now) {
+            Some(now) => match takes::less(&schema, now) {
                 Some(how) => how,
                 None => continue,
             },
@@ -580,55 +680,6 @@ fn taken_away(before: &str, now: &str, findings: &mut Vec<Finding>) {
     }
 }
 
-/// How the arguments of `now` take less than those of `before`, if they do.
-fn less(before: &Value, now: &Value) -> Option<String> {
-    let properties = |schema: &Value| {
-        let found = schema.get("properties").and_then(Value::as_object);
-        found.cloned().unwrap_or_default()
-    };
-    let required = |schema: &Value| -> BTreeSet<String> {
-        let list = schema.get("required").and_then(Value::as_array);
-        list.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
-    };
-    let (old, new) = (properties(before), properties(now));
-    for (name, schema) in &old {
-        match new.get(name) {
-            None => return Some(format!("no longer takes `{name}`")),
-            Some(other) if shape(other) != shape(schema) => {
-                return Some(format!("takes something else as `{name}`"));
-            }
-            Some(_) => {}
-        }
-    }
-    if let Some(name) = required(now).difference(&required(before)).next() {
-        return Some(format!("needs `{name}`, which it did not"));
-    }
-    let definitions = |schema: &Value| {
-        schema.get("$defs").and_then(Value::as_object).cloned().unwrap_or_default()
-    };
-    let new = definitions(now);
-    for (name, schema) in definitions(before) {
-        if new.get(&name).is_some_and(|other| shape(other) != shape(&schema)) {
-            return Some(format!("takes something else as `{name}`"));
-        }
-    }
-    None
-}
-
-/// `schema` without what only describes it.
-fn shape(schema: &Value) -> Value {
-    match schema {
-        Value::Object(object) => object
-            .iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "description" | "title"))
-            .map(|(key, value)| (key.clone(), shape(value)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        Value::Array(items) => Value::Array(items.iter().map(shape).collect()),
-        other => other.clone(),
-    }
-}
-
 /// How many of `findings` are errors.
 #[must_use]
 pub fn errors(findings: &[Finding]) -> usize {
@@ -639,7 +690,11 @@ pub fn errors(findings: &[Finding]) -> usize {
 pub fn print(env: &Env, findings: &[Finding]) {
     for finding in findings {
         env.say.object(&finding.object());
-        env.say.lines(&shown(env, finding));
+        let shown = shown(env, finding);
+        match finding.level {
+            Level::Error => env.say.trouble(&shown),
+            Level::Advice => env.say.lines(&shown),
+        }
     }
 }
 
@@ -663,28 +718,30 @@ fn shown(env: &Env, finding: &Finding) -> String {
     text
 }
 
-/// The findings as a SARIF 2.1.0 log.
-fn sarif(findings: &[Finding]) -> Value {
+/// The findings as a SARIF 2.1.0 log. `below` is the app's folder in its
+/// repository, with a `/` at its end, as a code host names a file.
+fn sarif(findings: &[Finding], below: &str) -> Value {
     let results: Vec<Value> = findings
         .iter()
         .map(|finding| {
-            let mut result = json!({
+            // A code host refuses a log with a result that is nowhere, so
+            // what is of the whole app is at the start of its bundle.toml.
+            let start = Place::new(Path::new(bundle::FILE), 1);
+            let place = finding.place.as_ref().unwrap_or(&start);
+            let mut region = json!({ "startLine": place.line });
+            if let Some(column) = finding.column {
+                region["startColumn"] = column.into();
+            }
+            let uri = uri(&format!("{below}{}", place.file));
+            json!({
                 "ruleId": finding.rule,
                 "level": match finding.level { Level::Error => "error", Level::Advice => "note" },
                 "message": { "text": finding.message },
-            });
-            if let Some(place) = &finding.place {
-                let mut region = json!({ "startLine": place.line });
-                if let Some(column) = finding.column {
-                    region["startColumn"] = column.into();
-                }
-                result["locations"] = json!([{ "physicalLocation": {
-                    // SARIF names a file by a URI, with `/` on every system.
-                    "artifactLocation": { "uri": place.file },
+                "locations": [{ "physicalLocation": {
+                    "artifactLocation": { "uri": uri },
                     "region": region,
-                }}]);
-            }
-            result
+                }}],
+            })
         })
         .collect();
     let rules: BTreeSet<&str> = findings.iter().map(|finding| finding.rule).collect();
@@ -694,28 +751,67 @@ fn sarif(findings: &[Finding]) -> Value {
         "version": "2.1.0",
         "runs": [{
             "tool": { "driver": { "name": "dukovo", "rules": rules } },
+            "columnKind": "unicodeCodePoints",
             "results": results,
         }],
     })
 }
 
-/// Makes the sure changes of `findings` in the project in `folder`, and
-/// gives how many.
-fn apply(folder: &Path, findings: &[Finding]) -> Result<usize> {
+/// `path`, with `/` between its parts, as a relative URI: every byte that is
+/// not plain in one is a `%` and its two digits.
+fn uri(path: &str) -> String {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte);
+    path.bytes().fold(String::with_capacity(path.len()), |mut uri, byte| {
+        if plain(byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+        uri
+    })
+}
+
+/// The path of `folder` in its Git repository, with a `/` after each part:
+/// nothing for the repository's own folder, and for one in none.
+fn in_repository(folder: &Path) -> String {
+    let root = folder.ancestors().find(|above| above.join(".git").exists());
+    let below = root.and_then(|root| folder.strip_prefix(root).ok());
+    let parts = below.into_iter().flatten();
+    parts.flat_map(|part| [part.to_string_lossy(), "/".into()]).collect()
+}
+
+/// Makes the sure changes of `findings` in the project in `folder`, each told
+/// to `say` before it is made, and gives how many.
+fn apply(folder: &Path, findings: &[Finding], say: &dyn Fn(&Edit)) -> Result<usize> {
     let mut made = 0;
     for edit in findings.iter().filter_map(|finding| finding.edit.as_ref()) {
         let path = folder.join(&edit.file);
         let text = outside::read(&path, SOURCE_MAX)?;
-        let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
-        let Some(line) = lines.get_mut(edit.line.saturating_sub(1)) else { continue };
-        if !line.contains(&edit.from) {
-            continue;
-        }
-        *line = line.replacen(&edit.from, &edit.to, 1);
-        outside::replace(&path, lines.concat().as_bytes())?;
+        let Some(range) = place_of(&text, edit) else { continue };
+        say(edit);
+        let (before, after) = (&text[..range.start], &text[range.end..]);
+        outside::replace(&path, [before, &edit.to, after].concat().as_bytes())?;
         made += 1;
     }
     Ok(made)
+}
+
+/// Where in `text` the word is that `edit` changes: the first on its line
+/// that stands alone and ends after its place, so that no word a person wrote
+/// before it is taken for it. The place of `network.outbond` is that of its
+/// last part.
+fn place_of(text: &str, edit: &Edit) -> Option<std::ops::Range<usize>> {
+    let start: usize =
+        text.split_inclusive('\n').take(edit.at.line.checked_sub(1)?).map(str::len).sum();
+    let line = text.get(start..)?.lines().next()?;
+    let column = line.char_indices().nth(edit.at.column - 1).map_or(line.len(), |(at, _)| at);
+    let of_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let alone = |at: usize| {
+        !line[..at].ends_with(of_word) && !line[at + edit.from.len()..].starts_with(of_word)
+    };
+    let mut found = line.match_indices(&edit.from).map(|(at, _)| at);
+    let at = found.find(|at| at + edit.from.len() > column && alone(*at))?;
+    Some(start + at..start + at + edit.from.len())
 }
 
 /// The most fixes made in one run, each found once the one before it was
@@ -727,28 +823,25 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     let folder = work::app_folder(env)?;
     let mut read = of_project(&folder)?;
     if given.has("fix") {
+        let say = |edit: &Edit| {
+            let place = Place::new(&edit.file, edit.at.line);
+            let text = format!("{}:{}: `{}` to `{}`", place.file, place.line, edit.from, edit.to);
+            env.say.done("changing", &text);
+        };
         let mut made = 0;
-        while made < FIXES_MAX && apply(&folder, &read.findings)? > 0 {
+        while made < FIXES_MAX && apply(&folder, &read.findings, &say)? > 0 {
             made += 1;
             read = of_project(&folder)?;
         }
-        if made > 0 {
-            env.say.done("fixed", &format!("{made} in {}", bundle::FILE));
-        }
     }
     let mut findings = read.findings.clone();
-    let built = read.project.as_ref().filter(|project| project.bundle.kind != Kind::Files);
-    if let Some(project) = built.filter(|_| errors(&findings) == 0) {
-        let ready = work::ready(env)?;
-        let program = ready.cargo().build(Profile::Run, &|news| env.say.done("moved", news))?;
-        let last = packed(&ready.cargo().folder(), &project.bundle.id);
-        let previous = outside::read(&last, MANIFEST_MOST).ok();
-        findings.extend(of_program(&read, Some(&program), previous.as_deref())?);
+    if let Some(project) = read.project.as_ref().filter(|_| errors(&findings) == 0) {
+        findings.extend(pack::build(env, project, Profile::Run)?.look(env, &read)?.0);
     }
     print(env, &findings);
     if let Some(file) = given.value("sarif") {
         let path = env.here.join(file);
-        let log = format!("{:#}\n", sarif(&findings));
+        let log = format!("{:#}\n", sarif(&findings, &in_repository(&folder)));
         std::fs::write(&path, log).context(|| format!("writing {}", path.display()))?;
     }
     let wrong = errors(&findings);

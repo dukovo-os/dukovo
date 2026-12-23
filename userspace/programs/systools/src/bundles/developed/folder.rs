@@ -25,11 +25,12 @@
 //!
 //! What does not hold: a folder is not sealed, as an installed bundle's is.
 //! The programs that the person runs with their own access can change a file
-//! in it after it was checked, and so can the app of the person's that may
-//! change that folder. Nothing is gained by it: what runs has the rights of
-//! the `.dev` app and no others, its data and its answers are apart from
-//! every installed app's, and whoever can change the folder can sign another
-//! build of it as well, since the developer key is the person's file too.
+//! in it after it was checked, and so can an app of the person's that may
+//! change that folder. The first gain nothing by it, since they can sign
+//! another build as well: the developer key is the person's file too. The
+//! second gains the rights of the `.dev` app, whose data and answers are apart
+//! from every installed app's, or the person's own by a command that runs with
+//! their access. It could have had both from the source in such a folder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;

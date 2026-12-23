@@ -8,10 +8,12 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use sdk_index::Number;
+
 use crate::cc;
 use crate::doctor::computer::{Computer, System};
 use crate::machine::qemu;
-use crate::say::size_in_words;
+use crate::say::{printable, size_in_words};
 
 /// How a row stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +299,11 @@ pub fn rust(computer: &dyn Computer, nightly: Option<&str>) -> Row {
     let name = "Rust";
     let Some(said) = computer.run("rustup", &["--version"]) else {
         let fix = match Manager::of(computer) {
+            // Fedora's package brings the program that installs rustup.
+            Some(manager @ Manager::Dnf) => {
+                let fix = manager.install(&[manager.rustup()]);
+                Fix { shown: format!("{}, then rustup-init", fix.shown), run: fix.run }
+            }
             Some(manager) => manager.install(&[manager.rustup()]),
             None => Fix::by_hand("see https://rustup.rs"),
         };
@@ -342,13 +349,46 @@ pub enum Sdk {
     Broken(String),
 }
 
-/// The SDK `number`.
+/// How an SDK stands beside those there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// There is a later release.
+    Newer(Number),
+    /// It is the newest release, and there is a beta of the next.
+    Beta(Number),
+    /// There is no later one.
+    Newest,
+}
+
+impl News {
+    /// How `number` stands beside those `offered`, oldest first, if any is.
+    #[must_use]
+    pub fn of(number: Number, offered: &[Number]) -> Option<News> {
+        let last = *offered.last()?;
+        let release = offered.iter().rfind(|offered| offered.beta.is_none());
+        Some(match release {
+            Some(release) if *release > number => News::Newer(*release),
+            _ if last > number => News::Beta(last),
+            _ => News::Newest,
+        })
+    }
+}
+
+/// The SDK `number`, with `news` of others when the index could be read.
 #[must_use]
-pub fn sdk(number: &str, found: &Sdk) -> Row {
+pub fn sdk(number: &str, found: &Sdk, news: Option<News>) -> Row {
     let name = format!("SDK {number}");
     let fetch = || Fix::of(&["dukovo", "sdk", "install", number]);
     match found {
-        Sdk::Here { folder, .. } => row(State::Good, &name, format!("in {folder}"), None),
+        Sdk::Here { folder, .. } => {
+            let text = match news {
+                Some(News::Newer(newer)) => format!("{newer} is there: dukovo sdk use {newer}"),
+                Some(News::Beta(beta)) => format!("newest. {beta} is there to try"),
+                Some(News::Newest) => "newest".to_string(),
+                None => format!("in {folder}"),
+            };
+            row(State::Good, &name, text, None)
+        }
         Sdk::Missing => row(State::Missing, &name, "needed to build the app", Some(fetch())),
         Sdk::Broken(why) => row(State::Broken, &name, why.clone(), Some(fetch())),
     }
@@ -361,7 +401,7 @@ pub fn qemu(computer: &dyn Computer) -> Row {
     let manager = Manager::of(computer);
     let install = || {
         manager.map_or_else(
-            || Fix::by_hand("install QEMU 9 or later with your system's package manager"),
+            || Fix::by_hand("install QEMU 8 or later with your system's package manager"),
             |manager| manager.install(manager.qemu()),
         )
     };
@@ -409,7 +449,7 @@ pub fn qemu(computer: &dyn Computer) -> Row {
 fn arm_text(computer: &str) -> String {
     format!(
         "{computer} has an Arm chip and Dukovo runs on x86-64, so the test machine is about ten \
-         times slower. `preview` is as fast as anywhere."
+         times slower."
     )
 }
 
@@ -432,11 +472,12 @@ fn kvm(computer: &dyn Computer) -> Row {
     match computer.open_device("/dev/kvm") {
         Ok(()) => row(State::Good, name, "KVM", None),
         Err(ErrorKind::PermissionDenied) => {
-            let user = computer.variable("USER").unwrap_or_else(|| "$USER".to_string());
-            let words = ["sudo", "usermod", "-aG", "kvm", &user];
+            let user = computer.variable("USER");
+            let words = ["sudo", "usermod", "-aG", "kvm", user.as_deref().unwrap_or("$USER")];
             let fix = Fix {
                 shown: format!("{}, then sign in again", words.join(" ")),
-                run: Fix::of(&words).run,
+                // Without the name, only a shell can say who it is.
+                run: user.as_ref().and_then(|_| Fix::of(&words).run),
             };
             row(State::Slow, name, "you may not use /dev/kvm", Some(fix))
         }
@@ -520,7 +561,7 @@ pub fn c_compiler(computer: &dyn Computer, has_c: bool) -> Row {
         let text = found.unwrap_or_else(|| "the app has C code in it".to_string());
         row(state, name, text, fix)
     } else {
-        row(State::NotUsed, name, "only for C code inside an app", fix)
+        row(State::NotUsed, name, "only for C code inside an app", None)
     }
 }
 
@@ -550,13 +591,21 @@ pub fn key(key: Option<&DeveloperKey>) -> Row {
     }
 }
 
-/// The app's `bundle.toml`: what it asks for, or why it cannot be read.
+/// The app's `bundle.toml`: what it asks for, or what is wrong with it.
 #[must_use]
-pub fn bundle(asks: &Result<Vec<String>, String>) -> Row {
+pub fn bundle(asks: &app_build::Result<Vec<String>>) -> Row {
     let name = "bundle.toml";
     match asks {
         Ok(asks) if asks.is_empty() => row(State::Good, name, "asks for nothing", None),
         Ok(asks) => row(State::Good, name, format!("asks for {}", asks.join(", ")), None),
-        Err(why) => row(State::Broken, name, why.clone(), None),
+        Err(why) => {
+            // The words may be the file's own.
+            let text = printable(&why.message, PROBLEM_MOST);
+            let hint = why.hint.as_ref().map(|hint| Fix::by_hand(printable(hint, PROBLEM_MOST)));
+            row(State::Broken, name, text, hint)
+        }
     }
 }
+
+/// Longer than what is said of one thing wrong with `bundle.toml`.
+const PROBLEM_MOST: usize = 1000;

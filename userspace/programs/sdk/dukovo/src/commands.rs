@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::cli::{Command, EVERYWHERE, Flag, Group};
+use crate::cli::{Command, EVERYWHERE, Flag, Group, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
@@ -66,34 +66,45 @@ pub fn help(say: Say, path: &[&'static Command]) -> String {
     }
 }
 
+/// How the command `path` is typed: `dukovo new NAME`.
+#[must_use]
+pub fn usage_line(path: &[&'static Command]) -> String {
+    let mut line = typed(path);
+    let Some(command) = path.last() else { return line };
+    let names: Vec<&str> = offered_words(command).map(|word| word.name).collect();
+    if !names.is_empty() {
+        let names = names.join(" | ");
+        // A command that does something by itself may stand without a word.
+        line.push_str(&if command.run.is_some() {
+            format!(" [{names}]")
+        } else {
+            format!(" {names}")
+        });
+    }
+    if !command.operands.is_empty() {
+        line.push_str(&format!(" {}", command.operands));
+    }
+    line
+}
+
+/// The words that may follow `command`, but for those nobody types.
+fn offered_words(command: &Command) -> impl Iterator<Item = &Command> {
+    command.words.iter().filter(|word| !word.brief.is_empty())
+}
+
 /// What `--help` prints for the command `path`.
 fn page(say: Say, path: &[&'static Command]) -> String {
     let Some(command) = path.last() else { return String::new() };
-    let names: Vec<&str> = path.iter().map(|command| command.name).collect();
-    let line = format!("dukovo {}", names.join(" "));
-    let mut text = format!("{}  {}\n", say.tone(Tone::Strong, &line), command.brief);
-    text.push_str(&format!("\nUsage: {line}"));
-    let words: Vec<&Command> = command.words.iter().filter(|word| !word.brief.is_empty()).collect();
-    if !words.is_empty() {
-        let names = words.iter().map(|word| word.name).collect::<Vec<_>>().join(" | ");
-        // A command that does something by itself may stand without a word.
-        if command.run.is_some() {
-            text.push_str(&format!(" [{names}]"));
-        } else {
-            text.push_str(&format!(" {names}"));
-        }
-    }
-    if !command.operands.is_empty() {
-        text.push_str(&format!(" {}", command.operands));
-    }
+    let mut text = format!("{}  {}\n", say.tone(Tone::Strong, &typed(path)), command.brief);
+    text.push_str(&format!("\nUsage: {}", usage_line(path)));
     text.push('\n');
     if !command.help.is_empty() {
         text.push_str(&format!("\n{}\n", command.help));
     }
-    if !words.is_empty() {
-        text.push('\n');
-    }
-    for word in words {
+    for (i, word) in offered_words(command).enumerate() {
+        if i == 0 {
+            text.push('\n');
+        }
         text.push_str(&row(&usage(word), word.brief));
     }
     text.push_str(&format!("\n{}\n", say.tone(Tone::Strong, "Options")));
@@ -126,10 +137,8 @@ fn list(say: Say, commands: &[Command], app: Option<&str>) -> String {
             text.push_str(&row(&typed, command.brief));
         }
     }
-    text.push_str("\nEach has --help and --json.");
-    if let Some(app) = app {
-        text.push_str(&format!(" {app}"));
-    }
+    let app = app.unwrap_or("`dukovo new NAME` begins an app.");
+    text.push_str(&format!("\nEach has --help and --json. {app}"));
     text
 }
 
@@ -191,7 +200,7 @@ fn row(first: &str, second: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::{flag, read};
+    use crate::cli::{VERSION, flag, read};
     use crate::outside::Scratch;
     use crate::say::Form;
 
@@ -223,7 +232,10 @@ The kit
 
 Each has --help and --json. In ~/notes: Notes 0.1.0, SDK 1.1."
         );
-        assert!(list(plain(), COMMANDS, None).ends_with("\nEach has --help and --json."));
+        assert!(
+            list(plain(), COMMANDS, None)
+                .ends_with("\nEach has --help and --json. `dukovo new NAME` begins an app.")
+        );
     }
 
     #[test]
@@ -326,7 +338,7 @@ Options
             }
             next.extend(command.words.iter().map(|word| (format!("{line} {}", word.name), word)));
         }
-        for flag in EVERYWHERE {
+        for flag in EVERYWHERE.iter().chain([&VERSION]) {
             assert!(named(&format!("--{}", flag.name)), "dukovo(1) lacks --{}", flag.name);
         }
     }

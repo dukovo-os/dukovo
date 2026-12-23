@@ -137,7 +137,10 @@ fn develop(run: &Run) -> Result<i32, Fail> {
     let path = folder.to_str().ok_or_else(|| fail(format!("{shown}: its path is not text")))?;
     let sent = File::open(&folder).map_err(|e| util::failed(&shown, e))?;
     let opens = run.open.iter().map(|file| to_open(file)).collect::<Result<Vec<_>, _>>()?;
-    let desktop = own_desktop(&folder)?;
+    // A manifest that does not read is bundled's to refuse, in its words.
+    let text = fs::read_to_string(folder.join(super::MANIFEST)).unwrap_or_default();
+    let manifest = manifest::bundle::from_json(&text).ok();
+    let desktop = own_desktop(manifest.as_ref())?;
     // So that bundled knows the key that `bundle sign` made.
     if let Some(key) = own_public_key() {
         tell_bundled(&key).map_err(fail)?;
@@ -155,7 +158,9 @@ fn develop(run: &Run) -> Result<i32, Fail> {
         command
     };
     if run.news {
-        return follow_run(|news| start(Some(news)));
+        let asks = manifest.iter().flat_map(|manifest| manifest.permissions.iter());
+        let asks = asks.map(|(name, _)| name.to_string()).collect();
+        return follow_run(|news| start(Some(news)), asks);
     }
     Err(util::failed(&LAUNCHER, start(None).exec()))
 }
@@ -195,9 +200,10 @@ fn kept(request: &Request, sent: &File, shown: &str) -> Result<Develops, Fail> {
     }
 }
 
-/// Follows the run that `start` makes, until it ended or this program is told
-/// to end, which ends the run first.
-fn follow_run(start: impl FnOnce(RawFd) -> Command) -> Result<i32, Fail> {
+/// Follows the run that `start` makes of an app that asks for the permissions
+/// `asks`, until it ended or this program is told to end, which ends the run
+/// first.
+fn follow_run(start: impl FnOnce(RawFd) -> Command, asks: Vec<String>) -> Result<i32, Fail> {
     static SENT: Caught = Caught::new();
     let (sent, wake) = sysapi::fd::pipe().map_err(|e| util::failed(&"a pipe", e))?;
     // A key of the terminal reaches the run as well, which may not end by it.
@@ -215,15 +221,12 @@ fn follow_run(start: impl FnOnce(RawFd) -> Command) -> Result<i32, Fail> {
     // Nothing but news is written there, by whatever part of this program.
     let to = sysapi::fd::take_standard(Standard::Output)
         .map_err(|e| util::failed(&"the standard output", e))?;
-    follow::follow(start, &sent, &File::from(to)).map_err(|e| util::failed(&LAUNCHER, e))
+    follow::follow(start, asks, &sent, &File::from(to)).map_err(|e| util::failed(&LAUNCHER, e))
 }
 
-/// The desktop that the app in `folder` is to show its windows on, when it is
-/// another than the one this program was started on: `WAYLAND_DISPLAY`.
-fn own_desktop(folder: &std::path::Path) -> Result<Option<String>, Fail> {
-    // A manifest that does not read is bundled's to refuse, in its words.
-    let text = fs::read_to_string(folder.join(super::MANIFEST)).unwrap_or_default();
-    let manifest = manifest::bundle::from_json(&text).ok();
+/// The desktop that the app of `manifest` is to show its windows on, when it
+/// is another than the one this program was started on: `WAYLAND_DISPLAY`.
+fn own_desktop(manifest: Option<&Manifest>) -> Result<Option<String>, Fail> {
     if !elevate::own_display().is_empty() {
         return Ok(None);
     }
@@ -233,7 +236,7 @@ fn own_desktop(folder: &std::path::Path) -> Result<Option<String>, Fail> {
         let theirs = sessions.into_iter().filter(|session| session.leader.user == uid);
         theirs.filter_map(|session| Some((session.leader.started_ns, session.screen?))).collect()
     };
-    desktop_of(manifest.as_ref(), screens, &util::user_name(uid)).map_err(fail)
+    desktop_of(manifest, screens, &util::user_name(uid)).map_err(fail)
 }
 
 /// The desktop of the newest of `screens`, the screen sessions of `person`,

@@ -46,12 +46,15 @@ any other computer.
   and an editor work from it. A build for Dukovo has a lock and a folder of
   its own under `target/dukovo/`. Where a lock holds a version the SDK
   has no change for, `dukovo` moves it to the changed one's with `cargo
-  update --precise` and says so.
+  update --precise` and says so. A crate the app has a `[patch]` of its
+  own for stays the app's.
 - **The bytes are the same on each system.** Cargo runs rustc through
   `dukovo`, which gives each crate an identity made of what is compiled
   and of nothing that says where (ADR 0535), and writes the folders that
   differ between computers under names: `/app`, `/dukovo-sdk`, `/cargo`
-  and `/app-target`. A job of the pull requests builds the same app on
+  and `/app-target`. Flags for C and settings of Cargo's profiles that the
+  developer's environment holds for their own computer do not reach what
+  is packed. A job of the pull requests builds the same app on
   Linux, macOS and Windows and compares the packed files.
 
 ## Alternatives

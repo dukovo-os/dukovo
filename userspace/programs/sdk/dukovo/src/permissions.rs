@@ -460,17 +460,19 @@ fn asked_report(say: Say, app: &str, asked: &[Asked]) -> String {
 
 /// Says what runs of the app `app` showed: what it was refused without
 /// asking for it, and what it asks for and has not used. A refusal of what
-/// it asks for is a person who said no, which an app lives with.
+/// it asks for is a person who said no, which an app lives with, unless the
+/// permission is of certain ports, folders or apps: then another of them
+/// may be what was refused.
 pub fn report_advice(say: Say, app: &str, asked: &[Asked], advice: &Advice) {
     let names = || asked.iter().map(|one| one.name.as_str());
     let refused: Vec<&Refusal> = advice
         .refusals
         .iter()
-        .filter(|refusal| !names().any(|name| name == refusal.permission))
+        .filter(|refusal| asked_of(asked, refusal).is_none_or(|asked| !asked.takes.is_empty()))
         .collect();
     let unused = advice.unused(names());
     if !refused.is_empty() {
-        say.lines(&refused_report(say, app, &refused));
+        say.lines(&refused_report(say, app, asked, &refused));
     }
     for refusal in refused {
         let Refusal { permission, words, count, place } = refusal;
@@ -490,7 +492,12 @@ pub fn report_advice(say: Say, app: &str, asked: &[Asked], advice: &Advice) {
     }
 }
 
-fn refused_report(say: Say, app: &str, refused: &[&Refusal]) -> String {
+/// The permission of `asked` that `refusal` was of, if the app asks for it.
+fn asked_of<'a>(asked: &'a [Asked], refusal: &Refusal) -> Option<&'a Asked> {
+    asked.iter().find(|asked| asked.name == refusal.permission)
+}
+
+fn refused_report(say: Say, app: &str, asked: &[Asked], refused: &[&Refusal]) -> String {
     let mut text = format!(
         "\n{app} was refused {} it did not ask for:\n",
         say.tone(Tone::Strong, &things(refused.len()))
@@ -503,7 +510,12 @@ fn refused_report(say: Say, app: &str, refused: &[&Refusal]) -> String {
         if let Some(Place { file, line }) = &refusal.place {
             lines.push(say.tone(Tone::Place, &format!("{file}:{line}")));
         }
-        lines.push(format!("dukovo permissions add {} --why \"...\"", refusal.permission));
+        if let Some(asked) = asked_of(asked, refusal) {
+            lines.push("bundle.toml asks for only this, so add what is missing:".into());
+            lines.extend(asked.takes.iter().cloned());
+        } else {
+            lines.push(format!("dukovo permissions add {} --why \"...\"", refusal.permission));
+        }
         text.push('\n');
         text.push_str(&entry(say, &refusal.permission, &lines));
     }
@@ -527,7 +539,7 @@ fn unused_report(say: Say, app: &str, unused: &[&str], runs: usize) -> String {
 mod tests {
     use super::*;
     use crate::outside::Scratch;
-    use crate::say::Form;
+    use crate::say::{Form, hold};
 
     const BUNDLE: &str = "\
 # The app's ID.
@@ -676,6 +688,27 @@ extra = \"data\"
     }
 
     #[test]
+    fn a_no_is_left_out_and_a_port_not_asked_for_is_told() {
+        let refusal = |permission: &str| Refusal {
+            permission: permission.into(),
+            words: "listen on port 9090".into(),
+            count: 1,
+            place: None,
+        };
+        let advice = Advice {
+            refusals: vec![refusal("network.outbound"), refusal("network.listen")],
+            ..Advice::default()
+        };
+        let asked = asked(&document(BUNDLE));
+        let ((), said) = hold(|| {
+            report_advice(Say::uncolored(Form::Lines), "Notes", &asked, &advice);
+        });
+        let said = said.join("\n");
+        assert!(said.contains("network.listen") && said.contains("ports = [8080]"), "{said}");
+        assert!(!said.contains("network.outbound"), "{said}");
+    }
+
+    #[test]
     fn the_list_shows_what_people_read_what_was_refused_and_what_is_unused() {
         let say = plain();
         let all = asked(&document(
@@ -697,11 +730,24 @@ extra = \"data\"
             place: Some(Place { file: "src/sync.rs".into(), line: 41 }),
         };
         assert_eq!(
-            refused_report(say, "Notes", &[&refusal]),
+            refused_report(say, "Notes", &[], &[&refusal]),
             "\nNotes was refused 1 thing it did not ask for:\n\n\
              \x20 network.outbound  connect to sync.example.org, port 443\n\
              \x20                   src/sync.rs:41\n\
              \x20                   dukovo permissions add network.outbound --why \"...\""
+        );
+        let listen = Refusal {
+            permission: "network.listen".into(),
+            words: "listen on port 9090".into(),
+            count: 2,
+            place: None,
+        };
+        assert_eq!(
+            refused_report(say, "Notes", &asked(&document(BUNDLE)), &[&listen]),
+            "\nNotes was refused 1 thing it did not ask for:\n\n\
+             \x20 network.listen    listen on port 9090 (2 times)\n\
+             \x20                   bundle.toml asks for only this, so add what is missing:\n\
+             \x20                   ports = [8080]"
         );
         assert_eq!(
             unused_report(say, "Notes", &["clipboard.read"], 5),

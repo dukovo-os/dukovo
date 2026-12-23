@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use app_build::TARGET;
+use app_build::cargo::{MAPS, SDK};
+use app_build::identity::{Maps, OUT_DIR_NAME};
 
 /// The oldest Clang that knows what the SDK's headers and libraries were
 /// built with.
@@ -34,6 +36,7 @@ pub fn run(arguments: &[OsString]) -> ExitCode {
         let headers = toolchain.join("lib").join("rustlib").join(TARGET).join("include");
         let status = Command::new(&clang)
             .args(flags(&headers))
+            .args(names(&headers, &|name| std::env::var(name).ok()))
             .args(arguments.iter().filter(|argument| !names_a_target(argument)))
             .status()
             .map_err(|why| format!("running {}: {why}", clang.display()))?;
@@ -62,12 +65,28 @@ fn flags(headers: &Path) -> Vec<OsString> {
         "-fPIE",
         "-ffunction-sections",
         "-fdata-sections",
+        // Which Clang it was is not written into the program.
+        "-fno-ident",
         "-isystem",
     ]
     .map(OsString::from)
     .to_vec();
     flags.push(headers.into());
     flags
+}
+
+/// What makes Clang write the folders that are not the same on another
+/// computer under the names rustc writes them under: those of the build,
+/// which `variable` gives, the headers', and the one a build script writes
+/// into, whose name Cargo makes of where the project is.
+fn names(headers: &Path, variable: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let build = variable(MAPS).map_or_default(|maps| Maps::decode(&maps));
+    let mut named = vec![(headers.display().to_string(), format!("{SDK}/include"))];
+    if let Some(out) = variable("OUT_DIR") {
+        let package = variable("CARGO_PKG_NAME").unwrap_or_default();
+        named.push((out, format!("{OUT_DIR_NAME}/{package}")));
+    }
+    build.and(named).flags("-ffile-prefix-map")
 }
 
 /// Whether `argument` names a target: Rust's name of Dukovo's, which Clang
@@ -125,4 +144,50 @@ fn version(name: &Path) -> Option<u32> {
 #[must_use]
 pub fn major(version: &str) -> Option<u32> {
     version.trim().split('.').next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_of_this_computer_is_written_into_c_code_under_its_name() {
+        let maps = Maps::new([
+            ("/home/alex/app/target/dukovo".to_string(), "/app-target".to_string()),
+            ("/home/alex/.cargo".to_string(), "/cargo".to_string()),
+        ]);
+        let out = "/home/alex/app/target/dukovo/cargo/build/sqlite-0a1b/out";
+        let variable = |name: &str| match name {
+            MAPS => Some(maps.encode()),
+            "OUT_DIR" => Some(out.to_string()),
+            "CARGO_PKG_NAME" => Some("sqlite".to_string()),
+            _ => None,
+        };
+        let flags = names(Path::new("/t/include"), &variable);
+        // Clang takes the last that matches, so the build script's own folder
+        // stands after the one it is in.
+        assert_eq!(
+            flags,
+            [
+                "-ffile-prefix-map=/t/include=/dukovo-sdk/include".to_string(),
+                "-ffile-prefix-map=/home/alex/.cargo=/cargo".to_string(),
+                "-ffile-prefix-map=/home/alex/app/target/dukovo=/app-target".to_string(),
+                format!("-ffile-prefix-map={out}=/dukovo-out/sqlite"),
+            ]
+        );
+        let alone = names(Path::new("/t/include"), &|_| None);
+        assert_eq!(alone.len(), 1, "it compiles outside a build too");
+    }
+
+    #[test]
+    fn a_clang_that_is_new_enough_is_taken_before_an_older_one_with_a_plainer_name() {
+        let version = |name: &Path| match name.to_str() {
+            Some("clang") => Some(18),
+            Some("clang-21") => Some(21),
+            _ => None,
+        };
+        assert_eq!(search(None, &version), Ok(("clang-21".into(), 21)));
+        assert_eq!(search(Some("clang".into()), &version), Err(Some(18)));
+        assert_eq!(search(None, &|_| None), Err(None));
+    }
 }

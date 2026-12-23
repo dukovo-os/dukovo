@@ -17,7 +17,8 @@
 //! time in seconds, with the clock right and with random numbers that no
 //! other start gave, from `/dev/urandom` and from getrandom(2). When
 //! machine-awake tells it that days have passed, it keeps its network, its
-//! desktop, its session unlocked and its screen lit. A second machine runs
+//! desktop, its session unlocked and its screen lit, and the line along the
+//! top of its wallpaper says what it is. A second machine runs
 //! beside it, and shares nothing with it. A file written after the snapshot
 //! is gone after `dukovo machine reset`.
 
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
-use resvg::tiny_skia::Pixmap;
+use resvg::tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use super::super::*;
 use crate::config::Profile;
@@ -48,8 +49,8 @@ const TAKEN_UP_IN: Duration = Duration::from_secs(5);
 const SNAPSHOT_AGE: Duration = Duration::from_secs(20);
 const CLOCK_OFF: u64 = 2;
 
-/// How long a shell may take: a connection, and a command that is done in
-/// seconds or, as machine-ready, gives up after two minutes.
+/// How long a shell may take: a connection, and commands that are done in
+/// a minute or two. Nothing machine-ready waits for is still to come then.
 const SHELL_TIME: Duration = Duration::from_secs(180);
 
 /// Text that only a window server built with the feature `test-input` holds
@@ -66,7 +67,7 @@ const FOUND: &str = "42 ";
 
 pub const CASE: Case = Case {
     name: "sdk-machine",
-    about: "the SDK's test machine (ADR 1243), started by the host's own dukovo command: a release's installed system has none of what only the test machine may have (the marker, the service, the commands, the test input, the person developer), and the machine has all of it; its first start ends in a snapshot, and each start from it takes at most 5 s with KVM and finds the clock right and random numbers of its own from /dev/urandom and getrandom; told that days have passed, it keeps its network, its unlocked session and a lit screen; two machines run at once; a file written after the snapshot is gone after a reset",
+    about: "the SDK's test machine (ADR 1243), started by the host's own dukovo command: a release's installed system has none of what only the test machine may have (the marker, the service, the commands, the test input, the person developer), and the machine has all of it; its first start ends in a snapshot, and each start from it takes at most 5 s with KVM and finds the clock right and random numbers of its own from /dev/urandom and getrandom; told that days have passed, it keeps its network, its unlocked session and a lit screen, whose wallpaper says that it is a test machine; two machines run at once; a file written after the snapshot is gone after a reset",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "",
@@ -200,6 +201,9 @@ fn days_pass(kit: &Kit) -> Result<(), String> {
     if is_dark(&picture) {
         return Err(format!("three days later the screen is dark: {}", shown.display()));
     }
+    if !has_the_line(&picture) {
+        return Err(format!("no line says that it is a test machine: {}", shown.display()));
+    }
     // The next that `dukovo` does there brings it back into the present.
     kit.clock_is_right()
 }
@@ -210,6 +214,18 @@ fn is_dark(picture: &Pixmap) -> bool {
     let pixels = picture.pixels();
     let black = pixels.iter().filter(|p| p.red().max(p.green()).max(p.blue()) == 0).count();
     black * 10 > pixels.len() * 9
+}
+
+/// Whether `picture` has the words of the test machine's wallpaper along its
+/// top: the rule below them is amber from edge to edge, but for what a
+/// notification covers, where the rest of the drawing is blue.
+fn has_the_line(picture: &Pixmap) -> bool {
+    let amber = |x, y| {
+        let color = picture.pixel(x, y).unwrap_or(PremultipliedColorU8::TRANSPARENT);
+        color.red() > color.green() && color.green() > color.blue()
+    };
+    let (width, height) = (picture.width(), picture.height());
+    (0..height / 20).any(|y| (0..width).filter(|&x| amber(x, y)).count() as u32 > width / 2)
 }
 
 /// That no two starts gave one number of `random`.
@@ -490,6 +506,34 @@ mod tests {
             *pixel = 0xff;
         }
         assert!(!is_dark(&picture));
+    }
+
+    #[test]
+    fn the_line_is_found_on_the_machines_wallpaper_and_on_no_other() {
+        use resvg::tiny_skia::Transform;
+        use resvg::usvg::{Options, Tree};
+
+        let ctx = Ctx::load(false).unwrap();
+        // As desktopd lays them over a screen: stretched to it.
+        let shown = |drawing: &str, (width, height): (u16, u16)| {
+            let tree = Tree::from_str(drawing, &Options::default()).unwrap();
+            let mut picture = Pixmap::new(width.into(), height.into()).unwrap();
+            let by = Transform::from_scale(
+                f32::from(width) / tree.size().width(),
+                f32::from(height) / tree.size().height(),
+            );
+            resvg::render(&tree, by, &mut picture.as_mut());
+            has_the_line(&picture)
+        };
+        let ours = machine::wallpaper(&ctx).unwrap();
+        for size in [(1600, 1000), (1920, 1080), (2560, 1440), (1024, 768)] {
+            assert!(shown(&ours, size), "{size:?}");
+        }
+        for entry in std::fs::read_dir(ctx.root.join(crate::userspace::WALLPAPERS)).unwrap() {
+            let path = entry.unwrap().path();
+            let drawing = std::fs::read_to_string(&path).unwrap();
+            assert!(!shown(&drawing, (1600, 1000)), "{}", path.display());
+        }
     }
 
     /// The look would find nothing on any machine if windowd's text

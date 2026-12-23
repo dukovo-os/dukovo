@@ -56,11 +56,19 @@ program they run with their own access can change it at any time.
   makes the same checks against both, and gives the app the descriptor it
   checked, attached read-only at `~/applications/NAME-dev`. Another folder
   put in its place meanwhile is thus not run.
-- **What a check does not hold is that the folder stays as it is.** A
-  program with the person's access can change a file after the check, while
-  the app runs. It gains nothing by it: what runs has the rights of the
-  `.dev` app alone, and whoever can change the folder can also sign another
-  build of it, as the developer key is the person's file too.
+- **What a check does not hold is that the folder stays as it is.** What
+  may change the person's files there can change one after the check, while
+  the app runs. A program with the person's access gains nothing by it: it
+  can sign another build as well, as the developer key is the person's file
+  too. An app of theirs that was given the folder gains the rights of the
+  `.dev` app, or for a command that runs with the person's access, which is
+  started by its path, theirs. It could have had both from the source that
+  the person builds there.
+- **`bundle develop` ends the build before.** What runs of the app from its
+  folder has ended before the next build starts or its data is emptied, as
+  an app with one window would hand what opens it to the build before. A
+  build that is refused ends nothing. bundled follows no command that runs
+  with the person's access, so none of those is ended.
 - **Its answers are kept from build to build, but for those that watch or
   stand in for the person.** Camera, microphone, location, the screen's
   picture and typing for others are asked anew after each sign-in for an
@@ -70,10 +78,11 @@ program they run with their own access can change it at any time.
   bundled's `develop`, so that each is held to it from its first day.
 - **It is listed with its folder.** `bundle list` and `info` say
   "(developing)" and the folder, and the JSON the desktop reads has it in
-  `developed`. `bundle remove ID` takes its data, its answers and the
-  record, and leaves the folder. An app whose folder is gone stays listed as
-  gone until it is removed and is not offered to start. No command is
-  linked for it, and no update, hold, rollback or default ever reaches it.
+  `developed`. `bundle remove ID` ends what runs of it, takes its data,
+  its answers and the record, and leaves the folder. An app whose folder
+  is gone stays listed as gone until it is removed and is not offered to
+  start. No command is linked for it, and no update, hold, rollback or
+  default ever reaches it.
 - **Its services run in the terminal,** by name with `--command`, for the
   person alone and until Ctrl+C. Spark hears nothing of them.
 - **A managed account asks as for an install** (ADR 1113), at each
@@ -114,8 +123,9 @@ program they run with their own access can change it at any time.
   name sees one that ends in `.dev`.
 - A person runs at most 64 apps from folders.
 - bundled opens folders of people's at its own access. It does so without
-  the registry's lock, so a file system that never answers stops only the
-  request that asked.
+  the registry's lock, so a file system that never answers stops the
+  request that asked and no other. That request keeps one of the 16
+  connections that all people's programs share.
 - The file `developed` in `/system/state/bundled` outlives the removal of
   every app (ADR
   [0591](0591-removing-a-bundle-leaves-only-its-data-and-its-services-accounts-come-back-to-it.md)).

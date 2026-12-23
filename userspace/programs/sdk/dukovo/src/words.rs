@@ -521,7 +521,7 @@ fn with_places(held: &str, language: &str, places: &[&str]) -> String {
 }
 
 fn add(env: &Env, given: &Given) -> Result<()> {
-    let typed = given.only_operand("the language's tag, such as de")?;
+    let typed = given.only_operand("the language's tag")?;
     let app = work::app_folder(env)?;
     add_to(env.say, &app, typed)
 }
@@ -560,8 +560,7 @@ fn add_to(say: Say, app: &Path, typed: &str) -> Result<()> {
         let path = folder.join(file);
         let before = if path.exists() { outside::read(&path, FILE_MOST)? } else { String::new() };
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
-        std::fs::write(&path, with_places(&before, &name, &places))
-            .context(|| format!("writing {}", path.display()))?;
+        outside::replace(&path, with_places(&before, &name, &places).as_bytes())?;
         let shown = format!("{FOLDER}/{name}/{}", printable(file, 100));
         let count = places.len();
         let noun = if count == 1 { "message" } else { "messages" };
@@ -738,6 +737,19 @@ search =
         assert_eq!(held.broken, ["i18n/de/main.ftl: line 3 is not valid Fluent"]);
         add_to(quiet(), &app.0, "de").unwrap();
         assert_eq!(app.text("i18n/de/main.ftl").matches("save =").count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_translation_is_not_written_through_a_link() {
+        let app = app("words-link");
+        app.write("elsewhere", "hello = Hallo, { $name }!\n");
+        std::fs::create_dir_all(app.0.join("i18n/de")).unwrap();
+        std::os::unix::fs::symlink(app.0.join("elsewhere"), app.0.join("i18n/de/main.ftl"))
+            .unwrap();
+        add_to(quiet(), &app.0, "de").unwrap();
+        assert_eq!(app.text("elsewhere"), "hello = Hallo, { $name }!\n");
+        assert!(app.text("i18n/de/main.ftl").contains("# save ="));
     }
 
     #[test]

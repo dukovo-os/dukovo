@@ -20,16 +20,18 @@ is, what it may do and why. Its version, description, license and author
 come from _Cargo.toml_, its commands from the _commands/_ folder, its
 translations from _i18n/_, and no _manifest.json_ is written by hand.
 
-The file is TOML. A key it does not know is an error that names the
-nearest one it does, and every error names its line:
+The file is TOML. A key that does not belong in it is an error that names
+the nearest one that does, and every error names its line, as *dukovo
+check* prints it here:
 
 ```
-bundle.toml:4: `sumary` is not a key of bundle.toml
+error: `sumary` is not a key of bundle.toml
+  bundle.toml:4    sumary = "Keeps your notes."
+  Did you mean `summary`?
 ```
 
-*dukovo check* reports the same, and *dukovo check --fix* corrects a
-misspelled key. *ob app* reads the same file for an app built in the
-tree.
+*dukovo check --fix* corrects a misspelled key. *ob app* reads the same file
+for an app built in the tree.
 
 # KEYS
 
@@ -37,7 +39,8 @@ tree.
 	The bundle's ID, such as _"org.example.notes"_: a domain its
 	publisher holds, reversed, and the app's own name, in lowercase. Its
 	last part names the app's program in the bundle and, unless
-	*[commands]* says otherwise, its command. Required.
+	*[commands]* says otherwise, its command. It may not be _dev_, which
+	*bundle*(1) adds to the ID of an app that runs from a folder. Required.
 
 *name* = _"Notes"_
 	What people call the app. Required.
@@ -52,7 +55,7 @@ tree.
 	The SDK the app is built with, which is the release of Dukovo it
 	belongs to. It becomes the manifest's *requires_os*, so that
 	*bundle*(1) refuses to install the app on an older release.
-	Required.
+	Required, except for an app that *ob app* builds in the tree.
 
 *kind* = _"app"_ | _"command"_ | _"service"_ | _"files"_
 	What the app is: _app_, the default, has windows and is started from
@@ -177,8 +180,9 @@ The rest of the manifest has no key here:
   _app-name_, _app-summary_ and _app-description_, and for each
   permission _permission-_ with its name, its dots as hyphens, such as
   _permission-network-outbound_.
-- The licenses of the crates the program is made of go into the bundle
-  as _licenses/third-party.txt_.
+- The licenses of the crates the program is made of, and of the standard
+  library and the C library in it, go into the bundle as
+  _licenses/third-party.txt_.
 
 # EXAMPLE
 

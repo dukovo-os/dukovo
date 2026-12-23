@@ -11,6 +11,7 @@ dukovo - write, run, test and pack an app for Dukovo
 
 *dukovo* _command_ [_word_] [_options_] [_operands_]++
 *dukovo* _command_ *--help*++
+*dukovo* *--version*++
 *dukovo*
 
 # DESCRIPTION
@@ -20,11 +21,14 @@ it for Dukovo, runs it on a Dukovo, tests, checks and packs it, on Linux,
 macOS, Windows and Dukovo. It is not part of the image: a developer installs
 it. Besides Rust it needs an SDK, which it fetches when a command first
 needs one, after saying how large it is and where it goes, and asking once.
+Dukovo has no Rust compiler of its own yet, so on a Dukovo an app is built
+in a devbox (*devbox*(1)), with the *dukovo* for Linux.
 
 An app is a Cargo package with a _bundle.toml_ beside its _Cargo.toml_
 (*bundle.toml*(5)). A command that works on an app takes the one of the
-folder it is typed in, or of the nearest folder above, and in a workspace
-with several apps the one *--package* names.
+folder it is typed in, or of the nearest folder above. Elsewhere in a Cargo
+workspace it takes the workspace's only app, and with several asks for
+*--package*, which names one from any folder of the workspace.
 
 *dukovo* alone lists the commands by step, and in an app's folder says the
 app's name, version and SDK.
@@ -32,21 +36,23 @@ app's name, version and SDK.
 # COMMANDS
 
 *new* _name_ [*--kind* _kind_] [*--from* _sample_] [*--editor* _editor_] [*--github*] [*--id* _id_] [*--sdk* _number_]
-	Writes a project that builds, runs and passes its test, in the new
-	folder _name_. _kind_ is *app* (a window, the default), *command* (a
-	program for the terminal), *service* (a network service) or *files*
-	(fonts, pictures and other files, with no program). *--from* copies a
-	sample instead: *counter*, *notes*, *tasks*, *preferences*, *clock*,
-	*pictures*, *wordcount* or *hello-http*. *--editor* adds tasks to run
-	and test the app for *code* or *zed*, *--github* the files with which
-	GitHub tests and packs it. The app's ID is _org.example.name_ unless
-	*--id* gives one. *--sdk* picks another SDK than the one *sdk use*
-	chose, or than the one of this release of *dukovo*.
+	Writes a project that builds, runs and passes its test, in the new folder
+	_name_, and makes a Git repository of it, unless there is no Git or the
+	folder is in a repository already. _kind_ is *app* (a window, the
+	default), *command* (a program for the terminal), *service* (a network
+	service) or *files* (fonts, pictures and other files, with no program).
+	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
+	*preferences*, *clock*, *pictures*, *wordcount* or *hello-http*.
+	*--editor* adds tasks to run and test the app for *code* or *zed*,
+	*--github* the files with which GitHub tests and packs it. The app's ID
+	is _org.example.name_ unless *--id* gives one. *--sdk* picks another SDK
+	than the one *sdk use* chose, or than the one of this release of
+	*dukovo*.
 
-*init*
+*init* [*--kind* _kind_] [*--editor* _editor_] [*--github*] [*--id* _id_] [*--sdk* _number_]
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
-	changes no file without a yes.
+	changes no file without a yes. The options are those of *new*.
 
 *run* [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
@@ -65,11 +71,12 @@ app's name, version and SDK.
 	machine.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
-	32 of them, as Atlas would. The words after *--* go to the program.
+	32 of them, as the desktop does. The words after *--* go to the program.
 	*--release-id* runs it under its own ID, *--headless* shows no window,
 	and *--name*, *--memory* and *--cpus* say which test machine and how
-	large: those work on the test machine only. A command that is given
-	words ends *run* with its own exit status.
+	large: those work on the test machine only. From inside the machine,
+	this computer is 10.0.2.2. A command ends *run* with its own exit
+	status.
 
 	With _file_.dkv it runs a package somebody made: it says who signed it,
 	asks, signs it with your key and runs it in the same way. A bundle of
@@ -88,9 +95,11 @@ app's name, version and SDK.
 *check* [*--fix*] [*--sarif* _file_]
 	Looks for what a compiler cannot see, such as a permission the code
 	uses and _bundle.toml_ does not ask for, or a word the app shows that
-	no Fluent file holds. *--fix* corrects what has one right answer.
-	*--sarif* writes the findings as SARIF, which code hosts show beside
-	the code.
+	no Fluent file holds, and for what would keep the app from being packed
+	or installed. *--fix* corrects what has one right answer, and says each
+	change before it makes it. *--sarif* writes the findings as SARIF, with
+	the paths that the files have in the Git repository, and code hosts show
+	them beside the code.
 
 *words*
 	Says for each language of the app how many of the messages of
@@ -156,23 +165,32 @@ app's name, version and SDK.
 	Keeps a Dukovo computer by a name, over SSH as you use it, and lets it
 	run your apps from their folders.
 
-*machine start* [*--headless*] [*--memory* _mb_] [*--cpus* _n_] [*--name* _name_]
-	Starts a test machine. *--headless* shows no window.
+*machine start* [*--headless*] [*--memory* _mb_] [*--cpus* _n_] [*--name* _name_] [*--sdk* _number_]
+	Starts a test machine: that of the app's SDK, or, outside an app, of
+	the newest SDK here, unless *--sdk* gives another. *--name* names a
+	second one of the same SDK, which is made when it first starts. A
+	machine has 4096 MiB of memory and 2 processors unless *--memory* and
+	*--cpus* say otherwise. *--headless* shows no window, and such a machine
+	ends once nothing has used it for ten minutes.
 
-*machine stop*
-	Stops a test machine.
+*machine stop* [*--name* _name_] [*--sdk* _number_]
+	Stops a test machine. Each start takes it up as it was made, so what
+	was written on it is lost, as it is when its window is closed.
 
-*machine reset*
-	Puts a test machine back as it was made.
+*machine reset* [*--name* _name_] [*--sdk* _number_]
+	Stops a test machine and throws away its disk and its snapshot. The
+	next start makes both again, which takes as long as the first.
 
-*machine screen* [*--png* _file_]
-	Takes a picture of a test machine's screen.
+*machine screen* [*--png* _file_] [*--name* _name_] [*--sdk* _number_]
+	Takes a picture of a test machine's screen, in _screen.png_ unless
+	*--png* names another file.
 
-*machine shell*
-	Opens a shell on a machine.
+*machine shell* [*--name* _name_] [*--sdk* _number_]
+	Opens a shell on a test machine, or on the computer *machine add* kept
+	by _name_.
 
-*machine remove* _name_
-	Forgets a machine.
+*machine remove* _name_ [*--sdk* _number_]
+	Forgets a computer, or removes a test machine and what it holds.
 
 *sdk list*
 	Lists the SDKs here and those there are to fetch.
@@ -192,10 +210,11 @@ app's name, version and SDK.
 	Brings a newer *dukovo* where this one is a file that was downloaded.
 
 *doctor* [*--fix*]
-	Lists what this computer needs: Rust, the SDK, QEMU 9 or later with
+	Lists what this computer needs: Rust, the SDK, QEMU 8 or later with
 	its UEFI firmware, the processor's virtualization, room on the disk, a
 	C compiler for C code inside an app (Clang 20 or later), the developer
-	key and the app at hand. Each line that is not good ends with what to
+	key and the app at hand. Of the SDK it says whether it is the newest,
+	when the network is there. Each line that is not good ends with what to
 	type on this system. *--fix* runs those commands one by one, asking
 	before each; what takes a person, such as turning on Windows' hypervisor
 	as an administrator, it says. With nothing to do the report is a line
@@ -215,7 +234,8 @@ app's name, version and SDK.
 Every command takes these, before or after its words. *--* ends them.
 
 *-p*, *--package* _name_
-	The app, in a workspace that has several.
+	The app, by the name of its Cargo package, in a workspace that has
+	several.
 
 *-y*, *--yes*
 	Ask nothing, and take what would have been asked as agreed.
@@ -225,10 +245,14 @@ Every command takes these, before or after its words. *--* ends them.
 	what happened as *kind*.
 
 *--quiet*
-	Write errors only.
+	Write errors only, those that *check* finds with them.
 
 *-h*, *--help*
-	Say what the command does and takes.
+	Say what the command does and takes. *dukovo help* _command_ is the
+	same.
+
+*-V*, *--version*
+	Say which *dukovo* this is. It stands alone, after no command.
 
 # ENVIRONMENT
 
@@ -237,7 +261,11 @@ Every command takes these, before or after its words. *--* ends them.
 
 *DUKOVO_SDK_MIRROR*
 	Where SDKs are fetched from instead of the releases of
-	_dukovo-os/sdk_, for a company or a school.
+	_dukovo-os/sdk_, for a company or a school (*dukovo-sdk*(7)).
+
+*DUKOVO_SDK_ROOT*
+	The root to trust the packages of *DUKOVO_SDK_MIRROR* by, for one that
+	signs its own.
 
 *DUKOVO_CLANG*
 	The Clang that compiles C code inside an app.
@@ -251,6 +279,11 @@ Every command takes these, before or after its words. *--* ends them.
 
 *CARGO_TARGET_DIR*
 	Cargo's target folder, where a run leaves what *permissions* reads.
+
+*CFLAGS*, *CXXFLAGS*, *RUSTFLAGS*
+	Left out of a build for Dukovo, since they are for the computer at
+	hand. *CFLAGS_x86_64_unknown_radix* gives flags to the C code in an
+	app.
 
 *XDG_DATA_HOME*, *XDG_CONFIG_HOME*
 	Move *dukovo*'s folders on Linux and Dukovo.
@@ -279,11 +312,15 @@ The completion scripts go where each shell reads them, for example:
 dukovo completions bash > ~/.local/share/bash-completion/completions/dukovo
 dukovo completions zsh > ~/.zfunc/_dukovo
 dukovo completions fish > ~/.config/fish/completions/dukovo.fish
-dukovo completions powershell >> $PROFILE
 dukovo completions nukesh > ~/.local/share/nukesh/completions/dukovo
 ```
 
-For zsh, _~/.zfunc_ is named in *fpath* before *compinit* runs.
+For zsh, _~/.zfunc_ is named in *fpath* before *compinit* runs. PowerShell
+reads them by this line in the file *$PROFILE* names:
+
+```
+dukovo completions powershell | Out-String | Invoke-Expression
+```
 
 # EXIT STATUS
 
@@ -317,5 +354,5 @@ dukovo words add de
 
 # SEE ALSO
 
-*bundle*(1), *bundle.toml*(5), *dukui*(7), *dukovo-sdk*(7),
+*bundle*(1), *bundle.toml*(5), *devbox*(1), *dukui*(7), *dukovo-sdk*(7),
 *manifest.json*(5), *nukesh*(1)

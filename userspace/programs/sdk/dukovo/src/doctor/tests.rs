@@ -33,6 +33,10 @@ fn ubuntu() -> Fake {
     fake
 }
 
+fn numbers(texts: &[&str]) -> Vec<Number> {
+    texts.iter().map(|text| text.parse().unwrap()).collect()
+}
+
 fn found() -> Found {
     Found {
         number: "1.1".into(),
@@ -40,6 +44,7 @@ fn found() -> Found {
             folder: "~/.local/share/dukovo/sdk/1.1".into(),
             rust: "nightly-2026-10-15".into(),
         },
+        offered: Some(numbers(&["1.0", "1.1", "1.2-beta.1"])),
         free: Some(212 * GB),
         sdk_bytes: GB + GB / 10,
         machine_bytes: 2 * GB + 4 * GB / 10,
@@ -73,7 +78,7 @@ fn ubuntu_without_qemu_is_told_what_to_type() {
         "This computer  Ubuntu 26.04, 8 processors, 15 GB of memory
 
   good     Rust              rustup 1.29, nightly-2026-10-15 beside your own
-  good     SDK 1.1           in ~/.local/share/dukovo/sdk/1.1
+  good     SDK 1.1           newest. 1.2-beta.1 is there to try
   missing  QEMU              needed by `dukovo run`
                              sudo apt install qemu-system-x86 ovmf
   slow     Speed-up (KVM)    you may not use /dev/kvm
@@ -81,7 +86,6 @@ fn ubuntu_without_qemu_is_told_what_to_type() {
   good     Room              212 GB free. The SDK uses 1.1 GB,
                              the test machine 2.4 GB
   not used C compiler        only for C code inside an app
-                             sudo apt install clang
 
 Your key
   no copy  RWS4 kT9e 2Fqa    signs what you publish. Without it nobody
@@ -113,6 +117,82 @@ fn with_nothing_wrong_the_report_is_three_lines() {
     found.key = None;
     found.app = None;
     assert_eq!(whole(&fake, &found), "good  This computer, SDK 1.1 and QEMU");
+    found.offered = Some(numbers(&["1.1", "1.2"]));
+    assert_eq!(
+        whole(&fake, &found),
+        "good  This computer, SDK 1.1 and QEMU\nnew   SDK 1.2 is there: dukovo sdk use 1.2"
+    );
+}
+
+#[test]
+fn an_sdk_is_said_to_be_the_newest_or_which_is() {
+    let news = |number: &str, offered: &[&str]| {
+        let here = Sdk::Here { folder: "~/sdk/1.1".into(), rust: "nightly".into() };
+        checks::sdk(number, &here, News::of(number.parse().unwrap(), &numbers(offered))).text
+    };
+    assert_eq!(news("1.1", &["1.0", "1.1"]), "newest");
+    assert_eq!(news("1.1", &["1.0", "1.1", "1.2-beta.1"]), "newest. 1.2-beta.1 is there to try");
+    assert_eq!(news("1.0", &["1.0", "1.1", "1.2-beta.1"]), "1.1 is there: dukovo sdk use 1.1");
+    assert_eq!(news("1.2-beta.1", &["1.1", "1.2-beta.1"]), "newest");
+    assert_eq!(news("1.2-beta.1", &["1.2-beta.1", "1.2"]), "1.2 is there: dukovo sdk use 1.2");
+    assert_eq!(news("1.1", &[]), "in ~/sdk/1.1", "the index could not be read");
+}
+
+#[test]
+fn the_last_line_says_what_fix_can_do() {
+    let mut fake = ubuntu()
+        .program("qemu-system-x86_64 --version", "QEMU emulator version 10.1.0 (Debian)\n")
+        .file("/usr/share/OVMF/OVMF_CODE_4M.fd", "")
+        .file("/usr/share/OVMF/OVMF_VARS_4M.fd", "");
+    fake.kvm = Ok(());
+    let mut found = found();
+    let text = whole(&fake, &found);
+    assert!(text.ends_with("\n\n1 thing to do."), "the key is copied by hand: {text}");
+    found.key = None;
+    found.sdk = Sdk::Missing;
+    let text = whole(&fake, &found);
+    assert!(text.ends_with("\n1 thing to do. `dukovo doctor --fix` asks and does it."), "{text}");
+}
+
+#[test]
+fn a_person_without_a_name_adds_themself_to_kvm_by_hand() {
+    let mut fake = ubuntu();
+    fake.nameless = true;
+    let fix = checks::speed_up(&fake).fix.unwrap();
+    assert_eq!(fix.shown, "sudo usermod -aG kvm $USER, then sign in again");
+    assert_eq!(fix.run, None, "no shell is there to fill in the name");
+}
+
+/// What `doctor` finds in the app whose `bundle.toml` is `text`.
+fn found_with(name: &str, text: &str, chosen: &str) -> Found {
+    let folder = Scratch::new(name);
+    folder.write("app/bundle.toml", text);
+    folder.write("config/config.toml", chosen);
+    let env = Env {
+        say: plain(),
+        home: Home::in_folder(&folder.0),
+        here: folder.0.join("app"),
+        package: None,
+    };
+    find(&env, &ubuntu()).unwrap()
+}
+
+#[test]
+fn the_sdk_is_the_app_s_be_it_a_beta_and_else_the_chosen_one() {
+    let found = found_with("doctor-beta", "sdk = \"1.2-beta.1\"\n", "sdk = \"1.1\"\n");
+    assert_eq!(found.number, "1.2-beta.1");
+    let found = found_with("doctor-outside", "sdk = \"../..\"\n", "sdk = \"1.7\"\n");
+    assert_eq!(found.number, "1.7");
+}
+
+#[test]
+fn a_bundle_toml_with_something_wrong_is_broken_and_says_what() {
+    let text = "id = \"org.example.notes\"\nname = \"Notes\"\nsdk = \"1.1\"\nicno = \"x\"\n";
+    let found = found_with("doctor-broken", text, "");
+    let row = row(&ubuntu(), &found, "bundle.toml");
+    assert_eq!(row.state, State::Broken);
+    assert!(row.text.contains("bundle.toml:4: "), "{}", row.text);
+    assert!(shown(&row).contains("`icon`"), "{}", shown(&row));
 }
 
 #[test]
@@ -121,7 +201,7 @@ fn each_distribution_has_its_own_package_names() {
         (
             "ID=fedora\n",
             "sudo dnf install qemu-system-x86 qemu-img edk2-ovmf",
-            "sudo dnf install rustup",
+            "sudo dnf install rustup, then rustup-init",
         ),
         ("ID=arch\n", "sudo pacman -S qemu-desktop edk2-ovmf", "sudo pacman -S rustup"),
         (
@@ -147,14 +227,14 @@ fn each_distribution_has_its_own_package_names() {
 #[test]
 fn an_old_qemu_and_one_without_firmware_are_not_good() {
     let old =
-        ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 8.2.2 (Debian)\n");
+        ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 7.2.17 (Debian)\n");
     let row = checks::qemu(&old);
     assert_eq!(row.state, State::Old);
-    assert_eq!(row.text, "QEMU 8.2.2, and 9 or later is needed");
+    assert_eq!(row.text, "QEMU 7.2.17, and 8 or later is needed");
     assert_eq!(shown(&row), "sudo apt install --only-upgrade qemu-system-x86");
-    let bare = ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 9.0.0\n");
+    let bare = ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 8.2.2\n");
     let row = checks::qemu(&bare);
-    assert_eq!(row.text, "QEMU 9.0.0, without its UEFI firmware");
+    assert_eq!(row.text, "QEMU 8.2.2, without its UEFI firmware");
     assert_eq!(row.state, State::Missing);
 }
 
@@ -164,7 +244,7 @@ fn a_missing_nightly_and_a_missing_sdk_are_fetched_by_command() {
     let row = checks::rust(&fake, Some("nightly-2026-10-15"));
     assert_eq!(row.state, State::Missing);
     assert!(shown(&row).starts_with("rustup toolchain install nightly-2026-10-15 --profile"));
-    let row = checks::sdk("1.1", &Sdk::Missing);
+    let row = checks::sdk("1.1", &Sdk::Missing, None);
     assert_eq!(shown(&row), "dukovo sdk install 1.1");
 }
 
@@ -182,7 +262,7 @@ fn a_mac_with_an_arm_chip_is_told_why_the_machine_is_slow() {
     assert_eq!(
         row.text,
         "This Mac has an Arm chip and Dukovo runs on x86-64, so the test machine is about ten \
-         times slower. `preview` is as fast as anywhere."
+         times slower."
     );
     assert_eq!((row.state, row.fix), (State::Slow, None));
     assert_eq!(shown(&checks::rust(&mac, None)), "brew install rustup");
@@ -265,11 +345,12 @@ fn fix_runs_each_command_it_can_and_says_which_failed() {
     );
     let sections = vec![Section {
         heading: "This computer".into(),
-        rows: vec![checks::sdk("fails", &Sdk::Missing)],
+        rows: vec![checks::sdk("fails", &Sdk::Missing, None)],
     }];
     let why = fix(say, &fake, &sections, "/opt/dukovo").unwrap_err();
     assert!(why.hint.unwrap().contains("dukovo sdk install fails"));
-    assert_eq!(fake.executed.borrow().last().unwrap(), "/opt/dukovo sdk install fails");
+    let last = fake.executed.borrow().last().cloned().unwrap();
+    assert_eq!(last, "/opt/dukovo sdk install fails --yes", "the yes is for its question too");
 }
 
 #[test]

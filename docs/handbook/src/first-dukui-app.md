@@ -10,11 +10,11 @@ and two keyboard shortcuts, tests it without a display, and runs it on a
 Dukovo. The full references are dukovo(1), dukui(1) and
 dukui-commands(5).
 
-You write apps on Linux, macOS, Windows or Dukovo with `dukovo`, Dukovo's
-SDK in one command, and need no source tree of Dukovo's
-([The SDK](sdk.md) says how to get it). `dukovo doctor` says what your
-computer still needs. The first command that needs the SDK says what it
-will fetch and how large it is, and asks once.
+You write apps on Linux, macOS or Windows with `dukovo`, Dukovo's SDK in
+one command, and need no source tree of Dukovo's. [The SDK](sdk.md) says
+how to get it, and how to use it on a Dukovo. `dukovo doctor` says what
+your computer still needs. The first command that needs the SDK says what
+it will fetch and how large it is, and asks once.
 
 ## Write the app
 
@@ -27,7 +27,8 @@ $ dukovo new counter
 It ends by saying where the app and its words are, and what to type next.
 The name is the last part of the app's ID, so it uses lowercase letters,
 digits and single hyphens, and starts with a letter. `dukovo new` writes a
-folder of its own with these files:
+folder of its own with these files, and makes a Git repository of it where
+there is Git:
 
 | File | What it holds |
 | --- | --- |
@@ -173,10 +174,9 @@ $ dukovo run
 
 It builds the app for Dukovo, starts a test machine, a Dukovo in QEMU on
 your computer, runs the app there, and prints the app's log until you
-press Ctrl+C. The first run fetches the machine's image,
-after asking. `dukovo run --on NAME` runs it on a Dukovo computer of your
-own that `dukovo machine add` keeps by that name, and on a Dukovo,
-`dukovo run` runs it on that computer. The window follows the system's
+press Ctrl+C. The first run fetches the machine's image, after asking.
+`dukovo run --on NAME` runs it on a Dukovo computer of your own that
+`dukovo machine add` keeps by that name. The window follows the system's
 color scheme, text size and language, and the screen reader reads its
 buttons by name, with their shortcuts. At the end, `dukovo` says which
 permissions the app was refused and at which line of its code.
@@ -249,15 +249,16 @@ widgets.
   commands, asking before each.
 - A command says the folder has no app: run it in the folder `dukovo new`
   wrote, or one below it.
-- The build stops at a line that begins with `error[..]`: what a command
-  says of itself breaks a rule about what scripts and AI clients may be
-  offered. The line names the command and what to do, and
-  dukui-commands(5) lists the rules. `warning[commands-not-recorded]`
-  and `warning[tests-not-run]` go away once `dukovo test` has run.
+- The app is not run or packed because of what a command says of itself:
+  it breaks a rule about what scripts and AI clients may be offered. The
+  line that begins with `error:` names the command and what to do, and
+  dukui-commands(5) lists the rules. Advice that the commands are not
+  recorded, or that the tests have not run since they changed, goes away
+  once `dukovo test` has run.
 - `dukovo pack` refuses a permission the code uses: it prints the line to
   add it with.
-- The window does not show: read what `dukovo run` printed, and the
-  bundle's lines in the machine's log, which `dukovo machine shell`
-  reaches.
+- The window does not show: read what `dukovo run` printed. For what the
+  system says besides, `dukovo machine shell` opens a shell on the test
+  machine, and `elevate log` prints the machine's log there.
 - `launch` refuses to start and names two IDs: the ID in `bundle.toml`
   and the one given to `App::new` differ; make them the same.

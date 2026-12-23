@@ -752,13 +752,7 @@ fn developer_key() -> Result<(SecretKey, bool), Fail> {
         "Dukovo developer key: it signs your own builds; keep it to yourself",
         &random::<32>()?,
     );
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| util::failed(&path.display(), e))?;
-    file.write_all(text.as_bytes()).map_err(|e| util::failed(&path.display(), e))?;
+    dkv::secret_file::write(&path, &text).map_err(|e| util::failed(&path.display(), e))?;
     let public = folder.join(DEVELOPER_PUBLIC);
     fs::write(&public, key.public().file()).map_err(|e| util::failed(&public.display(), e))?;
     Ok((key, true))

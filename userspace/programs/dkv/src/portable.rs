@@ -107,13 +107,15 @@ pub(crate) fn check_below(root: &Path, path: &str) -> Result<(), String> {
 
 /// Whether Windows reads `part` as the name of a file and nothing else: no
 /// drive or stream (`:`), no trailing dot or space, which it drops, and no
-/// device such as `NUL` or `COM1`, with or without an extension.
+/// device such as `NUL` or `COM1`, with or without an extension; Windows
+/// takes a raised 1, 2 or 3 for the digit.
 #[cfg(any(windows, test))]
 fn is_plain_on_windows(part: &str) -> bool {
-    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
     let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        let digit = |c: char| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³');
+        stem.strip_prefix(prefix).is_some_and(|n| n.chars().count() == 1 && n.chars().all(digit))
     };
     !part.contains([':', '<', '>', '"', '|', '?', '*'])
         && !part.ends_with(['.', ' '])
@@ -144,7 +146,20 @@ mod tests {
         for name in ["a", "a.txt", "CONsole", "com10", "lib.so.1", ".hidden"] {
             assert!(is_plain_on_windows(name), "{name}");
         }
-        for name in ["C:x", "a:stream", "a.", "a ", "nul", "NUL.txt", "com1", "Lpt9.dat", "a?b"] {
+        for name in [
+            "C:x",
+            "a:stream",
+            "a.",
+            "a ",
+            "nul",
+            "NUL.txt",
+            "com1",
+            "Lpt9.dat",
+            "a?b",
+            "COM¹",
+            "lpt³.txt",
+            "conin$",
+        ] {
             assert!(!is_plain_on_windows(name), "{name}");
         }
     }

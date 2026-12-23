@@ -18,7 +18,7 @@ use sysapi::net::peer_user;
 use sysapi::users;
 
 use crate::awake::Awake;
-use crate::{DEVELOPER, exchange, setup};
+use crate::{DEVELOPER, exchange, patience, setup};
 
 /// The folder of the service's socket. Any program may connect to that,
 /// and the service does what `developer` and root ask.
@@ -29,8 +29,9 @@ pub const SOCKET: &str = "/system/live/test-machine/socket";
 /// Where sessiond(8) takes requests.
 const SESSIOND: &str = "/system/live/sessiond/socket";
 
-/// How long the session has to open, over as many tries as fit: sessiond
-/// refuses while the display is not there yet.
+/// How long the session has to open, over as many tries as fit, or longer
+/// where the start so far took long ([`patience`]): sessiond refuses while
+/// the display is not there yet.
 const SIGN_IN: Duration = Duration::from_secs(90);
 
 /// How long one try has, and the time between two.
@@ -58,7 +59,7 @@ pub fn run() -> Result<(), String> {
         Err(why) => eprintln!("no key for SSH: {why}"),
     }
     let listener = listen().map_err(|err| format!("{SOCKET}: {err}"))?;
-    match sign_in(SIGN_IN, |request| exchange::ask(SESSIOND, request, TRY)) {
+    match sign_in(patience::at_least(SIGN_IN), |request| exchange::ask(SESSIOND, request, TRY)) {
         Ok(()) => println!("{DEVELOPER} is signed in at the screen"),
         Err(why) => eprintln!("{DEVELOPER} is not signed in: {why}"),
     }

@@ -120,10 +120,10 @@ snapshot would give the same numbers: the same session keys, the same
 file names, the same places in memory.
 
 The host tells such machines apart. Its virtual ACPI device with the
-`_CID` `VM_Gen_Counter`, the VM Generation ID, has an `ADDR` that names 16
-bytes of the machine's memory, and the host writes another number there
-before the CPUs of a machine that was taken up run again. The kernel
-finds the device once uACPI runs (`acpi::generation`). It takes the
+`_CID` `VM_Gen_Counter` or `VMGENCTR`, the VM Generation ID, has an `ADDR`
+that names 16 bytes of the machine's memory, and the host writes another
+number there before the CPUs of a machine that was taken up run again. The
+kernel finds the device once uACPI runs (`acpi::generation`). It takes the
 address only if one range of the memory map that the firmware keeps for
 itself holds all 16 bytes (`radix_hal::boot::firmware_keeps`), and maps
 them for good.

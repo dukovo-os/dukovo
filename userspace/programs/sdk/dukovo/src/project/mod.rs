@@ -18,9 +18,12 @@ pub mod new;
 mod templates;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use app_build::bundle::sdk_of_this_release;
 use app_build::{Context, Error, Result};
+use sdk_index::Number;
 use serde_json::json;
 
 use crate::cli::{Flag, Given, flag};
@@ -209,7 +212,23 @@ fn pretty(value: &serde_json::Value) -> String {
 /// Whether `name` can name a project: the last part of an app's ID and a
 /// Cargo package's name.
 pub fn check_name(name: &str) -> Result<()> {
-    let why = if name.is_empty() {
+    let Some(why) = wrong_with(name) else { return Ok(()) };
+    let hint = match fitting_name(name) {
+        Some(name) => format!(
+            "Type `dukovo new {name}`. What people see it called is `name` in its bundle.toml."
+        ),
+        None => "A name is lowercase letters, digits and single hyphens, and starts with a \
+                 letter:\n`notes`, `my-notes`. What people see it called, in any script, is \
+                 `name` in its\nbundle.toml."
+            .to_string(),
+    };
+    let shown: String = name.chars().take(LONGEST_NAME + 1).collect();
+    Err(Error::new(format!("`{}` cannot name a project: {why}", shown.escape_debug())).hint(hint))
+}
+
+/// Why `name` cannot name a project, or nothing when it can.
+fn wrong_with(name: &str) -> Option<String> {
+    Some(if name.is_empty() {
         "it is empty".to_string()
     } else if name.len() > LONGEST_NAME {
         format!("it is longer than {LONGEST_NAME} characters")
@@ -224,12 +243,22 @@ pub fn check_name(name: &str) -> Result<()> {
     } else if TAKEN_NAMES.contains(&name) || KEYWORDS.contains(&name) {
         "Cargo, Rust or Windows has a use of its own for it".to_string()
     } else {
-        return Ok(());
-    };
-    Err(Error::new(format!("`{}` cannot name a project: {why}", name.escape_debug())).hint(
-        "A name is lowercase letters, digits and single hyphens, and starts with a letter:\n\
-             `notes`, `my-notes`.",
-    ))
+        return None;
+    })
+}
+
+/// The name nearest to `name` that can name a project: `my-app` of
+/// `My App`. There is none of one in another script, whose letters would
+/// be lost, nor of one that says something else, such as a path.
+fn fitting_name(name: &str) -> Option<String> {
+    let joins = |c: char| matches!(c, ' ' | '_' | '-');
+    if name.len() > LONGEST_NAME || !name.chars().all(|c| c.is_ascii_alphanumeric() || joins(c)) {
+        return None;
+    }
+    let words: Vec<&str> = name.split(joins).filter(|word| !word.is_empty()).collect();
+    let near = words.join("-").to_ascii_lowercase();
+    let mine = format!("my-{near}");
+    [near, mine].into_iter().find(|near| wrong_with(near).is_none())
 }
 
 /// The ID of the project `name`: what `--id` says, checked by the manifest's
@@ -242,21 +271,14 @@ pub fn id_of(name: &str, given: Option<&str>) -> Result<String> {
 }
 
 /// The SDK's number: what `--sdk` says, or that of this release of
-/// `dukovo`, its version's first two numbers.
+/// `dukovo`.
 pub fn sdk_number(given: Option<&str>) -> Result<String> {
-    let Some(number) = given else {
-        let mut parts = env!("CARGO_PKG_VERSION").split('.');
-        let (major, minor) = (parts.next(), parts.next());
-        return Ok(format!("{}.{}", major.unwrap_or_default(), minor.unwrap_or_default()));
-    };
-    let is_number = |part: &str| {
-        (1..=3).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    match number.split_once('.') {
-        Some((major, minor)) if is_number(major) && is_number(minor) => Ok(number.to_string()),
-        _ => Err(Error::new(format!("`{}` is no number of an SDK", number.escape_debug()))
-            .hint("An SDK's number is that of its Dukovo, such as 1.0.")),
-    }
+    let Some(number) = given else { return Ok(sdk_of_this_release()) };
+    let number: Number = number.parse().map_err(|_| {
+        Error::new(format!("`{}` is no number of an SDK", number.escape_debug()))
+            .hint("It is that of its Dukovo, such as 1.0, or 1.1-beta.1 for a beta.")
+    })?;
+    Ok(number.to_string())
 }
 
 /// The name as people read it: each word between hyphens capitalized, as
@@ -288,13 +310,21 @@ fn below(folder: &Path, relative: &str) -> PathBuf {
     relative.split('/').fold(folder.to_path_buf(), |path, part| path.join(part))
 }
 
-/// Writes `text` to the file `relative` below `folder`, making its folders.
+/// Writes `text` to the file `relative` below `folder`, which is not there,
+/// making its folders.
+///
+/// # Errors
+///
+/// If something is there, be it a link that leads nowhere, or it cannot be
+/// written.
 fn write_file(folder: &Path, relative: &str, text: &str) -> Result<()> {
     let path = below(folder, relative);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }
-    fs::write(&path, text).context(|| format!("writing {}", path.display()))
+    fs::File::create_new(&path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
@@ -347,6 +377,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_name_that_almost_fits_gets_the_one_that_does() {
+        for (name, near) in [
+            ("My App", Some("my-app")),
+            ("my_notes", Some("my-notes")),
+            ("a--b-", Some("a-b")),
+            ("2048", Some("my-2048")),
+            ("test", Some("my-test")),
+            ("../notes", None),
+            ("\u{417}\u{430}\u{43c}\u{435}\u{442}\u{43a}\u{438}", None),
+            ("caf\u{e9}", None),
+            ("", None),
+        ] {
+            assert_eq!(fitting_name(name).as_deref(), near, "{name}");
+        }
+        let hint = check_name("My App").unwrap_err().hint.unwrap();
+        assert!(hint.starts_with("Type `dukovo new my-app`."), "{hint}");
+        let hint = check_name("caf\u{e9}").unwrap_err().hint.unwrap();
+        assert!(hint.contains("in any script"), "{hint}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_never_written_through_a_link() {
+        let folder = scratch("link");
+        std::os::unix::fs::symlink(folder.join("elsewhere"), folder.join("bundle.toml")).unwrap();
+        let done = write_file(&folder, "bundle.toml", "id");
+        let left = folder.join("elsewhere").exists();
+        let _ = fs::remove_dir_all(&folder);
+        assert!(done.is_err() && !left);
+    }
+
+    #[test]
     fn an_id_follows_the_manifests_rules() {
         assert_eq!(id_of("notes", None).unwrap(), "org.example.notes");
         assert_eq!(id_of("notes", Some("net.ada.notes")).unwrap(), "net.ada.notes");
@@ -361,7 +423,8 @@ pub(crate) mod tests {
         let release = env!("CARGO_PKG_VERSION");
         assert!(release.starts_with(&format!("{}.", sdk_number(None).unwrap())));
         assert_eq!(sdk_number(Some("1.1")).unwrap(), "1.1");
-        for wrong in ["1", "1.", ".1", "1.1.0", "one.two", "1.1-beta", "1234.0", "../1.0"] {
+        assert_eq!(sdk_number(Some("1.2-beta.1")).unwrap(), "1.2-beta.1", "`sdk use beta`");
+        for wrong in ["1", "1.", ".1", "1.1.0", "one.two", "1.1-beta", "12345.0", "../1.0"] {
             assert!(sdk_number(Some(wrong)).is_err(), "{wrong}");
         }
     }

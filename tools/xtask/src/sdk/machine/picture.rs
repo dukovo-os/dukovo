@@ -1,18 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The wallpaper of the SDK's test machine, drawn from
-//! `image/sdk/test-machine.svg` at the size the machine's screen starts in.
+//! The wallpaper of the SDK's test machine: `image/sdk/test-machine.svg`
+//! with the line along its top, which desktopd(8) draws at the size of the
+//! machine's screen.
 //!
-//! The line along its top names the SDK's number, so its words are not in
-//! the drawing: they go in as outlines of Noto Sans, the desktop's font,
-//! since the drawing's own reader draws no text. The font is the tree's
-//! file of its ASCII characters.
+//! The line names the SDK's number, so its words are not in the drawing:
+//! they go in as outlines of Noto Sans, the desktop's font, since desktopd
+//! draws no text of an SVG file. The font is the tree's file of its ASCII
+//! characters.
 
 use std::fmt::Write as _;
 
-use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{ImageHrefResolver, Options, Tree};
 use swash::FontRef;
 use swash::scale::ScaleContext;
 use swash::zeno::{Command, PathData as _};
@@ -23,8 +22,8 @@ use crate::{Context, Ctx, Error, Result};
 const DRAWING: &str = "image/sdk/test-machine.svg";
 const FONT: &str = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf";
 
-/// The size of the picture: the screen `dukovo` gives the machine.
-const SIZE: (u16, u16) = (1600, 1000);
+/// The width of the drawing: of the screen `dukovo` gives the machine.
+const WIDTH: f32 = 1600.0;
 
 /// What the drawing leaves open: how far right the wrench is, and the
 /// outlines of the words.
@@ -42,44 +41,26 @@ pub fn line(number: &str) -> String {
     format!("Test machine, SDK {number}. Do not keep anything here.")
 }
 
-/// The wallpaper that says `line`, a PNG.
+/// The wallpaper that says `line`, an SVG drawing.
 ///
 /// # Errors
 ///
 /// If the drawing or the font cannot be read, or the font lacks a
 /// character of the line.
-pub fn draw(ctx: &Ctx, line: &str) -> Result<Vec<u8>> {
+pub fn draw(ctx: &Ctx, line: &str) -> Result<String> {
     let read =
         |path: &str| std::fs::read(ctx.root.join(path)).context(|| format!("reading {path}"));
     let drawing =
         String::from_utf8(read(DRAWING)?).map_err(|why| Error::new(format!("{DRAWING}: {why}")))?;
-    picture(&drawing, &read(FONT)?, line)?
-        .encode_png()
-        .map_err(|why| Error::new(format!("writing the wallpaper: {why}")))
+    filled(&drawing, &read(FONT)?, line)
 }
 
 /// `drawing` with the wrench and `line` in the middle of its top.
-fn picture(drawing: &str, font: &[u8], line: &str) -> Result<Pixmap> {
-    let (width, height) = SIZE;
-    let words = width_of(font, line)?;
-    let left = ((f32::from(width) - BEFORE - words) / 2.0).round();
-    let filled = drawing
+fn filled(drawing: &str, font: &[u8], line: &str) -> Result<String> {
+    let left = ((WIDTH - BEFORE - width_of(font, line)?) / 2.0).round();
+    Ok(drawing
         .replace(WRENCH, &left.to_string())
-        .replace(WORDS, &outlines(font, line, left + BEFORE)?);
-    // Nothing outside the drawing's own text is read.
-    let options = Options {
-        image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Options::default()
-    };
-    let tree =
-        Tree::from_str(&filled, &options).map_err(|why| Error::new(format!("{DRAWING}: {why}")))?;
-    let mut picture = Pixmap::new(width.into(), height.into())
-        .ok_or_else(|| Error::new(format!("no picture {width} by {height}")))?;
-    resvg::render(&tree, Transform::identity(), &mut picture.as_mut());
-    Ok(picture)
+        .replace(WORDS, &outlines(font, line, left + BEFORE)?))
 }
 
 /// Reads the font.
@@ -136,6 +117,9 @@ fn push(path: &mut String, command: Command, x: f32) {
 
 #[cfg(test)]
 mod tests {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::usvg::{Options, Tree};
+
     use super::*;
 
     /// The tree's drawing and font.
@@ -150,8 +134,15 @@ mod tests {
     #[test]
     fn the_wallpaper_says_what_the_machine_is_in_the_middle_of_its_top() {
         let (drawing, font) = files();
-        let said = picture(&drawing, &font, &line("1.0")).unwrap();
-        let silent = picture(&drawing, &font, " ").unwrap();
+        let drawn = |line: &str| {
+            let filled = filled(&drawing, &font, line).unwrap();
+            assert!(!filled.contains('@'), "a place is left open");
+            let tree = Tree::from_str(&filled, &Options::default()).unwrap();
+            let mut picture = Pixmap::new(1600, 1000).unwrap();
+            resvg::render(&tree, Transform::identity(), &mut picture.as_mut());
+            picture
+        };
+        let (said, silent) = (drawn(&line("1.0")), drawn(" "));
         // The columns of the top 30 pixels where the two differ: the
         // letters, and the wrench, which stands elsewhere without them.
         let differs = |x: u32| (0..30).any(|y| said.pixel(x, y) != silent.pixel(x, y));
@@ -169,7 +160,7 @@ mod tests {
     #[test]
     fn a_line_the_font_cannot_write_is_refused() {
         let (drawing, font) = files();
-        let why = picture(&drawing, &font, "SDK \u{2603}").unwrap_err().to_string();
+        let why = filled(&drawing, &font, "SDK \u{2603}").unwrap_err().to_string();
         assert!(why.contains("lacks"), "{why}");
     }
 }

@@ -1,19 +1,20 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! An app that runs from its developer's folder says what it was refused
-//! (ADR 1245). Alice signs in, as the owner, makes a bundle of
-//! userspace/posix/advicetest.c and runs it with bundle develop --news.
-//! First it asks for no permission, and does a thing for each permission
-//! that a refused call shows the lack of: it looks a name up, makes a
-//! socket, reads a picture and changes a letter of hers, makes memory that
-//! is writable and executable, and shows a notification; and it looks for
-//! files that are not there, as programs do. The news has each of these
+//! An app that runs from its developer's folder says what it was refused (ADR
+//! 1245). Alice signs in, as the owner. The kernel shows a program's stack to
+//! the maker of a process that has not run, and to nobody once it runs. She
+//! makes a bundle of userspace/posix/advicetest.c and runs it with bundle
+//! develop --news. First it asks for no permission, and does a thing for each
+//! permission that a refused call shows the lack of: it looks a name up,
+//! makes a socket, reads a picture and changes a letter of hers, makes memory
+//! that is writable and executable, and shows a notification; and it looks
+//! for files that are not there, as programs do. The news has each of these
 //! once, with its permission, how often it came and a place in the program,
 //! which is in the function that did it, and has nothing of the files. Then
 //! it asks for network.outbound: the news has the address of the local
-//! network it connected to and the port it listened on, and that it used
-//! the one permission it has. Installed, it is refused the same and nobody
+//! network it connected to and the port it listened on, and that it used the
+//! one permission it has. Installed, it is refused the same and nobody
 //! follows it: the kernel says that it is not traced, and so it says when it
 //! runs from its folder and nobody hears of it. The power button ends it.
 
@@ -22,7 +23,7 @@ use super::super::*;
 /// The test.
 pub const CASE: Case = Case {
     name: "sdk-advice",
-    about: "an app that runs from its developer's folder says what it was refused (ADR 1245): the permission each refused thing would have taken, in words, how often it came and the place in the program that did it, once each; nothing of files that are not there; which of its permissions it used; and an installed app, or one that nobody listens to, is not followed",
+    about: "an app that runs from its developer's folder says what it was refused (ADR 1245): the permission each refused thing would have taken, in words, how often it came and the place in the program that did it, once each; nothing of files that are not there; which of its permissions it used; the kernel shows a program's stack to nobody but the maker of a process that has not run; and an installed app, or one that nobody listens to, is not followed",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled and notifyd
@@ -39,8 +40,8 @@ pub const CASE: Case = Case {
     second: None,
 };
 
-/// The program that is the app, and reads the news of it outside every
-/// sandbox.
+/// The program that is the app; outside every sandbox, it reads the news of
+/// it and checks the kernel's rules.
 const PROGRAM: &str = "/system/tests/posix/advicetest";
 
 /// The app's permissions for its second run, as its manifest writes them.
@@ -52,6 +53,8 @@ fn sdk_advice(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // An app's notification is one that is not shown only where one would
     // have been.
     vm.expect_anywhere("consoled: showing notifications from notifyd")?;
+    answer_prompt(vm, "$", &format!("clear; {PROGRAM} rules; echo \"rules $?\""))?;
+    vm.expect_screen(&["advicetest: every check passed", "rules 0"])?;
     answer_prompt(
         vm,
         "$",

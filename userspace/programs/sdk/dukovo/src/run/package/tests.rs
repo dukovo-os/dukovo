@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use app_build::stage::{self, Stage};
 use dkv::minisign::SecretKey;
 use dkv::zip;
 
 use super::*;
+use crate::check;
 use crate::home::Home;
 use crate::outside::Scratch;
 use crate::say::{Form, Say};
@@ -53,14 +55,14 @@ fn a_package_is_unpacked_with_the_key_that_signed_it() {
     let other = SecretKey::generate(&[7; 40]).unwrap();
     let file = signed_package(&folder, &other);
     let key = key::get(&env).unwrap();
-    let package = Package::unpack(&env, &key, &file).unwrap();
+    let (_, package) = Package::unpack(&env, &key, &file).unwrap();
     assert_eq!(package.signer, Some(other.public().encoded()));
     assert_eq!((package.id.as_str(), package.name.as_str()), ("org.example.counter", "Counter"));
     assert!(package.folder.starts_with(env.home.data()));
     assert_eq!(fs::read_to_string(package.folder.join("bin/counter")).unwrap(), "#!/bin/sh\n");
     // A second run of it begins from an empty folder.
     fs::write(package.folder.join("left"), "over").unwrap();
-    let again = Package::unpack(&env, &key, &file).unwrap();
+    let (_, again) = Package::unpack(&env, &key, &file).unwrap();
     assert!(!again.folder.join("left").exists());
 }
 
@@ -70,15 +72,66 @@ fn a_package_that_nobody_signed_is_unpacked_and_said_to_be_so() {
     let env = env(&folder);
     let file = unsigned_package(&folder);
     let key = key::get(&env).unwrap();
-    let package = Package::unpack(&env, &key, &file).unwrap();
+    let (_, package) = Package::unpack(&env, &key, &file).unwrap();
     assert_eq!(package.signer, None);
     let checked = signed::check_folder(&package.folder).unwrap();
     assert_eq!(checked.key, key.public);
     let left: Vec<_> = fs::read_dir(env.home.data().join("run"))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("signed-"))
         .collect();
-    assert_eq!(left, ["org.example.counter"], "the signed copy is removed");
+    assert!(left.is_empty(), "the signed copy is removed: {left:?}");
+}
+
+/// The package of the project in `project`, staged, signed and packed as
+/// `dukovo pack` does it, with a script for the program it would build.
+fn packed(folder: &Scratch, project: &Path) -> PathBuf {
+    let read = check::of_project(project).unwrap();
+    assert_eq!(check::errors(&read.findings), 0, "{:?}", read.findings);
+    let project = read.project.unwrap();
+    folder.write("program", "#!/bin/sh\n");
+    let program = folder.0.join("program");
+    let (defaults, id) = (check::defaults(), project.bundle.id.clone());
+    let stage = Stage {
+        project: &project,
+        program: (project.bundle.kind != Kind::Files).then_some(program.as_path()),
+        icons: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dukui/dukui-render/icons"),
+        defaults: &defaults,
+        licenses: None,
+    };
+    let bundle = folder.0.join(&id);
+    stage::stage(&stage, &bundle, &|_| {}).unwrap();
+    crate::pack::sign(&bundle, &SecretKey::generate(&[7; 40]).unwrap(), 0).unwrap();
+    let path = folder.0.join(format!("{id}.dkv"));
+    signed::pack_by_content(&bundle, File::create(&path).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn a_package_of_each_kind_is_run_as_its_kind_and_files_are_not() {
+    let folder = Scratch::new("package-kinds");
+    let env = env(&folder);
+    let key = key::get(&env).unwrap();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples");
+    for (sample, kind) in
+        [("counter", Kind::App), ("wordcount", Kind::Command), ("hello-http", Kind::Service)]
+    {
+        let file = packed(&folder, &samples.join(sample));
+        let (_, package) = Package::unpack(&env, &key, &file).unwrap();
+        assert_eq!(package.kind, kind, "{sample}");
+    }
+    folder.write(
+        "fonts/bundle.toml",
+        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nversion = \"1.0.0\"\n\
+         sdk = \"1.1\"\n[files]\nfolders = [\"fonts\"]\n",
+    );
+    folder.write("fonts/fonts/one.ttf", "font");
+    let file = packed(&folder, &folder.0.join("fonts"));
+    let line = ["run", "--here", "fonts.dkv"].map(String::from);
+    let (_, given) = crate::cli::read(crate::commands::COMMANDS, &line).unwrap();
+    let error = run(&env, &given, &file).unwrap_err();
+    assert!(error.message.ends_with("it has nothing to run"), "{error}");
 }
 
 #[test]

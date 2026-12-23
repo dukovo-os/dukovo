@@ -13,8 +13,10 @@
 //! | `crates/` | The crates Dukovo needs changed |
 //! | `dukui/` | DukUI and the crates it is made of |
 //! | `Cargo.lock` | The version of each crate the SDK was tried with |
+//! | `.whole` | The SHA-256 of the archive it was unpacked from |
 //!
-//! `ob sdk` writes it, from what the tree has built.
+//! `ob sdk` writes it, from what the tree has built, but for the last, which
+//! `dukovo` writes once the rest is there.
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +36,9 @@ pub const LIBRARIES: &str = "lib";
 pub const HEADERS: &str = "include";
 /// The lock a new app begins with.
 pub const LOCK: &str = "Cargo.lock";
+/// The file that says a package is whole, with the hash of the archive it
+/// was unpacked from.
+pub const WHOLE: &str = ".whole";
 
 /// What a package says of itself.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -83,6 +88,15 @@ impl Kit {
         let about = toml::from_str(&read(&path)?)
             .map_err(|why| Error::new(format!("{}: {why}", path.display())))?;
         Ok(Kit { folder: folder.to_path_buf(), about })
+    }
+
+    /// The hash of the archive the package was unpacked from: what tells it
+    /// from another package of the same SDK. None for one that was put there
+    /// by hand.
+    #[must_use]
+    pub fn archive(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.folder.join(WHOLE)).ok()?;
+        Some(text.trim().to_string()).filter(|hash| !hash.is_empty())
     }
 
     /// The crates every build of an app is given.

@@ -12,18 +12,22 @@
 //! it can publish updates of the developer's apps, and who loses it cannot.
 //!
 //! The key is never printed. Only its public half is shown, and the one way
-//! out of its file is a copy locked with a password.
+//! out of its file is a copy locked with a password. A file of a key is whole
+//! under its name or not there, and none is ever written over: the key there
+//! was is moved to a name of its own first.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use app_build::{Context, Error, Result};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use dkv::minisign::{PublicKey, SecretKey};
+use dkv::secret_file;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
@@ -164,8 +168,8 @@ fn folder_of(system: &str, config: &Path, variable: &dyn Fn(&str) -> Option<OsSt
 }
 
 /// The text of the key file `path`, if there is one.
-fn text_of(path: &Path) -> Result<Option<String>> {
-    outside::read_if_there(path, FILE_MAX)
+fn text_of(path: &Path) -> Result<Option<Zeroizing<String>>> {
+    Ok(outside::read_if_there(path, FILE_MAX)?.map(Zeroizing::new))
 }
 
 fn read_in(folder: &Path) -> Result<Option<Key>> {
@@ -189,11 +193,11 @@ fn random<const COUNT: usize>() -> Result<[u8; COUNT]> {
 
 /// Makes a key in `folder`. A key another made first is taken instead.
 fn make_in(folder: &Path) -> Result<Key> {
-    let secret = SecretKey::generate(&random::<40>()?).map_err(Error::new)?;
+    let secret = SecretKey::generate(&Zeroizing::new(random::<40>()?)).map_err(Error::new)?;
     make_folder(folder)?;
     let path = folder.join(SECRET);
     let text = secret.file(COMMENT, &random::<32>()?);
-    match write_secret(&path, &text) {
+    match secret_file::write(&path, &text) {
         Ok(()) => write_public(folder, &secret.public())?,
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(Error::new(format!("writing {}: {err}", path.display()))),
@@ -213,18 +217,6 @@ fn make_folder(folder: &Path) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(folder).context(|| format!("making {}", folder.display()))
-}
-
-/// Makes the file `path`, which must not be there, and which on Unix only
-/// its owner may read.
-fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
 }
 
 /// The news' fields about `key`: nothing of its secret half.
@@ -275,7 +267,7 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
     if password.is_empty() {
         return Err(Error::new("a copy needs a password"));
     }
-    if ask_password("The same again:")? != password {
+    if *ask_password("The same again:")? != *password {
         return Err(Error::new("the two passwords differ"));
     }
     let locked = key
@@ -295,7 +287,7 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
 /// Writes `locked`, the locked copy of `key`, to `file`, and notes that there
 /// is a copy of it.
 fn copy_to(key: &Key, file: &Path, locked: &str) -> Result<()> {
-    write_secret(file, locked).context(|| format!("writing {}", file.display()))?;
+    secret_file::write(file, locked).context(|| format!("writing {}", file.display()))?;
     let folder = key.path.parent().unwrap_or(Path::new("."));
     let note = folder.join(COPIED);
     std::fs::write(&note, format!("{}\n", key.public.encoded()))
@@ -343,33 +335,46 @@ fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<Pat
                  `dukovo key use FILE --replace` takes this one and keeps the other beside it.",
             ));
         }
-        let beside = folder.join(format!("developer-{}.key", old.public.id));
-        let text = text_of(&old.path)?.unwrap_or_default();
-        match write_secret(&beside, &text) {
-            Ok(()) => {}
-            // It was kept before.
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(Error::new(format!("writing {}: {err}", beside.display()))),
-        }
-        kept = Some(beside);
+        kept = Some(keep(folder, &old)?);
     }
     make_folder(folder)?;
     // Written beside the old one and moved over it, so that there is a
     // whole key at every moment.
-    let fresh = folder.join(format!("{SECRET}.new"));
-    if fresh.exists() {
-        std::fs::remove_file(&fresh).context(|| format!("removing {}", fresh.display()))?;
-    }
-    write_secret(&fresh, &secret.file(COMMENT, &random::<32>()?))
-        .context(|| format!("writing {}", fresh.display()))?;
     let path = folder.join(SECRET);
-    std::fs::rename(&fresh, &path).context(|| format!("writing {}", path.display()))?;
+    let fresh = folder.join(format!("{SECRET}.{}.next", std::process::id()));
+    let _ = std::fs::remove_file(&fresh);
+    secret_file::write(&fresh, &secret.file(COMMENT, &random::<32>()?))
+        .and_then(|()| std::fs::rename(&fresh, &path))
+        .map_err(|why| {
+            let _ = std::fs::remove_file(&fresh);
+            Error::new(format!("writing {}: {why}", path.display()))
+        })?;
     write_public(folder, &secret.public())?;
     Ok(kept)
 }
 
+/// Keeps `old`, the key in `folder`, in a file of its own there, which it
+/// gives. One kept before is that file only if this key is in it.
+fn keep(folder: &Path, old: &Key) -> Result<PathBuf> {
+    let beside = folder.join(format!("developer-{}.key", old.public.id));
+    let text = text_of(&old.path)?.unwrap_or_default();
+    match secret_file::write(&beside, &text) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let found = text_of(&beside)?.and_then(|text| SecretKey::read(&text).ok());
+            if found.is_none_or(|found| found.public() != old.public) {
+                let what = "is there and does not hold the key you have, which would be lost";
+                return Err(Error::new(format!("{} {what}", beside.display()))
+                    .hint("Move that file elsewhere, and run the command again."));
+            }
+        }
+        Err(err) => return Err(Error::new(format!("writing {}: {err}", beside.display()))),
+    }
+    Ok(beside)
+}
+
 /// A password typed at the terminal, which is not shown.
-fn ask_password(question: &str) -> Result<String> {
+fn ask_password(question: &str) -> Result<Zeroizing<String>> {
     if !std::io::stdin().is_terminal() {
         return Err(Error::new("a password can only be typed at a terminal")
             .hint("Run the command in a terminal."));
@@ -386,27 +391,49 @@ fn ask_password(question: &str) -> Result<String> {
 }
 
 /// The keys typed up to Return, with the terminal giving them one by one.
-fn typed_password() -> Result<String> {
-    let mut password = String::new();
+fn typed_password() -> Result<Zeroizing<String>> {
+    // Room for the longest, so that no part stays where it grew from.
+    let mut password = Zeroizing::new(String::with_capacity(PASSWORD_MAX + char::MAX_LEN_UTF8));
     loop {
         let event = event::read().map_err(|why| Error::new(format!("reading keys: {why}")))?;
         let Event::Key(key) = event else { continue };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        match key.code {
-            KeyCode::Enter => return Ok(password),
-            KeyCode::Esc => return Err(Error::new("canceled")),
-            KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Err(Error::new("canceled"));
-            }
-            KeyCode::Backspace => {
-                password.pop();
-            }
-            KeyCode::Char(c) if password.len() < PASSWORD_MAX => password.push(c),
-            _ => {}
+        match press(&mut password, key) {
+            Typing::On => {}
+            Typing::Done => return Ok(password),
+            Typing::Canceled => return Err(Error::new("canceled")),
         }
     }
+}
+
+/// How the typing of a password goes on after a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Typing {
+    On,
+    Done,
+    Canceled,
+}
+
+/// Takes `key` into `password`. It is not shown, so a key that types nothing
+/// adds nothing: Ctrl+A is not an "a".
+fn press(password: &mut String, key: KeyEvent) -> Typing {
+    if key.kind != KeyEventKind::Press {
+        return Typing::On;
+    }
+    // AltGr, which types letters, is Ctrl with Alt on Windows.
+    let command =
+        key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Enter => return Typing::Done,
+        KeyCode::Esc => return Typing::Canceled,
+        KeyCode::Char('c' | 'd') if command => return Typing::Canceled,
+        // Some terminals send this for Backspace.
+        KeyCode::Char('h') if command => drop(password.pop()),
+        KeyCode::Char(_) if command => {}
+        KeyCode::Backspace => drop(password.pop()),
+        KeyCode::Char(c) if password.len() < PASSWORD_MAX => password.push(c),
+        _ => {}
+    }
+    Typing::On
 }
 
 #[cfg(test)]
@@ -481,6 +508,55 @@ mod tests {
         assert_eq!(read_in(&there).unwrap().unwrap().public, other.public());
         let kept = SecretKey::read(&std::fs::read_to_string(kept).unwrap()).unwrap();
         assert_eq!(kept.public(), key.public);
+    }
+
+    #[test]
+    fn a_key_is_never_lost_to_the_one_that_takes_its_place() {
+        let folder = scratch("lost");
+        let old = make_in(&folder.0).unwrap();
+        let other = SecretKey::generate(&[7; 40]).unwrap();
+        let beside = folder.0.join(format!("developer-{}.key", old.public.id));
+        // Half a key, as a full disk leaves one, and another whole one.
+        let whole = other.file(COMMENT, &[1; 32]);
+        for text in ["", &whole[..200], &whole] {
+            std::fs::write(&beside, text).unwrap();
+            let said = use_in(&folder.0, &other, true).unwrap_err();
+            assert!(said.message.contains(&beside.display().to_string()), "{said}");
+            assert_eq!(read_in(&folder.0).unwrap().unwrap().public, old.public);
+        }
+        // The key itself, kept before, is as good as kept now.
+        std::fs::copy(folder.0.join(SECRET), &beside).unwrap();
+        assert_eq!(use_in(&folder.0, &other, true).unwrap(), Some(beside));
+        assert_eq!(read_in(&folder.0).unwrap().unwrap().public, other.public());
+        let mut names: Vec<_> = std::fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let kept = format!("developer-{}.key", old.public.id);
+        assert_eq!(names, [&kept, SECRET, PUBLIC], "nothing else is left of the writing");
+    }
+
+    #[test]
+    fn a_password_has_the_letters_typed_and_none_of_a_command() {
+        let mut password = String::new();
+        let mut typed = |code, modifiers| press(&mut password, KeyEvent::new(code, modifiers));
+        let none = KeyModifiers::NONE;
+        assert_eq!(typed(KeyCode::Char('ä'), none), Typing::On);
+        assert_eq!(typed(KeyCode::Char('B'), KeyModifiers::SHIFT), Typing::On);
+        assert_eq!(typed(KeyCode::Char('a'), KeyModifiers::CONTROL), Typing::On);
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(typed(KeyCode::Char('@'), alt_gr), Typing::On);
+        assert_eq!(typed(KeyCode::Char('x'), none), Typing::On);
+        assert_eq!(typed(KeyCode::Backspace, none), Typing::On);
+        assert_eq!(typed(KeyCode::Enter, none), Typing::Done);
+        assert_eq!(typed(KeyCode::Esc, none), Typing::Canceled);
+        assert_eq!(typed(KeyCode::Char('c'), KeyModifiers::CONTROL), Typing::Canceled);
+        assert_eq!(password, "äB@");
+        for _ in 0..2 * PASSWORD_MAX {
+            press(&mut password, KeyEvent::new(KeyCode::Char('a'), none));
+        }
+        assert_eq!(password.len(), PASSWORD_MAX);
     }
 
     #[test]

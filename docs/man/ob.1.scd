@@ -253,9 +253,10 @@ _target/userspace/_).
 	secret half is a file; *--serial* adds the release key of that YubiKey.
 	What the folder's index lists already stays listed.
 
-	*--local* makes such a repository in _folder_, signed with keys made
-	for it, for trying things, and prints the variables that have *dukovo*
-	take it.
+	*--local* makes such a repository in _folder_ of what is packed,
+	signed with keys made for it, for trying things, and prints the
+	variables that have *dukovo* take it. It makes the _rust_ and _dev_
+	packages first only when there are none.
 
 *app* _folder_ [*--no-open*] [*--released*]
 	Build the app in _folder_, one *dukui new* wrote (a Cargo package

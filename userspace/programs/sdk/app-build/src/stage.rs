@@ -19,8 +19,9 @@ use manifest::bundle::actions::SKILLS;
 use manifest::bundle::{Manifest, from_json};
 use serde_json::Value;
 
-use crate::error::{make_folder, read, write};
-use crate::project::{Defaults, Project};
+use crate::bundle::FILE;
+use crate::error::{make_folder, write};
+use crate::project::{Defaults, Project, Wrong};
 use crate::{Context, Error, Result, facts};
 
 /// The folder of the licenses of what an app is made of, and the file in it.
@@ -28,7 +29,7 @@ pub const LICENSES: &str = "licenses/third-party.txt";
 
 /// The biggest icon.
 const ICON_MAX: u64 = 1 << 20;
-/// The most files copied into a bundle from one folder of the project.
+/// The most files a bundle takes from the project.
 const FILES_MAX: usize = 100_000;
 /// The most text of one license file that goes in [`LICENSES`], and of all
 /// of them: the longest common license is some 35 KiB.
@@ -64,6 +65,11 @@ pub struct Stage<'a> {
 /// cannot be read or written.
 pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result<String> {
     let project = stage.project;
+    let named = |wrong: Wrong| wrong.error(&project.folder);
+    let mut files = own_files(project).map_err(named)?;
+    if let Some((to, from)) = named_icon(project, stage.icons).map_err(named)? {
+        files.insert(to, from);
+    }
     if folder.exists() {
         std::fs::remove_dir_all(folder).context(|| format!("removing {}", folder.display()))?;
     }
@@ -81,21 +87,8 @@ pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result
         copy(program, &installed)?;
         make_program(&installed)?;
     }
-    icon(stage, folder)?;
-    for name in ["i18n", SKILLS] {
-        let from = project.folder.join(name);
-        if from.is_dir() {
-            copy_tree(&from, &folder.join(name))?;
-        }
-    }
-    for name in &project.bundle.folders {
-        let from = project.folder.join(name);
-        let meta = std::fs::symlink_metadata(&from)
-            .context(|| format!("`{name}` of [files] in bundle.toml is not there"))?;
-        if !meta.is_dir() {
-            return Err(Error::new(format!("`{name}` of [files] in bundle.toml is no folder")));
-        }
-        copy_tree(&from, &folder.join(name))?;
+    for (to, from) in &files {
+        copy(&project.folder.join(from), &folder.join(to))?;
     }
     if let Some(text) = stage.licenses {
         write(&folder.join(LICENSES), text)?;
@@ -139,6 +132,17 @@ pub fn add_actions(
         Some(actions) => with_field(manifest, "actions", &actions.to_string()),
         None => manifest.to_owned(),
     };
+    // What is offered has rules with the rest of the manifest too, which an
+    // install holds it to.
+    if section.actions.is_some()
+        && let Err(errors) = from_json(&manifest)
+    {
+        section.findings.extend(errors.into_iter().map(|error| Finding {
+            severity: Severity::Refuses,
+            rule: "manifest",
+            message: error.message,
+        }));
+    }
     Ok(Actions { manifest, findings: section.findings })
 }
 
@@ -174,7 +178,7 @@ pub fn with_field(manifest: &str, name: &str, value: &str) -> String {
 /// # Errors
 ///
 /// If the file cannot be read.
-fn own_sockets(id: &str, path: &Path) -> Result<Option<Finding>> {
+pub fn own_sockets(id: &str, path: &Path) -> Result<Option<Finding>> {
     let mut head = [0; 4];
     let file = std::fs::File::open(path).context(|| format!("reading {}", path.display()))?;
     std::io::Read::read_exact(&mut &file, &mut head).ok();
@@ -214,13 +218,16 @@ pub fn asks_more(before: &str, now: &str) -> Result<Vec<String>> {
 /// metadata` said of the app: each crate that goes into its program, with
 /// its license and the text of each license file its folder holds. The
 /// packages of the developer's workspace are the app's own and are left out,
-/// as are the crates only its tests and its build use.
+/// as are the crates only its tests and its build use. `sdk` is the folder
+/// of the SDK's package for Rust: its standard library, the C library and
+/// what else is linked into each program follow, from the license files that
+/// come with it.
 ///
 /// # Errors
 ///
 /// If `metadata` is not as `cargo metadata` writes it, or a license file
 /// cannot be read.
-pub fn licenses(metadata: &Value, package: &str) -> Result<String> {
+pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
     let wrong = || Error::new("`cargo metadata` wrote what this program cannot read");
     let packages: BTreeMap<&str, &Value> = metadata["packages"]
         .as_array()
@@ -267,16 +274,76 @@ pub fn licenses(metadata: &Value, package: &str) -> Result<String> {
         .collect();
     crates.sort_by_key(|krate| (krate["name"].as_str(), krate["version"].as_str()));
     let mut text = "The crates this app is made of, with their licenses.\n".to_string();
+    let mut told = BTreeSet::new();
     for krate in crates {
         crate_license(&mut text, krate)?;
+        let word = |key: &str| krate[key].as_str().unwrap_or_default();
+        told.insert(format!("{}-{}", word("name"), word("version")));
         if text.len() > LICENSES_MAX {
             return Err(Error::new("the licenses of the app's crates take more than 8 MiB"));
         }
     }
+    linked_licenses(&mut text, &sdk.join("licenses"), &told)?;
     Ok(text)
 }
 
-/// Adds to `text` the license of one crate of `cargo metadata`.
+/// Adds to `text` what the SDK's `licenses` folder holds of the code that is
+/// linked into each program: a folder for each part of it, called as the
+/// part, but for the crates `told` of already.
+fn linked_licenses(text: &mut String, licenses: &Path, told: &BTreeSet<String>) -> Result<()> {
+    text.push_str(
+        "\n\nWhat is linked into every app for Dukovo, with its licenses.\n\n\n\
+         Rust's standard library: MIT OR Apache-2.0, copyright The Rust Project contributors\n",
+    );
+    let mut parts: Vec<PathBuf> = Vec::new();
+    let entries =
+        std::fs::read_dir(licenses).context(|| format!("reading {}", licenses.display()))?;
+    for entry in entries {
+        parts.push(entry.context(|| format!("reading {}", licenses.display()))?.path());
+    }
+    parts.sort();
+    for part in parts {
+        let name = name_of(&part);
+        if name == "rust" {
+            // Its page of the standard library's authors is a megabyte of
+            // HTML, and each license is there as text.
+            for file in ["Apache-2.0.txt", "MIT.txt"] {
+                license_text(text, &part.join("licenses").join(file))?;
+            }
+            continue;
+        }
+        if told.contains(&name) || !part.is_dir() {
+            continue;
+        }
+        let _ = write!(text, "\n\n{name}\n");
+        let mut files: Vec<PathBuf> = Vec::new();
+        let entries = std::fs::read_dir(&part).context(|| format!("reading {}", part.display()))?;
+        for entry in entries {
+            files.push(entry.context(|| format!("reading {}", part.display()))?.path());
+        }
+        files.sort();
+        for file in files.iter().filter(|file| file.is_file()) {
+            license_text(text, file)?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds the license file `path` to `text`, under its name.
+fn license_text(text: &mut String, path: &Path) -> Result<()> {
+    let length = std::fs::metadata(path).context(|| format!("reading {}", path.display()))?.len();
+    if length > LICENSE_MAX {
+        return Err(Error::new(format!("{} is too big for a license", path.display())));
+    }
+    let body = std::fs::read(path).context(|| format!("reading {}", path.display()))?;
+    let body = String::from_utf8_lossy(&body).replace("\r\n", "\n");
+    let _ = write!(text, "\n--- {}\n\n{}\n", name_of(path), body.trim_end());
+    Ok(())
+}
+
+/// Adds to `text` the license of one crate of `cargo metadata`. A file that
+/// is neither in the crate's folder nor called as a license is named and not
+/// read: the bundle is handed out, and a crate says which file it is.
 fn crate_license(text: &mut String, krate: &Value) -> Result<()> {
     let name = krate["name"].as_str().unwrap_or("?");
     let version = krate["version"].as_str().unwrap_or("?");
@@ -295,67 +362,116 @@ fn crate_license(text: &mut String, krate: &Value) -> Result<()> {
         }
     }
     files.extend(krate["license_file"].as_str().map(|file| folder.join(file)));
+    let holder = folder.canonicalize().context(|| format!("reading {}", folder.display()))?;
     for path in files {
-        let length =
-            std::fs::metadata(&path).context(|| format!("reading {}", path.display()))?.len();
-        if length > LICENSE_MAX {
-            return Err(Error::new(format!("{} is too big for a license", path.display())));
+        let led = path.canonicalize().context(|| format!("reading {}", path.display()))?;
+        let name = name_of(&led).to_lowercase();
+        if !led.starts_with(&holder) && !LICENSE_FILES.iter().any(|start| name.starts_with(start)) {
+            let _ = write!(text, "\n--- {}: outside its folder\n", name_of(&path));
+            continue;
         }
-        let shown = path.file_name().map(|name| name.to_string_lossy().into_owned());
-        let body = std::fs::read(&path).context(|| format!("reading {}", path.display()))?;
-        let body = String::from_utf8_lossy(&body).replace("\r\n", "\n");
-        let _ = write!(text, "\n--- {}\n\n{}\n", shown.unwrap_or_default(), body.trim_end());
+        license_text(text, &path)?;
     }
     Ok(())
 }
 
-/// Puts the icon the app names in the bundle.
-fn icon(stage: &Stage<'_>, folder: &Path) -> Result<()> {
-    let project = stage.project;
-    let Some(installed) = project.icon_path() else { return Ok(()) };
-    let line = project.bundle.line("icon");
-    let toml = project.folder.join(crate::bundle::FILE);
-    let from = match project.bundle.icon_file() {
-        Some(file) => project.folder.join(file),
-        None => stage.icons.join(format!("{}.svg", project.bundle.icon)),
-    };
-    let meta = std::fs::symlink_metadata(&from);
-    if !meta.as_ref().is_ok_and(std::fs::Metadata::is_file) {
-        return Err(Error::new(match project.bundle.icon_file() {
-            Some(file) => format!("{}:{line}: the icon {file} is not there", toml.display()),
-            None => format!(
-                "{}:{line}: the icon `{}` is not in the system's set (the files of {})",
-                toml.display(),
-                project.bundle.icon,
-                stage.icons.display()
-            ),
-        })
-        .hint("Name an icon of the set, or a file icon.svg or icon.png of the project."));
-    }
-    if meta.is_ok_and(|meta| meta.len() > ICON_MAX) {
-        return Err(Error::new(format!("{} is bigger than a MiB", from.display())));
-    }
-    if project.bundle.icon_file().is_some() {
-        check_picture(&from)?;
-    }
-    copy(&from, &folder.join(installed))
+/// The name of the file `path`, without its folder.
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Checks that a picture of the project is the kind its name says.
-fn check_picture(path: &Path) -> Result<()> {
-    let png = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
-    let ok = if png {
-        let bytes = std::fs::read(path).context(|| format!("reading {}", path.display()))?;
-        bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-    } else {
-        read(path)?.contains("<svg")
+/// The icon of the system's set that the app names, in `icons`, by its path
+/// in the bundle; none for an app that has none or its own.
+///
+/// # Errors
+///
+/// If the set has none of that name.
+pub fn named_icon(project: &Project, icons: &Path) -> Result<Option<(String, PathBuf)>, Wrong> {
+    let (Some(installed), None) = (project.icon_path(), project.bundle.icon_file()) else {
+        return Ok(None);
     };
-    if ok {
-        Ok(())
-    } else {
-        let kind = if png { "PNG" } else { "SVG" };
-        Err(Error::new(format!("{} is no {kind} picture", path.display())))
+    let name = &project.bundle.icon;
+    let from = icons.join(format!("{name}.svg"));
+    if from.is_file() {
+        return Ok(Some((installed, from)));
     }
+    let set = icons.display();
+    let what = format!("the icon `{name}` is not in the system's set (the files of {set})");
+    Err(Wrong::new(FILE, what)
+        .at(project.bundle.at("icon"))
+        .hint("Name an icon of the set, or a file icon.svg or icon.png of the project."))
+}
+
+/// The files that the bundle of `project` takes from it as they are, each by
+/// its path in the bundle: an icon of its own, the translations, the skills
+/// and the folders of `[files]`.
+///
+/// # Errors
+///
+/// The first of them that a bundle may not hold: a link, so that none leads
+/// what is packed out of the project, a device, or a name that is no path of
+/// a bundle; or a folder or an icon that is not there.
+pub fn own_files(project: &Project) -> Result<BTreeMap<String, PathBuf>, Wrong> {
+    let bundle = &project.bundle;
+    let mut files = BTreeMap::new();
+    if let (Some(installed), Some(icon)) = (project.icon_path(), bundle.icon_file()) {
+        if !is_there(&project.folder, Path::new(icon), std::fs::Metadata::is_file)? {
+            let wrong = Wrong::new(FILE, format!("the icon {icon} is not there"));
+            return Err(wrong.at(bundle.at("icon")));
+        }
+        check_picture(&project.folder, Path::new(icon))?;
+        files.insert(installed, PathBuf::from(icon));
+    }
+    for name in ["i18n", SKILLS] {
+        if is_there(&project.folder, Path::new(name), std::fs::Metadata::is_dir)? {
+            tree(&project.folder, name, &mut files)?;
+        }
+    }
+    for (i, name) in bundle.folders.iter().enumerate() {
+        if !is_there(&project.folder, Path::new(name), std::fs::Metadata::is_dir)? {
+            let wrong = Wrong::new(FILE, format!("the project has no folder `{name}`"));
+            return Err(wrong.at(bundle.at(&format!("files.folders.{i}"))));
+        }
+        tree(&project.folder, name, &mut files)?;
+    }
+    Ok(files)
+}
+
+/// Whether `path`, below the folder `root`, is there and `is` what it should
+/// be, with no link on the way to it.
+fn is_there(root: &Path, path: &Path, is: fn(&std::fs::Metadata) -> bool) -> Result<bool, Wrong> {
+    let mut below = PathBuf::new();
+    let mut last = None;
+    for part in path {
+        below.push(part);
+        let Ok(meta) = std::fs::symlink_metadata(root.join(&below)) else { return Ok(false) };
+        if meta.is_symlink() {
+            return Err(Wrong::new(below, NO_LINK));
+        }
+        last = Some(meta);
+    }
+    Ok(last.is_some_and(|meta| is(&meta)))
+}
+
+/// What is wrong with a link in a project.
+const NO_LINK: &str = "it is a link, which a bundle may not hold";
+
+/// Checks that the picture `file` of the project in `folder` is the kind its
+/// name says.
+fn check_picture(folder: &Path, file: &Path) -> Result<(), Wrong> {
+    let path = folder.join(file);
+    let unread = |why: std::io::Error| Wrong::new(file, format!("it does not read: {why}"));
+    if std::fs::metadata(&path).map_err(unread)?.len() > ICON_MAX {
+        return Err(Wrong::new(file, "it is bigger than a MiB"));
+    }
+    let bytes = std::fs::read(&path).map_err(unread)?;
+    let png = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+    let (ok, kind) = if png {
+        (bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "PNG")
+    } else {
+        (std::str::from_utf8(&bytes).is_ok_and(|text| text.contains("<svg")), "SVG")
+    };
+    if ok { Ok(()) } else { Err(Wrong::new(file, format!("it is no {kind} picture"))) }
 }
 
 /// Copies the file `from` to `to`, and makes its folder.
@@ -381,33 +497,34 @@ fn make_program(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies the folder `from` to `to`: its files and folders, and nothing
-/// else, so that no link leads what is packed out of the project.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
-    let mut files = 0;
-    while let Some((from, to)) = pending.pop() {
-        make_folder(&to)?;
-        for entry in std::fs::read_dir(&from).context(|| format!("reading {}", from.display()))? {
-            let entry = entry.context(|| format!("reading {}", from.display()))?;
-            let kind = entry.file_type().context(|| format!("reading {}", from.display()))?;
-            let target = to.join(entry.file_name());
-            files += 1;
-            if files > FILES_MAX {
-                return Err(Error::new(format!(
-                    "{} holds more than {FILES_MAX} files",
-                    from.display()
-                )));
-            }
+/// Adds the files of the folder `name` of the project in `root` to `files`,
+/// each at the same path in the bundle.
+fn tree(root: &Path, name: &str, files: &mut BTreeMap<String, PathBuf>) -> Result<(), Wrong> {
+    let mut pending = vec![name.to_string()];
+    while let Some(folder) = pending.pop() {
+        let unread = |why: std::io::Error| Wrong::new(&folder, format!("it does not read: {why}"));
+        for entry in std::fs::read_dir(root.join(&folder)).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let below = Path::new(&folder).join(entry.file_name());
+            let Some(name) = entry.file_name().to_str().map(|name| format!("{folder}/{name}"))
+            else {
+                return Err(Wrong::new(below, "its name is not text"));
+            };
+            dkv::sums::check_path(&name).map_err(|why| Wrong::new(&below, why))?;
+            let kind = entry.file_type().map_err(unread)?;
             if kind.is_dir() {
-                pending.push((entry.path(), target));
-            } else if kind.is_file() {
-                copy(&entry.path(), &target)?;
+                pending.push(name);
+            } else if kind.is_symlink() {
+                return Err(Wrong::new(below, NO_LINK));
+            } else if !kind.is_file() {
+                return Err(Wrong::new(below, "it is a device, which a bundle may not hold"));
+            } else if files.len() == FILES_MAX {
+                return Err(Wrong::new(
+                    FILE,
+                    format!("the bundle would take more than {FILES_MAX} files of the project"),
+                ));
             } else {
-                return Err(Error::new(format!(
-                    "{} is a link or a device, which a bundle may not hold",
-                    entry.path().display()
-                )));
+                files.insert(name, below);
             }
         }
     }
@@ -528,13 +645,58 @@ mod tests {
         assert!(said.is_none_or(|finding| finding.rule == "own-sockets"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_in_the_project_is_not_packed() {
-        let (folder, project, program) = app("link", "");
+        use std::os::unix::fs::symlink;
+        let (folder, project, program) = app("link", "[files]\nfolders = [\"art/x\"]\n");
         std::fs::create_dir_all(folder.0.join("i18n")).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", folder.0.join("i18n/x")).unwrap();
+        symlink("/etc/passwd", folder.0.join("i18n/x")).unwrap();
         let error = make(&folder.0, &project, &program).unwrap_err();
-        assert!(error.message.contains("is a link"), "{error}");
+        assert!(error.message.contains("i18n/x: it is a link"), "{error}");
+        std::fs::remove_dir_all(folder.0.join("i18n")).unwrap();
+        // A folder that is one, and one on the way to a folder.
+        symlink("/etc", folder.0.join("i18n")).unwrap();
+        assert_eq!(own_files(&project).unwrap_err().file, Path::new("i18n"));
+        std::fs::remove_file(folder.0.join("i18n")).unwrap();
+        std::fs::create_dir_all(folder.0.join("elsewhere/x")).unwrap();
+        symlink("elsewhere", folder.0.join("art")).unwrap();
+        assert_eq!(own_files(&project).unwrap_err().file, Path::new("art"));
+    }
+
+    #[test]
+    fn what_a_bundle_takes_from_the_project_is_there_and_has_a_name_it_may_have() {
+        let (folder, project, _) = app("takes", "[files]\nfolders = [\"art\", \"art/x\"]\n");
+        let wrong = own_files(&project).unwrap_err();
+        assert_eq!(wrong.at, Some(project.bundle.at("files.folders.0")), "{wrong:?}");
+        std::fs::create_dir_all(folder.0.join("art/x")).unwrap();
+        std::fs::write(folder.0.join("art/x/one"), "1").unwrap();
+        let files = own_files(&project).unwrap();
+        assert_eq!(files.into_keys().collect::<Vec<_>>(), ["art/x/one"], "each file once");
+        #[cfg(unix)]
+        {
+            std::fs::write(folder.0.join("art/a\\b"), "1").unwrap();
+            let wrong = own_files(&project).unwrap_err();
+            assert_eq!(wrong.file, Path::new("art/a\\b"), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_offered_is_held_to_the_rules_of_the_whole_manifest() {
+        let app = scratch("whole");
+        std::fs::create_dir_all(app.0.join("commands")).unwrap();
+        let commands = "prefix = \"counter\"\n\n[commands.increment]\ndescription = \"Adds.\"\n";
+        std::fs::write(app.0.join("commands/counter.toml"), commands).unwrap();
+        // A bundle of files has no program that would answer.
+        let whole = manifest::bundle::template("org.example.counter", "A", "P", "MIT");
+        let mut files: Value = serde_json::from_str(&whole).unwrap();
+        files["programs"] = json!({});
+        files["commands"] = json!([]);
+        let files = format!("{files:#}");
+        assert!(from_json(&files).is_ok());
+        let added = add_actions(&app.0, &files, &Declared::default(), &[]).unwrap();
+        assert!(refusal("org.example.counter", &added.findings).is_some(), "{added:?}");
+        assert!(added.findings.iter().any(|finding| finding.rule == "manifest"), "{added:?}");
     }
 
     #[test]
@@ -577,10 +739,58 @@ mod tests {
                 { "id": "a", "deps": [dep("d", Value::Null)] },
             ] },
         });
-        let text = licenses(&metadata, "app").unwrap();
+        let sdk = folder.0.join("sdk");
+        for (part, says) in [
+            ("mlibc/LICENSE", "Of the C library."),
+            ("alpha-1.0.0/LICENSE", "Said above."),
+            ("rust/licenses/MIT.txt", "Of the standard library."),
+            ("rust/licenses/Apache-2.0.txt", "Or this."),
+            ("LICENSE-MIT", "The SDK's own."),
+        ] {
+            write(&sdk.join("licenses").join(part), says).unwrap();
+        }
+        let text = licenses(&metadata, "app", &sdk).unwrap();
+        for has in
+            ["\nmlibc\n\n--- LICENSE\n\nOf the C library.", "Of the standard library.", "Or this."]
+        {
+            assert!(text.contains(has), "{has}: {text}");
+        }
+        assert!(!text.contains("Said above.") && !text.contains("The SDK's own."), "{text}");
         assert!(text.contains("alpha 1.0.0: MIT") && text.contains("deep 1.0.0"), "{text}");
         assert!(text.contains("Permission is granted."), "{text}");
         assert!(!text.contains("tool") && !text.contains("\napp "), "{text}");
-        assert!(licenses(&json!({}), "app").is_err());
+        assert!(licenses(&json!({}), "app", &sdk).is_err());
+    }
+
+    #[test]
+    fn a_crate_puts_no_file_of_the_developers_in_a_bundle() {
+        let folder = scratch("outside");
+        let krate = folder.0.join("repository/dep");
+        std::fs::create_dir_all(&krate).unwrap();
+        for (path, text) in [
+            ("id_ed25519", "secret"),
+            ("repository/LICENSE", "Above it."),
+            ("repository/dep/TERMS", "Its own."),
+        ] {
+            std::fs::write(folder.0.join(path), text).unwrap();
+        }
+        let license = |file: &Path| {
+            let mut text = String::new();
+            let krate = json!({ "name": "a", "version": "1.0.0", "license_file": file,
+                                "manifest_path": krate.join("Cargo.toml") });
+            crate_license(&mut text, &krate).unwrap();
+            text
+        };
+        assert!(license(Path::new("TERMS")).contains("Its own."));
+        assert!(license(Path::new("../LICENSE")).contains("Above it."));
+        for file in [folder.0.join("id_ed25519"), "../../id_ed25519".into()] {
+            let text = license(&file);
+            assert!(!text.contains("secret") && text.contains("outside its folder"), "{text}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../../id_ed25519", krate.join("LICENSE")).unwrap();
+            assert!(!license(Path::new("TERMS")).contains("secret"));
+        }
     }
 }

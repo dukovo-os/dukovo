@@ -18,10 +18,8 @@ use std::process::{Child, Command, Stdio};
 
 use app_build::{Context, Error, Result};
 
-use crate::machine::qmp::Address;
-
-/// The oldest QEMU that serves a test machine.
-pub const OLDEST: u32 = 9;
+/// The oldest QEMU that serves a test machine: the one of Ubuntu 24.04.
+pub const OLDEST: u32 = 8;
 /// QEMU's program.
 const SYSTEM: &str = "qemu-system-x86_64";
 /// The program that makes and converts disks.
@@ -290,8 +288,8 @@ pub struct Spec<'a> {
     pub setup: &'a Path,
     /// Where its serial port writes.
     pub console: &'a Path,
-    /// Where QMP listens.
-    pub qmp: &'a Address,
+    /// The Unix socket its control listens on.
+    pub qmp: &'a Path,
     /// Start from the snapshot.
     pub restore: bool,
 }
@@ -303,11 +301,7 @@ pub fn args(spec: &Spec) -> Vec<String> {
         format!("if=none,id={id},{more},file={}", option_value(path))
     };
     let pflash = |more: &str, path: &Path| format!("if=pflash,{more},file={}", option_value(path));
-    let qmp = match spec.qmp {
-        #[cfg(unix)]
-        Address::Unix(path) => format!("unix:{},server=on,wait=off", option_value(path)),
-        Address::Tcp(port) => format!("tcp:127.0.0.1:{port},server=on,wait=off"),
-    };
+    let qmp = format!("unix:{},server=on,wait=off", option_value(spec.qmp));
     let display = match (spec.headless, spec.system) {
         (true, _) => "none",
         (false, "macos") => "cocoa,zoom-to-fit=on",
@@ -394,7 +388,7 @@ pub fn spawn(qemu: &Path, args: &[String], log: &Path) -> Result<Child> {
 mod tests {
     use super::*;
 
-    fn spec<'a>(system: &'a str, accel: Accel, qmp: &'a Address) -> Spec<'a> {
+    fn spec(system: &str, accel: Accel) -> Spec<'_> {
         Spec {
             title: "Dukovo test machine, SDK 1.1",
             system,
@@ -408,7 +402,7 @@ mod tests {
             disk: Path::new("/m/disk.qcow2"),
             setup: Path::new("/m/setup.img"),
             console: Path::new("/m/console.log"),
-            qmp,
+            qmp: Path::new("/m/q"),
             restore: false,
         }
     }
@@ -419,8 +413,7 @@ mod tests {
 
     #[test]
     fn a_test_machine_has_virtio_devices_a_vmgenid_and_no_usb_or_way_in() {
-        let qmp = Address::Tcp(4000);
-        let args = args(&spec("linux", Accel::Kvm, &qmp));
+        let args = args(&spec("linux", Accel::Kvm));
         assert_eq!(value(&args, "-accel"), ["kvm"]);
         assert_eq!(value(&args, "-cpu"), ["host"]);
         assert_eq!(value(&args, "-name"), ["Dukovo test machine,, SDK 1.1"]);
@@ -441,19 +434,18 @@ mod tests {
             value(&args, "-drive")[0],
             "if=pflash,format=raw,readonly=on,file=/fw/code,,1.fd"
         );
-        assert_eq!(value(&args, "-qmp"), ["tcp:127.0.0.1:4000,server=on,wait=off"]);
+        assert_eq!(value(&args, "-qmp"), ["unix:/m/q,server=on,wait=off"]);
         assert!(value(&args, "-loadvm").is_empty());
     }
 
     #[test]
     fn the_window_and_the_speed_up_are_those_of_the_host() {
-        let qmp = Address::Tcp(1);
         for (system, accel, display) in [
             ("linux", Accel::Tcg, "gtk,zoom-to-fit=on"),
             ("macos", Accel::Hvf, "cocoa,zoom-to-fit=on"),
             ("windows", Accel::Whpx, "sdl"),
         ] {
-            let mut spec = spec(system, accel, &qmp);
+            let mut spec = spec(system, accel);
             assert_eq!(value(&args(&spec), "-display"), [display]);
             spec.headless = true;
             spec.restore = true;
@@ -465,8 +457,9 @@ mod tests {
         assert_eq!(Accel::of("linux", "x86_64", false), Accel::Tcg);
         assert_eq!(Accel::of("macos", "aarch64", false), Accel::Tcg);
         assert_eq!(Accel::of("windows", "x86_64", false), Accel::Whpx);
-        let whpx = args(&spec("windows", Accel::Whpx, &qmp));
+        let whpx = args(&spec("windows", Accel::Whpx));
         assert_eq!(value(&whpx, "-accel"), ["whpx,kernel-irqchip=off", "tcg"]);
+        assert_eq!(value(&whpx, "-qmp"), ["unix:/m/q,server=on,wait=off"], "never a port");
     }
 
     #[test]

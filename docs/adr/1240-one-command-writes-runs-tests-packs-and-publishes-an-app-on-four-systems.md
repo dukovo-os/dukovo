@@ -21,13 +21,16 @@ on the computer they already use.
 
 - **`dukovo` is the SDK as one command** (dukovo(1)). It writes a
   project, builds it for Dukovo, runs it on a Dukovo (a test machine or a
-  computer of the developer's), tests, checks and packs it, and publishes
-  it. `dukui`, the smaller command that works inside the source tree,
-  stays.
+  computer of the developer's), tests, checks and packs it. Publishing it
+  is a word of the same command, `dukovo publish`, which comes later in
+  Phase 24. `dukui`, the smaller command that works inside the source
+  tree, stays.
 - **One program on four systems:** Linux, macOS, Windows and Dukovo. It
   has no dependencies of its own to install. It builds with the same code
   as `ob app` (the `app-build` crate), so an app is the same bundle
-  wherever it is built.
+  wherever it is built. Dukovo has no Rust compiler before Phase 36, so
+  until then an app is built there in a devbox (ADR 1154), with the Linux
+  `dukovo`.
 - **It fetches what it needs, once, after asking.** An SDK has the number
   of the Dukovo release it belongs to, and several stand side by side;
   `bundle.toml` says which one an app wants. The SDK's packages and their
@@ -68,11 +71,11 @@ on the computer they already use.
 
 ## Consequences
 
-- What is typed in the handbook works the same on each of the four
-  systems.
+- What is typed in the handbook works the same on Linux, macOS and
+  Windows, and in a devbox on Dukovo.
 - The index's first root is in `dukovo`, so a person signs it before the
   first release, and a key's loss is handled as the catalog's is.
 - A newer `dukovo` comes the way the first one came, and an old one says
   when an SDK needs a newer one.
 - The command's surface is a promise: a word or an option is not taken
-  away without a reason, since scripts and the GitHub Action use them.
+  away without a reason, since scripts and CI jobs use them.

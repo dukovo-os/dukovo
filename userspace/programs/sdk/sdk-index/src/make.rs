@@ -27,7 +27,7 @@ use tuf::metadata::{Root, Signed, TargetFile, Targets};
 use tuf::repo::{self, Ed25519, Signer};
 use tuf::{Updater, Url};
 
-use crate::{ARCHIVE, Entry, INDEX_TAG};
+use crate::{ARCHIVE, Entry, INDEX_TAG, is_name};
 
 /// The roles below the root, with how many days each is good for. The
 /// index is files of a release, with no server to sign it each day, so the
@@ -65,11 +65,24 @@ fn on(path: &Path) -> impl Fn(io::Error) -> String + '_ {
 ///
 /// # Errors
 ///
-/// If a file cannot be read, has a name that is not text, or the archive
-/// cannot be written.
+/// If a file cannot be read, has a name that not every system takes, or the
+/// archive cannot be written.
 pub fn pack(folder: &Path, archive: &Path) -> Result<u64> {
     let mut paths = BTreeMap::new();
     walk(folder, "", 0, &mut paths)?;
+    let mut alike = BTreeMap::new();
+    for name in paths.keys() {
+        if !is_name(name) {
+            return Err(format!("{}: not every system takes the name `{name}`", folder.display()));
+        }
+        // To macOS and Windows the two are one file.
+        if let Some(other) = alike.insert(name.to_lowercase(), name) {
+            return Err(format!(
+                "{}: `{other}` and `{name}` differ only in case",
+                folder.display()
+            ));
+        }
+    }
     let file = File::create(archive).map_err(on(archive))?;
     let encoder = zstd::stream::Encoder::new(file, LEVEL).map_err(on(archive))?;
     let mut builder = tar::Builder::new(encoder);
@@ -288,8 +301,10 @@ pub struct Target {
 }
 
 /// What the index of the folder `repository` lists already, by path, and
-/// the newest version any of its files has.
-fn listed(repository: &Path) -> Result<(BTreeMap<String, Value>, u64)> {
+/// the newest version any of its files has. The index comes from where it was
+/// published, and what it lists is signed again: `root`'s keys must have
+/// signed it, or whoever can write there would have their files signed.
+fn listed(repository: &Path, root: &Root) -> Result<(BTreeMap<String, Value>, u64)> {
     let index = repository.join(INDEX_TAG);
     let mut newest: Option<(u64, PathBuf)> = None;
     let mut version = 0;
@@ -313,8 +328,15 @@ fn listed(repository: &Path) -> Result<(BTreeMap<String, Value>, u64)> {
     }
     let Some((_, path)) = newest else { return Ok((BTreeMap::new(), version)) };
     let bytes = fs::read(&path).map_err(on(&path))?;
-    let targets =
-        Signed::<Targets>::parse(&bytes).map_err(|why| format!("{}: {why}", path.display()))?;
+    let targets = Signed::<Targets>::parse(&bytes)
+        .and_then(|targets| targets.verified_by(root, "targets").map(|()| targets))
+        .map_err(|why| {
+            format!(
+                "{}: {why}. What it lists is not signed again: fetch the index published last, or \
+                 take the folder {INDEX_TAG} away and pack every SDK",
+                path.display()
+            )
+        })?;
     let targets = targets.signed.targets.iter();
     Ok((targets.map(|(path, target)| (path.clone(), listing(target))).collect(), version))
 }
@@ -342,7 +364,13 @@ fn listing(target: &TargetFile) -> Value {
 /// client would refuse what was written.
 pub fn write(repository: &Path, targets: &[Target], keys: &Keys, now: i64) -> Result<()> {
     let root = Signed::<Root>::parse(&keys.root).map_err(|why| format!("the root: {why}"))?;
-    let (mut listed, newest) = listed(repository)?;
+    if root.expired(now) {
+        let expired = tuf::time::format(root.expires);
+        return Err(format!(
+            "the root expired at {expired}, and a client refuses it: sign a new one"
+        ));
+    }
+    let (mut listed, newest) = listed(repository, &root.signed)?;
     let mut files = BTreeSet::new();
     for target in targets {
         let data = fs::read(&target.file).map_err(on(&target.file))?;
@@ -385,17 +413,20 @@ pub fn write(repository: &Path, targets: &[Target], keys: &Keys, now: i64) -> Re
         put(format!("{version}.root.json"), root)?;
     }
     put(format!("{}.root.json", root.version), &keys.root)?;
-    // The versions before are of no more use to anybody.
+    let ours = [format!("{version}.targets.json"), format!("{version}.snapshot.json")];
+    put(ours[0].clone(), &targets_file)?;
+    put(ours[1].clone(), &snapshot_file)?;
+    put("timestamp.json".into(), &timestamp_file)?;
+    // The versions before are of no more use to anybody, but until the new
+    // ones are there they alone say what was listed.
     for entry in fs::read_dir(&index).map_err(on(&index))? {
         let path = entry.map_err(on(&index))?.path();
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if name.ends_with(".targets.json") || name.ends_with(".snapshot.json") {
+        let versioned = name.ends_with(".targets.json") || name.ends_with(".snapshot.json");
+        if versioned && !ours.iter().any(|ours| ours == name) {
             fs::remove_file(&path).map_err(on(&path))?;
         }
     }
-    put(format!("{version}.targets.json"), &targets_file)?;
-    put(format!("{version}.snapshot.json"), &snapshot_file)?;
-    put("timestamp.json".into(), &timestamp_file)?;
     read_back(repository, &keys.root)
 }
 
@@ -483,11 +514,54 @@ mod tests {
         let keys = Keys::throwaway(&dir.join("keys"), now).unwrap();
         write(&repository, &[target(&dir, "rust")], &keys, now).unwrap();
         write(&repository, &[target(&dir, "dev")], &keys, now).unwrap();
-        let (found, version) = listed(&repository).unwrap();
+        let root = Signed::<Root>::parse(&keys.root).unwrap().signed;
+        let (found, version) = listed(&repository, &root).unwrap();
         assert_eq!(found.keys().collect::<Vec<_>>(), ["1.1/dev.tar.zst", "1.1/rust.tar.zst"]);
         assert_eq!(version, u64::try_from(now).unwrap() + 1, "one past, at the same second");
         let files = fs::read_dir(repository.join("index")).unwrap().count();
         assert_eq!(files, 4, "the root, the timestamp, one targets and one snapshot");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_other_keys_listed_is_not_signed_again() {
+        let dir = scratch("other-keys");
+        let repository = dir.join("repository");
+        let now = tuf::time::now();
+        let theirs = Keys::throwaway(&dir.join("theirs"), now).unwrap();
+        write(&repository, &[target(&dir, "rust")], &theirs, now).unwrap();
+        let ours = Keys::throwaway(&dir.join("ours"), now).unwrap();
+        let why = write(&repository, &[target(&dir, "dev")], &ours, now).unwrap_err();
+        assert!(why.contains("targets.json") && why.contains("not signed again"), "{why}");
+        fs::remove_dir_all(repository.join(INDEX_TAG)).unwrap();
+        write(&repository, &[target(&dir, "dev")], &ours, now).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_expired_root_signs_nothing() {
+        let dir = scratch("expired-root");
+        let now = tuf::time::now();
+        let keys = Keys::throwaway(&dir.join("keys"), now - (ROOT_DAYS + 1) * 86_400).unwrap();
+        let why = write(&dir.join("repository"), &[], &keys, now).unwrap_err();
+        assert!(why.contains("the root expired"), "{why}");
+        assert!(!dir.join("repository").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_package_no_other_system_could_unpack_is_not_packed() {
+        let dir = scratch("names");
+        put(&dir.join("device/src/aux.rs"), b"");
+        let why = pack(&dir.join("device"), &dir.join("a.tar.zst")).unwrap_err();
+        assert!(why.contains("`src/aux.rs`"), "{why}");
+        put(&dir.join("case/Lib.rs"), b"");
+        put(&dir.join("case/lib.rs"), b"");
+        // A Mac's own disk holds only one of them.
+        if fs::read_dir(dir.join("case")).unwrap().count() == 2 {
+            let why = pack(&dir.join("case"), &dir.join("b.tar.zst")).unwrap_err();
+            assert!(why.contains("differ only in case"), "{why}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

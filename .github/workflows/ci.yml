@@ -771,7 +771,7 @@ jobs:
           packages: >-
             qemu-system-x86 ovmf gcc flex gawk musl-tools strace
             xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient nfs-kernel-server krb5-kdc krb5-admin-server krb5-user restic scdoc mandoc
-            udftools udfclient genisoimage
+            udftools udfclient genisoimage qemu-utils
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
             zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
@@ -1226,14 +1226,16 @@ jobs:
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"
+            # The SDK is made and tried on the three hosts for a change to
+            # dukovo and its packages, to what an app is built with (dkv, the
+            # manifest, tuf, DukUI, the crates patched for it, Rust's library
+            # and crates, the target and the toolchain) or to `ob sdk`. What
+            # else the packages hold, such as the C library, changes often
+            # and seldom breaks them: the nightly run tries it.
+            echo "sdk=$(needs '^(userspace/programs/(sdk|dkv|manifest|tuf|dukui|patches)/|userspace/targets/|ports/rust-|tools/xtask/src/sdk|rust-toolchain\.toml)')"
             # DukUI's renderer is tested on the other hosts and processors
             # for a change to it, to the crates it patches or how they are
             # patched, to the host lock or to the toolchain.
-            # The SDK is made and tried on the three hosts for a change to
-            # dukovo and its packages, to what they are made of that an app
-            # is built with (dkv, the manifest, tuf, DukUI and Rust's
-            # library and crates) or to `ob sdk`.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|dkv|manifest|tuf|dukui)/|ports/rust-|tools/xtask/src/sdk)')"
             echo "render=$(needs '^(userspace/programs/dukui/dukui-render/|userspace/programs/patches/|userspace/programs/host/Cargo\.lock|tools/xtask/src/patched\.rs|rust-toolchain\.toml)')"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -1588,12 +1590,15 @@ jobs:
 
   # The SDK's packages from the ports this run built, listed in an index
   # signed with keys made here, and the developer key with which the three
-  # hosts below sign: the .dkv files are the same only when the key is.
+  # hosts below sign: the .dkv files are the same only when the key is. A
+  # push to main leaves these jobs out. The nightly run has them, for a
+  # change that none of the files above names, and for main's cache of
+  # dukovo's crates, from which a pull request starts.
   sdk-packages:
     name: SDK packages
     needs: [scope, ports]
     if: >-
-      github.event_name == 'pull_request' && needs.scope.outputs.sdk == 'true'
+      github.event_name != 'push' && needs.scope.outputs.sdk == 'true'
       && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -1616,10 +1621,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
+      # ob as the scope job built it for this run.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-          shared-key: wheels
+          shared-key: scope
           save-if: false
 
       - name: Restore the built ports
@@ -1683,13 +1689,6 @@ jobs:
       run:
         shell: bash
     steps:
-      # dukovo holds the files of its templates and samples, and a packed
-      # app holds them: Git on Windows would check them out with CRLF, and
-      # the counter would not be the bytes of the other hosts'.
-      - name: Check out with the repository's line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-
       - uses: actions/checkout@v4
         with:
           path: tree
@@ -1728,6 +1727,12 @@ jobs:
           cp "$RUNNER_TEMP/dukovo-target/release/dukovo$exe" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Install the library that DukUI's tests link
+        if: runner.os == 'Linux'
+        uses: ./tree/.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev
+
       - name: Remove the source tree
         run: rm -rf tree
 
@@ -1737,8 +1742,10 @@ jobs:
             echo "DUKOVO_HOME=$RUNNER_TEMP/dukovo-home"
             echo "DUKOVO_SDK_MIRROR=$RUNNER_TEMP/sdk/mirror"
             echo "DUKOVO_SDK_ROOT=$RUNNER_TEMP/sdk/mirror/keys/root.json"
-            # One build folder for all the apps, so DukUI is built once.
-            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/apps-target"
+            # One build folder for all the apps, so DukUI is built once for
+            # Dukovo and once for the tests, which take over 2 GB. dukovo
+            # does not pass CARGO_TARGET_DIR on to the tests' build.
+            echo "CARGO_BUILD_TARGET_DIR=$RUNNER_TEMP/apps-target"
           } >> "$GITHUB_ENV"
 
       - name: Take the developer key
@@ -1755,10 +1762,6 @@ jobs:
       - name: A new app and the samples
         if: matrix.name != 'macOS'
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libxkbcommon-dev
-          fi
           cd "$RUNNER_TEMP/apps"
           dukovo new fresh-app
           dukovo new fresh-command --kind command
@@ -1770,13 +1773,12 @@ jobs:
             (
               cd "$app"
               dukovo build
-              # The shared folder keeps one packed manifest, which the
-              # next app would be checked against.
-              rm -rf "$CARGO_TARGET_DIR/dukovo/packed"
               dukovo pack
-              # An app with a window names DukUI, and its tests draw.
+              # An app with a window names DukUI, and its tests draw. The
+              # mirror has no test machine, so its tests are left out: the
+              # macro of #[dukui::test(machine)] names each on_a_dukovo.
               if [ "$RUNNER_OS" = Linux ] || ! grep -q '^dukui' Cargo.toml; then
-                dukovo test
+                dukovo test -- --skip on_a_dukovo
               fi
             )
             echo "::endgroup::"
