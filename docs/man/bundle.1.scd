@@ -552,6 +552,11 @@ may change any of it. After each change, sign it and run it again:
 $ bundle sign notes && bundle develop notes
 ```
 
+What runs of the app then ends first (*SIGTERM*, and *SIGKILL* two seconds
+later), so that the next build takes its place. A build that is refused
+ends nothing, and a command that runs with your access goes on until you
+end it.
+
 The app has the ID of its manifest with _.dev_ behind it, so
 _org.example.notes_ runs as _org.example.notes.dev_, beside the installed
 one of that ID. It has data of its own, in _~/app-data/notes-dev_, and you
@@ -561,7 +566,8 @@ holds an installed one, with the folder read-only at
 _~/applications/notes-dev_ in its view. From then on it is among your
 apps: *list* and *info* say "(developing)" and the folder, *bundle run
 org.example.notes.dev* runs it, and *bundle remove org.example.notes.dev*
-takes its data and what you said of its permissions and leaves the folder.
+ends it, takes its data and what you said of its permissions and leaves the
+folder.
 No command is linked for it, and nothing updates it.
 
 *bundled*(8) checks the folder at every start, and again so does the
@@ -570,8 +576,9 @@ key or a key you added, and that the folder holds the files of that list
 and no others, each as it was signed. It is refused what an install is
 refused, such as a command of the system's or a release it needs that this
 one is not yet. The programs you run with your own access can still change
-a file while the app runs, as the folder is yours; what runs has no more
-rights by it than the _.dev_ app has.
+a file while the app runs, as the folder is yours, and so can an app you
+gave that folder. What runs in the sandbox has no more rights by it than the
+_.dev_ app has; a command that runs with your access has yours.
 
 *--open* _file_
 	Has the app open _file_, as the desktop does: its whole path is the
@@ -610,8 +617,9 @@ from standard input, so that apps signed there run here as yours; *--from*
 says what that computer is called. Such a key signs apps that run from
 folders and installs nothing (ADR 1252). A notification tells you of each
 key added. *--keys* lists yours, this computer's first, and *--remove-key*
-removes one, which ends the running apps it signed. You may add 16 keys,
-and run 64 apps from folders.
+removes one, which ends the running apps it signed, though not a command
+that runs with your access. You may add 16 keys, and run 64 apps from
+folders.
 
 An administrator turns all of this off for everyone (*bundled*(8), APPS IN
 FOLDERS), and a managed account may do it where it may install.

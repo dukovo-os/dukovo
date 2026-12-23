@@ -201,8 +201,14 @@ installs has such an ID.
 At each start bundled makes these checks again, and the app's runner makes
 them once more against the key and the hash of the list that bundled
 found. The folder is not sealed: a program with the person's access can
-change a file of it after that. What runs has the rights of the _.dev_ app
-all the same.
+change a file of it after that, and so can an app that was given that
+folder. What runs in the sandbox has the rights of the _.dev_ app all the
+same; a command that runs with the person's access has theirs.
+
+Asked to run another build of an app, or to remove one, bundled first has
+what runs of it from the folder end, and waits five seconds at most. A
+build that it refuses ends nothing. It follows no command that runs with the
+person's access, which goes on.
 
 Such an app is listed, found by its ID and removed as the person's bundles
 are, and its folder stays when it is removed. No command is linked for it,
@@ -414,9 +420,10 @@ counted apart from those any program opens, so that none of these pushes out
 one of an app.
 
 Asked *forget-person* _UID_ by root, bundled forgets every grant of that
-account, in its memory and its file: *authd*(8) asks it as it erases the
-guest's last session (ADR 1126), so that the next guest, who has another
-number, is asked again.
+account, in its memory and its file, the apps it ran from folders and the
+keys it added for them: *authd*(8) asks it as it removes an account (ADR
+1252), and as it erases the guest's last session (ADR 1126), so that the
+next guest, who has another number, is asked again.
 
 # CATALOGS
 

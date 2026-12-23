@@ -5,17 +5,18 @@
 //! refuses, what such an app is kept from, and what a key that was added may
 //! do and may not.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::*;
 use crate::bundled::app_data::Store;
+use crate::bundled::runs::tests::run as run_of_authd;
 use crate::bundled::{by_full_id, is_named, managed_check, named, serve, with_manifest};
 use crate::bundles::developed::testing::{self, App as Folder, key, own_uid};
 use crate::bundles::grants::{Grant, Said};
-use crate::bundles::protocol::{Find, Found, Request};
+use crate::bundles::protocol::{Find, Found, Request, Started};
 use crate::bundles::registry::Claim;
 use crate::bundles::services::Record;
 
@@ -294,6 +295,45 @@ fn a_folder_that_is_not_the_one_the_program_sent_is_refused() {
     let none = Ask { path: "/users/nobody/none", release_id: false, fresh: false };
     let said = run(sent(&other), &none).unwrap_err();
     assert_eq!(said.replace(none.path, ""), why.replace(folder.path(), ""));
+}
+
+/// A run of the app, and what `then` sees once bundled had it end, before it
+/// has: what bundled said.
+fn ended_by(shared: &Shared, act: impl FnOnce(), then: impl FnOnce() + Send) -> String {
+    let runner = run_of_authd(shared, own_uid(), DEV, Started::Launched);
+    std::thread::scope(|scope| {
+        let ends = scope.spawn(move || {
+            let mut said = String::new();
+            BufReader::new(&runner).read_line(&mut said).unwrap();
+            then();
+            said
+        });
+        act();
+        ends.join().unwrap()
+    })
+}
+
+#[test]
+fn a_build_that_is_refused_ends_nothing_and_the_next_one_ends_the_one_before() {
+    let shared = computer();
+    let uid = own_uid();
+    let folder = Folder::new("ends", &key(1));
+    runs_from(&shared, &folder).unwrap();
+    let running = run_of_authd(&shared, uid, DEV, Started::Launched);
+    fs::write(folder.at("data/words/list.txt"), "one three\n").unwrap();
+    assert!(runs_from(&shared, &folder).is_err(), "it is not signed");
+    folder.sign(&key(1));
+    install(&shared, uid, DEV);
+    assert!(runs_from(&shared, &folder).unwrap_err().contains("remove it first"));
+    assert_eq!(shared.watchers().len(), 1, "what runs goes on");
+    drop(running);
+    shared.lock().forget(Place::User(uid), DEV);
+
+    let list = |shared: &Shared| shared.lock().developed(uid, DEV).unwrap().app.list.clone();
+    let before = list(&shared);
+    let next = || assert_ne!(list(&shared), before, "no start is of the build before any more");
+    let said = ended_by(&shared, || drop(runs_from(&shared, &folder).unwrap()), next);
+    assert_eq!(said.as_bytes(), Answer::Withdrawn("its next build starts".into()).bytes());
 }
 
 #[test]
@@ -580,6 +620,62 @@ fn removing_an_app_in_a_folder_takes_its_data_and_answers_and_leaves_the_folder(
     assert!(registry.installed(Place::User(uid), RELEASED).is_some());
     assert_eq!(registry.name_of(DEV), None);
     assert_eq!(fs::read_to_string(state(APPS)).unwrap(), "");
+}
+
+#[test]
+fn an_app_that_is_removed_ends_before_its_data_goes() {
+    let mut shared = computer();
+    shared.data = Store::new(false);
+    let home = Home::new("remove-running");
+    let folder = Folder::new("remove-running", &key(1));
+    runs_from(&shared, &folder).unwrap();
+    let remove = || drop(remove_of(&shared, &home.user, DEV).unwrap().unwrap());
+    let said = ended_by(&shared, remove, || assert!(home.has("notes-dev"), "it may write yet"));
+    assert_eq!(said.as_bytes(), Answer::Withdrawn("you removed it".into()).bytes());
+    assert!(!home.has("notes-dev"));
+}
+
+#[test]
+fn removing_a_line_in_a_folder_takes_its_add_ons_too() {
+    let mut shared = computer();
+    shared.data = Store::new(false);
+    let home = Home::new("remove-line");
+    let line = testing::manifest(",\n  \"line\": \"1.2\"");
+    let folder = Folder::with("remove-line", &key(1), &line);
+    let id = runs_from(&shared, &folder).unwrap().id;
+    let said = remove_of(&shared, &home.user, &id).unwrap().unwrap();
+    // The account of the test has no applications folder that is its own.
+    assert!(said.contains("its add-ons"), "{said}");
+}
+
+#[test]
+fn what_cannot_be_written_is_not_so() {
+    let shared = computer();
+    let (uid, laptop) = (own_uid(), key(2).public());
+    let folder = Folder::new("unwritten", &key(1));
+    // Nothing is written over a folder.
+    let blocked = |name: &str| {
+        let _ = fs::remove_file(state(name));
+        fs::create_dir(state(name)).unwrap();
+    };
+    let free = |name: &str| fs::remove_dir(state(name)).unwrap();
+
+    blocked(APPS);
+    refused(&shared, &folder);
+    assert_eq!(shared.lock().name_of(DEV), None, "its name goes with it");
+    free(APPS);
+    runs_from(&shared, &folder).unwrap();
+    blocked(KEYS);
+    assert!(take_key(&shared, uid, laptop, "laptop").is_err());
+    assert!(shared.lock().developing.keys.is_empty(), "it would work, and nobody was told");
+    free(KEYS);
+    assert!(take_key(&shared, uid, laptop, "laptop").unwrap(), "it is a new one still");
+    blocked(KEYS);
+    assert!(remove_key(&shared, uid, &laptop).is_err());
+    assert!(forget_person(&shared, uid).is_err());
+    assert_eq!(shared.lock().developing.keys.len(), 1, "it is there to be removed again");
+    free(KEYS);
+    remove_key(&shared, uid, &laptop).unwrap();
 }
 
 #[test]
