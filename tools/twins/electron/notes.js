@@ -62,6 +62,8 @@
     };
   }
 
+  const titleOf = (fields) => (fields.title.trim() ? fields.title : 'Untitled');
+
   const short = new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeZone: 'UTC' });
   const medium = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
 
@@ -70,7 +72,7 @@
     const [name, date, preview] = row.children;
     row.classList.toggle('pinned', fields.pinned);
     row.classList.toggle('selected', id === selected);
-    name.textContent = fields.title.trim() ? fields.title : 'Untitled';
+    name.textContent = titleOf(fields);
     date.textContent = short.format(fields.changed);
     preview.textContent = fields.text.slice(0, 300);
   }
@@ -153,6 +155,7 @@
     const fields = fieldsOf(selected);
     note.style.visibility = 'visible';
     none.hidden = true;
+    document.title = `${titleOf(fields)} - Notes`;
     if (title.value !== fields.title) title.value = fields.title;
     pinned.checked = fields.pinned;
     if (text.value !== fields.text) text.value = fields.text;
@@ -167,6 +170,7 @@
   function change(fields) {
     edited.set(selected, { ...edited.get(selected), ...fields });
     window.twin.edit(selected, fields);
+    show();
     refresh();
   }
 

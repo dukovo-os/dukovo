@@ -31,15 +31,30 @@ typedef struct {
 	GBinding *bindings[4];
 } Row;
 
+static const char *shown_title(const char *title)
+{
+	char *stripped = g_strstrip(g_strdup(title));
+	const char *shown = *stripped ? title : "Untitled";
+
+	g_free(stripped);
+	return shown;
+}
+
 static gboolean title_or_untitled(GBinding *binding, const GValue *from, GValue *to, gpointer data)
 {
-	const char *title = g_value_get_string(from);
-	char *stripped = g_strstrip(g_strdup(title));
+	(void)binding;
+	(void)data;
+	g_value_set_string(to, shown_title(g_value_get_string(from)));
+	return TRUE;
+}
+
+static gboolean window_title(GBinding *binding, const GValue *from, GValue *to, gpointer data)
+{
+	const char *title = shown_title(g_value_get_string(from));
 
 	(void)binding;
 	(void)data;
-	g_value_set_string(to, *stripped ? title : "Untitled");
-	g_free(stripped);
+	g_value_take_string(to, g_strdup_printf("%s - Notes", title));
 	return TRUE;
 }
 
@@ -297,6 +312,8 @@ static void open_window(GtkApplication *app, TwinLibrary *library)
 	gtk_widget_set_vexpand(panes, TRUE);
 
 	window = twin_window(app, "Notes", panes);
+	g_binding_group_bind_full(notes->open, "title", window, "title", G_BINDING_SYNC_CREATE,
+				  window_title, NULL, NULL, NULL);
 	gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(window), TRUE);
 	g_action_map_add_action_entries(G_ACTION_MAP(window), actions, G_N_ELEMENTS(actions),
 					notes);

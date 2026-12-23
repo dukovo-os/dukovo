@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// Notes: a million of them in a QListView, a search field above it, and the
-// selected note's title and text beside it. Every window shares one model, so
-// what is typed in one shows in all.
+// Notes: a million of them in a QTableView of one column, a search field above
+// it, and the selected note's title and text beside it. Every window shares one
+// model, so what is typed in one shows in all. The table is Qt's view for this
+// many rows of one height: a QListView lays out every row again at each change
+// of any.
 
 #include "library.h"
 #include "twin.h"
@@ -12,9 +14,9 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListView>
 #include <QMenuBar>
 #include <QPainter>
 #include <QPersistentModelIndex>
@@ -24,6 +26,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
+#include <QTableView>
 #include <QVBoxLayout>
 
 namespace {
@@ -110,10 +113,11 @@ private:
     void open(const QModelIndex &index);
     void newNote();
     void refresh(const QModelIndex &first, const QModelIndex &last);
+    void nameWindow();
     void showHeading();
 
     Library *library;
-    QListView *list = new QListView;
+    QTableView *list = new QTableView;
     QLabel *heading = new QLabel;
     QStackedWidget *detail = new QStackedWidget;
     QLineEdit *title = new QLineEdit;
@@ -165,8 +169,16 @@ QWidget *NotesWindow::listPane()
     search->setClearButtonEnabled(true);
     list->setModel(library);
     list->setItemDelegate(new NoteDelegate(list));
-    list->setUniformItemSizes(true);
+    list->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    list->verticalHeader()->setDefaultSectionSize(RowHeight);
+    list->verticalHeader()->hide();
+    list->horizontalHeader()->setStretchLastSection(true);
+    list->horizontalHeader()->hide();
+    list->setShowGrid(false);
+    list->setTabKeyNavigation(false);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list->setEditTriggers(QAbstractItemView::NoEditTriggers);
     list->setFrameShape(QFrame::NoFrame);
     heading->setText(library->heading(0));
@@ -228,6 +240,7 @@ void NotesWindow::open(const QModelIndex &index)
 {
     opened = index;
     detail->setCurrentIndex(index.isValid() ? 1 : 0);
+    nameWindow();
     if (!index.isValid())
         return;
     const Note note = library->note(index.data(Library::IdRole).toUInt());
@@ -238,6 +251,16 @@ void NotesWindow::open(const QModelIndex &index)
     text->setPlainText(note.text);
 }
 
+// Names the window for the open note.
+void NotesWindow::nameWindow()
+{
+    const QString notes = QStringLiteral("Notes");
+
+    setWindowTitle(opened.isValid()
+                       ? QStringLiteral("%1 - %2").arg(opened.data().toString(), notes)
+                       : notes);
+}
+
 // Shows in the fields what another window changed of the open note.
 void NotesWindow::refresh(const QModelIndex &first, const QModelIndex &last)
 {
@@ -245,6 +268,7 @@ void NotesWindow::refresh(const QModelIndex &first, const QModelIndex &last)
         return;
     const Note note = library->note(opened.data(Library::IdRole).toUInt());
 
+    nameWindow();
     if (title->text() != note.title)
         title->setText(note.title);
     pinned->setChecked(note.pinned);
