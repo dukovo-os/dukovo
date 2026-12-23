@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34">
+<defs>
+<radialGradient id="ember" gradientUnits="userSpaceOnUse" cx="113" cy="121" r="34">
+<stop offset="0" stop-color="#ffc46e" stop-opacity=".95"/><stop offset=".45" stop-color="#ffaa46" stop-opacity=".45"/><stop offset="1" stop-color="#ffaa46" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<g transform="translate(8.855 3.16) scale(.12731) translate(-44 -4)" fill="#fff" stroke="#000f28" stroke-opacity=".55" stroke-width="7" paint-order="stroke">
+<path d="M44 62l6-50 34 46z"/>
+<path d="M88 58l28-46 10 54z"/>
+<path d="M74 58l6-24 10 18 8-24 8 28z"/>
+</g>
+<g transform="translate(8.855 9.8) scale(.12727) translate(-44 -56)">
+<circle cx="113" cy="121" r="34" fill="url(#ember)"/>
+<path d="M102 112l24 6q-4 12-14 10-9-3-10-16z" fill="#ffe2a8"/>
+</g>
+</svg>

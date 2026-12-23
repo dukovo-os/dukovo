@@ -18,12 +18,14 @@ use super::access::Numbers;
 use super::env::Env;
 use crate::access::{Action, Role};
 use crate::command::Route;
+use crate::controls::canvas;
 use crate::element::{Act, Element, IntoElement, Kind};
 use crate::layout::{
     Children, Constraints, Layout, Length, Point, Rect, Size, Vector, layout, scroll,
 };
 use crate::menu::Entry;
-use crate::style::{Border, ControlSize, Elevation, Outline, Scheme};
+use crate::render::Transform;
+use crate::style::{Border, Color, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Tracer, probe, reading};
 use crate::widget::{Event, Focus, KeyEvent, KeySet, PointerPhase, pointer, wheel};
 use crate::{Attributes, Commands, Text, col, menu, menu_bar, row};
@@ -717,4 +719,19 @@ fn the_items_of_groups_that_have_gone_are_forgotten() {
         assert!(window.focus().is_some());
         assert!(window.focus.remembered.len() <= super::focus::REMEMBERED + 1);
     }
+}
+
+#[test]
+fn a_canvas_s_painter_draws_through_a_transform() {
+    let view: E = canvas(|painter, _| {
+        let by = Transform::translate(Vector::new(10.0, 0.0));
+        let square = Rect::new(Point::new(0.0, 0.0), Size::new(5.0, 5.0));
+        painter.transform(by, |painter| painter.fill(&square, Color::rgb8(255, 0, 0)));
+    })
+    .into_element();
+    let mut window = shown(&view, 30.0, 10.0);
+    let data = pixels(&mut window, 30, 10);
+    let at = |x: usize| data[(2 * 30 + x) * 4..][..4].to_vec();
+    assert_eq!(at(12), [255, 0, 0, 255]);
+    assert_eq!(at(2), at(20), "nothing is drawn where the square was");
 }

@@ -506,9 +506,13 @@ pub fn manifest(port: &Port, version: &str) -> String {
     let spec = recipe.bundle.as_ref().expect("a bundle's port");
     let mut o = String::new();
     let _ = writeln!(o, "{{");
-    // Version 2 has `runtime` (ADR 0625), and `short_name` and
-    // `arguments_reach_data` (ADR 1044); a bundle without them is version 1.
-    let is_two = spec.runtime.is_some() || spec.short_name.is_some() || spec.arguments_reach_data;
+    // Version 2 has `runtime` (ADR 0625), `short_name` and
+    // `arguments_reach_data` (ADR 1044), and `entries` (ADR 1203); a
+    // bundle without them is version 1.
+    let is_two = spec.runtime.is_some()
+        || spec.short_name.is_some()
+        || spec.arguments_reach_data
+        || !spec.launchers.is_empty();
     let manifest_version = if is_two { 2 } else { 1 };
     let _ = writeln!(o, "  \"manifest_version\": {manifest_version},");
     let _ = writeln!(o, "  \"id\": {},", json(&spec.id));
@@ -539,11 +543,12 @@ pub fn manifest(port: &Port, version: &str) -> String {
         GRAPH_KEYS.iter().any(|key| service.contains_key(*key))
             || service.get("health").and_then(|health| health.get("command")).is_some()
     });
-    let requires_os = if graph || spec.actions.is_some() || spec.arguments_reach_data {
-        REQUIRES_OS_GRAPH
-    } else {
-        REQUIRES_OS
-    };
+    let newest =
+        graph || spec.actions.is_some() || spec.arguments_reach_data || !spec.launchers.is_empty();
+    let requires_os = if newest { REQUIRES_OS_GRAPH } else { REQUIRES_OS };
+    if let Some(icon) = &spec.icon {
+        let _ = writeln!(o, "  \"icon\": {},", json(icon));
+    }
     let _ = writeln!(o, "  \"requires_os\": {},", json(requires_os));
     let _ = writeln!(o, "  \"architectures\": [\"x86_64\"],");
     if let Some(runtime) = &spec.runtime {
@@ -595,6 +600,12 @@ pub fn manifest(port: &Port, version: &str) -> String {
     }
     if spec.arguments_reach_data {
         let _ = write!(o, ",\n  \"arguments_reach_data\": true");
+    }
+    if !spec.launchers.is_empty() {
+        let launchers: Vec<String> =
+            spec.launchers.iter().map(|launcher| format!("    {}", table_json(launcher))).collect();
+        let _ =
+            write!(o, ",\n  \"entries\": {{ \"launchers\": [\n{}\n  ] }}", launchers.join(",\n"));
     }
     let _ = writeln!(o, "\n}}");
     o
@@ -1015,6 +1026,30 @@ mod tests {
         let command = &manifest.commands[0];
         assert_eq!(command.runs_with, ::manifest::bundle::RunsWith::Sandbox, "{text}");
         assert!(manifest.permissions.get("display").is_some());
+    }
+
+    /// Each game's manifest reads, with a launcher found by words of its
+    /// own, whose icon is the one the port has beside its recipe.
+    #[test]
+    fn each_game_has_a_launcher_with_an_icon_and_keywords() {
+        for game in ["mosaic", "meander", "rubble", "suits", "zappers"] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports").join(game);
+            let text = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
+            let port = Port {
+                recipe: toml::from_str(&text).unwrap(),
+                dir: dir.clone(),
+                source: None,
+                extras: Vec::new(),
+                crates: Vec::new(),
+                modules: Vec::new(),
+            };
+            let text = manifest(&port, &port.recipe.version);
+            let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
+            let [launcher] = manifest.launchers().try_into().unwrap();
+            assert!(!launcher.keywords.is_empty(), "{game}");
+            assert_eq!(launcher.icon.unwrap().0, format!("icons/{game}.svg"));
+            assert!(dir.join(format!("{game}.svg")).is_file(), "{game}");
+        }
     }
 
     /// A bundle's own paragraph reaches the manifest as its description,

@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "launchers"
+description = "Dukovo's launchers, the apps the desktop's menus show: bundled(8)'s lists of them and the system's own files (launchers(5))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# A launcher's keys and bounds, which the system's files share with
+# manifests (ADR 1203).
+manifest = { path = "../manifest", features = ["bundle"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

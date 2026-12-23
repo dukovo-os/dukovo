@@ -73,7 +73,12 @@ The request *destroy* ends the program's part.
 
 *formats*(string)
 	The BCP 47 tag whose way of writing dates, times and numbers the
-	person has.
+	person has, with what they have of the clock and the week as the
+	extensions Unicode gives a locale (UTS 35): *hc*, *h12* or *h23*, and
+	*fw*, the first three letters of the week's first day, as in
+	_en-US-u-hc-h12-fw-sun_. An order of dates in digits that is not the
+	locale's own follows for private use, as Unicode has no key for it:
+	_-x-mdy_, _-x-dmy_ or _-x-ymd_ (*windowd.json*(5), *TIME AND DATES*).
 
 *units*(uint, uint)
 	The measurement: 0, metric; 1, US customary; 2, UK. The

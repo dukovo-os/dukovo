@@ -1142,7 +1142,8 @@ impl Vfs {
     /// is resolved for its own name, `who` and `to_who`, as each directory
     /// capability acts for its own; `who` must own the file or may read
     /// and write it, as Linux's `fs.protected_hardlinks` has it, and
-    /// `to_who` change the directory the new name goes in.
+    /// `to_who` change the directory the new name goes in. A file reached
+    /// through a place that is read-only gets no other name.
     #[allow(clippy::too_many_arguments)]
     pub fn link(
         &self,
@@ -1162,7 +1163,10 @@ impl Vfs {
         }
         new_name_takes_no_slash(to)?;
         dir.writable()?;
-        if !MountRef::ptr_eq(&from.mount, &dir.mount) {
+        // A place attached for reading alone is a mount of its own on Linux.
+        // Here it may be of the new name's mount, and a second name would
+        // then write what this one only reads (ADR 1214).
+        if !MountRef::ptr_eq(&from.mount, &dir.mount) || from.read_only() {
             return Err(Error::CrossMount);
         }
         may_change(to_who, &dir)?;

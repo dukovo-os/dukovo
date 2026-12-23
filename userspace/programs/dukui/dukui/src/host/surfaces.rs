@@ -327,6 +327,11 @@ pub(super) struct Overlay {
 }
 
 impl Surfaces {
+    /// Whether the window or a surface of its has the keyboard.
+    pub(super) fn has_keyboard(&self) -> bool {
+        self.keyboard.is_some()
+    }
+
     /// The layer at place `index`, if it is open.
     fn get(&self, index: usize) -> Option<&Layer> {
         self.layers.get(index)?.as_ref()
@@ -959,7 +964,7 @@ impl WindowHost {
                 self.surface_placed(app, window, rect);
                 None
             }
-            PlatformEvent::Dismissed { window } => {
+            PlatformEvent::Dismissed { window } if window != self.id => {
                 if let Some(index) = self.layer_of(window) {
                     self.dismiss(app, index);
                 }

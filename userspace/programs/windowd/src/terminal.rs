@@ -25,14 +25,21 @@ use std::process::{Command, Stdio};
 /// The command that opens a terminal.
 pub const PROGRAM: &str = "terminal";
 
-/// The command that starts a terminal in the desktop that listens at
-/// `socket`, with windowd's runtime folder `runtime`, or none if the
-/// socket's path is not a whole one with a folder and a name.
-pub fn command(socket: &Path, runtime: Option<&OsStr>) -> Option<Command> {
+/// The command that starts `words`, a program and its arguments, in the
+/// desktop that listens at `socket`, with windowd's runtime folder
+/// `runtime`, or none if there is no program or the socket's path is not a
+/// whole one with a folder and a name.
+fn command<S: AsRef<OsStr>>(
+    words: &[S],
+    socket: &Path,
+    runtime: Option<&OsStr>,
+) -> Option<Command> {
     let folder =
         socket.parent().filter(|_| socket.is_absolute() && socket.file_name().is_some())?;
-    let mut command = Command::new(PROGRAM);
+    let (program, arguments) = words.split_first()?;
+    let mut command = Command::new(program);
     command
+        .args(arguments)
         .env("WAYLAND_DISPLAY", socket)
         .env(
             "XDG_RUNTIME_DIR",
@@ -52,17 +59,28 @@ pub fn command(socket: &Path, runtime: Option<&OsStr>) -> Option<Command> {
 /// Why `terminal` could not be started: not on the PATH, or the system
 /// has no room for another process or thread.
 pub fn start(socket: &Path) -> io::Result<()> {
+    start_program(&[PROGRAM], socket).map(|_| ())
+}
+
+/// Starts `words`, a program and its arguments, as a terminal is started, in
+/// the desktop that listens at `socket`. Returns its process.
+///
+/// # Errors
+///
+/// As [`start`].
+pub fn start_program<S: AsRef<OsStr>>(words: &[S], socket: &Path) -> io::Result<u32> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-    let Some(mut command) = command(socket, runtime.as_deref()) else {
+    let Some(mut command) = command(words, socket, runtime.as_deref()) else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "the desktop's socket has no name"));
     };
     let mut child = command.spawn()?;
+    let process = child.id();
     std::thread::Builder::new().name("terminal".to_owned()).spawn(move || {
         // Its status is nobody's to read: it only must not stay a
         // zombie.
         let _ = child.wait();
     })?;
-    Ok(())
+    Ok(process)
 }
 
 #[cfg(test)]
@@ -77,7 +95,8 @@ mod tests {
     #[test]
     fn a_terminal_is_started_by_its_command_name_in_the_desktop_of_the_socket() {
         let socket = Path::new("/system/live/authd/screens/40/wayland-0");
-        let command = command(socket, Some(OsStr::new("/system/live/authd/run/1000"))).unwrap();
+        let command =
+            command(&[PROGRAM], socket, Some(OsStr::new("/system/live/authd/run/1000"))).unwrap();
         assert_eq!(command.get_program(), PROGRAM);
         assert_eq!(command.get_args().count(), 0);
         let display = environment(&command, "WAYLAND_DISPLAY");
@@ -85,16 +104,29 @@ mod tests {
         let folder = environment(&command, "XDG_RUNTIME_DIR");
         assert_eq!(folder, Some(Some("/system/live/authd/run/1000".to_owned())));
         // A windowd with no runtime folder gives the socket's.
-        let console = super::command(Path::new("/tmp/runtime-1000/wayland-1"), None).unwrap();
+        let console =
+            super::command(&[PROGRAM], Path::new("/tmp/runtime-1000/wayland-1"), None).unwrap();
         let folder = environment(&console, "XDG_RUNTIME_DIR");
         assert_eq!(folder, Some(Some("/tmp/runtime-1000".to_owned())));
     }
 
     #[test]
     fn a_socket_that_is_not_a_whole_path_starts_nothing() {
-        assert!(command(Path::new("/"), None).is_none());
-        assert!(command(Path::new(""), None).is_none());
-        assert!(command(Path::new("wayland-0"), None).is_none());
+        assert!(command(&[PROGRAM], Path::new("/"), None).is_none());
+        assert!(command(&[PROGRAM], Path::new(""), None).is_none());
+        assert!(command(&[PROGRAM], Path::new("wayland-0"), None).is_none());
         assert!(start(Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn a_program_is_started_with_its_arguments_and_its_process_is_said() {
+        let socket = Path::new("/tmp/runtime-1000/wayland-1");
+        let words = ["/system/commands/terminal", "/system/commands/log", "-f"];
+        let command = command(&words, socket, None).unwrap();
+        assert_eq!(command.get_program(), words[0]);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), words[1..]);
+        assert!(super::command::<&str>(&[], socket, None).is_none());
+        assert!(start_program(&["/bin/true"], socket).unwrap() > 0);
+        assert!(start_program(&["/no/such/program"], socket).is_err());
     }
 }

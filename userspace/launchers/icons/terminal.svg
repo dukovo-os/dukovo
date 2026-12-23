@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<rect x="4" y="6" width="40" height="36" rx="5" fill="#1F2933" stroke="#0E1318"/>
+<path d="M11 17l8 7-8 7" fill="none" stroke="#7CF08A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M23 32h13" stroke="#E8F4FF" stroke-width="3" stroke-linecap="round"/>
+</svg>

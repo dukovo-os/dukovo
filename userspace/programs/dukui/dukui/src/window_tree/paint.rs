@@ -316,7 +316,7 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
             modifiers.clip.unwrap_or_default().path(node.place.inset(width / 2.0), inside.tokens);
         painter.stroke(&inset, color_named(inside.tokens, token), &StrokeStyle::new(width));
     }
-    if walk.ring == Some(node.serial) {
+    if walk.ring == Some(node.serial) && !modifiers.own_ring {
         // The ring follows the element's outline, grown by its gap and half
         // its width, so its inner edge stands RING_GAP off the element.
         let ring = node.place.outset(RING_GAP + RING / 2.0);

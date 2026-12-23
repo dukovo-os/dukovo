@@ -146,6 +146,8 @@ thread_local! {
 pub struct Accessibility {
     reduce_motion: bool,
     reduce_transparency: bool,
+    /// The size the person has text at, 1 for its own.
+    text_size: f64,
     /// How many times longer than DukUI's own the person asked things that
     /// go by themselves to stay.
     more_time: f64,
@@ -153,8 +155,12 @@ pub struct Accessibility {
 
 impl Accessibility {
     /// No setting asked for.
-    const PLAIN: Accessibility =
-        Accessibility { reduce_motion: false, reduce_transparency: false, more_time: 1.0 };
+    const PLAIN: Accessibility = Accessibility {
+        reduce_motion: false,
+        reduce_transparency: false,
+        text_size: 1.0,
+        more_time: 1.0,
+    };
 
     /// Whether the person asked that nothing move or fade on the way: an
     /// app that animates on its own draws the end state at once.
@@ -168,6 +174,14 @@ impl Accessibility {
     #[must_use]
     pub fn reduce_transparency(&self) -> bool {
         self.reduce_transparency
+    }
+
+    /// How many times its own size the person has text at. DukUI sizes a
+    /// view by it as it is: only what is counted in a screen's points, as
+    /// the place of a panel of the desktop's is, needs it.
+    #[must_use]
+    pub fn text_size(&self) -> f64 {
+        self.text_size
     }
 
     /// The time to use for something shown for `base`: `base` itself
@@ -253,9 +267,10 @@ pub(crate) fn window_class_read() -> bool {
 }
 
 /// Records the settings the window server gave a window of this thread.
-pub(crate) fn set_accessibility(reduce_motion: bool, reduce_transparency: bool) {
+pub(crate) fn set_accessibility(reduce_motion: bool, reduce_transparency: bool, text_size: f64) {
     ACCESSIBILITY.with(|settings| {
-        settings.set(Accessibility { reduce_motion, reduce_transparency, ..settings.get() });
+        let more_time = settings.get().more_time;
+        settings.set(Accessibility { reduce_motion, reduce_transparency, text_size, more_time });
     });
 }
 
@@ -345,14 +360,14 @@ mod tests {
     #[test]
     fn more_time_lengthens_a_timeout_and_nothing_else_does() {
         let base = Duration::from_secs(4);
-        set_accessibility(true, true);
+        set_accessibility(true, true, 1.5);
         assert_eq!(accessibility().timeout(base), base);
         assert!(accessibility().reduce_motion() && accessibility().reduce_transparency());
         set_more_time(2.5);
         assert_eq!(accessibility().timeout(base), Duration::from_secs(10));
         set_more_time(0.2);
         assert_eq!(accessibility().timeout(base), base, "less time than DukUI's is never asked");
-        set_accessibility(false, false);
+        set_accessibility(false, false, 1.0);
         assert!(!accessibility().reduce_motion());
     }
 

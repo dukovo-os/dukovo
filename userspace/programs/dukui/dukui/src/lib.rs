@@ -116,6 +116,8 @@ mod restore;
 mod rng;
 mod runtime;
 mod secret;
+#[cfg(any(test, feature = "shell"))]
+pub mod shell;
 mod sign_in;
 mod sorted;
 mod standard;
@@ -206,7 +208,7 @@ pub use file::{
 };
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
-pub use layout::{Adaptive, Pane, Room, Split, adaptive, pane, responsive, split, wrap};
+pub use layout::{Adaptive, Pane, Room, Split, adaptive, col, pane, responsive, row, split, wrap};
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
 pub use network::{Connectivity, Network};

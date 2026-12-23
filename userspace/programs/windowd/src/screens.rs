@@ -646,6 +646,7 @@ where
             display.remove_global::<Shell>(gone.global.clone());
         }
         shell.windows.screens_changed(&screens_before);
+        shell.panels_follow_screens();
         shell.windows.tell_all();
         self.pointed = None;
         (self.view, self.followed) = (None, None);
@@ -655,6 +656,8 @@ where
         let scene = Scene {
             card: None,
             windows: &shell.windows,
+            panels: &shell.desktopd.surfaces,
+            wallpapers: &shell.desktopd.wallpapers,
             over: None,
             help: None,
             preview: None,

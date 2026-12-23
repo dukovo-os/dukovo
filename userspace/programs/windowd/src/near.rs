@@ -16,9 +16,11 @@
 //! across, so that what is left is drawn as it would be as a part of
 //! the whole. A picture that lies near is drawn as it is.
 //!
-//! One pixel of a picture is never divided: a picture shown so large
-//! that a single pixel of its own is thousands of the frame's across
-//! is given to the renderer as it is.
+//! A program may have one pixel shown over a whole window, or over tens of
+//! thousands of pixels, a size the renderer cannot stretch a picture to
+//! and fails at. Of a picture whose own pixels are each wider than the frame,
+//! one or two show, and the renderer is given those at a size it can
+//! ([`wide`]).
 
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanFrame, PixmanRenderer};
@@ -33,6 +35,36 @@ const FAR: i32 = 8192;
 /// reaches at the least. With the widest frame there is, this stays
 /// well within what the renderer counts.
 const KEPT: i32 = 4096;
+
+/// How wide the renderer is given a pixel of a picture that is wider than
+/// this: no frame is wider, and it is a power of two, by which the
+/// renderer divides exactly.
+const WIDEST: i32 = 8192;
+
+/// As [`along`], of a picture whose pixels are each wider than
+/// [`WIDEST`], for pixels that are no more than that: the one or the two
+/// of them that show, with the edge between two, or the picture's own
+/// where that shows, in its place.
+fn wide(own: i64, (from, to): (i64, i64), (first, end): (i64, i64)) -> [i32; 4] {
+    let drawn = to - from;
+    let last = own - 1;
+    let pixel_at = |at: i64| ((at - from) * own / drawn).clamp(0, last);
+    let (one, other) = (pixel_at(first), pixel_at(end - 1));
+    let widest = i64::from(WIDEST);
+    let (starts, stops) = if one != other {
+        let edge = from + (other * drawn + own / 2) / own;
+        (edge - widest, edge + widest)
+    } else if one == last && to <= end {
+        (to - 2 * widest, to)
+    } else if one == 0 && from >= first {
+        (from, from + 2 * widest)
+    } else {
+        let middle = i64::midpoint(first, end);
+        (middle - widest, middle + widest)
+    };
+    // Each is less than a picture's side, or near the pixels it is for.
+    [one, last - other, starts, stops].map(|number| number as i32)
+}
 
 /// The greatest number that divides both `a` and `b`, which are not
 /// both nothing.
@@ -53,6 +85,10 @@ fn along(own: i32, (from, to): (i32, i32), (first, end): (i32, i32)) -> Option<[
         return None;
     }
     let (own, drawn) = (i64::from(own), i64::from(to) - i64::from(from));
+    if drawn > own * i64::from(WIDEST) && end - first <= WIDEST {
+        let lies = (i64::from(from), i64::from(to));
+        return Some(wide(own, lies, (i64::from(first), i64::from(end))));
+    }
     // What is left out where the picture reaches `past` pixels beyond
     // the pixels it is drawn for: its own pixels, and how many pixels
     // they are across.
@@ -97,7 +133,8 @@ pub fn near(
         across(upright.w, dst.loc.x, dst.size.w, around.loc.x, around.size.w)?;
     let [top, bottom, from_y, to_y] =
         across(upright.h, dst.loc.y, dst.size.h, around.loc.y, around.size.h)?;
-    if [left, right, top, bottom] == [0; 4] {
+    let lies = Rectangle::from_extremities((from_x, from_y), (to_x, to_y));
+    if [left, right, top, bottom] == [0; 4] && lies == dst {
         return Some((src, dst));
     }
     let kept = Rectangle::new(
@@ -106,7 +143,7 @@ pub fn near(
     );
     let mut kept = transform.transform_rect_in(kept, &upright);
     kept.loc += whole.loc;
-    Some((kept.to_f64(), Rectangle::from_extremities((from_x, from_y), (to_x, to_y))))
+    Some((kept.to_f64(), lies))
 }
 
 /// Draws `element` as [`RenderElement::draw`] does, for the pixels
@@ -263,6 +300,27 @@ mod tests {
         let (part, lies) = near(src, dst, Transform::Normal, screen()).unwrap();
         assert_eq!(part, rect(10 + 369, 20, 2560 - 369 - 1519, 90).to_f64());
         assert_eq!(lies, rect(-10000 + 369 * 16, 0, 40960 - (369 + 1519) * 16, 1440));
+    }
+
+    #[test]
+    fn of_a_picture_with_pixels_wider_than_the_frame_those_that_show_are_as_wide_as_can_be() {
+        let near = |own: i32, dst| {
+            let near = near(rect(0, 0, own, 90).to_f64(), dst, Transform::Normal, screen());
+            let (part, lies) = near.unwrap();
+            assert_eq!((part.size.h, lies.loc.y, lies.size.h), (90.0, 0, 90));
+            (part.loc.x, part.size.w, lies.loc.x, lies.loc.x + lies.size.w)
+        };
+        let million = 1 << 20;
+        // One pixel, with its edge at the left or at the right in the
+        // frame, or with neither.
+        assert_eq!(near(1, rect(100, 0, million, 90)), (0.0, 1.0, 100, 100 + 16384));
+        assert_eq!(near(1, rect(900 - million, 0, million, 90)), (0.0, 1.0, 900 - 16384, 900));
+        assert_eq!(near(1, rect(-5000, 0, i32::MAX, 90)), (0.0, 1.0, 1280 - 8192, 1280 + 8192));
+        // Two of four, with the edge between them where it was.
+        let lies = rect(1000 - million, 0, 2 * million, 90);
+        assert_eq!(near(4, lies), (1.0, 2.0, 1000 - 8192, 1000 + 8192));
+        // And of the same four the last alone.
+        assert_eq!(near(4, rect(2000 - 2 * million, 0, 2 * million, 90)).0, 3.0);
     }
 
     #[test]

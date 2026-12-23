@@ -9,7 +9,9 @@
 //! the windows, then each window in the windows' order, and of each window
 //! its popups, the strips of its frame and its own surface. Under a window
 //! that is dragged to an edge of the desktop lies the preview of what it
-//! will fill there (ADR 0727). A frame is drawn for the pixels of its
+//! will fill there (ADR 0727). The desktop's own panels lie among the
+//! windows as their layers say, and behind them all lies the picture
+//! desktopd gave ([`Scene::pieces_under`], ADR 1202). A frame is drawn for the pixels of its
 //! window's screen, and the surface lies where that frame has its
 //! place, to the pixel (ADR 0878). The surface is cut to the
 //! places the frame's layout gives it, so that a program draws nowhere
@@ -36,15 +38,19 @@ use smithay::backend::renderer::element::{
 use smithay::backend::renderer::pixman::{PixmanError, PixmanFrame, PixmanRenderer};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::desktop::{PopupManager, Window};
+use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Transform};
 use smithay::wayland::seat::WaylandFocus;
 
 use window_frame::{Colour, Shape, Theme};
+use window_protocols::shell::Layer;
 
 use crate::banners::Banners;
 use crate::near;
 use crate::picture::{Fit, Laid, Picture};
+use crate::shell_protocol::surfaces::Surfaces;
+use crate::shell_protocol::wallpaper::{self, Wallpapers};
 use crate::windows::zones::Fills;
 use crate::windows::{Framed, Windows};
 
@@ -54,7 +60,9 @@ render_elements! {
     /// windowd's own pixels: a strip of a window's frame, a panel or
     /// a banner.
     Own=Laid,
-    /// A surface of a popup, whole.
+    /// The picture behind the windows.
+    Paper=wallpaper::Laid,
+    /// A surface of a popup or of a panel of the desktop's own, whole.
     Popup=WaylandSurfaceRenderElement<PixmanRenderer>,
     /// A surface of a window, where the window's frame lets it show.
     Window=Cut,
@@ -404,6 +412,10 @@ pub struct Over<'a> {
 pub struct Scene<'a> {
     /// The windows.
     pub windows: &'a Windows,
+    /// The desktop's own panels.
+    pub panels: &'a Surfaces,
+    /// The pictures behind the windows.
+    pub wallpapers: &'a Wallpapers,
     /// The box over them.
     pub over: Option<Over<'a>>,
     /// The help line of a desktop with no window.
@@ -444,6 +456,11 @@ pub struct Onto {
 }
 
 impl Onto {
+    /// How many of its pixels a point of the desktop is across.
+    pub fn zoom(self) -> f64 {
+        self.zoom
+    }
+
     /// The screen whose area of the desktop is `screen`, at `zoom`.
     pub fn new(screen: Rectangle<i32, Logical>, zoom: f64) -> Onto {
         Onto { corner: screen.loc, zoom, shift: Point::default() }
@@ -500,16 +517,112 @@ impl Scene<'_> {
         }
         let own =
             self.card.into_iter().chain(self.acting).chain(self.level).chain(self.banners.overs());
-        for over in own.chain(self.over).chain(self.help) {
+        for over in own.chain(self.over) {
             pieces.push(onto.own(renderer, over)?);
         }
-        for framed in self.windows.stacked() {
-            of_window(renderer, theme, framed, (screen, onto), &mut pieces)?;
-            if let Some(preview) = self.preview.filter(|preview| *preview.window == framed.window) {
-                preview.pieces(theme, onto, &mut pieces);
-            }
+        if let Some(output) = self.windows.output_of(screen) {
+            self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
+            self.pieces_under(renderer, Layer::Top, (output, screen), onto, &mut pieces)?;
         }
         Ok(pieces)
+    }
+
+    /// Adds to `pieces` what lies under the panels of `layer` on
+    /// `output`, the screen whose area of the desktop is `screen`, from
+    /// the front to the back: the layers are, from the front, the panels
+    /// of `top`, the window that fills the screen and those in front of
+    /// it, the panels of `panel`, the other windows, and what lies behind
+    /// them all ([`Behind`]).
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in pixels of windowd's own.
+    pub fn pieces_under(
+        &self,
+        renderer: &mut PixmanRenderer,
+        layer: Layer,
+        (output, screen): (&Output, Rectangle<i32, Logical>),
+        onto: Onto,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let behind = Behind { panels: self.panels, wallpapers: self.wallpapers };
+        if layer == Layer::Background {
+            return behind.paper(renderer, self.windows, (output, screen), onto, pieces);
+        }
+        let over = self.windows.over_panels(&output.name());
+        if layer == Layer::Top {
+            let first = self.windows.stacked().take(over);
+            self.stack(renderer, first, (screen, onto), pieces)?;
+            self.panels.pieces(renderer, Layer::Panel, (output, onto), pieces)?;
+        }
+        if let Some(help) = self.help {
+            pieces.push(onto.own(renderer, help)?);
+        }
+        self.stack(renderer, self.windows.stacked().skip(over), (screen, onto), pieces)?;
+        behind.pieces(renderer, self.windows, screen, onto, pieces)
+    }
+
+    /// Adds to `pieces` what `among`, some of the windows from the front
+    /// to the back, are drawn from, with the preview under one of them.
+    fn stack<'a>(
+        &self,
+        renderer: &mut PixmanRenderer,
+        among: impl Iterator<Item = &'a Framed>,
+        (screen, onto): (Rectangle<i32, Logical>, Onto),
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let theme = self.windows.theme();
+        for framed in among {
+            of_window(renderer, theme, framed, (screen, onto), pieces)?;
+            if let Some(preview) = self.preview.filter(|preview| *preview.window == framed.window) {
+                preview.pieces(theme, onto, pieces);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What lies behind every window: the desktop's own panels of the layer
+/// `background`, and the picture desktopd gave.
+#[derive(Debug, Clone, Copy)]
+pub struct Behind<'a> {
+    /// The desktop's own panels.
+    pub panels: &'a Surfaces,
+    /// The pictures.
+    pub wallpapers: &'a Wallpapers,
+}
+
+impl Behind<'_> {
+    /// Adds to `pieces` what of it lies on the screen of `windows` whose
+    /// area is `screen`, from the front to the back.
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in pixels of windowd's own.
+    pub fn pieces(
+        self,
+        renderer: &mut PixmanRenderer,
+        windows: &Windows,
+        screen: Rectangle<i32, Logical>,
+        onto: Onto,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let Some(output) = windows.output_of(screen) else { return Ok(()) };
+        self.panels.pieces(renderer, Layer::Background, (output, onto), pieces)?;
+        self.paper(renderer, windows, (output, screen), onto, pieces)
+    }
+
+    /// Adds the picture alone, as [`Behind::pieces`] does.
+    fn paper(
+        self,
+        renderer: &mut PixmanRenderer,
+        windows: &Windows,
+        on: (&Output, Rectangle<i32, Logical>),
+        onto: Onto,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let desk = windows.shown_desk(&on.0.name());
+        self.wallpapers.pieces(renderer, on, desk, onto, pieces)
     }
 }
 
@@ -538,7 +651,8 @@ impl Scene<'_> {
     /// `screen` shows, if one surface is: the only surface of a window
     /// that fills the screen with no frame, with no popup, in front of
     /// every other window that reaches the screen, and with nothing of
-    /// windowd's over it, on this screen or another. A frame of that
+    /// windowd's over it, on this screen or another, nor a panel of the
+    /// desktop's in the layer over it. A frame of that
     /// screen is that surface's pixels and nothing else, if they are as
     /// many as the screen's.
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
@@ -551,6 +665,7 @@ impl Scene<'_> {
             || self.help.is_some()
             || self.preview.is_some()
             || !self.banners.is_empty()
+            || self.windows.output_of(screen).is_some_and(|output| self.panels.covers(output))
         {
             return None;
         }

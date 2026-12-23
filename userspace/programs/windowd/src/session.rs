@@ -31,7 +31,9 @@
 //! `desktop`, which started it, then starts another in its place
 //! (ADR 0847).
 
-use std::fs::{self, File};
+mod desktopd;
+
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -52,11 +54,14 @@ use sysapi::signal::Caught;
 use sysapi::{fd, kernel, net, process, time};
 use window_frame::theme::Size;
 use window_protocols::power::State;
+use window_protocols::shell::How;
 
+use crate::app_list::AppList;
 use crate::apps;
 use crate::clients::{App, Serves, Who};
 use crate::consent::service::Service;
 use crate::desktop::Desktop;
+use crate::desktop_program::Program;
 use crate::devices::{self, Devices};
 use crate::keeper;
 use crate::keys::Chord;
@@ -67,9 +72,12 @@ use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
 use crate::screen_link::{Said, Says, ScreenLink, Step};
-use crate::settings::{self, Locking, Looks, Settings, SignIn};
+use crate::settings::{Files, Locking, Looks, SignIn};
+use crate::shell_protocol::launch::Start;
 use crate::socket::Listening;
 use crate::terminal;
+
+pub use desktopd::Up;
 
 /// The number of the login session windowd runs in, which is its screen
 /// session's.
@@ -95,8 +103,8 @@ pub static AGAIN: Caught = Caught::new();
 /// (windowd.json(5)).
 pub static RELOAD: Caught = Caught::new();
 
-/// SIGCHLD came: the screen reader, the one program the window server
-/// starts, may have ended.
+/// SIGCHLD came: a program the window server started, as the screen reader
+/// or desktopd, may have ended.
 pub static CHILD: Caught = Caught::new();
 
 /// What the person is told when the screen reader had ended and runs
@@ -127,6 +135,10 @@ struct Woke {
     link: bool,
     /// An AI client waits for its service.
     client_waits: bool,
+    /// A settings file may have changed.
+    settings: bool,
+    /// bundled wrote.
+    app_list: bool,
     inputd: bool,
     program_came: bool,
     notifyd: bool,
@@ -151,8 +163,8 @@ pub struct Session {
     pub listening: Listening,
     /// The read end of the pipe the signals wake the wait through.
     pub woken: File,
-    /// The person's settings file, if their home folder is known.
-    pub personal: Option<PathBuf>,
+    /// The settings files, the system's and the person's.
+    pub files: Files,
     /// Where themes and fonts are read from.
     pub places: Places,
     /// The connection to notifyd.
@@ -161,6 +173,12 @@ pub struct Session {
     pub reading: Child,
     /// The service that answers AI clients, in a screen session.
     pub service: Option<Service>,
+    /// desktopd's process, in a screen session.
+    pub desktopd: Option<Program>,
+    /// The launchers of the person's bundles, once desktopd was started.
+    pub app_list: Option<AppList>,
+    /// The word to sessiond that the desktop is up, until it is said.
+    pub up: Option<Up>,
     /// The pipe to the `desktop` that keeps this window server, until
     /// it was told that the desktop shows.
     pub says_shown: Option<OwnedFd>,
@@ -332,6 +350,7 @@ impl Session {
                 }
             }
             let now = time::monotonic_ns();
+            self.start_apps();
             self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
@@ -340,9 +359,10 @@ impl Session {
             self.notices.tick(now);
             self.ask_again(now);
             self.devices.tick(now, &mut self.desktop);
-            if self.look_after_reader(now) {
+            if self.look_after_reader(now) || self.look_after_desktopd(now) {
                 continue;
             }
+            self.say_up(now);
             if let Some(service) = &mut self.service {
                 service.look_after();
             }
@@ -353,8 +373,12 @@ impl Session {
                 self.devices.due(),
                 self.reading.due(),
                 self.service.as_ref().and_then(Service::due),
+                self.desktopd_due(),
+                self.app_list.as_ref().and_then(AppList::due),
+                self.up.as_ref().and_then(Up::due),
                 self.screen.as_ref().and_then(Screen::due),
                 self.desktop.sign_out_due(),
+                self.files.due(),
             ];
             let due = due.into_iter().flatten().min();
             let woke = self.wait(now, due).map_err(|err| format!("poll: {err}"))?;
@@ -365,21 +389,16 @@ impl Session {
     }
 
     /// Reads the settings files and has the desktop be as they say.
-    /// What is wrong in them is said on the standard error.
+    /// What is wrong in them is said on the standard error, once.
     fn lay_settings(&mut self) -> Result<(), String> {
-        let files = [Some(Path::new(settings::SYSTEM)), self.personal.as_deref()];
-        let (mut settings, mut wrong) = Settings::read(files.into_iter().flatten());
-        if let Some(sign_in) = self.screen.as_ref().and_then(|screen| screen.sign_in) {
-            let own = self.personal.as_deref().and_then(|file| fs::read_to_string(file).ok());
-            sign_in.lay(&mut settings, own.as_deref());
-        }
-        settings.locale = settings.locale.following(&|name| std::env::var(name).ok());
+        let sign_in = self.screen.as_ref().and_then(|screen| screen.sign_in);
+        let (settings, mut wrong) = self.files.read(sign_in, &|name| std::env::var(name).ok());
         let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
         wrong.extend(more);
         let (pointers, more) =
             Pointers::as_set(&settings.pointer, settings.look.still, &self.places.pointers);
         wrong.extend(more);
-        for wrong in wrong {
+        for wrong in self.files.news(wrong) {
             eprintln!("desktop: {wrong}");
         }
         self.desktop.dress_in(dress);
@@ -387,6 +406,7 @@ impl Session {
         if let Some(screen) = &mut self.screen {
             screen.tell(settings.session, look_of(&settings.look));
         }
+        self.want_desktopd(settings.shell);
         self.devices.set(settings.pads, time::monotonic_ns(), &mut self.desktop);
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
@@ -396,20 +416,12 @@ impl Session {
     /// be kept holds until the settings are next read.
     fn keep_choices(&mut self) {
         for (app, lets) in self.desktop.chosen() {
-            let kept = match &self.personal {
-                Some(file) => settings::keep_app(file, &app, lets),
-                None => Err("HOME is not set".to_owned()),
-            };
-            if let Err(why) = kept {
+            if let Err(why) = self.files.keep_app(&app, lets) {
                 eprintln!("desktop: the choice for {app} is not kept: {why}");
             }
         }
         for choice in self.desktop.chose() {
-            let kept = match &self.personal {
-                Some(file) => settings::keep_choice(file, &choice),
-                None => Err("HOME is not set".to_owned()),
-            };
-            if let Err(why) = kept {
+            if let Err(why) = self.files.keep_choice(&choice) {
                 eprintln!("desktop: `{}` is not kept: {why}", choice.name());
             }
         }
@@ -545,6 +557,37 @@ impl Session {
         }
     }
 
+    /// Has the apps started that desktopd asked for, by sessiond: what
+    /// windowd starts itself in a screen session is out of the person's
+    /// limits, as a terminal would be. In a desktop with no sessiond a
+    /// program of the system's is started as a terminal is.
+    fn start_apps(&mut self) {
+        if self.screen.is_some() {
+            self.desktop.launch_by_sessiond();
+            return;
+        }
+        for start in self.desktop.take_launches() {
+            let started = self.start_program(&start);
+            self.desktop.launched(start.token, started.as_ref().copied().map_err(|why| &**why));
+        }
+    }
+
+    /// Starts the program of the system's that `start` asks for in this
+    /// desktop. Returns its process, or why there is none, in words for the
+    /// person.
+    fn start_program(&self, start: &Start) -> Result<u64, String> {
+        if start.how == How::Administrator {
+            return Err("This desktop starts nothing as the administrator.".to_owned());
+        }
+        let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
+        let command = command.ok_or("This desktop starts only the system's own programs.")?;
+        let socket = self.listening.listener.local_addr().ok();
+        let path = socket.as_ref().and_then(|socket| socket.as_pathname());
+        let path = path.ok_or("The desktop's socket has no path.")?;
+        let started = terminal::start_program(&command, path);
+        started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
+    }
+
     /// Draws sessiond's picture under its prompt: the first screen's
     /// last frame, scaled to `width` by `height`, in the memory file
     /// that came with the line, and says so. With no frame of windowd's
@@ -642,6 +685,8 @@ impl Session {
             PollFd::optional(self.notices.waited_on(), heard),
             PollFd::optional(self.link_waited_on(), link_events),
             PollFd::optional(self.clients_waited_on(now_ns), heard),
+            PollFd::optional(self.files.waited_on(), heard),
+            PollFd::optional(self.app_list.as_ref().and_then(AppList::waited_on), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -669,6 +714,8 @@ impl Session {
             notifyd: spoke(&fds[5]),
             link: spoke(&fds[6]),
             client_waits: spoke(&fds[7]),
+            settings: spoke(&fds[8]),
+            app_list: spoke(&fds[9]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
@@ -798,7 +845,7 @@ impl Session {
         if AGAIN.take() {
             return Ok(Some(Ended::ToStartAgain));
         }
-        if RELOAD.take() {
+        if RELOAD.take() || self.files.changed(woke.settings, time::monotonic_ns()) {
             self.lay_settings()?;
         }
         // A reader that ended is found by the next turn of the loop.
@@ -821,6 +868,9 @@ impl Session {
         }
         if woke.link {
             self.hear_link()?;
+        }
+        if woke.app_list {
+            self.hear_launchers(time::monotonic_ns());
         }
         if woke.client_waits {
             self.ask_for_service();
@@ -909,6 +959,7 @@ impl Session {
     pub fn end(&mut self, ended: Option<Ended>) {
         self.reading.end();
         self.desktop.hang_up(Serves::Actions);
+        self.desktop.hang_up(Serves::Desktop);
         self.desktop.write_places();
         for said in self.desktop.said() {
             eprintln!("desktop: {said}");
@@ -921,11 +972,15 @@ impl Session {
         if let Some(service) = &mut self.service {
             service.end();
         }
+        if let Some(desktopd) = &mut self.desktopd {
+            desktopd.end();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::Read;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;

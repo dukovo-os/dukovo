@@ -56,6 +56,7 @@ mod ledger;
 pub mod measure;
 pub mod placement;
 pub mod present;
+pub mod shell;
 pub mod text_input;
 pub mod wayland;
 
@@ -73,10 +74,12 @@ pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
 pub use present::{Canvas, Commit, Held, Presenter};
+use shell::{Panel, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
 pub use wayland::Wayland;
+pub use window_protocols::look::{Measurement, Temperature};
 
 /// A window of the app's, by the number its platform gave it, which is
 /// not given again while the platform lasts.
@@ -288,6 +291,11 @@ pub enum Role {
         /// Whether the parent takes no input while it is open.
         modal: bool,
     },
+    /// A surface of the desktop's own, fixed to a screen, which only the
+    /// program of the desktop has ([`Platform::is_desktop`]). It takes the
+    /// size the window server gives it, and is told to go away as a popup
+    /// is ([`Event::Dismissed`]) if it asks to be.
+    Panel(Panel),
 }
 
 /// How the window server has a window be, beside its size.
@@ -495,6 +503,23 @@ pub enum Subpixel {
     VerticalBgr,
 }
 
+/// The window color a person chose, which the frames of windows and the
+/// desktop's panels take. No app paints a window of its own with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowColor {
+    /// Red, green and blue.
+    pub rgb: [u8; 3],
+    /// How much of it the frames take, from 15 to 85.
+    pub intensity: u8,
+}
+
+impl Default for WindowColor {
+    /// The theme's own, twilight.
+    fn default() -> WindowColor {
+        WindowColor { rgb: [0x1d, 0x4e, 0x94], intensity: 42 }
+    }
+}
+
 /// The person's look, as the window server tells every app
 /// (`dukovo_look_v1`, ADR 1024).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -504,6 +529,8 @@ pub struct Look {
     pub tokens: Vec<u8>,
     /// The scheme that shows.
     pub scheme: Scheme,
+    /// The window color.
+    pub window_color: WindowColor,
     /// The text size, in percent.
     pub text_size: u32,
     /// Nothing moves or fades on the way.
@@ -512,8 +539,14 @@ pub struct Look {
     pub reduce_transparency: bool,
     /// The person's languages, as BCP 47 tags, the first preferred.
     pub languages: Vec<String>,
-    /// The locale numbers and dates are written in.
+    /// The locale numbers and dates are written in, as a BCP 47 tag. Its
+    /// extensions say what the person has of the clock, the week and the
+    /// order of a date (dukovo-look(7)), as in `en-US-u-hc-h12-fw-sun`.
     pub formats: String,
+    /// The system of measurement.
+    pub measurement: Measurement,
+    /// The temperature scale.
+    pub temperature: Temperature,
     /// The latest subpixel order told for each output, by the protocol
     /// ID of the app's `wl_output` for it. [`Look::subpixel`] reads it.
     pub subpixels: Vec<(u32, Subpixel)>,
@@ -572,11 +605,14 @@ pub enum Event {
         rect: Area,
     },
     /// The window server took the popup's grab away, as a press in
-    /// another program does: the app closes it.
+    /// another program does, or the person is done with the panel: the app
+    /// closes it.
     Dismissed {
-        /// The popup.
+        /// The popup or the panel.
         window: WindowId,
     },
+    /// What the desktop alone is told.
+    Shell(ShellEvent),
     /// A key, for the window with the keyboard.
     Key(KeyEvent),
     /// The window has the keyboard, or lost it.
@@ -1107,6 +1143,49 @@ pub trait Platform {
     /// As [`Platform::set_limits`].
     fn activate(&mut self, _window: WindowId, _claim: Claim) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("bringing a window forward"))
+    }
+
+    /// Whether the app is the desktop: it is told [`Event::Shell`], opens
+    /// panels ([`Role::Panel`]), and asks for what [`ShellRequest`] names.
+    fn is_desktop(&self) -> bool {
+        false
+    }
+
+    /// Asks the window server for `request`, for the person if `by_person`:
+    /// they alone raise and close windows and start apps, by the last key,
+    /// button or act of their screen reader's that the app was told of.
+    ///
+    /// # Errors
+    ///
+    /// When the app is not the desktop, what is asked is not for whom it is
+    /// asked, or a screen it names is gone. A window that is gone is no
+    /// error.
+    fn ask_shell(
+        &mut self,
+        _request: &ShellRequest,
+        _by_person: bool,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
+    }
+
+    /// Has the panel `window` lie at `place`; its size comes with its next
+    /// configure.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open, or is no panel.
+    fn place_panel(&mut self, _window: WindowId, _place: PanelPlace) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
+    }
+
+    /// Gives the keyboard back to the window the person works in, if the
+    /// panel `window` has it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::place_panel`].
+    fn leave_keyboard(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
     }
 
     /// Gives the render thread the presenter, through which it draws and

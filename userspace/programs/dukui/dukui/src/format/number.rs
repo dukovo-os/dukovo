@@ -148,6 +148,20 @@ pub fn number(value: impl Into<Arg>) -> Text {
     Text::message("dukui-format-number").arg("value", value)
 }
 
+/// What stands between the whole and the parts of a number as the person
+/// writes numbers: a point in English, a comma in German. It is for reading
+/// a number out of a text that the person types, which no number field
+/// holds.
+#[must_use]
+pub fn decimal_point() -> char {
+    // Read off a number as `number` writes it, so that the formats the
+    // person chose are held to here too.
+    let (translations, _) = crate::i18n::pieces::current();
+    let written = translations.format(&number(0.5));
+    let mut after = written.chars().skip_while(|sign| !sign.is_numeric());
+    after.find(|sign| !sign.is_numeric()).unwrap_or('.')
+}
+
 /// `fraction` as a percentage, whole: `0.256` reads `26%`, with the sign
 /// where the person's language puts it.
 #[must_use]

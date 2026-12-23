@@ -34,7 +34,7 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "console-sign-in=off",
     cpus: 2,
-    memory: "512M",
+    memory: "1G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,

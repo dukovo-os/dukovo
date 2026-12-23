@@ -32,9 +32,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     is larger than one file may be, and the actions that carry an
     argument. Version 1's requests and events keep their meaning, and
     the tree's format of version 2 holds version 1's.
+
+    Version 3 adds the accessible object of a surface of the desktop's
+    own, as the taskbar (dukovo-shell-v1). What it holds is described as
+    in version 2.
   </description>
 
-  <interface name="dukovo_accessibility_manager_v1" version="2">
+  <interface name="dukovo_accessibility_manager_v1" version="3">
     <description summary="gives windows an accessible object">
       The global a program binds to describe its windows.
     </description>
@@ -42,6 +46,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <enum name="error">
       <entry name="already" value="0"
              summary="the toplevel has an accessible object already"/>
+      <entry name="role" value="1" since="3"
+             summary="the surface is no surface of the desktop's own"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -62,9 +68,21 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="id" type="new_id" interface="dukovo_accessible_v1"/>
       <arg name="toplevel" type="object" interface="xdg_toplevel"/>
     </request>
+
+    <request name="get_shell_accessible" since="3">
+      <description summary="make the accessible object of a shell surface">
+        Makes the accessible object of a surface that has the role of a
+        dukovo_shell_surface_v1, as get_accessible makes a toplevel's: a
+        surface with another role or none is the role error, and one that
+        has an accessible object the already error. The object does
+        nothing more once the shell surface is gone.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_accessible_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
   </interface>
 
-  <interface name="dukovo_accessible_v1" version="2">
+  <interface name="dukovo_accessible_v1" version="3">
     <description summary="what a toplevel's window holds">
       While a toplevel has an accessible object, its program says
       through it what the window holds, as far as the wanted event asks.

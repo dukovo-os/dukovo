@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::time::{Duration, Instant};
+
+use launchers::{Launcher, Task};
+
+use super::*;
+
+const NOW: u64 = 1_800_000_000;
+
+/// The apps of a made-up machine: ID, name, keywords.
+const APPS: &[(&str, &str, &str)] = &[
+    ("terminal", "Terminal", "shell,console,command line"),
+    ("help", "Help", "manual,man pages"),
+    ("logs", "Logs", "journal,messages"),
+    ("files/main", "Files", "folders,explorer"),
+    ("monitor/main", "System monitor", "processes,task manager,cpu"),
+    ("settings/main", "Settings", "preferences,control panel"),
+    ("editor/main", "Text editor", "notepad,write"),
+    ("calc/main", "Calculator", "math"),
+    ("calendar/main", "Calendar", "dates,appointments"),
+    ("clock/main", "Clocks", "alarm,timer,stopwatch"),
+    ("weather/main", "Weather", "forecast,rain"),
+    ("maps/main", "Maps", "navigation"),
+    ("camera/main", "Camera", "webcam,photo"),
+    ("photos/main", "Photos", "pictures,gallery"),
+    ("music/main", "Music", "audio,player,songs"),
+    ("video/main", "Videos", "movies,player"),
+    ("mail/main", "Mail", "email,inbox"),
+    ("chat/main", "Chat", "messenger,talk"),
+    ("web/main", "Web browser", "internet,www"),
+    ("paint/main", "Paint", "draw,sketch"),
+    ("pdf/main", "Document viewer", "pdf,reader"),
+    ("archive/main", "Archive manager", "zip,tar,compress"),
+    ("disks/main", "Disk usage", "space,storage"),
+    ("backup/main", "Backups", "restore,snapshot"),
+    ("printers/main", "Printers", "print,scan"),
+    ("net/main", "Network", "wifi,ethernet"),
+    ("fonts/main", "Fonts", "typeface"),
+    ("chars/main", "Character map", "unicode,emoji,symbols"),
+    ("shot/main", "Screenshot", "capture,snip"),
+    ("record/main", "Screen recorder", "capture,video"),
+    ("notes/main", "Notes", "sticky,memo"),
+    ("todo/main", "To do", "tasks,checklist"),
+    ("contacts/main", "Contacts", "address book,people"),
+    ("vault/main", "Password vault", "keys,secrets"),
+    ("vm/main", "Virtual machines", "hypervisor,qemu"),
+    ("containers/main", "Containers", "podman,docker"),
+    ("code/main", "Code studio", "programming,ide"),
+    ("sql/main", "Database browser", "sqlite"),
+    ("hex/main", "Hex viewer", "binary,bytes"),
+    ("diff/main", "Compare files", "diff,merge"),
+    ("mosaic/main", "Mine Mosaic", "mines,puzzle,game"),
+    ("suits/main", "Four Suits", "cards,solitaire,game"),
+    ("meander/main", "Meander", "snake,game"),
+    ("rubble/main", "Rubble Rush", "blocks,game"),
+    ("zappers/main", "Sky Zappers", "arcade,game"),
+    ("chess/main", "Chess", "board,game"),
+    ("de.editeur/main", "Éditeur d’images", "retouche,photo"),
+    ("de.uebersicht/main", "Übersicht", "dashboard"),
+    ("de.woerter/main", "Wörterbuch", "dictionary,sprache"),
+    ("de.strassen/main", "Straßenkarte", "route"),
+    ("es.musica/main", "Grabación de sonido", "micrófono,grabadora"),
+    ("pl.lodz/main", "Łódź tramwaje", "transport"),
+    ("cz.pocasi/main", "Počasí", "předpověď"),
+    ("el.odos/main", "Οδηγός πόλης", "χάρτης"),
+    ("ru.slovar/main", "Словарь", "перевод"),
+    ("jp.jisho/main", "辞書 ノート", "jisho"),
+    ("tr.ilac/main", "İlaç takibi", "sağlık"),
+    ("da.broed/main", "Brødbager", "opskrifter"),
+    ("office/writer", "Writer", "word,documents"),
+    ("office/sheets", "Spreadsheets", "tables,excel"),
+    ("office/slides", "Slide shows", "presentation"),
+    ("tweak/main", "Tweaks", "advanced,appearance"),
+];
+
+fn launcher((id, name, keywords): (&str, &str, &str)) -> Launcher {
+    let task = |id: &str, name: &str| Task { id: id.into(), name: name.into() };
+    let tasks = match id {
+        "web/main" => vec![task("private", "New private window")],
+        "editor/main" => vec![task("new", "New document")],
+        "clock/main" => vec![task("timer", "Start a timer")],
+        _ => Vec::new(),
+    };
+    Launcher {
+        id: id.into(),
+        name: name.into(),
+        keywords: keywords.split(',').map(Into::into).collect(),
+        listed: true,
+        tasks,
+        ..Launcher::default()
+    }
+}
+
+fn index(apps: &[Launcher]) -> Index {
+    let language = Language::new("en-US");
+    let system: Vec<_> = apps
+        .iter()
+        .filter(|l| !l.id.contains('/'))
+        .map(|l| launchers::System {
+            launcher: l.clone(),
+            program: "/system/commands/log".into(),
+            arguments: Vec::new(),
+            task_arguments: std::collections::BTreeMap::new(),
+        })
+        .collect();
+    Index::new(&Apps::join(apps, &system, &language), &language)
+}
+
+fn made_up() -> Index {
+    index(&APPS.iter().map(|&app| launcher(app)).collect::<Vec<_>>())
+}
+
+fn usage(name: &str) -> Usage {
+    Usage::load(crate::scratch::folder(name).join("usage.json")).0
+}
+
+fn windows() -> Vec<Window> {
+    let window = |id, title: &str, app: &str| Window { id, title: title.into(), app: app.into() };
+    vec![
+        window(1, "budget.sheet - Spreadsheets", "Spreadsheets"),
+        window(2, "alice@desk: ~/src", "Terminal"),
+        window(3, "Quarterly report", "Writer"),
+    ]
+}
+
+fn key(target: &Target) -> String {
+    match target {
+        Target::App(id) => id.clone(),
+        Target::Task { app, task } => format!("{app}#{task}"),
+        Target::Window(id) => format!("window:{id}"),
+        Target::Action(action) => action.id().into(),
+        Target::Sum(value) => format!("={value}"),
+    }
+}
+
+/// What a view shows first.
+fn first(results: &Results) -> String {
+    let hit = results.sum.as_ref().or(results.best.as_ref());
+    hit.map_or_else(|| "nothing".into(), |hit| key(&hit.target))
+}
+
+#[test]
+fn sixty_queries_have_their_one_right_answer() {
+    const QUERIES: [(&str, &str); 60] = [
+        ("term", "terminal"),
+        ("TERMINAL", "terminal"),
+        ("shell", "terminal"),
+        ("line command", "terminal"),
+        ("cl", "clock/main"),
+        ("sm", "monitor/main"),
+        ("mon sys", "monitor/main"),
+        ("task man", "monitor/main"),
+        ("onitor", "monitor/main"),
+        ("set", "settings/main"),
+        ("control pan", "settings/main"),
+        ("notepad", "editor/main"),
+        ("txt", "nothing"),
+        ("calc", "calc/main"),
+        ("calendr", "calendar/main"),
+        ("claendar", "calendar/main"),
+        ("wether", "weather/main"),
+        ("forecats", "weather/main"),
+        ("maps", "maps/main"),
+        ("webcam", "camera/main"),
+        ("gallery", "photos/main"),
+        ("songs", "music/main"),
+        ("email", "mail/main"),
+        ("browser web", "web/main"),
+        ("private", "web/main#private"),
+        ("new doc", "editor/main#new"),
+        ("timer start", "clock/main#timer"),
+        ("pdf", "pdf/main"),
+        ("zip", "archive/main"),
+        ("du", "disks/main"),
+        ("emoji", "chars/main"),
+        ("screen rec", "record/main"),
+        ("snip", "shot/main"),
+        ("td", "todo/main"),
+        ("address book", "contacts/main"),
+        ("password", "vault/main"),
+        ("docker", "containers/main"),
+        ("ide", "code/main"),
+        ("mines", "mosaic/main"),
+        ("solitaire", "suits/main"),
+        ("rr", "rubble/main"),
+        ("editeur", "de.editeur/main"),
+        ("ubersicht", "de.uebersicht/main"),
+        ("worter", "de.woerter/main"),
+        ("strassen", "de.strassen/main"),
+        ("grabacion", "es.musica/main"),
+        ("lodz", "pl.lodz/main"),
+        ("pocasi", "cz.pocasi/main"),
+        ("οδηγοσ", "el.odos/main"),
+        ("СЛОВ", "ru.slovar/main"),
+        ("辞書", "jp.jisho/main"),
+        ("ｊｉｓｈｏ", "jp.jisho/main"),
+        ("ilac", "tr.ilac/main"),
+        ("brodbager", "da.broed/main"),
+        ("budget", "window:1"),
+        ("quarterly", "window:3"),
+        ("reboot", "action:restart"),
+        ("log out", "action:sign-out"),
+        ("shut", "action:shut-down"),
+        ("18*24", "=432"),
+    ];
+    let (index, usage, windows) = (made_up(), usage("sixty"), windows());
+    let wrong: Vec<_> = QUERIES
+        .iter()
+        .filter_map(|&(query, answer)| {
+            let got = first(&index.search(query, &windows, &usage, NOW, '.'));
+            (got != answer).then_some((query, answer, got))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "(query, wanted, got): {wrong:?}");
+}
+
+fn names(hits: &[Hit]) -> Vec<&str> {
+    hits.iter().map(|hit| hit.name.as_str()).collect()
+}
+
+#[test]
+fn the_kind_of_match_orders_before_use_and_use_before_the_name() {
+    let apps = [
+        launcher(("a/x", "Bravo pad", "")),
+        launcher(("b/x", "Alpha pad", "")),
+        launcher(("c/x", "Keypad", "")),
+        launcher(("d/x", "Pax", "")),
+    ];
+    let index = index(&apps);
+    let mut usage = usage("order");
+    let order = |usage: &Usage, query: &str| {
+        let results = index.search(query, &[], usage, NOW, '.');
+        let mut all = vec![results.best.unwrap().name];
+        all.extend(results.apps.into_iter().map(|hit| hit.name));
+        all
+    };
+    assert_eq!(order(&usage, "pad"), ["Alpha pad", "Bravo pad", "Keypad"]);
+    // Use never lifts a match inside a word over one at a start.
+    usage.opened("c/x", "", NOW);
+    usage.opened("c/x", "", NOW);
+    usage.opened("a/x", "", NOW);
+    assert_eq!(order(&usage, "pad"), ["Bravo pad", "Alpha pad", "Keypad"]);
+    // Opened after this text before use at all.
+    usage.opened("b/x", &index.typed(" PAD "), NOW);
+    usage.opened("a/x", "", NOW);
+    assert_eq!(order(&usage, "pad"), ["Alpha pad", "Bravo pad", "Keypad"]);
+}
+
+#[test]
+fn equal_names_are_ordered_by_id_whatever_order_the_apps_came_in() {
+    let apps = [launcher(("b/x", "Same", "")), launcher(("a/x", "Same", ""))];
+    let results = index(&apps).search("same", &[], &usage("ties"), NOW, '.');
+    assert_eq!(results.best.unwrap().target, Target::App("a/x".into()));
+    assert_eq!(results.apps[0].target, Target::App("b/x".into()));
+}
+
+#[test]
+fn results_come_in_groups_and_the_best_is_in_none() {
+    let results = made_up().search("spread", &windows(), &usage("groups"), NOW, '.');
+    assert_eq!(results.best.unwrap().name, "Spreadsheets");
+    assert!(!names(&results.apps).contains(&"Spreadsheets"));
+    assert_eq!(names(&results.windows), ["budget.sheet - Spreadsheets"]);
+    assert_eq!(names(&results.actions), [""; 0]);
+    let none = made_up().search("  ", &windows(), &usage("groups"), NOW, '.');
+    assert_eq!(none, Results::default());
+}
+
+#[test]
+fn the_letters_that_matched_are_marked_in_the_name() {
+    let index = made_up();
+    let usage = usage("bold");
+    let bold = |query: &str| {
+        let hit = index.search(query, &[], &usage, NOW, '.').best.unwrap();
+        let marked: Vec<&str> = hit.bold.iter().map(|r| &hit.name[r.clone()]).collect();
+        (marked.join("|"), hit.kind)
+    };
+    assert_eq!(bold("sm"), ("S|m".into(), Kind::Start));
+    assert_eq!(bold("system mon"), ("System|mon".into(), Kind::Start));
+    assert_eq!(bold("editor"), ("editor".into(), Kind::Start));
+    assert_eq!(bold("ubers"), ("Übers".into(), Kind::Start));
+    assert_eq!(bold("strass"), ("Straß".into(), Kind::Start));
+    assert_eq!(bold("onitor"), ("onitor".into(), Kind::Inside));
+    assert_eq!(bold("calxu"), ("Calcu".into(), Kind::Near));
+    // A match by a keyword marks nothing.
+    assert_eq!(bold("journal"), (String::new(), Kind::Start));
+}
+
+#[test]
+fn one_letter_wrong_missing_or_swapped_counts_from_four_letters_on() {
+    let typed =
+        |t: &str, w: &str| near(&t.chars().collect::<Vec<_>>(), &w.chars().collect::<Vec<_>>());
+    assert_eq!(typed("tarm", "terminal"), Some(4));
+    assert_eq!(typed("trem", "terminal"), Some(4));
+    assert_eq!(typed("trmi", "terminal"), Some(5));
+    assert_eq!(typed("term", "ter"), None);
+    assert_eq!(typed("termx", "term"), None);
+    assert_eq!(typed("tabm", "terminal"), None);
+    let index = made_up();
+    let usage = usage("near");
+    assert_eq!(first(&index.search("chss", &[], &usage, NOW, '.')), "chess/main");
+    assert_eq!(first(&index.search("chx", &[], &usage, NOW, '.')), "nothing");
+}
+
+#[test]
+fn an_app_no_menu_lists_is_not_found() {
+    let mut hidden = launcher(("a/x", "Hidden", ""));
+    hidden.listed = false;
+    let results = index(&[hidden]).search("hidden", &[], &usage("unlisted"), NOW, '.');
+    assert_eq!(results, Results::default());
+}
+
+#[test]
+fn a_letter_over_500_launchers_costs_little() {
+    let apps: Vec<Launcher> = (0..500)
+        .map(|n| {
+            let mut app = launcher(APPS[n % APPS.len()]);
+            app.id = format!("org.example.app{n}/main");
+            app.name = format!("{} {n}", app.name);
+            app
+        })
+        .collect();
+    let index = index(&apps);
+    let usage = usage("speed");
+    let queries = ["s", "sy", "sys", "syst", "systm", "system mon", "zzzzzz"];
+    // The best of several rounds, so that a busy host does not fail it.
+    let slowest = queries
+        .iter()
+        .map(|query| {
+            (0..5)
+                .map(|_| {
+                    let start = Instant::now();
+                    std::hint::black_box(index.search(query, &[], &usage, NOW, '.'));
+                    start.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
+        })
+        .max()
+        .unwrap_or_default();
+    println!("the slowest letter over 500 launchers: {slowest:?}");
+    let most = if cfg!(debug_assertions) { 10 } else { 1 };
+    assert!(slowest < Duration::from_millis(most), "{slowest:?}");
+}

@@ -3,19 +3,20 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Builds Meander for Radix with Cargo for Radix ($CARGO_RADIX, ob(1),
-# PORTS) from the programs' workspace of this repository, where it lies,
-# into the bundle's folder ($PORT_BUNDLE, ADR 0370): bin/meander and its
-# manual page. The build's own files go to $PORT_BUILD, so nothing is
-# written into the repository. Lists the crates the program links for
-# the bundle's SBOM and licenses, and for ob to hold against the
-# recipe's tree.
+# PORTS) from the programs' workspace of this repository, where it
+# lies, into the bundle's folder ($PORT_BUNDLE, ADR 0370):
+# bin/meander, its icon and its manual page. The build's own files go
+# to $PORT_BUILD, so nothing is written into the repository. Lists the
+# crates the program links for the bundle's SBOM and licenses, and for
+# ob to hold against the recipe's tree.
 set -eu
 
 programs="$PORT_DIR/../../userspace/programs"
 manifest="$programs/Cargo.toml"
 "$CARGO_RADIX" build --manifest-path "$manifest" --release --locked -p meander \
 	--target-dir "$PORT_BUILD/radix" --jobs "$JOBS"
-mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/man/man6"
+mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/man/man6" "$PORT_BUNDLE/icons"
+cp "$PORT_DIR/meander.svg" "$PORT_BUNDLE/icons/meander.svg"
 $STRIP -o "$PORT_BUNDLE/bin/meander" "$PORT_BUILD/radix/x86_64-unknown-radix/release/meander"
 scdoc <"$PORT_DIR/meander.6.scd" >"$PORT_BUNDLE/man/man6/meander.6"
 

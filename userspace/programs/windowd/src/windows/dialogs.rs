@@ -237,13 +237,14 @@ impl Windows {
 
     /// Where the corner of the attached dialog at `index` goes: under
     /// its parent's title bar, in the middle of the parent's width, and
-    /// all of it on the screen most of the parent is on that it fits.
+    /// all of it in the work area of the screen most of the parent is on
+    /// that it fits.
     pub(super) fn attached_at(&self, index: usize) -> Point<i32, Logical> {
         let dialog = &self.framed[index];
         let Some(parent) = dialog.parent.as_ref().and_then(|parent| self.framed(parent)) else {
             return dialog.at;
         };
-        let screen = self.screen_of(parent.frame());
+        let screen = self.work_under(parent.frame());
         attached_corner(parent.at, parent.layout.content, dialog.frame().size, screen)
     }
 

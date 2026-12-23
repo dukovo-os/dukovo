@@ -108,13 +108,20 @@ pub(super) fn terminal(vm: &mut Vm, alice: u64) -> Result<u64, String> {
     let process = rest_of_line(vm)?;
     let process = process.parse().map_err(|_| format!("the terminal is process `{process}`"))?;
     window_shows(vm)?;
+    shell_is_hers(vm)?;
+    Ok(process)
+}
+
+/// Asks the shell of the terminal that has the keyboard for its domain,
+/// which is to be alice's own.
+pub(super) fn shell_is_hers(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("logger terminal-in \"$(grep '^domain:' /processes/$$/status)\"\n")?;
     vm.expect("alice: terminal-in domain: ")?;
     let domain = rest_of_line(vm)?;
     if domain != "people/alice" {
         return Err(format!("the terminal's shell is in the domain {domain}, not people/alice"));
     }
-    Ok(process)
+    Ok(())
 }
 
 /// What follows the last match on its line of the log.

@@ -241,6 +241,11 @@ pub(crate) trait AnyWidget: Any {
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;
 
+    /// Whether it takes `key` before the focused widget within it does.
+    fn wants_first(&self, _key: &KeyEvent) -> bool {
+        false
+    }
+
     /// The motions it runs over and over on the render thread, without
     /// the UI thread's help: a busy bar's sweep, a ring's turn, a
     /// placeholder's pulse. Each is drawn at its start in `paint`, which is

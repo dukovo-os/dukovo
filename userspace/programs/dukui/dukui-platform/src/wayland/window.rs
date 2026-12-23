@@ -10,14 +10,15 @@
 //! `wp_fractional_scale_v1` has it. A window server with no viewport
 //! shows a buffer as large as it is, so the scale stays 1.
 //!
-//! A toplevel and a dialog have an `xdg_toplevel`; a popup has an
+//! A toplevel and a dialog have an `xdg_toplevel`, and a panel of the
+//! desktop's an object of its own (`super::desk`); a popup has an
 //! `xdg_popup` instead, which `super::popup` places, and no frame clock
-//! or accessible object of its own: windowd times only toplevels, and the
+//! or accessible object of its own: windowd times only the others, and the
 //! popup's content is in its parent's tree.
 
 use std::io;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wayland_client::backend::Backend;
 use wayland_client::protocol::wl_surface;
@@ -26,12 +27,12 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel};
-use window_protocols::client::{self, FrameClock, TitleBar};
+use window_protocols::client::{self, FrameClock, ShellSurface, TitleBar};
 use window_protocols::title_bar::{self, bar};
 
 use super::Told;
 use super::access::{Access, not_sent};
-use super::present::{Acks, Surfaces, Turn, WaylandPresenter};
+use super::present::{Acks, Configures, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
 use crate::{
@@ -62,14 +63,17 @@ pub(super) enum Shell {
         /// Whether it grabs.
         grab: bool,
     },
+    /// A panel of the desktop's, whose object the window has beside this.
+    Panel,
 }
 
 /// A window.
 #[derive(Debug)]
 pub(super) struct Window {
     pub(super) surface: wl_surface::WlSurface,
-    pub(super) role: xdg_surface::XdgSurface,
+    pub(super) role: Configures,
     pub(super) shell: Shell,
+    panel: Option<ShellSurface>,
     viewport: Option<wp_viewport::WpViewport>,
     fraction: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     /// What the window server said of the frames' timing and of hidden
@@ -113,6 +117,16 @@ impl Window {
     fn scale(&self) -> f64 {
         f64::from(self.scale_120) / f64::from(UNSCALED)
     }
+
+    /// The panel it is, if it is one.
+    pub(super) fn panel(&self) -> Option<&ShellSurface> {
+        self.panel.as_ref()
+    }
+
+    /// Waits for the turn to commit its surface.
+    pub(super) fn take_turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.take()
+    }
 }
 
 impl Drop for Window {
@@ -142,8 +156,11 @@ impl Drop for Window {
                 toplevel.destroy();
             }
             Shell::Popup { popup, .. } => popup.destroy(),
+            Shell::Panel => drop(self.panel.take()),
         }
-        self.role.destroy();
+        if let Configures::Xdg(role) = &self.role {
+            role.destroy();
+        }
         self.surface.destroy();
     }
 }
@@ -209,44 +226,13 @@ impl Told {
         handle: &QueueHandle<Told>,
         backend: &Backend,
     ) -> Result<(), PlatformError> {
-        let (compositor, shell, _) = self.windowing()?;
+        let (compositor, ..) = self.windowing()?;
         let surface = compositor.create_surface(handle, id);
-        let role = shell.get_xdg_surface(&surface, handle, id);
-        let toplevel = |role: &xdg_surface::XdgSurface| {
-            let toplevel = role.get_toplevel(handle, id);
-            toplevel.set_app_id(options.app_id.clone());
-            toplevel.set_title(options.title.clone());
-            set_sizes(&toplevel, options.limits);
-            toplevel
-        };
-        let shell = match options.role {
-            Role::Toplevel => Shell::Toplevel(toplevel(&role), None),
-            Role::Dialog { parent, modal } => {
-                let Some(Shell::Toplevel(parent, _)) = self.windows.get(&parent).map(|w| &w.shell)
-                else {
-                    role.destroy();
-                    surface.destroy();
-                    return Err(refused("a dialog's parent is not an open toplevel"));
-                };
-                let toplevel = toplevel(&role);
-                toplevel.set_parent(Some(parent));
-                let dialog = self.dialogs.as_ref().filter(|_| modal).map(|all| {
-                    let dialog = all.get_xdg_dialog(&toplevel, handle, ());
-                    dialog.set_modal();
-                    dialog
-                });
-                Shell::Toplevel(toplevel, dialog)
-            }
-            Role::Popup { parent, placement, grab, pointer } => {
-                let inputs = (grab, pointer);
-                match self.popup_of(id, &surface, &role, parent, &placement, inputs, handle) {
-                    Ok(popup) => Shell::Popup { popup, parent, grab },
-                    Err(error) => {
-                        role.destroy();
-                        surface.destroy();
-                        return Err(error);
-                    }
-                }
+        let (role, shell, panel) = match self.role_of(id, &surface, options, handle) {
+            Ok(made) => made,
+            Err(error) => {
+                surface.destroy();
+                return Err(error);
             }
         };
         // Without a viewport a buffer shows as large as it is, so the
@@ -254,22 +240,20 @@ impl Told {
         let viewport = self.viewporter.as_ref().map(|all| all.get_viewport(&surface, handle, ()));
         let fraction = self.fractions.as_ref().filter(|_| viewport.is_some());
         let fraction = fraction.map(|all| all.get_fractional_scale(&surface, handle, id));
-        let (clock, access) = match &shell {
+        // A popup is timed and described with its parent. A connection that
+        // is gone is found when it is read: a clock that could not be asked
+        // for is not a failure of its own.
+        let own = !matches!(shell, Shell::Popup { .. });
+        let clocks = self.registry.as_ref().zip(self.frame_clocks).filter(|_| own);
+        let clock = clocks.and_then(|(registry, global)| {
+            FrameClock::of(backend, &registry.id(), global, &surface.id()).ok()
+        });
+        let (access, title_bar) = match &shell {
             Shell::Toplevel(toplevel, _) => {
-                // A connection that is gone is found when it is read: a
-                // clock that could not be asked for is not a failure of
-                // its own.
-                let clock =
-                    self.registry.as_ref().zip(self.frame_clocks).and_then(|(registry, global)| {
-                        FrameClock::of(backend, &registry.id(), global, &surface.id()).ok()
-                    });
-                (clock, self.describe_window(toplevel, backend))
+                (self.describe(backend, &toplevel.id()), self.title_bar_of(toplevel, backend))
             }
             Shell::Popup { .. } => (None, None),
-        };
-        let title_bar = match &shell {
-            Shell::Toplevel(toplevel, _) => self.title_bar_of(toplevel, backend),
-            Shell::Popup { .. } => None,
+            Shell::Panel => (self.describe_panel(backend, &surface.id()), None),
         };
         if let Some(object) = &title_bar {
             // What the window server cannot be told is found when the
@@ -288,6 +272,10 @@ impl Told {
             // as it likes.
             self.bring_forward(id, &surface, claim.clone(), handle);
         }
+        if let Some((panel, claim)) = panel.as_ref().zip(options.claim.as_ref()) {
+            // The window server gives it as the panel first shows.
+            let _ = self.give_keyboard(panel, claim);
+        }
         // A commit with no buffer asks for the first configure.
         surface.commit();
         let acks = Arc::default();
@@ -304,6 +292,7 @@ impl Told {
             surface,
             role,
             shell,
+            panel,
             viewport,
             fraction,
             clock,
@@ -324,6 +313,69 @@ impl Told {
         };
         self.windows.insert(id, window);
         Ok(())
+    }
+
+    /// Gives `surface`, the window `id`'s, the role that `options` ask for.
+    fn role_of(
+        &self,
+        id: WindowId,
+        surface: &wl_surface::WlSurface,
+        options: &WindowOptions,
+        handle: &QueueHandle<Told>,
+    ) -> Result<(Configures, Shell, Option<ShellSurface>), PlatformError> {
+        if let Role::Panel(panel) = &options.role {
+            let panel = self.panel_of(surface, panel)?;
+            return Ok((Configures::Panel(panel.acks()), Shell::Panel, Some(panel)));
+        }
+        let (_, all, _) = self.windowing()?;
+        let role = all.get_xdg_surface(surface, handle, id);
+        match self.xdg_role_of(id, (surface, &role), options, handle) {
+            Ok(shell) => Ok((Configures::Xdg(role), shell, None)),
+            Err(error) => {
+                role.destroy();
+                Err(error)
+            }
+        }
+    }
+
+    /// Makes a toplevel, a dialog or a popup of the xdg surface `role`.
+    fn xdg_role_of(
+        &self,
+        id: WindowId,
+        (surface, role): (&wl_surface::WlSurface, &xdg_surface::XdgSurface),
+        options: &WindowOptions,
+        handle: &QueueHandle<Told>,
+    ) -> Result<Shell, PlatformError> {
+        let toplevel = || {
+            let toplevel = role.get_toplevel(handle, id);
+            toplevel.set_app_id(options.app_id.clone());
+            toplevel.set_title(options.title.clone());
+            set_sizes(&toplevel, options.limits);
+            toplevel
+        };
+        match options.role {
+            Role::Toplevel => Ok(Shell::Toplevel(toplevel(), None)),
+            Role::Dialog { parent, modal } => {
+                let Some(Shell::Toplevel(parent, _)) = self.windows.get(&parent).map(|w| &w.shell)
+                else {
+                    return Err(refused("a dialog's parent is not an open toplevel"));
+                };
+                let toplevel = toplevel();
+                toplevel.set_parent(Some(parent));
+                let dialog = self.dialogs.as_ref().filter(|_| modal).map(|all| {
+                    let dialog = all.get_xdg_dialog(&toplevel, handle, ());
+                    dialog.set_modal();
+                    dialog
+                });
+                Ok(Shell::Toplevel(toplevel, dialog))
+            }
+            Role::Popup { parent, placement, grab, pointer } => {
+                let inputs = (grab, pointer);
+                let popup = self.popup_of(id, surface, role, parent, &placement, inputs, handle)?;
+                Ok(Shell::Popup { popup, parent, grab })
+            }
+            Role::Panel(_) => Err(refused("a panel is no window of xdg-shell's")),
+        }
     }
 
     /// The toplevel the window `id` shows in, itself or the toplevel at
@@ -362,7 +414,7 @@ impl Told {
     ) -> Result<(), PlatformError> {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
         let Shell::Toplevel(toplevel, _) = &window.shell else {
-            return Err(PlatformError::Lacks("a name for a popup"));
+            return Err(PlatformError::Lacks("a name for what is no window of its own"));
         };
         self.name_toplevel(toplevel, name, backend)
     }
@@ -387,10 +439,12 @@ impl Told {
     /// Gives the window `id` the title `title`.
     pub(super) fn retitle(&self, id: WindowId, title: &str) -> Result<(), PlatformError> {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
-        let Shell::Toplevel(toplevel, _) = &window.shell else {
-            return Err(PlatformError::Lacks("a title for a popup"));
-        };
-        toplevel.set_title(title.to_owned());
+        match &window.shell {
+            Shell::Toplevel(toplevel, _) => toplevel.set_title(title.to_owned()),
+            // Its title is its tree's alone.
+            Shell::Panel => {}
+            Shell::Popup { .. } => return Err(PlatformError::Lacks("a title for a popup")),
+        }
         Ok(())
     }
 
@@ -400,7 +454,7 @@ impl Told {
     pub(super) fn refit(&self, id: WindowId, size: Size) -> Result<(), PlatformError> {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
         let Shell::Toplevel(toplevel, _) = &window.shell else {
-            return Err(PlatformError::Lacks("a size for a popup but its placement's"));
+            return Err(PlatformError::Lacks("a size for a window but its place's"));
         };
         let (width, height) = (signed(size.width), signed(size.height));
         let _turn = window.turn.take();
@@ -433,7 +487,9 @@ impl Told {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
         match &window.shell {
             Shell::Toplevel(toplevel, _) => Ok((window, toplevel)),
-            Shell::Popup { .. } => Err(PlatformError::Lacks("this of a popup")),
+            Shell::Popup { .. } | Shell::Panel => {
+                Err(PlatformError::Lacks("this of what is no window of its own"))
+            }
         }
     }
 
@@ -571,7 +627,7 @@ impl Told {
         if let Some(serial) = serial {
             let mut acks = window.acks.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(serial) = acks.heard(serial, changed && !self.presenting) {
-                window.role.ack_configure(serial);
+                window.role.ack(serial);
             }
         }
         if !changed {

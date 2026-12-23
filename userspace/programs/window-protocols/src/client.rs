@@ -14,9 +14,10 @@
 //! shell each Enter went to (`dukovo_typed_v1`), and hearing of the
 //! machine's power (`dukovo_power_v1`, ADR 1183).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
-//! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`, and a
-//! test program's side of
-//! `dukovo_test_input_v1` (ADR 1039) in `client/test_input.rs`.
+//! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
+//! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
+//! and a test program's side of `dukovo_test_input_v1` (ADR 1039) in
+//! `client/test_input.rs`.
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -46,6 +47,7 @@ mod consent;
 mod global_shortcuts;
 mod power;
 mod session_object;
+mod shell;
 mod test_input;
 mod typed;
 
@@ -53,6 +55,11 @@ pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as Co
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use power::{Power, Told as PowerTold};
 pub use session_object::{Session, Told as SessionTold};
+pub use shell::{
+    Desktops as ShellDesktops, Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper,
+    Pressed as ShellPressed, Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks,
+    SurfaceTold, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+};
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
 
@@ -497,11 +504,42 @@ impl Accessible {
         global: Global,
         toplevel: &ObjectId,
     ) -> Result<Accessible, NotSent> {
+        let get_accessible = accessibility::manager::GET_ACCESSIBLE;
+        Accessible::made(backend, registry, global, (get_accessible, toplevel))
+    }
+
+    /// As [`Accessible::of`], of a surface of the desktop's own
+    /// ([`Shell::surface`]).
+    ///
+    /// # Errors
+    ///
+    /// When the registry or the surface is gone, or the window server has
+    /// no version of the protocol that has such objects.
+    pub fn of_shell_surface(
+        backend: &Backend,
+        registry: &ObjectId,
+        global: Global,
+        surface: &ObjectId,
+    ) -> Result<Accessible, NotSent> {
+        if global.1 < accessibility::manager::SHELL_SINCE {
+            return Err(NotSent::Gone);
+        }
+        let get_accessible = accessibility::manager::GET_SHELL_ACCESSIBLE;
+        Accessible::made(backend, registry, global, (get_accessible, surface))
+    }
+
+    /// Makes the accessible object of `of` with the manager's request
+    /// `get_accessible`.
+    fn made(
+        backend: &Backend,
+        registry: &ObjectId,
+        global: Global,
+        (get_accessible, of): (u16, &ObjectId),
+    ) -> Result<Accessible, NotSent> {
         let manager = bind(backend, registry, global, &accessibility::MANAGER)?;
         let wanted = Arc::new(Wanted::default());
-        let get = [Argument::NewId(ObjectId::null()), Argument::Object(toplevel.clone())];
+        let get = [Argument::NewId(ObjectId::null()), Argument::Object(of.clone())];
         let makes = Some(wanted.clone() as Arc<dyn ObjectData>);
-        let get_accessible = accessibility::manager::GET_ACCESSIBLE;
         let object = request(backend, &manager, get_accessible, get, makes, None)?;
         request(backend, &manager, accessibility::manager::DESTROY, [], None, None)?;
         Ok(Accessible { backend: backend.clone(), object, wanted })

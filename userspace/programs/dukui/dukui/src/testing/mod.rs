@@ -26,6 +26,8 @@
 //! [`TestApp::explore`] uses the app at random and checks it after each
 //! step (`explore.rs`), and [`TestApp::mcp_call`] calls it as an AI client
 //! does, with the person's cards for the test to answer (`service.rs`).
+//! The desktop's app has its screens and hears its window server from the
+//! test (`shell.rs`).
 //!
 //! When a test misbehaves, start with the panic message: a refused command
 //! names its ID and the reason `command_state` gave, and a search names
@@ -123,6 +125,9 @@ mod session;
 mod session_tests;
 #[cfg(test)]
 mod settings_tests;
+mod shell;
+#[cfg(test)]
+mod shell_tests;
 mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
@@ -176,6 +181,8 @@ pub use restarted::Ending;
 pub use serde_json::json;
 pub use service::{Answer, CallResult, ShownCard, TestCall};
 pub use session::SignOut;
+#[cfg(any(test, feature = "shell"))]
+pub use shell::screen;
 pub use sign_in::PendingAuthentication;
 pub use streams::TestStream;
 pub use times::{FrameTimes, budget};
