@@ -80,6 +80,9 @@ struct Place<F: Files> {
     id: (u64, u64),
     /// Whose what a job as root makes in it is.
     owner: (u32, u32),
+    /// Who may change what is in it: the nine bits, and the one with which
+    /// only the owner of a file takes it away.
+    mode: u32,
     /// When something in it was changed last, as it was opened.
     changed: Moment,
     /// Whether this job made it, so that all in it is the job's own.
@@ -92,7 +95,7 @@ impl<F: Files> Place<F> {
     /// The open `folder` at `path`, of which these are the `facts`.
     fn new(folder: F::Folder, path: String, facts: &Facts) -> Place<F> {
         let (id, owner, changed) = (facts.id(), facts.owner, facts.seen.changed);
-        Place { folder, path, id, owner, changed, fresh: false }
+        Place { folder, path, id, owner, mode: facts.mode, changed, fresh: false }
     }
 
     fn path_of(&self, name: &str) -> String {
@@ -977,5 +980,6 @@ fn goes_into_itself(item: &Item, facts: &Facts) -> bool {
 
 /// How something new is to be: with the times it has already.
 fn as_new(mode: u32, owner: Option<(u32, u32)>, facts: &Facts) -> Dress {
-    Dress { mode, owner, accessed: facts.accessed, modified: facts.seen.modified }
+    let (accessed, modified) = (facts.accessed, facts.seen.modified);
+    Dress { mode, owner, lists: false, accessed, modified }
 }

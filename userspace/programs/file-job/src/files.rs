@@ -98,6 +98,8 @@ pub struct Dress {
     pub mode: u32,
     /// Its owner and group, for a job that runs as root.
     pub owner: Option<(u32, u32)>,
+    /// Whether it gets the access lists of what it is a copy of.
+    pub lists: bool,
     /// When it was read last.
     pub accessed: Moment,
     /// When it was changed last.

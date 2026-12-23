@@ -272,7 +272,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         // What a job as root makes belongs to whoever has the folder that
         // it goes to, however deep it is.
-        let owner = if made { into.owner } else { at.owner };
+        let owner = if own { into.owner } else { at.owner };
         let at = Arc::new(Place { owner, fresh: made, ..at });
         if self.carrying {
             let how = if own { How::Made } else { How::There };
@@ -284,11 +284,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let done = self.copy_all(&source, names, &at, covered);
         self.chain.pop();
         self.pace.done += u64::from(done.is_ok());
-        if made {
+        if own {
             // That what is made in it goes to its group it has from the
             // folder it is in.
-            let mode = facts.mode & 0o777 | there.mode & 0o2000;
-            let dress = self.dress_for(&facts, mode, into);
+            let mut dress = self.rules().dress(&facts, into);
+            dress.mode |= there.mode & 0o2000;
             self.batch.folders += 1;
             self.batch.ends.push_back(End::Dress(Made { from: source, at, dress }));
         }
@@ -316,16 +316,6 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(())
     }
 
-    /// How a copy of what `facts` are of is to be, in `into`.
-    fn dress_for(&self, facts: &Facts, mode: u32, into: &At<F>) -> Dress {
-        Dress {
-            mode,
-            owner: self.as_root().then_some(into.owner),
-            accessed: facts.accessed,
-            modified: facts.seen.modified,
-        }
-    }
-
     fn copy_link(
         &mut self,
         from: &At<F>,
@@ -347,7 +337,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if self.take_name((from, name, facts), into, &mut to, &make)? != Taken::Yes {
             return Ok(());
         }
-        let dress = self.dress_for(facts, 0, into);
+        let dress = self.rules().dress(facts, into);
         match self.files.dress_link(&into.folder, &to.name, &dress) {
             Ok(not_kept) => self.not_kept(not_kept),
             Err(_) => self.not_kept(vec![NotKept::Times]),
@@ -1046,6 +1036,23 @@ struct CopyRules {
     as_of: Option<Moment>,
 }
 
+impl CopyRules {
+    /// How a copy in `into` of what `facts` are of is to be. One that root
+    /// makes belongs to whoever has the folder, however deep it is, and
+    /// nobody else may write to it: the old file's rights were for the
+    /// place it was in, and a program may have set them before the
+    /// administrator said yes.
+    fn dress<F: Files>(&self, facts: &Facts, into: &Place<F>) -> Dress {
+        Dress {
+            mode: facts.mode & if self.as_root { 0o755 } else { 0o777 },
+            owner: self.as_root.then_some(into.owner),
+            lists: !self.as_root,
+            accessed: facts.accessed,
+            modified: facts.seen.modified,
+        }
+    }
+}
+
 /// Copies `parts` with this many threads at once, and gives what came of
 /// each.
 fn copy_together<F: Files, T: Talk>(
@@ -1113,12 +1120,7 @@ fn copy_part<F: Files>(
         if files.facts_of(Held::File(&from))?.seen != facts.seen {
             return Err(Fault::Changed);
         }
-        let dress = Dress {
-            mode: facts.mode & 0o777,
-            owner: rules.as_root.then_some(part.into.owner),
-            accessed: facts.accessed,
-            modified: facts.seen.modified,
-        };
+        let dress = rules.dress(&facts, &part.into);
         Ok(files.dress(Some(Held::File(&from)), Held::File(&to), &dress)?)
     })();
     drop(to);
