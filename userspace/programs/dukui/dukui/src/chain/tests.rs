@@ -9,6 +9,8 @@ use super::{
     Chain, MOST_ALIKE, MOST_ASKED, MOST_NAMED, Mark, Refusal, SavedMark, Terms, add_mark, age_now,
     window_marks,
 };
+use dukui_actions_protocol::By;
+
 use crate::command::uses;
 use crate::ids::ModelId;
 use crate::key::ModelKey;
@@ -304,4 +306,45 @@ fn each_call_of_an_earlier_run_keeps_its_mark_and_its_place() {
         SavedMark::of_another_program("outbox", Some(at))
     };
     assert_eq!(window_marks((0..4).map(foreign).collect()).len(), 1);
+}
+
+#[test]
+fn a_mark_that_joined_chains_carry_has_one_number() {
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &PLAIN);
+    let apart = |id| client.apart(&Do(id, SEND), "outbox.add", DateTime::UNIX_EPOCH);
+    let (one, other) = (apart("tick"), Chain::of_app("tock"));
+    let joined = one.joined(&other);
+    let numbers = |chain: &Chain| -> Vec<Option<u64>> {
+        chain.carried_numbered().iter().map(Mark::known_by).collect()
+    };
+    assert_eq!(numbers(&joined).len(), 1);
+    assert_eq!(numbers(&joined), numbers(&one));
+    // What it sets going apart carries a mark of its own.
+    let next = joined.apart(&Do("tick", SEND), "tick", DateTime::UNIX_EPOCH);
+    assert_ne!(numbers(&next), numbers(&one));
+}
+
+#[test]
+fn the_service_is_told_who_left_a_mark() {
+    let begun = |origin| Chain::new(origin, "outbox.add", &PLAIN);
+    let page = Origin::page(&"https://learn.example.org/a?b".parse().unwrap());
+    let of_program = SavedMark::of_another_program("outbox", None).into_mark().1;
+    let client = Origin::client("Terminal");
+    let now = "2026-12-12T11:32:00Z".parse().unwrap();
+    for (mark, by) in [
+        (mark_of(&begun(client), "outbox.put", now), By::Client { name: "Terminal".into() }),
+        (
+            mark_of(&begun(page), "outbox.put", now),
+            By::Page { site: "https://learn.example.org".into() },
+        ),
+        (of_program, By::Program { program: super::saved::ANOTHER_PROGRAM.into() }),
+    ] {
+        assert_eq!(mark.told("The outbox".into()), None, "it is on nothing yet");
+        let mark = mark.numbered();
+        let told = mark.told("The outbox".into()).unwrap();
+        assert_eq!((Some(told.number), told.by), (mark.known_by(), by));
+        assert_eq!(&*told.item, "The outbox");
+        assert!(["outbox.add", "outbox"].contains(&&*told.action));
+        assert_eq!(told.at, mark.at.unix_seconds());
+    }
 }

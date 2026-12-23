@@ -266,6 +266,10 @@ pub struct Headless {
     unsaved: Vec<(u32, WindowId)>,
     /// The serials of the sign-outs the app said it was done with.
     signed_out: Vec<u32>,
+    /// How often the app asked for the service that answers AI clients.
+    services_wanted: usize,
+    /// The addresses the app handed to the system to open.
+    links_opened: Vec<String>,
     server: Server,
 }
 
@@ -316,6 +320,8 @@ impl Headless {
             claims: BTreeMap::new(),
             unsaved: Vec::new(),
             signed_out: Vec::new(),
+            services_wanted: 0,
+            links_opened: Vec::new(),
             server: Server::Up,
         }
     }
@@ -354,6 +360,16 @@ impl Headless {
     /// The serials of the sign-outs the app said it was done with.
     pub fn signed_out_told(&self) -> &[u32] {
         &self.signed_out
+    }
+
+    /// How often the app asked for the service that answers AI clients.
+    pub fn services_wanted(&self) -> usize {
+        self.services_wanted
+    }
+
+    /// The addresses the app handed to the system to open, in order.
+    pub fn links_opened(&self) -> &[String] {
+        &self.links_opened
     }
 
     /// The clipboard, which a test reads what the app copied from and
@@ -687,6 +703,15 @@ impl Platform for Headless {
         self.signed_out.push(serial);
     }
 
+    fn wants_service(&mut self) {
+        self.services_wanted += 1;
+    }
+
+    /// The window's own number, as there is no surface it could be of.
+    fn surface(&self, window: WindowId) -> Option<u32> {
+        self.windows.contains_key(&window).then_some(window.0)
+    }
+
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
         self.check_role(options.role)?;
         let window = WindowId(self.next_window);
@@ -732,7 +757,8 @@ impl Platform for Headless {
         Ok(())
     }
 
-    fn open_link(&mut self, _url: &str) -> bool {
+    fn open_link(&mut self, url: &str) -> bool {
+        self.links_opened.push(url.to_owned());
         true
     }
 

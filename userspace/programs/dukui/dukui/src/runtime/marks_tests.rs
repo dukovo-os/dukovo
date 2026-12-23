@@ -3,8 +3,8 @@
 
 //! Who is asked before the app sends what a client left (section 8.4 of
 //! the design): every way a client's change may go before a chain of the
-//! app's own sends it, each of which ends in a refusal until the person
-//! can be asked.
+//! app's own sends it, each of which ends in a refusal, as in a test that
+//! says nothing of the marks' card nobody allows it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

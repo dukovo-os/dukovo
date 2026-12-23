@@ -3,11 +3,12 @@
 
 //! What a program has the window server ask the person: a test program in
 //! the place of actionsd(8) asks for their AI clients
-//! (`dukovo_consent_v1`, ADR 1048), and an app for a shortcut that works
+//! (`dukovo_consent_v1`, ADR 1048), an app for actionsd to come to it
+//! (`dukovo_app_actions_v1`), and for a shortcut that works
 //! in every window (`dukovo_global_shortcuts_v1`, ADR 1087).
 
 use wayland_client::Proxy;
-use window_protocols::client::{Consent, GlobalShortcuts};
+use window_protocols::client::{AppActions, Consent, GlobalShortcuts};
 
 use super::{Client, Outcome};
 
@@ -28,6 +29,21 @@ impl Client {
         let consent = Consent::bind(&self.connection.backend(), &registry.id(), global)?;
         self.caught_up()?;
         Ok(consent)
+    }
+
+    /// Binds the object an app asks for actionsd through.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer `dukovo_app_actions_v1`, or it
+    /// is gone.
+    pub fn app_actions(&mut self) -> Outcome<AppActions> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.app_actions) else {
+            return Err("the window server offers no dukovo_app_actions_v1".to_owned());
+        };
+        let actions = AppActions::bind(&self.connection.backend(), &registry.id(), global)?;
+        self.caught_up()?;
+        Ok(actions)
     }
 
     /// Binds the object an app proposes shortcuts through.

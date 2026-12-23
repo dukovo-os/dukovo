@@ -208,6 +208,12 @@ impl From<&FileRef> for FileRef {
 }
 
 impl FileRef {
+    /// Which file this is, for a digest: its number in this run of the app,
+    /// or the path of one that was not looked at.
+    pub(crate) fn identity_text(&self) -> String {
+        format!("{:?}", self.0.key.parts())
+    }
+
     /// A file or folder of the app's own, by its path, such as one in
     /// [`app::data_folder`](crate::app). Nothing is read until a call is
     /// made.

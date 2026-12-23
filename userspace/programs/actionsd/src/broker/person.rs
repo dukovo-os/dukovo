@@ -96,7 +96,7 @@ impl Broker {
         }
     }
 
-    fn stage(&mut self, conn: Conn, stage: Stage) {
+    pub(super) fn stage(&mut self, conn: Conn, stage: Stage) {
         if let Some(connected) = self.conns.get_mut(&conn) {
             connected.stage = stage;
         }
@@ -110,7 +110,7 @@ impl Broker {
         self.ends_with(conn, manage::line(&Reply::End));
     }
 
-    fn fails(&mut self, conn: Conn, why: &str) {
+    pub(super) fn fails(&mut self, conn: Conn, why: &str) {
         self.ends_with(conn, manage::line(&Reply::Error { why: why.into() }));
     }
 

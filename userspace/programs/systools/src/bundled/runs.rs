@@ -20,6 +20,14 @@
 //! hears `changed` when a bundle of the account's, or of everyone's, is
 //! installed, updated or removed.
 //!
+//! Before the app runs, its runner asks once for the folder of its data,
+//! and for those of the other apps whose data the person lets it read
+//! (`data`, ADR 1099): the thread that took the connection answers it, and
+//! only then is the connection read for the word of which process it is.
+//! An app run with arguments that reach its data asks the person first, as
+//! does a command of theirs that is lent an app's data ([`lend`]): both
+//! wait for the answer in [`asks`](super::asks).
+//!
 //! What is known is lost when bundled starts again. An app that ran before
 //! is then no app to `run-of`, which refuses it, and is one again when it
 //! is next started. Nothing is taken from a program's own word instead.
@@ -27,21 +35,31 @@
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use manifest::bundle::Manifest;
 use sysapi::deadline::Deadline;
+use sysapi::net::FDS_MAX;
 use sysapi::poll::{self, PollFd};
 
-use super::{Shared, bundle_folder, new_name, readable, runnable};
+use super::app_data::{Given, Runs, Tree};
+use super::{
+    Shared, account, bundle_folder, data_name, installed_manifest, is_named, new_name, readable,
+    runnable,
+};
 use crate::bundles::catalogs;
+use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
 use crate::bundles::folder::Dir;
+use crate::bundles::grants::{self, Grant, Step};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    Answer, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started, app_socket, started_process,
+    Answer, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started, app_socket,
+    data_others, started_process,
 };
 use crate::bundles::registry::{Installed, Place, Registry};
 use crate::{signin, util};
@@ -111,13 +129,25 @@ struct App {
     how: Started,
     key: PublicKey,
     version: String,
+    /// Set once the run has its data, or will ask for none: until then the
+    /// thread that answers that reads the connection, and nothing else does.
+    handed: Arc<AtomicBool>,
+}
+
+impl App {
+    fn handed(&self) -> bool {
+        self.handed.load(Ordering::SeqCst)
+    }
 }
 
 impl Watcher {
     /// Whether the run goes on, after reading what its runner said since. A
-    /// runner says one thing, which process the app is, so any other word
-    /// is the end of its connection.
+    /// runner that has its data says one thing, which process the app is, so
+    /// any other word is the end of its connection.
     fn goes_on(&mut self) -> bool {
+        if self.app.as_ref().is_some_and(|app| !app.handed()) {
+            return true;
+        }
         if readable(&self.stream, Instant::now()).is_err() {
             return true;
         }
@@ -160,7 +190,10 @@ fn keep(watchers: &mut Vec<Watcher>, run: Watcher) {
 }
 
 /// `started`: authd starts app `id` for the account `uid`. Answers on
-/// `stream` as to `run`, and follows the run from then on.
+/// `stream` as to `run`, and follows the run from then on; then waits until
+/// its runner asks for the app's data, and gives it, opened through `tree`,
+/// the tree as the person sees it. `by` is the process that asked for the
+/// run, if one did.
 ///
 /// The run is followed from the moment its grants are read, with nothing
 /// between: a permission taken away or a version stopped meanwhile waits
@@ -172,18 +205,171 @@ fn keep(watchers: &mut Vec<Watcher>, run: Watcher) {
 pub(super) fn started(
     shared: &Shared,
     asker: u32,
-    (uid, id, how): (u32, &str, Started),
+    (uid, id, how, by): (u32, &str, Started, Option<u64>),
+    tree: &Tree,
     stream: &UnixStream,
 ) -> Result<(), String> {
     if asker != 0 {
         return Err("only authd, which runs as root, starts apps for people".into());
     }
+    let run = follow(shared, (uid, id, how), stream)?;
+    // Whatever came of it, the connection is read as every other's then:
+    // one that ended, or that is ended here, is a run that is over.
+    let of = Of { uid, id, key: run.installed.key, by };
+    let give = |others: &[String]| give(shared, uid, &run.installed, others, tree);
+    if let Err(why) = hand_over(shared, stream, &of, give) {
+        ends(shared, stream, why);
+    }
+    run.handed.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Ends a run's connection, and says `why` on it if there is something to
+/// say.
+fn ends(shared: &Shared, stream: &UnixStream, why: Option<String>) {
+    if let Some(why) = why {
+        let _held = shared.watchers();
+        let _ = send(stream, &Answer::Error(why).bytes(), &[]);
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+/// Whose run it is, of which app, and the process that asked for it.
+struct Of<'a> {
+    uid: u32,
+    id: &'a str,
+    key: PublicKey,
+    by: Option<u64>,
+}
+
+/// `lend`: authd starts a runner that gives the data of app `id` to one
+/// command of the account `uid`'s, for the process `by`. Waits until the
+/// runner said what the command is and the person allowed that, and gives
+/// it the folder, opened through `tree`, for what they allowed and no more.
+///
+/// # Errors
+///
+/// When root does not ask, and for an app that is not installed.
+pub(super) fn lend(
+    shared: &Shared,
+    asker: u32,
+    (uid, id, by): (u32, &str, u64),
+    tree: &Tree,
+    stream: &UnixStream,
+) -> Result<(), String> {
+    if asker != 0 {
+        return Err("only authd, which runs as root, starts commands for people".into());
+    }
+    let (key, name) = {
+        let registry = shared.lock();
+        let key = installed_for(&registry, uid, id)?.key;
+        (key, data_name(shared, &registry, uid, id))
+    };
+    stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
+    let of = Of { uid, id, key, by: Some(by) };
+    if let Err(why) = lend_over(shared, stream, &of, |reach| {
+        let folder = shared.data.lend(tree, &account(uid)?, (id, &name), reach)?;
+        let does = if *reach == Reach::Change { "read and change" } else { "read" };
+        audit!("user {uid} let a command {does} the data of {id}");
+        Ok(folder)
+    }) {
+        ends(shared, stream, why);
+    }
+    Ok(())
+}
+
+/// Reads on `stream` what a command asks, waits for the person's yes, and
+/// sends the folder that `lend` then gives.
+///
+/// # Errors
+///
+/// As [`hand_over`].
+fn lend_over(
+    shared: &Shared,
+    stream: &UnixStream,
+    of: &Of<'_>,
+    lend: impl FnOnce(&Reach) -> Result<(String, OwnedFd), String>,
+) -> Result<(), Option<String>> {
+    let mut lines = Lines::of(stream)?;
+    let ask = DataAsk::read(&lines.next()?).filter(|ask| ask.reach != Reach::Arguments);
+    let ask = ask.ok_or_else(|| Some("a command says what it asks for first".to_string()))?;
+    let reach = ask.reach.clone();
+    allowed(shared, stream, of, ask)?;
+    if !data_others(&lines.next()?)?.is_empty() {
+        return Err(Some("a command is given the data of one app".into()));
+    }
+    let (name, folder) = lend(&reach)?;
+    let given = Given { notes: Vec::new(), folders: vec![(of.id.into(), name, folder)] };
+    give_all(shared, stream, &given)
+}
+
+/// Waits until the person allows what the run `of` asks, and says so on
+/// `stream`.
+fn allowed(
+    shared: &Shared,
+    stream: &UnixStream,
+    of: &Of<'_>,
+    ask: DataAsk,
+) -> Result<(), Option<String>> {
+    let nobody = || Some("no program asked for this run, so you cannot be asked of it".to_string());
+    let asker = Asker { id: of.id.into(), key: of.key, by: of.by.ok_or_else(nobody)?, ask };
+    // Said while the runs are held, as every line of a run's is.
+    let says = |answer: Answer| {
+        let _held = shared.watchers();
+        send(stream, &answer.bytes(), &[])
+    };
+    shared.asks.wait(of.uid, asker, stream, |number| says(Answer::Asks(number)))?;
+    says(Answer::Ok("allowed".into())).map_err(|_| None)
+}
+
+/// The lines a runner says on its connection before it has its data, for as
+/// long as each takes.
+struct Lines(BufReader<Waits>);
+
+impl Lines {
+    fn of(stream: &UnixStream) -> Result<Lines, Option<String>> {
+        Ok(Lines(BufReader::new(Waits(stream.try_clone().map_err(|_| None)?))))
+    }
+
+    /// The next, without its newline.
+    ///
+    /// # Errors
+    ///
+    /// What the runner is to be told, or nothing when it went away.
+    fn next(&mut self) -> Result<String, Option<String>> {
+        const MOST: usize = if ASK_MAX > DATA_LINE_MAX { ASK_MAX } else { DATA_LINE_MAX };
+        let mut line = Vec::new();
+        self.0.by_ref().take(MOST as u64 + 1).read_until(b'\n', &mut line).map_err(|_| None)?;
+        if line.is_empty() {
+            return Err(None);
+        }
+        let line = line.strip_suffix(b"\n").and_then(|line| str::from_utf8(line).ok());
+        Ok(line.unwrap_or_default().into())
+    }
+}
+
+/// A run that asks for its data next.
+struct Run {
+    installed: Installed,
+    handed: Arc<AtomicBool>,
+}
+
+/// The app `id` that the account `uid` runs: its own before everyone's.
+fn installed_for<'a>(registry: &'a Registry, uid: u32, id: &str) -> Result<&'a Installed, String> {
+    let places = [Place::User(uid), Place::Everyone];
+    let installed = places.iter().find_map(|place| registry.installed(*place, id));
+    installed.ok_or_else(|| format!("{id} is not installed"))
+}
+
+/// Answers a run that starts as to `run`, and follows it from then on.
+fn follow(
+    shared: &Shared,
+    (uid, id, how): (u32, &str, Started),
+    stream: &UnixStream,
+) -> Result<Run, String> {
     // The locks in the order that stopping a version takes them.
     let registry = shared.lock();
-    let installed = [Place::User(uid), Place::Everyone]
-        .iter()
-        .find_map(|place| registry.installed(*place, id))
-        .ok_or_else(|| format!("{id} is not installed"))?;
+    let installed = installed_for(&registry, uid, id)?;
     let mut answers = Answer::Found(runnable(shared, &registry, installed)?).bytes();
     let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
     stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
@@ -194,9 +380,145 @@ pub(super) fn started(
     answers.extend(Answer::Ok(format!("{id} {}", installed.version)).bytes());
     // A new connection takes far more at once than the longest answer.
     (&stream).write_all(&answers).map_err(|e| format!("{e}"))?;
-    let app = App { process: None, how, key: installed.key, version: installed.version.clone() };
+    let handed = Arc::new(AtomicBool::new(false));
+    let app = App {
+        process: None,
+        how,
+        key: installed.key,
+        version: installed.version.clone(),
+        handed: Arc::clone(&handed),
+    };
     keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
+    Ok(Run { installed: installed.clone(), handed })
+}
+
+/// Reads the line on `stream` in which a runner asks for its app's data,
+/// for as long as that takes, since the person may be asked of a permission
+/// first, and sends it the folders `give` gives it with the other apps it
+/// names. A run with arguments that reach the data says them before that
+/// line, and has nothing until the person allowed them. That it does is its
+/// runner's word, which the system's own files say from the app's sealed
+/// manifest.
+///
+/// # Errors
+///
+/// What the runner is to be told, or nothing when it went away.
+fn hand_over(
+    shared: &Shared,
+    stream: &UnixStream,
+    of: &Of<'_>,
+    give: impl FnOnce(&[String]) -> Result<Given, String>,
+) -> Result<(), Option<String>> {
+    let mut lines = Lines::of(stream)?;
+    let mut line = lines.next()?;
+    if let Some(ask) = DataAsk::read(&line) {
+        if ask.reach != Reach::Arguments {
+            return Err(Some("an app asks of its arguments alone".into()));
+        }
+        allowed(shared, stream, of, ask)?;
+        audit!("user {} let {} run with arguments, which reach its data", of.uid, of.id);
+        line = lines.next()?;
+    }
+    give_all(shared, stream, &give(&data_others(&line)?)?)
+}
+
+/// Sends a runner what it is `given`. Each part of the answer is sent whole
+/// while the runs are held, so that a permission taken away meanwhile is
+/// told between two lines of it.
+fn give_all(shared: &Shared, stream: &UnixStream, given: &Given) -> Result<(), Option<String>> {
+    for (bytes, fds) in handed_lines(given) {
+        let _held = shared.watchers();
+        send(stream, &bytes, &fds).map_err(|_| None)?;
+    }
     Ok(())
+}
+
+/// The folders a run of `installed` by the account `uid` is given: its
+/// app's, and those of the apps `others`, each of which its manifest names
+/// and the person did not refuse.
+fn give(
+    shared: &Shared,
+    uid: u32,
+    installed: &Installed,
+    others: &[String],
+    tree: &Tree,
+) -> Result<Given, String> {
+    let id = &installed.id;
+    let (name, others) = {
+        let registry = shared.lock();
+        check_others(shared, &registry, uid, installed, others)?;
+        let named = |other: &&String| *other != id && is_named(&registry, uid, other);
+        let others: Vec<(String, String)> = others
+            .iter()
+            .filter(named)
+            .map(|other| (other.clone(), data_name(shared, &registry, uid, other)))
+            .collect();
+        (data_name(shared, &registry, uid, id), others)
+    };
+    let runs = Runs { id, folder: &name, version: &installed.version };
+    shared.data.give(tree, &account(uid)?, runs, &others)
+}
+
+/// Whether a run of `installed` by the account `uid` may read the data of
+/// the apps `others` ([`may_read`]).
+fn check_others(
+    shared: &Shared,
+    registry: &Registry,
+    uid: u32,
+    installed: &Installed,
+    others: &[String],
+) -> Result<(), String> {
+    if others.is_empty() {
+        return Ok(());
+    }
+    let id = &installed.id;
+    let current = registry.installed(installed.place, id);
+    if current.is_none_or(|i| i.list != installed.list) {
+        return Err(format!("{id} was updated or removed as it started: start it again"));
+    }
+    let manifest = installed_manifest(registry, installed.place, id)?;
+    may_read(id, &manifest, &shared.grants().of(uid, id, &installed.key), others)
+}
+
+/// Whether the app `id` may read the data of the apps `others`: its
+/// manifest names each (`files.app-data`), and by what the person `said`
+/// they did not refuse. Whether they were asked, and said once, only the
+/// runner knows.
+fn may_read(
+    id: &str,
+    manifest: &Manifest,
+    said: &[Grant],
+    others: &[String],
+) -> Result<(), String> {
+    const PERMISSION: &str = "files.app-data";
+    let request = manifest.permissions.get(PERMISSION);
+    let request = request.ok_or_else(|| format!("{id} asks for no other app's data"))?;
+    let said = said.iter().find(|grant| grant.permission == PERMISSION);
+    let given = match grants::step(id, PERMISSION, request, said)? {
+        Step::Give(apps) => apps,
+        Step::Ask => grants::words(request),
+        Step::Without => Vec::new(),
+    };
+    match others.iter().find(|other| !given.contains(other)) {
+        Some(other) => Err(format!("{id} is not given the data of {other}")),
+        None => Ok(()),
+    }
+}
+
+/// What the runner is sent for `given`: the notes, then a line for each
+/// folder with its descriptor, no more of them at a time than one message
+/// takes, and that this is all.
+fn handed_lines(given: &Given) -> Vec<(Vec<u8>, Vec<BorrowedFd<'_>>)> {
+    let notes = given.notes.iter().map(|note| Answer::Note(note.clone()));
+    let mut lines = vec![(notes.flat_map(|note| note.bytes()).collect(), Vec::new())];
+    for some in given.folders.chunks(FDS_MAX) {
+        let named = some
+            .iter()
+            .map(|(id, name, _)| Answer::Folder { id: id.clone(), name: name.clone() }.bytes());
+        lines.push((named.flatten().collect(), some.iter().map(|(_, _, fd)| fd.as_fd()).collect()));
+    }
+    lines.push((Answer::Ok("its data".into()).bytes(), Vec::new()));
+    lines
 }
 
 /// Answers the lines of a connection that speaks for the account `uid`,
@@ -247,8 +569,16 @@ fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) 
             let apps = apps(shared, uid).into_iter().map(Answer::App);
             apps.chain([Answer::End]).flat_map(|line| line.bytes()).collect()
         }
+        Ok(Request::Asked { number }) => {
+            let asked = shared.asks.asked(uid, number);
+            asked.map_or_else(|why| Answer::Error(why).bytes(), |asker| asker.line().into_bytes())
+        }
+        Ok(Request::Allow { number }) => {
+            let allowed = shared.asks.allow(uid, number);
+            allowed.map_or_else(Answer::Error, |_| Answer::Ok("allowed".into())).bytes()
+        }
         Ok(_) => {
-            let why = "a connection for an account asks run-of, reach and apps alone";
+            let why = "a connection for an account asks of its apps and their runs alone";
             Answer::Error(why.into()).bytes()
         }
         Err(why) => Answer::Error(why).bytes(),
@@ -357,13 +687,17 @@ fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, String> {
 #[cfg(test)]
 mod tests {
     use std::net::Shutdown;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Condvar, Mutex};
 
-    use super::super::{Grants, Kept, Registry, Wake, serve};
+    use super::super::{Grants, Kept, Registry, Store, Wake, serve};
     use super::*;
+    use crate::bundles::app_data::{self, Wanted};
+    use crate::bundles::grants::Said;
     use crate::bundles::minisign::SecretKey;
-    use crate::bundles::protocol::started_line;
+    use crate::bundles::protocol::{Found, started_line};
 
     fn shared() -> Shared {
         Shared {
@@ -377,17 +711,28 @@ mod tests {
             tonight: Mutex::new(()),
             sheet: Kept::default(),
             in_force: true,
+            data: Store::new(true),
+            asks: super::super::asks::Asks::default(),
         }
     }
 
-    /// A run of `id` by `uid` as authd starts one, and its runner's end.
+    /// A run of `id` by `uid` as authd starts one, which has its data, and
+    /// its runner's end.
     fn run(shared: &Shared, uid: u32, id: &str, how: Started) -> UnixStream {
         let (ours, runner) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
-        let app = App { process: None, how, key, version: "1.2".into() };
+        let handed = Arc::new(AtomicBool::new(true));
+        let app = App { process: None, how, key, version: "1.2".into(), handed };
         keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });
         runner
+    }
+
+    /// A run of the app `id` that the process 310 of the account 1000 asked
+    /// for.
+    fn of(id: &str) -> Of<'_> {
+        let key = SecretKey::generate(&[7; 40]).unwrap().public();
+        Of { uid: 1000, id, key, by: Some(310) }
     }
 
     #[test]
@@ -405,6 +750,250 @@ mod tests {
         drop(runner);
         assert!(run_of(&shared, 1000, 71).is_err(), "it ended");
         assert!(shared.watchers().is_empty());
+    }
+
+    /// Files of a test, each open and named by what it holds.
+    fn folders(count: usize) -> Vec<(String, String, OwnedFd)> {
+        let one = |number: usize| {
+            let file = std::fs::File::from(sysapi::fd::pipe().unwrap().0);
+            (format!("org.example.app{number}"), format!("app{number}"), file.into())
+        };
+        (0..count).map(one).collect()
+    }
+
+    fn inode(fd: &OwnedFd) -> u64 {
+        std::fs::File::from(fd.try_clone().unwrap()).metadata().unwrap().ino()
+    }
+
+    #[test]
+    fn a_run_has_its_folders_in_their_order_and_then_says_which_process_it_is() {
+        let shared = shared();
+        let runner = run(&shared, 1000, "org.example.app0", Started::Launched);
+        let (ours, handed) = {
+            let watchers = shared.watchers();
+            let app = watchers[0].app.as_ref().unwrap();
+            app.handed.store(false, Ordering::SeqCst);
+            (watchers[0].stream.try_clone().unwrap(), Arc::clone(&app.handed))
+        };
+        // More than one message takes.
+        let given = Given { notes: vec!["went back".into()], folders: folders(FDS_MAX + 3) };
+        let sent: Vec<u64> = given.folders.iter().map(|(_, _, fd)| inode(fd)).collect();
+        let found = Found {
+            place: Place::Everyone,
+            id: "org.example.app0".into(),
+            key: SecretKey::generate(&[7; 40]).unwrap().public(),
+            list: "ab".repeat(32),
+            folder: "app0".into(),
+            name: "app0".into(),
+        };
+        let wanted: Vec<String> = (1..FDS_MAX + 3).map(|n| format!("org.example.app{n}")).collect();
+        let may = crate::bundles::run::Given { app_data: wanted.clone(), ..Default::default() };
+        let mut input = BufReader::new(runner);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let give = |others: &[String]| {
+                    assert_eq!(others, wanted);
+                    Ok(given)
+                };
+                hand_over(&shared, &ours, &of("org.example.app0"), give).unwrap();
+                // Told at once after: the runner leaves it to be read.
+                send(&ours, &Answer::Revoked("display".into()).bytes(), &[]).unwrap();
+                handed.store(true, Ordering::SeqCst);
+            });
+            let home = "/users/alice";
+            let wanted = Wanted { found: &found, version: "1.0", given: &may, home };
+            let had = app_data::ask(&mut input, wanted).unwrap();
+            assert_eq!(had.own.path, "/users/alice/app-data/app0");
+            assert_eq!(had.others[17].path, "/users/alice/app-data/app18");
+            let all = std::iter::once(&had.own).chain(&had.others);
+            let had: Vec<u64> = all.map(|f| inode(f.handed.as_ref().unwrap())).collect();
+            assert_eq!(had, sent);
+        });
+        assert_eq!(Answer::read(&mut input).unwrap(), Some(Answer::Revoked("display".into())));
+        input.get_ref().write_all(started_line(71).as_bytes()).unwrap();
+        assert!(run_of(&shared, 1000, 71).is_ok());
+    }
+
+    /// What a runner asks that runs `program` so.
+    fn asks(reach: Reach, program: &str) -> DataAsk {
+        DataAsk::new(reach, "/users/alice".as_ref(), program.as_ref(), &["-l"]).unwrap()
+    }
+
+    /// The service's answer to `request`, on the connection for `uid`.
+    fn service(shared: &Shared, uid: u32, request: &Request) -> String {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (&theirs).write_all(request.line().as_bytes()).unwrap();
+        theirs.shutdown(Shutdown::Write).unwrap();
+        serve_account(shared, uid, ours, Vec::new());
+        let mut said = String::new();
+        (&theirs).read_to_string(&mut said).unwrap();
+        said
+    }
+
+    #[test]
+    fn a_command_has_the_folder_once_the_person_allowed_what_it_said() {
+        for reach in [Reach::Read, Reach::Change, Reach::Snapshot("daily".into())] {
+            let shared = shared();
+            let (ours, runner) = UnixStream::pair().unwrap();
+            ours.set_nonblocking(true).unwrap();
+            let (_, _, folder) = folders(1).remove(0);
+            let given = inode(&folder);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let give = |allowed: &Reach| {
+                        assert_eq!(*allowed, reach, "what it is opened for");
+                        Ok(("mail".to_string(), folder))
+                    };
+                    lend_over(&shared, &ours, &of("org.example.mail"), give).unwrap();
+                });
+                let mut input = BufReader::new(runner.try_clone().unwrap());
+                let ask = asks(reach.clone(), "ls");
+                crate::bundles::data_ask::allowed(&runner, &mut input, &ask, |number| {
+                    // The service hears the runner's words, not the asker's.
+                    let wants = service(&shared, 1000, &Request::Asked { number });
+                    let word = reach.word();
+                    assert!(
+                        wants.starts_with("wants\torg.example.mail\t")
+                            && wants.ends_with(&format!("\t310\t{word}\t/users/alice\tls\t-l\n")),
+                        "{wants}"
+                    );
+                    let allow = Request::Allow { number };
+                    assert!(service(&shared, 1001, &allow).starts_with("error "), "another's");
+                    assert_eq!(service(&shared, 1000, &allow), "ok allowed\n");
+                    assert!(service(&shared, 1000, &allow).starts_with("error "), "twice");
+                })
+                .unwrap();
+                let (name, fd) = app_data::lent(&mut input).unwrap();
+                assert_eq!((name.as_str(), inode(&fd)), ("mail", given));
+            });
+        }
+    }
+
+    #[test]
+    fn a_command_that_nobody_allowed_has_nothing() {
+        let nothing = |_: &Reach| panic!("nothing is given");
+        let shared = shared();
+        let mail = of("org.example.mail");
+        // It asks for the folder at once, or for what an app asks.
+        for said in ["data\n".to_string(), asks(Reach::Arguments, "mail").line()] {
+            let (ours, runner) = UnixStream::pair().unwrap();
+            (&runner).write_all(said.as_bytes()).unwrap();
+            let refused = lend_over(&shared, &ours, &mail, nothing).unwrap_err();
+            assert!(refused.is_some_and(|why| why.contains("asks for first")));
+        }
+        // It asks for it before the answer, or goes.
+        for then in ["data\n", ""] {
+            let (ours, runner) = UnixStream::pair().unwrap();
+            (&runner).write_all(asks(Reach::Read, "ls").line().as_bytes()).unwrap();
+            let told = std::thread::spawn(move || {
+                let mut input = BufReader::new(runner.try_clone().unwrap());
+                assert!(matches!(Answer::read(&mut input), Ok(Some(Answer::Asks(_)))));
+                (&runner).write_all(then.as_bytes()).unwrap();
+            });
+            assert_eq!(lend_over(&shared, &ours, &mail, nothing), Err(None));
+            told.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_app_whose_arguments_reach_its_data_waits_for_the_yes() {
+        let shared = shared();
+        let (ours, runner) = UnixStream::pair().unwrap();
+        let given = Given { notes: Vec::new(), folders: folders(1) };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let give = |_: &[String]| Ok(given);
+                hand_over(&shared, &ours, &of("org.example.app0"), give).unwrap();
+            });
+            let mut input = BufReader::new(runner.try_clone().unwrap());
+            let ask = asks(Reach::Arguments, "notes");
+            crate::bundles::data_ask::allowed(&runner, &mut input, &ask, |number| {
+                assert_eq!(service(&shared, 1000, &Request::Allow { number }), "ok allowed\n");
+            })
+            .unwrap();
+            assert_eq!(app_data::lent(&mut input).unwrap().0, "app0");
+        });
+        // An app asks for no other's data so, and a run nobody asked for is
+        // asked of by nobody.
+        let nothing = |_: &[String]| panic!("nothing is given");
+        let nobody = Of { by: None, ..of("org.example.mail") };
+        for (of, reach) in [(of("org.example.mail"), Reach::Change), (nobody, Reach::Arguments)] {
+            let (ours, runner) = UnixStream::pair().unwrap();
+            (&runner).write_all(asks(reach, "notes").line().as_bytes()).unwrap();
+            assert!(hand_over(&shared, &ours, &of, nothing).unwrap_err().is_some());
+        }
+    }
+
+    #[test]
+    fn a_run_that_was_not_given_its_data_is_read_by_no_other() {
+        let shared = shared();
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
+        let handed = Arc::clone(&shared.watchers()[0].app.as_ref().unwrap().handed);
+        handed.store(false, Ordering::SeqCst);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        assert!(run_of(&shared, 1000, 71).is_err(), "it says so before it has its data");
+        assert_eq!(shared.watchers().len(), 1, "it is followed meanwhile");
+        // It asks first, and is over when it asks for anything else.
+        let ours = shared.watchers()[0].stream.try_clone().unwrap();
+        let mail = of("org.example.mail");
+        let refused = hand_over(&shared, &ours, &mail, |_| panic!("nothing is given"));
+        assert!(refused.unwrap_err().is_some_and(|why| why.contains("asks for its data first")));
+        drop(runner);
+        let gone = hand_over(&shared, &ours, &mail, |_| panic!("nothing is given"));
+        assert_eq!(gone, Err(None));
+    }
+
+    #[test]
+    fn a_run_reads_the_data_of_the_apps_its_manifest_names_and_nobody_refused() {
+        let id = "org.example.notes";
+        let text = manifest::bundle::template(id, "Notes", "Example", "MIT").replace(
+            "\"permissions\": {}",
+            "\"permissions\": {\"files.app-data\": \
+             {\"need\": \"optional\", \"apps\": [\"org.example.mail\"]}}",
+        );
+        let manifest = manifest::bundle::from_json(&text).unwrap();
+        let said = |said| Grant {
+            permission: "files.app-data".into(),
+            said,
+            since: 1,
+            given: vec!["org.example.mail".into()],
+            asked: vec!["org.example.mail".into()],
+        };
+        let mail = ["org.example.mail".to_string()];
+        assert_eq!(may_read(id, &manifest, &[said(Said::Allow)], &mail), Ok(()));
+        // The person said once, of which only the runner knows.
+        assert_eq!(may_read(id, &manifest, &[], &mail), Ok(()));
+        assert!(may_read(id, &manifest, &[said(Said::Never)], &mail).is_err());
+        let other = ["org.example.keys".to_string()];
+        assert!(may_read(id, &manifest, &[said(Said::Allow)], &other).is_err());
+        let text = manifest::bundle::template(id, "Notes", "Example", "MIT");
+        let none = manifest::bundle::from_json(&text).unwrap();
+        assert!(may_read(id, &none, &[], &mail).unwrap_err().contains("asks for no other"));
+    }
+
+    #[test]
+    fn a_run_comes_with_the_tree_its_person_sees() {
+        let shared = shared();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let line = Request::Lend { id: "org.example.mail".into(), uid: 1000, by: 310 };
+        (&theirs).write_all(line.line().as_bytes()).unwrap();
+        serve(&shared, ours, 0);
+        let answer = Answer::read(&mut BufReader::new(theirs)).unwrap();
+        assert!(
+            matches!(&answer, Some(Answer::Error(why)) if why.contains("the tree")),
+            "{answer:?}"
+        );
+        assert!(shared.watchers().is_empty());
+    }
+
+    #[test]
+    fn only_authd_says_that_a_home_is_there() {
+        let shared = shared();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (&theirs).write_all(Request::Home { uid: 1000 }.line().as_bytes()).unwrap();
+        serve(&shared, ours, 1000);
+        let answer = Answer::read(&mut BufReader::new(theirs)).unwrap();
+        assert!(matches!(&answer, Some(Answer::Error(why)) if why.contains("only authd")));
     }
 
     #[test]
@@ -484,11 +1073,17 @@ mod tests {
     fn only_root_starts_apps_and_only_those_installed() {
         let shared = shared();
         let (ours, _runner) = UnixStream::pair().unwrap();
-        let what = (1000, "org.example.mail", Started::Launched);
-        assert!(started(&shared, 1000, what, &ours).unwrap_err().contains("only authd"));
-        let missing = started(&shared, 0, what, &ours);
+        let what = (1000, "org.example.mail", Started::Launched, None);
+        let tree = Tree::from(OwnedFd::from(Dir::open("/").unwrap()));
+        assert!(started(&shared, 1000, what, &tree, &ours).unwrap_err().contains("only authd"));
+        let missing = started(&shared, 0, what, &tree, &ours);
         assert_eq!(missing, Err("org.example.mail is not installed".into()));
         assert!(shared.watchers().is_empty());
+        // Nor does anyone else have a command given an app's data.
+        let what = (1000, "org.example.mail", 310);
+        assert!(lend(&shared, 1000, what, &tree, &ours).unwrap_err().contains("only authd"));
+        let missing = lend(&shared, 0, what, &tree, &ours);
+        assert_eq!(missing, Err("org.example.mail is not installed".into()));
     }
 
     #[test]
@@ -572,7 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_for_an_account_asks_three_things_alone() {
+    fn a_connection_for_an_account_asks_of_its_apps_alone() {
         let shared = shared();
         let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
         runner.write_all(started_line(71).as_bytes()).unwrap();

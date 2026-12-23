@@ -92,9 +92,12 @@ impl Folders {
     /// The folders of the app `id`, whose person's home is `home`. An app
     /// in a bundle runs with its data folder as its home (ADR 0225); one
     /// that is part of the system, or that a developer runs, has the folder
-    /// of its ID beside those.
+    /// of its ID in `~/.local/share`, among the person's other files: only
+    /// bundled(8) makes and gives the folders bundles keep their data in
+    /// (ADR 1099), and it runs no such app.
     fn of(id: &str, home: &Path, in_bundle: bool) -> Folders {
-        let data = if in_bundle { home.to_path_buf() } else { home.join("app-data").join(id) };
+        let data =
+            if in_bundle { home.to_path_buf() } else { home.join(".local").join("share").join(id) };
         Folders::in_data(data)
     }
 
@@ -102,10 +105,11 @@ impl Folders {
         Folders { cache: data.join("cache"), data }
     }
 
-    /// Folders for a test that reads and writes no file.
+    /// Folders for a test that reads and writes no file. They hold nothing,
+    /// and even root can make nothing in them.
     #[cfg(test)]
     pub(crate) fn nowhere() -> Folders {
-        Folders::in_data("/nonexistent".into())
+        Folders::in_data("/proc/nowhere".into())
     }
 
     /// The folders of the app that runs: on its UI thread, or in one of
@@ -368,6 +372,11 @@ impl App {
     /// returns once the window is closed and the app's last writes have
     /// ended.
     ///
+    /// An app that is started because an AI client calls one of its models
+    /// opens no window: it answers its clients, opens its first window if
+    /// the person launches it meanwhile or a client calls for what only a
+    /// window has, and else ends once no client has needed it for a minute.
+    ///
     /// One process is the app. When it runs already, this one gives it what
     /// it was started with and returns at once: the app that runs opens the
     /// files and links, or a new window, or for an
@@ -445,11 +454,13 @@ impl App {
             AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
                 .map_err(|error| desktop_error(&id, &error))?;
         host.follow_machine();
-        host.open_first(windows, request).map_err(|error| desktop_error(&id, &error))?;
-        host.send_notifications(Outbox::to_notifyd());
-        if let Some(serving) = serving {
-            host.serve(serving);
+        if request.quiet {
+            host.open_quietly(windows);
+        } else {
+            host.open_first(windows, request).map_err(|error| desktop_error(&id, &error))?;
         }
+        host.send_notifications(Outbox::to_notifyd());
+        host.serve(serving);
         let ran = host.run();
         let again = host.starts_again();
         // With it go the app's lock and its last notifications.
@@ -653,6 +664,15 @@ mod tests {
   "programs": {{ "counter": {{ "path": {{ "x86_64": "bin/counter" }} }} }}
 }}"#
         )
+    }
+
+    #[test]
+    fn an_app_out_of_a_bundle_keeps_its_files_where_no_bundle_s_data_is() {
+        let of = |in_bundle| Folders::of("org.example.counter", Path::new("/users/ann"), in_bundle);
+        let (bundled, run) = (of(true), of(false));
+        assert_eq!(bundled.data, Path::new("/users/ann"), "a bundle's app has its data as HOME");
+        assert_eq!(run.data, Path::new("/users/ann/.local/share/org.example.counter"));
+        assert_eq!(run.cache, run.data.join("cache"));
     }
 
     #[test]

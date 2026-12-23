@@ -553,8 +553,9 @@ $ desktop meander
 Each follows the desktop's look, light, dark or high contrast. A game
 pauses by itself when its window loses the keyboard, is minimized, or the
 window server is started again, and goes on from its card. Each keeps its
-best scores and the choices of its menu in its own folder, `~/app-data/`
-and the app's name, such as `~/app-data/meander`. Each tells
+best scores and the choices of its menu in its own folder, which none of
+your other programs reaches ([What an app
+keeps](bundles.md#what-an-app-keeps)). Each tells
 the screen reader ([The screen reader and
 braille](#the-screen-reader-and-braille)) what happens, and reads its
 menu as groups of choices.

@@ -25,7 +25,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 
-use consent::Note;
+use consent::{Note, Reach};
 use dukui_actions_protocol::{Arguments, Touched, What as Chain};
 use manifest::bundle::actions::Action;
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,10 @@ const ARGUMENT_MOST: usize = 1000;
 /// object in one.
 const ARGUMENTS_MOST: usize = 64;
 const PARTS_MOST: usize = 8;
+
+/// How many letters a record holds of a command that reached an app's data,
+/// or that the person was asked about: all there can be of one.
+const COMMAND_MOST: usize = 16 << 10;
 
 /// How deep a record looks into an argument.
 const DEPTH_MOST: usize = 4;
@@ -166,6 +170,22 @@ pub enum What {
         asked: String,
         /// The answer.
         answer: Answered,
+    },
+    /// A client asked to reach the app's data from outside the app, with a
+    /// command of its own or by the arguments it runs the app with.
+    Data {
+        /// What for.
+        reach: Reach,
+        /// The program and its arguments, as a shell reads them.
+        command: String,
+        /// The folder it runs in.
+        folder: String,
+        /// The person's answer, if there was a card. What went on without
+        /// one was typed at a prompt, or allowed before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<Answered>,
+        /// Whether it went on.
+        end: End,
     },
     /// A client's chain did something, or was refused it.
     Chain {
@@ -626,7 +646,7 @@ struct Lines {
 
 impl Lines {
     fn open(folder: &Dir, day: &str) -> io::Result<Lines> {
-        let file = File::from(folder.open_at(&file_of(day), false)?);
+        let file = File::from(folder.open_at(file_of(day), false)?);
         Ok(Lines { reader: BufReader::new(file), line: Vec::new() })
     }
 
@@ -755,6 +775,18 @@ fn shorten(record: &mut Record) {
                 | End::Canceled { why: Some(text), .. } => short(text),
                 _ => {}
             }
+        }
+        What::Data { command, folder, answer, end, .. } => {
+            short(folder);
+            if let End::Not { why } = end {
+                short(why);
+                // Nobody saw it and nothing ran, and a program can have as
+                // many of these as it likes.
+                if answer.is_none() {
+                    short(command);
+                }
+            }
+            *command = cut_to(command, COMMAND_MOST);
         }
         What::Read { what: text }
         | What::Access { words: text, .. }

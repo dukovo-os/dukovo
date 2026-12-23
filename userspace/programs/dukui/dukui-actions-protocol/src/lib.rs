@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use consent::{Line, Piece, Wants};
-pub use shown::{Digest, Shown};
+pub use shown::{Digest, Item, Shown};
 
 /// The version of the protocol this crate speaks. An app built with a
 /// later DukUI than the system's actionsd knows speaks the lower of the
@@ -484,6 +484,10 @@ pub enum Held {
     Marked {
         /// What it would do.
         wants: Wants,
+        /// The whole address it would open, for [`Wants::Open`] and nothing
+        /// else. The person's yes is to this one alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
         /// The marks it met, by [`Mark::number`].
         marks: Vec<u64>,
     },

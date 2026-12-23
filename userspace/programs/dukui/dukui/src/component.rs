@@ -8,13 +8,14 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{Cx, CxCore};
 use crate::element::{Element, Node};
 use crate::folder::{PromptSchema, QuerySchema, Types};
-use crate::query::{Names, Prompts, Queries};
+use crate::query::{NameOf, Names, OfferedPrompts, OfferedQueries, Offering, Prompts, Queries};
 use crate::subscription::{ErasedSubscription, Subscriptions};
-use crate::{CommandState, Commands, TrimLevel};
+use crate::{CommandArg, CommandState, Commands, Text, TrimLevel};
 
 /// A piece of an app's screen: plain state, how it looks, and the only
 /// place it changes. `view` and `run` are required; the rest have
@@ -36,6 +37,70 @@ pub trait Component: Sized + 'static {
     fn command_state(&self, command: &Self::Command) -> CommandState {
         let _ = command;
         CommandState::available()
+    }
+
+    /// How a command reads to a person, for the card that asks before a
+    /// client's change: "Delete 2 notes: Groceries and Plans". When it
+    /// answers, it comes before the command's `.card` and label, and every
+    /// argument is listed under it. Nothing unless this says otherwise.
+    ///
+    /// ```
+    /// # use dukui::{Component, Cx, Element, Text};
+    /// # #[derive(Clone, Debug, PartialEq)]
+    /// # struct Send;
+    /// # impl dukui::Commands for Send {
+    /// #     fn id(&self) -> &'static str { "draft.send" }
+    /// #     fn attributes(&self) -> dukui::Attributes { dukui::Attributes::new() }
+    /// # }
+    /// struct Draft {
+    ///     subject: String,
+    /// }
+    ///
+    /// impl Component for Draft {
+    ///     type Command = Send;
+    ///     # fn view(&self) -> Element<Send> { Element::empty() }
+    ///     # fn run(&mut self, _: Send, _: &mut Cx<Self>) {}
+    ///
+    ///     fn describe(&self, _: &Send) -> Option<Text> {
+    ///         Some(Text::data(&self.subject))
+    ///     }
+    /// }
+    /// ```
+    fn describe(&self, command: &Self::Command) -> Option<Text> {
+        let _ = command;
+        None
+    }
+
+    /// What a command will read besides its arguments, for the card that
+    /// asks before a client's change: the draft's body for "Send Draft 3".
+    /// The card shows what this adds, and the command runs at the person's
+    /// yes only if this gives the same then. Nothing unless this says
+    /// otherwise.
+    ///
+    /// ```
+    /// # use dukui::{ActsOn, Component, Cx, Element, Text};
+    /// # #[derive(Clone, Debug, PartialEq)]
+    /// # struct Send;
+    /// # impl dukui::Commands for Send {
+    /// #     fn id(&self) -> &'static str { "draft.send" }
+    /// #     fn attributes(&self) -> dukui::Attributes { dukui::Attributes::new() }
+    /// # }
+    /// struct Draft {
+    ///     body: String,
+    /// }
+    ///
+    /// impl Component for Draft {
+    ///     type Command = Send;
+    ///     # fn view(&self) -> Element<Send> { Element::empty() }
+    ///     # fn run(&mut self, _: Send, _: &mut Cx<Self>) {}
+    ///
+    ///     fn acts_on(&self, _: &Send, on: &mut ActsOn) {
+    ///         on.text(Text::verbatim("Body"), Text::data(&self.body));
+    ///     }
+    /// }
+    /// ```
+    fn acts_on(&self, command: &Self::Command, on: &mut ActsOn) {
+        let _ = (command, on);
     }
 
     /// Inputs that last as long as the state says. None unless this says
@@ -78,6 +143,9 @@ pub struct Declare<T> {
     pub(crate) names: Vec<TypeId>,
     pub(crate) queries: Option<fn(&mut Types) -> Vec<QuerySchema>>,
     pub(crate) prompts: Option<fn(&mut Types) -> Vec<PromptSchema>>,
+    offered_names: Vec<NameOf>,
+    offered_queries: Option<OfferedQueries>,
+    offered_prompts: Option<OfferedPrompts>,
     _type: PhantomData<fn() -> T>,
 }
 
@@ -88,6 +156,9 @@ impl<T> Declare<T> {
             names: Vec::new(),
             queries: None,
             prompts: None,
+            offered_names: Vec::new(),
+            offered_queries: None,
+            offered_prompts: None,
             _type: PhantomData,
         }
     }
@@ -117,11 +188,22 @@ impl<T> Declare<T> {
     ///     fn run(&mut self, _: NoteCommand, _: &mut ModelCx<Library>) {}
     /// }
     /// ```
-    pub fn names<K: 'static>(&mut self) -> &mut Declare<T>
+    pub fn names<K: CommandArg>(&mut self) -> &mut Declare<T>
     where
-        T: Names<K>,
+        T: Names<K> + 'static,
     {
         self.names.push(TypeId::of::<K>());
+        self.offered_names.push(NameOf {
+            kind: match K::folder_type(&mut Types::default()) {
+                crate::folder::TypeRef::Declared(name) => name,
+                crate::folder::TypeRef::Builtin(name) => name.to_owned(),
+                _ => String::new(),
+            },
+            name: |owner, id| {
+                let id = <K as crate::encoding::Value>::read(id.clone()).ok()?;
+                owner.downcast_ref::<T>()?.name(&id)
+            },
+        });
         self
     }
 
@@ -151,19 +233,40 @@ impl<T> Declare<T> {
     /// ```
     pub fn queries(&mut self) -> &mut Declare<T>
     where
-        T: Queries,
+        T: Queries + 'static,
     {
         self.queries = Some(T::query_schemas);
+        self.offered_queries = Some(OfferedQueries {
+            prefix: T::query_prefix(),
+            schemas: T::query_schemas,
+            ask: |owner, name, arguments| T::query_ask(owner.downcast_ref()?, name, arguments),
+        });
         self
     }
 
     /// Says the type has a `#[prompts]` block (section 9.13).
     pub fn prompts(&mut self) -> &mut Declare<T>
     where
-        T: Prompts,
+        T: Prompts + 'static,
     {
         self.prompts = Some(T::prompt_schemas);
+        self.offered_prompts = Some(OfferedPrompts {
+            prefix: T::prompt_prefix(),
+            schemas: T::prompt_schemas,
+            build: |owner, name, arguments| T::prompt_build(owner.downcast_ref()?, name, arguments),
+        });
         self
+    }
+}
+
+impl<T> Declare<T> {
+    /// What was listed, to use at run time.
+    pub(crate) fn offering(self) -> Offering {
+        Offering {
+            names: self.offered_names,
+            queries: self.offered_queries,
+            prompts: self.offered_prompts,
+        }
     }
 }
 
@@ -175,6 +278,10 @@ pub(crate) trait AnyComponent: 'static {
     fn view(&self) -> Rc<Node>;
     fn run(&mut self, command: Box<dyn AnyCommand>, core: CxCore) -> CxCore;
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
+    fn describe(&self, command: &dyn AnyCommand) -> Option<Text>;
+    fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn);
+    fn offering(&self) -> Offering;
+    fn as_any(&self) -> &dyn Any;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
     fn trim(&mut self, level: TrimLevel);
@@ -183,6 +290,15 @@ pub(crate) trait AnyComponent: 'static {
     /// The type of its command group, which a test's `run` and a
     /// notification's button are sent by.
     fn group(&self) -> std::any::TypeId;
+    /// Whether it can take a client's call ([`Component::ready`]).
+    fn is_ready(&self) -> bool;
+    /// The command `id` of its group with a client's `arguments`
+    /// ([`crate::command::read_called`]).
+    fn read_called(
+        &self,
+        id: &str,
+        arguments: &dukui_actions_protocol::Arguments,
+    ) -> Option<Result<Box<dyn AnyCommand>, String>>;
     /// `command` as one of its group, if the group has it.
     #[cfg(any(test, feature = "unstable-dynamic"))]
     fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read>;
@@ -216,6 +332,26 @@ impl<T: Component> AnyComponent for T {
         }
     }
 
+    fn describe(&self, command: &dyn AnyCommand) -> Option<Text> {
+        Component::describe(self, command.as_any().downcast_ref()?)
+    }
+
+    fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn) {
+        if let Some(command) = command.as_any().downcast_ref() {
+            Component::acts_on(self, command, on);
+        }
+    }
+
+    fn offering(&self) -> Offering {
+        let mut declare = Declare::of_type();
+        T::declare(&mut declare);
+        declare.offering()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
     fn subscriptions(&self) -> Vec<ErasedSubscription> {
         Component::subscriptions(self).erase(self.type_name())
     }
@@ -236,6 +372,18 @@ impl<T: Component> AnyComponent for T {
 
     fn group(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::Command>()
+    }
+
+    fn is_ready(&self) -> bool {
+        Component::ready(self)
+    }
+
+    fn read_called(
+        &self,
+        id: &str,
+        arguments: &dukui_actions_protocol::Arguments,
+    ) -> Option<Result<Box<dyn AnyCommand>, String>> {
+        crate::command::read_called::<T::Command>(id, arguments)
     }
 
     #[cfg(any(test, feature = "unstable-dynamic"))]

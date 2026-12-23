@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Clippy checks in the user programs beyond the lints their manifests
+# set.
+
+# Radix's Unix sockets take no SO_RCVTIMEO or SO_SNDTIMEO: the call fails
+# there and works on Linux, where the unit tests run, so a wait that seems to
+# have a limit has none, or the connection is given up at once.
+disallowed-methods = [
+    { path = "std::os::unix::net::UnixStream::set_read_timeout", reason = "it fails on Dukovo; use sysapi::deadline" },
+    { path = "std::os::unix::net::UnixStream::set_write_timeout", reason = "it fails on Dukovo; use sysapi::deadline" },
+]

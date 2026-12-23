@@ -8,12 +8,14 @@
 //! allows Notes her documents at the trusted prompt; then Notes reaches
 //! it, by that folder. Named in its access list, with leave to pass her
 //! home, bob may read it, and reach says the same as *ls --grants*. Her
-//! downloads Notes does not reach, its own data it does, and a file of
-//! her own /tmp only she reaches, whatever its mode. Every app reads
+//! downloads Notes does not reach; its own data is out of her other
+//! programs' reach, and reach tells an administrator which app keeps it;
+//! and a file of her own /tmp only she reaches, whatever its mode. Every app reads
 //! /system/commands, which nothing can change; a file that is not there
 //! is an error, and status 1. The power button ends it.
 
 use super::super::*;
+use super::help_session::as_root;
 
 /// Dukovo's root on a copy of the test image, so that her files are on
 /// Btrfs, which keeps access lists, and /system is read-only.
@@ -23,7 +25,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "ls-grants",
-    about: "ls --grants and reach say who can reach a file (ADR 0443): alice's plan is hers alone; Notes reaches it once she allows it her documents at the trusted prompt; bob reaches it once named in its access list; Notes reaches its own data but not her downloads; a file of her own /tmp only she reaches; every app reads /system/commands, which nothing changes; a file not there is status 1",
+    about: "ls --grants and reach say who can reach a file (ADR 0443): alice's plan is hers alone; Notes reaches it once she allows it her documents at the trusted prompt; bob reaches it once named in its access list; Notes does not reach her downloads, and an administrator is told that it keeps its own data; a file of her own /tmp only she reaches; every app reads /system/commands, which nothing changes; a file not there is status 1",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled, authd and
@@ -123,14 +125,24 @@ fn ls_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["same"])?;
 
-    // Not her downloads, which she did not allow it; its own data.
+    // Not her downloads, which she did not allow it.
     answer_prompt(
         vm,
         "$",
-        "clear; echo x > downloads/d.txt; reach downloads/d.txt app-data/notes | tr \
-         -s ' '",
+        "clear; echo x > downloads/d.txt; reach downloads/d.txt | tr -s ' '",
     )?;
-    vm.expect_screen(&["None of them reaches it.", "Notes read and write its own data"])?;
+    vm.expect_screen(&["None of them reaches it."])?;
+    // Its own data, which none of her other programs reaches, nor may ask
+    // about (ADR 1099).
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; reach /users/.app-data/1000/notes; echo \"hers $?\"; {}",
+            as_root("reach /users/.app-data/1000/notes")
+        ),
+    )?;
+    vm.expect_screen(&["Permission denied", "hers 1", "The app notes keeps it for alice"])?;
 
     // Her own /tmp is no one else's, whatever the mode says.
     answer_prompt(

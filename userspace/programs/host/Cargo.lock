@@ -1752,6 +1752,8 @@ name = "dukui"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accesskit",
+ "consent",
+ "dukui-actions-protocol",
  "dukui-macros",
  "dukui-platform",
  "dukui-render",
@@ -6993,6 +6995,7 @@ dependencies = [
  "serde_json",
  "slots",
  "startup-image",
+ "sysapi",
  "tuf",
 ]
 
@@ -7953,9 +7956,7 @@ dependencies = [
  "consent",
  "display",
  "display-pattern",
- "dukui-actions-protocol",
  "libc",
- "manifest",
  "reading",
  "screen-colors",
  "serde_json",

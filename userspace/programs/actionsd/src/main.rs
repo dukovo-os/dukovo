@@ -28,8 +28,10 @@ use sysapi::signal;
 const USAGE: &str = "usage: actionsd CLIENTS,STORE,APPS,DESKTOP";
 
 /// The command every client runs, and the shell that vouches for what the
-/// person types. A connection from any other file is nobody's.
+/// person types. A connection from any other file is nobody's. The command
+/// that runs apps asks through the first for runs that reach an app's data.
 const ACTIONS: &str = "/system/commands/actions";
+const BUNDLE: &str = "/system/commands/bundle";
 const SHELL: &str = "/system/commands/nukesh";
 
 /// The commands an administrator can also set.
@@ -83,6 +85,7 @@ fn here() -> io::Result<Here> {
         account,
         account_name: name.unwrap_or_else(|| account.to_string()),
         actions: file(ACTIONS)?,
+        bundle: file(BUNDLE)?,
         shell: file(SHELL)?,
         terminal: consent::App { id: id.into(), name: terminal.into() },
         managed: managed(&list),

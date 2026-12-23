@@ -64,6 +64,7 @@ use crate::{
     ids::Address,
 };
 
+use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
 
 /// The ID of the app [`TestApp::showing`] makes around a component.
@@ -170,6 +171,8 @@ pub struct TestApp {
     pub(super) data: TestFolder,
     /// The seed of `cx.new_id()` and `cx.random()` from the app's start.
     pub(super) seed: u64,
+    /// The stand-in for the service AI clients use the app through.
+    pub(super) stand: Stand,
 }
 
 impl Engine {
@@ -221,6 +224,7 @@ impl TestApp {
             real_frames: false,
             layout: KeyboardLayout::default(),
             seed: SEED,
+            stand: Stand::default(),
         }
     }
 
@@ -298,6 +302,9 @@ impl TestApp {
                 continue;
             }
             if tasks == 0 {
+                if self.pass_to_call() {
+                    continue;
+                }
                 self.check_chains();
                 self.show_on_screen(deadline);
                 return;
@@ -803,6 +810,7 @@ impl TestApp {
         if let Some(direction) = self.direction {
             host.set_direction(Some(direction));
         }
+        self.stand.connect(host.play_service());
         self.engine = Some(Engine {
             host,
             ahead: 0,
@@ -874,6 +882,10 @@ impl TestApp {
             {
                 continue;
             }
+            if std::mem::take(&mut self.stand.said) {
+                continue;
+            }
+            let engine = self.engine_mut();
             let Some(due) = engine.host.due() else { return };
             let now = engine.now();
             if due <= now {
@@ -918,6 +930,7 @@ impl TestApp {
             panic!("the test's window could not go on: {error}");
         }
         engine.heard_frames();
+        self.play();
     }
 
     /// For a test app with real frames, waits until the screen has shown

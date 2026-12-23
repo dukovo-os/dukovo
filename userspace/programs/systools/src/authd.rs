@@ -656,9 +656,35 @@ fn give(path: &Path, user: &User, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
+/// Puts apart what apps keep at `place` for the number `uid`, whose
+/// account is made with a home that was not there: a system installed
+/// again over the homes it found knows no removed number, and may give one
+/// whose apps' data is another person's still. It stays root's alone, as
+/// `.before-UID`, for the administrator to see to.
+fn part_app_data(place: &Path, uid: u32) -> io::Result<()> {
+    let from = place.join(uid.to_string());
+    if !from.try_exists()? {
+        return Ok(());
+    }
+    let named = |tail: String| place.join(format!(".before-{uid}{tail}"));
+    let mut to = named(String::new());
+    let mut tries = 1;
+    while to.try_exists()? {
+        tries += 1;
+        to = named(format!("-{tries}"));
+    }
+    fs::rename(&from, &to)?;
+    eprintln!(
+        "authd: {} was there before the account numbered {uid} was made: it is {} now",
+        from.display(),
+        to.display()
+    );
+    Ok(())
+}
+
 /// Makes `user`'s home and its folders: the home only the user may
-/// enter, the folders as a new file's, and `app-data`, which holds apps'
-/// own data, the user's alone. A home already there is left as it is.
+/// enter, the folders as a new file's. A home already there is left as it
+/// is.
 ///
 /// The folders are made and given while the home is still root's 0700,
 /// and the home is given last, so that the user, who may be running
@@ -676,9 +702,15 @@ fn make_home(user: &User) -> Result<String, String> {
             return Ok(if owner == user.uid {
                 "; its home was there already, and is as it was".into()
             } else {
+                let apps = format!("{}/{owner}", accounts::APP_DATA);
+                let apps = if Path::new(&apps).exists() {
+                    format!("; what its apps kept is in {apps}")
+                } else {
+                    String::new()
+                };
                 format!(
                     "; its home was there already, and is user {owner}'s: `elevate chown -R \
-                     {}: {}` gives it to {}",
+                     {}: {}` gives it to {}{apps}",
                     user.name,
                     home.display(),
                     user.name
@@ -688,12 +720,11 @@ fn make_home(user: &User) -> Result<String, String> {
         other => other.map_err(failed)?,
     }
     for folder in accounts::HOME_FOLDERS {
-        let mode = if folder == "app-data" { 0o700 } else { 0o755 };
         let path = home.join(folder);
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
-            .and_then(|()| give(&path, user, mode))
+            .and_then(|()| give(&path, user, 0o755))
             .map_err(failed)?;
     }
     give(home, user, 0o700).map_err(failed)?;
@@ -1015,8 +1046,8 @@ impl Authd {
                 Request::ScreenTerminal { number, log } => {
                     (self.screen_terminal(&files, *number, *log, peer), now)
                 }
-                Request::ScreenApp { number, id, quiet } => {
-                    (self.screen_app(&files, *number, id, *quiet, peer), now)
+                Request::ScreenApp { number, id, opens } => {
+                    (self.screen_app(&files, *number, id, *opens, peer), now)
                 }
                 Request::ScreenAiService { number } => {
                     (self.screen_ai_service(i, &files, *number, peer), now)
@@ -1024,8 +1055,9 @@ impl Authd {
                 Request::RunApp { id, display } => {
                     (self.run_app(i, &files, id, display, peer), now)
                 }
+                Request::RunData { id } => (self.run_data(i, &files, id, peer), now),
                 Request::AppDesktop => (self.app_desktop(i, peer), now),
-                Request::AppAgain => (self.app_again(i, peer), now),
+                Request::AppAgain => (self.app_again(i, &files, peer), now),
                 Request::ScreenUnlock { number, password } => {
                     self.screen_unlock(&files, *number, password, peer, now)
                 }
@@ -1653,6 +1685,7 @@ impl Authd {
         }
         // Open before the session's first program runs, which may need it.
         self.open_keyring_at_sign_in(files, user, password);
+        runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
         // Their last sign-in and the wrong passwords typed for them
@@ -2466,6 +2499,7 @@ impl Authd {
             );
             return refused(lifecycle::change_first_words(&user.name));
         }
+        runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
         let language: Vec<String> =
@@ -3092,6 +3126,8 @@ impl Authd {
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255), and its apps', and what it
         // allowed AI clients; its sign-in records stay, root's to read.
+        // What its apps keep (ADR 1099) goes as its home does, by
+        // `user remove`.
         for place in [signin::TMP, signin::APPS_TMP, ai_store::FOLDER] {
             let folder = format!("{place}/{}", user.uid);
             if let Err(err) = fs::remove_dir_all(&folder)
@@ -3965,7 +4001,17 @@ fn add(files: Files, made: &Made<'_>, peer: Peer) -> Answer {
     facts |= lifecycle.set_change_password(number, change.change_password == Some(true));
     facts |= lifecycle.set_password_changed(number, lifecycle::wall_now());
     let mut user_written = false;
-    let made = (if rules_written { managed.write() } else { Ok(()) })
+    // A home that is there already, and is of this number, was theirs
+    // before the system was installed again, and so is its apps' data.
+    let returns = fs::symlink_metadata(&user.home).is_ok_and(|home| home.uid() == number);
+    let parted = if returns {
+        Ok(())
+    } else {
+        part_app_data(Path::new(accounts::APP_DATA), number)
+            .map_err(|err| format!("{}: {}", accounts::APP_DATA, util::strip_os_error(&err)))
+    };
+    let made = parted
+        .and_then(|()| if rules_written { managed.write() } else { Ok(()) })
         .and_then(|()| if facts { lifecycle.write() } else { Ok(()) })
         .and_then(|()| hash_of(password))
         .and_then(|hash| {
@@ -4546,6 +4592,24 @@ mod tests {
             sharing: accounts::passwords(""),
             lifecycle: Lifecycle::default(),
         }
+    }
+
+    #[test]
+    fn apps_data_of_a_number_given_again_is_put_apart_and_never_over_another() {
+        let place = std::env::temp_dir().join(format!("authd-app-data-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        // A system with none has nothing to put apart.
+        part_app_data(&place, 1000).unwrap();
+        for kept in ["first", "second"] {
+            fs::create_dir_all(place.join("1000")).unwrap();
+            fs::write(place.join("1000/notes"), kept).unwrap();
+            part_app_data(&place, 1000).unwrap();
+        }
+        assert!(!place.join("1000").exists());
+        let text = |name: &str| fs::read_to_string(place.join(name).join("notes")).unwrap();
+        assert_eq!(text(".before-1000"), "first");
+        assert_eq!(text(".before-1000-2"), "second");
+        fs::remove_dir_all(&place).unwrap();
     }
 
     #[test]

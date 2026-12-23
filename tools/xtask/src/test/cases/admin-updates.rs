@@ -1070,8 +1070,9 @@ fn the_apps(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     }
 
     // Removed, its data kept: the folder and what is in it stay.
-    let data = "/users/alice/app-data/diary";
-    test.ends_with(vm, &format!("mkdir -p {data} && echo kept > {data}/days"), 0)?;
+    let data = "/users/.app-data/1000/diary";
+    let keep = format!("elevate sh -c 'mkdir -p {data} && echo kept > {data}/days'");
+    test.ends_with(vm, &keep, 0)?;
     let remove = format!("/api/1/apps/{DIARY}/remove");
     test.unlocked()?;
     test.post(Who::Alice, &remove, &json!({}))?.refused("a removal without data", 400, "ADM-108")?;

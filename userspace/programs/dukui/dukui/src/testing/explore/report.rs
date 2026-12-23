@@ -61,6 +61,10 @@ fn code(step: &Step) -> String {
             "Step::Client {{ id: {id:?}.into(), args: vec!{args:?} }} /* {} */",
             Diagnostic(args)
         ),
+        Step::Query { id, args } => {
+            format!("Step::Query {{ id: {id:?}.into(), args: {args:?}.into() }}")
+        }
+        Step::Answer(answer) => format!("Step::Answer(Answer::{answer:?})"),
         Step::Window(n) => format!("Step::Window({n})"),
     }
 }

@@ -38,9 +38,12 @@
 // the dkv crate's, which ob packs the catalog's bundles with too.
 #[allow(unused_imports)]
 pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
+pub(crate) mod app_data;
 pub(crate) mod as_service;
 pub(crate) mod catalogs;
 pub(crate) mod confine;
+mod data;
+pub(crate) mod data_ask;
 pub(crate) mod desktop;
 pub(crate) mod documents;
 pub(crate) mod feeds;
@@ -59,6 +62,7 @@ pub(crate) mod sheet;
 pub(crate) mod sizes;
 pub(crate) mod snapshots;
 pub(crate) mod started;
+pub(crate) mod stops;
 pub(crate) mod tonight;
 
 use std::fs::{self, File, OpenOptions};
@@ -67,8 +71,10 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use manifest::bundle::{self, Manifest};
+use sysapi::deadline::Deadline;
 
 use self::history::{Event, What};
 use self::minisign::{PublicKey, SecretKey};
@@ -112,6 +118,7 @@ const USAGE: &str =
        bundle remove ID [--for-everyone] [--keep-data | --purge]
        bundle forget ID [--for-everyone]
        bundle run [--command NAME] ID [ARGUMENT...]
+       bundle data APP [--change | --snapshot NAME] -- COMMAND [ARGUMENT...]
        bundle grant ID PERMISSION [FOLDER=read|read-write | APP-ID]...
        bundle revoke ID PERMISSION";
 
@@ -145,6 +152,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let subcommand = args.subcommand().map(|s| s.to_string_lossy().into_owned());
     if subcommand.as_deref() == Some("run") {
         return run_main(args);
+    }
+    if subcommand.as_deref() == Some("data") {
+        return data::main(args);
     }
     if subcommand.as_deref() == Some(crate::signin::RUNNER_WORD) {
         return started::main(args);
@@ -895,10 +905,9 @@ pub(crate) fn answer(input: &mut BufReader<UnixStream>) -> Result<Answer, Fail> 
 ///
 /// When bundled cannot be reached or gives no answer within 5 seconds.
 pub(crate) fn automatic_for_everyone() -> Result<bool, String> {
-    let (_stream, mut input) = ask(&Request::AutomaticForEveryone, None)?;
-    // As below: a socket that cannot take a time limit is read without one,
-    // and bundled answers this at once.
-    let _ = input.get_ref().set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let (stream, _) = ask(&Request::AutomaticForEveryone, None)?;
+    let within = Deadline::new(&stream, Duration::from_secs(5));
+    let mut input = BufReader::new(within.map_err(|e| format!("bundled: {e}"))?);
     match Answer::read(&mut input) {
         Ok(Some(Answer::Ok(word))) if word == "on" || word == "off" => Ok(word == "on"),
         Ok(Some(Answer::Error(why))) => Err(why),
@@ -1352,10 +1361,8 @@ fn bundled_name(uid: u32) -> Option<String> {
 /// dukofetch(1); `None` when bundled cannot be asked or does not answer
 /// within two seconds.
 pub fn count() -> Option<usize> {
-    let (stream, mut input) = ask(&Request::List, None).ok()?;
-    // The answers are read through a clone, which shares the socket and
-    // so its timeout.
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let (stream, _) = ask(&Request::List, None).ok()?;
+    let mut input = BufReader::new(Deadline::new(&stream, Duration::from_secs(2)).ok()?);
     let mut ids = std::collections::HashSet::new();
     loop {
         match Answer::read(&mut input).ok()?? {

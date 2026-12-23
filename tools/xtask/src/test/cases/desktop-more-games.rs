@@ -37,6 +37,7 @@
 //! drawing is its own unit tests'.
 
 use super::super::*;
+use super::help_session::as_root;
 use super::desktop_games::{
     LABEL, MACHINE, alice_installs_games, card, pixels_in, pixels_of, said, shown,
 };
@@ -199,8 +200,10 @@ fn zappers(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"speed\"' -e '\"effects\"' app-data/zappers/scores.json; \
-         echo \"scores $?\"",
+        &format!(
+            "clear; {}; echo \"scores $?\"",
+            as_root("grep -e '\"speed\"' -e '\"effects\"' /users/.app-data/1000/zappers/scores.json")
+        ),
     )?;
     vm.expect_screen(&["\"speed\": \"normal\"", "\"effects\": \"full\"", "scores 0"])
 }
@@ -247,8 +250,10 @@ fn mosaic(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"size\"' -e '\"played\": 1' app-data/mosaic/scores.json; \
-         echo \"scores $?\"",
+        &format!(
+            "clear; {}; echo \"scores $?\"",
+            as_root("grep -e '\"size\"' -e '\"played\": 1' /users/.app-data/1000/mosaic/scores.json")
+        ),
     )?;
     vm.expect_screen(&["\"size\": \"medium\"", "\"played\": 1", "scores 0"])
 }
@@ -283,7 +288,10 @@ fn suits(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"Klondike\"' app-data/suits/game.json; echo \"game $?\"",
+        &format!(
+            "clear; {}; echo \"game $?\"",
+            as_root("grep -e '\"Klondike\"' /users/.app-data/1000/suits/game.json")
+        ),
     )?;
     vm.expect_screen(&["\"Klondike\"", "game 0"])
 }

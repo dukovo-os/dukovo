@@ -7,6 +7,7 @@
 
 use dukui_platform::{Platform, Shortcut};
 
+use super::guard::By;
 use super::{AppHost, Common, WindowHost};
 use crate::command::AnyCommand;
 use crate::global_shortcuts::Answer;
@@ -26,7 +27,7 @@ impl WindowHost {
     }
 
     /// Sends `command` to `to` as a global shortcut's, if it is available.
-    fn shortcut_reached<P: Platform>(
+    pub(super) fn shortcut_reached<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         (to, command): (Address, Box<dyn AnyCommand>),
@@ -39,7 +40,9 @@ impl WindowHost {
         if state.is_some_and(|state| !state.is_available()) {
             return;
         }
+        self.guard.arrives(Some(By::Key));
         self.send_to(app, to, command);
+        self.guard.arrives(None);
     }
 }
 

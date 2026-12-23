@@ -25,10 +25,14 @@
 //! `chain/met.rs` holds what a chain met and `chain/ages.rs` how old the
 //! living chains are. `chain/terms.rs` says what a chain may reach on the
 //! answer its first command was given, `chain/saved.rs` keeps marks in
-//! files, and `chain/record.rs` keeps what a test reads of each chain.
+//! files and `chain/number.rs` tells them apart, `chain/notes.rs` has what
+//! the service's log is told, and `chain/record.rs` what a test reads of
+//! each chain.
 
 mod ages;
 mod met;
+mod notes;
+mod number;
 mod record;
 mod saved;
 mod terms;
@@ -36,7 +40,9 @@ mod terms;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::command::AnyCommand;
+use dukui_actions_protocol::{By, CallNumber, Client};
+
+use crate::command::{AnyCommand, Returns};
 use crate::context::{self, Reads};
 use crate::ids::{Address, InstanceId, ModelId};
 use crate::key::ModelKey;
@@ -46,8 +52,13 @@ use ages::Life;
 pub(crate) use ages::{ChainAge, age_now, oldest_living};
 use met::MOST_NAMED;
 pub(crate) use met::{Handed, Met};
+use notes::Notes;
+pub(crate) use notes::{fit, take_notes};
+use number::Number;
+pub(crate) use number::end_numbers;
 pub use record::DialogKind;
 pub(crate) use record::WorkOf;
+use saved::ANOTHER_PROGRAM;
 pub(crate) use saved::{SavedMark, saved_marks, window_marks};
 #[cfg(test)]
 pub(crate) use terms::Stricter;
@@ -65,6 +76,24 @@ const MOST_ALIKE: usize = 8;
 /// one.
 const MOST_ASKED: usize = 8;
 
+/// Forgets the marks and the notes of the app that ran on this thread
+/// before.
+pub(crate) fn begin() {
+    number::forget();
+    drop(take_notes());
+}
+
+/// The client's call that began a chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClientCall {
+    pub(crate) client: Client,
+    pub(crate) call: CallNumber,
+    /// The connection it came over, by the app's own count
+    /// (`Runtime::client_call`): on each the service gives the numbers of
+    /// calls anew, and once it started again those of clients too.
+    pub(crate) connection: u64,
+}
+
 /// One chain: the commands that one command set going, all the way down.
 #[derive(Debug)]
 pub(crate) struct Chain {
@@ -72,6 +101,12 @@ pub(crate) struct Chain {
     origin: Origin,
     first: &'static str,
     terms: Terms,
+    /// What its first command answers with, which a later one may give.
+    returns: Option<Returns>,
+    /// The client's call that began it, when one did.
+    call: Option<ClientCall>,
+    /// Where it notes what the service's log is told.
+    notes: Arc<Notes>,
     state: Mutex<Reached>,
     #[cfg(feature = "testing")]
     record: record::Record,
@@ -134,6 +169,9 @@ impl Chain {
             origin,
             first,
             terms: Terms::of_attributes(attributes),
+            returns: attributes.returns,
+            call: None,
+            notes: Notes::of_app(),
             state: Mutex::new(Reached { life: Some(Life::of(id)), ..Reached::default() }),
             #[cfg(feature = "testing")]
             record: record::Record::default(),
@@ -144,6 +182,25 @@ impl Chain {
     pub(crate) fn begun(origin: Origin, command: &dyn AnyCommand) -> Chain {
         let terms = Terms::of(command);
         Chain { terms, ..Chain::new(origin, command.id(), &command.attributes()) }
+    }
+
+    /// The chain that the client's call `call` begins with `command`.
+    pub(crate) fn called(call: ClientCall, command: &dyn AnyCommand) -> Chain {
+        let origin = Origin::client(&call.client.name);
+        Chain { call: Some(call), ..Chain::begun(origin, command) }
+    }
+
+    /// The chain of the client's call `call` of a query, which no command
+    /// begins: what answers it may use nothing that sends.
+    pub(crate) fn asked(call: ClientCall) -> Chain {
+        let origin = Origin::client(&call.client.name);
+        Chain { call: Some(call), ..Chain::new(origin, "query", &Attributes::new()) }
+    }
+
+    /// The client's call that began the chain. One that such a chain set
+    /// going apart is no part of the call.
+    pub(crate) fn call(&self) -> Option<&ClientCall> {
+        self.call.as_ref()
     }
 
     /// The chain `cx.run_apart` begins in this one with `then`, asked for
@@ -209,6 +266,11 @@ impl Chain {
         Chain::new(Origin::App, first, &Attributes::new().internal())
     }
 
+    /// The chain's age, which no other has.
+    pub(crate) fn age(&self) -> ChainAge {
+        self.id
+    }
+
     pub(crate) fn origin(&self) -> &Origin {
         &self.origin
     }
@@ -216,6 +278,11 @@ impl Chain {
     /// The ID of the chain's first command.
     pub(crate) fn first(&self) -> &'static str {
         self.first
+    }
+
+    /// What the chain's first command answers with.
+    pub(crate) fn returns(&self) -> Option<Returns> {
+        self.returns
     }
 
     /// Whether the chain could have met a mark: it is the app's own (a
@@ -302,7 +369,19 @@ impl Chain {
     /// by one: what it changes is marked, and what it sends later in a
     /// chain of its own is too.
     pub(crate) fn leaves_marks(&self) -> bool {
-        self.is_outside() || !self.reached().carried.is_empty()
+        self.is_outside() || self.reached().carried.iter().any(|mark| !mark.has_ended())
+    }
+
+    /// Whether a client began the chain or one that set it going apart, and
+    /// if so whether with a `view` command.
+    pub(crate) fn by_client(&self) -> Option<bool> {
+        let is_client = |origin: &Origin| matches!(origin, Origin::Client(_));
+        if is_client(&self.origin) {
+            return Some(self.terms.views());
+        }
+        let reached = self.reached();
+        let carries = reached.carried.iter().any(|mark| is_client(&mark.origin));
+        carries.then(|| reached.asked.iter().any(Terms::views))
     }
 
     /// Why a command of `terms` may not run in this chain, before any marks
@@ -366,17 +445,22 @@ impl Chain {
 
     /// A chain like this one that also met what `other` met, carries what it
     /// carried and is held to all it was: the one that reports the changes
-    /// of both. It has failed when both have.
+    /// of both, which are of the same client's call if they are of one's. It
+    /// has failed when both have.
     pub(crate) fn joined(&self, other: &Chain) -> Chain {
         let mut joined = Chain {
             terms: self.terms.clone(),
+            call: self.call.clone(),
             ..Chain::new(self.origin.clone(), self.first, &Attributes::new())
         };
         let reached = joined.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         reached.failed = self.has_failed() && other.has_failed();
         for chain in [self, other] {
             reached.met_before(&chain.met());
-            let chain = chain.reached();
+            // Both go on with these, so a card for either names one by the
+            // same number.
+            let mut chain = chain.reached();
+            chain.carried.iter_mut().for_each(Mark::give_number);
             chain.carried.iter().for_each(|mark| add_mark(&mut reached.carried, mark.clone()));
             chain.asked.iter().for_each(|terms| reached.is_asked(terms));
         }
@@ -410,27 +494,37 @@ impl Chain {
                 at,
                 command: Cow::Borrowed(command),
                 allowed: Vec::new(),
+                number: None,
             }];
         }
         let mut marks: Vec<Mark> = Vec::new();
-        for carried in &self.reached().carried {
+        for carried in self.reached().carried.iter().filter(|mark| !mark.has_ended()) {
+            let carried = carried.clone().unnumbered();
             let command = Cow::Borrowed(command);
-            add_mark(&mut marks, Mark { at, command, allowed: Vec::new(), ..carried.clone() });
+            add_mark(&mut marks, Mark { at, command, allowed: Vec::new(), ..carried });
         }
         marks
     }
 
     /// The marks the chain carries itself.
     pub(crate) fn carried(&self) -> Vec<Mark> {
-        self.reached().carried.clone()
+        self.reached().carried.iter().filter(|mark| !mark.has_ended()).cloned().collect()
     }
 
-    /// The person allowed `identifier` for the marks the chain carries and
-    /// those a sender handed it.
-    pub(crate) fn allow(&self, identifier: &'static str) {
+    /// Those marks for a card, which names each by its number. They are on
+    /// nothing of the app's, so they have none until a card needs it.
+    pub(crate) fn carried_numbered(&self) -> Vec<Mark> {
+        self.reached().carried.iter_mut().for_each(Mark::give_number);
+        self.carried()
+    }
+
+    /// The person allowed `identifier` for the marks of these `numbers`,
+    /// among them those the chain carries and those a sender handed it.
+    pub(crate) fn allow(&self, identifier: &'static str, numbers: &[u64]) {
         let mut reached = self.reached();
-        reached.carried.iter_mut().for_each(|mark| mark.allow(identifier));
-        reached.before.handed.marks_mut().for_each(|mark| mark.allow(identifier));
+        let reached = &mut *reached;
+        let marks = reached.carried.iter_mut().chain(reached.before.handed.marks_mut());
+        marks.filter(|mark| mark.is_of(numbers)).for_each(|mark| mark.allow(identifier));
     }
 }
 
@@ -438,7 +532,8 @@ impl Chain {
 /// which first command, when, and through which command. A mark is never
 /// replaced, and lives as long as the model or component it marks, in
 /// their files too, or until `cx.removed` tells that its key is gone. The
-/// chains that began before an end meet it still.
+/// chains that began before an end meet it still. It ends for them too when
+/// the person takes the app back from the client that left it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mark {
     /// The chain that left it: 0 for one of an earlier run of the app.
@@ -452,6 +547,10 @@ pub(crate) struct Mark {
     pub(crate) command: Cow<'static, str>,
     /// The identifiers the person allowed for it on the marks' card.
     allowed: Vec<&'static str>,
+    /// What the service knows it by, once it is on something of the app's.
+    /// Copies that chains keep of it have the same, and a copy on another
+    /// key is a mark of its own.
+    number: Option<Number>,
 }
 
 impl Mark {
@@ -459,9 +558,75 @@ impl Mark {
     /// own: its first command did not declare it, and the person has not
     /// allowed it.
     pub(crate) fn holds(&self, identifier: &str, chain: &Chain) -> bool {
-        self.chain != chain.id
-            && !self.first_uses.contains(&identifier)
-            && !self.allowed.contains(&identifier)
+        self.is_apart(identifier, chain) && !self.is_allowed(identifier)
+    }
+
+    /// Whether it is another chain's than `chain`, whose first command did
+    /// not declare `identifier`.
+    pub(crate) fn is_apart(&self, identifier: &str, chain: &Chain) -> bool {
+        self.chain != chain.id && !self.first_uses.contains(&identifier)
+    }
+
+    /// Whether the person allowed `identifier` for it on a card, or ended
+    /// it.
+    pub(crate) fn is_allowed(&self, identifier: &str) -> bool {
+        self.allowed.contains(&identifier) || self.has_ended()
+    }
+
+    /// Gives the mark a number, if it has none.
+    pub(crate) fn give_number(&mut self) {
+        self.number.get_or_insert_with(Number::draw);
+    }
+
+    /// The mark with a number.
+    pub(crate) fn numbered(mut self) -> Mark {
+        self.give_number();
+        self
+    }
+
+    /// The mark as one that is on something else, which has a number of its
+    /// own to come.
+    pub(crate) fn unnumbered(self) -> Mark {
+        Mark { number: None, ..self }
+    }
+
+    /// The number the service knows it by, if it has one.
+    pub(crate) fn known_by(&self) -> Option<u64> {
+        self.number.as_ref().map(Number::get)
+    }
+
+    /// Whether it is a mark of one of these `numbers`.
+    pub(crate) fn is_of(&self, numbers: &[u64]) -> bool {
+        self.known_by().is_some_and(|number| numbers.contains(&number))
+    }
+
+    /// Whether the person ended it, by taking the app back from its client.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.number.as_ref().is_some_and(Number::has_ended)
+    }
+
+    /// The person is asked about it on a card, by the item it is on.
+    pub(crate) fn ask_about(&self) {
+        if let Some(number) = &self.number {
+            number.ask();
+        }
+    }
+
+    /// The mark as the service is told of it, on `item`, unless it has no
+    /// number.
+    pub(crate) fn told(&self, item: String) -> Option<dukui_actions_protocol::Mark> {
+        let by = if self.is_another_program_s() {
+            By::Program { program: ANOTHER_PROGRAM.to_owned() }
+        } else {
+            notes::named(&self.origin)?
+        };
+        Some(dukui_actions_protocol::Mark {
+            number: self.known_by()?,
+            by,
+            action: fit(&self.first),
+            item,
+            at: self.at.unix_seconds(),
+        })
     }
 
     pub(crate) fn allow(&mut self, identifier: &'static str) {
@@ -479,13 +644,16 @@ impl Mark {
     /// Whether `other` marks the same change: the same chain and
     /// changing command, while the person has allowed nothing for this
     /// one that `other` holds back. The earlier is kept; a change after an
-    /// allowing is marked anew, so the allowing never covers it.
+    /// allowing is marked anew, so the allowing never covers it. So is one
+    /// after the person was asked about this mark: what they looked at was
+    /// not that change's.
     ///
     /// A mark of an earlier run no longer tells its chain, so its instant
     /// tells it from another call's. One mark stands for every change that
     /// other programs made, which each start of the app may find.
     pub(crate) fn same_as(&self, other: &Mark) -> bool {
         self.chain == other.chain
+            && (self.number == other.number || !self.number.as_ref().is_some_and(Number::was_asked))
             && (self.chain != 0 || self.at == other.at || self.is_another_program_s())
             && self.is_like(other)
     }
@@ -529,21 +697,15 @@ pub(crate) fn add_mark(marks: &mut Vec<Mark>, mark: Mark) {
     }
 }
 
-/// What the marks' card asks the person (section 8.4): whether a chain may
-/// go on to `identifier` though it met marks whose first commands did not
-/// declare it.
+/// What the marks' card asks the person (section 8.4), for a test that
+/// answers at once: whether a chain may go on to `identifier` though it met
+/// marks whose first commands did not declare it.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "DukUI's own tests alone read it"))]
 pub(crate) struct ConsentRequest<'a> {
     pub(crate) identifier: &'static str,
-    pub(crate) command: &'static str,
     pub(crate) marks: &'a [Mark],
-}
-
-/// The marks' card. Until the actions service shows it (Phase 23b), no one
-/// can answer, so every request is refused: a chain that met a client's
-/// mark never sends what the client left.
-pub(crate) fn no_consent(_request: &ConsentRequest<'_>) -> bool {
-    false
 }
 
 #[cfg(test)]

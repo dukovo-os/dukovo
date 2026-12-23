@@ -24,14 +24,18 @@
 //! as the read begins and as it ends: `exec` may have put a
 //! pseudo-terminal in its place whose other end a program types at.
 //!
-//! The command must be one `actions` command alone with literal words,
-//! any but `actions mcp`, whose input could be another program's
-//! ([`Line`]), run from the line itself and never by a trap, a hook or a
-//! sourced file, and its input, output and errors the shell's own
-//! terminal. Its child is held before it runs while actionsd is told
-//! ([`Hold`]), through the socket `actions-0` beside the window server's.
-//! The environment picks that socket for the child too, and a word that
-//! went to another program's vouches for nothing at actionsd.
+//! The command must be one command alone with literal words that an alias
+//! put none of in the line ([`Line`]), run from the line itself and never
+//! by a trap, a hook or a sourced file, and its input, output and errors
+//! the shell's own terminal. Three kinds are told of, those that the
+//! person would else be asked about on a card: `actions`, any but `actions
+//! mcp`, whose input could be another program's; `bundle data`, whose card
+//! then says who typed it; and the command of an app whose arguments
+//! reach its data, with arguments (ADR 1099). Its child is held before it
+//! runs while actionsd is told ([`Hold`]), through the socket `actions-0`
+//! beside the window server's. The environment picks that socket for the
+//! child too, and a word that went to another program's vouches for nothing
+//! at actionsd.
 
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::os::fd::AsFd;
@@ -44,11 +48,24 @@ use reedline::{EditMode, PromptEditMode, PromptViMode, ReedlineEvent, ReedlineRa
 use sysapi::poll::PollFd;
 
 use crate::ast::{Command, CompleteCommand, Sep, SimpleCommand, Word, WordPart};
+use crate::parse::{Options, Parser};
 use crate::shell::Shell;
-use crate::{sys, trap};
+use crate::{builtins, sys, trap};
 
-/// The one program whose typed lines are told of.
+/// The programs whose typed lines are told of: the second is what the link
+/// by an app's command leads to.
 const ACTIONS: &str = "/system/commands/actions";
+const BUNDLE: &str = "/system/commands/bundle";
+
+/// The file beside the links by apps' commands in which bundled(8) lists
+/// those whose arguments reach their app's data, a name a line. It spares
+/// actionsd being started and asked for every other app's; a line that is
+/// told of for nothing gives nothing.
+const REACHING: &str = ".arguments-reach-data";
+
+/// The most bytes read of it: the names of far more commands than a person
+/// has.
+const REACHING_MAX: u64 = 1 << 20;
 
 /// The socket actionsd listens on, in the window server's folder.
 const SOCKET: &str = "actions-0";
@@ -189,9 +206,8 @@ pub struct Line {
 }
 
 impl Line {
-    /// The command of `complete` if it is one `actions` command with
-    /// literal words, standing alone, and its first argument is not
-    /// `mcp`.
+    /// The command of `complete` if it is one command with literal words,
+    /// standing alone, that may be one to tell of.
     pub fn of(complete: &CompleteCommand) -> Option<Line> {
         let [(list, Sep::Seq)] = complete.items.as_slice() else { return None };
         let pipeline = &list.first;
@@ -203,17 +219,50 @@ impl Line {
             return None;
         }
         let words: Vec<String> = command.words.iter().map(literal).collect::<Option<_>>()?;
-        // actions(1) takes its subcommand from the first argument alone.
-        let told = words.first().is_some_and(|name| name == "actions")
-            && words.get(1).is_none_or(|first| first != "mcp");
+        // These take their subcommand from the first argument alone.
+        let first = words.get(1).map(String::as_str);
+        let told = match words.first()?.as_str() {
+            "actions" => first != Some("mcp"),
+            "bundle" => first == Some("data"),
+            // No app's command is run by a name of the shell's own.
+            name => first.is_some() && !name.contains('/') && builtins::lookup(name).is_none(),
+        };
         told.then_some(Line { command, words })
     }
 
-    /// Whether `command`, which expanded to `fields` and runs the
-    /// program at `path`, is this line's.
-    fn is(&self, command: &SimpleCommand, path: &str, fields: &[String]) -> bool {
-        std::ptr::eq(self.command, command) && path == ACTIONS && fields == self.words
+    /// This line, unless an alias put words in `text`, the line as it was
+    /// typed: any program may have written the startup file that made the
+    /// alias. `options` are those that `text` was read with.
+    pub fn without_alias(self, text: &str, options: &Options) -> Option<Line> {
+        let options = Options { aliases: None, ..options.clone() };
+        let mut plain = Parser::new(text, "".into(), 1, options);
+        let typed = plain.next_command().ok().flatten()?;
+        let same = Line::of(&typed).is_some_and(|line| line.words == self.words);
+        same.then_some(self)
     }
+
+    /// Whether `command`, which expanded to `fields` and runs the
+    /// program at `path`, is this line's, and one to tell of.
+    fn is(&self, command: &SimpleCommand, path: &str, fields: &[String]) -> bool {
+        std::ptr::eq(self.command, command)
+            && fields == self.words
+            && match self.words[0].as_str() {
+                "actions" => path == ACTIONS,
+                "bundle" => path == BUNDLE,
+                name => reaches_data(Path::new(path), name),
+            }
+    }
+}
+
+/// Whether the link at `path` is by the command `name` of an app whose
+/// arguments reach its data.
+fn reaches_data(path: &Path, name: &str) -> bool {
+    let is_link = std::fs::read_link(path).is_ok_and(|target| target == Path::new(BUNDLE));
+    let list = is_link.then(|| std::fs::File::open(path.with_file_name(REACHING)));
+    let Some(Ok(list)) = list else { return false };
+    let mut names = String::new();
+    list.take(REACHING_MAX).read_to_string(&mut names).is_ok()
+        && names.lines().any(|listed| listed == name)
 }
 
 /// The text `word` stands for, if it is that text however the shell is
@@ -400,12 +449,12 @@ mod at_a_terminal;
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use reedline::{Emacs, Vi};
 
     use super::*;
-    use crate::parse::Parser;
 
     fn of(text: &str) -> Option<Vec<String>> {
         let options = Shell::new("test", false).parse_options();
@@ -415,9 +464,11 @@ mod tests {
     }
 
     #[test]
-    fn only_an_actions_command_alone_with_literal_words_is_typed() {
+    fn only_a_command_alone_with_literal_words_is_typed() {
         for (text, words) in [
-            ("actions", &["actions"][..]),
+            ("bundle data mail -- ls -l", &["bundle", "data", "mail", "--", "ls", "-l"][..]),
+            ("mail --export 'a b'", &["mail", "--export", "a b"]),
+            ("actions", &["actions"]),
             ("actions log --app notes", &["actions", "log", "--app", "notes"]),
             ("actions remote on", &["actions", "remote", "on"]),
             ("actions remove 'A client' mcp", &["actions", "remove", "A client", "mcp"]),
@@ -431,6 +482,13 @@ mod tests {
             assert_eq!(of(text).unwrap_or_else(|| panic!("{text}")), words, "{text}");
         }
         for text in [
+            "bundle run mail --export",
+            "bundle $VERB mail",
+            "bundle data mail -- ls | cat",
+            "bundle data mail -- sh < file",
+            "mail",
+            "./mail --export",
+            "mail --export $A",
             "actions mcp",
             "actions 'mcp'",
             "actions mcp --as-plugin search",
@@ -465,6 +523,41 @@ mod tests {
         ] {
             assert_eq!(of(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_line_that_an_alias_put_words_in_is_not_typed() {
+        let mut shell = Shell::new("test", false);
+        for (name, value) in [("ls", "actions call a b"), ("actions", "actions call a")] {
+            shell.aliases.insert(name.into(), value.into());
+        }
+        let line = |text: &str| {
+            let aliases = shell.aliases.clone().into_iter().collect();
+            let options = Options { aliases: Some(Rc::new(aliases)), ..shell.parse_options() };
+            let mut parser = Parser::new(text, "test".into(), 1, options.clone());
+            let command = parser.next_command().ok().flatten()?;
+            let line = Line::of(&command)?;
+            assert!(line.words.len() > 1, "{text} is what it stands for");
+            line.without_alias(text, &options).map(|line| line.words)
+        };
+        for text in ["ls", "ls c", "actions", "actions b"] {
+            assert_eq!(line(text), None, "{text}");
+        }
+        assert_eq!(line("mail --export").unwrap(), ["mail", "--export"]);
+    }
+
+    #[test]
+    fn an_app_s_command_is_told_of_when_bundled_lists_it() {
+        let top = folder("reaching");
+        std::os::unix::fs::symlink(BUNDLE, top.join("mail")).unwrap();
+        std::os::unix::fs::symlink("/system/commands/true", top.join("true")).unwrap();
+        assert!(!reaches_data(&top.join("mail"), "mail"), "there is no list");
+        std::fs::write(top.join(REACHING), "notes\nmail\ntrue\n").unwrap();
+        assert!(reaches_data(&top.join("mail"), "mail"));
+        assert!(!reaches_data(&top.join("true"), "true"), "it leads elsewhere");
+        std::fs::write(top.join(REACHING), "mailer\n").unwrap();
+        assert!(!reaches_data(&top.join("mail"), "mail"));
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     /// The keys of a read in which `events` came one at a time.

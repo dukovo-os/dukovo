@@ -143,8 +143,10 @@ error and starts with no scores.
 	bundle that has the permission to show windows (*desktop*(1)).
 
 *HOME*
-	The folder the scores are kept in: the bundle's own folder,
-	_~/app-data/zappers_.
+	The folder the scores are kept in: the bundle's own folder, which
+	zappers finds at _~/app-data/zappers_. The system keeps it at
+	_/users/.app-data/NUMBER/zappers_, for the person of that number, out
+	of other programs' reach (*radix-files*(7)).
 
 # EXIT STATUS
 

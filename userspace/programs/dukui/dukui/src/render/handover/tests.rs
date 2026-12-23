@@ -154,6 +154,18 @@ fn a_joined_frame_takes_the_newer_base_configure_and_number_and_the_earlier_inpu
 }
 
 #[test]
+fn a_joined_frame_is_told_of_when_either_was_to_be() {
+    for (older_tells, newer_tells) in [(true, false), (false, true), (false, false)] {
+        let mut older = Frame::new((10, 10), 1.0, (0, 1));
+        older.tells = older_tells;
+        let mut newer = Frame::new((10, 10), 1.0, (1, 2));
+        newer.tells = newer_tells;
+        older.join(newer);
+        assert_eq!(older.tells, older_tells || newer_tells);
+    }
+}
+
+#[test]
 fn the_ui_thread_never_waits_and_a_frame_that_finds_one_waiting_joins_it() {
     let event_loop = EventLoop::new().unwrap();
     let handover = Handover::new(event_loop.waker());

@@ -9,14 +9,18 @@
 //! component's and a model's come from one count, and a task's, a
 //! subscription's, a pool's and a group's are each in a range of their own.
 
+use std::any::Any;
 use std::collections::HashMap;
 
-use super::Runtime;
+use super::{Runtime, reach};
 use crate::Text;
+use crate::actions::ActsOn;
+use crate::command::AnyCommand;
 use crate::ids::{Address, InstanceId, ModelId};
 use crate::inspector::record::short;
 use crate::inspector::seen::{Fact, Key, Line, Outline, message};
 use crate::pool::{self, Class, Load};
+use crate::query::Offering;
 use crate::subscription::ErasedSubscription;
 use crate::task::TaskLook;
 
@@ -199,4 +203,91 @@ fn of_pool(load: &Load) -> Vec<Fact> {
     facts.push(Fact::new("running", Text::data(&load.running.to_string())));
     facts.push(Fact::new("queued", Text::data(&load.queued.to_string())));
     facts
+}
+
+/// How the words of a card and the answers of queries read the owners of
+/// commands, whose types the runtime does not know.
+impl Runtime {
+    /// What `to` offers besides its commands, or none when it has ended.
+    pub(crate) fn offering_of(&mut self, to: Address) -> Option<Offering> {
+        match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| component.offering())
+            }
+            Address::Model(model) => self.model(model).map(|model| model.offering()),
+        }
+    }
+
+    /// Calls `look` with the state of the component or model `to`.
+    pub(crate) fn with_owner<R>(
+        &mut self,
+        to: Address,
+        look: impl FnOnce(&dyn Any) -> R,
+    ) -> Option<R> {
+        match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    look(component.as_any())
+                })
+            }
+            Address::Model(model) => {
+                let mut look = Some(look);
+                let mut found = None;
+                self.model(model)?.look(&mut |state| {
+                    found = look.take().map(|look| look(state));
+                });
+                found
+            }
+        }
+    }
+
+    pub(crate) fn describe_of(&mut self, to: Address, command: &dyn AnyCommand) -> Option<Text> {
+        match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.describe(command)
+                })?
+            }
+            Address::Model(model) => self.model(model)?.describe(command),
+        }
+    }
+
+    pub(crate) fn acts_on_of(&mut self, to: Address, command: &dyn AnyCommand, on: &mut ActsOn) {
+        match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.acts_on(command, on);
+                });
+            }
+            Address::Model(model) => {
+                if let Some(model) = self.model(model) {
+                    model.acts_on(command, on);
+                }
+            }
+        }
+    }
+
+    /// The app's own models.
+    pub(crate) fn app_model_addresses(&self) -> Vec<Address> {
+        self.app_models.iter().map(|model| Address::Model(model.id())).collect()
+    }
+
+    /// Every owner of queries and prompts there may be: the app's models,
+    /// the windows' roots with the one used last first, then their parts.
+    pub(crate) fn owners(&self) -> Vec<Address> {
+        let mut owners = self.app_model_addresses();
+        let used = self.used.iter().rev().filter(|root| self.roots.contains_key(root));
+        let mut instances: Vec<InstanceId> = used.copied().collect();
+        let mut roots: Vec<InstanceId> = self.roots.keys().copied().collect();
+        roots.sort_unstable();
+        let mut parts: Vec<InstanceId> = self.instances.keys().copied().collect();
+        parts.sort_unstable();
+        for instance in roots.into_iter().chain(parts) {
+            if !instances.contains(&instance) {
+                instances.push(instance);
+            }
+        }
+        owners.extend(instances.into_iter().map(Address::Instance));
+        owners
+    }
 }

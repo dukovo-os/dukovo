@@ -43,6 +43,13 @@ mod dock;
 mod drag;
 mod effects;
 mod emoji;
+mod guard;
+#[cfg(test)]
+mod guard_list_tests;
+#[cfg(test)]
+mod guard_popup_tests;
+#[cfg(test)]
+mod guard_tests;
 mod input;
 mod inspecting;
 mod keys;
@@ -67,6 +74,9 @@ mod quitting;
 mod saving;
 #[cfg(test)]
 mod scroll_tests;
+mod service;
+#[cfg(test)]
+mod service_tests;
 mod session;
 mod shortcuts;
 mod sizes;
@@ -94,6 +104,7 @@ use dukui_render::geometry::{self, Rect};
 use dukui_render::scene::Scene;
 use dukui_render::tiles::PixelRect;
 
+use self::guard::{By, Guard};
 use crate::access::Politeness;
 use crate::app;
 #[cfg(feature = "testing")]
@@ -107,6 +118,7 @@ use crate::inspector::Switches;
 use crate::inspector::record::{SystemValue, Via};
 use crate::keep::Here;
 use crate::launch::single::Serving;
+use crate::layout::Point;
 use crate::log;
 #[cfg(feature = "testing")]
 use crate::render::Record;
@@ -155,6 +167,10 @@ pub(crate) struct Common<P: Platform> {
     /// How many batches ran a command, by which each window knows whether
     /// one ran since it last asked its commands' states.
     batches: u64,
+    /// Which of them was the last that ran a client's command.
+    client_ran: u64,
+    /// Which was the last that ran a client's `view` command.
+    client_viewed: u64,
     /// A drag that left the window it began in, while windowd carries it
     /// to the app's other windows.
     drag: Option<drag::AppDrag>,
@@ -214,8 +230,11 @@ pub(crate) struct AppHost<P: Platform> {
     session: session::Session,
     /// Once the windows are gone, what the app waits for.
     leaving: Option<quitting::Leaving>,
-    /// What brings the requests of the launches after this one.
+    /// What brings the requests of the launches after this one, and the
+    /// service.
     serving: Option<Serving>,
+    /// The service AI clients use the app through.
+    service: service::Service,
     /// The inspector, while it is open.
     inspecting: Option<inspecting::Inspecting>,
     /// When the hidden windows' views were last read for what they say
@@ -269,6 +288,8 @@ pub(crate) struct WindowHost {
     /// How many of the app's batches had run a command when the window
     /// last asked those states.
     asked: u64,
+    /// What keeps a press from what a client has just put under it.
+    guard: Guard,
     /// What the render thread holds of the lists' layers.
     layering: Layering,
     /// Whether the window's lists draw into layers of their own, which the
@@ -354,6 +375,12 @@ pub(crate) struct WindowHost {
     animated: Option<u64>,
     /// When the earliest input the next frame answers came.
     input: Option<u64>,
+    /// When, on the frames' clock, the person last did something in the
+    /// window: a client's call that would change what it shows waits for
+    /// them (section 43.4).
+    person: Option<u64>,
+    /// How far its frames are, for the answers to clients' calls.
+    shown: service::Shown,
     /// When the window opened, on the app's clock, from which the time a
     /// widget's event carries is counted.
     started: DateTime,
@@ -432,6 +459,7 @@ impl WindowHost {
             view: None,
             states: Rc::default(),
             asked: app.batches,
+            guard: Guard::default(),
             layering: Layering::default(),
             layered: true,
             found: Vec::new(),
@@ -470,6 +498,8 @@ impl WindowHost {
             animation: None,
             animated: None,
             input: None,
+            person: None,
+            shown: service::Shown::default(),
             started,
             open: true,
             #[cfg(feature = "testing")]
@@ -646,10 +676,14 @@ impl WindowHost {
         self.pointer_layer = None;
         self.carry_out_effects(app);
         self.focus_moved(app);
+        self.guard.arrives(None);
     }
 
     fn handle_event<P: Platform>(&mut self, app: &mut Common<P>, event: Event) {
         app.runtime.arrives_by(Via::App);
+        if is_the_person_s(&event) {
+            self.person = Some((app.clock)());
+        }
         match event {
             Event::Configure { size, state, scale, serial, .. } => {
                 self.configured(app, size, state, scale, serial);
@@ -659,6 +693,7 @@ impl WindowHost {
                 self.ask_close(app);
             }
             Event::Key(key) => {
+                self.guard.arrives(Some(By::Key));
                 self.input.get_or_insert(nanos(key.time));
                 if key.pressed {
                     app.runtime.person_input();
@@ -666,6 +701,9 @@ impl WindowHost {
                 self.key(app, &key);
             }
             Event::Pointer(pointer) => {
+                let text_size = self.tree.env().text_size;
+                let at = Point::new(pointer.x / text_size, pointer.y / text_size);
+                self.guard.arrives(Some(By::Press(self.pointer.came_down(at))));
                 self.input.get_or_insert(nanos(pointer.time));
                 if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }) {
                     app.runtime.person_input();
@@ -687,6 +725,7 @@ impl WindowHost {
             }
             Event::Act { request, .. } => {
                 app.runtime.person_input();
+                self.guard.arrives(Some(By::Reader));
                 self.lay_out(app);
                 app.runtime.arrives_by(Via::Reader);
                 if !self.list_act(app, &request) {
@@ -767,6 +806,9 @@ impl WindowHost {
     /// Gives the window tree the environment of the look and the scale.
     fn retheme<P: Platform>(&mut self, app: &mut Common<P>) {
         let translations = Rc::clone(&app.shared.translations);
+        if let Some(name) = app::name_in(&translations) {
+            app.runtime.set_app_name(name);
+        }
         let settings = crate::system::accessibility();
         let mut env = self.env_now(app);
         if let Some(direction) = self.switched(app).and_then(Switches::direction) {
@@ -851,7 +893,8 @@ impl WindowHost {
     /// Shows the views the batch rebuilt, if any, with what they ask
     /// of the window.
     fn show_rebuilt<P: Platform>(&mut self, app: &mut Common<P>) {
-        let ran = mem::replace(&mut self.asked, app.batches) != app.batches;
+        let had = mem::replace(&mut self.asked, app.batches);
+        let ran = had != app.batches;
         self.propose_shortcuts(app);
         // The speakers and the haptic actuators play these from Phases 32
         // and 31; until then a test is the only one that reads them.
@@ -870,7 +913,12 @@ impl WindowHost {
             let words = self.tree.env().text(&text);
             self.tree.say(words, Politeness::Polite);
         }
-        let dock_changed = self.take_bar(app) | self.take_chooser(app);
+        let by_client = app.client_ran > had;
+        let bar_changed = self.take_bar(app);
+        if bar_changed && by_client {
+            self.guard.bar_changed((app.clock)());
+        }
+        let dock_changed = bar_changed | self.take_chooser(app);
         let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {
             return;
@@ -881,6 +929,13 @@ impl WindowHost {
             && same_states(&self.ask_states(app, &view), &self.states)
         {
             return;
+        }
+        if taken.is_some()
+            && by_client
+            && let Some(view) = &self.view
+        {
+            let views = app.client_viewed > had;
+            self.guard.changed(&self.tree, view, views, (app.clock)());
         }
         let Some(shown) = taken.or_else(|| self.app_view()) else { return };
         let view = self.stacked(app, &shown, true);
@@ -985,6 +1040,9 @@ impl WindowHost {
         }
         // A page's controls take the focus once they are laid out.
         self.focus_pages();
+        if let Some(view) = &self.view {
+            self.guard.laid_out(&self.tree, view);
+        }
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -1082,6 +1140,7 @@ impl WindowHost {
         frame.configure = self.configure.take();
         frame.input = self.input.take();
         frame.serial = self.layering.frame();
+        frame.tells = self.shown.handed(frame.serial);
         #[cfg(test)]
         if let Some(handed) = &mut self.handed {
             handed.push((self.id, frame.clone()));
@@ -1139,6 +1198,7 @@ impl WindowHost {
                     self.scroll_wants(app, layer);
                 }
             }
+            Report::Drawn(_, frame) => self.shown.drawn = self.shown.drawn.max(frame),
             Report::Failed(_, why) => {
                 log::info(format_args!("the window's frame could not be drawn: {why}"));
             }
@@ -1430,6 +1490,16 @@ impl WindowHost {
     /// finished being built, on the frames' clock.
     pub(crate) fn last_built(&self) -> Option<(u64, u64)> {
         self.last_frame.as_ref().map(|(_, built)| *built)
+    }
+}
+
+/// Whether `event` is the person's own use of a window. A key that comes up
+/// is the end of one that went down there, or elsewhere.
+fn is_the_person_s(event: &Event) -> bool {
+    match event {
+        Event::Key(key) => key.pressed,
+        Event::Pointer(_) | Event::Act { .. } | Event::TextInput { .. } => true,
+        _ => false,
     }
 }
 

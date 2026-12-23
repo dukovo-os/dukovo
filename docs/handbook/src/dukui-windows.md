@@ -9,6 +9,12 @@ An app is one process. A second launch hands its files and links to the
 one that runs (see [Files in DukUI apps](dukui-files.md)), and all the
 windows share the app's models.
 
+The app may run with no window. The system starts it so for an AI client
+whose command needs none, and it opens its first window when the person
+opens the app, or behind the one in front when a client calls a command or
+a query of the window's component. So set up in a model, not in a window,
+what a model's commands need.
+
 ## Windows
 
 `App::window` names the kind of window the app opens, `.preferences` the

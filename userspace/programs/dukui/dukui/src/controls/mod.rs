@@ -74,6 +74,7 @@ pub use canvas::{
     Canvas, CanvasCx, CanvasNode, CursorShape, Gesture, canvas, double_tap_at, pen_gesture,
 };
 pub use card::{Card, StatusPage, card, status_page};
+pub(crate) use choice::list::Row as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
 pub(crate) use field::draft_field;

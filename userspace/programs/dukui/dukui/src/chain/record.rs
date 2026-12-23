@@ -137,6 +137,8 @@ pub(crate) struct Seen {
     pub(crate) apart: Vec<&'static str>,
     /// What each command's own work used, by its ID.
     pub(crate) own: BTreeMap<&'static str, BTreeSet<&'static str>>,
+    /// The commands for which `acts_on` named nothing as they ran.
+    pub(crate) bare: BTreeSet<&'static str>,
     /// What the app's code leaves undeclared, each in a sentence.
     pub(crate) faults: Vec<String>,
 }
@@ -150,6 +152,12 @@ impl Chain {
     /// Records that the chain ran the command `id`.
     pub(crate) fn note_command(&self, id: &'static str) {
         self.seen().commands.push(id);
+    }
+
+    /// Records that `acts_on` named nothing for the command `id`, which
+    /// the chain is about to run.
+    pub(crate) fn note_bare(&self, id: &'static str) {
+        self.seen().bare.insert(id);
     }
 
     /// Records that the chain reached the command `id` of `terms`, which is
@@ -243,7 +251,7 @@ impl Chain {
     }
 
     /// Records that the chain asked for `dialog`, which stayed closed.
-    pub(crate) fn note_canceled(&self, dialog: DialogKind) {
+    pub(super) fn record_canceled(&self, dialog: DialogKind) {
         self.seen().canceled.push(dialog);
     }
 }
@@ -259,7 +267,7 @@ impl Chain {
 
     pub(crate) fn note_use(&self, _work: WorkOf, _identifier: &'static str) {}
 
-    pub(crate) fn note_canceled(&self, _dialog: DialogKind) {}
+    pub(super) fn record_canceled(&self, _dialog: DialogKind) {}
 }
 
 #[cfg(feature = "testing")]

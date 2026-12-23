@@ -23,6 +23,7 @@ use dukui_actions_protocol::{By as MarkBy, Call, End, FromApp, Go, Mark, Piece, 
 use serde_json::{Value, json};
 use sysapi::dir::Dir;
 use sysapi::lineage::{LoginKind, Process};
+use sysapi::poll::{self, PollFd};
 use window_protocols::consent::{Answer, object};
 
 use super::*;
@@ -47,6 +48,7 @@ const PTS: u64 = 7;
 
 const ACTIONS: FileId = FileId { mount: 1, file: 10 };
 const NUKESH: FileId = FileId { mount: 1, file: 11 };
+const BUNDLE: FileId = FileId { mount: 1, file: 13 };
 const OTHER: FileId = FileId { mount: 9, file: 12 };
 
 const APP: &str = "org.example.notes";
@@ -83,6 +85,16 @@ fn process(number: u64, path: &str, file: FileId) -> Process {
 fn agent(agent: u64) -> Lineage {
     let mut lineage = typed(agent + 1000);
     lineage.processes.insert(1, process(agent, "/home/ada/agent", OTHER));
+    lineage
+}
+
+/// The process of `bundle` that asks for a run.
+const BUNDLES: u64 = 400;
+
+/// `actions`, run by `bundle`, which the program `agent` ran.
+fn bundled_by(program: u64) -> Lineage {
+    let mut lineage = agent(program);
+    lineage.processes.insert(1, process(BUNDLES, "/system/commands/bundle", BUNDLE));
     lineage
 }
 
@@ -161,7 +173,7 @@ impl FakeDesktop {
     /// Answers the registry and the roundtrip that [`Desktop::new`] waits
     /// for.
     fn greeted(stream: UnixStream) -> FakeDesktop {
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        stream.set_nonblocking(true).unwrap();
         let mut desktop = FakeDesktop {
             stream,
             read: Vec::new(),
@@ -172,6 +184,8 @@ impl FakeDesktop {
         };
         let callback = loop {
             let request = desktop.next().unwrap_or_else(|| {
+                let mut waits = [PollFd::new(desktop.stream.as_fd(), libc::POLLIN)];
+                poll::poll(&mut waits, Some(PATIENCE)).unwrap();
                 assert!(desktop.receive(), "the service sends nothing");
                 desktop.next().expect("a whole request")
             });
@@ -189,7 +203,6 @@ impl FakeDesktop {
         global.extend(1_u32.to_ne_bytes());
         desktop.event(desktop.registry, 0, &global);
         desktop.words(callback, 0, &[0]);
-        desktop.stream.set_nonblocking(true).unwrap();
         desktop
     }
 
@@ -291,6 +304,8 @@ struct FakeBundled {
     /// Its line of the answer to `apps`.
     listed: String,
     app: Option<FakeApp>,
+    /// The runs it was told to let go on.
+    allowed: Vec<String>,
 }
 
 impl FakeBundled {
@@ -302,6 +317,12 @@ impl FakeBundled {
                 (&self.stream).write_all(answer.as_bytes()).unwrap();
             } else if line.starts_with("run-of\t") {
                 (&self.stream).write_all(b"error no app\n").unwrap();
+            } else if line.starts_with("asked\t") {
+                let answer = format!("wants\t{APP}\tK\t{BUNDLES}\tread\t/users/ada\tls\t-l\n");
+                (&self.stream).write_all(answer.as_bytes()).unwrap();
+            } else if let Some(run) = line.strip_prefix("allow\t") {
+                self.allowed.push(run.into());
+                (&self.stream).write_all(b"ok allowed\n").unwrap();
             } else {
                 assert_eq!(line, format!("reach\t{APP}"));
                 let (ours, theirs) = UnixStream::pair().unwrap();
@@ -426,6 +447,7 @@ impl World {
             account: ME,
             account_name: "ada".into(),
             actions: ACTIONS,
+            bundle: BUNDLE,
             shell: NUKESH,
             terminal: consent::App { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
@@ -443,7 +465,13 @@ impl World {
         let mut outside = Outside::new(broker, given, KERNEL).unwrap();
         // As serve() begins.
         outside.bundled.ask(Ask::Apps).unwrap();
-        let bundled = FakeBundled { stream: far_bundled, read: Vec::new(), listed, app: None };
+        let bundled = FakeBundled {
+            stream: far_bundled,
+            read: Vec::new(),
+            listed,
+            app: None,
+            allowed: Vec::new(),
+        };
         World { outside, desktop: greeting.join().unwrap(), bundled, path, folder }
     }
 
@@ -588,6 +616,33 @@ fn an_app_is_reached_through_bundled_and_its_answer_goes_to_the_client() {
     world.bundled.app.as_mut().unwrap().says(&ended);
     let answer = world.answer(&mut client, id);
     assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("done"), "{answer}");
+}
+
+#[test]
+fn a_run_that_reaches_data_goes_on_once_bundled_has_the_persons_yes() {
+    let mut world = World::new("data");
+    let mut asks = world.connects(bundled_by(310));
+    asks.says("data 4");
+    world.until("the card", |world| (!world.desktop.cards.is_empty()).then_some(()));
+    assert!(matches!(world.desktop.cards[0].1.asks, consent::Asks::Data(_)));
+    assert!(world.bundled.allowed.is_empty());
+    world.desktop.person_allows();
+    let answer = world.line(&mut asks);
+    assert_eq!(answer, json!({"say": "end"}));
+    assert_eq!(world.bundled.allowed, ["4"]);
+
+    // Whoever asks next is gone before the person answers.
+    let mut asks = world.connects(bundled_by(310));
+    asks.says("data 5");
+    world.until("the card", |world| (!world.desktop.cards.is_empty()).then_some(()));
+    drop(asks);
+    world.until("the service to notice", |world| world.outside.clients.is_empty().then_some(()));
+    world.desktop.person_allows();
+    for _ in 0..3 {
+        world.step();
+        world.bundled.pump();
+    }
+    assert_eq!(world.bundled.allowed, ["4"]);
 }
 
 #[test]

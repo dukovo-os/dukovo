@@ -12,12 +12,12 @@
 //! client's or a page's chain whose first command did not declare that
 //! identifier or is `local`, and, in a chain of `Origin::App` that met a
 //! mark, asks the runtime on the UI thread, which holds the marks and the
-//! card that asks about them (section 8.4). Only a chain of `Origin::App`
-//! meets marks: a client's or a page's chain is held to its first
-//! command's `uses` alone (sections 8.4 and 42.3). Until that card comes
-//! (PR 23b), a mark that would need it refuses, as DukUI's own sending
-//! calls do. Outside a task of a running app there is no chain to charge,
-//! so nothing may be sent.
+//! card that asks about them (section 8.4): the task waits for the person's
+//! answer, and a no, or nobody to show the card, refuses the send. Only a
+//! chain of `Origin::App` meets marks: a client's or a page's chain is held
+//! to its first command's `uses` alone (sections 8.4 and 42.3). Outside a
+//! task of a running app there is no chain to charge, so nothing may be
+//! sent.
 //!
 //! "Local" is decided from the address as written, with no lookup: a
 //! literal loopback, link-local, private or unique-local address, and
@@ -73,7 +73,9 @@ impl std::error::Error for OutboundError {}
 /// subscription makes.
 ///
 /// Only a chain of `Origin::App` meets marks; a client's or a page's chain
-/// is held to its first command's `uses` alone.
+/// is held to its first command's `uses` alone. A chain that met one waits
+/// here for the person, who may take minutes to answer: ask before opening
+/// what times out.
 ///
 /// # Errors
 ///
@@ -117,6 +119,7 @@ pub(crate) async fn may_use(
             work.id,
             chain.first()
         ));
+        chain.note_refused(work.id, refusal);
         return Err(refusal);
     }
     // Work that outlives its app has no one left to answer for it.

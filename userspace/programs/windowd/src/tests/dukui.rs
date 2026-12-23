@@ -33,9 +33,11 @@ use input::abi::{
 };
 use window_frame::Look;
 use window_frame::theme::Scheme as FrameScheme;
+use window_protocols::client::ConsentTold;
 use window_test::{KINDS, ReaderTold};
 
 use super::clipboard::app as reader_kind;
+use super::consent::Actionsd;
 use super::desks::{SUPER_CTRL, chord};
 use super::dialogs::dimmed;
 use super::glass::dress;
@@ -1039,6 +1041,28 @@ fn an_app_with_no_window_left_that_says_done_lets_the_sign_out_go_on() {
     let now = world.now();
     world.desktop.sign_out_step(now);
     assert_eq!(world.desktop.take_says(), [Says::SignOutReady]);
+}
+
+#[test]
+fn an_app_asks_for_the_service_and_names_its_window_by_its_surface() {
+    let (mut world, app, window) = with_window();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let surface = ask(&mut world, &app, move |pump| {
+        pump.platform.wants_service();
+        pump.platform.surface(window)
+    });
+    assert_eq!(actionsd.told(&mut world), [ConsentTold::AppWants(0)]);
+    actionsd.consent.client(1, "Assistant", "changing Notes").unwrap();
+    actionsd.consent.acts(1, 0, surface.unwrap()).unwrap();
+    actionsd.catches_up(&mut world);
+    world.settle();
+    assert_eq!(world.desktop.title_marks().len(), 1);
+    let closed = ask(&mut world, &app, move |pump| {
+        pump.platform.close(window);
+        pump.platform.surface(window)
+    });
+    assert_eq!(closed, None);
 }
 
 #[test]

@@ -552,6 +552,9 @@ impl Window {
         if !sampled.wants.is_empty() {
             tell(Report::Wants(self.id, sampled.wants));
         }
+        if frame.is_some_and(|frame| frame.tells) {
+            tell(Report::Drawn(self.id, self.taken));
+        }
         Ok(())
     }
 

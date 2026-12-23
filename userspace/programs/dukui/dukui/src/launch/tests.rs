@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use sysapi::net::FDS_MAX;
 
-use super::single::{self, HandedOver, Joined, Serving};
-use super::{Request, opened};
+use super::single::{self, HandedOver, Joined, Serving, Whose};
+use super::{Request, is_for_client, opened};
+use crate::FileRef;
 use crate::opened::Opened;
-use crate::{FileRef, Origin};
 
 const APP: &str = "org.example.notes";
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -115,7 +115,7 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
                 .into_iter(),
         ),
         token: Some("a1".into()),
-        by: Origin::Person,
+        ..Request::default()
     };
     let launch = folder.launch(request.clone());
     let handed = next(&app);
@@ -126,6 +126,21 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
     assert!(!launch.is_finished(), "the launch waits until the app took its request");
     handed.taken();
     assert!(matches!(launch.join().unwrap().unwrap(), Joined::HandedOver));
+}
+
+#[test]
+fn a_launch_for_a_client_is_handed_over_as_one() {
+    assert!(is_for_client(Some("client".as_ref())));
+    for not in [None, Some("".as_ref()), Some("person".as_ref())] {
+        assert!(!is_for_client(not), "{not:?}");
+    }
+    let folder = Folder::new();
+    let app = folder.app();
+    for quiet in [true, false] {
+        let launch = folder.launch(Request { quiet, ..Request::default() });
+        assert_eq!(next(&app).taken().quiet, quiet);
+        launch.join().unwrap().unwrap();
+    }
 }
 
 #[test]
@@ -238,10 +253,12 @@ fn a_name_that_is_no_text_is_handed_over_as_it_is() {
 }
 
 #[test]
-fn an_app_takes_requests_of_its_user_and_of_the_system_alone() {
-    assert!(single::may_ask(1000, 1000));
-    assert!(single::may_ask(0, 1000));
-    assert!(!single::may_ask(1001, 1000));
+fn the_app_s_user_launches_it_and_the_system_alone_brings_the_service() {
+    assert_eq!(single::who(1000, 1000), Some(Whose::Launch));
+    assert_eq!(single::who(0, 1000), Some(Whose::Service));
+    assert_eq!(single::who(1001, 1000), None);
+    // A program that root runs is launched by root, and has no service.
+    assert_eq!(single::who(0, 0), Some(Whose::Launch));
 }
 
 #[test]

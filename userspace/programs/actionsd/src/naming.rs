@@ -18,7 +18,9 @@
 //! The report begins with the program `actions`, which is the only one the
 //! service takes a connection from. Its parent is the client. No program
 //! is passed over: `env` and `nice` become what they run, and a shell that
-//! runs a script is what the client is.
+//! runs a script is what the client is. One stands between for a run that
+//! reaches an app's data: `bundle` asks for it through `actions`, and is
+//! the program the report is read from.
 //!
 //! [`name`] is a function of what it is given and nothing else, so each
 //! way to be taken for someone else is a report in its tests. What it does
@@ -43,8 +45,9 @@ const PLUGIN_NAME_MAX: usize = 64;
 /// What the service knows when a client connects.
 #[derive(Clone, Copy, Debug)]
 pub struct Facts<'a> {
-    /// The file of `actions` in the sealed image.
-    pub actions: FileId,
+    /// The file in the sealed image of the command that the client ran:
+    /// `actions`, or `bundle`.
+    pub command: FileId,
     /// The file of `nukesh` in the sealed image.
     pub shell: FileId,
     /// The account the service answers for.
@@ -107,8 +110,8 @@ pub enum Unnamed {
 /// Why a client is refused before it says anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// It is another program than `actions`.
-    NotActions,
+    /// It is another program than the command every client runs.
+    NotCommand,
     /// It runs as another account.
     OtherAccount,
     /// Nothing the system started answers for it.
@@ -121,7 +124,7 @@ pub enum Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Refused::NotActions => "Connect through the command `actions mcp`.",
+            Refused::NotCommand => "Connect through the command `actions mcp`.",
             Refused::OtherAccount => "This desktop is another account's.",
             Refused::NoOwner => {
                 "actionsd cannot tell who this client is. Run it from an app or a terminal window, \
@@ -140,10 +143,10 @@ impl fmt::Display for Refused {
 pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
     let refused = |why| Err(Unnamed::Refused(why));
     let Some((command, above)) = lineage.processes.split_first() else {
-        return refused(Refused::NotActions);
+        return refused(Refused::NotCommand);
     };
-    if command.file != Some(facts.actions) {
-        return refused(Refused::NotActions);
+    if command.file != Some(facts.command) {
+        return refused(Refused::NotCommand);
     }
     let Some(client) = above.first() else { return refused(Refused::NoOwner) };
     if command.user != facts.account || client.user != facts.account {

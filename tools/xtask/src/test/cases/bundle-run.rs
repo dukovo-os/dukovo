@@ -4,10 +4,11 @@
 //! Bundles run in a sandbox of their own (ADR 0225). Alice
 //! signs in, as the owner, and installs two bundles of her own. The first
 //! asks for no permission; its command is a script that runs in its
-//! sandbox: its home is its data folder, which it may change; it sees
-//! only its own folders of alice's home, not her files; it cannot change
-//! the system's settings; and it holds no network capability, so it
-//! cannot make a socket (netgrant none). authd starts it, beside the run
+//! sandbox: its home is its data folder, which it may change and her
+//! other programs do not reach (ADR 1099); it sees only its own folders of
+//! alice's home, not her files; it cannot change the system's settings;
+//! and it holds no network capability, so it cannot make a socket
+//! (netgrant none). authd starts it, beside the run
 //! that asked (ADR 1098), and it is a job of her shell's all the same: it
 //! takes a pipe, Ctrl+Z stops it, *fg* and its next line go on, its exit
 //! status is the command's, and Ctrl+C ends it. A signal sent to the
@@ -26,6 +27,7 @@
 //! removes its command. The power button ends it.
 
 use super::super::*;
+use super::help_session::as_root;
 
 /// The test.
 pub const CASE: Case = Case {
@@ -50,10 +52,10 @@ pub const CASE: Case = Case {
 /// holds, then runs netgrant, which it carries, to check that it holds no
 /// network capability. As `offline pass` it passes its input on in
 /// capitals, as `offline wait` it waits for a line, and as `offline told` it
-/// notes in its data folder that it runs, and says which signal ends it.
+/// says that it runs, and which signal ends it.
 const OFFLINE: &str = "#!/bin/sh\\ncase $1 in pass) exec tr a-z A-Z;; wait) echo waits; read line; \
                        echo heard $line; exit 7;; told) for s in HUP TERM; do trap \"echo told \
-                       $s; exit 5\" $s; done; touch $HOME/runs; while :; do sleep 1; done;; \
+                       $s; exit 5\" $s; done; echo runs; while :; do sleep 1; done;; \
                        esac\\necho home $HOME\\nls /users/alice\\ncat /users/alice/secret.txt\\n\
                        echo secret $?\\ntouch $HOME/kept\\necho data $?\\ntouch /system/settings/x\\n\
                        echo settings $?\\nexec $(dirname $0)/netgrant none\\n";
@@ -93,14 +95,21 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "netgrant: every check passed",
         "status 0",
     ])?;
-    // Its data stays in alice's app-data; its command is on her PATH.
+    // Its data is out of alice's home, where she has no folder for it and
+    // an administrator finds it (ADR 1099); its command is on her PATH.
+    // The pane is locked again, for the password that is asked for later.
     answer_prompt(
         vm,
         "$",
-        "clear; ls app-data/offline; command -v offline; readlink \
-         applications/commands/offline",
+        &format!(
+            "clear; ls app-data /users/.app-data 2>&1 | cut -d: -f3; {}; elevate -k; command -v \
+             offline; readlink applications/commands/offline",
+            as_root("ls /users/.app-data/1000/offline")
+        ),
     )?;
     vm.expect_screen(&[
+        "No such file or directory",
+        "Permission denied",
         "kept",
         "/users/alice/applications/commands/offline",
         "/system/commands/bundle",
@@ -204,8 +213,8 @@ fn is_a_job(vm: &mut Vm) -> Result<(), String> {
         ("kill -9 $!", "told HUP", "status 137"),
     ] {
         let run = format!(
-            "clear; offline told & until [ -e app-data/offline/runs ]; do sleep 1; done; rm \
-             app-data/offline/runs; {ends}; wait $!; echo \"status $?\"; sleep 2; echo \"left \
+            "clear; offline told > told.txt & until grep -qs runs told.txt; do sleep 1; done; \
+             {ends}; wait $!; echo \"status $?\"; sleep 2; cat told.txt; rm told.txt; echo \"left \
              $(pgrep -f run-started | wc -l)\""
         );
         answer_prompt(vm, "$", &run)?;

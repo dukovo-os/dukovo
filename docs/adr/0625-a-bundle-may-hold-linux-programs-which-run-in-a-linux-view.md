@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0625. A bundle may hold Linux programs, which run in a Linux view
 
-- Status: Accepted
+- Status: Accepted; an app's
+  data is out of the home, and bundled hands it to each run, since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
 - Date: 2026-11-27
 
 ## Context

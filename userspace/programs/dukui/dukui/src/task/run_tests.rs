@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::thread::{self, ThreadId};
 
+use dukui_actions_protocol::Client;
 use futures_core::Stream;
 
 use super::shared::MOST_UNTAKEN;
+use crate::chain::Chain;
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
@@ -332,6 +334,47 @@ fn latest_runs_after_the_running_one_and_replaces_the_one_waiting() {
     );
 }
 
+/// Runs `command` as a client's call begins with it, and returns the
+/// call's chain.
+fn call(runtime: &mut Runtime, jobs: &Shared<Jobs>, command: JobCommand) -> Arc<Chain> {
+    let client = Client { number: 1, name: "Terminal".into() };
+    let chain = Arc::new(Chain::called(runtime.client_call(client, 1), &command));
+    runtime.run_batch_with(|runtime, _| {
+        runtime.run_call(Address::Model(jobs.id()), Box::new(command), &chain, None);
+        true
+    });
+    chain
+}
+
+#[test]
+fn a_call_that_is_given_up_ends_its_tasks_and_tells_their_owners() {
+    let (mut runtime, jobs) = jobs();
+    let chain = call(&mut runtime, &jobs, JobCommand::Search(1));
+    assert!(runtime.goes_on(&chain));
+    runtime.give_up_call(&chain);
+    runtime.settle();
+    assert!(!runtime.goes_on(&chain));
+    assert_eq!(
+        take_trace(),
+        ["Search(1) from Client(\"Terminal\")", "Ended(CallerCanceled) from Client(\"Terminal\")"]
+    );
+}
+
+#[test]
+fn a_call_that_is_given_up_leaves_its_latest_write_to_finish() {
+    let (mut runtime, jobs) = jobs();
+    let chain = call(&mut runtime, &jobs, JobCommand::Save(1));
+    runtime.give_up_call(&chain);
+    runtime.run_until_idle();
+    assert_eq!(runtime.tasks_left(), 1);
+    jobs.get().gate.open();
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        ["Save(1) from Client(\"Terminal\")", "Saved(1) from Client(\"Terminal\")"]
+    );
+}
+
 #[test]
 fn progress_reaches_its_owner_before_the_result() {
     let (mut runtime, jobs) = jobs();
@@ -620,8 +663,8 @@ fn outbound_in_the_app_s_own_chain_asks_about_the_marks_it_met() {
     // A client's change marks the model...
     runtime.send(to, Box::new(JobCommand::PutBack(1)), Origin::client("Terminal"));
     runtime.run_until_idle();
-    // ...so the app's own send from it waits on the marks' card, which
-    // refuses until it exists, and lets it go once allowed.
+    // ...so the app's own send from it is asked about on the marks' card,
+    // which a test answers with a no until it says otherwise.
     runtime.send(to, Box::new(JobCommand::Reach("https://example.org/")), Origin::App);
     runtime.settle();
     runtime.set_consent(|_| true);

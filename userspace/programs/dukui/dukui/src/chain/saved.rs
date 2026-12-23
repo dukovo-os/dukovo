@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 use toml::Value;
 
 use super::terms::guarded_uses;
-use super::{Mark, add_mark};
+use super::{Mark, Number, add_mark};
 use crate::{DateTime, Origin, Url};
 
 /// Whom the marks name that no one can tell: those on a stored file that
 /// another program wrote, and one that cannot be read.
-const ANOTHER_PROGRAM: &str = "Another program";
+pub(super) const ANOTHER_PROGRAM: &str = "Another program";
 
 impl Mark {
     /// Whether no one can tell who made the change.
@@ -51,6 +51,9 @@ pub(crate) struct SavedMark {
     key: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     allowed: Vec<String>,
+    /// Its number. A file of an earlier version of DukUI's has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
 }
 
 /// The identifiers of `names` that this build knows.
@@ -77,7 +80,13 @@ impl SavedMark {
             command: mark.command.clone().into_owned(),
             key: key.map(str::to_owned),
             allowed: texts(&mark.allowed),
+            number: mark.known_by(),
         }
+    }
+
+    /// Whether the file has a number for it.
+    pub(crate) fn has_number(&self) -> bool {
+        self.number.is_some()
     }
 
     /// The mark of a change to what the file `name` holds that no one can
@@ -108,6 +117,7 @@ impl SavedMark {
             at: self.at.unwrap_or(DateTime::UNIX_EPOCH),
             command: Cow::Owned(self.command),
             allowed: known(&self.allowed),
+            number: self.number.map(Number::kept),
         };
         (self.key, mark)
     }

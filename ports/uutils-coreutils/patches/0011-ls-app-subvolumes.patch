@@ -7,8 +7,8 @@ changes what GNU's ls prints into a pipe unless it is asked for:
 
 - `--app`: in the long listing, a column with the app each file belongs
   to and how: sealed inside an installed bundle, not sealed inside one
-  that is not, data in its app-data folder, temp in its /tmp folder, or
-  `-`. The app's folder is named by its short name (ADR 0930) or, where
+  that is not, data in the folder it keeps its data in (ADR 1099), temp
+  in its /tmp folder, or `-`. The app's folder is named by its short name (ADR 0930) or, where
   it was not moved, by its ID; a link of root's that bundled left at an
   ID is followed to the folder. The app's name comes only from a sealed
   bundle's manifest, made safe to show; otherwise it is the folder's.
@@ -54,7 +54,7 @@ diff --git a/src/uu/ls/src/apps.rs b/src/uu/ls/src/apps.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/uu/ls/src/apps.rs
-@@ -0,0 +1,670 @@
+@@ -0,0 +1,711 @@
 +// This file is part of the uutils coreutils package.
 +//
 +// For the full copyright and license information, please view the LICENSE
@@ -71,8 +71,12 @@ new file mode 100644
 +//! - **not sealed**: inside such a folder but writable or not root's, as
 +//!   one unpacked by hand or changed since; the bundle runtime will not
 +//!   start it (ADR 0225);
-+//! - **data**: in an app's data folder, `app-data/FOLDER` in a person's
-+//!   home, which only that app changes;
++//! - **data**: in an app's data folder, `/users/.app-data/NUMBER/FOLDER`
++//!   for the person of that number, or in the copies of it beside, in
++//!   `.snapshots`, out of the person's other programs' reach (ADR 1099):
++//!   an administrator sees it. The app itself finds it at
++//!   `app-data/FOLDER` in the person's home, where the data of a system
++//!   that has not moved it is;
 +//! - **temp**: in an app's own `/tmp`, which the system keeps for each
 +//!   person at `/system/live/bundled/tmp/NUMBER/FOLDER`, out of the
 +//!   person's other programs' reach (ADR 1098): an administrator sees it.
@@ -177,6 +181,14 @@ new file mode 100644
 +            if let Some(app) = temp_folder(folder) {
 +                let home = self.home_of_owner(&Path::new(TEMP).join(number).join(folder));
 +                return Some(App::new(self.name_of(app, home.as_deref()), Kind::Temp));
++            }
++        }
++
++        // What an app keeps for a person, or a copy of it.
++        if let ["users", ".app-data", number, kept @ ..] = parts.as_slice() {
++            if let Some((app, at)) = kept_folder(kept) {
++                let home = self.home_of_owner(&Path::new(KEPT).join(number).join(at));
++                return Some(App::new(self.name_of(app, home.as_deref()), Kind::Data));
 +            }
 +        }
 +
@@ -331,6 +343,19 @@ new file mode 100644
 +    let app = of_a_run(".keyring-").or_else(|| of_a_run(".display-"));
 +    let app = app.unwrap_or(folder);
 +    is_app_folder(app).then_some(app)
++}
++
++/// Where bundled(8) keeps what apps keep for people, a folder for each
++/// person, named by their number.
++const KEPT: &str = "/users/.app-data";
++
++/// The folder name of the app that `parts`, the names of a path in a
++/// person's folder in [`KEPT`], is of the data of, and the app's folder
++/// there: `FOLDER`, or `.snapshots/FOLDER`, the copies its versions left.
++fn kept_folder<'a>(parts: &[&'a str]) -> Option<(&'a str, PathBuf)> {
++    let above = usize::from(parts.first() == Some(&".snapshots"));
++    let app = parts.get(above).copied().filter(|f| is_app_folder(f))?;
++    Some((app, parts[..=above].iter().collect()))
 +}
 +
 +/// The folder `parts` names, from `/`.
@@ -696,6 +721,22 @@ new file mode 100644
 +        assert_eq!(temp_folder(""), None);
 +        assert_eq!(temp_folder("linux"), None);
 +        assert_eq!(temp_folder(".linux-412"), None);
++    }
++
++    #[test]
++    fn what_an_app_keeps_is_told_with_its_copies() {
++        let kept = |parts: &[&str]| {
++            let found = kept_folder(parts);
++            found.map(|(app, at)| (app.to_string(), at.display().to_string()))
++        };
++        let notes = |at: &str| Some(("notes".to_string(), at.to_string()));
++        assert_eq!(kept(&["notes"]), notes("notes"));
++        assert_eq!(kept(&["notes", "a", "b"]), notes("notes"));
++        let copy = [".snapshots", "notes", "1.0", "a"];
++        assert_eq!(kept(&copy), notes(".snapshots/notes"));
++        for parts in [&[][..], &[".snapshots"], &[".set-aside", "notes"], &["linux"]] {
++            assert_eq!(kept(parts), None, "{parts:?}");
++        }
 +    }
 +
 +    #[test]

@@ -366,10 +366,39 @@ show windows at all is the permission *display*, below), and *plugins*
 *arguments_reach_data* = *true* | *false*
 	Whether the arguments one of its programs is run with can make it run
 	code, or show or change what is in the bundle's data folder, as an
-	interpreter's or an export command's can; *false* unless given. Any
-	program of a person's may run a bundle's command, so one that says
-	*true* tells the system that running it with arguments is a way to its
-	data. From manifest version 2.
+	interpreter's or an export command's can; *false* unless given. From
+	manifest version 2.
+
+	Any program of a person's may run a bundle's command, so with *true* a
+	program that runs one with arguments has the person asked on a card,
+	which shows the arguments (*bundle*(1), APPS' DATA). The yes holds for
+	that program and this bundle until the program ends. The desktop's
+	launcher, a line the person typed at *nukesh*(1)'s prompt, and root need
+	no card. It is for apps that run in a sandbox: a command that runs with
+	the person's own access is given no data folder.
+
+	The card is for arguments and nothing else. A bundle whose program
+	shows what it keeps, or runs code, without an argument, at what it reads
+	on its standard input, does so for every program of the person's,
+	whatever this says.
+
+	The review of a catalog checks, for each program that runs in the
+	sandbox:
+
+	. that no argument of a bundle without *true* has it print, copy out,
+	  bring in, change or delete what it keeps, or takes such a file by its
+	  path;
+	. that none has it run code: a script, an expression, an add-on or a
+	  setting that names a program, or a port or socket that another program
+	  steers it by;
+	. that a file or an address it is given to open, as the desktop does,
+	  shows in its window and gives the program that ran it nothing back;
+	. that with no arguments, and with anything on its standard input, it
+	  does none of this, as no card is shown for that. A bundle that does
+	  is changed before it is listed.
+
+	*true* costs the person a card and nothing else, so one in doubt says
+	*true*.
 
 *provides* = [ { *socket* | *interface*, *to* } ]
 	The sockets and interfaces it offers, each a socket by name or an

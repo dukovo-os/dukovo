@@ -1,0 +1,105 @@
+format = 1
+prefix = "shelf"
+owner = "component"
+
+[commands.lend]
+description = "Lends a book."
+args = [{ name = "book", type = "book-id" }, { name = "to", type = "string" }]
+
+[commands.remove]
+flags = ["destructive", "confirm"]
+description = "Removes books."
+args = [{ name = "books", type = "keys", of = "book-id" }]
+card-leaves-out = ["books"]
+
+[commands.set-mood]
+description = "Sets the mood."
+args = [{ name = "mood", type = "mood" }]
+
+[commands.due]
+description = "Sets the day."
+args = [{ name = "day", type = "date" }]
+
+[commands.rate]
+description = "Rates a book."
+args = [{ name = "book", type = "book-id" }, { name = "stars", type = "u32" }]
+
+[commands.shelve]
+description = "Puts a book in a row."
+args = [{ name = "row", type = "row-id" }]
+card-leaves-out = ["row"]
+
+[commands.note]
+description = "Keeps a note."
+args = [{ name = "words", type = "option", of = "string" }, { name = "loud", type = "bool" }]
+card-leaves-out = ["words", "loud"]
+
+[commands.ask]
+description = "Asks a friend for a book."
+args = [{ name = "mood", type = "mood" }, { name = "to", type = "string" }, { name = "day", type = "date" }, { name = "loud", type = "bool" }]
+
+[commands.sound]
+description = "Sets how a reminder sounds."
+args = [{ name = "loud", type = "bool" }, { name = "long", type = "bool" }]
+
+[commands.mail]
+description = "Mails two letters."
+args = [{ name = "letter", type = "string" }, { name = "reply", type = "string" }, { name = "to", type = "string" }]
+card-leaves-out = ["letter", "reply", "to"]
+
+[commands.order]
+description = "Orders books."
+args = [{ name = "loans", type = "list", of = "loan" }, { name = "address", type = "string" }]
+card-leaves-out = ["loans"]
+
+[queries.books]
+description = "Every book's ID."
+returns = { type = "list", of = "book-id" }
+
+[queries.title]
+description = "A book's title."
+args = [{ name = "book", type = "book-id" }]
+returns = "string"
+
+[queries.tags]
+description = "The tags there are."
+returns = { type = "list", of = "string" }
+
+[queries.tagged]
+description = "The books of a tag, in a mood."
+args = [{ name = "tag", type = "string", choices = "tags" }, { name = "mood", type = "mood" }]
+returns = "u32"
+
+[queries.count]
+description = "How many books, when a task has counted them."
+returns = "u32"
+
+[queries.address]
+flags = ["sensitive"]
+description = "Where the books are."
+returns = "string"
+
+[queries.record]
+flags = ["private"]
+description = "For the app's own tests."
+returns = "u32"
+
+[prompts.review]
+description = "Asks for a review."
+args = [{ name = "book", type = "book-id" }, { name = "word", type = "string" }]
+
+[prompts.count-up]
+description = "Asks to count."
+args = [{ name = "most", type = "u32" }]
+
+[types.book-id]
+type = "u64"
+
+[types.loan]
+fields = [{ name = "book", type = "book-id" }, { name = "to", type = "string" }]
+
+[types.mood]
+variants = ["calm", "busy"]
+
+[types.row-id]
+type = "u32"

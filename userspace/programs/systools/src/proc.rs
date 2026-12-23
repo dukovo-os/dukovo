@@ -201,14 +201,19 @@ pub fn process(number: u64) -> io::Result<Process> {
     Ok(parse_status(&text))
 }
 
-/// Every process the kernel holds, by number; those that end while they
-/// are read are left out.
-pub fn processes() -> io::Result<Vec<Process>> {
+/// The numbers of the processes the kernel holds, in order.
+pub fn numbers() -> io::Result<Vec<u64>> {
     let mut numbers: Vec<u64> = fs::read_dir(PROC)?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .collect();
     numbers.sort_unstable();
-    Ok(numbers.into_iter().filter_map(|number| process(number).ok()).collect())
+    Ok(numbers)
+}
+
+/// Every process the kernel holds, by number; those that end while they
+/// are read are left out.
+pub fn processes() -> io::Result<Vec<Process>> {
+    Ok(numbers()?.into_iter().filter_map(|number| process(number).ok()).collect())
 }
 
 /// The arguments process `number`'s program started with.

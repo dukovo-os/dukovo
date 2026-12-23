@@ -20,6 +20,7 @@ use crate::stored::encode::Tree;
 pub(crate) trait AnyKey: Any + fmt::Debug {
     fn eq_key(&self, other: &dyn AnyKey) -> bool;
     fn hash_key(&self, state: &mut dyn Hasher);
+    fn type_name(&self) -> &'static str;
 }
 
 impl<K: Hash + Eq + fmt::Debug + 'static> AnyKey for K {
@@ -30,6 +31,10 @@ impl<K: Hash + Eq + fmt::Debug + 'static> AnyKey for K {
     fn hash_key(&self, mut state: &mut dyn Hasher) {
         TypeId::of::<K>().hash(&mut state);
         self.hash(&mut state);
+    }
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<K>()
     }
 }
 
@@ -84,6 +89,15 @@ impl ModelKey {
         (self.1)(&*self.0)
     }
 
+    /// The key's type as the commands folder names it, `note-id` for a
+    /// `NoteId`, or none for a type that has no name of its own there, as a
+    /// tuple.
+    pub(crate) fn kind(&self) -> Option<String> {
+        let name = self.0.type_name();
+        let name = &name[name.rfind(':').map_or(0, |colon| colon + 1)..];
+        name.bytes().all(|byte| byte.is_ascii_alphanumeric()).then(|| kebab(name))
+    }
+
     /// The name of the item among a model's marks, or none for a key that
     /// has no text.
     pub(crate) fn name(&self) -> Option<KeyName> {
@@ -95,6 +109,26 @@ impl ModelKey {
     pub(crate) fn downcast<K: 'static>(&self) -> Option<&K> {
         (&*self.0 as &dyn Any).downcast_ref()
     }
+}
+
+/// `name`, a type's, in kebab case, as the derives of `dukui-macros` write
+/// it in the commands folder: `NoteId` and `NoteID` are both `note-id`.
+fn kebab(name: &str) -> String {
+    let mut kebab = String::new();
+    // Whether the last letter was a small one, over the digits since.
+    let mut small = false;
+    let mut letters = name.chars().peekable();
+    while let Some(letter) = letters.next() {
+        let begins = small || letters.peek().is_some_and(|next| next.is_lowercase());
+        if letter.is_uppercase() && begins && !kebab.is_empty() {
+            kebab.push('-');
+        }
+        if letter.is_alphabetic() {
+            small = letter.is_lowercase();
+        }
+        kebab.extend(letter.to_lowercase());
+    }
+    kebab
 }
 
 /// What names an item among a model's marks: the text of its key and, while
@@ -183,6 +217,21 @@ mod tests {
             text(ModelKey::of_item((1_u32, "b".to_owned())))
         );
         assert_eq!(text(ModelKey::new(3_u32)), None);
+    }
+
+    #[test]
+    fn a_key_s_kind_is_its_type_as_the_commands_folder_names_it() {
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct NoteId(u64);
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct MIDIPortID(u64);
+
+        assert_eq!(ModelKey::new(NoteId(3)).kind().as_deref(), Some("note-id"));
+        assert_eq!(ModelKey::new(MIDIPortID(3)).kind().as_deref(), Some("midi-port-id"));
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct SHA256Sum(u64);
+        assert_eq!(ModelKey::new(SHA256Sum(3)).kind().as_deref(), Some("sha256-sum"));
+        assert_eq!(ModelKey::new((3_u32, "a")).kind(), None);
     }
 
     #[test]

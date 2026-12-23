@@ -14,7 +14,8 @@
 //! shell each Enter went to (`dukovo_typed_v1`), and hearing of the
 //! machine's power (`dukovo_power_v1`, ADR 1183).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
-//! `client/consent.rs`, and a test program's side of
+//! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`, and a
+//! test program's side of
 //! `dukovo_test_input_v1` (ADR 1039) in `client/test_input.rs`.
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
@@ -48,7 +49,7 @@ mod session_object;
 mod test_input;
 mod typed;
 
-pub use consent::{Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
+pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use power::{Power, Told as PowerTold};
 pub use session_object::{Session, Told as SessionTold};

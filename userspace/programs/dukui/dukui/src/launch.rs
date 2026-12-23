@@ -14,18 +14,28 @@ pub(crate) mod single;
 #[cfg(test)]
 mod tests;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
 use dukui_platform::Claim;
 
 use crate::file::uri::path_of;
 use crate::opened::Opened;
-use crate::{FileRef, Origin, Url};
+use crate::{FileRef, Origin, Url, log};
 
 /// The environment variable in which a program that starts another gives
 /// it the token its window comes forward by (`xdg-activation-v1`).
 const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+
+/// The environment variable that says for whom the app is started when it
+/// is not for the person: `client`, from the runner of authd(8), for an AI
+/// client whose call needs the app and no window of it.
+const STARTED_FOR: &str = "DUKUI_STARTED_FOR";
+
+/// Whether `started_for`, the value of [`STARTED_FOR`], names a client.
+fn is_for_client(started_for: Option<&OsStr>) -> bool {
+    started_for.is_some_and(|value| value == "client")
+}
 
 /// What a launch of the app asks for: its files and links, or with none a
 /// window.
@@ -37,19 +47,29 @@ pub(crate) struct Request {
     /// Who asked: the person, or the client or page in whose chain another
     /// app followed a link.
     pub(crate) by: Origin,
+    /// It is for a client, which needs the app to run and no window of it.
+    pub(crate) quiet: bool,
 }
 
 impl Default for Request {
     fn default() -> Request {
-        Request { opened: Opened::default(), token: None, by: Origin::Person }
+        Request { opened: Opened::default(), token: None, by: Origin::Person, quiet: false }
     }
 }
 
 impl Request {
-    /// What this process was started with.
+    /// What this process was started with. Called while the process has one
+    /// thread, for it takes [`STARTED_FOR`] out of the environment.
     pub(crate) fn of_this_process() -> Request {
         let token = std::env::var(ACTIVATION_TOKEN).ok().filter(|token| !token.is_empty());
-        Request { opened: opened(std::env::args_os().skip(1)), token, by: Origin::Person }
+        let quiet = is_for_client(std::env::var_os(STARTED_FOR).as_deref());
+        if let Err(error) = sysapi::process::remove_env(STARTED_FOR.as_ref()) {
+            // What the app starts then opens no window either, if it is
+            // made with DukUI.
+            log::debug(format_args!("{STARTED_FOR} stays in the environment: {error}"));
+        }
+        let opened = opened(std::env::args_os().skip(1));
+        Request { opened, token, by: Origin::Person, quiet }
     }
 
     /// On whose behalf the app's window comes forward for it, if anyone
