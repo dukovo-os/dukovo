@@ -63,6 +63,8 @@ pub(super) struct Machine {
 
 impl Machine {
     pub fn read(sources: &Sources) -> Result<Machine, Fail> {
+        // Before the interfaces, as [`netd::settle`] asks.
+        let made = fs::read_to_string(&sources.made).unwrap_or_default();
         let interfaces = ip::read_interfaces(&sources.interfaces, &sources.routes)
             .map_err(|error| util::failed(&sources.interfaces.display(), error))?;
         let settings = fs::read_to_string(&sources.settings).unwrap_or_default();
@@ -70,7 +72,7 @@ impl Machine {
             dir: sources.interfaces.clone(),
             interfaces,
             sections: netd::parse_settings(&settings).0,
-            made: fs::read_to_string(&sources.made).unwrap_or_default(),
+            made,
             labels: sources.labels.clone(),
         })
     }
