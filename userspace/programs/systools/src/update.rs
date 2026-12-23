@@ -902,6 +902,9 @@ pub fn updated(args: &mut Args) -> Result<i32, Fail> {
                 println!("updated: restarting into the update at {restart}");
                 if pause(&wake, wait) {
                     restart_into_staged(&settings);
+                    // It is that time for a minute, and a restart that
+                    // waits is asked for again tomorrow.
+                    pause(&wake, Duration::from_mins(1));
                 }
             }
             _ => {
@@ -922,10 +925,10 @@ fn restart_into_staged(settings: &Settings) {
             "the waves of Dukovo {version} are held: {why}; the restart into it waits"
         )),
         None if !staged_before() => println!("updated: nothing is staged: no restart"),
-        None => match power::request("reboot") {
+        None => match power::ask("reboot") {
             // Nothing is checked or asked while the machine goes down.
             Ok(_) => std::thread::sleep(FIRST),
-            Err(why) => println!("updated: cannot ask Spark to restart: {}", why.message),
+            Err(why) => println!("updated: Spark does not restart: {}", why.message),
         },
     }
 }
