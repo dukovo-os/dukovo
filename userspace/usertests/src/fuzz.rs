@@ -113,7 +113,7 @@ const USER_TOP: u64 = address_space::USER_TOP;
 const KERNEL: u64 = 0xffff_8000_0000_0000;
 
 /// The methods it calls, by label.
-const LABELS: [u32; 47] = [
+const LABELS: [u32; 48] = [
     memory::RETYPE,
     memory::INFO,
     memory::frame::INFO,
