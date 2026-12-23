@@ -3,13 +3,13 @@
 
 # bat, a cat that shows files with syntax highlighting, line numbers and
 # a pager: a bundle of the Dukovo catalog, not of the image (ADR 0370).
-# Built without its Git markers, whose libgit2 carries LGPL code, and
-# without --diagnostic, whose report reads Linux's /proc; and with
-# Dukovo's own ansi_colours (ansi_colours/, Apache-2.0 OR MIT) in the
-# place of crates.io's, which is under the LGPL. Its command runs with
-# the access of whoever runs it, as command-line tools do.
+# Built without its Git markers, whose crate, gix, has not been tried on
+# Radix, and without --diagnostic, whose report reads Linux's /proc; and
+# with Dukovo's own ansi_colours (ansi_colours/, Apache-2.0 OR MIT) in the
+# place of crates.io's, which is under the LGPL. Its command runs with the
+# access of whoever runs it, as command-line tools do.
 name = "bat"
-version = "0.26.1"
+version = "0.27.0"
 summary = "shows files with syntax highlighting, line numbers and paging"
 license = "MIT OR Apache-2.0"
 homepage = "https://github.com/sharkdp/bat"
@@ -17,8 +17,8 @@ depends = ["rust-crates"]
 
 [source]
 git = "https://github.com/sharkdp/bat.git"
-commit = "979ba22628bc9d8171f2cffca2bd5c90c9fc0a9e"
-tag = "v0.26.1"
+commit = "a1a7917e6bdceb8ba0563254b339935df914c9db"
+tag = "v0.27.0"
 
 [bundle]
 id = "io.github.sharkdp.bat"

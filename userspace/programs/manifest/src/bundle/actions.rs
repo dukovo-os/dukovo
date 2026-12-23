@@ -34,7 +34,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use super::locate::Step::{self, Index, Key};
 use super::{Manifest, Map, Name, RunsWith, SocketRef, check_bundle_path};
 use crate::service;
-use crate::unseen::{has_use, shown_as_is};
+use crate::unseen::hides_characters;
 
 pub use self::schema::{PATTERNS, ValueSchema, pattern};
 
@@ -142,16 +142,6 @@ pub fn permission_sends(name: &str) -> bool {
 pub fn client_may_send_standard(command: &str) -> bool {
     STANDARD_OFFERED.contains(&command)
         || command.starts_with("media-") && !MEDIA_KEPT.contains(&command)
-}
-
-/// Whether `text` holds a character that a person would not see in it where
-/// it stands ([`unseen`](crate::unseen)): a control character, a line's end
-/// among them, one that turns the direction of the text, one of no width, a
-/// variation selector or a tag.
-#[must_use]
-pub fn hides_characters(text: &str) -> bool {
-    text.char_indices()
-        .any(|(at, c)| !shown_as_is(c) && !has_use(&text[..at], c, &text[at + c.len_utf8()..]))
 }
 
 /// Checks a description a client's model reads: one line, not empty, at

@@ -18,10 +18,10 @@ crashed is removed before the next one binds, and each engine's socket
 when it exits.
 
 diff --git a/llm/llama_server.go b/llm/llama_server.go
-index d4a6dd6..93c322f 100644
+index 80d5862..1592505 100644
 --- a/llm/llama_server.go
 +++ b/llm/llama_server.go
-@@ -399,35 +399,46 @@ func FindLlamaServer() (string, error) {
+@@ -485,35 +485,46 @@ func FindLlamaServer() (string, error) {
  }
  
  // startLlamaServer spawns the upstream llama-server process with appropriate CLI flags.
@@ -83,7 +83,7 @@ index d4a6dd6..93c322f 100644
  	// The questions of a decision request share their prompt only while they
  	// run in parallel slots. Their prompts rarely repeat across requests, and
  	// at trace verbosity llama-server logs its whole prompt cache after each one.
-@@ -495,15 +506,16 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
+@@ -581,15 +592,16 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
  	slog.Debug("subprocess", "", filteredEnv(cmd.Env))
  
  	if err = cmd.Start(); err != nil {
@@ -103,7 +103,7 @@ index d4a6dd6..93c322f 100644
  }
  
  // SetupLlamaServerCommandEnv configures the environment for a llama-server
-@@ -1102,13 +1114,17 @@ func legacyEmbeddingsWereRaw(kv *gguf.Metadata) bool {
+@@ -1188,13 +1200,17 @@ func legacyEmbeddingsWereRaw(kv *gguf.Metadata) bool {
  }
  
  func (s *llamaServerRunner) startProcess() error {
@@ -122,7 +122,7 @@ index d4a6dd6..93c322f 100644
  	s.done = make(chan struct{})
  	s.doneErr = nil
  	s.loadStart = time.Now()
-@@ -1117,6 +1133,7 @@ func (s *llamaServerRunner) startProcess() error {
+@@ -1203,6 +1219,7 @@ func (s *llamaServerRunner) startProcess() error {
  	// Reap subprocess when it exits.
  	go func(cmd *exec.Cmd, done chan struct{}) {
  		err := cmd.Wait()

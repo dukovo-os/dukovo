@@ -23,14 +23,17 @@ use crate::command::label_message;
 use crate::element::Act;
 use crate::i18n::Translations;
 use crate::ids::InstanceId;
+use crate::image::Image;
 use crate::standard::Standard;
 use crate::{CommandState, Text};
 
 /// What an item shows before its label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Check {
-    /// Nothing.
+    /// Its command's icon, if it has one.
     None,
+    /// This picture, in place of its command's icon.
+    Picture(Image),
     /// A check mark when the value is on.
     Mark(bool),
     /// A dot when it is the choice made.

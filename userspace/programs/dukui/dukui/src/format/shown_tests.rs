@@ -120,6 +120,17 @@ fn a_date_is_written_in_each_style_as_the_language_writes_it() {
         ["12/9/26", "09.12.26", "09/12/2026", "٩\u{200f}/١٢\u{200f}/٢٠٢٦", "9/12/26", "2026/12/09"]
     );
     assert_eq!(
+        each(DateStyle::Digits),
+        [
+            "12/9/2026",
+            "09.12.2026",
+            "09/12/2026",
+            "٩\u{200f}/١٢\u{200f}/٢٠٢٦",
+            "9/12/2026",
+            "2026/12/09"
+        ]
+    );
+    assert_eq!(
         each(DateStyle::Medium),
         [
             "Dec 9, 2026",
@@ -158,6 +169,62 @@ fn a_date_is_written_in_each_style_as_the_language_writes_it() {
 fn a_date_is_shown_in_the_calendar_of_the_language() {
     assert_eq!(shown("th-TH", &date(day(), DateStyle::Short)), "9/12/2569");
     assert_eq!(shown("fa-IR", &date(day(), DateStyle::Short)), "۱۴۰۵/۹/۱۸");
+}
+
+/// Has the person's formats be those of `formats`, a tag with its
+/// extensions.
+fn told(formats: &str) {
+    let units = dukui_platform::Look::default();
+    crate::time::settings::report(formats, units.measurement, units.temperature);
+}
+
+#[test]
+fn a_date_in_digits_is_in_the_order_the_person_chose() {
+    let short = date(day(), DateStyle::Short);
+    told("en-US-x-dmy");
+    assert_eq!(
+        in_each(&short),
+        ["9/12/26", "09.12.26", "09/12/2026", "٩\u{200f}/١٢\u{200f}/٢٠٢٦", "9/12/26", "09/12/2026"]
+    );
+    told("en-US-x-mdy");
+    assert_eq!(
+        in_each(&short),
+        ["12/9/26", "12.09.26", "12/09/2026", "١٢\u{200f}/٩\u{200f}/٢٠٢٦", "12/9/26", "12/09/2026"]
+    );
+    // As ISO 8601 has it, in the numerals and the calendar of the
+    // language; Japanese has the year first by itself.
+    told("en-US-x-ymd");
+    assert_eq!(
+        in_each(&short),
+        ["2026-12-09", "2026-12-09", "2026-12-09", "٢٠٢٦-١٢-٠٩", "2026-12-09", "2026/12/09"]
+    );
+    assert_eq!(shown("th-TH", &short), "2569-12-09");
+}
+
+#[test]
+fn a_date_with_words_in_it_is_as_the_language_has_it_whatever_the_order() {
+    told("en-US-x-dmy");
+    assert_eq!(shown("en-US", &date(day(), DateStyle::Medium)), "Dec 9, 2026");
+    assert_eq!(shown("en-US", &date(day(), DateStyle::Full)), "Wednesday, December 9, 2026");
+    assert_eq!(shown("ja-JP", &date(day(), DateStyle::Long)), "2026年12月9日");
+    assert_eq!(shown("en-US", &month_year(day())), "December 2026");
+    assert_eq!(shown("en-US", &time(Time::new(15, 30))), "15:30");
+}
+
+#[test]
+fn a_date_with_a_time_after_it_is_reordered_and_the_time_stays() {
+    let when = Text::message_in(
+        "w",
+        "w = { DATETIME($when, dateStyle: \"short\", timeStyle: \"short\", timeZone: \"UTC\") }\n",
+    )
+    .arg("when", 1_796_817_000_000_i64);
+    let of = |formats| {
+        told(formats);
+        shown("en-US", &when)
+    };
+    assert_eq!(of("en-US-u-hc-h12"), "12/9/26, 11:50\u{202f}AM");
+    assert_eq!(of("en-US-u-hc-h12-x-dmy"), "9/12/26, 11:50\u{202f}AM");
+    assert_eq!(of("en-US-u-hc-h23-x-ymd"), "2026-12-09, 11:50");
 }
 
 #[test]

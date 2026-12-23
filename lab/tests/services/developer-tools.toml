@@ -51,7 +51,7 @@ run = '''sh -c "printf 'if true;then\necho  hi\nfi\n' | /applications/shfmt/bin/
 expect = "if true; then"
 [[step]]
 run = "/applications/git-lfs/bin/git-lfs version"
-expect = "git-lfs/3.8.1 (Dukovo; radix amd64; go 1.27.4; git a662a6db)"
+expect = "git-lfs/3.8.1 (Dukovo; radix amd64; go 1.27.5; git a662a6db)"
 # The pointer a commit holds for a file Git LFS keeps: its hash and size.
 [[step]]
 run = '''sh -c "printf 'large file\n' > /tmp/lfs-blob; /applications/git-lfs/bin/git-lfs pointer --file=/tmp/lfs-blob; rm /tmp/lfs-blob"'''
@@ -64,7 +64,7 @@ run = "/applications/gh/bin/gh config get telemetry"
 expect = "disabled"
 [[step]]
 run = "/applications/glab/bin/glab --version"
-expect = "glab 1.140.0 (4f7fcdcd)"
+expect = "glab 1.141.0 (891223a4)"
 [[step]]
 run = "/applications/glab/bin/glab config get check_update"
 expect = "false"

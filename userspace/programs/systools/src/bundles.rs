@@ -117,7 +117,7 @@ const USAGE: &str =
        bundle info ID [--json]
        bundle remove ID [--for-everyone] [--keep-data | --purge]
        bundle forget ID [--for-everyone]
-       bundle run [--command NAME] ID [ARGUMENT...]
+       bundle run [--command NAME | --launcher ID [--task ID]] ID [ARGUMENT...]
        bundle data APP [--change | --snapshot NAME] -- COMMAND [ARGUMENT...]
        bundle grant ID PERMISSION [FOLDER=read|read-write | APP-ID]...
        bundle revoke ID PERMISSION";
@@ -373,16 +373,15 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
 }
 
-/// `bundle run [--command NAME] ID [ARGUMENT...]`: what follows the ID
-/// is the program's, options included.
+/// `bundle run [--command NAME | --launcher ID [--task ID]] ID
+/// [ARGUMENT...]`: what follows the bundle's ID is the program's, options
+/// included.
 fn run_main(args: &mut Args) -> Result<i32, Fail> {
     args.stop_at_operand();
-    let mut command = None;
+    let mut chosen = run::ChoiceOptions::default();
     let id = loop {
         match args.next()? {
-            Some(Arg::Long(l)) if l == "command" && command.is_none() => {
-                command = Some(args.text()?);
-            }
+            Some(Arg::Long(l)) if chosen.takes(&l, args)? => {}
             Some(Arg::Long(l)) if l == "help" => {
                 println!("{USAGE}");
                 return Ok(0);
@@ -391,7 +390,7 @@ fn run_main(args: &mut Args) -> Result<i32, Fail> {
             _ => return Err(usage(USAGE.into())),
         }
     };
-    run::run(&id, command.as_deref(), args.rest())
+    run::run(&id, chosen.choice()?, args.rest())
 }
 
 /// The manifest `what` names: a folder's manifest.json, or a file.
@@ -521,7 +520,7 @@ fn check(what: &str) -> Result<i32, Fail> {
 }
 
 /// What of the files `manifest` names `folder` lacks: each program, as
-/// an executable file, the icon, and each skill file as it is listed; and each program that would run as
+/// an executable file, the icons, and each skill file as it is listed; and each program that would run as
 /// another system's than the bundle's runtime ([`foreign_programs`]).
 fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
     let mut missing = Vec::new();
@@ -543,6 +542,13 @@ fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
         && !folder.join(&icon.0).is_file()
     {
         missing.push(format!("the icon is not at {}", icon.0));
+    }
+    for launcher in manifest.entries.iter().flat_map(|entries| &entries.launchers) {
+        if let Some(icon) = &launcher.icon
+            && !folder.join(&icon.0).is_file()
+        {
+            missing.push(format!("the icon of launcher {} is not at {}", launcher.id, icon.0));
+        }
     }
     let skills = manifest.actions.iter().flat_map(|actions| &actions.skills);
     for skill in skills {

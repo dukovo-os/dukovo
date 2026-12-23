@@ -11,9 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use manifest::bundle::actions::{
-    SKILL_BYTES_MAX, SKILL_FILE, SKILL_FILES_MAX, SKILLS, SKILLS_BYTES_MAX, hides_characters,
+    SKILL_BYTES_MAX, SKILL_FILE, SKILL_FILES_MAX, SKILLS, SKILLS_BYTES_MAX,
 };
 use manifest::bundle::skill::Head;
+use manifest::unseen::hides_characters;
 use serde_json::{Value, json};
 
 use super::folder::entries;

@@ -33,7 +33,7 @@ use crate::window::{MakeRoot, Window, WindowId as PublicId, WindowSpec};
 use crate::{Commands, FileRef, context, inspector};
 
 /// A window the app made and has yet to open.
-pub(super) struct MadeWindow {
+pub(crate) struct MadeWindow {
     /// The type of its root component, by which `.unique` keys are told
     /// apart.
     pub(super) component: TypeId,
@@ -42,7 +42,7 @@ pub(super) struct MadeWindow {
 }
 
 impl MadeWindow {
-    pub(super) fn of<C: Component>(window: Window<C>) -> MadeWindow {
+    pub(crate) fn of<C: Component>(window: Window<C>) -> MadeWindow {
         let (component, spec) = window.into_parts();
         let make: MakeRoot = Box::new(move |runtime| runtime.open_root(component));
         MadeWindow { component: TypeId::of::<C>(), make, spec }

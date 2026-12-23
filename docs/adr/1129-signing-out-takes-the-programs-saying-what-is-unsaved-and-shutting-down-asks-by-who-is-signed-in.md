@@ -49,7 +49,9 @@ lock screen could end someone else's day.
   (`power.rs`):
   - At the secure screen of an unlocked session with no other session,
     that session signs out as above, sheet included, and the machine goes
-    when it has ended, or after 10 seconds if it has not.
+    when it has ended, or after 10 seconds if its window server does not
+    answer. While the sheet asks the person the machine waits, and their
+    Cancel keeps it on.
   - At a lock screen or the tiles with one locked session, no sheet shows,
     since it would show a locked person's windows to whoever stands there.
     The screen says `NAME is signed in.` and `Open programs will close, and

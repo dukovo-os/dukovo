@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Whether a request of the desktop's came from the person (ADR 1200).
+//!
+//! What works a window or starts a program names the input event that led
+//! to it by its serial. The serial is good when the event was one that
+//! the desktop was sent in the last second, as the clipboard's rule counts
+//! ([`Inputs`]), and it is good for one [`Use`]: a desktop that goes wrong
+//! and repeats a request does nothing twice, and none of its timers raises
+//! a window or closes one.
+//!
+//! An act of the screen reader's, which it does only for a key of the
+//! person's, reaches the desktop as no input event. Its serial is
+//! [`ACT`], good once for each act.
+
+use smithay::reexports::wayland_server::backend::ClientId;
+
+use crate::clipboard::input::{Inputs, PASTE_WINDOW_NS};
+
+/// The serial of an act of the screen reader's, which no input event has.
+pub const ACT: u32 = 0;
+
+/// What a serial is spent on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// One request, whatever it asks for.
+    Request,
+    /// Closing windows, as many as the person asked to close at once: the
+    /// serial stays good for closing more of them, and for nothing else.
+    Closing,
+}
+
+/// The serials that led to something already.
+#[derive(Debug, Default)]
+pub struct Spent {
+    /// Each with when it did and on what it was spent, for as long as it
+    /// would be good.
+    serials: Vec<(u32, u64, Use)>,
+    /// When the act was that last did, and on what it was spent.
+    act: Option<(u64, Use)>,
+}
+
+impl Spent {
+    /// Whether `serial` stands for something the person did in the desktop
+    /// `program` in the last second before `now_ns`, by what `inputs` says
+    /// the programs were sent, and is still good for `what`. It is spent
+    /// on that with the answer.
+    pub fn take(
+        &mut self,
+        inputs: &Inputs,
+        program: &ClientId,
+        serial: u32,
+        what: Use,
+        now_ns: u64,
+    ) -> bool {
+        let again = |was: Use| (was, what) == (Use::Closing, Use::Closing);
+        if serial == ACT {
+            let Some(act) = inputs.brought_at(program, now_ns) else { return false };
+            if let Some((_, was)) = self.act.filter(|&(at, _)| at == act) {
+                return again(was);
+            }
+            self.act = Some((act, what));
+            return true;
+        }
+        self.serials.retain(|&(_, at, _)| now_ns.saturating_sub(at) <= PASTE_WINDOW_NS);
+        if !inputs.carries(program, serial, now_ns) {
+            return false;
+        }
+        if let Some(&(.., was)) = self.serials.iter().find(|&&(was, ..)| was == serial) {
+            return again(was);
+        }
+        self.serials.push((serial, now_ns, what));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+
+    use smithay::reexports::wayland_server::Display;
+    use smithay::reexports::wayland_server::backend::ClientData;
+
+    use super::*;
+
+    struct Nothing;
+
+    impl ClientData for Nothing {}
+
+    /// The desktop and another program.
+    fn two() -> (ClientId, ClientId) {
+        let display = Display::<()>::new().unwrap();
+        let program = || {
+            let (ours, _theirs) = UnixStream::pair().unwrap();
+            display.handle().insert_client(ours, Arc::new(Nothing)).unwrap().id()
+        };
+        (program(), program())
+    }
+
+    #[test]
+    fn a_serial_is_good_once_within_a_second_and_for_the_program_that_was_sent_it() {
+        let (desktop, other) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.sent(&desktop, 7, true, 1_000);
+        inputs.sent(&desktop, 8, false, 1_000);
+        inputs.sent(&other, 9, true, 1_000);
+        let mut take = |serial, now| spent.take(&inputs, &desktop, serial, Use::Request, now);
+        assert!(!take(6, 1_000), "it was never sent");
+        assert!(!take(9, 1_000), "another program was sent it");
+        assert!(take(7, 1_000));
+        assert!(!take(7, 1_001), "it is spent");
+        assert!(!take(8, 1_001 + PASTE_WINDOW_NS), "it is late");
+        assert!(take(8, 1_000 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn one_act_closes_as_many_windows_as_it_asks_for_and_does_nothing_else() {
+        let (desktop, _other) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.sent(&desktop, 7, true, 1_000);
+        inputs.sent(&desktop, 8, true, 1_000);
+        inputs.brought(&desktop, 1_000);
+        for serial in [7, ACT] {
+            let mut take = |what, now| spent.take(&inputs, &desktop, serial, what, now);
+            assert!(take(Use::Closing, 1_000), "{serial}");
+            assert!(take(Use::Closing, 1_001), "{serial}");
+            assert!(!take(Use::Request, 1_001), "{serial}");
+            assert!(take(Use::Closing, 1_002), "{serial}");
+            assert!(!take(Use::Closing, 1_001 + PASTE_WINDOW_NS), "{serial}: it is late");
+        }
+        let mut take = |what| spent.take(&inputs, &desktop, 8, what, 1_000);
+        assert!(take(Use::Request));
+        assert!(!take(Use::Closing), "what raised a window closes none");
+    }
+
+    #[test]
+    fn an_act_of_the_screen_readers_is_good_once_with_the_serial_nothing_has() {
+        let (desktop, other) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        let mut take = |inputs: &Inputs, now| spent.take(inputs, &desktop, ACT, Use::Request, now);
+        assert!(!take(&inputs, 1_000));
+        inputs.brought(&other, 1_000);
+        assert!(!take(&inputs, 1_000));
+        inputs.brought(&desktop, 1_000);
+        assert!(take(&inputs, 1_001));
+        assert!(!take(&inputs, 1_002), "one act does one thing");
+        inputs.brought(&desktop, 2_000);
+        assert!(take(&inputs, 2_000));
+        inputs.brought(&desktop, 3_000);
+        assert!(!take(&inputs, 3_001 + PASTE_WINDOW_NS));
+    }
+}

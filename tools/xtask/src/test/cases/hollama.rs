@@ -30,7 +30,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// Ollama's and Hollama's bundle files.
-const OLLAMA: &str = "com.ollama.ollama-0.40.19.dkv";
+const OLLAMA: &str = "com.ollama.ollama-0.40.25.dkv";
 const HOLLAMA: &str = "io.github.fmaclen.hollama-0.39.0.dkv";
 
 /// The start of the name of Hollama's bundle file.
@@ -280,7 +280,7 @@ fn hollama(vm: &mut Vm, case: &Case) -> Result<(), String> {
         ),
     )?;
     answer_prompt(vm, &format!("{OLLAMA}:"), "queen of hearts")?;
-    vm.expect_screen(&["installed com.ollama.ollama 0.40.19, for everyone"])?;
+    vm.expect_screen(&["installed com.ollama.ollama 0.40.25, for everyone"])?;
     answer_prompt(
         vm,
         "$",
@@ -301,12 +301,12 @@ fn hollama(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; elevate service ollama enable && elevate service hollama enable; echo \"enable $?\"",
     )?;
     vm.expect_screen(&["enable 0"])?;
-    vm.expect_anywhere("Listening on 127.0.0.1:11434 (version 0.40.19)")?;
+    vm.expect_anywhere("Listening on 127.0.0.1:11434 (version 0.40.25)")?;
     vm.expect_anywhere("hollama-server: serving HTTP: the password crosses the network")?;
     // The commands of the catalog's bundles run with the access of whoever
     // runs them, and through elevate with root's: each first run asks, with
     // a warning, in her pane (ADR 0493).
-    run_answering_until(vm, "clear; ollama --version", "ollama version is 0.40.19", 120)?;
+    run_answering_until(vm, "clear; ollama --version", "ollama version is 0.40.25", 120)?;
     unlock(vm)?;
     run_answering_until(vm, "clear; elevate hollama-server --help", "sets the page's password", 120)?;
     run_step(vm, SCRIPT, "password", 7, 120)?;

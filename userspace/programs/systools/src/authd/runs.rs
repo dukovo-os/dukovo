@@ -49,12 +49,13 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use accounts::User;
-use accounts::request::{Answer, Opens};
+use accounts::request::{Answer, Launched, Opens};
 use display::apps::Noted;
+use manifest::bundle::launchers::check_launcher_id;
 use radix_abi::process::LoginKind;
 
 use super::run_notes::{self, Note};
-use super::{Authd, Files, Peer, ai_store, guest, screens};
+use super::{Authd, Files, Peer, ai_store, guest, people, screens};
 use crate::bundles::protocol::{self, Started};
 use crate::signin::{self, Runner, Shows};
 use crate::{elevate, proc, util};
@@ -154,6 +155,13 @@ impl Authd {
         // In a help screen, in its domain, which the session's end stops
         // (ADR 0540).
         let help = self.help_domain(peer)?;
+        // What is started beside a process is of its POSIX session, whose
+        // processes may signal each other. The desktop has its apps started
+        // by sessiond (`screen-app`).
+        let asker = proc::process(peer.process).map_err(|err| util::strip_os_error(&err))?;
+        if people::is_of_screen(&asker.domain_path) {
+            return Err("no app is started beside the window server and the desktop".into());
+        }
         let shows = shows(self)?;
         let app = App {
             id,
@@ -162,6 +170,7 @@ impl Authd {
             link: Some(&link),
             shows: if help.is_none() { shows } else { Shows::Nowhere },
             opens: Opens::InFront,
+            launched: None,
             beside: Some(peer.process),
             login: peer.login,
             domain: help.or_else(|| self.people.of(&user)),
@@ -170,19 +179,27 @@ impl Authd {
     }
 
     /// `screen-app`: the desktop of screen session `number` starts the app
-    /// `id` in it, as [`Authd::screen_terminal`] starts a terminal.
+    /// `id` in it, as [`Authd::screen_terminal`] starts a terminal: what
+    /// `launched` names of it, if the person chose a launcher.
     pub(super) fn screen_app(
         &mut self,
         files: &Files,
         number: u64,
         id: &str,
         opens: Opens,
+        launched: Option<&Launched>,
         peer: Peer,
     ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
+        if let Some(Err(why)) = launched.map(check_launched) {
+            return screens::failed(&why);
+        }
+        if opens == Opens::InTerminal {
+            return self.app_in_terminal(files, number, &user, (id, launched));
+        }
         let null = match std::fs::File::open("/devices/null") {
             Ok(null) => OwnedFd::from(null),
             Err(err) => return screens::failed(&format!("cannot open /devices/null: {err}")),
@@ -195,6 +212,7 @@ impl Authd {
             link: None,
             shows: Shows::Screen(number),
             opens,
+            launched,
             beside: None,
             login: number,
             domain,
@@ -203,6 +221,38 @@ impl Authd {
             Ok(process) => {
                 audit!("{} started {id} in screen session {number}: process {process}", user.name);
                 Answer::Done(process.to_string())
+            }
+            Err(why) => screens::failed(&why),
+        }
+    }
+
+    /// Starts the app `id` in a terminal of `user`'s screen session
+    /// `number`, for a program that has no window: what `launched` names of
+    /// it. The terminal runs `bundle run`, as the person would there, which
+    /// has authd start the app at that terminal.
+    fn app_in_terminal(
+        &mut self,
+        files: &Files,
+        number: u64,
+        user: &User,
+        (id, launched): (&str, Option<&Launched>),
+    ) -> Answer {
+        if let Err(why) = manifest::bundle::check_full_id(id) {
+            return screens::failed(&format!("{}: {why}", accounts::shown(id)));
+        }
+        let mut command = vec![signin::TERMINAL, signin::RUNNER, "run"];
+        if let Some(Launched { launcher, task }) = launched {
+            command.extend(["--launcher", launcher]);
+            command.extend(task.iter().flat_map(|task| ["--task", task]));
+        }
+        command.push(id);
+        match self.start_in_screen(files, number, user, &command) {
+            Ok(process) => {
+                audit!(
+                    "{} started {id} in a terminal in screen session {number}: process {process}",
+                    user.name
+                );
+                Answer::Done(format!("{process} terminal"))
             }
             Err(why) => screens::failed(&why),
         }
@@ -234,6 +284,7 @@ impl Authd {
             proof: proof.as_fd(),
             shows: app.shows,
             opens: app.opens,
+            launched: app.launched,
             beside: app.beside,
             login: app.login,
             domain: app.domain,
@@ -355,6 +406,12 @@ impl Authd {
     }
 }
 
+/// Checks the IDs of `launched`, which become arguments of a program.
+fn check_launched(launched: &Launched) -> Result<(), String> {
+    let ids = [Some(&launched.launcher), launched.task.as_ref()];
+    ids.into_iter().flatten().try_for_each(|id| check_launcher_id(id))
+}
+
 /// What a runner runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Runs {
@@ -372,6 +429,7 @@ struct App<'a> {
     link: Option<&'a OwnedFd>,
     shows: Shows,
     opens: Opens,
+    launched: Option<&'a Launched>,
     beside: Option<u64>,
     login: u64,
     domain: Option<u32>,
@@ -520,6 +578,7 @@ mod tests {
                 link: None,
                 shows: Shows::Nowhere,
                 opens: Opens::InFront,
+                launched: None,
                 beside,
                 login: 9,
                 domain: None,
@@ -532,6 +591,18 @@ mod tests {
         assert_eq!(launched, "started\torg.example.mail\t1000\tlaunched\t-\n");
         assert_eq!(line(Runs::Command, Some(310)).unwrap(), "lend\torg.example.mail\t1000\t310\n");
         assert!(line(Runs::Command, None).is_err());
+    }
+
+    #[test]
+    fn only_an_id_of_a_launcher_or_a_task_becomes_an_argument() {
+        let launched = |launcher: &str, task: Option<&str>| {
+            check_launched(&Launched { launcher: launcher.into(), task: task.map(str::to_owned) })
+        };
+        assert_eq!(launched("list", None), Ok(()));
+        assert_eq!(launched("list", Some("new-2")), Ok(()));
+        for (launcher, task) in [("--help", None), ("", None), ("list", Some("a b"))] {
+            assert!(launched(launcher, task).is_err(), "{launcher:?} {task:?}");
+        }
     }
 
     #[test]

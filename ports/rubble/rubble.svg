@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<rect x="4" y="4" width="40" height="40" rx="5" fill="#33272B"/>
+<path d="M9 10h9v6H9zM30 10h9v6h-9z" fill="#E5735B"/>
+<path d="M19.500 10h9v6h-9z" fill="#F2B950"/>
+<path d="M9 17.500h9v6H9zM19.500 17.500h9v6h-9z" fill="#7FB069"/>
+<circle cx="29" cy="30" r="3.500" fill="#F4F7FA"/>
+<rect x="14" y="36" width="20" height="4" rx="2" fill="#8FB8F0"/>
+</svg>

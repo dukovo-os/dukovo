@@ -26,6 +26,7 @@ use ::display::screen_link::{Step, is_id};
 use accounts::request::Answer;
 use radix_abi::file;
 use radix_abi::process::LoginKind;
+use session_screens::view::PowerItem;
 use sysapi::{kernel, net};
 
 use crate::sessions::Number;
@@ -96,6 +97,11 @@ pub enum Request {
     Switch,
     /// Sign the asker's screen session out.
     SignOut,
+    /// Put the machine to sleep (the person in front).
+    Sleep,
+    /// Shut the machine down, or start it again, once the asker's screen
+    /// session signed out (the person in front): `shut-down`, `restart`.
+    Power(PowerItem),
     /// Every screen session (root).
     List,
     /// End a screen session (root).
@@ -153,6 +159,9 @@ impl Request {
             ("lock", "") => Request::Lock,
             ("switch", "") => Request::Switch,
             ("sign-out", "") => Request::SignOut,
+            ("sleep", "") => Request::Sleep,
+            ("shut-down", "") => Request::Power(PowerItem::ShutDown),
+            ("restart", "") => Request::Power(PowerItem::Restart),
             ("list", "") => Request::List,
             ("show", "") => Request::Show,
             ("follow", "") => Request::Follow,
@@ -426,6 +435,9 @@ mod tests {
             ("lock", Request::Lock),
             ("switch", Request::Switch),
             ("sign-out", Request::SignOut),
+            ("sleep", Request::Sleep),
+            ("shut-down", Request::Power(PowerItem::ShutDown)),
+            ("restart", Request::Power(PowerItem::Restart)),
             ("list", Request::List),
             ("end 4021", Request::End(4021)),
             ("show", Request::Show),

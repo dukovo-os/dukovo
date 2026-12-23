@@ -4,10 +4,11 @@
 //! The person's choices about time (`system::time_settings()`), and the
 //! day and the instant a view reads (`system::today()`, `system::now()`).
 //!
-//! The platform layer reports the settings with [`report`]; until it does,
-//! the person has the hour cycle and first day of ISO 8601, the metric
-//! system, degrees Celsius and the zone `/system/settings/localtime` links
-//! to. A test sets its own for its thread, which win over the process's.
+//! The window host reports the settings with [`report`], as the window
+//! server tells them; until it does, the person has the hour cycle and
+//! first day of ISO 8601, the metric system and degrees Celsius. The zone
+//! is the one `/system/settings/localtime` links to. A test sets its own
+//! for its thread, which win over those reported.
 //!
 //! The runtime calls [`begin_batch`] at the start of every batch. It notes
 //! the instant the batch began, which `system::now()` gives to every view of
@@ -19,6 +20,8 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
+
+use dukui_platform::{Measurement as ToldMeasurement, Temperature as ToldTemperature};
 
 use super::{Date, DateTime, ParseError, Time, TimeZone, Weekday};
 
@@ -80,11 +83,26 @@ pub enum Temperature {
     Fahrenheit,
 }
 
+/// The order of the year, the month and the day in a date in digits, by
+/// what goes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DateOrder {
+    /// 12/9/2026 on the ninth of December.
+    Month,
+    /// 9/12/2026.
+    Day,
+    /// 2026-12-09.
+    Year,
+}
+
 /// The person's choices about time and units, from Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TimeSettings {
     hour_cycle: HourCycle,
     first_day: Weekday,
+    /// The order of a date in digits, where it is not the one of the
+    /// locale dates are written in.
+    date_order: Option<DateOrder>,
     zone: TimeZone,
     measurement: Measurement,
     temperature: Temperature,
@@ -101,6 +119,12 @@ impl TimeSettings {
     #[must_use]
     pub fn first_day(self) -> Weekday {
         self.first_day
+    }
+
+    /// The order the person writes a date in digits in, which
+    /// `format::date` follows, if it is not their locale's.
+    pub(crate) fn date_order(self) -> Option<DateOrder> {
+        self.date_order
     }
 
     /// The person's time zone.
@@ -125,13 +149,115 @@ impl TimeSettings {
 impl Default for TimeSettings {
     fn default() -> TimeSettings {
         TimeSettings {
-            hour_cycle: HourCycle::H23,
-            first_day: Weekday::Monday,
             zone: *SYSTEM_ZONE.read().unwrap_or_else(PoisonError::into_inner),
-            measurement: Measurement::Metric,
-            temperature: Temperature::Celsius,
+            ..reported()
         }
     }
+}
+
+/// The choices of a person nothing is reported of: those of ISO 8601.
+const UNREPORTED: TimeSettings = TimeSettings {
+    hour_cycle: HourCycle::H23,
+    first_day: Weekday::Monday,
+    date_order: None,
+    zone: TimeZone::UTC,
+    measurement: Measurement::Metric,
+    temperature: Temperature::Celsius,
+};
+
+/// What was last reported, for every thread of the process: a task off the
+/// UI thread reads the settings too. The zone in it is not the person's.
+#[cfg(not(any(test, feature = "testing")))]
+static REPORTED: RwLock<TimeSettings> = RwLock::new(UNREPORTED);
+
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    /// What was last reported on this thread: the tests of a program run
+    /// beside one another, each with a person of its own.
+    static REPORTED: std::cell::Cell<TimeSettings> = const { std::cell::Cell::new(UNREPORTED) };
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn reported() -> TimeSettings {
+    *REPORTED.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn reported() -> TimeSettings {
+    REPORTED.get()
+}
+
+/// The locale of `formats`, the tag of the person's formats, and the
+/// extensions that follow it, with the hyphen before them: `en-US` and
+/// `-u-hc-h12`. A part of one letter begins the first of them.
+pub(crate) fn locale_and_extensions(formats: &str) -> (&str, &str) {
+    let mut read = 0;
+    for part in formats.split('-') {
+        if part.len() == 1 && read > 0 {
+            return formats.split_at(read - 1);
+        }
+        read += part.len() + 1;
+    }
+    (formats, "")
+}
+
+/// What the extensions of `formats` say of the clock, the week and the
+/// date: `hc` and `fw` of the locale extension `u`, and the order of a date
+/// for private use, after `x`, which has no key of its own there
+/// (dukovo-look(7)). What they leave out, or say in words not known here,
+/// is as nothing is reported of it.
+fn extended(formats: &str) -> TimeSettings {
+    let mut settings = UNREPORTED;
+    let (mut extension, mut key) = (String::new(), String::new());
+    let extensions = locale_and_extensions(formats).1.to_ascii_lowercase();
+    for part in extensions.split('-').filter(|part| !part.is_empty()) {
+        if part.len() == 1 && extension != "x" {
+            part.clone_into(&mut extension);
+            key.clear();
+            continue;
+        }
+        match (extension.as_str(), key.as_str(), part) {
+            ("x", _, "mdy") => settings.date_order = Some(DateOrder::Month),
+            ("x", _, "dmy") => settings.date_order = Some(DateOrder::Day),
+            ("x", _, "ymd") => settings.date_order = Some(DateOrder::Year),
+            ("u", _, part) if part.len() == 2 => part.clone_into(&mut key),
+            ("u", "hc", "h11" | "h12") => settings.hour_cycle = HourCycle::H12,
+            ("u", "hc", "h23" | "h24") => settings.hour_cycle = HourCycle::H23,
+            ("u", "fw", "mon") => settings.first_day = Weekday::Monday,
+            ("u", "fw", "tue") => settings.first_day = Weekday::Tuesday,
+            ("u", "fw", "wed") => settings.first_day = Weekday::Wednesday,
+            ("u", "fw", "thu") => settings.first_day = Weekday::Thursday,
+            ("u", "fw", "fri") => settings.first_day = Weekday::Friday,
+            ("u", "fw", "sat") => settings.first_day = Weekday::Saturday,
+            ("u", "fw", "sun") => settings.first_day = Weekday::Sunday,
+            _ => {}
+        }
+    }
+    settings
+}
+
+/// Has the person's choices be what the window server tells: the tag of
+/// their `formats` with its extensions, and their units. The next batch
+/// finds the difference, and has every view built again.
+pub(crate) fn report(formats: &str, measurement: ToldMeasurement, temperature: ToldTemperature) {
+    let told = TimeSettings {
+        measurement: match measurement {
+            ToldMeasurement::Metric => Measurement::Metric,
+            ToldMeasurement::Us => Measurement::Us,
+            ToldMeasurement::Uk => Measurement::Uk,
+        },
+        temperature: match temperature {
+            ToldTemperature::Celsius => Temperature::Celsius,
+            ToldTemperature::Fahrenheit => Temperature::Fahrenheit,
+        },
+        ..extended(formats)
+    };
+    #[cfg(not(any(test, feature = "testing")))]
+    {
+        *REPORTED.write().unwrap_or_else(PoisonError::into_inner) = told;
+    }
+    #[cfg(any(test, feature = "testing"))]
+    REPORTED.set(told);
 }
 
 /// The person's zone, as [`linked_zone`] last found it.

@@ -230,7 +230,7 @@ canceled* if the person cancels. sessiond then sends *authd*
 sessiond shows the tiles. *session end* _N_ and the end of an account
 send *sign-out forced*, after which the session ends whatever is open.
 A window that holds unsaved work makes the window server show its
-sign-out sheet and wait for the person (ADR 1129).
+sign-out sheet, say *sign-out held*, and wait for the person (ADR 1129).
 
 # THE POWER BUTTON
 
@@ -245,7 +245,9 @@ who is signed in:
   The same holds at a lock screen and at the tiles.
 - From the secure screen of an unlocked session with no other session,
   that session signs out as above and the machine powers off or
-  restarts.
+  restarts: once the session has ended, or after 10 seconds if its
+  window server does not answer. While its sign-out sheet asks the
+  person the machine waits, and it stays on if they cancel.
 - From a lock screen or the tiles, no list of windows is shown, since it
   would show a locked person's windows to whoever stands there. If one
   locked session is the only one, the screen says *Name is signed in.
@@ -256,6 +258,11 @@ who is signed in:
   own if they are one. The machine then powers off or restarts, and
   their sessions end with it: shutting down stops their programs, and no
   sheet shows for them (ADR 1129).
+
+The desktop's own power menu asks on sessiond's socket (*restart*,
+*shut-down*, THE SOCKET) and goes by the rules of the secure screen. With
+other people signed in it does nothing and says so: an administrator's
+password is typed on the secure screen alone.
 
 sessiond asks *consoled* to run the command, on the connection of its
 loan (*power off*, *power restart*): *consoled* runs them as its own menu
@@ -496,6 +503,15 @@ From the window server:
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
+*launch* _SERIAL_ *shown*|*quiet*|*terminal*|*administrator* _LAUNCHER_ [_TASK_]
+	The person chose a launcher on the desktop, or one of its tasks
+	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
+	starts with *screen-app*, and one word for one of the system's own,
+	which it starts with *screen-program*. *terminal* runs an app's program
+	in a terminal's window, and *administrator*, for the system's own
+	alone, runs one through *elevate*(8). The answer is *started* or
+	*not-started*: a session that is locked or not in front starts nothing.
+
 *ai-actions* _SERIAL_ [_NAME_]
 	What do the account's managers allow AI clients, or, with _NAME_,
 	the client of that name? sessiond asks *authd*(8) and answers with
@@ -525,8 +541,9 @@ From the window server:
 	A brightness key was pressed. sessiond steps the level if the
 	session is in front and answers *level brightness* _PERCENT_.
 
-*sign-out ready*, *sign-out canceled*
-	The answer to *sign-out*.
+*sign-out ready*, *sign-out held*, *sign-out canceled*
+	The answer to *sign-out*. After *held*, while the sign-out sheet asks
+	the person, one of the others follows.
 
 # THE SOCKET
 
@@ -540,6 +557,11 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 
 *lock*, *switch*, *sign-out*
 	A program in that screen session.
+
+*sleep*, *restart*, *shut-down*
+	A program in the screen session in front, as the desktop's power menu.
+	The machine sleeps, or restarts or shuts down once that session has
+	signed out (THE POWER BUTTON).
 
 *list*
 	Root. The sessions, separated by tabs, each *N* *NAME*

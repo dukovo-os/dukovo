@@ -1,0 +1,319 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The apps desktopd has started (`dukovo_shell_manager_v1.launch`): what
+//! is refused at once, how a start is answered, and where its window
+//! opens.
+
+use std::collections::BTreeMap;
+
+use display::screen_link::{Launches, Says};
+use input::abi::KEY_A;
+use launchers::{Launcher, System, Task};
+use window_protocols::client::ShellTold as Told;
+use window_protocols::shell::{How, ID_MOST, state};
+
+use super::desks::active;
+use super::desktopd::{Desktopd, shows, titled};
+use super::typed::program;
+use super::who::app;
+use super::{Program, World};
+use crate::clients::Kind;
+use crate::shell_protocol::launch::Start;
+
+const NOTES: &str = "org.example.notes/main";
+
+fn launcher(id: &str, tasks: &[&str]) -> Launcher {
+    let task = |id: &&str| Task { id: (*id).to_owned(), name: String::new() };
+    let tasks = tasks.iter().map(task).collect();
+    Launcher { id: id.to_owned(), tasks, terminal: id == "logs", ..Launcher::default() }
+}
+
+/// The system's launchers in the tests: a terminal, and the log in one.
+fn system() -> Vec<System> {
+    let words = |words: &[&str]| words.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
+    let terminal = System {
+        launcher: launcher("terminal", &[]),
+        program: "/system/commands/terminal".to_owned(),
+        arguments: Vec::new(),
+        task_arguments: BTreeMap::new(),
+    };
+    let logs = System {
+        launcher: launcher("logs", &["boot"]),
+        program: "/system/commands/log".to_owned(),
+        arguments: words(&["-f"]),
+        task_arguments: BTreeMap::from([("boot".to_owned(), words(&["-b"]))]),
+    };
+    vec![terminal, logs]
+}
+
+/// A desktopd in a desktop that knows its launchers.
+fn with_launchers() -> (World, Desktopd) {
+    let mut world = World::one_screen();
+    world.desktop.set_system_launchers(system());
+    world.desktop.set_bundles(vec![launcher(NOTES, &["new"])]);
+    let desktopd = Desktopd::on(&mut world);
+    desktopd.told(&mut world);
+    (world, desktopd)
+}
+
+/// Asks for `launcher`, and returns the start the session is to do.
+fn asked(world: &mut World, desktopd: &Desktopd, launcher: &str, serial: u32) -> Start {
+    desktopd.shell.launch(7, launcher, "", How::Person, serial).unwrap();
+    desktopd.catches_up(world);
+    let mut starts = world.desktop.take_launches();
+    assert_eq!(starts.len(), 1);
+    starts.remove(0)
+}
+
+/// Why the start of `launcher` with `task` as `how` is refused.
+fn why(
+    world: &mut World,
+    desktopd: &Desktopd,
+    launcher: &str,
+    task: &str,
+    how: How,
+) -> Option<String> {
+    desktopd.shell.launch(9, launcher, task, how, 0).unwrap();
+    let told = desktopd.told(world);
+    match (&told[..], world.desktop.take_launches().len()) {
+        ([], 1) => None,
+        ([Told::NotLaunched { token: 9, why }], 0) => Some(why.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_start_is_given_to_the_session_and_its_answer_to_desktopd_under_its_own_number() {
+    let (mut world, desktopd) = with_launchers();
+    let [serial, another] = [(); 2].map(|()| desktopd.serial(&mut world));
+    desktopd.shell.launch(70, NOTES, "new", How::Person, serial).unwrap();
+    desktopd.shell.launch(71, "logs", "", How::Administrator, another).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = world.desktop.take_launches();
+    let [notes, logs] = &starts[..] else { panic!("{starts:?}") };
+    assert_eq!((&*notes.launcher, notes.task.as_deref()), (NOTES, Some("new")));
+    assert_eq!((notes.how, notes.by_person), (How::Person, true));
+    assert_eq!((&*logs.launcher, logs.task.as_deref()), ("logs", None));
+    assert_eq!((logs.how, logs.by_person), (How::Administrator, true));
+    assert!(world.desktop.take_launches().is_empty());
+    world.desktop.launched(logs.token, Err("The administrator said no."));
+    world.desktop.launched(notes.token, Ok(40));
+    let why = "The administrator said no.".to_owned();
+    let expected = [Told::NotLaunched { token: 71, why }, Told::Launched(70)];
+    assert_eq!(desktopd.told(&mut world), expected);
+    // An answer to nothing that waits is none.
+    world.desktop.launched(notes.token, Ok(41));
+    world.desktop.launched(u32::MAX, Err("No."));
+    assert_eq!(desktopd.told(&mut world), []);
+}
+
+/// What sessiond is asked to start, of all it is told.
+fn sessiond_starts(world: &mut World) -> Vec<Says> {
+    world.desktop.launch_by_sessiond();
+    let mut says = world.desktop.take_says();
+    says.retain(|says| matches!(says, Says::Launch { .. }));
+    says
+}
+
+#[test]
+fn sessiond_starts_what_a_launcher_names_and_its_answer_reaches_desktopd() {
+    let (mut world, desktopd) = with_launchers();
+    world.desktop.sessiond_is_there(true);
+    let [serial, another] = [(); 2].map(|()| desktopd.serial(&mut world));
+    desktopd.shell.launch(70, NOTES, "new", How::Person, serial).unwrap();
+    // One serial covers one start.
+    desktopd.shell.launch(71, NOTES, "", How::Person, serial).unwrap();
+    desktopd.shell.launch(72, "logs", "boot", How::Person, 0).unwrap();
+    desktopd.shell.launch(73, "terminal", "", How::Administrator, another).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = sessiond_starts(&mut world);
+    let asked: Vec<_> = starts
+        .iter()
+        .map(|says| match says {
+            Says::Launch { launcher, task, how, .. } => (&**launcher, task.as_deref(), *how),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let expected = [
+        (NOTES, Some("new"), Launches::InFront),
+        (NOTES, None, Launches::Behind),
+        ("logs", Some("boot"), Launches::InTerminal),
+        ("terminal", None, Launches::Administrator),
+    ];
+    assert_eq!(asked, expected);
+    let numbers = starts.iter().map(|says| match says {
+        Says::Launch { serial, .. } => *serial,
+        other => panic!("{other:?}"),
+    });
+    let numbers: Vec<u32> = numbers.collect();
+    world.desktop.app_started(numbers[1], Ok(40));
+    let why = "The app is not installed.";
+    world.desktop.app_started(numbers[0], Err(why));
+    let refused = |token, why: &str| Told::NotLaunched { token, why: why.to_owned() };
+    assert_eq!(desktopd.told(&mut world), [Told::Launched(71), refused(70, why)]);
+    // What sessiond had not answered as it went, it never will.
+    world.desktop.sessiond_is_there(false);
+    let gone = "The session lost its sign-in screen.";
+    assert_eq!(desktopd.told(&mut world), [refused(72, gone), refused(73, gone)]);
+    world.desktop.app_started(numbers[2], Ok(41));
+    assert_eq!(desktopd.told(&mut world), []);
+}
+
+#[test]
+fn what_cannot_be_started_is_refused_at_once_with_words() {
+    let (mut world, desktopd) = with_launchers();
+    let why = |world: &mut World, launcher: &str, task: &str, how| {
+        why(world, &desktopd, launcher, task, how)
+    };
+    let person = How::Person;
+    for unknown in ["", "help", "org.example.other/main", "org.example.notes", "../logs", "logs/x"]
+    {
+        let why = why(&mut world, unknown, "", person);
+        assert_eq!(why.as_deref(), Some("There is no app of that name."), "{unknown}");
+    }
+    let no_task = why(&mut world, "logs", "new", person);
+    assert_eq!(no_task.as_deref(), Some("The app has no such task."));
+    let sandboxed = why(&mut world, NOTES, "", How::Administrator);
+    let words = "Only the system's own programs run as the administrator.";
+    assert_eq!(sandboxed.as_deref(), Some(words));
+    let alone = why(&mut world, "logs", "boot", How::Administrator);
+    let words = "Only the person can start something as the administrator.";
+    assert_eq!(alone.as_deref(), Some(words));
+    let now = world.now();
+    world.desktop.lock(true, now);
+    desktopd.told(&mut world);
+    let locked = why(&mut world, "logs", "", person);
+    assert_eq!(locked.as_deref(), Some("The screen is locked."));
+    world.desktop.lock(false, now);
+    world.kernel.borrow_mut().lend(false);
+    desktopd.told(&mut world);
+    let away = why(&mut world, "logs", "", person);
+    assert_eq!(away.as_deref(), Some("Another screen session shows."));
+}
+
+#[test]
+fn a_launcher_s_id_that_is_too_long_or_holds_a_control_character_ends_the_connection() {
+    for id in ["a\nb".to_owned(), "\u{7f}".to_owned()] {
+        let (mut world, desktopd) = with_launchers();
+        desktopd.shell.launch(1, &id, "", How::Person, 0).unwrap();
+        assert!(desktopd.is_ended(&mut world), "{id:?}");
+        let (mut world, desktopd) = with_launchers();
+        desktopd.shell.launch(1, "logs", &id, How::Person, 0).unwrap();
+        assert!(desktopd.is_ended(&mut world), "{id:?}");
+    }
+    let (mut world, desktopd) = with_launchers();
+    let longest = "a".repeat(ID_MOST);
+    assert!(why(&mut world, &desktopd, &longest, "", How::Person).is_some());
+}
+
+#[test]
+fn no_more_starts_wait_than_the_bound_and_one_that_is_answered_makes_room() {
+    let (mut world, desktopd) = with_launchers();
+    for token in 0..17 {
+        desktopd.shell.launch(token, "terminal", "", How::Person, 0).unwrap();
+    }
+    let why = "Too many apps are being started.".to_owned();
+    assert_eq!(desktopd.told(&mut world), [Told::NotLaunched { token: 16, why }]);
+    let starts = world.desktop.take_launches();
+    assert_eq!(starts.len(), 16);
+    world.desktop.launched(starts[3].token, Ok(40));
+    assert_eq!(desktopd.told(&mut world), [Told::Launched(3)]);
+    desktopd.shell.launch(17, "terminal", "", How::Person, 0).unwrap();
+    assert_eq!(desktopd.told(&mut world), []);
+    assert_eq!(world.desktop.take_launches().len(), 1);
+}
+
+#[test]
+fn a_start_that_a_desktopd_of_before_asked_for_is_not_answered_to_the_next() {
+    let (mut world, desktopd) = with_launchers();
+    let start = asked(&mut world, &desktopd, "terminal", 0);
+    drop(desktopd);
+    world.settle();
+    let desktopd = Desktopd::on(&mut world);
+    desktopd.told(&mut world);
+    world.desktop.launched(start.token, Ok(40));
+    assert_eq!(desktopd.told(&mut world), []);
+    // Whose the window is stays known.
+    let terminal = program(&mut world, 40, Kind::Own);
+    shows(&mut world, &terminal, "Shell");
+    let window = desktopd.window(&mut world, 0);
+    assert_eq!(window.launcher.as_deref(), Some("terminal"));
+}
+
+/// Has the terminal started for `serial`, and shows its window after what
+/// `meanwhile` does.
+fn opens(
+    world: &mut World,
+    desktopd: &Desktopd,
+    serial: u32,
+    meanwhile: impl FnOnce(&mut World),
+) -> Program {
+    let start = asked(world, desktopd, "terminal", serial);
+    world.desktop.launched(start.token, Ok(40));
+    let terminal = program(world, 40, Kind::Own);
+    meanwhile(world);
+    shows(world, &terminal, "Shell");
+    terminal
+}
+
+#[test]
+fn a_window_that_the_person_asked_for_opens_in_front_with_the_keyboard() {
+    let (mut world, desktopd) = with_launchers();
+    let _other = titled(&mut world, "Letter");
+    let serial = desktopd.serial(&mut world);
+    let terminal = opens(&mut world, &desktopd, serial, |_| {});
+    assert!(active(&mut world, &terminal));
+    let window = desktopd.window(&mut world, 1);
+    assert_eq!((window.launcher.as_deref(), window.state), (Some("terminal"), state::ACTIVE));
+    assert_eq!(world.desktop.titles_shown(), ["Letter", "Shell"]);
+}
+
+#[test]
+fn a_window_that_the_person_did_not_ask_for_opens_behind() {
+    let (mut world, desktopd) = with_launchers();
+    let other = titled(&mut world, "Letter");
+    let terminal = opens(&mut world, &desktopd, 0, |_| {});
+    assert!(active(&mut world, &other) && !active(&mut world, &terminal));
+    assert_eq!(world.desktop.titles_shown(), ["Shell", "Letter"]);
+}
+
+#[test]
+fn a_window_opens_behind_once_the_person_went_on_in_another() {
+    let (mut world, desktopd) = with_launchers();
+    let other = titled(&mut world, "Letter");
+    let serial = desktopd.serial(&mut world);
+    let terminal = opens(&mut world, &desktopd, serial, |world| {
+        // Past the time in which what is typed waits for a panel.
+        world.kernel.borrow_mut().pass(300_000_000);
+        world.tap(KEY_A);
+    });
+    assert!(active(&mut world, &other) && !active(&mut world, &terminal));
+}
+
+#[test]
+fn only_the_first_window_of_a_start_is_held_to_it() {
+    let (mut world, desktopd) = with_launchers();
+    let _other = titled(&mut world, "Letter");
+    let start = asked(&mut world, &desktopd, NOTES, 0);
+    world.desktop.launched(start.token, Ok(40));
+    // The process of the start is the runner's, not the app's.
+    let [first, second] = [0; 2].map(|_| world.program_as(app("org.example.notes")));
+    shows(&mut world, &first, "First");
+    assert!(!active(&mut world, &first));
+    shows(&mut world, &second, "Second");
+    assert!(active(&mut world, &second));
+    assert_eq!(desktopd.window(&mut world, 1).launcher.as_deref(), Some(NOTES));
+}
+
+#[test]
+fn the_system_s_own_launchers_have_the_command_that_starts_them() {
+    let (world, _desktopd) = with_launchers();
+    let command = |id, task| world.desktop.command_of(id, task);
+    assert_eq!(command("terminal", None).unwrap(), ["/system/commands/terminal"]);
+    // One that runs in a terminal has one, and a task its own arguments.
+    assert_eq!(command("logs", None).unwrap(), ["terminal", "/system/commands/log", "-f"]);
+    assert_eq!(command("logs", Some("boot")).unwrap(), ["terminal", "/system/commands/log", "-b"]);
+    assert_eq!(command("logs", Some("new")), None);
+    assert_eq!(command(NOTES, None), None);
+}

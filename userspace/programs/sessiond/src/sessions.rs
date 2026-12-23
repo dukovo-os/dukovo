@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use display::screen_link::{Look, Opens, Said, Says, Why};
+use display::screen_link::{Launches, Look, Opens, Said, Says, Why};
 
 /// A screen session's number: the login session's, which is its
 /// keeper's process number (ADR 1121).
@@ -95,6 +95,15 @@ pub struct Session {
     pub terminals: Vec<u64>,
 }
 
+impl Session {
+    /// Its window server ended, and its keeper starts another, which knows
+    /// nothing of a sign-out the first was asked for.
+    fn fell(&mut self) {
+        self.phase = Phase::Restarting;
+        self.signing_out = false;
+    }
+}
+
 /// Why a session locks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Locks {
@@ -164,6 +173,20 @@ pub enum Do {
         id: String,
         /// How it opens.
         opens: Opens,
+    },
+    /// Ask authd to start what a launcher starts in the session: an app's
+    /// (`screen-app`), or one of the system's (`screen-program`).
+    Launch {
+        /// The session.
+        number: Number,
+        /// The window server's number for the request.
+        serial: u32,
+        /// The launcher's ID.
+        launcher: String,
+        /// The ID of the launcher's task, if one was chosen.
+        task: Option<String>,
+        /// How it starts.
+        how: Launches,
     },
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
@@ -481,6 +504,15 @@ impl Sessions {
             Says::App { serial, id, opens } => {
                 return Ok(vec![Do::App { number, serial, id, opens }]);
             }
+            // Asked before the window server heard that the session was
+            // locked or left, so it is answered and not out of turn.
+            Says::Launch { serial, .. } if !in_front || session.locked => {
+                let process = Err("The session is not in front, or it is locked.".to_owned());
+                return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
+            }
+            Says::Launch { serial, launcher, task, how } => {
+                return Ok(vec![Do::Launch { number, serial, launcher, task, how }]);
+            }
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             Says::AiActions(serial, client) => {
                 return Ok(vec![Do::AiActions(number, serial, client)]);
@@ -500,7 +532,9 @@ impl Sessions {
                 done.push(Do::End(number, false));
             }
             Says::SignOutCanceled if session.signing_out => session.signing_out = false,
-            Says::SignOutReady | Says::SignOutCanceled => {
+            // Its sheet asks the person, who takes the time they need.
+            Says::SignOutHeld if session.signing_out => {}
+            Says::SignOutReady | Says::SignOutHeld | Says::SignOutCanceled => {
                 return Err(OutOfTurn("no sign-out was asked"));
             }
             // sessiond's prompts take these, before the session table
@@ -649,7 +683,7 @@ impl Sessions {
                     {
                         // Returned unasked: the window server ended, and
                         // its keeper starts another.
-                        session.phase = Phase::Restarting;
+                        session.fell();
                     }
                 }
                 self.asked_back = None;
@@ -672,7 +706,7 @@ impl Sessions {
                     && let Some(session) = self.sessions.get_mut(&number)
                     && session.phase == Phase::Up
                 {
-                    session.phase = Phase::Restarting;
+                    session.fell();
                 }
                 self.asked_back = None;
             }
@@ -721,7 +755,7 @@ impl Sessions {
         if let Some(session) = self.sessions.get_mut(&number)
             && session.phase == Phase::Up
         {
-            session.phase = Phase::Restarting;
+            session.fell();
         }
     }
 
@@ -837,17 +871,21 @@ impl Sessions {
 
     /// The step that brings who is in front closer to who should be.
     fn settle(&mut self, now: u64) -> Vec<Do> {
-        let working = |sessions: &Sessions, number: &Number| {
-            sessions
-                .sessions
-                .get(number)
-                .is_some_and(|s| s.phase == Phase::Up && !s.locked && !s.signing_out)
+        // One that signs out may still show its sheet, which asks the
+        // person about work that is not saved.
+        let shows = |sessions: &Sessions, number: &Number| {
+            sessions.sessions.get(number).is_some_and(|s| s.phase == Phase::Up && !s.locked)
+        };
+        let signing_out = |sessions: &Sessions, number: &Number| {
+            sessions.sessions.get(number).is_some_and(|s| s.signing_out)
         };
         // A prompt shows only for the person's session while it works:
-        // one that locked, ended or is no longer theirs has its prompts
+        // one that locked, signs out or is no longer theirs has its prompts
         // wait again.
         if let Some(prompting) = self.prompting
-            && (self.chosen != Some(prompting) || !working(self, &prompting))
+            && (self.chosen != Some(prompting)
+                || !shows(self, &prompting)
+                || signing_out(self, &prompting))
         {
             self.prompting = None;
         }
@@ -855,7 +893,7 @@ impl Sessions {
             return Vec::new();
         }
         let wanted =
-            self.chosen.filter(|number| working(self, number) && self.prompting != Some(*number));
+            self.chosen.filter(|number| shows(self, number) && self.prompting != Some(*number));
         match (self.lent, wanted) {
             (Some(lent), wanted) if wanted != Some(lent) => {
                 let why = match self.sessions.get(&lent) {
@@ -1183,6 +1221,29 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_starts_in_the_session_in_front_and_any_other_hears_why_not() {
+        let mut sessions = ana_in_front();
+        let (launcher, how) = ("logs".to_owned(), Launches::InFront);
+        let task = Some("boot".to_owned());
+        let launch =
+            Says::Launch { serial: 2, launcher: launcher.clone(), task: task.clone(), how };
+        let asks = Do::Launch { number: 40, serial: 2, launcher, task, how };
+        assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
+        let refused = |told: Result<Vec<Do>, OutOfTurn>, of: Number| {
+            let told = told.unwrap();
+            let [Do::Say(to, Said::Started { serial: 2, process: Err(_) })] = &told[..] else {
+                panic!("{told:?}");
+            };
+            assert_eq!(*to, of);
+        };
+        sessions.opened(41, "ben", 3 * S);
+        sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
+        refused(sessions.said(41, launch.clone(), 5 * S), 41);
+        sessions.lock(40, Locks::Asked, 6 * S);
+        refused(sessions.said(40, launch, 6 * S), 40);
+    }
+
+    #[test]
     fn a_text_console_shows_once_the_front_is_returned() {
         let mut sessions = ana_in_front();
         let done = sessions.said(40, Says::Console(2), 10 * S).unwrap();
@@ -1304,6 +1365,36 @@ mod tests {
         assert!(sessions.said(40, Says::Lock, 11 * S).is_err());
         assert_eq!(sessions.ended(40, 12 * S), []);
         assert_eq!(sessions.all().count(), 0);
+    }
+
+    #[test]
+    fn a_sign_out_s_sheet_keeps_the_front_until_the_person_answered() {
+        let mut sessions = ana_in_front();
+        sessions.sign_out(40, false);
+        assert_eq!(sessions.said(40, Says::SignOutHeld, 10 * S).unwrap(), []);
+        assert_eq!(sessions.front(), Some(40));
+        assert!(!sessions.may_prompt(40), "no prompt comes over the sheet");
+        // It is in front again after a lock, still asking.
+        sessions.lock(40, Locks::AtOnce, 11 * S);
+        sessions.layer(Layer::Front, 11 * S);
+        let generation = sessions.get(40).unwrap().generation;
+        let done = sessions.unlocked(40, generation, 12 * S);
+        assert!(done.contains(&Do::Lend(40)), "{done:?}");
+        sessions.layer(Layer::Back, 12 * S);
+        assert_eq!(sessions.said(40, Says::SignOutCanceled, 13 * S).unwrap(), []);
+        assert_eq!(sessions.front(), Some(40));
+    }
+
+    #[test]
+    fn a_window_server_that_starts_again_has_no_sign_out_to_answer() {
+        let mut sessions = ana_in_front();
+        sessions.sign_out(40, false);
+        sessions.said(40, Says::SignOutHeld, 10 * S).unwrap();
+        sessions.layer(Layer::BorrowerEnded, 11 * S);
+        sessions.layer(Layer::Front, 11 * S);
+        sessions.said(40, Says::Up { terminal: false }, 12 * S).unwrap();
+        assert!(!sessions.get(40).unwrap().signing_out);
+        assert!(sessions.said(40, Says::SignOutReady, 13 * S).is_err());
     }
 
     #[test]

@@ -24,9 +24,18 @@
 //! to snap a window to a side of its screen or a part of one, to
 //! maximize, restore or minimize it; with Shift and the left or the
 //! right arrow to carry it to the next screen; with Ctrl and D, F4 or
-//! an arrow for the screen's desktops. Super pressed and let go alone
+//! an arrow for the screen's desktops; with D alone to clear the desk of
+//! windows, and to bring them back. Super pressed and let go alone
 //! shows the list. Super+L asks for the screen to lock, which only a
 //! screen session's window server acts on.
+//!
+//! While desktopd takes them ([`crate::shell_protocol::keys`]), some are
+//! its own: Super alone or with S for the Super menu, Super+X for the
+//! menu of its button, Super+1 to 9 for the taskbar's buttons, by the
+//! place of the key and with Shift for a new window, Super+T and Super+B
+//! for the keyboard to go to the taskbar, and Alt+F4 while no window has
+//! the keyboard. While it does not, Super alone shows the list, and the
+//! others are keys like any.
 //!
 //! The desktop's aids have keys too, which work whatever else shows:
 //! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
@@ -43,14 +52,16 @@
 //! show, and Super+Shift+N closes them.
 
 use input::abi::{
-    KEY_A, KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC,
-    KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L,
-    KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N,
-    KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
-    KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP,
+    KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN,
+    KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS,
+    KEY_KPPLUS, KEY_L, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M,
+    KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA,
+    KEY_RIGHTSHIFT, KEY_S, KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB,
+    KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_X,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
+use window_protocols::shell::Key;
 
 use crate::screen_link::Step;
 use crate::windows::zones::Arrow;
@@ -256,6 +267,9 @@ pub enum Ask {
         /// Whether the window the person works in goes along.
         along: bool,
     },
+    /// Every window is to go off the screens, or those that this took off
+    /// them are to come back.
+    Clear,
 }
 
 /// What pressing the key of Linux code `code` asks of the window
@@ -274,12 +288,40 @@ pub fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
         KEY_DOWN if super_alone => Some(Ask::Arrow(Arrow::Down)),
         KEY_LEFT if super_alone => Some(Ask::Arrow(Arrow::Left)),
         KEY_RIGHT if super_alone => Some(Ask::Arrow(Arrow::Right)),
+        KEY_D if super_alone => Some(Ask::Clear),
         KEY_D if super_ctrl && !held.shift => Some(Ask::DeskNew),
         KEY_F4 if super_ctrl && !held.shift => Some(Ask::DeskClose),
         KEY_LEFT if super_ctrl => Some(Ask::DeskStep { back: true, along: held.shift }),
         KEY_RIGHT if super_ctrl => Some(Ask::DeskStep { back: false, along: held.shift }),
         KEY_LEFT if super_shift => Some(Ask::ToScreen { back: true }),
         KEY_RIGHT if super_shift => Some(Ask::ToScreen { back: false }),
+        _ => None,
+    }
+}
+
+/// What pressing the key of Linux code `code` is to desktopd while the
+/// modifiers are `held`, if it is one of its keys, with the number of the
+/// button of the taskbar, or 0 for a key that is for none. `rests` is
+/// whether no window has the keyboard. The digits are the row's keys by
+/// their place, whatever the layout types with them, and never the number
+/// pad's.
+pub fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, u32)> {
+    if held.ctrl || held.logo == held.alt {
+        return None;
+    }
+    if held.alt {
+        return (code == KEY_F4 && !held.shift && rests).then_some((Key::Leave, 0));
+    }
+    match code {
+        KEY_1..=KEY_9 => {
+            let key = if held.shift { Key::NewWindow } else { Key::App };
+            Some((key, u32::from(code - KEY_1) + 1))
+        }
+        _ if held.shift => None,
+        KEY_S => Some((Key::Menu, 0)),
+        KEY_X => Some((Key::OrbMenu, 0)),
+        KEY_T => Some((Key::Taskbar, 0)),
+        KEY_B => Some((Key::Area, 0)),
         _ => None,
     }
 }
@@ -530,6 +572,51 @@ mod tests {
         assert_eq!(ask(&held(true, false, false), KEY_UP), None);
         let ctrl = ModifiersState { ctrl: true, alt: true, ..Default::default() };
         assert_eq!(ask(&ctrl, KEY_TAB), None);
+    }
+
+    #[test]
+    fn super_and_d_clears_the_desk_and_with_ctrl_makes_a_desktop() {
+        let held = |ctrl, shift| ModifiersState { logo: true, ctrl, shift, ..Default::default() };
+        assert_eq!(ask(&held(false, false), KEY_D), Some(Ask::Clear));
+        assert_eq!(ask(&held(true, false), KEY_D), Some(Ask::DeskNew));
+        assert_eq!(ask(&held(false, true), KEY_D), None);
+        assert_eq!(ask(&ModifiersState::default(), KEY_D), None);
+    }
+
+    #[test]
+    fn the_desktop_s_keys_are_super_with_a_letter_or_a_digit_by_its_place() {
+        use input::abi::{KEY_0, KEY_KP1};
+        let held = |shift| ModifiersState { logo: true, shift, ..Default::default() };
+        let plain = |code| desktop(&held(false), code, false);
+        assert_eq!(plain(KEY_S), Some((Key::Menu, 0)));
+        assert_eq!(plain(KEY_X), Some((Key::OrbMenu, 0)));
+        assert_eq!(plain(KEY_T), Some((Key::Taskbar, 0)));
+        assert_eq!(plain(KEY_B), Some((Key::Area, 0)));
+        assert_eq!(plain(KEY_1), Some((Key::App, 1)));
+        assert_eq!(plain(KEY_9), Some((Key::App, 9)));
+        assert_eq!(desktop(&held(true), KEY_1 + 2, false), Some((Key::NewWindow, 3)));
+        for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4] {
+            assert_eq!(plain(code), None, "{code}");
+        }
+        for code in [KEY_S, KEY_X, KEY_T, KEY_B] {
+            assert_eq!(desktop(&held(true), code, false), None, "{code}");
+        }
+        for more in [
+            ModifiersState::default(),
+            ModifiersState { ctrl: true, ..held(false) },
+            ModifiersState { alt: true, ..held(false) },
+        ] {
+            assert!([KEY_S, KEY_1].iter().all(|code| desktop(&more, *code, true).is_none()));
+        }
+    }
+
+    #[test]
+    fn alt_and_f4_is_the_desktop_s_while_no_window_has_the_keyboard() {
+        let alt = ModifiersState { alt: true, ..Default::default() };
+        assert_eq!(desktop(&alt, KEY_F4, true), Some((Key::Leave, 0)));
+        assert_eq!(desktop(&alt, KEY_F4, false), None);
+        assert_eq!(desktop(&ModifiersState { shift: true, ..alt }, KEY_F4, true), None);
+        assert_eq!(desktop(&ModifiersState::default(), KEY_F4, true), None);
     }
 
     #[test]

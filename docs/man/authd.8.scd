@@ -539,16 +539,32 @@ closes the connection, but for a session (below):
 	process's number, and the start is in the audit log. Refused for a
 	session that is not ready or is ending. Only *sessiond* may ask.
 
-*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*
+*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*|*terminal* [_launcher_ [_task_]]
 	Starts the app _id_ in session _N_, for the session's window
-	server (APPS). A *quiet* one's windows open behind the one in
+	server (APPS): its first command, or what the _launcher_ of its
+	manifest that the person chose starts, or the launcher's _task_
+	(*launchers*(5)). A *quiet* one's windows open behind the one in
 	front until the person uses one. A *windowless* one opens none
 	until the person opens the app or a client calls for what a window
 	shows, and that one opens behind too: its environment says
-	*DUKUI_STARTED_FOR=client*. The answer is *ok* and the
-	process number of the app's runner, and the start is in the audit
+	*DUKUI_STARTED_FOR=client*. A *terminal* one's program has no window:
+	authd starts _/system/commands/terminal_, which runs *bundle run* on
+	it. The answer is *ok* and the process number of the app's runner, or
+	of the terminal and the word *terminal*, and the start is in the audit
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
+
+*screen-program* _N_ *person*|*administrator* _name_ [_task_]
+	Starts what the system's own launcher _name_ starts in session _N_, or
+	its _task_, as *screen-terminal* starts a terminal. The command is the
+	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
+	asker names a launcher and never a command. One that runs in a
+	terminal is started in one. As *administrator* the command runs through
+	*elevate*(8), which has the secure screen ask for a password. The
+	answer is *ok* and the process number, with the word *terminal* after
+	the number of a terminal, and the start is in the audit log. Refused
+	as *screen-terminal* is, and for a launcher or a task there is not.
+	Only *sessiond* may ask.
 
 *screen-ai-service* _N_
 	What session _N_'s window server starts *actionsd* with

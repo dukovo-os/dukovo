@@ -74,8 +74,8 @@ pub enum For {
     AskTime(Number),
     /// A terminal for session `number`, as its person (Ctrl+Alt+T).
     Terminal(Number),
-    /// An app for session `number`, for its window server's request of
-    /// this number.
+    /// An app or a launcher's program for session `number`, for its window
+    /// server's request of this number.
     App(Number, u32),
     /// What the service that answers AI clients needs in session `number`:
     /// [`Authd::given`] has the descriptors.

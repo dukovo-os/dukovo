@@ -169,6 +169,7 @@ impl<P: Platform> AppHost<P> {
             windows: Vec::new(),
             options,
             own: None,
+            desktop: None,
             saving: Saving::default(),
             away: None,
             clock: ClockWatch::default(),
@@ -183,6 +184,8 @@ impl<P: Platform> AppHost<P> {
             peeked: 0,
             #[cfg(feature = "testing")]
             selected: None,
+            #[cfg(feature = "testing")]
+            motion_clock: None,
             #[cfg(feature = "testing")]
             closed: Vec::new(),
         })
@@ -235,6 +238,10 @@ impl<P: Platform> AppHost<P> {
                 return Err(error);
             }
         };
+        #[cfg(feature = "testing")]
+        {
+            window.motion_clock = self.motion_clock;
+        }
         #[cfg(feature = "testing")]
         if let Some(first) = self.windows.first() {
             // A test's clock and direction hold in every window.
@@ -317,14 +324,15 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Runs the app until its last window closes, or clients need one no
-    /// more that was started for them, then lets its last writes end.
+    /// more that was started for them, then lets its last writes end. The
+    /// desktop runs until the window server ends.
     ///
     /// # Errors
     ///
     /// When there is no window server for too long, or the render thread
     /// fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
-        while self.open_count() > 0 || self.is_quiet_start() {
+        while self.open_count() > 0 || self.is_quiet_start() || self.is_desktop() {
             let left = self.wake_in();
             self.wait(Instant::now() + left)?;
             self.turn()?;
@@ -451,6 +459,7 @@ impl<P: Platform> AppHost<P> {
     fn settle_windows(&mut self) {
         loop {
             self.carry_out_asks();
+            self.ask_shell();
             for (from, call) in self.app.runtime.take_window_calls() {
                 self.carry_out(from, call);
             }
@@ -483,6 +492,7 @@ impl<P: Platform> AppHost<P> {
                     window.retheme(&mut self.app);
                     window.carry_out_effects(&mut self.app);
                 }
+                self.tell_look();
             }
             Event::Clipboard(mimes) => self.app.runtime.clipboard_changed(mimes),
             Event::Drag { window, event } => self.drag_over(window, event),
@@ -510,6 +520,7 @@ impl<P: Platform> AppHost<P> {
             Event::Power { on_battery, saving } => {
                 self.power_is(self.app.machine.power.powered(on_battery, saving));
             }
+            Event::Shell(event) => self.shell_told(event),
             Event::Sleep => self.app.runtime.tell_of_system(SystemEvent::Sleep),
             Event::Wake => self.app.runtime.tell_of_system(SystemEvent::Wake),
             event => {
@@ -581,6 +592,11 @@ impl<P: Platform> AppHost<P> {
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
+            WindowCall::TakeKeyboard { origin } => {
+                if let Some(id) = self.windows.iter().find(|w| w.root == from).map(|w| w.public) {
+                    self.bring_forward(id, claim_of(&origin));
+                }
+            }
             WindowCall::Close(None) => {
                 if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
                     window.enter();
@@ -707,6 +723,11 @@ impl<P: Platform> AppHost<P> {
             }
             #[cfg(feature = "testing")]
             self.closed.push(window);
+        }
+        // What they announced as they closed is one of the others' to say.
+        for window in &mut self.windows {
+            window.enter();
+            window.say_announced(&mut self.app);
         }
         self.app.open_windows = self.open_count();
         self.windows_changed();
@@ -839,7 +860,8 @@ impl WindowHost {
 
     /// The person asked to close the window: the app's Close command
     /// decides, as one that asks to save the window's changes does, and
-    /// with none the window closes.
+    /// with none the window closes, unless it is a panel that stays on its
+    /// screen, as the taskbar does.
     pub(super) fn ask_close<P: Platform>(&mut self, app: &mut Common<P>) {
         if let Some(view) = self.view.clone() {
             let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
@@ -853,7 +875,9 @@ impl WindowHost {
                 return;
             }
         }
-        self.close(app);
+        if self.panel.is_none_or(|placed| placed.panel.dismiss) {
+            self.close(app);
+        }
     }
 
     /// Takes the window in or out of full screen, as F11 and the View
@@ -904,8 +928,9 @@ impl WindowHost {
     }
 
     /// Tells windowd what the window's view now says of the window
-    /// (section 7.3): its title, whether it has changes not saved, and
-    /// whether the app keeps it full screen. Of two panes that each say
+    /// (section 7.3): its title, whether it has changes not saved, where it
+    /// lies if it is a panel of the desktop's, and whether the app keeps it
+    /// full screen. Of two panes that each say
     /// it, the one with the focus is heard, so it is told again when the
     /// focus moves too. The `first` time follows how the window opened.
     /// Its taskbar progress is kept for the taskbar of Phase 25.
@@ -917,6 +942,7 @@ impl WindowHost {
         let full = mods.full_screen.as_ref().map(|(full, _)| *full);
         self.mods = mods;
         self.tell_title_and_hints(app, retitle, hints);
+        self.tell_place(app);
         let Some(full) = full else { return };
         if first {
             // The window opened as its kind has it, a game's full screen:
@@ -1029,7 +1055,8 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Updated { .. }
         | Event::Power { .. }
         | Event::Sleep
-        | Event::Wake => None,
+        | Event::Wake
+        | Event::Shell(_) => None,
     }
 }
 

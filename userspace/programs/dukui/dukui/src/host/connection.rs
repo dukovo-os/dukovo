@@ -45,7 +45,8 @@ const TRIES: [Duration; 5] = [
     Duration::from_secs(5),
 ];
 
-/// How long the app goes on with no window server.
+/// How long the app goes on with no window server. The desktop does not: it
+/// is the next one's to start.
 const GIVE_UP: Duration = Duration::from_mins(1);
 
 /// The time with no window server, on the frames' clock.
@@ -162,7 +163,7 @@ impl<P: Platform> AppHost<P> {
     pub(super) fn turn_connection(&mut self, now: u64) -> Result<(), PlatformError> {
         let Some(away) = &mut self.away else { return Ok(()) };
         // An app that already waits for its writes goes on waiting.
-        if away.over() <= now && self.leaving.is_none() {
+        if (self.desktop.is_some() || away.over() <= now) && self.leaving.is_none() {
             log::info(format_args!(
                 "there is no window server: the app saves its windows and ends"
             ));

@@ -261,6 +261,15 @@ pub struct BundleRecipe {
     /// data (manifest.json(5)'s `arguments_reach_data`).
     #[serde(default)]
     pub arguments_reach_data: bool,
+    /// Its icon, a path in the bundle where its build.sh puts it
+    /// (manifest.json(5)'s `icon`).
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// The apps the desktop shows of it, each a table of the fields
+    /// manifest.json(5) gives a launcher, written into its manifest as
+    /// they are.
+    #[serde(default)]
+    pub launchers: Vec<toml::Table>,
     /// What it is to AI clients (manifest.json(5)'s `actions`). With it,
     /// the port installs its app's `commands` folder into the bundle, and
     /// its `skills` if it has some; `commands` is read and not shipped.

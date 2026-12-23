@@ -4,8 +4,8 @@
 
 # Builds bat for Radix with Cargo for Radix ($CARGO_RADIX, ob(1), PORTS)
 # into the bundle's folder ($PORT_BUNDLE, ADR 0370): bin/bat, and the
-# manual page its build writes. Without the git feature (libgit2 carries
-# LGPL code) and, by the patch, without bugreport; with Dukovo's own
+# manual page its build writes. Without the git feature (its gix has not been
+# tried on Radix) and, by the patch, without bugreport; with Dukovo's own
 # ansi_colours in the place of crates.io's, through Cargo's [patch], which
 # changes only that crate's entry in Cargo.lock. Lists the crates it links
 # for the bundle's SBOM and licenses.

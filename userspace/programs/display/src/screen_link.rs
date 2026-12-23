@@ -565,6 +565,9 @@ pub enum Says {
     Uninhibit(u32),
     /// The session may end: nothing holds the sign-out.
     SignOutReady,
+    /// Windows hold unsaved work: the sign-out sheet asks the person, who
+    /// signs out all the same or cancels.
+    SignOutHeld,
     /// The person canceled the sign-out on the sheet.
     SignOutCanceled,
     /// An app asks to confirm that the person is at the screens
@@ -604,6 +607,22 @@ pub enum Says {
         id: String,
         /// How it opens.
         opens: Opens,
+    },
+    /// The person chose a launcher on the desktop: authd is to start what
+    /// it starts in the session, an app or a program of the system's (ADR
+    /// 1203). [`Said::Started`] answers.
+    Launch {
+        /// The window server's number for the request, one of those
+        /// [`Says::App`] counts.
+        serial: u32,
+        /// Its ID (launchers(5)): `BUNDLE/LAUNCHER`, or one word for one of
+        /// the system's.
+        launcher: String,
+        /// The ID of the task of the launcher's to start, if one was
+        /// chosen.
+        task: Option<String>,
+        /// How it starts.
+        how: Launches,
     },
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
@@ -682,6 +701,40 @@ impl Opens {
     }
 }
 
+/// How a launcher starts that was chosen on the desktop (ADR 1203).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launches {
+    /// Its first window comes to the front.
+    InFront,
+    /// Its first window waits behind the one in front: nothing the person
+    /// did led to it.
+    Behind,
+    /// An app's program that has no window runs in a terminal's, which
+    /// comes to the front.
+    InTerminal,
+    /// A program of the system's runs as the administrator, once the
+    /// secure screen has a password.
+    Administrator,
+}
+
+impl Launches {
+    const ALL: [Launches; 4] =
+        [Launches::InFront, Launches::Behind, Launches::InTerminal, Launches::Administrator];
+
+    fn word(self) -> &'static str {
+        match self {
+            Launches::InFront => "shown",
+            Launches::Behind => "quiet",
+            Launches::InTerminal => "terminal",
+            Launches::Administrator => "administrator",
+        }
+    }
+
+    fn of(word: &str) -> Option<Launches> {
+        Launches::ALL.into_iter().find(|how| how.word() == word)
+    }
+}
+
 /// What a brightness key asks (ADR 1135).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -755,6 +808,7 @@ impl Says {
             }
             ("uninhibit", id) => Says::Uninhibit(number_of(id)?),
             ("sign-out", "ready") => Says::SignOutReady,
+            ("sign-out", "held") => Says::SignOutHeld,
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
@@ -770,6 +824,7 @@ impl Says {
                 let id = Some(id).filter(|id| is_id(id))?.to_owned();
                 Says::App { serial: number_of(serial)?, id, opens }
             }
+            ("launch", rest) => launch_of(rest)?,
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
                 None => Says::AiActions(number_of(rest)?, String::new()),
@@ -812,6 +867,7 @@ impl fmt::Display for Says {
             }
             Says::Uninhibit(id) => write!(f, "uninhibit {id}"),
             Says::SignOutReady => f.write_str("sign-out ready"),
+            Says::SignOutHeld => f.write_str("sign-out held"),
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
@@ -820,6 +876,10 @@ impl fmt::Display for Says {
             Says::AiService => f.write_str("ai-service"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
             Says::App { serial, id, opens } => write!(f, "app {serial} {} {id}", opens.word()),
+            Says::Launch { serial, launcher, task, how } => {
+                write!(f, "launch {serial} {} {launcher}", how.word())?;
+                task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))
+            }
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
             }
@@ -906,6 +966,26 @@ fn who_asked_of(rest: &str) -> Option<Says> {
         return None;
     }
     Some(Says::WhoAsked { serial: number_of(serial)?, app, client })
+}
+
+/// The `launch` of `SERIAL HOW LAUNCHER[ TASK]`.
+fn launch_of(rest: &str) -> Option<Says> {
+    let mut words = rest.split(' ');
+    let (serial, how, launcher) = (words.next()?, words.next()?, words.next()?);
+    let task = words.next();
+    let known = match launcher.split_once('/') {
+        Some((bundle, launcher)) => is_full_id(bundle) && is_id(launcher),
+        None => is_id(launcher),
+    };
+    if !known || !task.is_none_or(is_id) || words.next().is_some() {
+        return None;
+    }
+    Some(Says::Launch {
+        serial: number_of(serial)?,
+        launcher: launcher.to_owned(),
+        task: task.map(str::to_owned),
+        how: Launches::of(how)?,
+    })
 }
 
 /// A bundle's full ID: an ID, perhaps with `@` and a version line.
@@ -1212,6 +1292,24 @@ mod tests {
             Says::App { serial: 3, id: "org.dukovo.notes".into(), opens: Opens::Behind },
             Says::App { serial: 4, id: "org.dukovo.notes".into(), opens: Opens::InFront },
             Says::App { serial: 5, id: "org.dukovo.notes".into(), opens: Opens::Nothing },
+            Says::Launch {
+                serial: 6,
+                launcher: "org.dukovo.notes@2/main".into(),
+                task: Some("today".into()),
+                how: Launches::Behind,
+            },
+            Says::Launch {
+                serial: 7,
+                launcher: "org.dukovo.notes/list".into(),
+                task: None,
+                how: Launches::InTerminal,
+            },
+            Says::Launch {
+                serial: 8,
+                launcher: "terminal".into(),
+                task: None,
+                how: Launches::Administrator,
+            },
             Says::AiActions(5, String::new()),
             Says::AiActions(6, "Terminal's client".into()),
             Says::AskManager("Desk Helper".into()),
@@ -1238,6 +1336,7 @@ mod tests {
             Says::Inhibit { id: 8, words: String::new() },
             Says::Uninhibit(7),
             Says::SignOutReady,
+            Says::SignOutHeld,
             Says::SignOutCanceled,
             Says::Picture,
             Says::Terminal,

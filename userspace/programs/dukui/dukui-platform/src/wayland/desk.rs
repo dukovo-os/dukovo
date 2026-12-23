@@ -1,0 +1,544 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The desktop's side of the window server (`dukovo_shell_v1`, ADR 1202),
+//! on the one connection that is offered it: its panels, the screens, the
+//! windows, the keys that are its own, and what it asks for.
+//!
+//! The screens are told of only here: an app has no use for them yet, and
+//! binds none. Every length is in points.
+//!
+//! What works a window or starts an app is done for the person alone, so
+//! such a request names the last thing they did, by the serial of its
+//! event ([`Told::person_serial`]): a key or a button in one of the
+//! desktop's surfaces, a key of the desktop's own, or what their screen
+//! reader did, whose serial is 0. Where the person presses a button and
+//! nothing happens, look there first.
+//!
+//! The window server asks now and then whether the desktop runs, and is
+//! answered from the app's own wait, so that an app that hangs is found.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::os::fd::AsFd;
+
+use wayland_client::backend::Backend;
+use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+use window_protocols::client::{
+    Global, NotSent, Shell, ShellKeys, ShellSurface, ShellTold, ShellWindows, SurfaceTold,
+    Wallpaper,
+};
+
+use super::Told;
+use super::access::not_sent;
+use super::window::refused;
+use crate::shell::{
+    Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellKey, ShellRequest, check_place,
+};
+use crate::{Claim, Event, PlatformError, PointerEvent, PointerKind, Size, WindowId, WindowState};
+
+/// The version of `wl_output` that names the screen.
+const OUTPUT: u32 = 4;
+
+/// More screens than any machine drives, which bounds what the window
+/// server's offers are kept of.
+const SCREENS_MOST: usize = 16;
+
+/// The most characters of a screen's name that are kept: a socket's name,
+/// such as `HDMI-A-1`, is far shorter.
+const SCREEN_NAME_MOST: usize = 32;
+
+/// The serial of what the screen reader did, which no event has.
+const ACT: u32 = 0;
+
+/// The desktop's objects, on a connection that has them.
+#[derive(Debug)]
+pub(super) struct Desk {
+    shell: Shell,
+    windows: ShellWindows,
+    keys: ShellKeys,
+    /// How many batches of the windows were taken as events.
+    listed: u64,
+    did: Did,
+}
+
+/// What the person last did that was no key or button in one of the
+/// desktop's surfaces, as a key that the window server kept or their screen
+/// reader's act: its serial, and that of the last key or button then.
+#[derive(Clone, Copy, Debug, Default)]
+struct Did(Option<(u32, Option<u32>)>);
+
+impl Did {
+    /// The serial of the last thing the person did, with `last` that of the
+    /// last key or button in the surfaces.
+    fn serial(self, last: Option<u32>) -> u32 {
+        match self.0 {
+            // Nothing of the surfaces' came after it.
+            Some((serial, then)) if then == last => serial,
+            _ => last.unwrap_or(ACT),
+        }
+    }
+}
+
+/// The screens, and what is asked of them.
+#[derive(Debug, Default)]
+pub(super) struct Screens {
+    /// Their globals, until they are bound.
+    offered: Vec<Global>,
+    /// What tells a screen's size in points.
+    manager: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
+    outputs: BTreeMap<u32, Output>,
+    /// Something of them changed that was not told yet.
+    changed: bool,
+}
+
+/// A screen, as the window server tells it.
+#[derive(Debug)]
+struct Output {
+    object: wl_output::WlOutput,
+    logical: zxdg_output_v1::ZxdgOutputV1,
+    /// What it said so far, and what it had said at its last `done`.
+    says: Says,
+    said: Option<Says>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Says {
+    name: String,
+    place: (i32, i32),
+    size: Size,
+    mode: Size,
+    /// It stands on its side.
+    turned: bool,
+}
+
+impl Output {
+    fn screen(&self) -> Option<Screen> {
+        let Says { name, place, size, mode, turned } = self.said.clone()?;
+        let pixels = if turned { Size { width: mode.height, height: mode.width } } else { mode };
+        let id = ScreenId::from(&self.object.id());
+        (size.width > 0 && size.height > 0).then_some(Screen { id, name, place, size, pixels })
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.logical.destroy();
+        self.object.release();
+    }
+}
+
+impl Desk {
+    /// Binds the desktop's object from `global`, and asks for its windows
+    /// and its keys: from then on the keys are the app's to answer.
+    pub(super) fn bind(
+        backend: &Backend,
+        registry: &wl_registry::WlRegistry,
+        global: Global,
+    ) -> Result<Desk, NotSent> {
+        let shell = Shell::bind(backend, &registry.id(), global)?;
+        let (windows, keys) = (shell.windows()?, shell.keys()?);
+        Ok(Desk { shell, windows, keys, listed: 0, did: Did::default() })
+    }
+}
+
+impl Told {
+    /// The window server offers the screen `global`.
+    pub(super) fn screen_offered(&mut self, global: Global) {
+        if self.screens.offered.len() + self.screens.outputs.len() < SCREENS_MOST {
+            self.screens.offered.push(global);
+        }
+    }
+
+    /// What tells the screens' sizes in points is `manager`.
+    pub(super) fn screens_told_by(&mut self, manager: zxdg_output_manager_v1::ZxdgOutputManagerV1) {
+        self.screens.manager = Some(manager);
+    }
+
+    /// The window server no longer offers the global `name`, which may be a
+    /// screen's.
+    pub(super) fn screen_gone(&mut self, name: u32) {
+        self.screens.offered.retain(|(offered, _)| *offered != name);
+        self.screens.changed |= self.screens.outputs.remove(&name).is_some();
+    }
+
+    /// Binds the screens that were offered, once this is known to be the
+    /// desktop's connection.
+    pub(super) fn bind_screens(&mut self, handle: &QueueHandle<Told>) {
+        let Some((registry, _)) = self.registry.as_ref().zip(self.desk.as_ref()) else { return };
+        let Some(manager) = &self.screens.manager else { return };
+        for (name, version) in std::mem::take(&mut self.screens.offered) {
+            if version < OUTPUT {
+                continue;
+            }
+            let object: wl_output::WlOutput = registry.bind(name, OUTPUT, handle, name);
+            let logical = manager.get_xdg_output(&object, handle, name);
+            let output = Output { object, logical, says: Says::default(), said: None };
+            self.screens.outputs.insert(name, output);
+        }
+    }
+
+    /// The `wl_output` of the screen `id`.
+    fn output(&self, id: ScreenId) -> Result<&wl_output::WlOutput, PlatformError> {
+        let outputs = self.screens.outputs.values().map(|output| &output.object);
+        let mut named = outputs.filter(|object| ScreenId::from(&object.id()) == id);
+        named.next().ok_or_else(|| refused("the screen is gone"))
+    }
+
+    /// The desktop's objects.
+    fn desk(&self) -> Result<&Desk, PlatformError> {
+        self.desk.as_ref().ok_or(PlatformError::Lacks("dukovo_shell_manager_v1"))
+    }
+
+    /// Makes `surface` the panel `panel`, which its first commit places.
+    pub(super) fn panel_of(
+        &self,
+        surface: &wl_surface::WlSurface,
+        panel: &Panel,
+    ) -> Result<ShellSurface, PlatformError> {
+        check_place(&panel.place)?;
+        let output = self.output(panel.screen)?.id();
+        let shell = &self.desk()?.shell;
+        let made = shell.surface(&surface.id(), &output, panel.layer, panel.name);
+        let made = made.map_err(not_sent)?;
+        made.lie(panel.place).map_err(not_sent)?;
+        made.behave(panel.keyboard, panel.backdrop, panel.dismiss).map_err(not_sent)?;
+        Ok(made)
+    }
+
+    /// Has the panel `id` lie at `place`.
+    pub(super) fn place_panel(&self, id: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let panel = window.panel().ok_or(PlatformError::Lacks("a panel's place for a window"))?;
+        check_place(&place)?;
+        let _turn = window.take_turn();
+        panel.lie(place).map_err(not_sent)?;
+        window.surface.commit();
+        Ok(())
+    }
+
+    /// Has `panel` have the keyboard on behalf of whom `claim` says. It is
+    /// the person's to give, so on behalf of any other nothing is asked.
+    pub(super) fn give_keyboard(
+        &self,
+        panel: &ShellSurface,
+        claim: &Claim,
+    ) -> Result<(), PlatformError> {
+        match claim {
+            Claim::Person => panel.take_keyboard(self.person_serial()).map_err(not_sent),
+            Claim::Nobody | Claim::Token(_) => Ok(()),
+        }
+    }
+
+    /// Has the panel `id` give the keyboard back.
+    pub(super) fn leave_keyboard(&self, id: WindowId) -> Result<(), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let panel =
+            window.panel().ok_or(PlatformError::Lacks("a panel's keyboard for a window"))?;
+        panel.leave_keyboard().map_err(not_sent)
+    }
+
+    /// The serial of the last thing the person did.
+    pub(super) fn person_serial(&self) -> u32 {
+        let did = self.desk.as_ref().map_or_default(|desk| desk.did);
+        did.serial(self.primary.last_input())
+    }
+
+    /// The person did what has `serial`, which was no key or button in one
+    /// of the app's surfaces.
+    fn person_did(&mut self, serial: u32) {
+        let last = self.primary.last_input();
+        if let Some(desk) = &mut self.desk {
+            desk.did = Did(Some((serial, last)));
+        }
+    }
+
+    /// The person's screen reader did something in one of the app's
+    /// surfaces.
+    pub(super) fn reader_did(&mut self) {
+        self.person_did(ACT);
+    }
+
+    /// Asks the window server for `request`, for the person if `by_person`.
+    pub(super) fn ask_shell(
+        &self,
+        request: &ShellRequest,
+        by_person: bool,
+    ) -> Result<(), PlatformError> {
+        let Desk { shell, windows, .. } = self.desk()?;
+        request.check(by_person)?;
+        let serial = self.person_serial();
+        let asked = match request {
+            ShellRequest::Activate(id) => windows.activate(*id, serial),
+            ShellRequest::Minimize(id) => windows.minimize(*id),
+            ShellRequest::Maximize(id, maximized) => windows.maximize(*id, *maximized),
+            ShellRequest::Close(id) => windows.close(*id, serial),
+            ShellRequest::MoveTo(id, screen, desktop) => {
+                windows.move_to(*id, &self.output(*screen)?.id(), *desktop)
+            }
+            ShellRequest::ShowEverywhere(id, on) => windows.show_everywhere(*id, *on),
+            ShellRequest::Clear => windows.clear(serial),
+            ShellRequest::ShowDesktop(screen, desktop) => {
+                windows.show_desktop(&self.output(*screen)?.id(), *desktop, serial)
+            }
+            ShellRequest::Launch { token, launcher, task, how } => {
+                let task = task.as_deref().unwrap_or_default();
+                shell.launch(*token, launcher, task, *how, serial)
+            }
+            ShellRequest::Say(words) => shell.say(words),
+            ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
+                let wallpaper = Wallpaper {
+                    file: picture.file.as_fd(),
+                    size: (picture.size.width, picture.size.height),
+                    stride: picture.stride,
+                };
+                let output = self.output(*screen)?.id();
+                shell.set_wallpaper(&output, *desktop, wallpaper, *fade_ms)
+            }
+        };
+        match asked {
+            Ok(()) => Ok(()),
+            // A window that closed meanwhile, or a connection that ended,
+            // which the next wait finds.
+            Err(NotSent::Gone) => Ok(()),
+            Err(NotSent::TooLong | NotSent::ZeroByte | NotSent::Older) => {
+                Err(refused("the ID of an app or of its task is none that there is"))
+            }
+        }
+    }
+
+    /// Tells the app what the window server said to the desktop, and says
+    /// that the app runs where it asks.
+    pub(super) fn hear_desk(&mut self) {
+        let Some(desk) = &mut self.desk else { return };
+        for told in desk.shell.told() {
+            let event = match told {
+                ShellTold::Ping(serial) => {
+                    // A connection that is gone is found when it is read.
+                    let _ = desk.shell.pong(serial);
+                    continue;
+                }
+                ShellTold::Session(session) => ShellEvent::Session(session),
+                ShellTold::Launched(token) => ShellEvent::Launched { token, refused: None },
+                ShellTold::NotLaunched { token, why } => {
+                    ShellEvent::Launched { token, refused: Some(why) }
+                }
+            };
+            self.events.push_back(Event::Shell(event));
+        }
+        if std::mem::take(&mut self.screens.changed) {
+            let screens = self.screens.outputs.values().filter_map(Output::screen).collect();
+            self.events.push_back(Event::Shell(ShellEvent::Screens(screens)));
+        }
+        let batches = desk.windows.batches();
+        if std::mem::replace(&mut desk.listed, batches) != batches {
+            let list = desk.windows.list();
+            self.events.push_back(Event::Shell(ShellEvent::Windows(list)));
+        }
+        let pressed = desk.keys.pressed();
+        self.hear_panels();
+        for key in pressed {
+            self.person_did(key.serial);
+            // A menu the key opens has its grab by the key's serial.
+            self.pressed = Some(key.serial);
+            let key = ShellKey { kind: key.key, number: key.number, screen: key.screen };
+            self.events.push_back(Event::Shell(ShellEvent::Key(key)));
+        }
+    }
+
+    /// Takes in what the panels were told.
+    fn hear_panels(&mut self) {
+        let panels = self.windows.iter().filter_map(|(id, window)| Some((*id, window.panel()?)));
+        let told: Vec<(WindowId, SurfaceTold)> = panels
+            .flat_map(|(id, panel)| panel.told().into_iter().map(move |told| (id, told)))
+            .collect();
+        for (id, told) in told {
+            let Some(window) = self.windows.get_mut(&id) else { continue };
+            match told {
+                SurfaceTold::Configure { serial, size: (width, height) } => {
+                    window.wish.0 = Some(Size { width, height });
+                    window.wish.1.active = true;
+                    self.configured(id, Some(serial), None);
+                }
+                SurfaceTold::Suspended(suspended) => {
+                    window.wish.1 = WindowState { suspended, ..window.wish.1 };
+                    // One that has no size yet is told with its first.
+                    if window.wish.0.is_some() {
+                        self.configured(id, None, None);
+                    }
+                }
+                SurfaceTold::Dismissed => put_dismissed(&mut self.events, id),
+                SurfaceTold::Closed => self.events.push_back(Event::Close(id)),
+            }
+        }
+    }
+}
+
+/// Puts that the person is done with the panel `window` in turn among the
+/// events not yet taken. The panels' events are gathered after those of the
+/// pointer that came in the same read, and the press elsewhere that the panel
+/// closes for came after it was told to: a button that opens the panel finds
+/// it closing, not open.
+fn put_dismissed(events: &mut VecDeque<Event>, window: WindowId) {
+    let elsewhere = |event: &Event| {
+        matches!(event, Event::Pointer(PointerEvent {
+            window: its,
+            kind: PointerKind::Button { pressed: true, .. },
+            ..
+        }) if *its != window)
+    };
+    let at = events.iter().position(elsewhere).unwrap_or(events.len());
+    events.insert(at, Event::Dismissed { window });
+}
+
+impl Dispatch<wl_output::WlOutput, u32> for Told {
+    fn event(
+        told: &mut Told,
+        _output: &wl_output::WlOutput,
+        event: wl_output::Event,
+        name: &u32,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        use wl_output::Transform;
+        let Some(output) = told.screens.outputs.get_mut(name) else { return };
+        match event {
+            wl_output::Event::Geometry { transform, .. } => {
+                output.says.turned = matches!(
+                    transform,
+                    WEnum::Value(
+                        Transform::_90
+                            | Transform::_270
+                            | Transform::Flipped90
+                            | Transform::Flipped270
+                    )
+                );
+            }
+            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. }
+                if flags.contains(wl_output::Mode::Current) =>
+            {
+                output.says.mode = size_of(width, height);
+            }
+            wl_output::Event::Name { name } => output.says.name = screen_name(&name),
+            wl_output::Event::Done => {
+                let says = Some(output.says.clone());
+                told.screens.changed |= output.said != says;
+                output.said = says;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The name of a screen as it is kept: cut, with no control character.
+fn screen_name(said: &str) -> String {
+    said.chars().filter(|sign| !sign.is_control()).take(SCREEN_NAME_MOST).collect()
+}
+
+/// A size as an event gives it.
+fn size_of(width: i32, height: i32) -> Size {
+    let side = |length: i32| u32::try_from(length).unwrap_or(0);
+    Size { width: side(width), height: side(height) }
+}
+
+impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for Told {
+    fn event(
+        told: &mut Told,
+        _logical: &zxdg_output_v1::ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        name: &u32,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        let Some(output) = told.screens.outputs.get_mut(name) else { return };
+        // The screen's `done` says when these are whole.
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => output.says.place = (x, y),
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                output.says.size = size_of(width, height);
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(Told: zxdg_output_manager_v1::ZxdgOutputManagerV1);
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{Button, Modifiers};
+
+    #[test]
+    fn a_screen_s_name_is_cut_and_holds_no_control_character() {
+        assert_eq!(screen_name("HDMI-A-1"), "HDMI-A-1");
+        assert_eq!(screen_name("DP\n-\u{1b}1"), "DP-1");
+        assert_eq!(screen_name(&"é".repeat(4000)), "é".repeat(SCREEN_NAME_MOST));
+    }
+
+    #[test]
+    fn no_more_screens_are_kept_than_a_machine_drives() {
+        let mut told = Told::default();
+        for name in 0..100 {
+            told.screen_offered((name, OUTPUT));
+        }
+        assert_eq!(told.screens.offered.len(), SCREENS_MOST);
+        told.screen_gone(0);
+        told.screen_offered((100, OUTPUT));
+        assert_eq!(told.screens.offered.len(), SCREENS_MOST);
+    }
+
+    #[test]
+    fn a_size_below_nothing_is_none() {
+        assert_eq!(size_of(1920, 1080), Size { width: 1920, height: 1080 });
+        assert_eq!(size_of(-1, i32::MIN), Size::default());
+    }
+
+    #[test]
+    fn the_last_that_the_person_did_is_what_a_request_is_asked_for() {
+        assert_eq!(Did::default().serial(None), ACT);
+        assert_eq!(Did::default().serial(Some(3)), 3);
+        // A key that the window server kept, after the button of 3.
+        let kept = Did(Some((5, Some(3))));
+        assert_eq!(kept.serial(Some(3)), 5);
+        assert_eq!(kept.serial(Some(7)), 7, "a button came after it");
+        // The screen reader's act before any key or button.
+        let read = Did(Some((ACT, None)));
+        assert_eq!((read.serial(None), read.serial(Some(9))), (ACT, 9));
+    }
+
+    #[test]
+    fn a_panel_is_done_with_before_the_press_elsewhere_that_said_so() {
+        let (panel, bar) = (WindowId(1), WindowId(2));
+        let button = |window, pressed| {
+            Event::Pointer(PointerEvent {
+                window,
+                kind: PointerKind::Button { button: Button::Primary, pressed },
+                x: 0.0,
+                y: 0.0,
+                modifiers: Modifiers::default(),
+                time: Duration::ZERO,
+            })
+        };
+        let mut events =
+            VecDeque::from([button(panel, true), button(panel, false), button(bar, true)]);
+        put_dismissed(&mut events, panel);
+        assert_eq!(events[2], Event::Dismissed { window: panel });
+        assert_eq!(events[3], button(bar, true));
+        // The press was in another program's window.
+        let mut events = VecDeque::from([button(panel, false)]);
+        put_dismissed(&mut events, panel);
+        assert_eq!(events[1], Event::Dismissed { window: panel });
+    }
+
+    #[test]
+    fn what_is_asked_without_the_desktop_s_objects_is_refused() {
+        let told = Told::default();
+        let asked = told.ask_shell(&ShellRequest::Clear, true);
+        assert!(matches!(asked, Err(PlatformError::Lacks(_))), "{asked:?}");
+        assert_eq!(told.person_serial(), ACT, "the person has done nothing yet");
+    }
+}

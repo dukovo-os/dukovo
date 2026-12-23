@@ -78,7 +78,7 @@ pub const UNLOCKED_FOR: Duration = Duration::from_mins(15);
 
 /// What authd runs first in an elevated process: elevate itself, with
 /// [`STARTED`].
-const HELPER: &str = "/system/commands/elevate";
+pub(crate) const HELPER: &str = "/system/commands/elevate";
 
 /// The hidden option of the first program of an elevated process.
 const STARTED: &str = "--started";

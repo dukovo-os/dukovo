@@ -350,6 +350,21 @@ fn arabic_inside_left_to_right_text_reads_from_the_right() {
     assert!(left(&laid, 7..9) < left(&laid, 10..11));
     // "Read " and the lam, the alef between them on screen.
     assert_eq!(laid.range_rects(0..7).len(), 2);
+    assert_eq!(laid.underlines(0..7).len(), 2);
+}
+
+#[test]
+fn an_underline_is_under_the_baseline_of_its_line_and_as_wide_as_its_letters() {
+    let laid = lay("one two\nthree", &TextStyle::body(), &Options::default(), None);
+    let under = laid.underlines(4..13);
+    let letters = laid.range_rects(4..13);
+    assert_eq!((under.len(), letters.len()), (2, 2));
+    for (at, (under, letters)) in under.iter().zip(&letters).enumerate() {
+        assert_close(under.origin.x, letters.origin.x);
+        assert_close(under.size.width, letters.size.width);
+        assert_close(under.origin.y, laid.lines()[at].baseline + 2.0);
+        assert_close(under.size.height, 1.0);
+    }
 }
 
 #[test]

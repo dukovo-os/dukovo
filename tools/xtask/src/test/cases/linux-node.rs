@@ -44,7 +44,7 @@ pub(in crate::test) const BUNDLE_PREFIX: &str = "org.nodejs.node-";
 
 /// Each line's port, the version of its release and its bundle file, which
 /// a unit test checks against the ports' recipes.
-const LINES: [(&str, &str); 2] = [("node-24", "24.22.3"), ("node-26", "26.13.1")];
+const LINES: [(&str, &str); 2] = [("node-24", "24.24.0"), ("node-26", "26.15.1")];
 
 /// The bundle file of the line whose port is `port`.
 fn bundle_file(port: &str) -> String {
@@ -514,8 +514,8 @@ fn linux_node(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&[
         "Make machine code as it runs, as JavaScript engines do",
-        "installed org.nodejs.node@24 24.22.3, for you",
-        "installed org.nodejs.node@26 26.13.1, for you",
+        "installed org.nodejs.node@24 24.24.0, for you",
+        "installed org.nodejs.node@26 26.15.1, for you",
     ])?;
 
     // Each line asks on its first run whether it may run with her access.
@@ -623,7 +623,7 @@ mod tests {
             assert!(recipe.contains(&format!("line = \"{line}\"")), "{port}");
             assert!(recipe.contains("id = \"org.nodejs.node\""), "{port}");
         }
-        assert_eq!(bundle_file("node-26"), "org.nodejs.node-26.13.1.dkv");
+        assert_eq!(bundle_file("node-26"), "org.nodejs.node-26.15.1.dkv");
     }
 
     #[test]

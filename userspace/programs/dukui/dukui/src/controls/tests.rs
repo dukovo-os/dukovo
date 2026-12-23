@@ -13,7 +13,7 @@ use dukui_render::tiles::CallingThread;
 use dukui_text::{Fonts, Options, Shaper, TextAlign, TextStyle};
 use dukui_tokens::Resolved;
 
-use super::look::{contrast, data_color};
+use super::look::{apart, contrast, data_color};
 use super::{Mark, button, image, progress, swatch, text, toggle};
 use crate::access::{Action, Role, State};
 use crate::command::AnyCommand;
@@ -380,6 +380,22 @@ fn a_highlight_is_drawn_behind_the_marked_letters() {
     let (one, other) = (pixels(&mut one, 120, 50), pixels(&mut other, 120, 50));
     assert_eq!(pixel(&one, 120, 1, 1), token(tokens, "background"));
     assert!(near(pixel(&other, 120, 1, 1), token(tokens, "warn-soft")));
+}
+
+#[test]
+fn a_line_is_drawn_under_the_underlined_letters_alone() {
+    let words = || text(Text::verbatim("HH HH"));
+    let (plain, marked) =
+        (col![words()], col![words().marked(std::iter::once(0..2), Mark::Underline)]);
+    let mut windows = [plain, marked].map(|view| shown_in(env(), &view, 120.0, 60.0));
+    let [plain, marked] = windows.each_mut().map(|window| pixels(window, 120, 60));
+    let changed: Vec<(u16, u16)> = (0..60)
+        .flat_map(|y| (0..120).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(&plain, 120, x, y) != pixel(&marked, 120, x, y))
+        .collect();
+    let (from, to) = (changed[0], changed[changed.len() - 1]);
+    assert_eq!((from.0, from.1), (0, to.1), "one line from the first letter");
+    assert!((15..25).contains(&to.0), "to the end of the second, not {}", to.0);
 }
 
 // Images.
@@ -967,6 +983,9 @@ fn a_color_keeps_its_hue_and_gets_the_lightness_that_3_to_1_needs() {
     assert!(contrast(data_color(navy, black), black) >= 3.0);
     let blue = Color::hex("#2C7FD4");
     assert_eq!(data_color(blue, Color::hex("#101A28")), blue, "a color that is clear is left");
+    let sky = Color::hex("#9CC8F0");
+    let ground = apart(sky, white, 4.5);
+    assert!(contrast(ground, white) >= 4.5, "white words are read on {ground:?}");
 }
 
 #[test]

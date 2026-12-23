@@ -28,7 +28,7 @@ run = "sh -c 'for i in $(seq 1 30); do /applications/ollama/bin/ollama list > /d
 expect = "answering"
 [[step]]
 run = "/applications/ollama/bin/ollama --version"
-expect = "0.40.19"
+expect = "0.40.25"
 # Its first start copied its settings into its data folder: there, every
 # address, then a restart.
 [[step]]
@@ -37,7 +37,7 @@ root = true
 expect = "restarted"
 [[step]]
 host = "sh -c 'for i in $(seq 1 30); do curl -s http://{machine}:{machine-port:11434}/api/version && exit 0; sleep 1; done; exit 1'"
-expect = "0.40.19"
+expect = "0.40.25"
 [[step]]
 host = "curl -s http://{machine}:{machine-port:11434}/api/tags"
 expect = "models"

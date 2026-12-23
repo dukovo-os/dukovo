@@ -440,6 +440,40 @@ fn a_picture_shows_at_the_size_its_program_says_whatever_its_own() {
 }
 
 #[test]
+fn one_pixel_shown_over_as_many_as_a_surface_can_have_spoils_no_frame() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    for size in [300, 40_000, 65_535] {
+        // More frames than may fail in a row.
+        for seed in 0..5 {
+            world.ask(&program, move |client| {
+                client.show_as((1, 1), seed, Drawn::Viewed(size, size)).unwrap();
+            });
+            world.settle();
+        }
+        // It covers the middle of the screen in its one color.
+        assert_eq!(pixel(&mut world, 0, (512, 384)), pattern::colour(4, 0, 0), "{size}");
+    }
+}
+
+#[test]
+fn a_program_with_a_surface_larger_than_one_can_be_is_let_go() {
+    for size in [65_536, i32::MAX] {
+        let mut world = World::one_screen();
+        let program = world.program();
+        let shown =
+            world.ask(&program, move |client| client.show_as((1, 1), 5, Drawn::Viewed(size, 100)));
+        let why = shown.unwrap_err();
+        assert!(why.contains("Protocol error 2 on object wl_surface"), "{why}");
+        // The desktop goes on, and shows other programs.
+        let other = world.program();
+        world.show(&other, (320, 200), 7);
+        let (left, top) = middle_in((1024, 768), (320, 200));
+        assert_eq!(pixel(&mut world, 0, (left, top)), pattern::colour(7, 0, 0));
+    }
+}
+
+#[test]
 fn at_a_zoom_between_whole_numbers_no_line_of_the_desktop_shows_inside_a_frame() {
     let mut world = World::one_screen();
     set(&mut world, r#"{"screens": {"virtio0/0": {"scale": 1.25}}}"#);

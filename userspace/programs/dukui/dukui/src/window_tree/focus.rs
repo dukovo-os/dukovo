@@ -222,11 +222,12 @@ impl WindowTree {
         let found = self.find(node);
         let at = found.as_deref().unwrap_or(&node.path);
         let takes = found.as_deref().and_then(|path| self.retained(path)).map(focusable);
-        let target = match takes {
-            Some(Focus::None) | None => self.taking_place(at).or(found),
-            Some(_) => found,
-        };
-        self.set_focus(target)
+        // What had the focus stays where the person left it, in sight or
+        // not.
+        match takes {
+            Some(Focus::None) | None => self.set_focus(self.taking_place(at).or(found)),
+            Some(_) => self.give_focus(found, false),
+        }
     }
 
     /// Where the focus goes when the node it was on at `old` has left the
@@ -447,12 +448,13 @@ impl WindowTree {
 
     /// Gives the focus to the deepest widget of `chain`, the widgets under
     /// a press with the deepest first, that takes it, as a press does: a
-    /// press on what takes no focus leaves the focus where it was.
+    /// press on what takes no focus leaves the focus where it was. Nothing
+    /// scrolls, as what was pressed is in sight and stays under the pointer.
     pub(crate) fn focus_pressed(&mut self, chain: &[Vec<usize>]) -> Option<Moved> {
         let path = chain
             .iter()
             .find(|path| self.retained(path).is_some_and(|node| focusable(node) == Focus::Stop))?;
-        self.set_focus(Some(path.clone()))
+        self.give_focus(Some(path.clone()), false)
     }
 
     /// Gives the focus to the element at `path` if it takes it, or else to
@@ -465,15 +467,18 @@ impl WindowTree {
 
     /// Gives the focus to the first stop within the element at `path`, or
     /// else to the nearest widget around it that takes the focus, as the
-    /// screen reader's focus on a list's row gives it to the list.
+    /// screen reader's focus on a list's row gives it to the list. The row
+    /// is then what scrolls into sight, and not the list's start.
     pub(crate) fn focus_at_or_around(&mut self, path: &[usize]) -> Option<Moved> {
-        let found = self.stop_within(path).or_else(|| {
-            (0..path.len()).rev().map(|end| &path[..end]).find_map(|around| {
-                let node = self.retained(around)?;
-                (focusable(node) == Focus::Stop).then(|| around.to_vec())
-            })
+        if let Some(found) = self.stop_within(path) {
+            return self.set_focus(Some(found));
+        }
+        let around = (0..path.len()).rev().map(|end| &path[..end]).find(|around| {
+            self.retained(around).is_some_and(|node| focusable(node) == Focus::Stop)
         })?;
-        self.set_focus(Some(found))
+        let moved = self.give_focus(Some(around.to_vec()), false)?;
+        self.reveal(path);
+        Some(moved)
     }
 
     /// The first stop within the element at `path`, itself first.

@@ -15,18 +15,21 @@
 //! title bars (ADR 0720). It goes into the person's file, where
 //! everything else stays as it was. So does what a key of the
 //! desktop's turned on or off ([`Choice`]), and what `desktop
-//! --at-sign-in` keeps ([`at_sign_in`]).
+//! --at-sign-in` keeps ([`at_sign_in`]). How a file is read, changed and
+//! watched is the crate `settings-file`'s, which the Settings program
+//! has too (ADR 1207); [`Files`] is the files of a window server that
+//! runs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
-use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aids::settings::Access;
-use serde_json::{Map, Value};
+use serde_json::Value;
+use settings_file::region::{Region, is_tag};
+use settings_file::{Reading, object_of, with};
 use touchpad::{ClickMethod, PalmRule, ThreeFingerTap};
 use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
@@ -38,8 +41,10 @@ use crate::mouse_keys;
 use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
+mod files;
 pub mod screens;
 
+pub use files::Files;
 use screens::ScreensSet;
 
 /// The system's settings.
@@ -243,8 +248,11 @@ pub struct Locale {
     /// they prefer most. Without any, those of the session they signed
     /// in to ([`Locale::following`]).
     pub languages: Vec<String>,
-    /// The locale whose number and date formats the person chose, as a
-    /// BCP 47 tag. Without one, the session's.
+    /// The locale whose number and date formats the person has, as a
+    /// BCP 47 tag: the one the file or the session names, and once the
+    /// files are read, the one programs are told, with the extensions
+    /// of the clock and the week
+    /// ([`Formats::tag`](settings_file::region::Formats::tag)).
     pub formats: Option<String>,
     /// The system of measurement.
     pub measurement: Measurement,
@@ -271,24 +279,6 @@ impl Default for Locale {
 /// otherwise: the one the installer speaks.
 pub const LANGUAGE_BUILT: &str = "en-US";
 
-/// The longest a BCP 47 tag may be, which RFC 5646 recommends for
-/// storage.
-const TAG_MOST: usize = 35;
-
-/// Whether `tag` is a BCP 47 tag as far as windowd looks: ASCII letters
-/// and digits in parts of up to eight, joined by hyphens, the first all
-/// letters.
-fn is_tag(tag: &str) -> bool {
-    let mut parts = tag.split('-');
-    let first = parts.next().is_some_and(|part| {
-        (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphabetic())
-    });
-    let rest = parts.all(|part| {
-        (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    });
-    first && rest && tag.len() <= TAG_MOST
-}
-
 /// The tag of the POSIX locale name `name` (`en_US.UTF-8@euro` is
 /// `en-US`): none for the C locale, which says nothing of a language.
 fn tag_of_locale(name: &str) -> Option<String> {
@@ -303,7 +293,8 @@ impl Locale {
     /// languages are `LANGUAGE`'s, then the locale of `LC_ALL`,
     /// `LC_MESSAGES` and `LANG`; their formats `LC_ALL`, `LC_TIME`,
     /// `LC_NUMERIC` or `LANG`. The C locale is no language: where that
-    /// is all there is, the languages are [`LANGUAGE_BUILT`].
+    /// is all there is, the languages are [`LANGUAGE_BUILT`] and there are
+    /// no formats, which are then the country's.
     #[must_use]
     pub fn following(mut self, get: &dyn Fn(&str) -> Option<String>) -> Locale {
         let first_of = |names: &[&str]| {
@@ -325,8 +316,7 @@ impl Locale {
             self.languages = languages;
         }
         if self.formats.is_none() {
-            let formats = first_of(&["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"]);
-            self.formats = Some(formats.unwrap_or_else(|| self.languages[0].clone()));
+            self.formats = first_of(&["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"]);
         }
         self
     }
@@ -656,6 +646,8 @@ pub struct Settings {
     pub look: Looks,
     /// What is set of the person's languages, formats and units.
     pub locale: Locale,
+    /// What is set of how the person writes the time and the date.
+    pub region: Region,
     /// What is set of how the pointer looks.
     pub pointer: PointerLooks,
     /// Whether a middle click pastes what was selected, through the
@@ -677,6 +669,9 @@ pub struct Settings {
     pub keys: Keys,
     /// What is set of when the screen locks.
     pub session: Locking,
+    /// Whether the desktop has its shell: the program that shows the
+    /// taskbar, the Super menu and the wallpaper.
+    pub shell: bool,
     /// What is set of the touchpads and the pointing sticks.
     pub pads: Pads,
     /// The shortcuts that work from anywhere that the person allowed
@@ -696,6 +691,7 @@ impl Default for Settings {
             notifications: Notifications::default(),
             look: Looks::default(),
             locale: Locale::default(),
+            region: Region::default(),
             pointer: PointerLooks::default(),
             middle_click_paste: false,
             locate_pointer: false,
@@ -705,201 +701,134 @@ impl Default for Settings {
             magnifier: Magnifying::default(),
             keys: Keys::default(),
             session: Locking::default(),
+            shell: true,
             pads: Pads::default(),
             global_shortcuts: Kept::new(),
         }
     }
 }
 
-/// One file as it is read: its name, and what was found wrong in it.
-struct Reading<'a> {
-    file: &'a str,
-    wrong: Vec<String>,
+/// `value`, which is to be a list of what the magnifier follows.
+fn follows(reading: &mut Reading<'_>, key: &str, value: &Value) -> Option<Follows> {
+    let Some(list) = value.as_array() else {
+        reading.complain(key, "is not a list");
+        return None;
+    };
+    let mut follows = Follows::NONE;
+    for entry in list {
+        match entry.as_str() {
+            Some("pointer") => follows.pointer = true,
+            Some("focus") => follows.focus = true,
+            Some("caret") => follows.caret = true,
+            Some("reader") => follows.reader = true,
+            _ => reading.complain(
+                key,
+                format_args!("has {entry}, not \"pointer\", \"focus\", \"caret\" or \"reader\""),
+            ),
+        }
+    }
+    Some(follows)
 }
 
-impl Reading<'_> {
-    fn complain(&mut self, key: &str, why: impl Display) {
-        self.wrong.push(format!("{}: `{key}` {why}", self.file));
+/// `value`, which is to be the lens's width and height.
+fn lens(reading: &mut Reading<'_>, key: &str, value: &Value) -> Option<(u32, u32)> {
+    let side = |side: &Value, least: f64| {
+        let side = side.as_u64().and_then(|side| u32::try_from(side).ok());
+        side.filter(|side| (least as u32..=LENS_MOST).contains(side))
+    };
+    let size = match value.as_array().map(Vec::as_slice) {
+        Some([width, height]) => side(width, LENS_LEAST.0).zip(side(height, LENS_LEAST.1)),
+        _ => None,
+    };
+    if size.is_none() {
+        let (wide, high) = (LENS_LEAST.0 as u32, LENS_LEAST.1 as u32);
+        reading.complain(
+            key,
+            format_args!(
+                "is {value}, not a width and a height in whole numbers, {wide} by {high} at \
+                 the least"
+            ),
+        );
     }
+    size
+}
 
-    /// The keys of `value`, which is to be an object.
-    fn object<'v>(&mut self, key: &str, value: &'v Value) -> Option<&'v Map<String, Value>> {
-        let object = value.as_object();
-        if object.is_none() {
-            self.complain(key, "is not an object");
+/// `value`, which is to be a list of BCP 47 tags.
+fn tags(reading: &mut Reading<'_>, key: &str, value: &Value) -> Option<Vec<String>> {
+    let Some(list) = value.as_array() else {
+        reading.complain(key, format_args!("is {value}, not a list of BCP 47 tags"));
+        return None;
+    };
+    let mut tags = Vec::new();
+    for entry in list {
+        match entry.as_str().filter(|tag| is_tag(tag)) {
+            Some(tag) => tags.push(tag.to_owned()),
+            None => reading.complain(key, format_args!("has {entry}, which is not a BCP 47 tag")),
         }
-        object
     }
+    Some(tags)
+}
 
-    /// `value`, which is to be a whole number in `range`.
-    fn whole(&mut self, key: &str, value: &Value, range: &RangeInclusive<u32>) -> Option<u32> {
-        let whole = value.as_u64().and_then(|whole| u32::try_from(whole).ok());
-        let whole = whole.filter(|whole| range.contains(whole));
-        if whole.is_none() {
-            let (least, most) = (range.start(), range.end());
-            self.complain(
-                key,
-                format_args!("is {value}, not a whole number from {least} to {most}"),
-            );
+/// `value`, which is to be an object of applications' IDs and the
+/// tag of the language chosen for each, which is laid over `apps`.
+fn app_languages(
+    reading: &mut Reading<'_>,
+    key: &str,
+    value: &Value,
+    apps: &mut BTreeMap<String, String>,
+) {
+    let Some(chosen) = reading.object(key, value) else { return };
+    for (app, tag) in chosen {
+        match tag.as_str().filter(|tag| is_tag(tag)) {
+            Some(tag) => {
+                apps.insert(app.clone(), tag.to_owned());
+            }
+            None => reading
+                .complain(&format!("{key}.{app}"), format_args!("is {tag}, not a BCP 47 tag")),
         }
-        whole
     }
+}
 
-    /// `value`, which is to be a number in `range`.
-    fn number(&mut self, key: &str, value: &Value, range: &RangeInclusive<f64>) -> Option<f64> {
-        let number = value.as_f64().filter(|number| range.contains(number));
-        if number.is_none() {
-            let (least, most) = (range.start(), range.end());
-            self.complain(key, format_args!("is {value}, not a number from {least} to {most}"));
-        }
-        number
-    }
-
-    /// `value`, which is to be true or false.
-    fn flag(&mut self, key: &str, value: &Value) -> Option<bool> {
-        let flag = value.as_bool();
-        if flag.is_none() {
-            self.complain(key, format_args!("is {value}, not true or false"));
-        }
-        flag
-    }
-
-    /// `value`, which is to be one of `words`, with what each stands
-    /// for.
-    fn word<T: Copy>(&mut self, key: &str, value: &Value, words: &[(&str, T)]) -> Option<T> {
-        let word = value.as_str().and_then(|word| words.iter().find(|(its, _)| *its == word));
-        if word.is_none() {
-            let (last, others) =
-                words.split_last().map_or(("", &[][..]), |(last, others)| (last.0, others));
-            let others: Vec<String> =
-                others.iter().map(|(word, _)| format!("\"{word}\"")).collect();
-            self.complain(key, format_args!("is {value}, not {} or \"{last}\"", others.join(", ")));
-        }
-        word.map(|(_, stands_for)| *stands_for)
-    }
-
-    /// `value`, which is to be a list of what the magnifier follows.
-    fn follows(&mut self, key: &str, value: &Value) -> Option<Follows> {
-        let Some(list) = value.as_array() else {
-            self.complain(key, "is not a list");
-            return None;
-        };
-        let mut follows = Follows::NONE;
-        for entry in list {
-            match entry.as_str() {
-                Some("pointer") => follows.pointer = true,
-                Some("focus") => follows.focus = true,
-                Some("caret") => follows.caret = true,
-                Some("reader") => follows.reader = true,
-                _ => self.complain(
-                    key,
-                    format_args!(
-                        "has {entry}, not \"pointer\", \"focus\", \"caret\" or \"reader\""
-                    ),
+/// `value`, which is to be an object of bundles' IDs and, for
+/// each, an object of commands' IDs and the key the person chose
+/// for the command, or no text for a shortcut they did not allow,
+/// which is laid over `kept`.
+fn lay_global_shortcuts(reading: &mut Reading<'_>, value: &Value, kept: &mut Kept) {
+    let Some(bundles) = reading.object(global_shortcuts::GROUP, value) else { return };
+    for (bundle, value) in bundles {
+        let key = format!("{}.{bundle}", global_shortcuts::GROUP);
+        let Some(commands) = reading.object(&key, value) else { continue };
+        for (command, value) in commands {
+            let key = format!("{key}.{command}");
+            match value.as_str().filter(|text| text.is_empty() || global_shortcuts::is_key(text)) {
+                Some(text) => {
+                    kept.entry(bundle.clone())
+                        .or_default()
+                        .insert(command.clone(), text.to_owned());
+                }
+                None => reading.complain(
+                    &key,
+                    format_args!("is {value}, not a key such as \"Ctrl+Alt+Space\" or \"\""),
                 ),
             }
         }
-        Some(follows)
     }
+}
 
-    /// `value`, which is to be the lens's width and height.
-    fn lens(&mut self, key: &str, value: &Value) -> Option<(u32, u32)> {
-        let side = |side: &Value, least: f64| {
-            let side = side.as_u64().and_then(|side| u32::try_from(side).ok());
-            side.filter(|side| (least as u32..=LENS_MOST).contains(side))
-        };
-        let size = match value.as_array().map(Vec::as_slice) {
-            Some([width, height]) => side(width, LENS_LEAST.0).zip(side(height, LENS_LEAST.1)),
-            _ => None,
-        };
-        if size.is_none() {
-            let (wide, high) = (LENS_LEAST.0 as u32, LENS_LEAST.1 as u32);
-            self.complain(
-                key,
-                format_args!(
-                    "is {value}, not a width and a height in whole numbers, {wide} by {high} at \
-                     the least"
-                ),
-            );
-        }
-        size
-    }
-
-    /// `value`, which is to be a list of BCP 47 tags.
-    fn tags(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
-        let Some(list) = value.as_array() else {
-            self.complain(key, format_args!("is {value}, not a list of BCP 47 tags"));
-            return None;
-        };
-        let mut tags = Vec::new();
-        for entry in list {
-            match entry.as_str().filter(|tag| is_tag(tag)) {
-                Some(tag) => tags.push(tag.to_owned()),
-                None => self.complain(key, format_args!("has {entry}, which is not a BCP 47 tag")),
-            }
-        }
-        Some(tags)
-    }
-
-    /// `value`, which is to be an object of applications' IDs and the
-    /// tag of the language chosen for each, which is laid over `apps`.
-    fn app_languages(&mut self, key: &str, value: &Value, apps: &mut BTreeMap<String, String>) {
-        let Some(chosen) = self.object(key, value) else { return };
-        for (app, tag) in chosen {
-            match tag.as_str().filter(|tag| is_tag(tag)) {
-                Some(tag) => {
-                    apps.insert(app.clone(), tag.to_owned());
-                }
-                None => self
-                    .complain(&format!("{key}.{app}"), format_args!("is {tag}, not a BCP 47 tag")),
-            }
+/// `value`, which is to be a list of applications' names.
+fn names(reading: &mut Reading<'_>, key: &str, value: &Value) -> Vec<String> {
+    let Some(list) = value.as_array() else {
+        reading.complain(key, "is not a list of applications' names");
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in list {
+        match entry.as_str() {
+            Some(name) if !name.is_empty() => names.push(name.to_owned()),
+            _ => reading.complain(key, format_args!("has {entry}, which is not a name")),
         }
     }
-
-    /// `value`, which is to be an object of bundles' IDs and, for
-    /// each, an object of commands' IDs and the key the person chose
-    /// for the command, or no text for a shortcut they did not allow,
-    /// which is laid over `kept`.
-    fn lay_global_shortcuts(&mut self, value: &Value, kept: &mut Kept) {
-        let Some(bundles) = self.object(global_shortcuts::GROUP, value) else { return };
-        for (bundle, value) in bundles {
-            let key = format!("{}.{bundle}", global_shortcuts::GROUP);
-            let Some(commands) = self.object(&key, value) else { continue };
-            for (command, value) in commands {
-                let key = format!("{key}.{command}");
-                match value
-                    .as_str()
-                    .filter(|text| text.is_empty() || global_shortcuts::is_key(text))
-                {
-                    Some(text) => {
-                        kept.entry(bundle.clone())
-                            .or_default()
-                            .insert(command.clone(), text.to_owned());
-                    }
-                    None => self.complain(
-                        &key,
-                        format_args!("is {value}, not a key such as \"Ctrl+Alt+Space\" or \"\""),
-                    ),
-                }
-            }
-        }
-    }
-
-    /// `value`, which is to be a list of applications' names.
-    fn names(&mut self, key: &str, value: &Value) -> Vec<String> {
-        let Some(list) = value.as_array() else {
-            self.complain(key, "is not a list of applications' names");
-            return Vec::new();
-        };
-        let mut names = Vec::new();
-        for entry in list {
-            match entry.as_str() {
-                Some(name) if !name.is_empty() => names.push(name.to_owned()),
-                _ => self.complain(key, format_args!("has {entry}, which is not a name")),
-            }
-        }
-        names
-    }
+    names
 }
 
 impl Settings {
@@ -907,15 +836,12 @@ impl Settings {
     /// these. Returns what is wrong in the text, a line for each
     /// thing; a key that is wrong stays as it was.
     pub fn lay(&mut self, file: &str, text: &str) -> Vec<String> {
-        let mut reading = Reading { file, wrong: Vec::new() };
-        let root = match serde_json::from_str::<Value>(text) {
+        let root = match object_of(file, text) {
             Ok(root) => root,
-            Err(error) => return vec![format!("{file}: not JSON: {error}")],
+            Err(why) => return vec![why],
         };
-        let Some(root) = root.as_object() else {
-            return vec![format!("{file}: not a JSON object")];
-        };
-        for (key, value) in root {
+        let mut reading = Reading::new(file);
+        for (key, value) in &root {
             match key.as_str() {
                 "screens" => {
                     self.screens.lay_screens(&mut reading, value);
@@ -926,15 +852,19 @@ impl Settings {
                     continue;
                 }
                 global_shortcuts::GROUP => {
-                    reading.lay_global_shortcuts(value, &mut self.global_shortcuts);
+                    lay_global_shortcuts(&mut reading, value, &mut self.global_shortcuts);
                     continue;
                 }
                 // `desktop --signed-in` reads it, from the person's
                 // own file; here it is only looked over.
                 at_sign_in::KEY => {
                     if let Err(why) = at_sign_in::words(value) {
-                        reading.wrong.push(format!("{file}: {why}"));
+                        reading.note(why);
                     }
+                    continue;
+                }
+                "region" => {
+                    self.region.lay(&mut reading, key, value);
                     continue;
                 }
                 _ => {}
@@ -1048,6 +978,9 @@ impl Settings {
                         let locks = reading.flag(&key, value);
                         self.session.lock_on_lid = locks.unwrap_or(self.session.lock_on_lid);
                     }
+                    "session.shell" => {
+                        self.shell = reading.flag(&key, value).unwrap_or(self.shell);
+                    }
                     "touchpad.enabled" => {
                         let words = [
                             ("on", PadsHeard::On),
@@ -1153,7 +1086,7 @@ impl Settings {
                         _ => reading.complain(&key, format_args!("is {value}, not 25, 50 or 100")),
                     },
                     "magnifier.follow" => {
-                        let follows = reading.follows(&key, value);
+                        let follows = follows(&mut reading, &key, value);
                         self.magnifier.follow = follows.unwrap_or(self.magnifier.follow);
                     }
                     "magnifier.pointer" => {
@@ -1173,7 +1106,7 @@ impl Settings {
                         self.magnifier.lens = lens.unwrap_or(self.magnifier.lens);
                     }
                     "magnifier.lens" => {
-                        let size = reading.lens(&key, value);
+                        let size = lens(&mut reading, &key, value);
                         self.magnifier.lens_size = size.unwrap_or(self.magnifier.lens_size);
                     }
                     "notifications.position" => match value.as_str().and_then(Corner::named) {
@@ -1263,7 +1196,7 @@ impl Settings {
                         }
                     }
                     "locale.languages" => {
-                        let tags = reading.tags(&key, value);
+                        let tags = tags(&mut reading, &key, value);
                         self.locale.languages =
                             tags.unwrap_or_else(|| self.locale.languages.clone());
                     }
@@ -1290,7 +1223,9 @@ impl Settings {
                         let scale = reading.word(&key, value, &words);
                         self.locale.temperature = scale.unwrap_or(self.locale.temperature);
                     }
-                    "locale.apps" => reading.app_languages(&key, value, &mut self.locale.apps),
+                    "locale.apps" => {
+                        app_languages(&mut reading, &key, value, &mut self.locale.apps);
+                    }
                     _ => reading.complain(&key, "is not a setting windowd knows"),
                 }
             }
@@ -1299,13 +1234,13 @@ impl Settings {
                 // file has the full bar.
                 for (list, lets) in [("shared", true), ("full", false)] {
                     let Some(value) = group.get(list) else { continue };
-                    for app in reading.names(&name(list), value) {
+                    for app in names(&mut reading, &name(list), value) {
                         self.title_bars.set(&app, lets);
                     }
                 }
             }
         }
-        reading.wrong
+        reading.into_wrong()
     }
 
     /// The settings of the files `files`, each laid over those before
@@ -1314,16 +1249,18 @@ impl Settings {
     /// the consoles' file has it, whose mistakes consoled(8) says.
     pub fn read<'a>(files: impl IntoIterator<Item = &'a Path>) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
-        let files =
-            files.into_iter().map(|file| (file.display().to_string(), fs::read_to_string(file)));
-        let wrong = settings.lay_each(files);
+        let texts = files.into_iter().filter_map(|file| {
+            let text = settings_file::read(file).transpose()?;
+            Some((file.display().to_string(), text))
+        });
+        let wrong = settings.lay_each(texts);
         settings.keys = settings.keys.following(&Access::read().0);
         (settings, wrong)
     }
 
     /// Lays the files `files`, each a name and what reading it gave, over
-    /// these settings one after another. Returns what is wrong in them;
-    /// a file that is not there is not wrong. The tint's hours may have
+    /// these settings one after another. Returns what is wrong in them.
+    /// The tint's hours may have
     /// an end in each of two files, so what is wrong of them is said once
     /// all are laid, of the last file that set either end.
     fn lay_each(
@@ -1341,7 +1278,6 @@ impl Settings {
                         hours_in = Some(name);
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => wrong.push(format!("{name}: {error}")),
             }
         }
@@ -1402,47 +1338,30 @@ pub fn personal() -> Option<PathBuf> {
 /// The text of a settings file that had `text`, or was not there, once
 /// the application `app` has an entry of its own in it that lets it
 /// share its windows' title bars or does not. Everything else in the
-/// file stays; its keys are written in the alphabet's order.
+/// file stays as it was written.
 ///
 /// # Errors
 ///
 /// Why the entry cannot be put into the text: the text is not what a
 /// settings file is, and is not to be written over.
 pub fn with_app(text: Option<&str>, app: &str, lets: bool) -> Result<String, String> {
-    let mut root = match text {
-        Some(text) => {
-            serde_json::from_str::<Value>(text).map_err(|err| format!("not JSON: {err}"))?
-        }
-        None => Value::Object(Map::new()),
-    };
-    let root = root.as_object_mut().ok_or("not a JSON object")?;
-    let bars = root.entry("title_bars").or_insert_with(|| Value::Object(Map::new()));
-    let bars = bars.as_object_mut().ok_or("`title_bars` is not an object")?;
+    let root = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let mut after = text.map(str::to_owned);
     for (list, has) in [("full", !lets), ("shared", lets)] {
-        if !has && !bars.contains_key(list) {
-            continue;
-        }
-        let names = bars.entry(list).or_insert_with(|| Value::Array(Vec::new()));
-        let names =
-            names.as_array_mut().ok_or_else(|| format!("`title_bars.{list}` is not a list"))?;
+        let mut names = match root.as_ref().and_then(|root| root.get("title_bars")?.get(list)) {
+            Some(Value::Array(names)) => names.clone(),
+            Some(_) => return Err(format!("`title_bars.{list}` is not a list")),
+            None if has => Vec::new(),
+            None => continue,
+        };
         names.retain(|name| name.as_str() != Some(app));
         if has {
             names.push(Value::String(app.to_owned()));
         }
+        after = Some(with(after.as_deref(), &["title_bars"], list, &Value::Array(names))?);
     }
-    let mut text = serde_json::to_string_pretty(root).map_err(|err| err.to_string())?;
-    text.push('\n');
-    Ok(text)
-}
-
-/// Gives the application `app` an entry of its own in the settings
-/// file `file`, as [`with_app`] does, and as [`rewrite`] writes a file.
-///
-/// # Errors
-///
-/// Why the file was not written, for the person to read.
-pub fn keep_app(file: &Path, app: &str, lets: bool) -> Result<(), String> {
-    rewrite(file, |before| with_app(before, app, lets).map(Some))
+    // One of the two lists has the application, so there is a text.
+    Ok(after.unwrap_or_default())
 }
 
 /// A setting a key of the desktop's changed, which windowd keeps in
@@ -1477,80 +1396,24 @@ impl Choice {
 }
 
 /// The text of a settings file that had `text`, or was not there, once
-/// it has `choice`. Everything else in the file stays; its keys are
-/// written in the alphabet's order.
+/// it has `choice`. Everything else in the file stays as it was written.
 ///
 /// # Errors
 ///
 /// Why the setting cannot be put into the text: the text is not what a
 /// settings file is, and is not to be written over.
 pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String> {
-    let mut root = match text {
-        Some(text) => {
-            serde_json::from_str::<Value>(text).map_err(|err| format!("not JSON: {err}"))?
-        }
-        None => Value::Object(Map::new()),
-    };
-    let mut within = root.as_object_mut().ok_or("not a JSON object")?;
-    let mut named = String::new();
-    for part in core::iter::once(choice.group).chain(choice.entry.as_deref()) {
-        named = if named.is_empty() { part.to_owned() } else { format!("{named}.{part}") };
-        let inner = within.entry(part).or_insert_with(|| Value::Object(Map::new()));
-        within = inner.as_object_mut().ok_or_else(|| format!("`{named}` is not an object"))?;
-    }
-    within.insert(choice.key.clone(), choice.value.clone());
-    let mut text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
-    text.push('\n');
-    Ok(text)
-}
-
-/// Keeps `choice` in the settings file `file`, as [`with_choice`] has
-/// it, and as [`rewrite`] writes a file.
-///
-/// # Errors
-///
-/// Why the file was not written, for the person to read.
-pub fn keep_choice(file: &Path, choice: &Choice) -> Result<(), String> {
-    rewrite(file, |before| with_choice(before, choice).map(Some))
-}
-
-/// Writes the settings file `file` as `change` makes it of its text,
-/// or of none when it is not there; `change` returns no text when
-/// nothing is to be written. The file is written whole beside the old
-/// one and then takes its place, so that no reader finds half of it.
-///
-/// # Errors
-///
-/// Why the file was not written, for the person to read: `change`'s
-/// reason among them.
-fn rewrite(
-    file: &Path,
-    change: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
-) -> Result<(), String> {
-    let said = |why: &dyn Display| format!("{}: {why}", file.display());
-    let before = match fs::read_to_string(file) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(said(&error)),
-    };
-    let Some(text) = change(before.as_deref()).map_err(|why| said(&why))? else {
-        return Ok(());
-    };
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder).map_err(|err| said(&err))?;
-    }
-    let mut beside = file.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = PathBuf::from(beside);
-    let written = fs::File::create(&beside).and_then(|mut new| {
-        new.write_all(text.as_bytes())?;
-        new.sync_all()
-    });
-    written.and_then(|()| fs::rename(&beside, file)).map_err(|err| said(&err))
+    let within: Vec<&str> = [choice.group].into_iter().chain(choice.entry.as_deref()).collect();
+    with(text, &within, &choice.key, &choice.value)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use settings_file::change;
+    use settings_file::region::{Day, Hours};
+
     use super::*;
 
     fn laid(texts: &[&str]) -> (Settings, Vec<String>) {
@@ -2080,6 +1943,30 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_has_its_shell_unless_a_file_says_otherwise() {
+        assert!(laid(&["{}"]).0.shell);
+        let (settings, wrong) = laid(&[r#"{"session": {"shell": false}}"#]);
+        assert_eq!((settings.shell, settings.session, wrong), (false, Locking::default(), vec![]));
+        let (settings, wrong) =
+            laid(&[r#"{"session": {"shell": false}}"#, r#"{"session": {"shell": "yes"}}"#]);
+        assert!(!settings.shell);
+        assert_eq!(wrong, ["personal: `session.shell` is \"yes\", not true or false"]);
+    }
+
+    #[test]
+    fn the_region_is_laid_key_by_key_and_a_mistake_in_it_is_named() {
+        let (settings, wrong) = laid(&[
+            r#"{"region": {"formats": "de-DE", "hours": "24", "first_day": "monday"}}"#,
+            r#"{"region": {"hours": "12", "first_day": 7}}"#,
+        ]);
+        assert_eq!(settings.region.formats.as_deref(), Some("de-DE"));
+        assert_eq!(settings.region.hours, Some(Hours::Twelve));
+        assert_eq!((settings.region.first_day, settings.region.date), (Some(Day::Monday), None));
+        assert_eq!(wrong.len(), 1);
+        assert!(wrong[0].starts_with("personal: `region.first_day` is 7, not \"monday\""));
+    }
+
+    #[test]
     fn a_lock_setting_that_is_wrong_is_named_and_stays_as_it_was() {
         let system = r#"{ "session": { "lock_after": 120, "lock_on_lid": false } }"#;
         let wrong_ones = r#"{ "session": {
@@ -2252,7 +2139,7 @@ mod tests {
         let plain = follow(&[("LANG", "C.UTF-8")]);
         assert_eq!(
             (plain.languages, plain.formats.as_deref()),
-            (vec![LANGUAGE_BUILT.to_owned()], Some("en-US"))
+            (vec![LANGUAGE_BUILT.to_owned()], None)
         );
         assert_eq!(follow(&[]).languages, ["en-US"]);
         let german = follow(&[("LANG", "de_DE.UTF-8"), ("LC_TIME", "en_GB.UTF-8")]);
@@ -2411,19 +2298,22 @@ mod tests {
         assert_eq!(settings.pointer_speed, 1.0);
         assert_eq!(wrong.len(), 1, "{wrong:?}");
         assert!(wrong[0].contains("system.json: `keyboard.repeat_rate` is 200"), "{wrong:?}");
-        // Kept, it is there, in a folder made for it, and nothing is
-        // left beside it.
-        keep_app(&personal, "org.example.browser", false).unwrap();
-        keep_app(&personal, "org.example.editor", false).unwrap();
-        keep_app(&personal, "org.example.browser", true).unwrap();
+        // Kept, it is there, in a folder made for it, and nothing but
+        // the lock's file is left beside it.
+        let keep = |app: &str, lets| change(&personal, |own| with_app(own, app, lets).map(Some));
+        keep("org.example.browser", false).unwrap();
+        keep("org.example.editor", false).unwrap();
+        keep("org.example.browser", true).unwrap();
         let (settings, _) = Settings::read([system.as_path(), personal.as_path()]);
         assert!(settings.title_bars.lets("org.example.browser"));
         assert!(!settings.title_bars.lets("org.example.editor"));
-        let beside: Vec<_> = fs::read_dir(personal.parent().unwrap()).unwrap().collect();
-        assert_eq!(beside.len(), 1);
+        let beside = fs::read_dir(personal.parent().unwrap()).unwrap();
+        let mut beside: Vec<_> = beside.map(|entry| entry.unwrap().file_name()).collect();
+        beside.sort();
+        assert_eq!(beside, [".own.json.lock", "own.json"]);
         // A file that is not settings is not written over.
         fs::write(&personal, "not settings").unwrap();
-        let refused = keep_app(&personal, "org.example.editor", true).unwrap_err();
+        let refused = keep("org.example.editor", true).unwrap_err();
         assert!(refused.contains("own.json: not JSON"), "{refused}");
         assert_eq!(fs::read_to_string(&personal).unwrap(), "not settings");
         fs::remove_dir_all(&folder).unwrap();

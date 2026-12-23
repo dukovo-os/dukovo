@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "settings-file"
+description = "Dukovo's settings files in JSON: read key by key, changed one key at a time in place of the old file, and watched (windowd.json(5), desktop.json(5))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2.191"
+serde_json = "1.0.140"
+# The folder open as a descriptor, the lock, the random name of the new
+# file and the watch.
+sysapi = { path = "../sysapi" }
+
+[lints]
+workspace = true

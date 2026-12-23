@@ -246,7 +246,7 @@ impl<C: Commands> Effects<C> {
         self.ui
             .iter()
             .filter_map(|call| match call {
-                UiCall::ScrollTo { name, edge } => Some((name.downcast::<N>()?.clone(), *edge)),
+                UiCall::ScrollTo { name, edge } => Some((name.downcast::<N>()?.clone(), (*edge)?)),
                 _ => None,
             })
             .collect()

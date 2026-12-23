@@ -131,7 +131,7 @@ impl AnyWidget for TreeRow {
                 arrow.line_to(Point::new(x - sign * REACH / 2.0, y + REACH));
             }
             let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
-            painter.stroke(&arrow, cx.color(Token::Muted), &style);
+            painter.stroke(&arrow, cx.ink(Token::Muted), &style);
         }
         cx.paint_children(painter);
     }

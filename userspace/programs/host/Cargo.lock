@@ -1287,9 +1287,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1590,6 +1590,29 @@ dependencies = [
  "reading",
  "sysapi",
  "wayland-client",
+ "window-protocols",
+]
+
+[[package]]
+name = "desktopd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "audio",
+ "dukui",
+ "dukui-render",
+ "icu_casemap",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "launchers",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "supplies",
+ "sysapi",
  "window-protocols",
 ]
 
@@ -1923,9 +1946,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -1964,7 +1987,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519",
  "rand_core 0.10.1",
  "serde",
@@ -3818,6 +3841,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "launchers"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4405,9 +4436,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -5559,8 +5590,6 @@ dependencies = [
 [[package]]
 name = "resvg"
 version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
 dependencies = [
  "bytemuck",
  "log",
@@ -5694,7 +5723,7 @@ dependencies = [
  "cipher 0.5.2",
  "crypto-bigint",
  "ctr 0.10.1",
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "data-encoding",
  "delegate",
  "der",
@@ -6375,6 +6404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings-file"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7046,6 +7084,7 @@ dependencies = [
  "jiff",
  "kerberos",
  "keymap",
+ "launchers",
  "libc",
  "manifest",
  "mcp",
@@ -7999,6 +8038,7 @@ dependencies = [
  "dukui-tokens",
  "input",
  "keymap",
+ "launchers",
  "libc",
  "radix-abi",
  "radix-display",
@@ -8007,6 +8047,7 @@ dependencies = [
  "screen-colors",
  "screen-loan",
  "serde_json",
+ "settings-file",
  "smithay",
  "supplies",
  "sysapi",
