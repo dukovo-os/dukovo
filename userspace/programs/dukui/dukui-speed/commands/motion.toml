@@ -1,5 +1,5 @@
 format = 1
-prefix = "busy"
+prefix = "motion"
 
 [commands.show]
 description = "Opens the dialog."
@@ -10,3 +10,5 @@ description = "Closes it."
 [commands.compute]
 description = "Computes on the UI thread."
 shortcut = ["Ctrl+B"]
+
+[internal.turn]

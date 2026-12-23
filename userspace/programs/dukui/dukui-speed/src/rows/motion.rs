@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The rows of motion: a busy bar in a list and in a dialog
-//! (`dukui_speed::busy`), while the app computes, and in a window that is
+//! The rows of motion: a mark that a spring moves, in a list and in a dialog
+//! (`dukui_speed::motion`), while the app computes, and in a window that is
 //! minimized. What moves is measured for [`SPAN`], not by steps.
 
 use std::time::Duration;
 
 use dukui::measure::Frame;
 use dukui_driver::command::Button;
-use dukui_speed::BUSY;
-use dukui_speed::busy::{COMPUTE_KEYS, DONE, SHOW};
+use dukui_speed::MOTION;
+use dukui_speed::motion::{COMPUTE_KEYS, DONE, SHOW};
 
 use super::{Play, Row, Way, rest};
 use crate::cost;
@@ -18,7 +18,7 @@ use crate::frames::Times;
 use crate::report::{Amount, Report};
 use crate::stage::{Program, Stage};
 
-const PROGRAM: Program = Program { file: "speed-busy", app_id: BUSY };
+const PROGRAM: Program = Program { file: "speed-motion", app_id: MOTION };
 
 /// How long motion is measured for.
 const SPAN: Duration = Duration::from_secs(10);
@@ -31,29 +31,29 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// seconds after its last frame.
 const DROPPED: Duration = Duration::from_secs(35);
 
-/// The fewest frames a bar that moves draws in [`SPAN`]: half of a screen's
+/// The fewest frames a mark that moves draws in [`SPAN`]: half of a screen's
 /// 60 a second.
 const MOVING: usize = 300;
 
 pub(super) const ROWS: &[Row] = &[
     Row {
         name: "motion",
-        about: "a busy bar in a list moves for ten seconds",
+        about: "a mark in a list moves for ten seconds",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_list },
     },
     Row {
         name: "motion_dialog",
-        about: "a busy bar in a dialog moves for ten seconds",
+        about: "a mark in a dialog moves for ten seconds",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_dialog },
     },
     Row {
         name: "motion_busy",
-        about: "a busy bar in a list moves while the app computes on its UI thread each second",
+        about: "a mark in a list moves while the app computes on its UI thread for 300 ms each second",
         play: Play::Own { ways: &[Way::Timed], measure: while_computing },
     },
     Row {
         name: "hidden",
-        about: "a window with a busy bar is minimized for a minute",
+        about: "a window in which a mark moves is minimized for a minute",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: hidden },
     },
 ];
@@ -114,7 +114,7 @@ fn time(
     meanwhile(stage)?;
     let frames = told(stage)?;
     if frames.len() < MOVING {
-        return Err(format!("the busy bar does not move: {} frames in {SPAN:?}", frames.len()));
+        return Err(format!("the mark does not move: {} frames in {SPAN:?}", frames.len()));
     }
     report.say_times(&Times::of(&frames));
     Ok(())

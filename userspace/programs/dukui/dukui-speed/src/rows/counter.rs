@@ -38,11 +38,6 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Own { ways: &[Way::Counted], measure: memory },
     },
     Row {
-        name: "memory_japanese",
-        about: "the counter's memory with one label in Japanese, which takes a font more",
-        play: Play::Own { ways: &[Way::Counted], measure: memory_japanese },
-    },
-    Row {
         name: "idle",
         about: "a window open and nothing moving, for a minute",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: idle },
@@ -61,16 +56,7 @@ fn hover(stage: &mut Stage) -> Result<Step, String> {
 }
 
 fn memory(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
-    memory_of(stage, report, &[])
-}
-
-fn memory_japanese(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
-    memory_of(stage, report, &["--japanese"])
-}
-
-/// The counter's memory, started with `args`.
-fn memory_of(stage: &mut Stage, report: &mut Report, args: &[&str]) -> Result<(), String> {
-    let window = stage.open(PROGRAM, args)?;
+    let window = stage.open(PROGRAM, &[])?;
     std::thread::sleep(REST);
     say_memory(stage, report, "")?;
     std::thread::sleep(Duration::from_mins(1));

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `speed-busy`: a list and a dialog with busy bars.
+//! `speed-motion`: a list and a dialog in which a mark always moves.
 
 #![forbid(unsafe_code)]
 
 fn main() -> dukui::Result {
-    dukui_speed::busy::app(dukui_speed::BUSY).launch()
+    dukui_speed::motion::app(dukui_speed::MOTION).launch()
 }

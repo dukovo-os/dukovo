@@ -25,11 +25,11 @@ const PACKAGE: &str = "dukui-speed";
 
 /// The apps, in both sorts.
 const APPS: [&str; 9] = [
-    "speed-busy",
     "speed-canvas",
     "speed-clock",
     "speed-counter",
     "speed-editor",
+    "speed-motion",
     "speed-notes",
     "speed-pictures",
     "speed-redraw",
@@ -115,7 +115,7 @@ pub fn disk(ctx: &Ctx, dir: &Path, image: &Path) -> Result<()> {
     }
     let mut mkfs = Command::new(fat_tool("mkfs.fat"));
     mkfs.args(["-F", "32", "-n", "SPEED", "-i", "4f525448", "-C"]).arg(image);
-    process::run(ctx, mkfs.arg(DISK_KIB.to_string()))?;
+    process::run(ctx, mkfs.arg(disk_kib(dir)?.to_string()))?;
     let mut mcopy = Command::new("mcopy");
     mcopy.args(["-s", "-i"]).arg(image);
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -125,5 +125,19 @@ pub fn disk(ctx: &Ctx, dir: &Path, image: &Path) -> Result<()> {
     process::run(ctx, mcopy.args(entries).arg("::/"))
 }
 
-/// The disk's size: the programs of both sorts, with room for more.
-const DISK_KIB: u32 = 384 * 1024;
+/// The size of a disk for the files of the folder `dir`: a twentieth more
+/// than they are, and 64 MiB, for what the filesystem keeps of its own.
+fn disk_kib(dir: &Path) -> Result<u64> {
+    Ok(bytes(dir).context(|| format!("reading {}", dir.display()))? / 1024 * 21 / 20 + 64 * 1024)
+}
+
+/// The bytes of the files in the folder `dir` and in the folders in it.
+fn bytes(dir: &Path) -> std::io::Result<u64> {
+    let mut sum = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        sum += if meta.is_dir() { bytes(&entry.path())? } else { meta.len() };
+    }
+    Ok(sum)
+}

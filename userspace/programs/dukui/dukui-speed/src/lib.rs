@@ -9,26 +9,26 @@
 
 #![forbid(unsafe_code)]
 
-pub mod busy;
 pub mod canvas;
 pub mod clock;
 pub mod counter;
 pub mod editor;
 pub mod hung;
 pub mod load;
+pub mod motion;
 pub mod photos;
 pub mod pictures;
 pub mod redraw;
 pub mod window;
-
-/// The app ID of `speed-busy`.
-pub const BUSY: &str = "org.dukovo.speed.busy";
 
 /// The app ID of `speed-canvas`.
 pub const CANVAS: &str = "org.dukovo.speed.canvas";
 
 /// The app ID of `speed-editor`.
 pub const EDITOR: &str = "org.dukovo.speed.editor";
+
+/// The app ID of `speed-motion`.
+pub const MOTION: &str = "org.dukovo.speed.motion";
 
 /// The app ID of `speed-pictures`.
 pub const PICTURES: &str = "org.dukovo.speed.pictures";

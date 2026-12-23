@@ -32,6 +32,8 @@ dukui-notes = { path = "../dukui-notes" }
 sysapi = { path = "../../sysapi" }
 # The signal that has the window server read its settings again.
 libc = "0.2.191"
+# The window server's settings file, whose scheme a row changes.
+serde_json = "1.0.140"
 # The test input the driver's library sends through.
 window-protocols = { path = "../../window-protocols" }
 

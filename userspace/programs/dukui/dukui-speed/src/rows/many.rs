@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dukui_speed::{CLOCKS, COUNTERS};
+use serde_json::{Map, Value, json};
 
 use super::{Pace, Play, Row, Step, Way, count, rest};
 use crate::frames::Spread;
@@ -83,8 +84,10 @@ fn clocks(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), Strin
 /// The person's settings file of windowd's, which says the scheme while a
 /// row switches it, and is as it was once this is dropped.
 struct Look {
-    settings: PathBuf,
+    file: PathBuf,
     before: Option<Vec<u8>>,
+    /// What the file says, but for the scheme.
+    settings: Map<String, Value>,
     desktop: u32,
 }
 
@@ -93,21 +96,27 @@ impl Look {
         let home = std::env::var_os("HOME").ok_or("there is no HOME for windowd.json")?;
         let folder = PathBuf::from(home).join(".config");
         fs::create_dir_all(&folder).map_err(|why| format!("{}: {why}", folder.display()))?;
-        let settings = folder.join("windowd.json");
-        let before = match fs::read(&settings) {
+        let file = folder.join("windowd.json");
+        let before = match fs::read(&file) {
             Ok(before) => Some(before),
             Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
-            Err(why) => return Err(format!("{}: {why}", settings.display())),
+            Err(why) => return Err(format!("{}: {why}", file.display())),
         };
-        Ok(Look { settings, before, desktop: stage.desktop()? })
+        let settings = match &before {
+            Some(before) => serde_json::from_slice(before)
+                .map_err(|why| format!("{}: {why}", file.display()))?,
+            None => Map::new(),
+        };
+        Ok(Look { file, before, settings, desktop: stage.desktop()? })
     }
 
     /// Switches to the light scheme at an even `number`, else to the dark one.
     fn switch(&self, number: u32) -> Result<(), String> {
         let theme = if number.is_multiple_of(2) { "light" } else { "dark" };
-        let settings = format!("{{\"look\": {{\"theme\": \"{theme}\"}}}}\n");
-        fs::write(&self.settings, settings)
-            .map_err(|why| format!("{}: {why}", self.settings.display()))?;
+        let mut settings = self.settings.clone();
+        settings.insert("look".to_owned(), json!({ "theme": theme }));
+        fs::write(&self.file, Value::Object(settings).to_string())
+            .map_err(|why| format!("{}: {why}", self.file.display()))?;
         self.reload()
     }
 
@@ -121,8 +130,8 @@ impl Look {
 impl Drop for Look {
     fn drop(&mut self) {
         let restored = match &self.before {
-            Some(before) => fs::write(&self.settings, before),
-            None => fs::remove_file(&self.settings),
+            Some(before) => fs::write(&self.file, before),
+            None => fs::remove_file(&self.file),
         };
         // A row that switched nothing made no file. There is nothing else to
         // try if the person's file cannot be put back.
