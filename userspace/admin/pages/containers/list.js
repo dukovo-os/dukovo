@@ -17,7 +17,7 @@ import {
   isPodmanError, lockedWords, mayReadMachine, podmanWords,
 } from './gate.js';
 import {
-  containerRows, filterRows, listAddress, OWNER_CHOICES, projectsOf, queryOf, serviceRows, STATE_CHOICES,
+  containerRows, filterRows, listAddress, ownerChoices, projectsOf, queryOf, serviceRows, STATE_CHOICES,
 } from './list-model.js';
 import { OWNERS, statsFor } from './model.js';
 import { makeRereader } from './reread.js';
@@ -40,7 +40,7 @@ const select = (id, choices, chosen) => h('select', { id, class: 'input' },
 const field = (label, control) => h('div', { class: 'field' }, h('label', { for: control.getAttribute('id') }, label), control);
 
 export async function show(view) {
-  let query = queryOf(view.query);
+  let query = queryOf(view.query, view.session.admin);
   // What was read last: `mine` and `machine` are `{rows}`, `{error}`, `{locked}`, or
   // `{failed, rows}`, with the rows of the last read that answered.
   let read = null;
@@ -60,7 +60,7 @@ export async function show(view) {
   view.head({ title: 'Containers', commands: true, buttons: [run] });
 
   const input = h('input', { id: 'ct-q', class: 'input', type: 'search', value: query.q, autocomplete: 'off', spellcheck: 'false' });
-  const owner = select('ct-owner', OWNER_CHOICES, query.owner);
+  const owner = select('ct-owner', ownerChoices(view.session.admin), query.owner);
   const state = select('ct-state', STATE_CHOICES, query.state);
   const caption = h('caption', { class: 'sr-only' });
   const table = h('table', { class: 'tbl stack svc-tbl ct-tbl', 'aria-busy': 'true' },

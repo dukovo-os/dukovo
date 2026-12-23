@@ -69,8 +69,10 @@ test('a locked administrator sees one line for the machine\'s, which is not read
   assert.equal(world.follow('machine'), undefined);
 });
 
-test('a person who is no administrator sees no group of the machine\'s', async (context) => {
-  const world = await openContainers(context, { session: { admin: false }, unlocked: false });
+test('a person who is no administrator sees no group of the machine\'s and is not offered it', async (context) => {
+  // An administrator's address, opened by someone who is none, shows what they can see.
+  const world = await openContainers(context, { query: 'owner=machine', session: { admin: false }, unlocked: false });
+  assert.deepEqual(world.view.main.querySelector('#ct-owner').querySelectorAll('option').map((one) => one.textContent), ['Any owner', 'Yours', 'Services']);
   assert.deepEqual(groups(world.view.main), ['Yours · 3 containers', 'Services · 1 container service']);
   assert.equal(world.calls.includes('/api/1/containers/machine'), false);
 });
