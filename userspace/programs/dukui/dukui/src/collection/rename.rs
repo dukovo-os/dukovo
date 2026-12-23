@@ -1,19 +1,22 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Renaming a row in place (`.edit_row`, section 13.1). F2, the standard
-//! Rename, a click on the text of a selected row after a pause, and
-//! `cx.edit_row` start it: the row's first text becomes a text field
-//! holding a draft of the item's name, all of it selected, with the focus.
+//! Renaming an item in place (`.edit_row`, section 13.1). F2, the standard
+//! Rename, a click on the name of a selected item after a pause, and
+//! `cx.edit_row` start it: the first text of the item's row, or of its cell
+//! in a grid, becomes a text field that holds a draft of the item's name,
+//! with the focus.
 //!
 //! The list keeps which item is being renamed. The window host describes
 //! that item's row with the field in place of its first text
 //! (`host/lists.rs`), so the field is a widget like any other, and keeps
-//! its draft and its cursor across the views the app gives meanwhile. When
-//! the person ends the draft, the field tells the host, which asks the app
-//! whether the rename can run: a refused one leaves the field open with
-//! the app's reason under it, and any other end closes the field and gives
-//! the focus back to the list, on the row.
+//! its draft and its cursor across the views the app gives meanwhile. At
+//! each change of the draft the field tells the host, which asks the app
+//! what is wrong with it, and the list shows the reason under the field,
+//! over the rows below. When the person ends the draft, the host asks the
+//! app whether the rename can run: a refused one leaves the field open with
+//! the app's reason, and any other end closes the field and gives the focus
+//! back to the list, on the item, or goes on with the next one.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -21,18 +24,19 @@ use std::rc::Rc;
 use crate::controls::WordsKind;
 use crate::element::{Act, Kind, Node};
 use crate::key::ElementKey;
+use crate::modifiers::Modifiers;
 use crate::text::Text;
 use crate::widget::{EventCx, Handled};
 
 use super::entries::Entry;
-use super::widget::{EntryKey, ListWidget};
+use super::source::Gesture;
+use super::widget::ListWidget;
 
-/// The row of a list being renamed.
+/// The item of a list being renamed.
 pub(super) struct Renaming {
     /// The key of its item.
     key: ElementKey,
-    /// The app's reason for refusing the last text given, which the field
-    /// shows.
+    /// The app's reason for refusing the draft, which shows under it.
     refusal: Option<Text>,
     /// Where the field is, from the list down, once a fill put it in the
     /// row.
@@ -50,34 +54,70 @@ pub(super) struct SlowClick {
 }
 
 impl ListWidget {
-    /// Starts renaming the keyboard's row, as F2 and the standard Rename
+    /// Starts renaming the keyboard's item, as F2 and the standard Rename
     /// ask.
     pub(super) fn rename_cursor(&mut self, cx: &mut EventCx<'_>) -> Handled {
         if !self.renames_cursor() {
             return Handled::No;
         }
-        let Some(EntryKey::Item(key)) =
-            self.keyboard_entry().and_then(|entry| self.entry_key(entry))
-        else {
+        let (Some(item), Some(snapshot)) = (self.cursor_item(), &self.snapshot) else {
             return Handled::No;
         };
-        self.open_rename(key);
+        self.open_rename(self.source.item_key(snapshot, item));
         cx.relayout();
         Handled::Yes
     }
 
-    /// Starts renaming the row of `key`, which the next layout scrolls
-    /// into sight, as `cx.edit_row` asks. Returns whether the list renames
-    /// its rows and holds the key.
-    pub(crate) fn rename_key(&mut self, key: ElementKey) -> bool {
-        let entry = self.find_key(&EntryKey::Item(key.clone()));
-        if !self.source.renames() || entry.is_none() {
-            return false;
+    /// The item the keyboard is on.
+    fn cursor_item(&self) -> Option<usize> {
+        match self.keyboard_entry()? {
+            Entry::Item(row) => Some(self.item_at(row)),
+            Entry::Header(_) => None,
         }
-        self.cursor = entry;
+    }
+
+    /// Starts renaming the item of `key`, which the next layout scrolls
+    /// into sight, as `cx.edit_row` asks. Returns whether the list renames
+    /// its items and holds the key.
+    pub(crate) fn rename_key(&mut self, key: ElementKey) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.source.renames().is_some())
+        else {
+            return false;
+        };
+        let Some(item) = self.source.item_position(snapshot, &key) else { return false };
+        self.put_cursor(item);
         self.reveal_key(key.clone());
         self.open_rename(key);
         true
+    }
+
+    /// The item after the one being renamed, or with `back` the one before,
+    /// among those that show.
+    fn next_to_rename(&self, back: bool) -> Option<usize> {
+        let snapshot = self.snapshot.as_ref()?;
+        let at = self.source.item_position(snapshot, self.renamed_key()?)?;
+        let shows = |item: &usize| {
+            let row = self.source.row_of(snapshot, *item);
+            row.is_some_and(|row| self.entries.index_of(Entry::Item(row)).is_some())
+        };
+        if back {
+            (0..at).rev().find(shows)
+        } else {
+            (at + 1..self.source.items(snapshot)).find(shows)
+        }
+    }
+
+    /// Ends the renaming and starts that of the next item, or with `back` of
+    /// the one before, which it selects with the command it returns. At the
+    /// last item it only ends.
+    pub(crate) fn rename_next(&mut self, back: bool) -> Option<Act> {
+        let next = self.next_to_rename(back);
+        self.end_rename();
+        let (item, snapshot) = (next?, self.snapshot.as_ref()?);
+        let select = self.source.select(snapshot, Gesture::Only(item));
+        let key = self.source.item_key(snapshot, item);
+        self.rename_key(key);
+        select
     }
 
     fn open_rename(&mut self, key: ElementKey) {
@@ -86,12 +126,15 @@ impl ListWidget {
         self.redescribe = true;
     }
 
-    /// Whether the standard Rename renames the keyboard's row: the list
-    /// renames its rows, the keyboard is on an item, and no row is being
-    /// renamed.
+    /// Whether the standard Rename renames the keyboard's item: the list
+    /// renames its items, none is being renamed, and the window takes no
+    /// rename of several.
     pub(super) fn renames_cursor(&self) -> bool {
-        let on_item = matches!(self.keyboard_entry(), Some(Entry::Item(_)));
-        on_item && self.renaming.is_none() && self.source.renames()
+        let Some(renames) = self.source.renames().filter(|_| self.renaming.is_none()) else {
+            return false;
+        };
+        let several = renames.how().one_only && self.source.selects_several();
+        !several && self.cursor_item().is_some()
     }
 
     /// The key of the item being renamed, if one is.
@@ -99,8 +142,20 @@ impl ListWidget {
         self.renaming.as_ref().map(|renaming| &renaming.key)
     }
 
-    /// The app's reason for refusing the last text given for the row
-    /// being renamed.
+    /// The row, and the cell in it, that shows the item being renamed.
+    pub(crate) fn renamed_at(&self) -> Option<(Entry, usize)> {
+        let (key, snapshot) = (self.renamed_key()?, self.snapshot.as_ref()?);
+        self.source.item_position(snapshot, key).and_then(|item| self.place_of_item(item))
+    }
+
+    /// The row that shows `item`, and the cell in it.
+    fn place_of_item(&self, item: usize) -> Option<(Entry, usize)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let cell = self.source.grid().map_or(0, |grid| grid.cell_of(snapshot, item));
+        Some((Entry::Item(self.source.row_of(snapshot, item)?), cell))
+    }
+
+    /// The app's reason for refusing the draft of the item being renamed.
     pub(crate) fn rename_refusal(&self) -> Option<&Text> {
         self.renaming.as_ref()?.refusal.as_ref()
     }
@@ -127,13 +182,15 @@ impl ListWidget {
         Some(field)
     }
 
-    /// Keeps the field open, showing `reason`, the app's for refusing the
-    /// text given.
-    pub(crate) fn refuse_rename(&mut self, reason: Text) {
-        if let Some(renaming) = &mut self.renaming {
-            renaming.refusal = Some(reason);
-            self.redescribe = true;
-        }
+    /// Shows `reason`, the app's for refusing the draft, or none, and keeps
+    /// the field open. Returns whether that is another than showed.
+    pub(crate) fn refuse_rename(&mut self, reason: Option<Text>) -> bool {
+        let Some(renaming) = self.renaming.as_mut().filter(|now| now.refusal != reason) else {
+            return false;
+        };
+        renaming.refusal = reason;
+        self.redescribe = true;
+        true
     }
 
     /// Ends the renaming, and the row shows its text again.
@@ -143,9 +200,14 @@ impl ListWidget {
         }
     }
 
-    /// The command that renames the item being renamed to `text`.
-    pub(crate) fn rename_command(&self, text: String) -> Option<Act> {
-        self.source.rename(&self.renaming.as_ref()?.key, text)
+    /// The command that gives the item being renamed the name `name`.
+    pub(crate) fn rename_command(&self, name: String) -> Option<Act> {
+        self.source.renames()?.command(self.renamed_key()?, name)
+    }
+
+    /// The command for the draft of the item being renamed dropped.
+    pub(crate) fn cancel_command(&self) -> Option<Act> {
+        self.source.renames()?.canceled(self.renamed_key()?)
     }
 
     /// Whether the rows are described anew at the next fill rather than
@@ -157,8 +219,7 @@ impl ListWidget {
     /// Ends the renaming when the items lost the item being renamed, which
     /// drops its draft.
     pub(super) fn keep_renaming(&mut self) {
-        let Some(renaming) = &self.renaming else { return };
-        if self.find_key(&EntryKey::Item(renaming.key.clone())).is_none() {
+        if self.renaming.is_some() && self.renamed_at().is_none() {
             self.end_rename();
         }
     }
@@ -176,20 +237,24 @@ impl ListWidget {
     /// the host's clock's nanoseconds, when no second press comes first.
     pub(super) fn slow_click(&mut self, index: usize, due: u64, via: &[usize]) {
         self.slow_click = None;
-        let Some(snapshot) = &self.snapshot else { return };
-        if !self.source.renames() || !self.source.selected(snapshot, index) {
+        let slow = self.source.renames().is_some_and(|renames| renames.how().slow_press);
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| slow) else { return };
+        if !self.source.item_selected(snapshot, index) {
             return;
         }
         let Some((&child, within)) = via.split_first() else { return };
-        let on_text = self
-            .texts
-            .get(child)
-            .and_then(Option::as_ref)
-            .is_some_and(|text| within.starts_with(text));
-        if on_text && self.shown.get(child) == Some(&Entry::Item(index)) {
-            let key = self.source.key(snapshot, index);
+        let Some((entry, cell)) = self.place_of_item(index) else { return };
+        let on_name = self.name_in(child, cell).is_some_and(|name| within.starts_with(name));
+        if on_name && self.shown.get(child) == Some(&entry) {
+            let key = self.source.item_key(snapshot, index);
             self.slow_click = Some(SlowClick { due, key });
         }
+    }
+
+    /// Where the first text of the cell `cell` of the row in `child` is,
+    /// from that child down.
+    pub(super) fn name_in(&self, child: usize, cell: usize) -> Option<&[usize]> {
+        self.texts.get(child)?.get(cell)?.as_deref()
     }
 
     /// When the slow click the list waits on renames its row, in the
@@ -215,23 +280,37 @@ impl ListWidget {
     }
 }
 
-/// `row` with `field` in place of its first text, and where the field is
-/// from the row down: none when the row shows no text.
-pub(crate) fn with_field(row: &Rc<Node>, field: Rc<Node>) -> Option<(Rc<Node>, Vec<usize>)> {
-    let path = first_text(row)?;
-    Some((replaced(row, &path, field), path))
+/// Where the first text of `row` is, from the row down, or that of each of
+/// its cells where it is a grid's row of `cells`: none where one shows no
+/// text.
+pub(crate) fn first_texts(row: &Node, cells: bool) -> Vec<Option<Vec<usize>>> {
+    if !cells {
+        return vec![first_text(row)];
+    }
+    let of_cell = |(cell, node): (usize, &Rc<Node>)| {
+        let mut path = first_text(node)?;
+        path.insert(0, cell);
+        Some(path)
+    };
+    row.children.iter().enumerate().map(of_cell).collect()
 }
 
-/// `node` with `field` at `path` below it.
-fn replaced(node: &Rc<Node>, path: &[usize], field: Rc<Node>) -> Rc<Node> {
+/// `node` with `field` at `path` below it. What was read as one thing on
+/// the way there is not, so that the reader reaches the field.
+pub(crate) fn with_field(node: &Rc<Node>, path: &[usize], field: Rc<Node>) -> Rc<Node> {
     let Some((&first, rest)) = path.split_first() else { return field };
     let mut children = node.children.clone();
-    children[first] = replaced(&children[first], rest, field);
-    Rc::new(Node { children, ..Node::clone(node) })
+    children[first] = with_field(&children[first], rest, field);
+    let mut with = Node { children, ..Node::clone(node) };
+    if with.modifiers.read_as_one {
+        with.modifiers =
+            Rc::new(Modifiers { read_as_one: false, ..Modifiers::clone(&with.modifiers) });
+    }
+    Rc::new(with)
 }
 
 /// Where the first text in `node` is, in reading order, from `node` down.
-pub(crate) fn first_text(node: &Node) -> Option<Vec<usize>> {
+fn first_text(node: &Node) -> Option<Vec<usize>> {
     if let Kind::Widget(kind) = &node.kind {
         let kind: &dyn Any = kind.as_ref();
         if kind.is::<WordsKind>() {

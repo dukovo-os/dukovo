@@ -36,6 +36,7 @@ use crate::command::label_message;
 use crate::element::Act;
 use crate::reconcile::Retained;
 use crate::widget::AccessCx;
+use crate::window_tree::env::Env;
 
 /// One node of the tree, with its place in the window's tree.
 #[derive(Clone)]
@@ -55,6 +56,13 @@ pub(crate) struct AccessNode {
     /// For a node its widget wrote for a part of what it draws, the part's
     /// key: the node shares the widget's path.
     pub(crate) part: Option<u64>,
+}
+
+/// The words the reader reads for `node` in the language of `env`, or for
+/// the first node under it that has any.
+pub(crate) fn first_words(node: &AccessNode, env: &Env) -> Option<String> {
+    let own = node.node.words(env).filter(|words| !words.trim().is_empty());
+    own.or_else(|| node.children.iter().find_map(|child| first_words(child, env)))
 }
 
 /// The numbers a window gives its widgets' nodes, in turn.

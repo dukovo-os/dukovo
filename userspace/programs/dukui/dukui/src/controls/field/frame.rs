@@ -24,6 +24,10 @@ pub(super) const PAD_X: f64 = 6.0;
 /// lines.
 pub(super) const PAD_Y: f64 = 4.0;
 
+/// The room above and below the text in the field that renames an item in
+/// place, whose row it does not make taller by more.
+pub(super) const DRAFT_PAD: f64 = 1.0;
+
 /// How wide a field is when its parent gives it room to choose.
 pub(super) const NATURAL_WIDTH: f64 = 240.0;
 

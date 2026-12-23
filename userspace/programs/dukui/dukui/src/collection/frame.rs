@@ -99,7 +99,7 @@ impl ListWidget {
         }
         let (entry @ Entry::Item(_), _) = self.under(pointer.position())? else { return None };
         let child = self.child_of(entry)?;
-        let text = self.texts.get(child)?.as_ref()?;
+        let text = self.name_in(child, 0)?;
         Some(std::iter::once(child).chain(text.iter().copied()).collect())
     }
 

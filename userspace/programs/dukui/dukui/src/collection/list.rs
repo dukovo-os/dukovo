@@ -616,7 +616,7 @@ pub(crate) struct Filled {
     /// Where each entry's first text is, from its row's wrapper down, in a
     /// list that renames its rows (`.edit_row`): a click there after a
     /// pause renames the row.
-    pub(crate) texts: Vec<Option<Vec<usize>>>,
+    pub(crate) texts: Vec<Vec<Option<Vec<usize>>>>,
 }
 
 impl ListKind {
