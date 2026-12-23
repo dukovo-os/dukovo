@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A machine of several NUMA nodes, as a server with two processors is: each
+# online node has CPUs and memory, no CPU is in two of them, the distances
+# are the same both ways with 10 to a node itself, and every PCI device that
+# names a node names one there is. `hardware processors` and `hardware
+# devices` say the same as the kernel's files. A machine of one node skips
+# it.
+about = "On a machine of several NUMA nodes, each node has its CPUs, its memory and its distances, every PCI device is on a node there is, and hardware says the same as the kernel's files"
+time = "3m"
+
+[[step]]
+run = '''test "$(ls -d /kernel/devices/system/node/node[0-9]* | wc -l)" -gt 1 && echo several'''
+expect = "several"
+or_skip = "needs a machine of several NUMA nodes, such as a server with two processors"
+
+# The CPUs of every node, counted from lists such as 0-21,44-65, are all the
+# machine's, each once.
+[[step]]
+run = "sh"
+input = '''
+cd /kernel/devices/system/node || exit 1
+for node in node[0-9]*; do
+    grep -q 'MemTotal: *[1-9]' "$node/meminfo" || { echo "$node has no memory"; exit 1; }
+    tr ',' '\n' < "$node/cpulist" |
+        awk -F - '/./ { for (cpu = $1; cpu <= $NF; cpu++) print cpu }' > ~/lab-node-cpus
+    [ -s ~/lab-node-cpus ] || { echo "$node has no CPU"; exit 1; }
+    while read -r cpu; do
+        [ -d "/kernel/devices/system/cpu/cpu$cpu/$node" ] ||
+            { echo "CPU $cpu does not say that it is in $node"; exit 1; }
+    done < ~/lab-node-cpus
+    cat ~/lab-node-cpus >> ~/lab-all-cpus
+    echo "$node: $(wc -l < ~/lab-node-cpus) CPUs"
+done
+twice=$(sort ~/lab-all-cpus | uniq -d | wc -l)
+all=$(wc -l < ~/lab-all-cpus)
+rm ~/lab-node-cpus ~/lab-all-cpus
+[ "$twice" -eq 0 ] && [ "$all" -eq "$(nproc)" ] && echo "each CPU is in one node"
+'''
+exit = 0
+expect = ["node0: ", "node1: ", "each CPU is in one node"]
+
+[[step]]
+run = "sh"
+input = '''
+cat /kernel/devices/system/node/node[0-9]*/distance | awk '
+    { for (to = 1; to <= NF; to++) far[NR, to] = $to; if (NF > most) most = NF }
+    END {
+        if (most != NR) { print NR " nodes and " most " distances"; exit 1 }
+        for (from = 1; from <= NR; from++) for (to = 1; to <= NR; to++) {
+            there = far[from, to]
+            if (there != far[to, from] || (there == 10) != (from == to) || there < 10) {
+                print "node " from - 1 " to node " to - 1 ": " there; exit 1
+            }
+        }
+        print "the distances are sound"
+    }'
+'''
+exit = 0
+expect = "the distances are sound"
+
+# At least one device is on another node than the first: a server's slots
+# are shared out among its processors.
+[[step]]
+run = "sh"
+input = '''
+cd /kernel/bus/pci/devices || exit 1
+for device in *; do echo "$device $(cat "$device/numa_node")"; done > ~/lab-nodes
+awk '$2 >= 0 { print $2 }' ~/lab-nodes | sort -n | uniq -c
+while read -r device node; do
+    [ "$node" = -1 ] || [ -d "/kernel/devices/system/node/node$node" ] ||
+        echo "$device is on node $node, and there is none"
+done < ~/lab-nodes > ~/lab-wrong
+cat ~/lab-wrong
+[ ! -s ~/lab-wrong ] && grep -q ' [1-9][0-9]*$' ~/lab-nodes && echo "devices are on more nodes than one"
+'''
+exit = 0
+expect = "devices are on more nodes than one"
+
+[[step]]
+run = "sh"
+input = '''
+named=$(hardware processors --json | jq '[.processors[].nodes[]] | unique | length')
+has=$(ls -d /kernel/devices/system/node/node[0-9]* | wc -l)
+[ "$named" = "$has" ] || { echo "hardware names $named nodes, the kernel $has"; exit 1; }
+hardware devices --json |
+    jq -r '.devices[] | select(.node != null) | "\(.where | ltrimstr("PCI ")) \(.node)"' |
+    sort > ~/lab-named
+awk '$2 >= 0' ~/lab-nodes | sort | comm -13 - ~/lab-named > ~/lab-wrong
+[ -s ~/lab-named ] && [ ! -s ~/lab-wrong ] && echo "hardware agrees with the kernel" ||
+    cat ~/lab-wrong
+rm ~/lab-nodes ~/lab-named ~/lab-wrong
+'''
+exit = 0
+expect = "hardware agrees with the kernel"

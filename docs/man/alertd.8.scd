@@ -69,7 +69,7 @@ An alert may say what it is about (ADR 0566), so that a channel can be
 told of some kinds of alert and not of others: the phone that is to buzz
 for a failing disk and for nothing else. There are three kinds: *data*,
 data at risk; *stopped*, something that stopped; and *hardware*, hardware
-that runs hot. The system's own alerts, by the first word of their keys
+that runs hot or is failing. The system's own alerts, by the first word of their keys
 (*Who raises alerts* below), say it so:
 
 *data*
@@ -83,7 +83,8 @@ that runs hot. The system's own alerts, by the first word of their keys
 	*update-not-staged* and *kernel-panic*.
 
 *hardware*
-	*temp*, *raid-battery* and *raid-controller*.
+	*temp*, *raid-battery*, *raid-controller*, *net-optics*,
+	*net-bond* and *net-slow*.
 
 A channel's *about* in *alerts.toml*(5), and *alerts channel*, name the
 kinds it is told of; a channel that names none is told of every kind.
@@ -282,6 +283,11 @@ The system's services and root's scripts raise alerts. These raise them:
 	*raid-disk:*_n_-_id_, *raid-battery:*_n_, *raid-controller:*_n_,
 	*raid-foreign:*_n_ and *raid-test:*_n_-_id_, the early warnings of its
 	own.
+
+*net-optics:*_port_, *net-bond:*_name_, *net-slow:*_port_
+	From *metricsd*(8): an optical module past a limit or whose light
+	falls, a bond with no spare or whose ports answer to two switches,
+	and a link slower than it has been.
 
 *smart:*_serial_, *smart-rising:*_serial_, *smart-test:*_serial_
 	A disk that *diskhealth*(8) finds failing, the early warning that

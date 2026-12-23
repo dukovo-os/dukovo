@@ -71,15 +71,21 @@
 
 mod across;
 pub mod blocks;
+pub mod bond;
 pub mod bpf;
 pub mod filter;
 pub mod hush;
 pub mod ipv6;
+mod large;
 pub mod layer2;
+pub mod lldp;
 mod loopback;
+pub mod mtu;
+mod phy;
 pub mod ports;
 #[cfg(kani)]
 mod proofs;
+pub mod queue;
 pub mod reports;
 mod sockets;
 pub mod subnet;
@@ -88,17 +94,23 @@ mod tests;
 #[cfg(test)]
 mod tests6;
 #[cfg(test)]
+mod tests_buffers;
+#[cfg(test)]
 mod tests_full;
 #[cfg(test)]
 mod tests_hush;
 #[cfg(test)]
 mod tests_lan;
 #[cfg(test)]
+mod tests_large;
+#[cfg(test)]
 mod tests_multicast;
 #[cfg(test)]
 mod tests_neighbours;
 #[cfg(test)]
 mod tests_ports;
+#[cfg(test)]
+mod tests_queue;
 #[cfg(test)]
 mod tests_reports;
 #[cfg(test)]
@@ -110,6 +122,7 @@ mod tests_tunnel;
 
 pub use across::{Across, OtherEnd};
 pub use hush::Hush;
+pub use large::{LARGE, Note, Offloads, Taken};
 pub use layer2::TAGGED_FRAME;
 pub use loopback::Loopback;
 pub use reports::{About, Reason, Report};
@@ -118,7 +131,8 @@ pub use smoltcp::wire::{
     EthernetAddress, IpAddress, IpCidr, IpVersion, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr,
 };
 pub use sockets::{
-    Congestion, ConnectError, Shown, TcpMemory, UdpMemory, congestion, set_congestion,
+    BUFFERS_MOST, Buffer, Congestion, ConnectError, Shown, TcpMemory, UdpMemory, congestion,
+    set_congestion,
 };
 
 use core::cell::{Cell, RefCell};
@@ -126,11 +140,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Waker;
 
 use managed::ManagedSlice;
+use radix_packet::Work;
 use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet, SocketStorage};
-use smoltcp::phy::{self, Checksum, ChecksumCapabilities, DeviceCapabilities};
+use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::socket::{AnySocket, Socket, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, Icmpv4Packet, Icmpv4Repr};
+
+use large::{Intake, Packets, Waiting};
+use phy::Phy;
 
 /// The bytes of the longest Ethernet frame the stack sends or takes:
 /// its header and an IP packet of 1500 bytes, without the frame check
@@ -166,13 +184,37 @@ pub trait Link {
     /// The card's MAC address.
     fn mac(&self) -> [u8; 6];
     /// Copies the next frame the card received into `frame`, and returns
-    /// its length; `None` when no frame waits.
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize>;
+    /// its length and what is known of it; `None` when no frame waits. It
+    /// may be a longer packet, which says in its note how it is cut.
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken>;
+    /// As [`Link::receive`], into the stack's own buffer, [`LARGE`] bytes
+    /// long: a link that has the packet in one of the same length may
+    /// exchange the two instead of copying it.
+    fn receive_into(&mut self, buffer: &mut &'static mut [u8]) -> Option<Taken> {
+        self.receive(buffer)
+    }
+    /// Whether the packets it receives are joined and checked already, so
+    /// that the stack takes each as it comes.
+    fn joins(&self) -> bool {
+        false
+    }
     /// Whether the card can take a frame to send now.
     fn can_send(&mut self) -> bool;
     /// Hands `frame` to the card to send: false if it could not take it,
     /// and the frame is lost, as on a wire.
     fn send(&mut self, frame: &[u8]) -> bool;
+    /// What the card does itself for the packets it sends: nothing, unless
+    /// it says otherwise.
+    fn offloads(&self) -> Offloads {
+        Offloads::default()
+    }
+    /// Hands `packet` to the card to send with the `work` it needs, which
+    /// is within what [`Link::offloads`] says: false if it could not take
+    /// it. What the packet has in its checksum field is nothing of use.
+    fn send_with(&mut self, packet: &[u8], work: Work) -> bool {
+        let _ = (packet, work);
+        false
+    }
     /// Tells the card about the frames sent and taken since the last
     /// time (its doorbells).
     fn flush(&mut self);
@@ -197,29 +239,31 @@ pub trait Link {
 }
 
 /// What the kernel has an interface's frames pass through besides its
-/// stack (ADRs 0333 and 0334). Each is told the interface's number.
+/// stack (ADRs 0333 and 0334). Each is told the interface's number. A frame
+/// may be a longer packet, with a note that says how it is cut (ADR 0674):
+/// an interface takes it as it is, and its link cuts it.
 #[derive(Clone, Copy)]
 pub struct Hooks {
     /// The interface's number.
     pub number: usize,
     /// Takes `frame`, which the link received, if it is for an interface
     /// above it, a VLAN or a bridge: true if it did.
-    pub sift: fn(number: usize, frame: &[u8]) -> bool,
+    pub sift: fn(number: usize, frame: &[u8], note: Note) -> bool,
     /// Copies the next frame an interface above it has for the link to
-    /// send into `frame`: its length, or `None` when none waits.
-    pub next: fn(number: usize, frame: &mut [u8]) -> Option<usize>,
+    /// send into `frame`, or `None` when none waits.
+    pub next: fn(number: usize, frame: &mut [u8]) -> Option<Taken>,
     /// Whether to let `packet` in at `now_ns`: one from another machine
     /// that answers no datagram the interface sent.
     pub admit: fn(number: usize, packet: &filter::Inbound, now_ns: u64) -> bool,
     /// Takes `frame`, which the interface's own stack sends, if it is for
     /// an interface above it, a LAN port (ADR 0944), rather than for the
     /// link: true if it did, and the link does not send it.
-    pub divert: fn(number: usize, frame: &[u8]) -> bool,
+    pub divert: fn(number: usize, frame: &[u8], note: Note) -> bool,
     /// Copies the next frame an interface above it sent to the interface
-    /// itself, a LAN port's to the machine (ADR 0944), into `frame`: its
-    /// length, or `None` when none waits. The stack takes it as one its
-    /// link received, past the firewall, which it passes through.
-    pub inward: fn(number: usize, frame: &mut [u8]) -> Option<usize>,
+    /// itself, a LAN port's to the machine (ADR 0944), into `frame`, or
+    /// `None` when none waits. The stack takes it as one its link received,
+    /// past the firewall, which it passes through.
+    pub inward: fn(number: usize, frame: &mut [u8]) -> Option<Taken>,
 }
 
 /// Who hears the ICMP and ICMPv6 errors an interface receives about
@@ -252,9 +296,27 @@ pub struct Tap {
 }
 
 impl Tap {
-    /// Has the tap see `frame`, if a capture looks at its interface.
+    /// Has the tap see `packet`, if a capture looks at its interface: with
+    /// its checksum made, which its note may say it lacks. One that is cut
+    /// into frames beyond here is seen whole, as on Linux.
     #[inline]
-    fn saw(tap: Option<&Tap>, frame: &[u8], medium: Medium, outgoing: bool) {
+    fn saw(tap: Option<&Tap>, packet: &mut [u8], medium: Medium, outgoing: bool, note: &mut Note) {
+        if !Tap::watching(tap) {
+            return;
+        }
+        if let Some(work) = note.work {
+            work.finish(packet);
+            if work.cut == 0 {
+                note.work = None;
+            }
+        }
+        Tap::saw_whole(tap, packet, medium, outgoing);
+    }
+
+    /// Has the tap see `frame`, which needs nothing more, if a capture looks
+    /// at its interface.
+    #[inline]
+    fn saw_whole(tap: Option<&Tap>, frame: &[u8], medium: Medium, outgoing: bool) {
         if let Some(tap) = tap
             && tap.watched.load(Ordering::Relaxed)
         {
@@ -307,16 +369,49 @@ impl Hearing<'_> {
 
 /// The memory a stack works in, lent to it for as long as it lives.
 pub struct Memory {
-    /// A frame received, while the stack reads it: [`TAGGED_FRAME`]
-    /// bytes, as longer frames are cut to it; on an IP link, the longest
-    /// packet.
+    /// A packet received, while the stack reads it: [`LARGE`] bytes, for
+    /// the frames of one connection that are joined to one packet, and at
+    /// least the longest frame, as longer ones are cut to it.
     pub receive: &'static mut [u8],
-    /// A frame to send, while the stack writes it, or one of a VLAN's to
-    /// send: [`TAGGED_FRAME`] bytes, or fewer for a smaller MTU; on an IP
-    /// link, its MTU.
+    /// The frame received after them: as long as the longest packet the
+    /// link gives, as a longer one is cut to it. Without room for one,
+    /// frames are not joined: for a link whose packets are joined already.
+    pub ahead: &'static mut [u8],
+    /// A packet to send, while the stack writes it, or one of an interface
+    /// above it, a VLAN's: [`LARGE`] bytes for packets to cut into frames,
+    /// and at least the longest frame.
     pub transmit: &'static mut [u8],
+    /// A frame cut from such a packet, or an answer: the longest frame.
+    pub frame: &'static mut [u8],
+    /// The longest IP packet the interface sends as one frame.
+    pub mtu: usize,
     /// A slot for each socket the stack can have.
     pub sockets: &'static mut [SocketStorage<'static>],
+}
+
+/// Longer buffers for [`Stack::set_mtu`].
+#[derive(Default)]
+pub struct Longer {
+    /// One to take the place of [`Memory::frame`].
+    pub frame: Option<&'static mut [u8]>,
+    /// One to take the place of [`Memory::ahead`].
+    pub ahead: Option<&'static mut [u8]>,
+}
+
+/// Which buffers are too short for an MTU: see [`Stack::shorter`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shorter {
+    /// Whether [`Memory::frame`] is.
+    pub frame: bool,
+    /// Whether [`Memory::ahead`] is, if the stack has one.
+    pub ahead: bool,
+}
+
+impl Shorter {
+    /// Whether there is one.
+    pub fn any(self) -> bool {
+        self.frame || self.ahead
+    }
 }
 
 /// One network interface: a card and the stack on it.
@@ -324,8 +419,8 @@ pub struct Stack<L: Link> {
     link: L,
     iface: Interface,
     sockets: SocketSet<'static>,
-    receive: &'static mut [u8],
-    transmit: &'static mut [u8],
+    packets: Packets,
+    mtu: usize,
     /// The default route, which [`Stack::configure`] set.
     gateway: Option<Ipv4Address>,
     /// Its IPv6 addresses and routers.
@@ -406,6 +501,9 @@ pub struct Counters {
     /// Frames lost on their way out: the card could not take them, or the
     /// loopback link's ring had no room.
     pub send_dropped: u64,
+    /// Frames received with a TCP or UDP checksum that is not right, or in
+    /// fragments, which the stack does not put together: lost.
+    pub received_damaged: u64,
 }
 
 /// The counts of [`Counters`], which the tokens a poll hands smoltcp add
@@ -417,6 +515,7 @@ struct Counted {
     sent_packets: Cell<u64>,
     sent_bytes: Cell<u64>,
     send_dropped: Cell<u64>,
+    received_damaged: Cell<u64>,
     /// Whether an error went to the reporter.
     reported: Cell<bool>,
 }
@@ -427,18 +526,28 @@ fn add(count: &Cell<u64>, by: usize) {
 }
 
 impl Counted {
-    fn received(&self, len: usize) {
-        add(&self.received_packets, 1);
-        add(&self.received_bytes, len);
+    fn received(&self, frames: usize, bytes: usize) {
+        add(&self.received_packets, frames);
+        add(&self.received_bytes, bytes);
     }
 
-    fn sent(&self, len: usize) {
-        add(&self.sent_packets, 1);
-        add(&self.sent_bytes, len);
+    /// Counts `frames` handed to the link, of `bytes` together, which it
+    /// took if `sent`, or which are lost.
+    fn handed(&self, sent: bool, frames: usize, bytes: usize) {
+        if sent {
+            add(&self.sent_packets, frames);
+            add(&self.sent_bytes, bytes);
+        } else {
+            self.dropped(frames);
+        }
     }
 
-    fn dropped(&self) {
-        add(&self.send_dropped, 1);
+    fn dropped(&self, frames: usize) {
+        add(&self.send_dropped, frames);
+    }
+
+    fn damaged(&self) {
+        add(&self.received_damaged, 1);
     }
 
     fn get(&self) -> Counters {
@@ -448,295 +557,8 @@ impl Counted {
             sent_packets: self.sent_packets.get(),
             sent_bytes: self.sent_bytes.get(),
             send_dropped: self.send_dropped.get(),
+            received_damaged: self.received_damaged.get(),
         }
-    }
-}
-
-/// The card as smoltcp's device, while the stack polls.
-struct Phy<'a, L: Link> {
-    link: &'a mut L,
-    /// Whether the link is the loopback link, whose packets are written
-    /// and read in place.
-    in_place: bool,
-    receive: &'a mut [u8],
-    transmit: &'a mut [u8],
-    counted: &'a Counted,
-    /// The interface's IPv6 state, which hears the router advertisements
-    /// and the claims on its addresses that come, at `now`.
-    ipv6: Option<&'a mut ipv6::Ipv6>,
-    now: u64,
-    /// What its frames pass through, and the datagrams it sent lately,
-    /// whose answers it lets in.
-    hooks: Option<Hooks>,
-    flows: Option<&'a RefCell<filter::Flows>>,
-    /// Who hears the errors it receives.
-    hearing: Option<Hearing<'a>>,
-    /// Who sees its frames: the stack's, lent, which keeps the tokens
-    /// small.
-    tap: Option<&'a Tap>,
-    /// What it keeps quiet, when it keeps anything quiet.
-    hush: Option<&'a Hush>,
-}
-
-impl<'a, L: Link> Phy<'a, L> {
-    fn new(
-        link: &'a mut L,
-        receive: &'a mut [u8],
-        transmit: &'a mut [u8],
-        counted: &'a Counted,
-    ) -> Phy<'a, L> {
-        let in_place = link.loopback().is_some();
-        Phy {
-            link,
-            in_place,
-            receive,
-            transmit,
-            counted,
-            ipv6: None,
-            now: 0,
-            hooks: None,
-            flows: None,
-            hearing: None,
-            tap: None,
-            hush: None,
-        }
-    }
-}
-
-/// A frame received: copied from the card, or a loopback packet in place
-/// (counted as it is read).
-enum Received<'a> {
-    Copied(&'a [u8]),
-    InPlace(loopback::Oldest<'a>, &'a Counted, Option<Hearing<'a>>, Option<&'a Tap>),
-}
-
-/// A frame to send: written to the stack's buffer for the card to copy, or
-/// in place in the loopback link's ring, there or as the answer to the
-/// packet received. `spare` takes a loopback packet with no room, which
-/// is lost. Each is counted as it goes.
-enum Sending<'a, L: Link> {
-    Copied {
-        link: &'a mut L,
-        buffer: &'a mut [u8],
-        counted: &'a Counted,
-        /// The datagrams sent lately, which this one joins, at `now`.
-        flows: Option<(&'a RefCell<filter::Flows>, u64)>,
-        tap: Option<&'a Tap>,
-        /// What may take the frame for an interface above the link.
-        hooks: Option<Hooks>,
-        /// What it keeps quiet, which is not sent.
-        hush: Option<&'a Hush>,
-    },
-    InPlace {
-        link: &'a mut Loopback,
-        spare: &'a mut [u8],
-        counted: &'a Counted,
-    },
-    Answer {
-        answer: loopback::Answer<'a>,
-        spare: &'a mut [u8],
-        counted: &'a Counted,
-    },
-}
-
-impl phy::RxToken for Received<'_> {
-    fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
-        match self {
-            Received::Copied(frame) => f(frame),
-            Received::InPlace(packet, counted, hearing, tap) => packet.read(|packet| {
-                counted.received(packet.len());
-                Tap::saw(tap, packet, Medium::Ip, false);
-                if let Some(hearing) = hearing {
-                    hearing.hear(packet, Medium::Ip, counted);
-                }
-                f(packet)
-            }),
-        }
-    }
-}
-
-/// `write`, which writes a loopback packet of `len` bytes, counting it as
-/// sent, or as lost when it is written to the spare buffer at `spare_at`,
-/// out of the ring.
-fn counted_write<R>(
-    len: usize,
-    spare_at: usize,
-    counted: &Counted,
-    write: impl FnOnce(&mut [u8]) -> R,
-) -> impl FnOnce(&mut [u8]) -> R {
-    move |packet: &mut [u8]| {
-        if packet.as_ptr().addr() == spare_at {
-            counted.dropped();
-        } else {
-            counted.sent(len);
-        }
-        write(packet)
-    }
-}
-
-impl<L: Link> phy::TxToken for Sending<'_, L> {
-    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
-        match self {
-            Sending::Copied { link, buffer, counted, flows, tap, hooks, hush } => {
-                // smoltcp asks for no more than the capabilities' largest
-                // frame, which is no longer than the buffer. Were it to ask
-                // for more, a frame cut short would be wrong: it is
-                // written, but not sent.
-                let room = buffer.len();
-                let fits = len <= room;
-                let frame = &mut buffer[..len.min(room)];
-                let result = f(frame);
-                if hush.is_some_and(|hush| hush.hushes(frame, link.medium())) {
-                    counted.dropped();
-                    return result;
-                }
-                let diverted =
-                    fits && hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame));
-                if diverted || (fits && link.send(frame)) {
-                    counted.sent(len);
-                    Tap::saw(tap, frame, link.medium(), true);
-                    if let Some((flows, now)) = flows {
-                        flows.borrow_mut().sent(frame, link.medium(), now);
-                    }
-                } else {
-                    counted.dropped();
-                }
-                result
-            }
-            Sending::InPlace { link, spare, counted } => {
-                let write = counted_write(len, spare.as_ptr().addr(), counted, f);
-                link.send_with(len, spare, write)
-            }
-            Sending::Answer { answer, spare, counted } => {
-                let write = counted_write(len, spare.as_ptr().addr(), counted, f);
-                answer.send_with(len, spare, write)
-            }
-        }
-    }
-}
-
-impl<L: Link> phy::Device for Phy<'_, L> {
-    type RxToken<'b>
-        = Received<'b>
-    where
-        Self: 'b;
-    type TxToken<'b>
-        = Sending<'b, L>
-    where
-        Self: 'b;
-
-    fn receive(&mut self, _now: Instant) -> Option<(Received<'_>, Sending<'_, L>)> {
-        let counted = self.counted;
-        if self.in_place {
-            // A packet kept quiet is taken out of the ring unread: it was
-            // counted as sent, and is counted as dropped now.
-            if let Some(hush) = self.hush {
-                let link = self.link.loopback()?;
-                while let Some((packet, _)) = link.oldest() {
-                    if !hush.hushes(packet.bytes(), Medium::Ip) {
-                        break;
-                    }
-                    packet.read(|_| ());
-                    counted.dropped();
-                }
-            }
-            let (packet, answer) = self.link.loopback()?.oldest()?;
-            let answer = Sending::Answer { answer, spare: self.transmit, counted };
-            return Some((Received::InPlace(packet, counted, self.hearing, self.tap), answer));
-        }
-        let len = loop {
-            // What a LAN port sent the machine comes first: it is sorted
-            // already, and goes through the firewall alone.
-            let inward = self.hooks.and_then(|hooks| (hooks.inward)(hooks.number, self.receive));
-            let len = match inward {
-                Some(len) => len,
-                None => self.link.receive(self.receive)?,
-            };
-            let len = len.min(self.receive.len());
-            counted.received(len);
-            let frame = &self.receive[..len];
-            // Seen before anything takes it, as Linux's captures see a
-            // frame its firewall drops.
-            let medium = self.link.medium();
-            Tap::saw(self.tap, frame, medium, false);
-            if self.hush.is_some_and(|hush| hush.hushes(frame, medium)) {
-                continue;
-            }
-            let Some(hooks) = self.hooks else { break len };
-            // A VLAN's, a bridge's or a LAN port's, or one the firewall
-            // keeps out, goes no further. A tunnel's packets are for its
-            // stack alone.
-            if medium == Medium::Ethernet && inward.is_none() && (hooks.sift)(hooks.number, frame) {
-                continue;
-            }
-            let Some(packet) = filter::inbound(frame, medium) else { break len };
-            let answer = self.flows.is_some_and(|flows| flows.borrow().answers(&packet, self.now));
-            if answer || (hooks.admit)(hooks.number, &packet, self.now) {
-                break len;
-            }
-        };
-        if let Some(ipv6) = self.ipv6.as_deref_mut()
-            && ipv6.enabled()
-            && let Some(heard) = ipv6::hear(&self.receive[..len])
-        {
-            ipv6.heard(heard, self.now);
-        }
-        if let Some(hearing) = self.hearing {
-            hearing.hear(&self.receive[..len], self.link.medium(), counted);
-        }
-        let flows = self.flows.map(|flows| (flows, self.now));
-        let (tap, hooks, hush) = (self.tap, self.hooks, self.hush);
-        let buffer = &mut *self.transmit;
-        let sending = Sending::Copied { link: self.link, buffer, counted, flows, tap, hooks, hush };
-        Some((Received::Copied(&self.receive[..len]), sending))
-    }
-
-    fn transmit(&mut self, _now: Instant) -> Option<Sending<'_, L>> {
-        let counted = self.counted;
-        if self.in_place {
-            let link = self.link.loopback()?;
-            return link.can_send().then_some(Sending::InPlace {
-                link,
-                spare: self.transmit,
-                counted,
-            });
-        }
-        if self.link.can_send() {
-            let flows = self.flows.map(|flows| (flows, self.now));
-            let (tap, hooks, hush) = (self.tap, self.hooks, self.hush);
-            let buffer = &mut *self.transmit;
-            Some(Sending::Copied { link: self.link, buffer, counted, flows, tap, hooks, hush })
-        } else {
-            None
-        }
-    }
-
-    fn capabilities(&self) -> DeviceCapabilities {
-        let mut caps = DeviceCapabilities::default();
-        // The largest frame, with its Ethernet header: one the transmit
-        // buffer holds; on an IP link, the largest packet.
-        match self.link.medium() {
-            Medium::Ethernet => {
-                caps.medium = phy::Medium::Ethernet;
-                caps.max_transmission_unit = self.transmit.len().min(FRAME);
-            }
-            Medium::Ip => {
-                caps.medium = phy::Medium::Ip;
-                caps.max_transmission_unit = self.transmit.len();
-            }
-        }
-        // Every checksum is made and checked here, in software: the card
-        // is asked for no offloads. A link that cannot damage a frame
-        // needs none.
-        let both = if self.link.needs_checksums() { Checksum::Both } else { Checksum::None };
-        let mut checksum = ChecksumCapabilities::default();
-        checksum.ipv4 = both;
-        checksum.icmpv4 = both;
-        checksum.icmpv6 = both;
-        checksum.udp = both;
-        checksum.tcp = both;
-        caps.checksum = checksum;
-        caps
     }
 }
 
@@ -761,7 +583,9 @@ impl<L: Link> Stack<L> {
     /// `seed` is a random number, which picks the stack's initial TCP
     /// sequence numbers and ports.
     pub fn new(mut link: L, memory: Memory, seed: u64, now_ns: u64) -> Stack<L> {
-        let Memory { receive, transmit, sockets } = memory;
+        let Memory { receive, ahead, transmit, frame, mtu, sockets } = memory;
+        let (intake, waiting) = (Intake::default(), None);
+        let mut packets = Packets { receive, ahead, transmit, frame, intake, waiting };
         let hardware = match link.medium() {
             Medium::Ethernet => HardwareAddress::Ethernet(EthernetAddress(link.mac())),
             Medium::Ip => HardwareAddress::Ip,
@@ -769,7 +593,7 @@ impl<L: Link> Stack<L> {
         let mut config = Config::new(hardware);
         config.random_seed = seed;
         let counted = Counted::default();
-        let mut phy = Phy::new(&mut link, &mut *receive, &mut *transmit, &counted);
+        let mut phy = Phy::new(&mut link, &mut packets, mtu, &counted);
         let iface = Interface::new(config, &mut phy, instant(now_ns));
         let sockets = SocketSet::new(sockets);
         let mut ipv6 = ipv6::Ipv6::new(link.mac(), seed.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15);
@@ -780,8 +604,8 @@ impl<L: Link> Stack<L> {
             link,
             iface,
             sockets,
-            receive,
-            transmit,
+            packets,
+            mtu,
             gateway: None,
             ipv6,
             moved: false,
@@ -1048,6 +872,19 @@ impl<L: Link> Stack<L> {
         }
     }
 
+    /// Sends `frame`, which is whole, on the link as it is, past the stack
+    /// and what is above it: what the machine says of a link itself. It is
+    /// counted, and captures see it. False if the link has no room for it.
+    pub fn send_frame(&mut self, frame: &[u8]) -> bool {
+        let sent = self.link.can_send() && self.link.send(frame);
+        if sent {
+            self.link.flush();
+            Tap::saw_whole(self.tap.as_ref(), frame, self.link.medium(), true);
+        }
+        self.counted.handed(sent, 1, frame.len());
+        sent
+    }
+
     /// What the interface has sent and received since it started.
     pub fn counters(&self) -> Counters {
         self.counted.get()
@@ -1150,10 +987,32 @@ impl<L: Link> Stack<L> {
 
     /// The longest IP packet the interface sends, its MTU.
     pub fn mtu(&self) -> usize {
-        match self.link.medium() {
-            Medium::Ethernet => self.transmit.len().min(FRAME).saturating_sub(ETHERNET_HEADER),
-            Medium::Ip => self.transmit.len(),
+        self.mtu
+    }
+
+    /// Has the interface send packets of up to `mtu` bytes from now on, and
+    /// its TCP ask for as long ones. `longer` takes the place of the buffers
+    /// it has, where they are too short for a frame of such a packet
+    /// ([`Stack::shorter`]). Without it the MTU stays as it is, and false is
+    /// returned.
+    pub fn set_mtu(&mut self, mtu: usize, longer: Longer) -> bool {
+        let Longer { frame, ahead } = longer;
+        self.packets.grow(frame, ahead);
+        if self.shorter(mtu).any() {
+            return false;
         }
+        self.mtu = mtu;
+        let mut phy = Phy::new(&mut self.link, &mut self.packets, mtu, &self.counted);
+        self.iface.look_at_capabilities(&mut phy);
+        true
+    }
+
+    /// Which of the stack's buffers are too short for the frame of a packet
+    /// of `mtu` bytes.
+    pub fn shorter(&self, mtu: usize) -> Shorter {
+        let needed = mtu + ETHERNET_HEADER + layer2::VLAN_TAG;
+        let ahead = self.packets.ahead.len();
+        Shorter { frame: self.packets.frame.len() < needed, ahead: ahead > 0 && ahead < needed }
     }
 
     /// The card under the stack.
@@ -1170,23 +1029,20 @@ impl<L: Link> Stack<L> {
     pub fn poll(&mut self, now_ns: u64) -> bool {
         let mut changed = false;
         self.watch_carrier(now_ns);
+        self.packets.send_rest(&mut self.link, &self.counted);
         self.send_above();
         let verify = self.link.needs_checksums();
         for _ in 0..POLL_ROUNDS {
-            let mut phy =
-                Phy::new(&mut self.link, &mut *self.receive, &mut *self.transmit, &self.counted);
-            // A card's frames, and a tunnel's packets, pass through the
-            // hooks, the firewall's among them; `lo`'s have none.
-            phy.now = now_ns;
-            phy.hooks = self.hooks;
-            phy.flows = self.hooks.is_some().then_some(&self.flows);
-            phy.hearing = self.reporter.map(|reporter| Hearing {
+            let mut phy = Phy::new(&mut self.link, &mut self.packets, self.mtu, &self.counted);
+            phy.way.now = now_ns;
+            phy.way.through = self.hooks.map(|hooks| (hooks, &self.flows));
+            phy.way.hearing = self.reporter.map(|reporter| Hearing {
                 reporter,
                 own: &self.own[..self.owned],
                 verify,
             });
-            phy.tap = self.tap.as_ref();
-            phy.hush = self.hush.is_on().then_some(&self.hush);
+            phy.way.tap = self.tap.as_ref();
+            phy.way.hush = self.hush.is_on().then_some(&self.hush);
             if phy.link.medium() == Medium::Ethernet {
                 phy.ipv6 = Some(&mut self.ipv6);
             }
@@ -1201,9 +1057,9 @@ impl<L: Link> Stack<L> {
             let (link, counted, tap) = (&mut self.link, &self.counted, self.tap.as_ref());
             let hooks = self.hooks;
             self.ipv6.poll(now_ns, &mut |frame| {
-                if hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame)) {
-                    counted.sent(frame.len());
-                    Tap::saw(tap, frame, Medium::Ethernet, true);
+                if hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame, Note::MADE)) {
+                    counted.handed(true, 1, frame.len());
+                    Tap::saw_whole(tap, frame, Medium::Ethernet, true);
                     return true;
                 }
                 // One the card has no room for is not lost: IPv6 sends it
@@ -1213,11 +1069,9 @@ impl<L: Link> Stack<L> {
                     return false;
                 }
                 let sent = link.send(frame);
+                counted.handed(sent, 1, frame.len());
                 if sent {
-                    counted.sent(frame.len());
-                    Tap::saw(tap, frame, Medium::Ethernet, true);
-                } else {
-                    counted.dropped();
+                    Tap::saw_whole(tap, frame, Medium::Ethernet, true);
                 }
                 sent
             });
@@ -1250,15 +1104,20 @@ impl<L: Link> Stack<L> {
     fn send_above(&mut self) {
         let Some(hooks) = self.hooks else { return };
         let mut sent = false;
-        while self.link.can_send() {
-            let Some(len) = (hooks.next)(hooks.number, self.transmit) else { break };
-            let frame = &self.transmit[..len.min(self.transmit.len())];
-            if self.link.send(frame) {
-                self.counted.sent(frame.len());
-                Tap::saw(self.tap.as_ref(), frame, self.link.medium(), true);
-            } else {
-                self.counted.dropped();
+        let medium = self.link.medium();
+        let longest = self.mtu + ETHERNET_HEADER + layer2::VLAN_TAG;
+        while self.packets.send_rest(&mut self.link, &self.counted) && self.link.can_send() {
+            let buffer = &mut *self.packets.transmit;
+            let Some(mut taken) = (hooks.next)(hooks.number, buffer) else { break };
+            let len = taken.len.min(buffer.len());
+            // One of a port with a longer MTU than this link's goes no
+            // further, as on Linux.
+            if taken.note.longest(&buffer[..len]) > longest {
+                self.counted.dropped(taken.note.frames(&buffer[..len]));
+                continue;
             }
+            Tap::saw(self.tap.as_ref(), &mut buffer[..len], medium, true, &mut taken.note);
+            self.packets.waiting = Some(Waiting::new(len, taken.note.work));
             sent = true;
         }
         if sent {
@@ -1276,7 +1135,7 @@ impl<L: Link> Stack<L> {
     /// most while the card sends; after that it waits [`STUCK_NS`]
     /// between polls (ADR 0418).
     pub fn poll_delay(&mut self, now_ns: u64) -> Option<u64> {
-        if self.link.pending() {
+        if self.link.pending() || self.packets.intake.is_waiting() {
             return Some(0);
         }
         let ipv6 = self.ipv6.next_due().map(|due| due.saturating_sub(now_ns));
@@ -1288,6 +1147,7 @@ impl<L: Link> Stack<L> {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        let delay = if self.packets.waiting.is_some() { Some(0) } else { delay };
         if delay != Some(0) || self.link.can_send() {
             self.full_since = None;
             return delay;

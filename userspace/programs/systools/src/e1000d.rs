@@ -28,7 +28,7 @@ use std::time::Duration;
 use radix_abi::capability::{self, ObjectKind};
 use radix_abi::device::{self, DeviceInfo, INTERRUPT_MSI};
 use radix_abi::startup::{DEVICE_SLOTS, SLOT_DEVICE};
-use radix_intel_net::{Card, Interrupt, Kind, Model};
+use radix_intel_net::{Card, Interrupt, Kind, Model, Resources};
 use radix_nic::link::{self, Driver, Memory};
 use radix_nic::{Link, MAX_FRAME, MIN_FRAME, Nic};
 use sysapi::random;
@@ -124,9 +124,10 @@ fn start(slot: u32, address: u32, model: Model) -> Result<Running, String> {
     };
     let mut alloc = |pages: usize| sysapi::device::dma(slot, u32::try_from(pages).ok()?).ok();
     let mut delay = |us: u32| thread::sleep(Duration::from_micros(us.into()));
-    let card =
-        radix_intel_net::start(model, regs, interrupt, fallback_mac(), &mut alloc, &mut delay)
-            .map_err(|err| format!("{err}"))?;
+    // A program drives one queue, so there are no lanes to take.
+    let resources = Resources { alloc: &mut alloc, delay: &mut delay, lanes: &mut |_| false };
+    let card = radix_intel_net::start(model, regs, interrupt, fallback_mac(), resources)
+        .map_err(|err| format!("{err}"))?;
     let mac = card.info().mac;
     let (link, interface) = sysapi::device::attach_network(slot, &mac)
         .map_err(fails("attaching it to its interface"))?;
@@ -136,7 +137,7 @@ fn start(slot: u32, address: u32, model: Model) -> Result<Running, String> {
     }
     let name = format!("net{interface}");
     let how = match interrupt {
-        Interrupt::Msi => "an MSI",
+        Interrupt::Msi | Interrupt::Lanes(_) => "an MSI",
         Interrupt::Polled => "polled",
     };
     let [a, b, c, d, e, f] = mac;
@@ -204,7 +205,7 @@ fn drive(running: Running) -> String {
             BUSY
         } else {
             match interrupt {
-                Interrupt::Msi => LINK_POLL,
+                Interrupt::Msi | Interrupt::Lanes(_) => LINK_POLL,
                 Interrupt::Polled if moved => BUSY,
                 Interrupt::Polled => IDLE,
             }

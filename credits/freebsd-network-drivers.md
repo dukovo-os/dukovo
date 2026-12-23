@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 Section: Specifications and papers
 - Intel's datasheets for the 8254x, 8257x, 82576, 82580, I350, I210,
-  I225, I226, 82599, X540 and X550 Ethernet controllers, from which
+  I225, I226, 82599, X540, X550, X552, X553 and E610 Ethernet controllers, from which
   `radix-intel-net` drives them, with FreeBSD's `em(4)`, `igb(4)`,
   `igc(4)` and `ix(4)` drivers (BSD-2-Clause and BSD-3-Clause) and
   Intel's shared code in them (BSD-3-Clause, Copyright Intel
@@ -23,6 +23,14 @@ Section: Specifications and papers
   admin queue by address on revision 1
   ([ADR 0197](docs/adr/0197-network-cards-share-one-driver-interface-and-copy-frames-through-slots.md)).
   No code is taken from any of them.
+- FreeBSD's `ixl(4)` with Intel's shared `i40e` code (BSD-3-Clause,
+  Copyright Intel Corporation), and Intel's datasheet for the X710, XXV710
+  and XL710, the reference for the registers, the firmware's commands, the
+  host memory cache and its contexts, the descriptors, and the sequences
+  that start and stop queues, from which `radix-intel-net` drives the X710
+  family
+  ([ADR 0680](docs/adr/0680-a-card-that-is-its-firmwares-is-driven-in-two-parts.md)).
+  No code is taken from them.
 - FreeBSD's `em(4)` code for the Ethernet in Intel's chipsets:
   `e1000_ich8lan.c`, `e1000_phy.c`, `e1000_api.c` and `e1000_osdep.c`
   (BSD-3-Clause, Copyright Intel Corporation) and `if_em.c`

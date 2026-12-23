@@ -1213,6 +1213,7 @@ the list _firmware_, a row for each part:
  {"part":"BMC, Dell","version":"3.40","date":null,"from":"bmc"},
  {"part":"RAID controller, PERC H740P Mini","version":"51.16.0-5150","date":null,"from":"controller"},
  {"part":"Bays 2 to 7, SEAGATE ST1200MM0099","version":"ST31","date":null,"from":"disk"},
+ {"part":"Network ports net6 and net7, Intel X710 SFP+","version":"9.53","date":null,"from":"card"},
  {"part":"Processor microcode","version":"0x2007006","date":null,"from":"kernel"}]}
 ```
 
@@ -1221,15 +1222,18 @@ _part_ says what it is, _version_ what it runs, _date_ when it says as
 *firmware-tables* for the BIOS (_bios_version_ and _bios_date_ of
 _/kernel/class/dmi/id_), *bmc* for the BMC (its snapshot), *controller*
 for a RAID controller (its firmware package, else its application
-version, from _/kernel/raid/_*n*_/controller_), *disk* for the disks, and
+version, from _/kernel/raid/_*n*_/controller_), *disk* for the disks,
+*card* for a network card (from _/kernel/class/net/_*name*_/card_), and
 *kernel* for the microcode the processor runs
 (_/kernel/firmware/microcode_). A disk behind a RAID controller says its
 revision to the controller; the others say it themselves
 (_/kernel/block/_*name*_/device/firmware_rev_). Disks of one model with
 one revision are one row: *Bays 0 and 1, INTEL SSDSC2KB48* or *Bays 2 to
 7, SEAGATE ST1200MM0099*, and *Disks sda and sdb, Samsung SSD 860*. With
-more than one RAID controller, each is named by its number. A network
-card's firmware is told by no driver yet, so it has no row.
+more than one RAID controller, each is named by its number. The ports of
+network cards of one model with one version are one row too; a card whose
+driver does not say what it runs, which is all but Intel's X710 family,
+has none.
 
 The text has a line for each part: the part, the version and date, and in
 brackets who said it.

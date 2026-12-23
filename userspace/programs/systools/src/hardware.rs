@@ -104,6 +104,12 @@ const USAGE: &str = "usage: hardware check [AREA...] [--full] [--disk DISK] [--t
 /// self-tests it started.
 static STOP: Caught = Caught::new();
 
+/// Where each network card sits, by its name: `Slot 3, port 1`, for those
+/// the machine says it of.
+pub(crate) fn port_labels(sources: &Sources) -> Vec<(String, String)> {
+    server::places::card_labels(sources)
+}
+
 /// hardware(8). A run that could not start ends with status 3: 1 is a
 /// check that failed.
 pub fn main(args: &mut Args) -> Result<i32, Fail> {

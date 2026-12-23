@@ -183,6 +183,19 @@ pub(crate) fn gather(sources: &Sources) -> Places {
     places
 }
 
+/// Where each network card sits, by its name, as [`gather`] labels it but
+/// with the port its PCI function, which stays when another card of the
+/// same device has no driver.
+pub(crate) fn card_labels(sources: &Sources) -> Vec<(String, String)> {
+    let cards = cards(sources);
+    let label = |port: Port| {
+        let card = cards.iter().find(|card| card.name == port.name)?;
+        let place = port.label.rsplit_once(", port ")?.0;
+        Some((port.name, format!("{place}, port {}", function_of(&card.address) + 1)))
+    };
+    gather(sources).ports.into_iter().filter_map(label).collect()
+}
+
 /// Adds the onboard devices that have network ports, or are network
 /// controllers, to `places`. A device a slot holds is not one.
 fn onboard(

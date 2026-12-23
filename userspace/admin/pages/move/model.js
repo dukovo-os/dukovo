@@ -167,7 +167,7 @@ export const AUTOMATIC = 'automatic';
 /** The most `--card` lines an action takes. */
 const MOST_CARDS = 8;
 
-/** The old cards of `plan` with fixed addresses, which the page offers a choice for. */
+/** The old cards of `plan` with fixed addresses, or in a bond, which the page offers a choice for. */
 export const cardsOf = (plan) => listOf(plan, 'cards').filter((card) => typeof card?.old?.mac === 'string' && card.old.mac !== '').slice(0, MOST_CARDS);
 
 /** The choice for each old card when nothing was chosen: the new card the plan pairs it with, else automatic. */
@@ -192,7 +192,8 @@ export const changesOf = (plan, picks) => cardsOf(plan).filter((card) => pickOf(
 
 /** The addresses of the old machine that the choices keep, each without its prefix length. */
 export function keptAddresses(plan, picks) {
-  return cardsOf(plan).filter((card) => pickOf(picks, card) !== AUTOMATIC).flatMap((card) => listOf(card.old, 'addresses').map(plain));
+  // The ports of one bond have the same.
+  return [...new Set(cardsOf(plan).filter((card) => pickOf(picks, card) !== AUTOMATIC).flatMap((card) => listOf(card.old, 'addresses').map(plain)))];
 }
 
 /** The words that say two old cards were given one new card, or empty text when none was. */
@@ -216,17 +217,21 @@ const addressWords = (card) => listOf(card.old, 'addresses').map(plain).join(', 
  * The choices of each old card that has a new card to take its address, `[{mac,
  * label, options: [{value, words, checked}]}]`: the old machine's address
  * fixed on a card, for each card of this machine it may go to, or an address
- * asked for automatically.
+ * asked for automatically. A bond's port has a place in the bond to give, or
+ * to leave empty.
  */
 export function choiceGroups(plan, picks, machine) {
   return cardsOf(plan).map((card) => {
     const candidates = candidatesOf(plan, card);
-    const whose = `${machine}'s address, ${addressWords(card)}, fixed`;
+    const { bond } = card.old;
+    const addresses = addressWords(card);
+    const name = card.old.name ?? card.old.mac;
+    const whose = bond ? `${name}'s place in ${bond}${addresses && `, which has ${addresses}`}` : `${machine}'s address, ${addresses}, fixed`;
     const options = [
       ...candidates.map((one) => ({ value: one.mac, words: candidates.length === 1 ? `Give it ${whose}` : `Give ${cardWords(one)} ${whose}` })),
-      { value: AUTOMATIC, words: 'Let it get an address automatically' },
+      { value: AUTOMATIC, words: bond ? `Leave it out of ${bond}, to get an address automatically` : 'Let it get an address automatically' },
     ].map((option) => ({ ...option, checked: option.value === pickOf(picks, card) }));
-    return { mac: card.old.mac, label: `${card.old.name ?? card.old.mac}'s address`, hasChoice: candidates.length > 0, options };
+    return { mac: card.old.mac, label: bond ? `${name}'s place in ${bond}` : `${name}'s address`, hasChoice: candidates.length > 0, options };
   });
 }
 

@@ -16,6 +16,9 @@ bench = false
 [dependencies]
 # The classic BPF machine packet captures' filters run on (ADR 0346).
 radix-bpf = { path = "../lib/bpf" }
+# Large packets, cut into frames and joined from them beside the stack, and
+# their checksums (ADR 0674).
+radix-packet = { path = "../lib/packet" }
 # Without `alloc`: every buffer is lent to it (ADR 0180). A neighbour
 # cache of 64 entries, as each one is looked for in turn. `medium-ip` is
 # for the loopback interface, whose packets have no Ethernet header, and
@@ -32,6 +35,8 @@ radix-bpf = { path = "../lib/bpf" }
 # its addresses (ADR 0336); ICMP sockets are programs' ping sockets too.
 # `async` for the sockets' wakers, which the kernel registers to wake only
 # the threads waiting on a socket that changed (ADR 0550).
+# `segmentation-offload` has it write TCP data in packets longer than a
+# frame, which are cut beside it (ADR 0674).
 smoltcp = { version = "0.14.0", default-features = false, features = [
     "medium-ethernet",
     "medium-ip",
@@ -44,6 +49,7 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
     "socket-tcp-reno",
     "socket-udp",
     "async",
+    "segmentation-offload",
     "auto-icmp-echo-reply",
     "iface-max-addr-count-16",
     "iface-max-multicast-group-count-64",

@@ -104,10 +104,10 @@ fn cards(net: &Path) -> Vec<Card> {
     interfaces
         .into_iter()
         .filter(|card| card.kind == Kind::Card && !card.loopback)
-        .filter(|card| mac_of(&card.mac).is_some_and(|mac| mac != [0; 6]))
+        .filter(|card| mac_of(&card.own_mac()).is_some_and(|mac| mac != [0; 6]))
         .filter_map(|card| {
             let model = card_model(&net.join(&card.name));
-            Some(Card { name: tidy(&card.name)?, mac: card.mac.to_ascii_lowercase(), model })
+            Some(Card { name: tidy(&card.name)?, mac: card.own_mac(), model })
         })
         .take(CARDS_MOST)
         .collect()

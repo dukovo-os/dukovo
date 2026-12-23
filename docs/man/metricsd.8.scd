@@ -16,7 +16,8 @@ metricsd - keep the machine's history, warn early, and answer Prometheus
 metricsd reads the machine once a step (ADR 0484): the processors,
 load, memory and swap, each disk's reads and writes, each filesystem's
 use, each network card, the temperatures, including those of the disks,
-what each service uses, each Btrfs volume's missing disks, the hardware
+what each service uses, each network module and bond (see *PORTS, MODULES
+AND BONDS*), each Btrfs volume's missing disks, the hardware
 errors the kernel has heard of, each RAID controller's volumes, disks and
 battery, and on a server its BMC's temperatures, fans and power (see *THE
 BMC*). It keeps each reading in a history of
@@ -174,6 +175,16 @@ that it says since when no error has been seen. A day's growth of the
 counts goes to the day it is read, 400 days are kept for each part, and
 the totals keep growing. A file that does not read is begun again, which
 the log says.
+
+# PORTS, MODULES AND BONDS
+
+Once an hour metricsd reads the module in each cage (SFP+ or QSFP), by its
+memory in _/kernel/class/net/_name_/module_, and keeps the light it sends
+and receives and its temperature by port. It keeps each bond's failovers
+with their times, each card's errors by hour and the speeds each port's
+link had, all for 30 days, in _links.json_ of the history's folder.
+*metrics network* prints it, and the web console's Networking page draws
+it. A module that is changed starts its port's history again.
 
 # THE BMC
 
@@ -345,6 +356,18 @@ set in *metrics.toml*(5).
 :  disks of the controller hold another controller's setup
 :  warning
 :  it is imported or cleared
+|  net-optics:_port_
+:  a module reads past a warning limit its maker gives, or receives 2 dB less light than 30 days ago (with 7 days of history at least), twice in a row
+:  warning
+:  it does not
+|  net-bond:_name_
+:  a bond of several ports has no spare, or its ports answer to two switch partners, twice in a row
+:  warning
+:  neither is so
+|  net-slow:_port_
+:  a link is slower than both the card and the module can go and than it was in the last 30 days, twice in a row; a link that has always been slow is none
+:  warning
+:  it is not
 |  raid-test:_controller_-_id_
 :  the newest self-test in the log of a disk behind a RAID controller that passed or failed is a failed one (read once an hour from _/kernel/raid/n/test/id_)
 :  warning
@@ -380,7 +403,10 @@ for a hardware error and *MET-110* for a memory device with many
 corrected errors. A RAID volume that is degraded or offline is
 *MET-111*, a disk behind a RAID controller that failed or is expected to
 *MET-112*, a controller's battery *MET-113*, a controller in fault
-*MET-114*, a foreign setup *MET-115* and a failed self-test *MET-116*. The support center has a page for each.
+*MET-114*, a foreign setup *MET-115* and a failed self-test *MET-116*. A
+module whose light is weak or whose reading is past a limit is *MET-117*, a
+bond with no spare or two partners *MET-118* and a slow link *MET-119*. The
+support center has a page for each.
 
 # PROMETHEUS
 
@@ -410,7 +436,10 @@ and *node_memory_numa_MemTotal_bytes* and
 
 Dukovo's own are *dukovo_service_cpu_seconds_total*{service} and
 *dukovo_service_memory_bytes*{service}; *dukovo_btrfs_disks_missing*{volume}
-and *dukovo_btrfs_disks_behind*{volume}; and
+and *dukovo_btrfs_disks_behind*{volume}; *dukovo_optics_receive_dbm*,
+*dukovo_optics_transmit_dbm* and *dukovo_optics_temperature_celsius*{device},
+the last hourly reading of each module;
+*dukovo_bond_failovers_30d*{master}; and
 *dukovo_alerts_active*{severity}, the alerts that are active as alertd
 says, left out when alertd does not answer.
 
@@ -446,6 +475,10 @@ _/system/state/metrics/minutes/_YYYY-MM-DD_
 
 _/system/state/metrics/hours/_YYYY-MM
 	A UTC month's hours.
+
+_/system/state/metrics/links.json_
+	The modules' light and temperature, the bonds' failovers and the cards'
+	errors and speeds, for 30 days.
 
 _/system/state/metrics/errors-by-day.json_
 	The hardware errors of each memory device and processor by day.

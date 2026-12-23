@@ -5110,6 +5110,7 @@ name = "radix-nic"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
+ "radix-packet",
 ]
 
 [[package]]
@@ -5121,6 +5122,10 @@ dependencies = [
  "radix-sync",
  "radix-vfs",
 ]
+
+[[package]]
+name = "radix-packet"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "radix-posix"

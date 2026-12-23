@@ -15,6 +15,7 @@ bench = false
 
 [dependencies]
 radix-hw = { path = "../../lib/hw" }
+radix-packet = { path = "../../lib/packet" }
 
 [dev-dependencies]
 radix-hw = { path = "../../lib/hw", features = ["fake"] }
