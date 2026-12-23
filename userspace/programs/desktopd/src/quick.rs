@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use accounts::request::Answer;
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
+use dukui::shell::ScreenId;
 use dukui::{Attributes, ModelCommands, Sender};
 use serde_json::{Value, json};
 use settings_file::desktop::{Desktop, SIGNS, TILES, Whose};
@@ -527,8 +528,10 @@ pub enum QuickCommand {
     PowerIs(Result<Now, Text>),
     /// Unfold this list, or fold it.
     Unfold(Option<List>),
-    /// The list of the volumes opened.
-    Volumes,
+    /// The list of the volumes opened on this screen.
+    Volumes(ScreenId, WindowId),
+    /// Read what the volumes hold.
+    ReadRooms,
     /// What the volumes hold.
     Rooms(BTreeMap<String, Room>),
     /// A request was answered with words, or refused.
@@ -578,7 +581,8 @@ impl Commands for QuickCommand {
             QuickCommand::Mode(_) => "quick.mode",
             QuickCommand::PowerIs(_) => "quick.power-is",
             QuickCommand::Unfold(_) => "quick.unfold",
-            QuickCommand::Volumes => "quick.volumes",
+            QuickCommand::Volumes(..) => "quick.volumes",
+            QuickCommand::ReadRooms => "quick.read-rooms",
             QuickCommand::Rooms(_) => "quick.rooms",
             QuickCommand::Answered(..) => "quick.answered",
             QuickCommand::FirstPower => "quick.first-power",
@@ -677,6 +681,8 @@ pub struct Quick {
     power: Option<Now>,
     unfolded: Option<List>,
     rooms: BTreeMap<String, Room>,
+    /// The list of the volumes, and the screen it opened on.
+    listed: Option<(ScreenId, WindowId)>,
     said: BTreeMap<Asker, Text>,
     uses: Vec<(String, u8)>,
     writes: Writes,
@@ -696,6 +702,7 @@ impl Quick {
             power: None,
             unfolded: None,
             rooms: BTreeMap::new(),
+            listed: None,
             said: BTreeMap::new(),
             uses: Vec::new(),
             writes: Writes::default(),
@@ -821,6 +828,12 @@ impl Quick {
     #[must_use]
     pub fn volumes(&self) -> &[Volume] {
         &self.files.volumes
+    }
+
+    /// Whether the list of the volumes is open on `screen`.
+    #[must_use]
+    pub fn lists_on(&self, screen: ScreenId) -> bool {
+        self.listed.is_some_and(|(on, window)| on == screen && system::window_is_open(window))
     }
 
     /// What the volume holds, once it was asked.
@@ -1292,7 +1305,12 @@ impl Model for Quick {
                     _ => {}
                 }
             }
-            QuickCommand::Volumes => {
+            QuickCommand::Volumes(screen, window) => {
+                self.listed = Some((screen, window));
+                self.look(cx);
+                self.read_rooms(cx);
+            }
+            QuickCommand::ReadRooms => {
                 self.look(cx);
                 self.read_rooms(cx);
             }

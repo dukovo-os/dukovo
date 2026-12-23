@@ -5,7 +5,8 @@ desktop.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-desktop.json - how the desktop's taskbar, Super menu and wallpaper are set
+desktop.json - how the desktop's taskbar, Super menu, icons, wallpaper and
+desktops are set
 
 # SYNOPSIS
 
@@ -40,6 +41,16 @@ Each is one JSON object, which has no comments:
     "show_all": true,
     "power_button": "shut-down"
   },
+  "icons": {
+    "show": true,
+    "items": [{"launcher": "settings"}, {"launcher": "terminal"}],
+    "size": 48,
+    "grid": true,
+    "arrange": false,
+    "sort": "none",
+    "one_press": false,
+    "screens": "main"
+  },
   "wallpaper": {
     "picture": "twilight",
     "fit": "fill",
@@ -55,12 +66,15 @@ Each is one JSON object, which has no comments:
   },
   "clock": {
     "week_numbers": false
+  },
+  "desktops": {
+    "DP-1": [{"name": "Work"}, {}, {"name": "Music"}]
   }
 }
 ```
 
 The example has each key with the value it has as built, but for
-*main_screen* and *wallpaper.screens*, which have none.
+*main_screen*, *wallpaper.screens* and *desktops*, which have none.
 
 A launcher is named by its ID: the ID of the bundle and the launcher's own,
 as _org.dukovo.mosaic/main_, or a word alone for a program of the system, as
@@ -109,6 +123,57 @@ The menu that the Super button and the Super key open.
 *super_menu.power_button*
 	What the power button in it does: *"shut-down"*, *"restart"*,
 	*"sleep"*, *"sign-out"* or *"lock"*. *"shut-down"* as built.
+
+# ICONS
+
+The icons that stand on the desktop, under the windows (*desktop*(1),
+*THE DESKTOP*).
+
+*icons.show*
+	Whether they show. *true* as built. With *false* the empty desktop
+	keeps its menu.
+
+*icons.items*
+	The icons, in their order, 512 at the most. Each is an object:
+
+	*launcher*: the ID of what it opens.
+
+	*name*: what it is called in place of the launcher's own name, of 1
+	to 128 bytes without control characters. It is left out for the
+	launcher's own.
+
+	*at*: _[column, row]_, the cell it stands in, counted from the top
+	corner where reading starts, down and then across. Each is from 0 to
+	4096, and may lie between cells while *icons.grid* is *false*. An
+	icon without it takes the first free cell. On a screen too small for
+	its cell it takes a free one there, and keeps its own in the file.
+
+	A launcher's ID alone, as *"terminal"*, is an item too. A launcher
+	listed twice counts once. An ID that no launcher has shows nothing
+	and stays in the file. The items of an app that is removed are taken
+	out as its pins are. *settings* and then *terminal* as built.
+
+*icons.size*
+	How large a picture is, in points, from 32 to 96. The cells and the
+	names grow with it, and with the text size. *48* as built.
+
+*icons.grid*
+	Whether a dropped icon goes to the nearest free cell. *true* as built.
+
+*icons.arrange*
+	Whether the icons are kept in the order of the list with no gaps,
+	whatever their *at*. *false* as built.
+
+*icons.sort*
+	The order that was chosen last: *"none"*, *"name"* or *"kind"*. An
+	order is made once, when it is chosen. *"none"* as built.
+
+*icons.one_press*
+	Whether one press opens an icon, in place of two. *false* as built.
+
+*icons.screens*
+	The screens that show the icons: *"main"*, the main screen alone, or
+	*"all"*. *"main"* as built.
 
 # WALLPAPER
 
@@ -166,6 +231,19 @@ The menu that the Super button and the Super key open.
 	those of ISO 8601, and else the week with the first of January is
 	week 1. The month's menu changes it.
 
+# DESKTOPS
+
+*desktops*
+	An object from the name of a screen, as _DP-1_, to the list of its
+	desktops in the order of their row, 16 at the most and 64 screens at the
+	most. Each is an object, whose *name* is what the desktop is called, at
+	most 64 bytes without control characters; a desktop without one is
+	called by its number. At a sign-in the screen has at least as many
+	desktops as its list has. It has none as built. The person's list of a
+	screen takes the place of the system's. *desktopd*(8) writes it as
+	desktops are named, moved and closed, and leaves out the unnamed ones at
+	the end of a row.
+
 # KEYS THE SYSTEM FIXES
 
 *fixed*
@@ -178,8 +256,9 @@ The menu that the Super button and the Super key open.
 # CHANGING THE SETTINGS
 
 *desktopd*(8) follows both files while it runs, and writes to the person's
-what the person does in the menus and by dragging: the pins and what the
-Super menu shows.
+what the person does in the menus, by dragging and by typing: the pins, what
+the Super menu shows, the icons, and the names and the order of the desktops.
+Each change writes one key.
 
 A program that changes a key writes the whole file beside the old one, which
 the new one then replaces, under a lock on _.desktop.json.lock_ in the same

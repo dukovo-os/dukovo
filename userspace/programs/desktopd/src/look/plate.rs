@@ -6,17 +6,23 @@
 //! pressed in one way: the primary button or Enter, the middle button or
 //! Shift for a window more, Ctrl and Shift for the administrator.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dukui::access::{Action, Node, Role, State};
 use dukui::layout::{Circle, Point, Rect, RoundedRect, Size, Vector};
 use dukui::render::{Painter, Shadow, StrokeStyle, Transform};
 use dukui::style::{Color, Gradient, Scheme, Token};
 use dukui::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyPhase, LayoutCx,
-    LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
+    AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, KeyCode, KeyEvent,
+    KeyPhase, LayoutCx, LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx,
+    Widget,
 };
 use dukui::{Commands, Element, IntoElement, Text};
+use window_protocols::shell::Progress;
 
 use super::held::SWIPE;
+use super::on_button::{badge, bar};
 use super::{black, shine, white};
 
 /// The Super button's ball, across.
@@ -27,6 +33,13 @@ const CORNER: f64 = 4.0;
 
 /// How far behind a button the edge of the next window of its app stands.
 const STACK: f64 = 3.0;
+
+/// How far a button is dragged up for its menu.
+const LIFT: f64 = 24.0;
+
+/// How far under the top of its plate the badge of a sign is: over the
+/// sign's corner.
+const BADGE_DOWN: f64 = 2.0;
 
 /// How the button of an app looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +55,11 @@ pub struct AppFace {
     pub filled: Option<f32>,
     /// The color it glows in under the pointer, which is its icon's own.
     pub glow: Color,
+    /// How far something of its windows is, of
+    /// [`WHOLE`](window_protocols::shell::WHOLE).
+    pub progress: Option<(Progress, u32)>,
+    /// Where the moving part of a busy button is, up to 1.
+    pub phase: f32,
 }
 
 /// What a plate looks like.
@@ -54,6 +72,8 @@ pub enum Face {
     App(AppFace),
     /// An icon of the notification area, or the clock.
     Tray,
+    /// One with a badge, which is its second child, as the bell.
+    Counted,
     /// The strip at the taskbar's end that clears the desk.
     Clear,
     /// A tile or a row on a sheet, as an item of a list.
@@ -66,6 +86,18 @@ pub enum Face {
     Button,
     /// What closes a dialog, on its frame.
     Close,
+    /// The number of what waits in an app, on its button.
+    Badge,
+}
+
+/// Where a plate says which way it is read, the same one or not.
+#[derive(Clone, Debug)]
+struct Mirrored(Arc<AtomicBool>);
+
+impl PartialEq for Mirrored {
+    fn eq(&self, other: &Mirrored) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Something to press, built with [`plate`].
@@ -89,6 +121,14 @@ pub struct Plate<C> {
     position: Option<(usize, usize)>,
     /// How long a point of the screen is in the lengths of the panel.
     point: f64,
+    /// What the pointer's coming and going send.
+    rests: Option<(C, C)>,
+    /// What Up and Down send.
+    arrows: Option<C>,
+    /// What a drag upward sends.
+    lifts: Option<C>,
+    /// Where it says whether it is read from right to left.
+    mirrored: Option<Mirrored>,
 }
 
 /// A plate with `face`, which the screen reader calls `name`, and which
@@ -116,6 +156,10 @@ pub fn mark<C: Commands>(face: Face, name: Text) -> Plate<C> {
         either: false,
         position: None,
         point: 1.0,
+        rests: None,
+        arrows: None,
+        lifts: None,
+        mirrored: None,
     }
 }
 
@@ -191,6 +235,32 @@ impl<C: Commands> Plate<C> {
         Plate { point, ..self }
     }
 
+    /// Sends `come` when the pointer comes onto it and `go` when it leaves.
+    #[must_use]
+    pub fn rests(self, come: C, go: C) -> Plate<C> {
+        Plate { rests: Some((come, go)), ..self }
+    }
+
+    /// Sends `command` for the arrows up and down.
+    #[must_use]
+    pub fn arrows(self, command: C) -> Plate<C> {
+        Plate { arrows: Some(command), ..self }
+    }
+
+    /// Sends `command` for a drag upward by [`LIFT`] points, in place of the
+    /// press.
+    #[must_use]
+    pub fn lifts(self, command: C) -> Plate<C> {
+        Plate { lifts: Some(command), ..self }
+    }
+
+    /// Says in `mirrored` whether it is read from right to left, which the
+    /// panel over it needs to lie where it does.
+    #[must_use]
+    pub fn reads_direction(self, mirrored: Arc<AtomicBool>) -> Plate<C> {
+        Plate { mirrored: Some(Mirrored(mirrored)), ..self }
+    }
+
     /// With `content` on it, of which the second part shows only while it
     /// is lit.
     pub fn holds<const N: usize>(self, content: [Element<C>; N]) -> Element<C> {
@@ -207,8 +277,8 @@ struct Pressed<C> {
     hovered: bool,
     /// The button that went down on it and has not come up.
     held: Option<PointerButton>,
-    /// Where that was, across.
-    from: f64,
+    /// Where that was.
+    from: Point,
 }
 
 /// How a plate was pressed.
@@ -258,6 +328,13 @@ impl<C: Commands> Pressed<C> {
         let before = (self.hovered, self.held);
         let held = pointer.modifiers();
         let how = How { middle, control: held.control, shift: held.shift };
+        let lifted = self.held == Some(PointerButton::Primary)
+            && pointer.phase() == PointerPhase::Move
+            && self.from.y - at.y >= LIFT;
+        if let Some(command) = self.plate.lifts.clone().filter(|_| lifted) {
+            self.held = None;
+            cx.send(command);
+        }
         match pointer.phase() {
             PointerPhase::Enter | PointerPhase::Move => self.hovered = inside,
             PointerPhase::Leave | PointerPhase::Cancel => {
@@ -266,7 +343,7 @@ impl<C: Commands> Pressed<C> {
             PointerPhase::Down if inside => {
                 self.hovered = true;
                 self.held = Some(button.unwrap_or(PointerButton::Primary));
-                self.from = at.x;
+                self.from = at;
                 if self.plate.at_once {
                     self.press(cx, how);
                 }
@@ -274,7 +351,7 @@ impl<C: Commands> Pressed<C> {
             PointerPhase::Up => {
                 let pressed = self.held.take().is_some();
                 self.hovered = inside;
-                let swiped = (at.x - self.from).abs() > SWIPE;
+                let swiped = (at.x - self.from.x).abs() > SWIPE;
                 if let Some(command) = self.plate.swiped.clone().filter(|_| pressed && swiped) {
                     cx.send(command);
                 } else if pressed && inside && !self.plate.at_once {
@@ -282,6 +359,11 @@ impl<C: Commands> Pressed<C> {
                 }
             }
             _ => {}
+        }
+        if before.0 != self.hovered
+            && let Some((come, go)) = &self.plate.rests
+        {
+            cx.send(if self.hovered { come.clone() } else { go.clone() });
         }
         if before != (self.hovered, self.held) {
             cx.repaint();
@@ -294,8 +376,13 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     type Element = Plate<C>;
 
     fn build(element: &Plate<C>, _cx: &mut BuildCx<'_>) -> Self {
-        let size = Size::new(0.0, 0.0);
-        Pressed { plate: element.clone(), size, hovered: false, held: None, from: 0.0 }
+        Pressed {
+            plate: element.clone(),
+            size: Size::new(0.0, 0.0),
+            hovered: false,
+            held: None,
+            from: Point::new(0.0, 0.0),
+        }
     }
 
     fn update(&mut self, element: &Plate<C>, cx: &mut UpdateCx<'_>) {
@@ -319,9 +406,21 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         });
         self.size = room.fit(most);
         for (child, size) in children.iter().enumerate() {
-            let left = (self.size.width - size.width) / 2.0;
-            let top = (self.size.height - size.height) / 2.0;
-            cx.place_child(child, Point::new(left, top));
+            let mut at = Point::new(
+                (self.size.width - size.width) / 2.0,
+                (self.size.height - size.height) / 2.0,
+            );
+            // A badge is in the top corner at the end, which the layout
+            // mirrors with the rest.
+            let badge = match self.plate.face {
+                Face::App(_) => Some(0.0),
+                Face::Counted => Some(BADGE_DOWN * self.plate.point),
+                _ => None,
+            };
+            if let Some(down) = badge.filter(|_| child == 1) {
+                at = Point::new(self.size.width - size.width, down);
+            }
+            cx.place_child(child, at);
         }
         self.size
     }
@@ -332,6 +431,10 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             return;
         }
         let bounds = cx.bounds();
+        let right_to_left = cx.direction() == Direction::RightToLeft;
+        if let Some(mirrored) = &self.plate.mirrored {
+            mirrored.0.store(right_to_left, Ordering::Relaxed);
+        }
         let state = Look {
             lit: self.hovered || self.plate.chosen || self.plate.expanded == Some(true),
             down: self.hovered && self.held.is_some(),
@@ -343,7 +446,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         painter.transform(Transform::scale(point), |painter| match face {
             Face::Orb => orb(cx, painter, bounds, state),
             Face::App(face) => app(cx, painter, bounds, &face, self.hovered),
-            Face::Tray => tray(cx, painter, bounds, state),
+            Face::Tray | Face::Counted => tray(cx, painter, bounds, state),
             Face::Clear => clear(cx, painter, bounds, state),
             Face::Item => {
                 let selected = self.plate.chosen;
@@ -354,11 +457,13 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             Face::Place => place(cx, painter, bounds, state),
             Face::Button => button(cx, painter, bounds, state),
             Face::Close => close(cx, painter, bounds, state),
+            Face::Badge => badge(cx, painter, bounds),
         });
         let shown = match face {
             // Nothing is on it.
             Face::Clear => 0,
             Face::Orb if state.lit || cx.ringed() => 2,
+            Face::App(_) | Face::Counted => 2,
             _ => 1,
         };
         for child in 0..shown {
@@ -366,6 +471,9 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             cx.paint_child_of_item(child, selected, painter);
         }
         painter.transform(Transform::scale(point), |painter| {
+            if let Face::App(AppFace { progress: Some(progress), phase, .. }) = face {
+                bar(cx, painter, bounds, progress, phase, right_to_left);
+            }
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);
             match face {
                 Face::App(AppFace { active: true, .. }) => ember(cx, painter, bounds),
@@ -387,6 +495,11 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         self.plate.focusable
     }
 
+    fn wants_first(&self, key: &KeyEvent) -> bool {
+        // Before the row moves the focus by them.
+        self.plate.arrows.is_some() && matches!(key.code(), KeyCode::ArrowUp | KeyCode::ArrowDown)
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
         match event {
             Event::Pointer(pointer) => self.pointer(cx, pointer),
@@ -400,6 +513,16 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             {
                 let held = key.modifiers();
                 self.press(cx, How { middle: false, control: held.control, shift: held.shift });
+                Handled::Yes
+            }
+            Event::Key(key)
+                if key.phase() == KeyPhase::Down
+                    && self.plate.arrows.is_some()
+                    && matches!(key.code(), KeyCode::ArrowUp | KeyCode::ArrowDown) =>
+            {
+                if let Some(command) = self.plate.arrows.clone() {
+                    cx.send(command);
+                }
                 Handled::Yes
             }
             Event::Action(Action::Default) => {

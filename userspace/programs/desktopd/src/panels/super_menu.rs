@@ -212,8 +212,8 @@ fn place(size: Sizes) -> PanelPlace {
 /// The lines of `entries` one after the other, without those in submenus.
 fn flat(entries: Vec<Entry>) -> Vec<Line> {
     let lines = entries.into_iter().filter_map(|entry| match entry {
-        Entry::Line(line) => Some(line),
-        Entry::Choice(..) | Entry::Heading(_) | Entry::Separator => None,
+        Entry::Line(line) | Entry::Choice(_, line) => Some(line),
+        Entry::Heading(_) | Entry::Separator => None,
     });
     lines.filter(|line| line.action.is_some()).collect()
 }

@@ -532,6 +532,14 @@ From the window server:
 	it; an app's takes none. The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
 
+*end-program* _PROCESS_
+	The person chose to end the program of this process, whose window
+	does not answer (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*).
+	sessiond has *authd*(8) end it (*end-program*) in the session the
+	line came from, if that is in front and not locked. There is no
+	answer: a program that ended takes its windows with it, and why one
+	was not ended is in the log.
+
 *ai-actions* _SERIAL_ [_NAME_]
 	What do the account's managers allow AI clients, or, with _NAME_,
 	the client of that name? sessiond asks *authd*(8) and answers with

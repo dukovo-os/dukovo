@@ -129,7 +129,7 @@ fn enter_opens_what_is_chosen_and_closes_the_menu() {
     stage.asked();
     stage.app.press("Down Down Right Enter");
     assert_eq!(stage.launched(), [launch("web")]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn escape_clears_the_search_first_and_closes_second() {
     assert_eq!(typed(&mut stage), "");
     stage.app.expect(Role::ListItem, "Terminal");
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]

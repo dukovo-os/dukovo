@@ -209,6 +209,12 @@ impl Screens {
         self.open.iter_mut().find(|screen| screen.number == number)
     }
 
+    /// The first program of screen session `number`, `login --screen`, if
+    /// this authd started it and it runs.
+    pub(super) fn first_of(&self, number: u64) -> Option<u64> {
+        self.open.iter().find(|screen| screen.number == number)?.first
+    }
+
     /// What a secure screen's prompt names for process `process` of screen
     /// session `number` ([`asker_in`]).
     pub(super) fn asker_of(&self, process: u64, number: u64) -> Behind {

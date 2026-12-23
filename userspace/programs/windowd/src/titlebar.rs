@@ -192,6 +192,11 @@ impl TitleBar {
         self.above
     }
 
+    /// Whether it is because the person keeps it there, and not its program.
+    pub fn above_by_person(&self) -> bool {
+        self.above && !self.above_by_program
+    }
+
     /// Keeps the window above the others, or not, as the person asks,
     /// and tells a program that hears it if that is a change.
     pub fn keep_above(&mut self, display: &DisplayHandle, above: bool) {

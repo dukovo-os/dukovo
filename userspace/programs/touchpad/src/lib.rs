@@ -49,6 +49,7 @@ mod tests;
 use radix_abi::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 
 use contacts::{Role, Touches};
+pub use gesture::{FLICK, SWIPE_BEGINS_AT};
 use gesture::{Pinch, Swipe, Two};
 use motion::Motion;
 use palm::Palms;
@@ -219,7 +220,8 @@ pub enum Toward {
     Down,
 }
 
-/// Where a swipe of three or four fingers is.
+/// Where a swipe of three or four fingers is, for what acts in whole
+/// steps. How far it has gone meanwhile is [`Act::SwipeMoved`]'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// It has gone far enough to act when the fingers lift: what it
@@ -308,6 +310,35 @@ pub enum Act {
         toward: Toward,
         /// Where it is.
         phase: Phase,
+    },
+    /// The fingers of a swipe have gone `share` of the way that arms it.
+    /// It comes with each frame from the one that makes the fingers a
+    /// swipe, at [`SWIPE_BEGINS_AT`], to the last, and before what the
+    /// frame makes of the swipe ([`Act::Swipe`]); also when the swipe
+    /// acted already.
+    SwipeMoved {
+        /// Three or four, or more on a touchpad that tells them.
+        fingers: usize,
+        /// Which way it began, which stays however the fingers go on.
+        toward: Toward,
+        /// 1 where the swipe is armed, more past that, and less than 0
+        /// behind where the fingers landed.
+        share: f64,
+    },
+    /// A swipe that said how far it went ([`Act::SwipeMoved`]) is over.
+    /// It comes once, and last of all that is said of the swipe.
+    SwipeEnded {
+        /// As many as before.
+        fingers: usize,
+        /// Which way it began.
+        toward: Toward,
+        /// How far the fingers had gone.
+        share: f64,
+        /// How fast they went that way as they lifted, in ways that arm a
+        /// swipe a second: [`FLICK`] and more is a flick, and less than 0
+        /// is back. `None` when they did not lift, but others landed or a
+        /// button went down, and the swipe is canceled.
+        speed: Option<f64>,
     },
 }
 
@@ -713,7 +744,7 @@ impl Engine {
                 self.flung = lifted.then(|| (time_ns, scroll.velocity()));
             }
             Mode::Pinching(_) => acts.push(Act::PinchEnd),
-            Mode::Swiping(mut swipe) if lifted => swipe.lifted(acts),
+            Mode::Swiping(mut swipe) if lifted => swipe.lifted(time_ns, acts),
             Mode::Swiping(mut swipe) => swipe.cancel(acts),
             Mode::Idle | Mode::Pointer | Mode::Two(_) | Mode::Spent => {}
         }

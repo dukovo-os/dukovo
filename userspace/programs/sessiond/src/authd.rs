@@ -80,6 +80,8 @@ pub enum For {
     /// An app or a launcher's program for session `number`, for its window
     /// server's request of this number.
     App(Number, u32),
+    /// The end of the program that this process is of, in session `number`.
+    EndProgram(Number, u64),
     /// What the service that answers AI clients needs in session `number`:
     /// [`Authd::given`] has the descriptors.
     AiService(Number),

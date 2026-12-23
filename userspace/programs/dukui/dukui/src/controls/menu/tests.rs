@@ -307,6 +307,38 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
 }
 
+/// Two items of a choice of their own, and a submenu with an icon.
+struct Sized(u32);
+
+impl Component for Sized {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let large = NoteCommand::MoveTo(1);
+        let small = NoteCommand::MoveTo(2);
+        col![text(Text::verbatim("Sizes"))].context_menu(crate::context_menu![
+            menu::radio_item(self.0 == 64, large),
+            menu::radio_item(self.0 == 32, small),
+            crate::submenu![Text::verbatim("More"), menu::separator()].icon("view-grid"),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Sized>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_radio_item_of_its_own_has_a_dot_while_it_is_selected_and_sends_its_command() {
+    ran();
+    let mut app = TestApp::showing(Sized(32));
+    app.right_click(Role::Label, "Sizes");
+    assert!(app.find(Role::RadioMenuItem, "Folder Two").is_checked());
+    assert!(!app.find(Role::RadioMenuItem, "Folder One").is_checked());
+    app.click(Role::RadioMenuItem, "Folder One");
+    assert_eq!(ran(), vec![NoteCommand::MoveTo(1)]);
+}
+
 #[test]
 fn f10_opens_the_first_menu_and_the_arrows_move_among_the_menus_and_items() {
     let mut app = app();

@@ -15,7 +15,7 @@ use supplies::mode::{Mode, Now};
 
 use super::super::center::week;
 use super::super::{BAR, lines, own_picture};
-use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point};
+use super::{Part, Taskbar, TaskbarCommand, badge, fixed, gap, point};
 use crate::desk::Desk;
 use crate::look::{Face, plate, wheel, words};
 use crate::machine::{Battery, Machine, Network, Volume};
@@ -202,7 +202,7 @@ impl Taskbar {
             if main { desk.machine().clone() } else { Machine::default() };
         let volumes = (main && !quick.volumes().is_empty()).then(|| {
             let drawing = icon_of("drive-removable-media-usb");
-            let open = self.listed.is_some_and(system::window_is_open);
+            let open = self.quick.get().lists_on(self.screen);
             let said = t!("usb");
             plate(Face::Tray, said.clone(), TaskbarCommand::Volumes)
                 .in_points(point())
@@ -300,8 +300,8 @@ impl Taskbar {
         Some(mark)
     }
 
-    /// The bell, with the number not seen, or a moon while do not disturb
-    /// is on.
+    /// The bell, or a moon while do not disturb is on, with the number not
+    /// seen as its badge.
     fn bell(&self, desk: &Desk) -> Element<TaskbarCommand> {
         let (unseen, quiet) = {
             let notes = self.notes.get();
@@ -314,17 +314,11 @@ impl Taskbar {
         let side = fixed(MARK);
         let own = if quiet { Own::Moon } else { Own::Bell };
         let picture = own_picture(desk, own).width(side).height(side);
-        let number = (unseen > 0).then(|| {
-            let shown = if unseen > 99 { "99+".to_owned() } else { unseen.to_string() };
-            let style = TextStyle::caption().size((10.0 * point()) as f32);
-            words(Text::data(&shown)).style(style).into_element()
-        });
-        let wide = PLACE.width + if unseen > 0 { 14.0 } else { 0.0 };
-        let mark = row![picture, number].spacing(point()).align(Align::Center);
-        plate(Face::Tray, name.clone(), TaskbarCommand::Center)
+        let number = badge(u32::try_from(unseen).unwrap_or(u32::MAX));
+        plate(Face::Counted, name.clone(), TaskbarCommand::Center)
             .in_points(point())
-            .holds([mark])
-            .width(fixed(wide))
+            .holds([picture.into_element(), number])
+            .width(fixed(PLACE.width))
             .height(fixed(PLACE.height))
             .tooltip(name)
             .context_menu(lines::menu(desk, menus::bell(quiet), TaskbarCommand::Act))

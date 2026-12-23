@@ -409,19 +409,20 @@ pub(crate) fn pullable(mounts: &[Mount], kind: impl Fn(&str) -> Option<Kind>) ->
         .collect()
 }
 
-/// `bytes` for people, in the units disks are sold by.
+/// `bytes` for people, in the units disks are sold by, to a tenth as the
+/// desktop's own list of the disks has it.
 fn size_words(bytes: u64) -> String {
-    let units = ["bytes", "kB", "MB", "GB", "TB"];
-    let (mut unit, mut scale) = (0, 1u64);
-    while unit + 1 < units.len() && bytes / scale >= 1000 {
-        unit += 1;
-        scale *= 1000;
+    const UNITS: [&str; 5] = ["bytes", "kB", "MB", "GB", "TB"];
+    let tenths = |scale: u128| (u128::from(bytes) * 10 + scale / 2) / scale;
+    let (mut unit, mut scale) = (0, 1);
+    while unit + 1 < UNITS.len() && tenths(scale) >= 10_000 {
+        (unit, scale) = (unit + 1, scale * 1000);
     }
-    let tenths = bytes.saturating_mul(10) / scale;
-    if unit == 0 || tenths >= 100 || tenths.is_multiple_of(10) {
-        format!("{} {}", tenths / 10, units[unit])
+    let (whole, tenth) = (tenths(scale) / 10, tenths(scale) % 10);
+    if tenth == 0 {
+        format!("{whole} {}", UNITS[unit])
     } else {
-        format!("{}.{} {}", tenths / 10, tenths % 10, units[unit])
+        format!("{whole}.{tenth} {}", UNITS[unit])
     }
 }
 

@@ -28,14 +28,11 @@ use crate::scene::{Behind, Scene};
 use crate::screen_picture::marking::look::bar;
 use crate::screen_picture::marking::{Does, Marking, Screen, Seen, Thing};
 use crate::screen_picture::saving::Png;
-use crate::screen_picture::taking::{self, Hides, On, Pixels, Plate};
+use crate::screen_picture::taking::{self, Hides, On, Pixels};
 use crate::screen_picture::{Asked, Counting, Shown, Stage, Taken, WAITING_MOST};
 use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
 use crate::tips::Help;
-
-/// A picture of each of some screens, and the plates in them.
-type Stills = (Vec<Pixels>, Vec<Plate>);
 
 impl<L: Link> Desktop<L>
 where
@@ -111,7 +108,7 @@ where
     /// if the person wants it. What a frame shows for a moment is not in
     /// them: the pointer's rings, the box around what the screen reader
     /// reads, and what the magnifier makes larger.
-    fn stills(&mut self, on: &[On]) -> Result<Stills, PixmanError> {
+    fn stills(&mut self, on: &[On]) -> Result<Vec<Pixels>, PixmanError> {
         if self.shell.windows.draw_for(None) {
             // The frames are drawn for the magnifier, and are again once
             // the desktop settles.
@@ -122,6 +119,7 @@ where
         let behind = Behind { panels, wallpapers };
         self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind)?;
         let plates = taking::plates(&self.shell.windows);
+        let offered = self.manager.picture_places();
         let scene = Scene {
             windows: &self.shell.windows,
             panels,
@@ -129,13 +127,14 @@ where
             card: None,
             acting: &self.status,
             over: self.manager.over(),
+            offered: &offered,
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
             level: self.level.as_ref().map(OnScreen::over),
             mark: None,
             locator: None,
-            plates: &plates,
+            plates: Some(&plates),
             picturing: None,
         };
         scene.glaze_panels(&mut self.renderer)?;
@@ -147,11 +146,7 @@ where
             own: &self.pictures,
         };
         let pointing = self.picturing.pointer.then_some(&pointing);
-        let stills = on
-            .iter()
-            .map(|on| taking::screen(&mut self.renderer, &scene, on, pointing))
-            .collect::<Result<Vec<Pixels>, PixmanError>>()?;
-        Ok((stills, plates))
+        on.iter().map(|on| taking::screen(&mut self.renderer, &scene, on, pointing)).collect()
     }
 
     /// Takes the screen the place `at` is on.
@@ -159,8 +154,9 @@ where
         let screens = self.screens.as_pictured();
         let on = screens.iter().find(|on| on.area.to_f64().contains(at)).or(screens.first());
         let Some(on) = on.copied() else { return Ok(()) };
-        let (stills, plates) = self.stills(&[on])?;
-        let left_out = plates.iter().filter(|plate| plate.frame.overlaps(on.area)).count();
+        let stills = self.stills(&[on])?;
+        let left_out = taking::left_out(&self.shell.windows);
+        let left_out = left_out.iter().filter(|place| place.overlaps(on.area)).count();
         for pixels in stills {
             self.keep_picture(pixels, left_out);
         }
@@ -178,7 +174,7 @@ where
             None => return self.picture_own(window, stood),
             Some(Hides::Private) => {
                 "This window hides its contents. Its own menu has \
-                 \u{201c}Take a picture of this window\u{201d}."
+                 \u{201c}Take a picture of it\u{201d}."
             }
             Some(Hides::Elevated) => "This window is an administrator's, and is in no picture.",
         };
@@ -191,7 +187,7 @@ where
     /// nothing covered it.
     fn picture_own(&mut self, window: &Window, stood: Option<&Shown>) -> Result<(), PixmanError> {
         let windows = &self.shell.windows;
-        let Some(framed) = windows.framed(window).filter(|framed| !framed.minimized()) else {
+        let Some(framed) = windows.framed(window) else {
             self.tell("No picture", "The window is gone.");
             return Ok(());
         };
@@ -232,7 +228,7 @@ where
         if on.is_empty() {
             return Ok(());
         }
-        let (stills, plates) = self.stills(&on)?;
+        let stills = self.stills(&on)?;
         let dress = self.shell.windows.dress().clone();
         let screens: Vec<Screen> = on
             .iter()
@@ -246,12 +242,12 @@ where
         let still =
             |(on, pixels): (&On, Pixels)| Picture::of_screen(on.zoom, on.size, &pixels.bytes);
         let stills = on.iter().zip(stills).map(still).collect();
-        let framed = || self.shell.windows.stacked();
-        let seen =
-            framed().map(|framed| Seen { frame: framed.frame(), title: framed.title().to_owned() });
-        let windows = framed().map(|framed| framed.window.clone()).collect();
-        let left_out = plates.into_iter().map(|plate| plate.frame).collect();
-        let marking = Marking::new(screens, seen.collect(), at);
+        let seen = self.shell.windows.seen().into_iter().map(|(framed, frame)| {
+            (Seen { frame, title: framed.title().to_owned() }, framed.window.clone())
+        });
+        let (seen, windows) = seen.unzip();
+        let left_out = taking::left_out(&self.shell.windows);
+        let marking = Marking::new(screens, seen, at);
         let holds = matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }));
         self.picturing.held_at = holds.then_some(at);
         self.shell.reader.did("Take a picture");

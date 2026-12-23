@@ -61,6 +61,8 @@ pub(super) struct Pointer {
     landed: Point,
     /// The buttons down.
     held: Vec<PointerButton>,
+    /// A press lent the panel the keyboard, which is to go back.
+    lent: bool,
     /// A finger's touch, until it lifts.
     touched: Option<Touched>,
     /// Its last places as it moved, the newest last.
@@ -101,6 +103,12 @@ impl Pointer {
         if let Some(touched) = &mut self.touched {
             touched.long = None;
         }
+    }
+
+    /// Whether a press lent the panel the keyboard since this was last
+    /// asked.
+    pub(super) fn returns_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.lent)
     }
 
     /// Whether a press holds the pointer, which its widgets keep until
@@ -279,6 +287,7 @@ impl WindowHost {
                         return;
                     }
                 }
+                self.pointer.lent = self.panel.is_some_and(|placed| placed.panel.lent);
                 self.tree.show_ring(false);
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
@@ -325,6 +334,8 @@ impl WindowHost {
             sent.extend(dispatched.sent);
         }
         self.send(app, &sent);
+        // Nothing may change that would lay the window out.
+        self.return_lent_keyboard(app);
     }
 
     /// A finger touched the platform's window `window` at `(x, y)`, in

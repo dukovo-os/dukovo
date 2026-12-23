@@ -12,6 +12,7 @@ mod any;
 mod appearance;
 mod area;
 mod checked;
+mod cleared;
 mod clipboard;
 mod consent;
 mod desks;
@@ -31,10 +32,13 @@ mod input_method;
 mod inputd;
 mod kept;
 mod laid;
+mod layouts;
 mod levels;
 mod locked;
 mod managed;
+mod moving;
 mod notices;
+mod outlines;
 mod paced;
 mod pads;
 mod panels;
@@ -53,8 +57,11 @@ mod shell_keys;
 mod shell_launch;
 mod shell_windows;
 mod shortcuts;
+mod slides;
 mod snap;
+mod stuck;
 mod suspended;
+mod taskbar;
 #[cfg(feature = "test-input")]
 mod test_input;
 // The test driver is used only by the tests of the test input, which a
@@ -65,11 +72,12 @@ mod text_input;
 mod typed;
 mod typing;
 mod who;
+mod window_menu;
 mod zoomed;
 
 use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -88,6 +96,7 @@ use window_test::{Client, Heard};
 use crate::clients::{Kind, Serves, Who};
 use crate::desktop::Desktop;
 use crate::keys::Chord;
+use crate::panel::menu_width;
 use crate::screens::BACKGROUND;
 use crate::settings::{Looks, Settings};
 use rig::{FakeCard, FakeKernel, Showed, Wire};
@@ -103,7 +112,9 @@ type Job = Box<dyn FnOnce(&mut Client) + Send>;
 
 /// A program: a thread with a connection to the desktop.
 struct Program {
-    jobs: Sender<Job>,
+    /// Shared with nobody for longer than a call: the thread ends once the
+    /// program is dropped.
+    jobs: Rc<Sender<Job>>,
     thread: JoinHandle<()>,
 }
 
@@ -118,7 +129,7 @@ impl Program {
                 job(&mut client);
             }
         });
-        Program { jobs, thread }
+        Program { jobs: Rc::new(jobs), thread }
     }
 
     /// Ends the program and has `world` settle without it. One that is
@@ -136,6 +147,13 @@ struct World {
     desktop: Desktop<Wire>,
     kernel: Rc<RefCell<FakeKernel>>,
     card: Rc<FakeCard>,
+    /// The programs that did something here, for [`World::all_pong`].
+    asked: Vec<Weak<Sender<Job>>>,
+}
+
+/// How wide the menu of `entries` is as built.
+fn wide(entries: &[Entry<'_>]) -> i32 {
+    menu_width(&Theme::basic(), &Fixed::new(), entries)
 }
 
 impl World {
@@ -144,7 +162,7 @@ impl World {
         let (holder, card) = rig::lent(screens, shared);
         let kernel = holder.file().0.clone();
         let desktop = Desktop::new(holder, "us").unwrap();
-        let mut world = World { desktop, kernel, card };
+        let mut world = World { desktop, kernel, card, asked: Vec::new() };
         // Nothing fades on the tests' desktop, as a person may have it
         // (windowd.json(5), `look.motion`): a frame shows what it is to
         // at once. The fade has a test of its own.
@@ -239,19 +257,52 @@ impl World {
         program: &Program,
         job: impl FnOnce(&mut Client) -> T + Send + 'static,
     ) -> T {
+        let jobs = Rc::downgrade(&program.jobs);
+        if !self.asked.iter().any(|asked| asked.ptr_eq(&jobs)) {
+            self.asked.push(jobs);
+        }
+        self.has_done(&program.jobs, job).expect("the program ended")
+    }
+
+    /// Runs the desktop until the program that `jobs` goes to has done
+    /// `job`. Returns what it made, or nothing if the program ended.
+    fn has_done<T: Send + 'static>(
+        &mut self,
+        jobs: &Sender<Job>,
+        job: impl FnOnce(&mut Client) -> T + Send + 'static,
+    ) -> Option<T> {
         let (answer, answered) = mpsc::channel();
         let job = move |client: &mut Client| {
             // The test that asked may have failed meanwhile.
             let _ = answer.send(job(client));
         };
-        program.jobs.send(Box::new(job)).unwrap();
+        jobs.send(Box::new(job)).ok()?;
         loop {
             match answered.try_recv() {
-                Ok(answer) => return answer,
+                Ok(answer) => return Some(answer),
                 Err(TryRecvError::Empty) => self.turn(),
-                Err(TryRecvError::Disconnected) => panic!("the program ended"),
+                Err(TryRecvError::Disconnected) => return None,
             }
         }
+    }
+
+    /// Has `program` answer what windowd asked it: whether it is there. A
+    /// test's program hears nothing while it has no job.
+    fn pongs(&mut self, program: &Program) {
+        self.ask(program, |client| client.caught_up().unwrap());
+        self.settle();
+    }
+
+    /// Has every program that did something here and has not ended answer, as
+    /// programs do by themselves: for a test that lets seconds pass, or sees
+    /// that the desktop waits for nothing.
+    fn all_pong(&mut self) {
+        self.asked.retain(|jobs| jobs.strong_count() > 0);
+        for jobs in self.asked.clone() {
+            // One whose connection the desktop ended has nothing to answer.
+            jobs.upgrade().and_then(|jobs| self.has_done(&jobs, |client| client.caught_up().ok()));
+        }
+        self.settle();
     }
 
     /// Has `program` show its window of `size` with the pattern of
@@ -419,6 +470,12 @@ impl World {
         self.shows_drawn((all, &drawn), corner, &[], false);
     }
 
+    /// Fails unless the first screen shows the menu of `entries`, as
+    /// [`World::shows_panel`] does.
+    fn shows_menu(&mut self, entries: &[Entry<'_>], chosen: Option<usize>, corner: (i32, i32)) {
+        self.shows_panel(wide(entries), entries, chosen, corner);
+    }
+
     /// Moves the pointer to the middle of the pixel (`x`, `y`) of the
     /// first screen.
     fn point(&mut self, x: i32, y: i32) {
@@ -525,6 +582,7 @@ fn look(active: bool) -> Look<'static> {
         active,
         elevated: false,
         edited: false,
+        kept: false,
         lit: Lit::NONE,
         pressed: None,
     }
@@ -575,7 +633,7 @@ fn a_frame_drawn_before_the_one_before_it_showed_takes_its_place() {
     let (holder, card) = rig::lent(&[Some((1024, 768))], false);
     let kernel = holder.file().0.clone();
     let desktop = Desktop::new(holder, "us").unwrap();
-    let mut world = World { desktop, kernel, card };
+    let mut world = World { desktop, kernel, card, asked: Vec::new() };
     // The first frame is drawn before the layer's word that the desktop
     // is in front is read, as when both wait at the desktop's start. The
     // word has every screen drawn anew, before the first frame's beat.
@@ -600,7 +658,7 @@ fn a_desktop_lent_the_screens_after_it_started_sets_their_modes_then() {
     let (holder, card) = rig::unlent(&[Some((1024, 768))], false);
     let kernel = holder.file().0.clone();
     let desktop = Desktop::new(holder, "us").unwrap();
-    let mut world = World { desktop, kernel, card };
+    let mut world = World { desktop, kernel, card, asked: Vec::new() };
     world.motion(false);
     world.settle();
     assert!(!world.desktop.front());

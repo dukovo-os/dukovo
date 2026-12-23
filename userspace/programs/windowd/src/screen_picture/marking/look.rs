@@ -15,6 +15,7 @@ use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::CommitCounter;
 use window_frame::letters::{Face, Letters, middle, words};
+use window_frame::menu::draw_icon;
 use window_frame::{Canvas, Colour, Rect, Theme, Zoom};
 
 use super::{Bar, Marking, Thing, Way};
@@ -30,6 +31,9 @@ const DIM_COVER: u8 = 130;
 const LINE: i32 = 2;
 const EDGE: i32 = 1;
 const GRIP: i32 = 9;
+
+/// The side of a way's picture on the bar.
+const ICON: i32 = 16;
 
 /// Draws an empty box like a card's in `around`, whose edge is one line
 /// outside it.
@@ -59,7 +63,8 @@ fn width_of(theme: &Theme, letters: &dyn Letters, face: Face, way: Way) -> i32 {
     let (aside, _, between) = rooms(theme);
     let (name, how) = way.words();
     let how = if how.is_empty() { 0 } else { between + letters.width(face, how) };
-    2 * aside + letters.width(face, name) + how
+    let icon = way.icon().map_or(0, |_| ICON * theme.hairline + between);
+    2 * aside + icon + letters.width(face, name) + how
 }
 
 /// The bar on top of a screen of `width` pixels at `zoom`, in its middle.
@@ -109,11 +114,16 @@ fn draw_bar(dress: &Dress, zoom: Zoom, bar: &Bar, chosen: Way) -> Picture {
             }
             let (name, how) = way.words();
             let y = middle(letters, face, rect.y, rect.h);
-            let room = rect.w - 2 * aside;
-            words(canvas, letters, (rect.x + aside, y), room, face, name, said, None);
-            let from = letters.width(face, name) + between;
-            let at = (rect.x + aside + from, y);
-            words(canvas, letters, at, room - from, face, how, aided, None);
+            let (mut x, end) = (rect.x + aside, rect.right() - aside);
+            if let Some(icon) = way.icon() {
+                let side = ICON * theme.hairline;
+                let at = Rect::new(x, rect.y + (rect.h - side) / 2, side, side);
+                draw_icon(canvas, theme, icon, at, false);
+                x += side + between;
+            }
+            words(canvas, letters, (x, y), end - x, face, name, said, None);
+            x += letters.width(face, name) + between;
+            words(canvas, letters, (x, y), end - x, face, how, aided, None);
         }
     })
 }
@@ -255,8 +265,8 @@ impl Drawn {
     }
 
     /// Gives `put` each rectangle of one color that the screen at place
-    /// `at` has over its picture. A window's edge is lit alone: what
-    /// covers it is dimmed as the rest is.
+    /// `at` has over its picture. Of a window that another covers a part of
+    /// the edge is lit alone: what covers it is not in the window's picture.
     fn lit(
         &self,
         marking: &Marking,
@@ -272,8 +282,12 @@ impl Drawn {
                 (whole, Some(whole.grown(-(LINE + EDGE) * unit)))
             }
             Some(Thing::Window(window)) => {
-                let frame = screen.pixels_of(marking.windows()[window].frame);
-                (Rect::default(), Some(frame))
+                let frame = marking.windows()[window].frame;
+                let front = &marking.windows()[..window];
+                let covered = front.iter().any(|front| front.frame.overlaps(frame));
+                let frame = screen.pixels_of(frame);
+                let lit = if covered { Rect::default() } else { frame.shared(&whole) };
+                (lit, Some(frame))
             }
             _ => (Rect::default(), None),
         };

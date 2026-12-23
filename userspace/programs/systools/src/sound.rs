@@ -623,6 +623,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
 }
 
+/// The volume of `settings` as audiod's log says it.
+fn logged(settings: &Settings) -> String {
+    format!("{}%{}", settings.volume, if settings.muted { ", muted" } else { "" })
+}
+
 /// What audiod keeps between looks.
 struct Daemon {
     /// The settings as audiod last read them. audio(1) changes the file
@@ -690,8 +695,8 @@ impl Daemon {
             self.current = Some(name.clone());
         }
         self.publish();
+        println!("volume {}", logged(&self.settings));
         let muted = if self.settings.muted { " muted" } else { "" };
-        println!("volume {}%{}", self.settings.volume, muted);
         Answer::Done(format!("{}{muted}", self.settings.volume))
     }
 
@@ -721,11 +726,7 @@ impl Daemon {
         if chosen != self.current {
             if let Some(name) = &chosen {
                 match make_default(name) {
-                    Ok(()) => println!(
-                        "playing through {name} at {}%{}",
-                        self.settings.volume,
-                        if self.settings.muted { ", muted" } else { "" }
-                    ),
+                    Ok(()) => println!("playing through {name} at {}", logged(&self.settings)),
                     Err(err) => {
                         println!("could not make {name} the default output: {}", err.message);
                     }
@@ -733,11 +734,7 @@ impl Daemon {
             }
             self.current = chosen;
         } else if told {
-            println!(
-                "volume {}%{}",
-                self.settings.volume,
-                if self.settings.muted { ", muted" } else { "" }
-            );
+            println!("volume {}", logged(&self.settings));
         }
     }
 }
@@ -788,7 +785,7 @@ fn keys(daemon: &Mutex<Daemon>) {
             for name in apply_volume(&settings) {
                 println!("could not set the volume of {name}");
             }
-            println!("volume {}%{}", settings.volume, if settings.muted { ", muted" } else { "" });
+            println!("volume {}", logged(&settings));
             daemon.publish();
         }
     }

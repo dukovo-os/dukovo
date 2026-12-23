@@ -12,7 +12,8 @@
 //! proposing shortcuts that work from anywhere
 //! (`dukovo_global_shortcuts_v1`, ADR 1087), a terminal's word of the
 //! shell each Enter went to (`dukovo_typed_v1`), and hearing of the
-//! machine's power (`dukovo_power_v1`, ADR 1183).
+//! machine's power (`dukovo_power_v1`, ADR 1183), and saying what a
+//! program's taskbar button shows (`dukovo_taskbar_v1`).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -48,6 +49,7 @@ mod global_shortcuts;
 mod power;
 mod session_object;
 mod shell;
+mod taskbar;
 mod test_input;
 mod typed;
 
@@ -57,10 +59,12 @@ pub use power::{Power, Told as PowerTold};
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
     Area as ShellArea, AreaTold as ShellAreaTold, Desktops as ShellDesktops, Keys as ShellKeys,
-    Lies, List as ShellList, Picture as Wallpaper, Pressed as ShellPressed,
-    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
-    Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+    Lies, List as ShellList, Picture as Wallpaper, PictureOf, Pictured, Pressed as ShellPressed,
+    Scene as ShellScene, SceneTold, Session as ShellSession, Shell, Surface as ShellSurface,
+    SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
+    Windows as ShellWindows,
 };
+pub use taskbar::Taskbar;
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
 

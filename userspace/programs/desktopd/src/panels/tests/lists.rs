@@ -3,6 +3,7 @@
 
 //! The list of the volumes, which the sign of the notification area opens.
 
+use super::notes::{came, note};
 use super::quick::{lines, sessiond, stage};
 use super::*;
 use crate::quick::QuickCommand;
@@ -16,13 +17,13 @@ fn open(stage: &mut Stage) {
     let rooms = [("HOLIDAY", (12 * gb, 32 * gb)), ("CAMERA", (51 * gb, 64 * gb))];
     let rooms = rooms.map(|(name, room)| (name.to_owned(), room));
     stage.app.run(QuickCommand::Rooms(rooms.into()));
-    stage.app.window(1);
+    stage.app.window(2);
 }
 
 /// Has the volumes be those of `list`, as volumed writes them.
 fn volumes(stage: &mut Stage, list: &str) {
     fs::write(stage.home.join("volumes.json"), list).unwrap();
-    stage.app.run(QuickCommand::Volumes);
+    stage.app.run(QuickCommand::ReadRooms);
     stage.app.settle();
 }
 
@@ -41,8 +42,8 @@ fn an_eject_says_nothing_itself_where_a_notification_does() {
     open(&mut stage);
     for name in ["HOLIDAY", "CAMERA"] {
         stage.app.click(Role::Button, &format!("Eject {name}"));
-        assert_eq!(stage.open(), 2, "{name}: the taskbar and the list");
-        stage.app.window(1);
+        assert_eq!(stage.open(), 3, "{name}: the taskbar and the list");
+        stage.app.window(2);
     }
     assert_eq!(lines(&asked), ["eject HOLIDAY", "eject CAMERA"]);
 }
@@ -53,8 +54,8 @@ fn an_eject_that_never_reached_the_disk_is_refused_in_a_notice() {
     sessiond(&stage, |_| "no there is no such volume to pull out\n");
     open(&mut stage);
     stage.app.click(Role::Button, "Eject HOLIDAY");
-    assert_eq!(stage.open(), 3);
-    stage.app.window(2);
+    assert_eq!(stage.open(), 4);
+    stage.app.window(3);
     stage.app.expect(Role::Label, "there is no such volume to pull out");
 }
 
@@ -63,12 +64,33 @@ fn the_list_goes_with_the_last_volume() {
     let mut stage = stage();
     open(&mut stage);
     volumes(&mut stage, r#"[{"name":"CAMERA","kind":"card"}]"#);
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect_none(Role::Button, "Eject HOLIDAY");
     stage.app.expect(Role::Button, "Eject CAMERA");
     volumes(&mut stage, "[]");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn a_banner_is_over_the_open_list_and_in_the_corner_without_it() {
+    let mut stage = stage();
+    came(&mut stage, note(1, "backup", "Backup done", ""));
+    let area = |stage: &mut Stage, window| {
+        stage.app.window(window);
+        stage.app.settle();
+        stage.app.panel_area()
+    };
+    let corner = area(&mut stage, 2);
+    stage.app.window(0);
+    stage.app.click(Role::PopupButton, "Sticks and cards");
+    let list = area(&mut stage, 3);
+    let over = area(&mut stage, 2);
+    assert_eq!((over.size, over.origin.x), (corner.size, corner.origin.x));
+    assert_eq!(list.top() - over.bottom(), 8.0);
+    stage.app.window(3);
+    assert!(stage.app.dismiss_panel());
+    assert_eq!(area(&mut stage, 2), corner);
 }
 
 #[test]

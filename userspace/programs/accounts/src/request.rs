@@ -81,6 +81,7 @@
 //! screen-terminal\0412\0log\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
+//! end-program\0412\0803\0
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! app-desktop\0
@@ -1054,6 +1055,16 @@ pub enum Request {
         number: u64,
         /// Whether its processes are killed rather than hung up.
         forced: bool,
+    },
+    /// Ends the program that `process` is of in screen session `number`,
+    /// which does not answer its window server: the app with its runner, or
+    /// the process with what it started. Answered `ok` and how many
+    /// processes it had. sessiond's to ask, for the session's person.
+    EndProgram {
+        /// The session.
+        number: u64,
+        /// The process whose window does not answer.
+        process: u64,
     },
     /// The screen sessions' events: the connection stays open, and authd
     /// writes it [`ScreenEvent`](crate::screens::ScreenEvent) lines.
@@ -2466,6 +2477,11 @@ impl Request {
                 let how: &[u8] = if *forced { b"forced" } else { b"asked" };
                 vec![b"end-screen-session", number.as_bytes(), how]
             }
+            Request::EndProgram { number: session, process } => {
+                number = session.to_string();
+                joined = process.to_string();
+                vec![b"end-program", number.as_bytes(), joined.as_bytes()]
+            }
             Request::ScreenEvents => vec![b"screen-events"],
             Request::ScreenSessions { numbers } => {
                 joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
@@ -3056,6 +3072,10 @@ impl Request {
                     forced: how == b"forced",
                 })
             }
+            [b"end-program", number, process] => Ok(Request::EndProgram {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                process: text(process)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-events"] => Ok(Request::ScreenEvents),
             [b"screen-sessions", numbers] => {
                 let numbers = text(numbers)?;
@@ -3232,6 +3252,7 @@ impl Request {
             | Request::AppDesktop
             | Request::AppAgain
             | Request::EndScreenSession { .. }
+            | Request::EndProgram { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
             | Request::PowerMode { .. }
@@ -3478,6 +3499,9 @@ impl std::fmt::Debug for Request {
             }
             Request::EndScreenSession { number, forced } => {
                 write!(f, "EndScreenSession {{ number: {number}, forced: {forced} }}")
+            }
+            Request::EndProgram { number, process } => {
+                write!(f, "EndProgram {{ number: {number}, process: {process} }}")
             }
             Request::ScreenEvents => write!(f, "ScreenEvents"),
             Request::ScreenSessions { numbers } => {

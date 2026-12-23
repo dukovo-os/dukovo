@@ -17,11 +17,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use window_protocols::client::{
-    Lies as PanelPlace, ShellDesktops, ShellList, ShellSession, ShellWindow,
+    Lies as PanelPlace, PictureOf, Pictured, SceneTarget, SceneTold, ShellDesktops, ShellList,
+    ShellSession, ShellWindow,
 };
 pub use window_protocols::shell::{
     Backdrop, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind, Keyboard as PanelKeyboard,
-    LENGTH_MOST, Layer, ScreenId, Shot, edge, state,
+    LENGTH_MOST, Layer, Layout as WindowLayout, MOVE_MOST_MS, PICTURES_MOST,
+    Phase as ShellKeyPhase, Progress, SceneKind, ScreenId, Shot, WHOLE, edge, state,
 };
 
 use crate::{PlatformError, Scheme, Size};
@@ -70,6 +72,10 @@ pub struct Panel {
     /// Whether the app is told ([`Event::Dismissed`](crate::Event)) when the
     /// person presses elsewhere, presses Alt+F4, or goes on in a window.
     pub dismiss: bool,
+    /// Whether a press on it only lends it the keyboard, which goes back to
+    /// the window the person works in once the buttons are up, nothing that
+    /// the press opened takes input and no field in the panel is typed in.
+    pub lent: bool,
 }
 
 /// What of the person's look the pictures that the desktop makes itself
@@ -93,8 +99,12 @@ pub enum ShellEvent {
     Session(ShellSession),
     /// The windows and the desktops, at each change of one.
     Windows(Arc<ShellList>),
-    /// A key that is the desktop's own was pressed.
+    /// A key that is the desktop's own was pressed, or one that chooses
+    /// was let go.
     Key(ShellKey),
+    /// What became of the scene of a screen. One that is told
+    /// [`SceneTold::Left`] or [`SceneTold::Closed`] is over.
+    Scene(ScreenId, SceneTold),
     /// What became of a [`ShellRequest::Launch`].
     Launched {
         /// The request's token.
@@ -149,10 +159,29 @@ impl Eq for Handed {}
 pub struct ShellKey {
     /// Which it is.
     pub kind: ShellKeyKind,
+    /// What became of it.
+    pub phase: ShellKeyPhase,
     /// The number of the taskbar's button, from 1, for a kind that has one.
-    pub number: u32,
+    /// For one that chooses among windows, how many steps from the present
+    /// one the first choice is, below 0 for steps back.
+    pub number: i32,
     /// The screen the person works on.
     pub screen: ScreenId,
+}
+
+/// How the windows of a scene are to lie, all of it anew each time: a
+/// window it leaves out does not show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneStep {
+    /// Where each window goes, on the screen.
+    pub targets: Vec<SceneTarget>,
+    /// The window over the others, as while the person drags it.
+    pub front: Option<u64>,
+    /// How much of the picture behind the windows shows, of [`WHOLE`].
+    pub ground: u32,
+    /// How long the windows take to get there, in milliseconds, at most
+    /// [`MOVE_MOST_MS`].
+    pub duration_ms: u32,
 }
 
 /// What the desktop asks of the window server. A window is named by its
@@ -171,10 +200,41 @@ pub enum ShellRequest {
     MoveTo(u64, ScreenId, u32),
     /// Has a window on every desktop of its screen, or on its own again.
     ShowEverywhere(u64, bool),
-    /// Minimizes every window that shows, or brings them back.
+    /// Shows a window in its place and the others of its screen as
+    /// outlines, or no more.
+    Peek(u64, bool),
+    /// Opens the window server's menu of a window at a place of a screen.
+    OpenMenu(u64, ScreenId, (i32, i32)),
+    /// Has every window that shows off its screen but for an edge, or
+    /// brings them back.
     Clear,
+    /// Shows every window of a screen as an outline, or no more.
+    LookThrough(ScreenId, bool),
+    /// Shows the windows of a group ([`ShellWindow::group`]).
+    ShowGroup(u32),
+    /// Lays the windows of a screen into a layout, or with none puts them
+    /// back.
+    Arrange(ScreenId, Option<WindowLayout>),
     /// Goes to a desktop of a screen.
     ShowDesktop(ScreenId, u32),
+    /// Has one more desktop on a screen, behind the last one.
+    AddDesktop(ScreenId),
+    /// Closes a desktop of a screen.
+    CloseDesktop(ScreenId, u32),
+    /// Puts a desktop of a screen at another place of the row.
+    MoveDesktop(ScreenId, u32, u32),
+    /// Calls a desktop of a screen by a name, or by its number for an empty
+    /// one.
+    NameDesktop(ScreenId, u32, Box<str>),
+    /// Moves the windows of a screen about for a view: the first begins the
+    /// screen's scene, and each one after it is another step of the same.
+    /// A scene of another kind takes the place of the one there is.
+    Scene(ScreenId, SceneKind, SceneStep),
+    /// Moves the windows of a scene back to their places in so many
+    /// milliseconds, which [`SceneTold::Left`] answers.
+    LeaveScene(ScreenId, u32),
+    /// Has the windows of a scene in their places at once.
+    EndScene(ScreenId),
     /// Starts an app.
     Launch {
         /// What [`ShellEvent::Launched`] names it by.
@@ -228,9 +288,10 @@ impl ShellRequest {
             ShellRequest::Activate(_) | ShellRequest::Close(_) => {
                 Some("only the person raises and closes windows")
             }
-            ShellRequest::Clear | ShellRequest::ShowDesktop(..) => {
-                Some("only the person clears the desk and goes to another desktop")
+            ShellRequest::Clear | ShellRequest::ShowDesktop(..) | ShellRequest::ShowGroup(_) => {
+                Some("only the person clears the desk, shows a group and goes to another desktop")
             }
+            ShellRequest::OpenMenu(..) => Some("only the person opens a window's menu"),
             ShellRequest::Launch { .. } => Some("only the person starts apps from the desktop"),
             ShellRequest::ShowClients => Some("only the person opens the list of the AI clients"),
             ShellRequest::TakePicture(_) => Some("only the person takes pictures of the screen"),
@@ -347,6 +408,8 @@ mod tests {
             ShellRequest::Close(1),
             ShellRequest::Clear,
             ShellRequest::ShowDesktop(ScreenId(1), 0),
+            ShellRequest::ShowGroup(1),
+            ShellRequest::OpenMenu(1, ScreenId(1), (0, 0)),
             launch,
         ];
         for request in &theirs {
@@ -357,6 +420,9 @@ mod tests {
             ShellRequest::Minimize(1),
             ShellRequest::Maximize(1, true),
             ShellRequest::ShowEverywhere(1, true),
+            ShellRequest::Peek(1, true),
+            ShellRequest::Arrange(ScreenId(1), Some(WindowLayout::Halves)),
+            ShellRequest::LeaveScene(ScreenId(1), 0),
         ];
         for request in &anyone {
             assert!(request.check(false).is_ok(), "{request:?}");

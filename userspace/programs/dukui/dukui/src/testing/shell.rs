@@ -12,9 +12,10 @@
 use dukui_platform::Size;
 use dukui_platform::shell::{Screen, ScreenId};
 #[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::{ShellEvent, ShellRequest};
-#[cfg(any(test, feature = "shell"))]
-use dukui_platform::{Claim, Platform as _};
+use dukui_platform::{
+    Claim, Platform as _,
+    shell::{Pictured, ShellEvent, ShellRequest},
+};
 
 #[cfg(any(test, feature = "shell"))]
 use super::TestApp;
@@ -93,6 +94,14 @@ impl TestApp {
         let given = self.engine_mut().host.platform_mut().activate(window, Claim::Person);
         given.expect("a panel that takes the keyboard is driven");
         self.settle_work();
+    }
+
+    /// The small pictures of windows and desktops that the panel the test
+    /// drives shows: of windows that the app was told are there.
+    pub fn window_pictures(&mut self) -> Vec<Pictured> {
+        self.show();
+        let engine = self.engine();
+        engine.host.platform().pictures(engine.window()).to_vec()
     }
 
     /// Has the person be done with the panel that the test drives, as when

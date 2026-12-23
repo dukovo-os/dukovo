@@ -70,7 +70,7 @@ fn a_second_screen_shows_its_own_windows_and_a_clock_but_no_area() {
     stage.app.set_screens(vec![screen(1), screen(2)]);
     let there = ShellWindow { screen: Some(ScreenId(2)), ..window(1, "web") };
     stage.windows(vec![there, window(2, "notes")]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::Button, "Web, 1 window");
     stage.app.expect_none(Role::Button, "Notes, 1 window");
     stage.app.expect(Role::PopupButton, "12:00, Saturday, December 12, 2026");

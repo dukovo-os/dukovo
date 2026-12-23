@@ -17,6 +17,7 @@ pub mod look;
 
 use input::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_KPENTER, KEY_LEFT, KEY_RIGHT, KEY_TAB, KEY_UP};
 use smithay::utils::{Logical, Point, Rectangle};
+use window_frame::menu::Icon;
 use window_frame::{Rect, Zoom};
 
 /// How many seconds pass before the person marks again, once they asked
@@ -58,6 +59,17 @@ impl Way {
             Way::Screen => ("The whole screen", "Enter"),
             Way::Later => ("In 5 seconds", ""),
             Way::Leave => ("Leave", "Escape"),
+        }
+    }
+
+    /// Its picture on the bar.
+    fn icon(self) -> Option<Icon> {
+        match self {
+            Way::Part => Some(Icon::Picture),
+            Way::Window => Some(Icon::Window),
+            Way::Screen => Some(Icon::Screen),
+            Way::Later => Some(Icon::Clock),
+            Way::Leave => None,
         }
     }
 

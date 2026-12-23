@@ -78,27 +78,34 @@ pub fn hides(windows: &Windows, window: &Window) -> Option<Hides> {
 pub struct Plate {
     /// The window.
     pub window: Window,
-    /// Its frame on the desktop.
-    pub frame: Rectangle<i32, Logical>,
     /// The plate, from the frame's corner.
     pub picture: Picture,
 }
 
-/// The plates of the windows that are left out, but for those that a
-/// window in front of them covers whole: they are in no picture anyway.
+/// The plates of all windows that are left out, also of those that do not
+/// show in their own places: a view of the desktop's may show them.
 pub fn plates(windows: &Windows) -> Vec<Plate> {
+    let plate = |framed: &Framed| {
+        let why = hides(windows, &framed.window)?;
+        let picture = plate(windows.dress(), framed, why == Hides::Elevated);
+        Some(Plate { window: framed.window.clone(), picture })
+    };
+    windows.by_use().into_iter().filter_map(plate).collect()
+}
+
+/// Where the windows that are left out show, but for those that a window in
+/// front of them covers whole.
+pub fn left_out(windows: &Windows) -> Vec<Rectangle<i32, Logical>> {
     let mut front: Vec<Rectangle<i32, Logical>> = Vec::new();
-    let mut plates = Vec::new();
-    for framed in windows.stacked() {
-        let (window, frame) = (framed.window.clone(), framed.frame());
-        let covered = front.iter().any(|before| before.contains_rect(frame));
-        front.push(frame);
-        if let Some(why) = hides(windows, &window).filter(|_| !covered) {
-            let picture = plate(windows.dress(), framed, why == Hides::Elevated);
-            plates.push(Plate { window, frame, picture });
+    let mut places = Vec::new();
+    for (framed, place) in windows.seen() {
+        let covered = front.iter().any(|before| before.contains_rect(place));
+        front.push(place);
+        if !covered && hides(windows, &framed.window).is_some() {
+            places.push(place);
         }
     }
-    plates
+    places
 }
 
 /// A plain plate as large as the frame of `framed`, with the icon a window
@@ -175,7 +182,7 @@ pub fn screen(
     on: &On,
     pointing: Option<&Pointing<'_>>,
 ) -> Result<Pixels, PixmanError> {
-    let pieces = scene.pieces(renderer, on.area, Onto::new(on.area, on.zoom.number()))?;
+    let pieces = scene.pieces(renderer, on.area, scene.onto(on.area, on.zoom.number()))?;
     let ground = solid(scene.windows.theme().ground.covering(u8::MAX));
     let seen = Rectangle::from_size(on.size.into());
     let mut bytes = drawn(renderer, &pieces, (on.zoom, ground), seen)?;

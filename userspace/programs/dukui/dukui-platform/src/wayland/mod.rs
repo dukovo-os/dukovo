@@ -75,7 +75,7 @@ use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
     AppActions, Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject,
-    PowerTold, Session as SessionObject, SessionTold, ShortcutTold,
+    PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -85,7 +85,7 @@ use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
     Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
@@ -182,6 +182,9 @@ struct Told {
     shortcuts: Option<GlobalShortcuts>,
     /// The machine's power, bound when the window server offered it.
     power: Option<PowerObject>,
+    /// What says what the app's taskbar button shows, bound when the window
+    /// server offered it.
+    taskbar: Option<Taskbar>,
     /// What the app asks for actionsd through, bound when the window server
     /// offered it.
     app_actions: Option<AppActions>,
@@ -762,6 +765,18 @@ impl Platform for Wayland {
         self.ask(|link| link.told.hint(window, hints))
     }
 
+    fn set_progress(&mut self, window: WindowId, done: Option<f64>) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.show_progress(window, done))
+    }
+
+    fn set_badge(&mut self, count: u32) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.count_on_button(count))
+    }
+
+    fn request_attention(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_for_person(window))
+    }
+
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
         self.ask(|link| link.told.fill(window, full))
     }
@@ -783,6 +798,14 @@ impl Platform for Wayland {
 
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         self.ask(|link| link.told.set_spots(window, spots))
+    }
+
+    fn set_pictures(
+        &mut self,
+        window: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.set_pictures(window, pictures))
     }
 
     fn propose_shortcut(
@@ -981,6 +1004,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     SessionObject::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+            "dukovo_taskbar_v1" => {
+                let global = (name, version);
+                told.taskbar = Taskbar::bind(&connection.backend(), &registry.id(), global).ok();
+            }
             // A connection that is gone is found when it is read: a
             // look that could not be asked for is not a failure of its
             // own.

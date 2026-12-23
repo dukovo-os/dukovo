@@ -29,7 +29,7 @@ use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
-use super::spec::{Ask, Check, Link, Spec};
+use super::spec::{Ask, Check, Link, Mark, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
@@ -551,8 +551,12 @@ impl AnyWidget for ItemWidget {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
             }
-            Spec::Command { check: Check::Picture(image), .. } => {
+            Spec::Command { check: Check::Picture(image), .. }
+            | Spec::Submenu { mark: Some(Mark::Picture(image)), .. } => {
                 painter.image(image, in_the_middle(slot, ICON));
+            }
+            Spec::Submenu { mark: Some(Mark::Icon(icon)), .. } => {
+                paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
             }
             Spec::Standard { standard, .. } => {
                 if let Some(icon) = standard.attributes().icon {

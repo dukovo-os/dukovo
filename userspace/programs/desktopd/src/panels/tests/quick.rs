@@ -90,7 +90,7 @@ pub(super) fn stage() -> Stage {
 fn center(stage: &mut Stage) {
     stage.key(ShellKeyKind::Center, 0);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
 }
 
 /// The desktop of a laptop whose sessiond accepts everything.
@@ -248,7 +248,7 @@ fn each_list_unfolds_in_place_of_the_tiles() {
                 let used = used.map(|(name, share)| (name.to_owned(), share));
                 stage.app.run(QuickCommand::Uses(used.into()));
             }
-            stage.app.window(1);
+            stage.app.window(2);
         });
     }
     let mut stage = lists();
@@ -397,8 +397,8 @@ fn the_network_s_menu_copies_the_address_and_opens_its_list() {
     assert_eq!(copied.as_text(), Some("192.168.1.20"));
     stage.app.right_click(Role::Button, "Connected by cable, 192.168.1.20");
     stage.app.click(Role::MenuItem, "Network status");
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect(Role::Button, "Back");
     stage.app.expect_none(Role::ToggleButton, "Night light");
 }
@@ -411,7 +411,7 @@ fn a_sign_that_is_hidden_shows_while_the_chevron_is_open() {
     stage.app.right_click(Role::Button, battery);
     stage.app.click(Role::MenuItem, "Choose which icons show...");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::CheckBox, "Battery");
     assert_eq!(stage.settings()["taskbar"]["hidden_icons"], serde_json::json!(["battery"]));
     stage.app.window(0);
@@ -455,8 +455,8 @@ fn what_a_sign_was_refused_is_a_notice_while_no_center_is_open() {
     let mut stage = stage();
     sessiond(&stage, |_| "no only root changes the sound\n");
     stage.app.middle_click(Role::Button, "Volume 60%");
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect(Role::Label, "Volume: only root changes the sound");
 }
 

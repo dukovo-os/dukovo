@@ -19,7 +19,7 @@ const SCREEN: (i32, i32) = (1280, 760);
 const BAR: i32 = 740;
 const CLOCK: (i32, i32) = (1232, BAR);
 const BELL: (i32, i32) = (1180, BAR);
-const VOLUMES: (i32, i32) = (1108, BAR);
+const VOLUMES: (i32, i32) = (1084, BAR);
 /// The center is 344 by 716 from (934, 2): the tiles of the quick settings,
 /// their arrows, the sound's output, the gear, a notification and the month.
 const QUIET_ARROW: (i32, i32) = (1010, 71);
@@ -248,6 +248,10 @@ fn tour(vm: &mut Vm, case: &Case) -> Result<(), String> {
     point(vm, CLOCK)?;
     shot(vm, "17-tip-clock")?;
     point(vm, (640, 300))?;
+    wait(1500);
+    vm.press(&["alt-spc"])?;
+    shot(vm, "23-window-menu")?;
+    escape(vm)?;
 
     vm.press(&["print"])?;
     shot(vm, "18-marking")?;

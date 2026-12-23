@@ -681,6 +681,14 @@ pub struct Settings {
     pub keys: Keys,
     /// What is set of when the screen locks.
     pub session: Locking,
+    /// Whether the layouts come down at the top of a screen while a
+    /// window is dragged there ([`crate::snap_bar`]).
+    pub snap_bar: bool,
+    /// Whether a window that is shaken has the others minimized
+    /// ([`crate::shake`]).
+    pub shake: bool,
+    /// The applications whose windows' contents show in no preview.
+    pub hidden_previews: BTreeSet<String>,
     /// Whether the desktop has its shell: the program that shows the
     /// taskbar, the Super menu and the wallpaper.
     pub shell: bool,
@@ -715,6 +723,9 @@ impl Default for Settings {
             magnifier: Magnifying::default(),
             keys: Keys::default(),
             session: Locking::default(),
+            snap_bar: true,
+            shake: false,
+            hidden_previews: BTreeSet::new(),
             shell: true,
             pads: Pads::default(),
             global_shortcuts: Kept::new(),
@@ -799,6 +810,24 @@ fn app_languages(
             }
             None => reading
                 .complain(&format!("{key}.{app}"), format_args!("is {tag}, not a BCP 47 tag")),
+        }
+    }
+}
+
+/// `value`, which is to be an object of applications' IDs and, for each,
+/// whether the contents of its windows are hidden in previews, which is
+/// laid over `hidden`.
+fn hidden_apps(reading: &mut Reading<'_>, key: &str, value: &Value, hidden: &mut BTreeSet<String>) {
+    let Some(chosen) = reading.object(key, value) else { return };
+    for (app, hides) in chosen {
+        match reading.flag(&format!("{key}.{app}"), hides) {
+            Some(true) => {
+                hidden.insert(app.clone());
+            }
+            Some(false) => {
+                hidden.remove(app);
+            }
+            None => {}
         }
     }
 }
@@ -903,6 +932,17 @@ impl Settings {
             for (within, value) in group {
                 let key = name(within);
                 match key.as_str() {
+                    "windows.snap_bar" => {
+                        let shows = reading.flag(&key, value);
+                        self.snap_bar = shows.unwrap_or(self.snap_bar);
+                    }
+                    "windows.shake" => {
+                        let shakes = reading.flag(&key, value);
+                        self.shake = shakes.unwrap_or(self.shake);
+                    }
+                    "previews.hidden" => {
+                        hidden_apps(&mut reading, &key, value, &mut self.hidden_previews);
+                    }
                     "title_bars.apps" => match value.as_str() {
                         Some("decide") => self.title_bars.all_full = false,
                         Some("full") => self.title_bars.all_full = true,
@@ -1970,6 +2010,42 @@ mod tests {
             assert_eq!(wrong, [] as [&str; 0]);
             assert_eq!(settings.notifications, Notifications::default());
         }
+    }
+
+    #[test]
+    fn a_shake_does_nothing_until_it_is_turned_on() {
+        assert!(!Settings::default().shake);
+        let (settings, wrong) =
+            laid(&[r#"{"windows": {"shake": true}}"#, r#"{"windows": {"shake": "no"}}"#]);
+        assert!(settings.shake);
+        assert_eq!(wrong, ["personal: `windows.shake` is \"no\", not true or false"]);
+    }
+
+    #[test]
+    fn an_application_is_hidden_in_previews_as_the_last_file_that_names_it_says() {
+        let (settings, wrong) = laid(&[
+            r#"{ "previews": { "hidden": { "a.b": true, "c.d": true, "e.f": false } } }"#,
+            r#"{ "previews": { "hidden": { "a.b": false, "c.d": 1 } } }"#,
+        ]);
+        assert_eq!(settings.hidden_previews.into_iter().collect::<Vec<String>>(), ["c.d"]);
+        assert_eq!(wrong, ["personal: `previews.hidden.c.d` is 1, not true or false"]);
+        // What the person chooses in a window's menu is kept so.
+        let entry = Some("hidden".to_owned());
+        let choice =
+            Choice { group: "previews", entry, key: "a.b".to_owned(), value: Value::Bool(true) };
+        let text = with_choice(None, &choice).unwrap();
+        let (settings, wrong) = laid(&["{}", &text]);
+        assert!(settings.hidden_previews.contains("a.b") && wrong.is_empty());
+    }
+
+    #[test]
+    fn the_snap_bar_is_on_until_it_is_turned_off() {
+        let (settings, _) = laid(&["{}"]);
+        assert!(settings.snap_bar);
+        let (settings, wrong) =
+            laid(&[r#"{"windows": {"snap_bar": false}}"#, r#"{"windows": {"snap_bar": 1}}"#]);
+        assert!(!settings.snap_bar);
+        assert_eq!(wrong, ["personal: `windows.snap_bar` is 1, not true or false"]);
     }
 
     #[test]

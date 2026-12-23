@@ -10,10 +10,10 @@ use window_frame::letters::Fixed;
 use window_frame::theme::{Chosen, Scheme, Source};
 use window_frame::{Bar, Beneath, Canvas, Layout, Look, Rect, Shape, Theme, Zoom, backdrop};
 
-use super::managed::{MENU_WIDTH, menu};
+use super::managed::menu;
 use super::screens::set;
 use super::zoomed::step;
-use super::{Program, World, look};
+use super::{Program, World, look, wide};
 use crate::clients::Kind;
 use crate::look::Places;
 use crate::screens::BACKGROUND;
@@ -137,8 +137,10 @@ fn colour(world: &mut World, (x, y): (i32, i32)) -> [u8; 3] {
     world.colour(x as u32, y as u32)
 }
 
-/// Fails if anything is drawn or due in a hundred turns.
-fn rests(world: &mut World) {
+/// Fails if anything is drawn or due in a hundred turns once `programs`
+/// have answered what windowd asked them.
+fn rests(world: &mut World, programs: &[&Program]) {
+    programs.iter().for_each(|program| world.pongs(program));
     let before = world.showed();
     for _ in 0..100 {
         world.turn();
@@ -173,13 +175,13 @@ fn a_frame_of_glass_over_the_bare_desktop_is_glass_over_the_desktop_s_colour() {
         // nothing more is drawn.
         let (_, basic) = whole(&Theme::basic().zoomed(zoom), &layout, &look(true));
         assert_ne!(drawn, basic);
-        rests(&mut world);
+        rests(&mut world, &[&program]);
     }
 }
 
 #[test]
 fn what_lies_under_a_frame_of_glass_shows_through_it_blurred() {
-    let (mut world, _behind, _front) = two_windows();
+    let (mut world, back, front) = two_windows();
     let theme = glass(Scheme::Dark);
     let (layout, corner) = frame_of(&theme, FRONT.0, 1);
     let (behind, behind_at) = frame_of(&theme, BEHIND.0, 0);
@@ -210,15 +212,15 @@ fn what_lies_under_a_frame_of_glass_shows_through_it_blurred() {
     let gone = world.shows(0);
     step(&mut world, KEY_DOWN, AWAY);
     shows_glass_over(&mut world, &gone, &theme, (&layout, corner), &look(true));
-    rests(&mut world);
+    rests(&mut world, &[&back, &front]);
 }
 
 #[test]
 fn a_frame_of_glass_is_drawn_again_when_what_lies_under_it_changes_and_not_otherwise() {
-    let (mut world, behind, _front) = two_windows();
+    let (mut world, behind, front) = two_windows();
     let theme = glass(Scheme::Dark);
     let (layout, corner) = frame_of(&theme, FRONT.0, 1);
-    rests(&mut world);
+    rests(&mut world, &[&behind, &front]);
 
     // The window behind draws itself dark: the frame in front of it is
     // dark there too, at the next frame.
@@ -235,7 +237,7 @@ fn a_frame_of_glass_is_drawn_again_when_what_lies_under_it_changes_and_not_other
     step(&mut world, KEY_DOWN, AWAY);
     shows_glass_over(&mut world, &gone, &theme, (&layout, corner), &look(true));
     assert_eq!(colour(&mut world, over), dark);
-    rests(&mut world);
+    rests(&mut world, &[&behind, &front]);
 }
 
 #[test]
@@ -294,7 +296,7 @@ fn high_contrast_and_an_elevated_window_s_frame_let_nothing_show_through() {
         window_frame::draw::frame(&theme, &Fixed::new(), &layout, &elevated, canvas);
         world.shows_drawn((strip, &drawn), corner, &[layout.content], false);
     }
-    rests(&mut world);
+    rests(&mut world, &[&behind, &root]);
 }
 
 #[test]
@@ -309,11 +311,12 @@ fn on_glass_the_window_menu_is_solid_and_casts_a_soft_shadow() {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let entries = menu(false);
-    let size = window_frame::panel::place(&theme, MENU_WIDTH, &entries).size;
+    let width = wide(&entries);
+    let size = window_frame::panel::place(&theme, width, &entries).size;
     let all = Rect::new(0, 0, size.0, size.1);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
     let canvas = &mut Canvas::over(all, &mut drawn);
-    window_frame::panel::draw(&theme, &Fixed::new(), MENU_WIDTH, &entries, None, canvas);
+    window_frame::panel::draw(&theme, &Fixed::new(), width, &entries, None, canvas);
     let under_bar = (corner.0, corner.1 + layout.bar_rows());
     world.shows_drawn((all, &drawn), under_bar, &[], false);
     // Its shadow darkens the window's own pixels beside it, less and

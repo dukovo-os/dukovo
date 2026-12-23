@@ -39,15 +39,14 @@ fn rules() -> Rules {
     Rules { administrator: true, uninstall: true }
 }
 
-/// The IDs of the lines, a separator as "-", a heading as "#" and a choice
-/// that does not hold as "o", tasks left out.
+/// The IDs of the lines, a separator as "-", tasks left out.
 fn ids(menu: &[Entry]) -> Vec<&str> {
     menu.iter()
         .filter_map(|entry| match entry {
-            Entry::Line(line) => (!line.id.starts_with("task:")).then_some(line.id.as_str()),
-            Entry::Choice(true, line) => Some(line.id.as_str()),
-            Entry::Choice(false, _) => Some("o"),
-            Entry::Heading(_) => Some("#"),
+            Entry::Line(line) | Entry::Choice(_, line) => {
+                (!line.id.starts_with("task:")).then_some(line.id.as_str())
+            }
+            Entry::Heading(_) => None,
             Entry::Separator => Some("-"),
         })
         .collect()
@@ -68,14 +67,33 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
     let menu = app("a/x", &apps, &desktop, rules);
     assert_eq!(
         ids(&menu),
-        ["open", "-", "-", "pin-menu", "pin-taskbar", "-", "details", "uninstall"]
+        [
+            "open",
+            "-",
+            "-",
+            "pin-menu",
+            "pin-taskbar",
+            "add-to-desktop",
+            "-",
+            "details",
+            "uninstall"
+        ]
     );
     let tasks = menu.iter().filter(|e| matches!(e, Entry::Line(l) if l.id.starts_with("task:")));
     assert_eq!(tasks.count(), TASKS_MOST);
     let menu = app("terminal", &apps, &desktop, rules);
     assert_eq!(
         ids(&menu),
-        ["open", "run-as-administrator", "-", "pin-menu", "pin-taskbar", "-", "details"]
+        [
+            "open",
+            "run-as-administrator",
+            "-",
+            "pin-menu",
+            "pin-taskbar",
+            "remove-from-desktop",
+            "-",
+            "details"
+        ]
     );
     assert_eq!(found(&menu, "run-as-administrator").icon, Some(Icon::Set("shield")));
     assert_eq!(english(&found(&menu, "pin-menu").words), "Unpin from Super menu");
@@ -157,7 +175,69 @@ fn the_other_menus_have_their_lines() {
     assert_eq!(ids(&recent("terminal", &apps, &desktop)), ["open", "-", "forget", "clear"]);
     assert_eq!(ids(&place("terminal", &apps)), ["open"]);
     assert!(place("help", &apps).is_empty());
-    assert_eq!(ids(&taskbar()), ["desktop"]);
+}
+
+/// The taskbar's menu on screen 1, which three layouts suit.
+fn bar(arranged: bool, windows: bool) -> Vec<Entry> {
+    let layouts = &[Layout::Halves, Layout::TwoThirds, Layout::Middle];
+    taskbar(super::Desk { screen: ScreenId(1), arranged, layouts, windows })
+}
+
+#[test]
+fn the_taskbar_s_menu_shows_every_window_and_lays_them_out_or_puts_them_back() {
+    let menu = bar(false, true);
+    assert_eq!(ids(&menu), ["every-window", "desktop", "arrange"]);
+    assert_eq!(
+        found(&menu, "every-window").action.as_ref().map(Action::keys),
+        Some(&["Super+W"][..])
+    );
+    let arrange = found(&menu, "arrange");
+    assert_eq!(english(&arrange.words), "Arrange the windows");
+    assert_eq!(ids(&arrange.submenu), ["halves", "two-thirds", "middle"]);
+    let halves = found(&arrange.submenu, "halves");
+    assert_eq!(halves.action, Some(Action::Arrange(ScreenId(1), Some(Layout::Halves))));
+    assert!(!halves.dimmed);
+    let back = bar(true, true);
+    let back = &found(&back, "arrange").submenu;
+    assert_eq!(ids(back), ["halves", "two-thirds", "middle", "-", "back"]);
+    assert_eq!(found(back, "back").action, Some(Action::Arrange(ScreenId(1), None)));
+    let none = bar(false, false);
+    assert!(found(&found(&none, "arrange").submenu, "halves").dimmed, "there is no window");
+    let unknown = super::Desk { screen: ScreenId(1), arranged: false, layouts: &[], windows: true };
+    assert_eq!(ids(&taskbar(unknown)), ["every-window", "desktop"]);
+}
+
+#[test]
+fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
+    let screen = ScreenId(1);
+    let middle = desktop(screen, 1, 3);
+    assert_eq!(ids(&middle), ["go", "name", "-", "left", "right", "-", "close"]);
+    let keys = |id| found(&middle, id).action.as_ref().map(Action::keys);
+    assert_eq!(
+        [keys("go"), keys("name"), keys("close")],
+        [Some(&["Enter"][..]), Some(&["F2"][..]), Some(&["Delete"][..])]
+    );
+    assert_eq!(found(&middle, "left").action, Some(Action::Row(screen, RowAct::Move(1, 0))));
+    assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
+    assert_eq!(ids(&desktop(screen, 0, 2)), ["go", "name", "-", "right", "-", "close"]);
+    assert_eq!(ids(&desktop(screen, 0, 1)), ["go", "name"]);
+}
+
+#[test]
+fn the_desktops_button_s_menu_lists_them_with_the_one_that_shows_ticked() {
+    let names = |count: usize| (0..count).map(|at| Text::data(&format!("d{at}"))).collect();
+    let menu = desktops(ScreenId(1), names(3), 1, 16);
+    assert_eq!(
+        ids(&menu),
+        ["desktop:0", "desktop:1", "desktop:2", "-", "new", "name", "close", "-", "every-desktop"]
+    );
+    assert_eq!(found(&menu, "desktop:1").ticked, Some(true));
+    assert_eq!(found(&menu, "desktop:0").ticked, Some(false));
+    let close = Action::Row(ScreenId(1), RowAct::CloseShown(1));
+    assert!(close.keys().is_empty(), "Delete does not reach the taskbar");
+    assert_eq!(found(&menu, "close").action, Some(close));
+    let full = desktops(ScreenId(1), names(16), 0, 16);
+    assert!(!ids(&full).contains(&"new"), "a row holds no more");
 }
 
 #[test]
@@ -229,8 +309,10 @@ fn a_notification_s_menu_has_its_own_buttons_the_choice_that_holds_and_the_ways_
     let menu = notification(&mosaic, "Mine Mosaic", Show::Center, vec![3, 1]);
     assert_eq!(
         ids(&menu),
-        ["own:play", "own:later", "-", "#", "o", "quietly", "o", "-", "remove", "remove-all"]
+        ["own:play", "own:later", "-", "banners", "quietly", "off", "-", "remove", "remove-all"]
     );
+    let holds = menu.iter().filter(|entry| matches!(entry, Entry::Choice(true, _)));
+    assert_eq!(ids(&holds.cloned().collect::<Vec<_>>()), ["quietly"]);
     let heading = menu.iter().find_map(|entry| match entry {
         Entry::Heading(words) => Some(english(words)),
         _ => None,
@@ -258,4 +340,42 @@ fn a_notification_s_menu_has_its_own_buttons_the_choice_that_holds_and_the_ways_
     let heading =
         |entry: &Entry| matches!(entry, Entry::Heading(w) if english(w) == "From the system");
     assert!(menu.iter().any(heading));
+}
+
+#[test]
+fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
+    let task = |id: &str, name: &str| Task { id: id.into(), name: name.into() };
+    let launcher = Launcher {
+        id: "terminal".into(),
+        name: "Terminal".into(),
+        everyones: true,
+        tasks: vec![
+            task("window", "New window"),
+            task("administrator", "New window as administrator"),
+        ],
+        ..Launcher::default()
+    };
+    let system = System {
+        launcher,
+        program: "/system/commands/terminal".into(),
+        arguments: vec![],
+        task_arguments: BTreeMap::new(),
+    };
+    let apps = Apps::join(&[], &[system], &Language::new("en"));
+    let desktop = Desktop::default();
+    let menu = app("terminal", &apps, &desktop, rules());
+    assert!(ids(&menu).contains(&"run-as-administrator"), "the Super menu keeps its line");
+    let history = History::default();
+    let pins = vec!["terminal".to_owned()];
+    let inputs =
+        Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
+    let pinned = buttons(&inputs, ScreenId(1), 0);
+    let menu = button(&pinned[0], &apps, &desktop, rules());
+    assert!(!ids(&menu).contains(&"run-as-administrator"));
+    let asks = found(&menu, "task:administrator");
+    assert_eq!(asks.icon, Some(Icon::Set("shield")));
+    assert!(matches!(&asks.action, Some(Action::Start { how: How::Administrator, .. })));
+    let standard = Rules { administrator: false, ..rules() };
+    let menu = button(&pinned[0], &apps, &desktop, standard);
+    assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
 }

@@ -4,12 +4,14 @@
 //! What a program says of its window through the title bar's protocol
 //! (ADR 1055): keeping above, an aspect ratio and the hints.
 
-use input::abi::{BTN_LEFT, KEY_ENTER, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_SPACE, KEY_UP};
+use input::abi::{
+    BTN_LEFT, KEY_DOWN, KEY_ENTER, KEY_K, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_SPACE,
+};
 use window_frame::{Look, Shape};
 use window_protocols::title_bar::{Kind as WindowKind, bar};
 use window_test::{Open, Surface};
 
-use super::managed::{MENU_WIDTH, frame_of, menu};
+use super::managed::{frame_of, menu};
 use super::*;
 
 const SIZE: (u32, u32) = (320, 160);
@@ -160,12 +162,10 @@ fn a_hint_of_a_flag_or_a_kind_that_is_not_named_ends_the_connection() {
     assert!(refused(|object| object.hints_numbered(0, 99)));
 }
 
-/// Keeps the window of `seed` above by the window menu.
+/// Keeps the window with the keyboard on top by its menu.
 fn keep_above_by_the_menu(world: &mut World) {
     world.chord(KEY_LEFTALT, KEY_SPACE);
-    for _ in 0..3 {
-        world.tap(KEY_UP);
-    }
+    world.tap(KEY_K);
     world.tap(KEY_ENTER);
     world.settle();
 }
@@ -221,7 +221,7 @@ fn the_window_menu_lies_over_a_window_kept_above() {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let under_bar = (left + 32, top + 32 + layout.bar_rows());
-    world.shows_panel(MENU_WIDTH, &menu(false), None, under_bar);
+    world.shows_menu(&menu(false), None, under_bar);
 }
 
 #[test]
@@ -229,13 +229,7 @@ fn keep_above_from_the_window_menu_is_told_to_the_program_and_lasts_through_mini
     let mut world = World::one_screen();
     let kept = said(&mut world, 7, window_protocols::client::TitleBar::keep_full);
     assert_eq!(world.ask(&kept, |client| client.above().unwrap()), Some(false));
-    // Keep Above is the line before the picture's, which is before Close.
-    world.chord(KEY_LEFTALT, KEY_SPACE);
-    for _ in 0..3 {
-        world.tap(KEY_UP);
-    }
-    world.tap(KEY_ENTER);
-    world.settle();
+    keep_above_by_the_menu(&mut world);
     assert_eq!(world.ask(&kept, |client| client.above().unwrap()), Some(true));
     let newer = world.program();
     world.show(&newer, SIZE, 8);
@@ -245,8 +239,10 @@ fn keep_above_from_the_window_menu_is_told_to_the_program_and_lasts_through_mini
     // still above.
     world.click_title(framed(SIZE).1);
     world.chord(KEY_LEFTALT, KEY_SPACE);
-    for _ in 0..5 {
-        world.tap(KEY_UP);
+    // Move, Size and Minimize: a window that fills nothing has nothing to
+    // restore.
+    for _ in 0..3 {
+        world.tap(KEY_DOWN);
     }
     world.tap(KEY_ENTER);
     world.settle();

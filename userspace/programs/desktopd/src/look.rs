@@ -15,6 +15,7 @@
 mod ground;
 mod held;
 mod marks;
+mod on_button;
 mod plate;
 mod strokes;
 mod wheel;

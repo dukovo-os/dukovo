@@ -9,14 +9,15 @@ use std::collections::HashMap;
 
 use dukui::Weight;
 use dukui::prelude::*;
-use dukui::shell::{PanelPlace, ScreenId, edge};
+use dukui::shell::{Panel, PanelPlace, ScreenId, edge};
 
 use super::center::notes::{self, NoteCommand, card};
-use super::{BAR, EDGE, over, own_picture, points};
+use super::{ABOVE, BAR, EDGE, lists, over, own_picture, points};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Watch, aside, ground, held, plate, small_cross};
 use crate::notes::{Notes, NotesCommand};
 use crate::pictures::Own;
+use crate::quick::Quick;
 
 /// How wide a banner is.
 const WIDE: f64 = 300.0;
@@ -43,6 +44,7 @@ pub(super) fn corner(width: u32, height: u32, gap: i32) -> PanelPlace {
 /// The banners while they show.
 struct Banners {
     notes: Shared<Notes>,
+    quick: Shared<Quick>,
     desk: Shared<Desk>,
     screen: ScreenId,
     replies: HashMap<u64, String>,
@@ -53,12 +55,15 @@ struct Banners {
 pub(super) fn open<T: Component>(
     screen: ScreenId,
     notes: &Shared<Notes>,
+    quick: &Shared<Quick>,
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) -> WindowId {
-    let panel = over(screen, "banners", corner(points(WIDE), 0, EDGE as i32));
+    let place = corner(points(WIDE), 0, EDGE as i32);
+    let panel = Panel { lent: true, ..over(screen, "banners", place) };
     let banners = Banners {
         notes: notes.clone(),
+        quick: quick.clone(),
         desk: desk.clone(),
         screen,
         replies: HashMap::new(),
@@ -135,7 +140,17 @@ impl Component for Banners {
         let desk = self.desk.get();
         let notes = self.notes.get();
         let high = desk.screen(self.screen).map_or(600, |screen| screen.size.height);
-        let room = (f64::from(high) - BAR) / system::accessibility().text_size();
+        // The list of the volumes has the corner, and they are over it.
+        let list = {
+            let quick = self.quick.get();
+            quick.lists_on(self.screen).then(|| lists::high(quick.volumes().len()))
+        };
+        let mut place = corner(points(WIDE), 0, EDGE as i32);
+        let mut room = (f64::from(high) - BAR) / system::accessibility().text_size();
+        if let Some(list) = list {
+            place.margin[2] += ABOVE + points(list) as i32;
+            room -= list;
+        }
         let fit = that_fit(&notes, room);
         // The newest is the last, which lies nearest the corner.
         let banners = notes.banners().iter().take(fit).rev().filter_map(|banner| {
@@ -163,10 +178,7 @@ impl Component for Banners {
             };
             Some(held(watch, framed(inside)).width(Length::Fill).key(id))
         });
-        dukui::col(banners.collect::<Vec<_>>())
-            .spacing(EDGE)
-            .width(Length::Fill)
-            .panel_place(corner(points(WIDE), 0, EDGE as i32))
+        dukui::col(banners.collect::<Vec<_>>()).spacing(EDGE).width(Length::Fill).panel_place(place)
     }
 
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Banners>) {

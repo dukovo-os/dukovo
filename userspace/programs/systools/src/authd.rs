@@ -476,6 +476,7 @@ mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
 mod desktop;
+mod ending;
 mod family;
 mod groups;
 mod guest;
@@ -1074,6 +1075,9 @@ impl Authd {
                 }
                 Request::EndScreenSession { number, forced } => {
                     (self.end_screen_session(&files, *number, *forced, peer), now)
+                }
+                Request::EndProgram { number, process } => {
+                    (self.end_program(&files, *number, *process, peer), now)
                 }
                 Request::ScreenEvents => (self.screen_events(i, &files, peer), now),
                 Request::ScreenSessions { numbers } => {

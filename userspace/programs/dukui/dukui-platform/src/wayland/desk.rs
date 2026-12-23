@@ -19,7 +19,8 @@
 //! The window server asks now and then whether the desktop runs, and is
 //! answered from the app's own wait, so that an app that hangs is found.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::fd::AsFd;
 use std::path::Path;
 
@@ -28,15 +29,16 @@ use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
-    Global, NotSent, Shell, ShellArea, ShellAreaTold, ShellKeys, ShellSurface, ShellTold,
-    ShellWindows, SurfaceTold, Wallpaper,
+    Global, NotSent, SceneTold, Shell, ShellArea, ShellAreaTold, ShellKeys, ShellPressed,
+    ShellScene, ShellSurface, ShellTold, ShellWindows, SurfaceTold, Wallpaper,
 };
 
 use super::Told;
 use super::access::not_sent;
 use super::window::refused;
 use crate::shell::{
-    Handed, Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellKey, ShellRequest, check_place,
+    Handed, Panel, PanelPlace, Pictured, SceneKind, SceneStep, Screen, ScreenId, ShellEvent,
+    ShellKey, ShellRequest, check_place,
 };
 use crate::{Claim, Event, PlatformError, PointerEvent, PointerKind, Size, WindowId, WindowState};
 
@@ -64,6 +66,38 @@ pub(super) struct Desk {
     /// How many batches of the windows were taken as events.
     listed: u64,
     did: Did,
+    /// The scene of each screen that has one.
+    scenes: BTreeMap<ScreenId, Scene>,
+}
+
+/// The scene of a screen.
+#[derive(Debug)]
+struct Scene {
+    kind: SceneKind,
+    object: ShellScene,
+    /// The windows that have a target in it.
+    windows: BTreeSet<u64>,
+}
+
+impl Scene {
+    /// Has the windows go where `step` says. One that closed meanwhile goes
+    /// nowhere.
+    fn go(&mut self, step: &SceneStep, windows: &ShellWindows) -> Result<(), NotSent> {
+        let shown = step.targets.iter().map(|target| target.window).collect();
+        for id in std::mem::replace(&mut self.windows, shown) {
+            if !self.windows.contains(&id) {
+                let _ = self.object.unset_target(id, windows);
+            }
+        }
+        for target in &step.targets {
+            let _ = self.object.set_target(*target, windows);
+        }
+        if let Some(front) = step.front {
+            let _ = self.object.set_front(front, windows);
+        }
+        self.object.set_ground(step.ground)?;
+        self.object.commit(step.duration_ms)
+    }
 }
 
 /// What the person last did that was no key or button in one of the
@@ -143,7 +177,42 @@ impl Desk {
     ) -> Result<Desk, NotSent> {
         let shell = Shell::bind(backend, &registry.id(), global)?;
         let (windows, keys, area) = (shell.windows()?, shell.keys()?, shell.area()?);
-        Ok(Desk { shell, windows, keys, area, listed: 0, did: Did::default() })
+        let (listed, did, scenes) = (0, Did::default(), BTreeMap::new());
+        Ok(Desk { shell, windows, keys, area, listed, did, scenes })
+    }
+
+    /// Moves the windows of `screen`, whose `wl_output` is `output`, as
+    /// `step` of a scene of `kind` says.
+    fn scene(
+        &mut self,
+        (screen, output): (ScreenId, &wl_output::WlOutput),
+        kind: SceneKind,
+        step: &SceneStep,
+    ) -> Result<(), NotSent> {
+        if self.scenes.get(&screen).is_some_and(|scene| scene.kind != kind) {
+            self.scenes.remove(&screen);
+        }
+        let scene = match self.scenes.entry(screen) {
+            Entry::Occupied(there) => there.into_mut(),
+            Entry::Vacant(none) => {
+                let object = self.shell.scene(&output.id(), kind)?;
+                none.insert(Scene { kind, object, windows: BTreeSet::new() })
+            }
+        };
+        scene.go(step, &self.windows)
+    }
+
+    /// What the window server said of the scenes, without those it ended.
+    fn scenes_told(&mut self) -> Vec<(ScreenId, SceneTold)> {
+        let told: Vec<(ScreenId, SceneTold)> = self
+            .scenes
+            .iter()
+            .flat_map(|(screen, scene)| scene.object.told().into_iter().map(|told| (*screen, told)))
+            .collect();
+        for (screen, _) in told.iter().filter(|(_, told)| *told != SceneTold::Arrived) {
+            self.scenes.remove(screen);
+        }
+        told
     }
 }
 
@@ -222,6 +291,21 @@ impl Told {
         Ok(())
     }
 
+    /// Has the panel `id` show `pictures`, over what is drawn there.
+    pub(super) fn set_pictures(
+        &self,
+        id: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        let windows = &self.desk()?.windows;
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let panel = window.panel().ok_or(PlatformError::Lacks("pictures on a window"))?;
+        let _turn = window.take_turn();
+        panel.show(pictures, windows).map_err(not_sent)?;
+        window.surface.commit();
+        Ok(())
+    }
+
     /// Has `panel` have the keyboard on behalf of whom `claim` says. It is
     /// the person's to give, so on behalf of any other nothing is asked.
     pub(super) fn give_keyboard(
@@ -266,25 +350,87 @@ impl Told {
 
     /// Asks the window server for `request`, for the person if `by_person`.
     pub(super) fn ask_shell(
-        &self,
+        &mut self,
         request: &ShellRequest,
         by_person: bool,
     ) -> Result<(), PlatformError> {
-        let Desk { shell, windows, area, .. } = self.desk()?;
+        self.desk()?;
         request.check(by_person)?;
+        let asked = match self.ask_scene(request)? {
+            Some(asked) => asked,
+            None => self.ask_windows(request)?,
+        };
+        match asked {
+            Ok(()) => Ok(()),
+            // A window that closed meanwhile, or a connection that ended,
+            // which the next wait finds.
+            Err(NotSent::Gone) => Ok(()),
+            Err(NotSent::TooLong | NotSent::ZeroByte | NotSent::Older) => {
+                Err(refused("the ID of an app or of its task is none that there is"))
+            }
+        }
+    }
+
+    /// Sends `request` if it is of a scene.
+    fn ask_scene(
+        &mut self,
+        request: &ShellRequest,
+    ) -> Result<Option<Result<(), NotSent>>, PlatformError> {
+        let of = match request {
+            ShellRequest::Scene(screen, ..) => Some(self.output(*screen)?.clone()),
+            _ => None,
+        };
+        let Some(desk) = &mut self.desk else { return Ok(None) };
+        Ok(match (request, of) {
+            (ShellRequest::Scene(screen, kind, step), Some(output)) => {
+                Some(desk.scene((*screen, &output), *kind, step))
+            }
+            (ShellRequest::LeaveScene(screen, duration_ms), _) => {
+                let scene = desk.scenes.get(screen);
+                Some(scene.map_or(Ok(()), |scene| scene.object.leave(*duration_ms)))
+            }
+            (ShellRequest::EndScene(screen), _) => {
+                desk.scenes.remove(screen);
+                Some(Ok(()))
+            }
+            _ => None,
+        })
+    }
+
+    /// Sends `request`, which is of the windows, the desktops or an app.
+    fn ask_windows(&self, request: &ShellRequest) -> Result<Result<(), NotSent>, PlatformError> {
+        let Desk { shell, windows, area, .. } = self.desk()?;
         let serial = self.person_serial();
-        let asked = match request {
+        let output = |screen: &ScreenId| Ok::<_, PlatformError>(self.output(*screen)?.id());
+        Ok(match request {
             ShellRequest::Activate(id) => windows.activate(*id, serial),
             ShellRequest::Minimize(id) => windows.minimize(*id),
             ShellRequest::Maximize(id, maximized) => windows.maximize(*id, *maximized),
             ShellRequest::Close(id) => windows.close(*id, serial),
             ShellRequest::MoveTo(id, screen, desktop) => {
-                windows.move_to(*id, &self.output(*screen)?.id(), *desktop)
+                windows.move_to(*id, &output(screen)?, *desktop)
             }
             ShellRequest::ShowEverywhere(id, on) => windows.show_everywhere(*id, *on),
+            ShellRequest::Peek(id, on) => windows.peek(*id, *on),
+            ShellRequest::OpenMenu(id, screen, at) => {
+                windows.open_menu(*id, &output(screen)?, *at, serial)
+            }
             ShellRequest::Clear => windows.clear(serial),
+            ShellRequest::LookThrough(screen, on) => windows.look_through(&output(screen)?, *on),
+            ShellRequest::ShowGroup(group) => windows.show_group(*group, serial),
+            ShellRequest::Arrange(screen, layout) => windows.arrange(&output(screen)?, *layout),
             ShellRequest::ShowDesktop(screen, desktop) => {
-                windows.show_desktop(&self.output(*screen)?.id(), *desktop, serial)
+                windows.show_desktop(&output(screen)?, *desktop, serial)
+            }
+            ShellRequest::AddDesktop(screen) => windows.add_desktop(&output(screen)?),
+            ShellRequest::CloseDesktop(screen, desktop) => {
+                windows.close_desktop(&output(screen)?, *desktop)
+            }
+            ShellRequest::MoveDesktop(screen, desktop, to) => {
+                windows.move_desktop(&output(screen)?, *desktop, *to)
+            }
+            ShellRequest::NameDesktop(screen, desktop, name) => {
+                windows.name_desktop(&output(screen)?, *desktop, name)
             }
             ShellRequest::Launch { token, launcher, task, folder, how } => {
                 let task = task.as_deref().unwrap_or_default();
@@ -303,19 +449,13 @@ impl Told {
                     size: (picture.size.width, picture.size.height),
                     stride: picture.stride,
                 };
-                let output = self.output(*screen)?.id();
-                shell.set_wallpaper(&output, *desktop, wallpaper, *fade_ms)
+                shell.set_wallpaper(&output(screen)?, *desktop, wallpaper, *fade_ms)
             }
-        };
-        match asked {
-            Ok(()) => Ok(()),
-            // A window that closed meanwhile, or a connection that ended,
-            // which the next wait finds.
-            Err(NotSent::Gone) => Ok(()),
-            Err(NotSent::TooLong | NotSent::ZeroByte | NotSent::Older) => {
-                Err(refused("the ID of an app or of its task is none that there is"))
+            // `ask_scene` sent them.
+            ShellRequest::Scene(..) | ShellRequest::LeaveScene(..) | ShellRequest::EndScene(_) => {
+                Ok(())
             }
-        }
+        })
     }
 
     /// Tells the app what the window server said to the desktop, and says
@@ -356,13 +496,17 @@ impl Told {
             let list = desk.windows.list();
             self.events.push_back(Event::Shell(ShellEvent::Windows(list)));
         }
+        let scenes = desk.scenes_told();
+        let scenes = scenes.into_iter().map(|(screen, told)| ShellEvent::Scene(screen, told));
+        self.events.extend(scenes.map(Event::Shell));
         let pressed = desk.keys.pressed();
         self.hear_panels();
         for key in pressed {
             self.person_did(key.serial);
             // A menu the key opens has its grab by the key's serial.
             self.pressed = Some(key.serial);
-            let key = ShellKey { kind: key.key, number: key.number, screen: key.screen };
+            let ShellPressed { key: kind, phase, number, screen, .. } = key;
+            let key = ShellKey { kind, phase, number, screen };
             self.events.push_back(Event::Shell(ShellEvent::Key(key)));
         }
     }
@@ -556,7 +700,7 @@ mod tests {
 
     #[test]
     fn what_is_asked_without_the_desktop_s_objects_is_refused() {
-        let told = Told::default();
+        let mut told = Told::default();
         let asked = told.ask_shell(&ShellRequest::Clear, true);
         assert!(matches!(asked, Err(PlatformError::Lacks(_))), "{asked:?}");
         assert_eq!(told.person_serial(), ACT, "the person has done nothing yet");

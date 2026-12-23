@@ -44,10 +44,12 @@ pub enum Own {
     Night,
     /// The dark theme's disc, half light and half dark.
     Dark,
+    /// Two windows, for what lays them side by side.
+    Layouts,
 }
 
 impl Own {
-    const ALL: [Own; 15] = [
+    const ALL: [Own; 16] = [
         Own::Orb,
         Own::OrbLit,
         Own::OrbSmall,
@@ -63,6 +65,7 @@ impl Own {
         Own::Quiet,
         Own::Night,
         Own::Dark,
+        Own::Layouts,
     ];
 
     fn drawing(self) -> &'static [u8] {
@@ -81,6 +84,7 @@ impl Own {
             Own::Quiet => include_bytes!("../icons/quiet.svg"),
             Own::Night => include_bytes!("../icons/night.svg"),
             Own::Dark => include_bytes!("../icons/dark.svg"),
+            Own::Layouts => include_bytes!("../icons/layouts.svg"),
         }
     }
 

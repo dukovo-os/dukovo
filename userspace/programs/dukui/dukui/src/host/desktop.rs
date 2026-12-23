@@ -194,6 +194,19 @@ impl WindowHost {
         }
     }
 
+    /// Has a panel that a press lent the keyboard give it back, once the
+    /// buttons are up and nothing that the press opened takes input. One
+    /// with a field that is typed in keeps it.
+    pub(super) fn return_lent_keyboard<P: Platform>(&mut self, app: &mut Common<P>) {
+        let busy = self.pointer.holds_press()
+            || self.surfaces.takes_input()
+            || self.focus_back.is_some()
+            || self.tree.needs_layout();
+        if !busy && self.pointer.returns_keyboard() && self.tree.focused_text_input().is_none() {
+            self.leave_keyboard(app);
+        }
+    }
+
     /// Whether the keys that are pressed may go to the window: a panel may
     /// show without the keyboard, and has it only when it was given it.
     pub(super) fn may_have_keyboard(&self) -> bool {

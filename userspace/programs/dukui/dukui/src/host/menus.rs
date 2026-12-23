@@ -222,9 +222,10 @@ impl WindowHost {
                     let extra = self.resolve(app, view, origin, handled, extra);
                     out.extend(extra.into_iter().filter(|spec| !repeats(spec, &own)));
                 }
-                Spec::Submenu { label, items } => {
+                Spec::Submenu { label, mark, items } => {
                     let items = tidy(self.resolve(app, view, origin, handled, items));
-                    out.push(Spec::Submenu { label: label.clone(), items: Rc::new(items) });
+                    let (label, items) = (label.clone(), Rc::new(items));
+                    out.push(Spec::Submenu { label, mark: mark.clone(), items });
                 }
                 Spec::Command { act, label, check, keys, state: None } if !origin.is_empty() => {
                     let state = app.runtime.act_state(self.root, view, origin, act);
@@ -392,6 +393,7 @@ fn group_items(group: Group, handled: &[Handled]) -> Vec<Spec> {
                 out.push(Spec::Separator);
                 out.push(Spec::Submenu {
                     label: Text::message("dukui-menu-find"),
+                    mark: None,
                     items: Rc::new(find),
                 });
             }

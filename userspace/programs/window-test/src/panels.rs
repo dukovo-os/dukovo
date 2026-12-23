@@ -18,11 +18,12 @@ use wayland_client::{Proxy, delegate_noop};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use window_protocols::client::{
-    Accessible, FrameClock, Shell, ShellArea, ShellSurface, ShellTold, Wallpaper, request,
+    Accessible, FrameClock, Shell, ShellArea, ShellSurface, ShellTold, ShellWindows, Wallpaper,
+    request,
 };
 use window_protocols::shell::{MANAGER, manager};
 
-pub use window_protocols::client::{Lies, SurfaceTold as PanelTold};
+pub use window_protocols::client::{Lies, PictureOf, Pictured, SurfaceTold as PanelTold};
 pub use window_protocols::shell::{Backdrop, Keyboard, Layer};
 
 use crate::{Area, Client, Outcome, Role, Told};
@@ -75,9 +76,11 @@ impl Paper {
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
     /// The manager's object.
-    desk: Option<Shell>,
+    pub(crate) desk: Option<Arc<Shell>>,
     /// The panels, by their numbers.
     panels: Vec<Panel>,
+    /// What it is told of the windows, once it asked.
+    windows: Option<ShellWindows>,
 }
 
 /// A panel.
@@ -130,9 +133,20 @@ impl Client {
                 return Err("the window server offers no dukovo_shell_manager_v1".to_owned());
             };
             let desk = Shell::bind(&self.connection.backend(), &registry.id(), global)?;
-            self.desk.desk = Some(desk);
+            self.desk.desk = Some(Arc::new(desk));
         }
         self.caught_up()
+    }
+
+    /// desktopd's manager, which is bound if it was not: what the test
+    /// makes of it is the same desktopd's as the panels are.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::be_the_desktop`].
+    pub fn desktop(&mut self) -> Outcome<&Shell> {
+        self.be_the_desktop()?;
+        self.desk()
     }
 
     /// Takes the notification area from the window server, until what this
@@ -166,7 +180,7 @@ impl Client {
 
     /// desktopd's manager, once it is bound.
     fn desk(&self) -> Outcome<&Shell> {
-        self.desk.desk.as_ref().ok_or_else(|| "the desktop's manager is not bound".into())
+        self.desk.desk.as_deref().ok_or_else(|| "the desktop's manager is not bound".into())
     }
 
     /// The object of the screen at place `screen`.
@@ -273,6 +287,35 @@ impl Client {
         let surface = self.panel(number)?.surface.clone();
         self.ask_about(&surface)?;
         surface.commit();
+        self.sent()
+    }
+
+    /// The number of each window there is, in the order the window server
+    /// has them.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn windows_there(&mut self) -> Outcome<Vec<u64>> {
+        self.be_the_desktop()?;
+        if self.desk.windows.is_none() {
+            self.desk.windows = Some(self.desk()?.windows()?);
+        }
+        self.caught_up()?;
+        let list = self.desk.windows.as_ref().map_or_default(ShellWindows::list);
+        Ok(list.windows.iter().map(|window| window.id).collect())
+    }
+
+    /// Has the panel `number` show `pictures`, and no others, from its next
+    /// commit. One of a window that is gone is left out.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such panel, or the window server is gone.
+    pub fn picture_panel(&mut self, number: usize, pictures: &[Pictured]) -> Outcome {
+        self.windows_there()?;
+        let windows = self.desk.windows.as_ref().ok_or("the windows were not asked for")?;
+        self.panel_object(number)?.show(pictures, windows)?;
         self.sent()
     }
 

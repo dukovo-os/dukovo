@@ -75,10 +75,11 @@ pub(super) fn refused_behind(vm: &mut Vm, alice: u64, request: &str) -> Result<(
         asking(request),
         asking("switch")
     ))?;
-    vm.expect("sessiond: the screens show the people")?;
+    // The people, who showed before alice came in too, are not told again.
+    vm.expect(&format!("sessiond: session {alice} is locked"))?;
     vm.expect("alice: behind no only the person in front may ask that")?;
     vm.press(&["ret"])?;
-    vm.expect("sessiond: the screens show the panel of alice")?;
+    vm.expect(&format!("sessiond: the screens show the lock of session {alice}"))?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     vm.expect(&format!("sessiond: session {alice} is in front"))
 }

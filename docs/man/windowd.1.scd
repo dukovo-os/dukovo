@@ -95,6 +95,9 @@ windowd offers these Wayland globals:
 |  *dukovo_title_bar_manager_v1*
 :  A part of the window's title bar for the program to draw (*TITLE
    BARS*).
+|  *dukovo_taskbar_v1*
+:  What a window's button on the taskbar says beside its icon: how far
+   something is, how much waits, and that the window wants the person.
 |  *zwp_input_timestamps_manager_v1*
 :  The time of each key and pointer event to the nanosecond (*KEYBOARD
    AND POINTER*).
@@ -157,8 +160,9 @@ and again when somebody can (the _suspended_ state of *xdg_toplevel*,
 which programs of version 6 of *xdg_wm_base* are told). Nobody can
 while the window is minimized, is on a desktop no screen shows, is
 hidden on every screen it is on by the windows in front of it, alone
-or together, or the desktop is not in front of the consoles. A window
-hides what is under it where it is not see-through: its frame, and
+or together, or the desktop is not in front of the consoles, unless a
+view of the desktop's shows it all the same (*THE DESKTOP'S SHELL*). A
+window hides what is under it where it is not see-through: its frame, and
 its surface where the program gave an opaque region or drew pixels
 with no alpha channel. A program draws nothing for a window nobody can
 see, which saves the machine the work of frames no one looks at.
@@ -480,9 +484,10 @@ keeps the design's highlights and shades in the new color and the
 title readable on its bar (ADR 0872). The high contrast scheme takes no
 window color. The frame of an elevated program's window never takes
 it, and has other colors of its own while the window color is near
-its usual ones (ADR 0875); in the list of windows and in the list
-after a snap such a window has the shield in its icon's place and the
-word ADMINISTRATOR at its row's end.
+its usual ones (ADR 0875); in the list of windows such a
+window has the shield in its icon's place and the word ADMINISTRATOR at
+its row's end, and its tile after a snap has the shield and the word
+under the picture's place.
 
 A person may have all of it larger (*look.size*, ADR 0888): windowd
 takes every length of the theme and the size of every text in it a
@@ -581,6 +586,64 @@ whether the screen showed the program's own memory (*zero_copy*). A
 commit that never showed, as one that the next took the place of, is
 told as discarded.
 
+# THE WINDOW'S MENU
+
+The menu of a window is one and the same wherever it is opened from: the
+right button on the title bar, *Alt+Space*, the window's own program
+(*xdg_toplevel.show_window_menu*), and *desktopd*(8) for a button of the
+taskbar, which names the place on the screen and an input of the
+person's. It shows whole on the screen, over the taskbar if its place is
+there, solid in every look, and has the keyboard. *desktop*(1) says what
+its lines do. A line that cannot be done now is dimmed:
+
+- *Restore* for a window that is neither minimized nor fills anything.
+- *Move* and *Size* for a window that fills a zone or its screen, and for
+  one that does not show; *Size* also for one of a fixed size.
+- *Minimize* and *Maximize* for a minimized one, *Maximize* also for one
+  that is maximized or full screen.
+- *Put it in a layout* for one that is full screen or does not show.
+- *Move to desktop* for one that is on all desktops, and there the line
+  of the desktop it is on, which has a dot.
+- *Hide contents in previews* for one whose program hides it itself, where
+  it is also checked, and for one with no application ID.
+
+*Put it in a layout*, *Move to desktop* and *Move to screen*, which only
+shows with two screens or more, open a menu of their own beside the line,
+at the right, or at the left where the right has no room. It opens once the
+pointer has rested on the line for 200 milliseconds, and at once by a press,
+*Right* or *Enter*. *Left* and *Esc* close it, and so does the pointer
+resting on another line. *Up*, *Down*, *Home* and *End* go through the lines,
+and a letter to the next line that begins with it. Among the layouts the
+arrows go from zone to zone, and *Esc* alone goes back. A screen is named
+by its maker and model, with its connector's name if two are alike, or by
+that name if it does not say them.
+
+# A WINDOW THAT DOES NOT ANSWER
+
+windowd asks a program whether it is there (*xdg_wm_base.ping*) when the
+person turns to a window of its: gives it the keyboard, presses it or
+closes it. It asks nobody else, and a program one question at a time.
+
+A program that has not answered within 5 seconds is stuck. The title of
+each of its windows is followed by *(not answering)*, in the list of
+windows and to the screen reader too, their contents are darker by a
+quarter, and *desktopd*(8) is told so with the state *stuck*. All of it
+ends with the answer.
+
+When the person closes a window of a stuck program, windowd shows a box
+over it that says for how long the program has not answered. *Wait*, which
+has the keyboard first, and *Esc* close the box. *End it* ends the program,
+and what was not saved in it is lost. A press beside the box does nothing.
+If the program answers while the box shows, the box goes and the window is
+asked to close as any other.
+
+In a screen session *authd*(8) ends the program, asked by *sessiond*(8)
+with the process that the kernel says made the connection. In a desktop
+without them windowd ends that process itself, if it is of its own account.
+When a program could not be ended, a notification says so where windowd
+knows it, and the log says why. The box of an elevated program's window has
+*Wait* alone: such a program is ended from a terminal.
+
 # FULL SCREEN
 
 A program asks for its window to fill a screen
@@ -609,8 +672,12 @@ Through _dukovo_title_bar_v1_ version 3 (ADR 1055), each from the
 window's next commit:
 
 A window can be kept above the others: its program asks, or the person
-chooses Keep Above in the window's menu, which any window has. It lies
-above ordinary windows and below windowd's menus, cards and banners,
+chooses *Keep on top* in the window's menu, which any window has. It lies
+above ordinary windows, below the panels of the layer _top_, windowd's
+menus, cards and banners, and below a window that fills the screen, unless
+the person turns to it after that one. Its title bar shows a red pin at the
+left of the buttons, with the tip *Kept on top*, and a press on the pin ends
+it. It
 keeps that across minimizing, and is not given the keyboard for it: one
 that is kept above when it first shows leaves the keyboard with the
 window that has it, unless that one is kept above too or the new window
@@ -746,8 +813,11 @@ the person's eyes alone: the color filter, the tint, the magnifier, the
 box around what the screen reader reads, and the pointer unless
 *picture_pointer* is set (*windowd.json*(5)). A window whose program says
 that its contents are private (*KEPT ABOVE, SHAPE AND HINTS*) and an
-elevated one are a plain plate with an icon in it. A private window's own
-menu takes it with its contents; an elevated window has no such line. No
+elevated one are a plain plate with an icon in it, wherever a view of the
+desktop's has them. The small picture of an elevated window, as in its
+preview, is left empty, and so is that of a desktop it is on. A private
+window's own menu takes it with its contents; an elevated window has no
+such line. No
 picture is taken while the session is locked, at the sign-in screen or
 while a card shows (*CARDS*).
 
@@ -908,6 +978,28 @@ keys (*desktop*(1), *KEYS*) go to the program that has the keyboard. The
 Super that waited for the answer shows the list then. One that has not
 answered within 5 seconds is killed and started again.
 
+*The keys of its views.* *Super+W*, *Super+Shift+W* and *Super+Tab* go to
+desktopd. While it hangs *Super+W* shows windowd's list of windows, and the
+other two do nothing. *Super+Space* held for 300 milliseconds has every
+window show as an outline until either key is let go or another is pressed.
+A window that fills its screen and has locked the pointer to itself, as a
+game does, keeps all of these from acting, and every swipe of three or four
+fingers (*TOUCHPADS*): they reach nobody.
+
+*A switch between windows.* *Alt+Tab*, and *Alt* with the key above Tab for
+the windows of the app worked in, choose a window as they are pressed: the
+one used before the present one, or with Shift the one used longest ago, of
+those that show on every screen and then the minimized ones. Alt let go
+within 150 milliseconds shows that window, and nothing else is seen. After
+that, or as the key is pressed again, desktopd is asked for its panel, and
+every key is the panel's until Alt is let go. windowd holds the keys until
+the panel has the keyboard, 64 presses and releases at the most, and counts
+the steps itself: Alt let go before then shows the window they came to. A
+session that is locked or not in front, or a press that gives the keyboard
+to something else, ends the switch with nothing chosen. When desktopd ends
+or does not answer within a second, windowd's own list goes on at the same
+choice. A desktop without desktopd shows that list at the first press.
+
 *The panels.* The taskbar, the Super menu and the desktop's other panels
 are surfaces of desktopd's (ADR 1202). From the front, a screen shows windowd's own cards,
 prompts and notifications; the panels of the layer *top*; a window that
@@ -956,6 +1048,25 @@ enlarges a part of it. It shows on the first screen when there is no such
 panel on any: with no desktopd, one that hangs, or a taskbar that is hidden.
 So a screen never has both, and no client acts without a mark.
 
+*The desktop's views*: desktopd may have the windows of a screen anywhere on
+it and at any size, as to show all of them side by side. It says where each
+goes, how much of it shows, and how bright what lies behind them is, and
+windowd takes them there within a second at the most, and back. A window
+that desktopd gives no place fades out, and one that is minimized shows if
+it has one. Meanwhile the pointer, the wheel and touches reach none of the
+screen's windows, their popups are done, and the keys go where they went.
+windowd shows the windows in their own places at once when the session is
+locked or not in front, the screen goes, or desktopd ends or does not
+answer for a second. Fingers on a touchpad may have a view follow them
+(*TOUCHPADS*), and one that they take back is over. Where three frames in a
+row come late, windows move as plates for the next 10 minutes: rectangles in
+the color of their frames, with their titles. At rest they show whole.
+
+desktopd may also have one window seen in its place, in front and minimized
+or not, or all windows of a screen seen through: the others show as
+outlines, over 120 milliseconds. That gives no window the keyboard and
+changes nothing about any, and is over with desktopd.
+
 *What desktopd is told of the windows*: of each that is no dialog and no
 utility window its title and its application ID, both without control
 characters and cut to 1024 and 256 bytes, how and where it is, and which
@@ -970,7 +1081,9 @@ follows the launchers of the person's bundles as *bundled*(8) lists them.
 *What desktopd asks for* is held to the person. Raising a window, closing
 one and closing all of an app's each need the serial of a key or button
 event that desktopd was sent within the last second, and a serial serves
-once. A start of an app without one is done, and the app's first window
+once. Going to another desktop needs one as well, or a step of the wheel
+over a panel of desktopd's within the last second, which lets that once and
+nothing else. A start of an app without one is done, and the app's first window
 opens behind the others; with one it opens in front, unless the person
 pressed something in another program since. The list of what AI clients do
 now opens, as with Super+A, for such an event alone. No app is started while the
@@ -1037,7 +1150,8 @@ no more.
 *Swipes.* Three or more fingers that move more than 8 millimeters, within
 30 degrees of an axis, swipe. A swipe is armed after 25 millimeters and
 acts when the fingers lift, or at once above 150 millimeters a second.
-Coming back under 20 millimeters cancels it.
+Coming back under 20 millimeters cancels it. In a desktop without
+*desktopd*(8), and while it does not answer:
 
 - Three fingers right or left choose a window as Alt+Tab does, right
   the next: the list shows when the swipe is armed, each further 25
@@ -1051,6 +1165,29 @@ Coming back under 20 millimeters cancels it.
 - A tap of four fingers opens the center with the notifications and puts
   it away, as Super+N does, where *desktopd*(8) takes the desktop's keys,
   and else does nothing. Four fingers up do nothing.
+
+While desktopd takes the desktop's keys (*THE DESKTOP'S SHELL*), what a
+swipe is for is settled as it begins, and what it moves follows the fingers
+one to one, from the first 8 millimeters on until 42. Fingers that lift past
+half of that way finish it, and so does a flick, at 100 millimeters a second
+or more. Others take it back, and so do one more finger that lands and a
+button.
+
+- Three fingers up open the view of every window side by side, and three
+  down close it.
+- Three fingers down with no view open clear the desk as *Super+D* does, as
+  they lift. Three up then bring the windows back, and open nothing.
+- Three fingers right or left hold the switch between windows as Alt+Tab
+  does, right the next: each further 25 millimeters steps it, lifting shows
+  the chosen window, and coming back changes nothing.
+- Four fingers up open the overview of the desktops, and four down close
+  it.
+- Four fingers left go to the next desktop, and right to the one before. At
+  an end of the row the desktop gives by 6 percent of its screen at the most
+  and comes back.
+
+Where the person wants less motion nothing follows the fingers, and what
+the swipe is for is done as they lift.
 
 *Palms.* A touch the pad calls a palm is never a finger. A touch that
 lands in the 6 percent at either edge (10 with *strict*) and does not
@@ -1197,8 +1334,9 @@ a time.
 
 windowd keeps where each named window was: its screen, the place and
 the size of its frame, and whether it was maximized or snapped and to
-what. A window that shows with a name windowd knows is asked for that
-size in its first configure and shows there, on the desktop that
+what, and its group (*desktop*(1), *SNAPPING*), and whether the person
+keeps it on top and shows it on all desktops. A window that shows with a
+name windowd knows is asked for that size in its first configure and shows there, on the desktop that
 shows, and never minimized. If its screen is not there it shows on the
 screen the pointer is on, and goes to its own when that is back.
 
@@ -1210,7 +1348,8 @@ The file also holds what a window server needs that is started again
 in its desktop (ADR 0848): for each named window its desktop, whether
 it was minimized and whether it was open; for each screen how many
 desktops its row has and which showed; and for each desktop where its
-snapped windows' zones meet. Such a window server has the rows and
+snapped windows' zones meet, the columns of a
+layout of thirds among them. Such a window server has the rows and
 the zones as they were, and for 30 seconds from its start it awaits
 the windows that were open. One of them that shows within that time
 is put back on its desktop, minimized if it was; it is given the
@@ -1279,8 +1418,8 @@ the layout types is dropped.
 A panel of the desktop's (*THE DESKTOP'S SHELL*) is a window to the
 reader, by the name *desktopd* gave it.
 
-windowd's own lists, the window menu and the notifications are read
-as a window's, and what it does to the window with the keyboard is
+windowd's own lists, the window's menu and the menus of desktops and
+screens beside it, and the notifications are read as a window's, and what it does to the window with the keyboard is
 said in a word. A card (*CARDS*) is said as it appears, who asks first,
 and read part by part once Super+A sent the keyboard to it. The name of
 an AI client is said as it begins to act. Around the thing the reader is on windowd draws the

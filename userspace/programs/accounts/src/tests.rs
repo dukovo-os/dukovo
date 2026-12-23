@@ -1911,6 +1911,10 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::EndScreenSession { number: 412, forced: true },
             b"end-screen-session\x00412\0forced\0".to_vec(),
         ),
+        (
+            Request::EndProgram { number: 412, process: 803 },
+            b"end-program\x00412\x00803\0".to_vec(),
+        ),
         (Request::ScreenEvents, b"screen-events\0".to_vec()),
         (
             Request::ScreenSessions { numbers: vec![412, 530] },
@@ -1929,6 +1933,9 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
         b"screen-new-password\0\0new pw\0".as_slice(),
         b"screen-ready\0-1\0",
         b"end-screen-session\x00412\0maybe\0",
+        b"end-program\x00412\0",
+        b"end-program\x00412\0-803\0",
+        b"end-program\x00412\x00803\0now\0",
         b"screen-sessions\x00412,,x\0",
     ] {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");

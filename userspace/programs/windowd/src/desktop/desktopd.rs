@@ -18,14 +18,15 @@ use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::utils::SERIAL_COUNTER;
 use sysapi::time::monotonic_ns;
 use sysapi::{net, process};
-use window_protocols::shell::Key;
+use window_protocols::shell::{Key, Phase};
 
+use super::driving::is_view;
 use super::{Desktop, own_notice};
 use crate::clients::Serves;
 use crate::desktop_program::{HUNG_NS, STARTS_WITHIN_NS};
-use crate::keys::Ask;
 use crate::link::Link;
 use crate::screen_link::{Says, ScreenLink};
+use crate::shell_protocol::keys::Own;
 use crate::shell_protocol::launch::Start;
 use crate::shell_protocol::windows;
 
@@ -44,7 +45,7 @@ where
 {
     /// The screen a key is for: the one with the window the person works
     /// in, or with the pointer.
-    fn key_screen(&self) -> Option<&Output> {
+    pub(super) fn key_screen(&self) -> Option<&Output> {
         let windows = &self.shell.windows;
         let works_on = self.shell.active().and_then(|window| windows.main_screen(window));
         let pointed = || windows.space.output_under(self.shell.pointer_at()).next();
@@ -61,23 +62,28 @@ where
     }
 
     /// Sends desktopd the `key` pressed at `now_ns`, with its number, for
-    /// its object `output` of a screen. A popup of a program's and an offer
-    /// of windowd's are done, as for a key of the window manager's.
+    /// its object `output` of a screen. `own` is what windowd does if
+    /// desktopd does not read it. A popup of a program's and an offer of
+    /// windowd's are done, as for a key of the window manager's.
     pub(super) fn send_key(
         &mut self,
-        (key, number): (Key, u32),
+        (key, number): (Key, i32),
+        own: Option<Own>,
         output: Option<ObjectId>,
         now_ns: u64,
     ) {
         let Some((output, program)) = output.zip(self.shell.desktopd.program().cloned()) else {
             return;
         };
+        self.finish_switch();
+        if is_view(key) {
+            self.shell.end_taken_back();
+        }
         self.shell.end_popups(None);
         self.manager.put_away_offer(&mut self.shell);
         let serial = SERIAL_COUNTER.next_serial().into();
         self.shell.clipboard.inputs.sent(&program, serial, true, monotonic_ns());
-        let own = (key == Key::Menu).then_some(Ask::List);
-        self.shell.desktopd.send_key((key, number), (serial, output), own, now_ns);
+        self.shell.desktopd.send_key((key, Phase::Pressed, number), (serial, output), own, now_ns);
         self.shell.hold_keys(now_ns);
     }
 
@@ -92,14 +98,18 @@ where
     /// Does what is due at `now_ns` of desktopd: the key it did not read
     /// in time, and what it is told once for each frame.
     pub(super) fn desktop_step(&mut self, now_ns: u64) {
+        self.drives_step(now_ns);
         let own = self.shell.desktopd.take_own_key(now_ns);
+        let does = own.is_some();
         // A screen that was locked or left meanwhile shows no list.
-        if let Some(ask) = own.filter(|_| !self.locked && self.screens.front()) {
-            self.ask(ask, self.shell.pointer_at());
+        match own.filter(|_| !self.locked && self.screens.front()) {
+            Some(Own::Ask(ask)) => self.ask(ask, self.shell.pointer_at()),
+            Some(Own::Show(window)) => self.show_switched(&window),
+            None => {}
         }
         let framed = self.screens.due(now_ns).is_some_and(|due| due <= now_ns)
             && self.shell.desktopd.windows.framed();
-        if self.area_step(now_ns) || own.is_some() || framed {
+        if self.area_step(now_ns) || does || framed {
             self.settle();
         }
     }
@@ -174,7 +184,7 @@ where
         self.super_alone = false;
         self.ctrl_tap.spoil();
         let output = self.desktop_takes_keys(now_ns);
-        self.send_key((Key::Center, 0), output, now_ns);
+        self.send_key((Key::Center, 0), None, output, now_ns);
         self.settle();
     }
 

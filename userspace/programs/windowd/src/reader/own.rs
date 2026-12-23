@@ -17,13 +17,16 @@ use std::borrow::Cow;
 use display::loan::Asked;
 use reading::tree::{Node, Role, State, Update};
 use smithay::utils::{Logical, Rectangle};
+use window_frame::menu::Check;
 use window_frame::panel::Mark;
 
 use crate::banners::Banners;
 use crate::cards::{Id, Reads, Sheet, What};
 use crate::consent::{Consents, HEADING, Status};
 use crate::manager::{Showing, window_of};
+use crate::offers::Offers;
 use crate::panel::{Panel, Row};
+use crate::stuck;
 use crate::windows::{Framed, Windows, elevated};
 
 use super::zone_name;
@@ -223,13 +226,12 @@ impl Own {
         // The window of each row from the row `first` on.
         let (panel, role, name, listed, first): (&Panel, Role, String, &[_], usize) = match showing
         {
-            Showing::Menu(panel) => (panel, Role::Menu, "Window menu".to_owned(), &[], 0),
+            Showing::Menu(panel, name) => (panel, Role::Menu, name.to_owned(), &[], 0),
             Showing::List(panel, listed, first) => {
                 (panel, Role::List, "Windows".to_owned(), listed, first)
             }
-            Showing::Offer(panel, listed, zone) => {
-                (panel, Role::List, format!("Windows for the {}", zone_name(zone)), listed, 0)
-            }
+            Showing::Offer(offers) => return self.offer(offers, windows),
+            Showing::Stuck(sheet) => return self.stuck(sheet),
             Showing::SignOut(panel) => (panel, Role::Dialog, SIGN_OUT.to_owned(), &[], 0),
             Showing::Clients(panel) => (panel, Role::Dialog, HEADING.to_owned(), &[], 0),
         };
@@ -239,6 +241,11 @@ impl Own {
             let (words, key, mark, off) = match row {
                 Row::Line { words, key, mark, off } => {
                     (Cow::Borrowed(words.as_str()), *key, *mark, *off)
+                }
+                Row::Choice { words, key, check, off, .. } => {
+                    // A dot is on the one that is so, as a tick is.
+                    let mark = if *check == Check::None { Mark::None } else { Mark::Tick };
+                    (Cow::Borrowed(words.as_str()), *key, mark, *off)
                 }
                 Row::Says(words) => (Cow::Borrowed(words.as_str()), "", Mark::None, false),
                 Row::Client { name, doing } => {
@@ -254,6 +261,9 @@ impl Own {
             }
             if mark == Mark::Tick {
                 states.push(State::Checked);
+            }
+            if matches!(row, Row::Choice { opens: true, .. }) {
+                states.push(State::Collapsed);
             }
             let window = window_of(listed, first, place);
             let framed = window.and_then(|window| windows.framed(window));
@@ -283,6 +293,54 @@ impl Own {
             }
         }
         self.nodes.push(Node { at: at(panel.area()), ..node(PANEL, role, &name, children) });
+    }
+
+    /// Adds the box over a window whose program does not answer, with the
+    /// keys on the button that has them.
+    fn stuck(&mut self, sheet: &stuck::Sheet) {
+        let reads = sheet.reads();
+        self.nodes.push(node(ROWS, Role::Label, reads.what, Vec::new()));
+        let mut children = vec![ROWS];
+        self.focus = PANEL;
+        for (id, button) in (ROWS + 1..).zip(&reads.buttons) {
+            let shown = node(id, Role::Button, button.words, Vec::new());
+            self.nodes.push(Node { at: at(button.area), ..shown });
+            children.push(id);
+            if button.keyed {
+                self.focus = id;
+            }
+        }
+        let sheet_node = node(PANEL, Role::AlertDialog, &reads.title, children);
+        self.nodes.push(Node { at: at(sheet.area()), ..sheet_node });
+    }
+
+    /// Adds the windows that are offered for the zone the keys are in,
+    /// with the keys on the chosen one.
+    fn offer(&mut self, offers: &Offers, windows: &Windows) {
+        let Some((zone, offered)) = offers.read() else { return };
+        let mut children = Vec::new();
+        self.focus = PANEL;
+        for (id, (window, title, area, chosen)) in (ROWS..).zip(offered) {
+            let mut states = Vec::new();
+            if windows.framed(window).is_some_and(Framed::minimized) {
+                states.push(State::Minimized);
+            }
+            if elevated(window) {
+                states.push(State::Elevated);
+            }
+            self.nodes.push(Node {
+                states,
+                at: at(area),
+                ..node(id, Role::Item, title, Vec::new())
+            });
+            children.push(id);
+            if chosen {
+                self.focus = id;
+            }
+        }
+        let name = format!("Windows for the {}", zone_name(zone));
+        let list = node(PANEL, Role::List, &name, children);
+        self.nodes.push(Node { at: at(offers.over_area()), ..list });
     }
 
     /// Whether a thing of windowd's own has the keys.
@@ -334,7 +392,6 @@ mod tests {
     use super::*;
     use crate::look::Dress;
     use crate::notices::Notice;
-    use crate::windows::zones::{Side, Zone};
 
     fn screen() -> (Rectangle<i32, Logical>, Zoom) {
         (Rectangle::new((0, 0).into(), (1024, 768).into()), Zoom::ONE)
@@ -373,17 +430,17 @@ mod tests {
         let dress = Dress::default();
         let (banners, windows) = (Banners::default(), Windows::default());
         let mut panel = menu();
-        let own = Own::of(Some(Showing::Menu(&panel)), &banners, &windows);
+        let own = Own::of(Some(Showing::Menu(&panel, "Window menu")), &banners, &windows);
         assert!(own.has_keys());
         assert_eq!(said(&own), "Window menu, menu");
         panel.step(&dress, false);
-        let own = Own::of(Some(Showing::Menu(&panel)), &banners, &windows);
+        let own = Own::of(Some(Showing::Menu(&panel, "Window menu")), &banners, &windows);
         assert_eq!(said(&own), "Move, 2 of 4");
         panel.step(&dress, false);
-        let own = Own::of(Some(Showing::Menu(&panel)), &banners, &windows);
+        let own = Own::of(Some(Showing::Menu(&panel, "Window menu")), &banners, &windows);
         assert_eq!(said(&own), "Full title bar for this app, 3 of 4, checked");
         panel.step(&dress, false);
-        let own = Own::of(Some(Showing::Menu(&panel)), &banners, &windows);
+        let own = Own::of(Some(Showing::Menu(&panel, "Window menu")), &banners, &windows);
         assert_eq!(said(&own), "Close, 4 of 4, Alt+F4");
         // A row that is off is there, and says so.
         let mut tree = Tree::default();
@@ -393,20 +450,6 @@ mod tests {
         let area = panel.area();
         let close = tree.node(ROWS + 5).unwrap().at.unwrap();
         assert!(close[0] >= area.loc.x && close[1] > area.loc.y);
-    }
-
-    #[test]
-    fn the_windows_offered_for_a_zone_are_a_list_named_for_it() {
-        let rows = vec![Row::Line { words: String::new(), key: "", mark: Mark::Icon, off: false }];
-        let panel = Panel::in_the_middle(&Dress::default(), 480, rows, Some(0), screen());
-        let zone = Zone::Half(Side::Left);
-        let showing = Showing::Offer(&panel, &[], zone);
-        let own = Own::of(Some(showing), &Banners::default(), &Windows::default());
-        let update = own.update();
-        let list = update.nodes.iter().find(|node| node.id == PANEL).unwrap();
-        assert_eq!((list.role, list.name.as_str()), (Role::List, "Windows for the left half"));
-        // A window with no title is the list's "Window".
-        assert_eq!(said(&own), "Window, 1 of 1");
     }
 
     #[test]

@@ -17,6 +17,8 @@
 //! of the AI clients, and [`launch`] has apps started. What a person has to
 //! have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
+//! [`scenes`] has the windows of a screen elsewhere for a view of the
+//! desktop's.
 //!
 //! **When desktopd is gone or hangs,** windowd goes on: it keeps the
 //! pictures, forgets the panels, shows the notifications and the mark
@@ -34,6 +36,7 @@ use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{MANAGER, SAID_MOST, Shot, manager, session};
@@ -46,9 +49,10 @@ use crate::starts::MINUTE_NS;
 
 pub mod area;
 pub mod belongs;
-mod cleared;
+pub mod cleared;
 pub mod keys;
 pub mod launch;
+pub mod scenes;
 mod serials;
 pub mod started;
 pub mod surfaces;
@@ -147,8 +151,8 @@ pub struct Desktopd {
     pub launches: launch::Launches,
     /// What windows are told apart by.
     pub owners: belongs::Owners,
-    /// What clearing the desk minimized, until it is put back.
-    cleared: Option<cleared::Cleared>,
+    /// Its views, which have windows elsewhere than in their places.
+    scenes: scenes::Made,
 }
 
 /// Sends the event `opcode` of `object` with `args`. An object whose
@@ -182,7 +186,7 @@ impl Desktopd {
             area: area::Area::default(),
             launches: launch::Launches::default(),
             owners: belongs::Owners::default(),
-            cleared: None,
+            scenes: scenes::Made::default(),
         }
     }
 
@@ -306,6 +310,7 @@ impl Desktopd {
         self.alive.asked_ns = None;
         self.keys.lost();
         self.area.lost();
+        self.scenes.lost();
         self.launches.let_go();
     }
 }
@@ -320,6 +325,23 @@ impl Shell {
         program
             .as_ref()
             .is_some_and(|program| spent.take(inputs, program, serial, what, monotonic_ns()))
+    }
+
+    /// The person turned the wheel, or scrolled, over `surface`: noted where
+    /// that is the desktop's, which alone has a use for it.
+    pub fn scrolled_over(&mut self, surface: Option<&WlSurface>) {
+        let its = surface.filter(|surface| self.desktopd.is_its(&surface.id()));
+        if let Some(program) = self.desktopd.program.as_ref().filter(|_| its.is_some()) {
+            self.clipboard.inputs.scrolled(program, monotonic_ns());
+        }
+    }
+
+    /// Whether they did so in the last second, for a step that has led to nothing yet. It is spent
+    /// with the answer.
+    pub fn person_scrolled(&mut self) -> bool {
+        let inputs = &mut self.clipboard.inputs;
+        let program = self.desktopd.program.as_ref();
+        program.is_some_and(|program| inputs.take_scroll(program, monotonic_ns()))
     }
 }
 
@@ -394,6 +416,15 @@ impl ObjectData<Shell> for Offer {
             }
             (manager::GET_AREA, Some(Argument::NewId(object))) => {
                 area::get(shell, object).map(Some)
+            }
+            (manager::GET_SCENE, Some(Argument::NewId(object))) => {
+                let (Some(Argument::Object(output)), Some(Argument::Uint(kind))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                let screen = screen_of(handle, &output);
+                scenes::get(shell, object, screen, kind).map(Some)
             }
             (manager::SET_WALLPAPER, Some(Argument::Object(output))) => {
                 let (desktop, file) = (args.next(), args.next());

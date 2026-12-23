@@ -7,17 +7,21 @@
 use display_pattern::pattern;
 use input::abi::{
     BTN_LEFT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_UP,
+    KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use window_frame::letters::Fixed;
-use window_frame::panel::{Entry, Mark};
+use window_frame::picker::{self, Menu, Numbers, Part, Placed};
+use window_frame::tiles::{self, Face, Grid};
 use window_frame::{Bar, Button, Canvas, Layout, Rect, Shape, Theme};
 use window_test::Heard;
 
 use super::laid::settings;
 use super::screens::pixel;
+use super::window_menu::menu_of;
 use super::{Program, World, framed, middle};
 use crate::screens::BACKGROUND;
+use crate::window_menu::LAYOUTS;
+use crate::windows;
 
 /// The size a window's program is asked to draw for a frame's box of
 /// `frame`, and where its own pixels begin in the box.
@@ -312,22 +316,63 @@ fn a_snapped_window_dragged_by_its_bar_is_as_it_was_and_snaps_anew_on_the_screen
     assert_eq!(world.colour(left, top), pattern::colour(10, 0, 0));
 }
 
-/// The rows of a list of windows of `titles`.
-fn rows<'a>(titles: &[&'a str]) -> Vec<Entry<'a>> {
-    let line = |words: &&'a str| Entry::Line { words, key: "", mark: Mark::Icon, off: false };
-    titles.iter().map(line).collect()
+/// A box of tiles for `count` windows in the middle of `area`, its
+/// corner and its size: where its corner is, and where its tiles lie in
+/// it.
+fn boxed(area: ((i32, i32), (i32, i32)), count: usize) -> ((i32, i32), Grid) {
+    let (theme, letters) = (Theme::basic(), Fixed::new());
+    let ((left, top), (across, down)) = area;
+    let fit = tiles::fit(&theme, &letters, (across, down), count).unwrap();
+    let grid = tiles::grid(&theme, &letters, fit, &[]);
+    let middle = |room: i32, taken: i32| (room - taken + 1) / 2;
+    ((left + middle(across, grid.size.0), top + middle(down, grid.size.1)), grid)
 }
 
-/// Where the corner of a list of `entries`, 480 wide, is in the middle
-/// of `area`, its corner and its size.
-fn in_the_middle(entries: &[Entry<'_>], area: ((i32, i32), (i32, i32))) -> (i32, i32) {
-    let (width, height) = window_frame::panel::place(&Theme::basic(), 480, entries).size;
-    let ((left, top), (across, down)) = area;
-    (left + (across - width) / 2, top + (down - height) / 2)
+/// The middle of the tile `tile` of the box [`boxed`] tells of.
+pub(super) fn tile_middle(area: ((i32, i32), (i32, i32)), count: usize, tile: usize) -> (i32, i32) {
+    let ((left, top), grid) = boxed(area, count);
+    let rect = grid.tiles[tile].rect;
+    (left + rect.x + rect.w / 2, top + rect.y + rect.h / 2)
 }
+
+/// Where in the place `picture` of a tile the small picture of a window of
+/// 320 by 200 lies: whole and in the middle.
+fn pictured(picture: Rect) -> Rect {
+    let frame = framed((320, 200)).0.frame;
+    let (width, height) = (f64::from(frame.w), f64::from(frame.h));
+    let by = (f64::from(picture.w) / width).min(f64::from(picture.h) / height).min(1.0);
+    let (w, h) = ((width * by).round() as i32, (height * by).round() as i32);
+    let (x, y) = (picture.x + (picture.w - w) / 2, picture.y + (picture.h - h) / 2);
+    Rect { x, y, w, h }
+}
+
+/// Fails unless the first screen shows in `area` the box of the tiles of
+/// the windows of `titles`, each of 320 by 200, with the tile `chosen` lit.
+/// The windows' pictures are not looked at: the tests of the small pictures
+/// do that.
+pub(super) fn shows_offer(
+    world: &mut World,
+    area: ((i32, i32), (i32, i32)),
+    titles: &[&str],
+    chosen: Option<usize>,
+) {
+    let (theme, letters) = (Theme::basic(), Fixed::new());
+    let (corner, grid) = boxed(area, titles.len());
+    let all = window_frame::panel::bounds(&theme, grid.size);
+    let mut drawn = vec![0; Canvas::bytes_of(&all)];
+    let canvas = &mut Canvas::over(all, &mut drawn);
+    let faces: Vec<Face<'_>> = titles.iter().map(|title| Face { title, elevated: false }).collect();
+    tiles::draw(&theme, &letters, ((0, 0), &grid), &faces, chosen, canvas);
+    let pictures: Vec<Rect> = grid.tiles.iter().map(|tile| pictured(tile.picture)).collect();
+    world.shows_drawn((all, &drawn), corner, &pictures, false);
+}
+
+/// The right half and the lower left quarter of a screen of 1024 by 768.
+const RIGHT_HALF: ((i32, i32), (i32, i32)) = ((512, 0), (512, 768));
+const LOWER_LEFT: ((i32, i32), (i32, i32)) = ((0, 384), (512, 384));
 
 #[test]
-fn after_a_snap_the_other_windows_are_offered_for_the_room_that_is_left() {
+fn after_a_snap_the_other_windows_are_offered_in_each_free_zone_of_the_layout() {
     let mut world = World::one_screen();
     let programs = [world.program(), world.program(), world.program()];
     for (program, (seed, title)) in programs.iter().zip([(7, "One"), (8, "Two"), (9, "Three")]) {
@@ -339,38 +384,54 @@ fn after_a_snap_the_other_windows_are_offered_for_the_room_that_is_left() {
     let [one, two, three] = &programs;
     let size = arrow(&mut world, three, KEY_LEFT, 10);
     fills(&mut world, ((0, 0), (512, 768)), size, 10);
-    let offered = rows(&["Two", "One"]);
-    let corner = in_the_middle(&offered, ((512, 0), (512, 768)));
-    world.shows_panel(480, &offered, Some(0), corner);
+    shows_offer(&mut world, RIGHT_HALF, &["Two", "One"], Some(0));
     // A key of the window manager's own does what it does, and the
-    // offer is for the room left then: the right side still.
+    // offer is for what is free then: the right side and the part
+    // under the window.
     let size = arrow(&mut world, three, KEY_UP, 11);
     fills(&mut world, ((0, 0), (512, 384)), size, 11);
-    world.shows_panel(480, &offered, Some(0), corner);
-    // The keys choose: One fills the right side, in front and with the
-    // keyboard, and Two is offered the part that is left.
-    world.tap(KEY_DOWN);
+    shows_offer(&mut world, RIGHT_HALF, &["Two", "One"], Some(0));
+    shows_offer(&mut world, LOWER_LEFT, &["Two", "One"], None);
+    // The keys choose: Two fills the right side, in front and with the
+    // keyboard, and One is offered the part that is left.
+    world.tap(KEY_TAB);
     world.settle();
-    world.shows_panel(480, &offered, Some(1), corner);
+    shows_offer(&mut world, RIGHT_HALF, &["Two", "One"], Some(1));
+    world.tap(KEY_LEFT);
     world.tap(KEY_ENTER);
-    let (size, _) = world.follow(one, (320, 200), 12);
+    let (size, _) = world.follow(two, (320, 200), 12);
     world.settle();
     fills(&mut world, ((512, 0), (512, 768)), size, 12);
-    let heard = world.heard(one, |heard| *heard == Heard::Keyboard(true));
+    let heard = world.heard(two, |heard| *heard == Heard::Keyboard(true));
     assert!(heard.contains(&Heard::Active(true)), "{heard:?}");
-    let offered = rows(&["Two"]);
-    let corner = in_the_middle(&offered, ((0, 384), (512, 384)));
-    world.shows_panel(480, &offered, Some(0), corner);
+    shows_offer(&mut world, LOWER_LEFT, &["One"], Some(0));
     // The pointer chooses too.
-    let row = Theme::basic().panel;
-    world.click(corner.0 + 240, corner.1 + 1 + row.padding + row.row / 2);
-    let (size, _) = world.follow(two, (320, 200), 13);
+    let (x, y) = tile_middle(LOWER_LEFT, 1, 0);
+    world.click(x, y);
+    let (size, _) = world.follow(one, (320, 200), 13);
     world.settle();
     fills(&mut world, ((0, 384), (512, 384)), size, 13);
     // Nothing is left to offer, and the keys are the window's again.
     world.tap(KEY_A);
-    let heard = world.heard(two, |heard| matches!(heard, Heard::Key { pressed: false, .. }));
+    let heard = world.heard(one, |heard| matches!(heard, Heard::Key { pressed: false, .. }));
     assert!(heard.contains(&Heard::Key { code: u32::from(KEY_A), pressed: true }), "{heard:?}");
+}
+
+#[test]
+fn each_offered_tile_has_a_place_for_the_window_s_picture() {
+    let mut world = World::one_screen();
+    let (first, second) = (world.program(), world.program());
+    world.show(&first, (320, 200), 7);
+    world.show(&second, (320, 200), 8);
+    assert!(world.desktop.picture_places().is_empty());
+    arrow(&mut world, &second, KEY_LEFT, 9);
+    let places = world.desktop.picture_places();
+    let (corner, grid) = boxed(RIGHT_HALF, 1);
+    let picture = grid.tiles[0].picture;
+    let lies = (corner.0 + picture.x, corner.1 + picture.y);
+    assert_eq!(places.len(), 1);
+    assert_eq!((places[0].1.loc.x, places[0].1.loc.y), lies);
+    assert_eq!((places[0].1.size.w, places[0].1.size.h), (picture.w, picture.h));
 }
 
 #[test]
@@ -379,9 +440,9 @@ fn an_offer_goes_at_esc_at_any_other_key_and_at_a_press_beside_it() {
     let (first, second) = (world.program(), world.program());
     world.show(&first, (320, 200), 7);
     world.show(&second, (320, 200), 8);
-    // The list is in the middle of the side that is left, over the
+    // The tiles are in the middle of the side that is left, over the
     // desktop at these places.
-    let (in_right, in_left) = ((900, 384), (120, 384));
+    let (in_right, in_left) = ((768, 384), (256, 384));
     arrow(&mut world, &second, KEY_LEFT, 9);
     assert_ne!(world.colour(in_right.0, in_right.1), BACKGROUND);
     world.tap(KEY_ESC);
@@ -544,26 +605,48 @@ pub(super) fn rest(world: &mut World) {
 /// `frame` wide and high with its corner at `corner`, and where the
 /// corner of the picker is under it: in the middle of the button's
 /// width, or as near to that as leaves it whole on a screen 1024 wide.
-fn picker_under(corner: (i32, i32), frame: (i32, i32)) -> ((i32, i32), (i32, i32)) {
+pub(super) fn picker_under(corner: (i32, i32), frame: (i32, i32)) -> ((i32, i32), (i32, i32)) {
     let ((width, height), _) = inside(frame);
     let layout =
         Layout::of(&Theme::basic(), (width as i32, height as i32), Shape::Normal, Bar::Full, None);
     let button = layout.button(Button::Maximize);
     let (left, top) = (corner.0 + button.x, corner.1 + button.y);
-    let (across, _) = window_frame::picker::place(&Theme::basic(), &Fixed::new()).size;
+    let (across, _) = picker_placed().size;
     let under = (left + (button.w - across) / 2).min(1024 - across);
     ((left + button.w / 2, top + button.h / 2), (under, top + button.h))
 }
 
+/// The parts of the layouts a screen of `width` by `height` offers.
+pub(super) fn parts(width: i32, height: i32) -> Vec<Vec<Part>> {
+    let offered = windows::layouts::Layout::offered((width, height).into());
+    offered.into_iter().map(windows::layouts::Layout::parts).collect()
+}
+
+/// Where the targets of the picker lie on a screen of 1024 by 768.
+pub(super) fn picker_placed() -> Placed {
+    let layouts = parts(1024, 768);
+    let menu = Menu { layouts: &layouts, columns: 3, name: Some(LAYOUTS) };
+    picker::place(&Theme::basic(), &Fixed::new(), &menu)
+}
+
 /// Fails unless the first screen shows the picker with its corner at
-/// `corner` and the target `hot` lit.
-fn shows_picker(world: &mut World, corner: (i32, i32), hot: Option<usize>) {
+/// `corner`, the target `hot` lit and the digits `numbers`.
+pub(super) fn shows_picker(
+    world: &mut World,
+    corner: (i32, i32),
+    hot: Option<usize>,
+    numbers: Numbers,
+) {
     let (theme, letters) = (Theme::basic(), Fixed::new());
-    let (width, height) = window_frame::picker::place(&theme, &letters).size;
+    let layouts = parts(1024, 768);
+    // The pointer is told what a click on its button does.
+    let name = if numbers == Numbers::None { "Maximize" } else { LAYOUTS };
+    let menu = Menu { layouts: &layouts, columns: 3, name: Some(name) };
+    let (width, height) = picker_placed().size;
     let all = Rect::new(0, 0, width, height);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
     let canvas = &mut Canvas::over(all, &mut drawn);
-    window_frame::picker::draw(&theme, &letters, "Maximize", hot, canvas);
+    picker::draw(&theme, &letters, &menu, hot, numbers, canvas);
     world.shows_drawn((all, &drawn), corner, &[], false);
 }
 
@@ -574,45 +657,55 @@ fn the_pointer_resting_on_the_maximize_button_is_shown_the_layouts_to_pick_from(
     world.show(&program, (320, 200), 5);
     let (layout, at) = framed((320, 200));
     let (on, corner) = picker_under(at, (layout.frame.w, layout.frame.h));
-    let targets = window_frame::picker::place(&Theme::basic(), &Fixed::new()).targets;
-    let target = Theme::basic().panel.target;
-    let target = [target.red, target.green, target.blue];
-    let in_first = ((corner.0 + 20) as u32, (corner.1 + 40) as u32);
+    let targets = picker_placed().targets;
+    // A point of the first picture's plate, between its two targets.
+    let plate = Theme::basic().panel.zone.plate;
+    let plate = [plate.red, plate.green, plate.blue];
+    let between = targets[0].rect;
+    let between = (between.right(), between.y + 4);
+    let in_first =
+        |corner: (i32, i32)| ((corner.0 + between.0) as u32, (corner.1 + between.1) as u32);
+    let shows_first = |world: &mut World, corner| {
+        let (x, y) = in_first(corner);
+        world.colour(x, y) == plate
+    };
     // The pointer comes to the button: nothing shows until it has been
     // there half a second.
     world.point(on.0, on.1);
     world.settle();
-    assert_ne!(world.colour(in_first.0, in_first.1), target);
+    assert!(!shows_first(&mut world, corner));
     rest(&mut world);
-    shows_picker(&mut world, corner, None);
+    assert!(shows_first(&mut world, corner));
+    shows_picker(&mut world, corner, None, Numbers::None);
     // The target under the pointer is lit, and a click on it snaps the
-    // window to what it stands for: the lower part of the right side.
-    let lower = targets[4].rect;
+    // window to what it stands for: the lower part of the right side
+    // of one large and two stacked.
+    let lower = targets[10].rect;
     world.point(corner.0 + lower.x + 10, corner.1 + lower.y + 10);
     world.settle();
-    shows_picker(&mut world, corner, Some(4));
+    shows_picker(&mut world, corner, Some(10), Numbers::None);
     world.button(BTN_LEFT, true);
     world.button(BTN_LEFT, false);
     let (size, _) = world.follow(&program, (320, 200), 6);
     world.settle();
     fills(&mut world, ((512, 384), (512, 384)), size, 6);
-    assert_eq!(world.colour(in_first.0, in_first.1), BACKGROUND);
+    assert!(!shows_first(&mut world, corner));
     // It shows again for the button where it is now, and goes when the
     // pointer leaves it and the button.
     let (on, corner) = picker_under((512, 384), (512, 384));
     world.point(on.0, on.1);
     rest(&mut world);
-    shows_picker(&mut world, corner, None);
-    world.point(on.0, on.1 + 60);
+    shows_picker(&mut world, corner, None, Numbers::None);
+    world.point(on.0, corner.1 + picker_placed().size.1 - 3);
     world.settle();
-    shows_picker(&mut world, corner, None);
+    shows_picker(&mut world, corner, None, Numbers::None);
     world.point(600, 500);
     world.settle();
-    assert_ne!(world.colour((corner.0 + 20) as u32, (corner.1 + 40) as u32), target);
+    assert!(!shows_first(&mut world, corner));
     // A click on the button does what it does, with the picker or not.
     world.point(on.0, on.1);
     rest(&mut world);
-    shows_picker(&mut world, corner, None);
+    shows_picker(&mut world, corner, None, Numbers::None);
     world.button(BTN_LEFT, true);
     world.button(BTN_LEFT, false);
     let bar = Theme::basic().bar as u32;
@@ -630,22 +723,11 @@ fn the_window_menu_restores_a_snapped_window_and_maximizes_it() {
     fills(&mut world, ((0, 0), (512, 768)), size, 6);
     // The menu of a snapped window: it is restored to be moved or
     // resized, and can be maximized as it is.
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    let menu = [
-        line("Restore", "", false),
-        line("Move", "", true),
-        line("Size", "", true),
-        line("Minimize", "", false),
-        line("Maximize", "", false),
-        line("Keep Above", "", false),
-        line("Take a picture of this window", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ];
+    let menu = menu_of(&["Move", "Size"], &[], false);
     let bar = Theme::basic().bar;
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    world.shows_panel(330, &menu, None, (0, bar));
+    world.shows_menu(&menu, None, (0, bar));
     world.tap(KEY_DOWN);
     world.tap(KEY_ENTER);
     assert_eq!(world.follow(&program, (320, 200), 7), ((320, 200), false));

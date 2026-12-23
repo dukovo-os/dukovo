@@ -17,7 +17,7 @@ use sysapi::deadline::Deadline;
 use super::*;
 use crate::notes::NotesCommand;
 
-fn note(id: u64, name: &str, title: &str, body: &str) -> Notification {
+pub(super) fn note(id: u64, name: &str, title: &str, body: &str) -> Notification {
     Notification {
         id,
         name: name.into(),
@@ -39,7 +39,7 @@ fn tell(stage: &mut Stage, told: Told) {
     tell_on(stage, 0, told);
 }
 
-fn came(stage: &mut Stage, note: Notification) {
+pub(super) fn came(stage: &mut Stage, note: Notification) {
     tell(stage, Told::Notification(Box::new(note)));
 }
 
@@ -118,19 +118,19 @@ fn asked(stage: &mut Stage, notifyd: &UnixStream) -> Vec<Request> {
 
 fn center(stage: &mut Stage) {
     stage.key(ShellKeyKind::Center, 0);
-    stage.app.window(1);
+    stage.app.window(2);
 }
 
 #[test]
 fn a_banner_s_panel_is_there_only_while_one_shows() {
     let mut stage = Stage::new(&[]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     came(&mut stage, note(1, "a", "Backup done", ""));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.advance(Duration::from_secs(5));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.advance(Duration::from_secs(2));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -139,19 +139,19 @@ fn a_banner_grows_its_time_with_the_text() {
     stage.look((Scheme::Dark, 150, Direction::LeftToRight));
     came(&mut stage, note(1, "a", "Backup done", ""));
     stage.app.advance(Duration::from_secs(8));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.advance(Duration::from_secs(2));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
 fn super_n_opens_the_center_and_closes_it() {
     let mut stage = Stage::new(&[]);
     center(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.find(Role::Label, "No new notifications");
     stage.key(ShellKeyKind::Center, 0);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn escape_closes_the_center() {
     let mut stage = Stage::new(&[]);
     center(&mut stage);
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn the_bell_says_how_many_were_not_seen_and_opens_the_center() {
     drawn(&mut stage);
     stage.app.window(0);
     stage.app.click(Role::Button, "Notifications, 6 not seen");
-    assert_eq!(stage.open(), 2, "the banners go");
+    assert_eq!(stage.open(), 3, "the banners go");
     stage.app.window(0);
     stage.app.find(Role::Button, "Notifications");
 }
@@ -299,7 +299,7 @@ fn shown(note: Notification) -> Stage {
     let mut stage = Stage::new(&[]);
     came(&mut stage, note);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage
 }
 
@@ -313,13 +313,13 @@ fn a_banner_stays_while_the_pointer_is_anywhere_on_it() {
         let mut stage = shown(ana(1));
         stage.app.hover(role, name);
         stage.app.advance(Duration::from_secs(60));
-        assert_eq!(stage.open(), 2, "over {name}");
+        assert_eq!(stage.open(), 3, "over {name}");
         // The next one, elsewhere, is not held by it once it is gone.
         stage.app.run(NotesCommand::Away(1));
         came(&mut stage, note(2, "a", "Backup done", ""));
         stage.app.settle();
         stage.app.advance(Duration::from_secs(10));
-        assert_eq!(stage.open(), 1, "after {name}");
+        assert_eq!(stage.open(), 2, "after {name}");
     }
 }
 
@@ -330,7 +330,7 @@ fn a_banner_stays_while_the_keyboard_is_anywhere_in_it() {
     for _ in 0..4 {
         stage.app.press("Tab");
         stage.app.advance(Duration::from_secs(60));
-        assert_eq!(stage.open(), 2);
+        assert_eq!(stage.open(), 3);
     }
 }
 
@@ -340,14 +340,14 @@ fn a_swipe_puts_a_banner_away_and_presses_nothing() {
     let notifyd = linked(&mut stage);
     for by in [-200.0, 200.0] {
         tell_on(&mut stage, 1, Told::Notification(Box::new(mix(1))));
-        assert_eq!(stage.open(), 2);
-        stage.app.window(1);
+        assert_eq!(stage.open(), 3);
+        stage.app.window(2);
         let press = "Music: Today's mix is ready. Yesterday you heard 12 songs.";
         let [left, top, right, bottom] =
             stage.app.find(Role::Button, press).place().unwrap().map(f64::from);
         let middle = ((left + right) / 2.0, (top + bottom) / 2.0);
         stage.app.drag_by(middle, Vector::new(by, 0.0));
-        assert_eq!(stage.open(), 1, "by {by}");
+        assert_eq!(stage.open(), 2, "by {by}");
     }
     assert_eq!(stage.launched(), []);
     let asked = asked(&mut stage, &notifyd);
@@ -360,7 +360,7 @@ fn a_reply_is_sent_from_its_banner() {
     let notifyd = linked(&mut stage);
     tell_on(&mut stage, 1, Told::Notification(Box::new(ana(7))));
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     // Nothing is no reply.
     stage.app.click(Role::Button, "Send");
     stage.app.click(Role::TextField, "Reply");
@@ -381,13 +381,13 @@ fn the_choice_of_the_first_one_is_sent_and_the_question_goes() {
         let notifyd = linked(&mut stage);
         tell_on(&mut stage, 1, Told::Notification(Box::new(mix(1))));
         stage.app.settle();
-        stage.app.window(1);
+        stage.app.window(2);
         stage.app.expect(Role::Label, "Keep these?");
         stage.app.click(Role::Button, name);
         // Kept, it goes on without the question; else the banner goes.
-        assert_eq!(stage.open(), if show == Show::Banner { 2 } else { 1 }, "{name}");
+        assert_eq!(stage.open(), if show == Show::Banner { 3 } else { 2 }, "{name}");
         if show == Show::Banner {
-            stage.app.window(1);
+            stage.app.window(2);
             stage.app.expect_none(Role::Label, "Keep these?");
         }
         let chosen = Group::Program("music".into());
@@ -410,7 +410,7 @@ fn the_menu_of_a_notification_does_what_it_says() {
         }
         stage.app.run(NotesCommand::Away(1));
         stage.app.settle();
-        stage.app.window(1);
+        stage.app.window(2);
         stage.app.right_click(Role::Button, banner);
         stage.app.click(role, line);
         stage.app.settle();
@@ -514,7 +514,7 @@ fn the_banners_look_as_drawn() {
             came(stage, mix(1));
             came(stage, ana(2));
             stage.app.settle();
-            stage.app.window(1);
+            stage.app.window(2);
         },
     );
 }
@@ -546,7 +546,7 @@ fn a_banner_shows_a_picture_how_far_it_is_and_how_many_more_came() {
             });
             tell(stage, Told::QuietOver(4));
             stage.app.settle();
-            stage.app.window(1);
+            stage.app.window(2);
             stage.app.expect(Role::Label, "and 6 more");
         },
     );
@@ -560,10 +560,10 @@ fn a_banner_stays_where_it_is_as_long_as_its_menu_is_open() {
     stage.app.hover(Role::MenuItem, "Remove");
     assert_eq!(stage.app.panel_area(), before);
     stage.app.advance(Duration::from_secs(60));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.press("Escape");
     stage.app.advance(Duration::from_secs(60));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -575,7 +575,7 @@ fn the_menu_of_a_notification_looks_as_drawn() {
             stage.app.set_screen(0, 0, 1280, 760);
             came(stage, Notification { asks: false, ..mix(1) });
             stage.app.settle();
-            stage.app.window(1);
+            stage.app.window(2);
             let banner = "Music: Today's mix is ready. Yesterday you heard 12 songs.";
             stage.app.right_click(Role::Button, banner);
         },
@@ -609,13 +609,14 @@ fn critical(id: u64) -> Notification {
 fn banners_show_again_after_the_screen_with_the_open_center_went() {
     let mut stage = Stage::new(&[]);
     stage.app.set_screens(vec![screen(1), screen(2)]);
-    let key = ShellKey { kind: ShellKeyKind::Center, number: 0, screen: ScreenId(2) };
+    let (kind, phase) = (ShellKeyKind::Center, ShellKeyPhase::Pressed);
+    let key = ShellKey { kind, phase, number: 0, screen: ScreenId(2) };
     stage.app.tell_shell(ShellEvent::Key(key));
-    assert_eq!(stage.open(), 3);
+    assert_eq!(stage.open(), 5);
     stage.app.set_screens(vec![screen(1)]);
-    assert_eq!(stage.open(), 1);
-    came(&mut stage, note(1, "a", "Backup done", ""));
     assert_eq!(stage.open(), 2);
+    came(&mut stage, note(1, "a", "Backup done", ""));
+    assert_eq!(stage.open(), 3);
 }
 
 #[test]
@@ -679,14 +680,14 @@ fn the_banners_go_over_to_another_main_screen() {
     let mut stage = Stage::new(&[]);
     stage.app.set_screens(vec![screen(1), screen(2)]);
     came(&mut stage, note(1, "a", "Backup done", ""));
-    assert_eq!(stage.open(), 3);
+    assert_eq!(stage.open(), 5);
     // The second is the largest one from here on.
     let mut large = screen(2);
     (large.size.width, large.size.height) = (2560, 1440);
     stage.app.set_screens(vec![screen(1), large]);
     stage.app.settle();
-    assert_eq!(stage.open(), 3);
-    stage.app.window(2);
+    assert_eq!(stage.open(), 5);
+    stage.app.window(4);
     stage.app.expect(Role::Button, "a: Backup done");
     assert!(stage.app.panel_area().origin.x > 2000.0, "{:?}", stage.app.panel_area());
 }
@@ -699,7 +700,7 @@ fn banners_that_have_no_room_wait_in_the_center() {
     let body = "This one is as long as a banner shows, which is four lines of the text. ".repeat(4);
     (1..=3).for_each(|id| came(&mut stage, note(id, "a", &format!("Build {id}"), &body)));
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     let shown = |stage: &mut Stage, id| {
         stage.app.find(Role::Button, &format!("Dismiss Build {id}")).place()
     };
@@ -753,9 +754,9 @@ fn a_time_of_the_sender_s_grows_with_the_text_too() {
     stage.look((Scheme::Dark, 200, Direction::LeftToRight));
     came(&mut stage, Notification { timed: true, seconds: 4, ..note(1, "a", "Backup done", "") });
     stage.app.advance(Duration::from_secs(7));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.advance(Duration::from_secs(2));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]

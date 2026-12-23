@@ -20,8 +20,9 @@ use crate::layout::{Length, Point, Rect, Size};
 use crate::menu::item;
 use crate::render::Painter;
 use crate::shell::{
-    self, Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId, ShellEvent, ShellKey,
-    ShellKeyKind, ShellList, ShellRequest, ShellWindow, edge,
+    self, Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, PictureOf, Pictured, ScreenId,
+    ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellRequest, ShellWindow, WHOLE,
+    desktop_picture, edge, window_picture,
 };
 use crate::style::{Color, Scheme};
 use crate::widget::{
@@ -30,8 +31,9 @@ use crate::widget::{
 };
 use crate::window::Window;
 use crate::{
-    App, Attributes, Commands, Component, Cx, Model, ModelCommands, ModelCx, Shared, Subscriptions,
-    Text, button, col, context_menu, log, subscriptions, system, text,
+    App, Attributes, Commands, Component, Cx, Model, ModelCommands, ModelCx, SetsValue, Shared,
+    Subscriptions, Text, button, col, context_menu, log, row, subscriptions, system, text,
+    text_field,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,6 +229,7 @@ fn bar_on(screen: ScreenId) -> Panel {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::Glass,
         dismiss: false,
+        lent: true,
     }
 }
 
@@ -249,9 +252,14 @@ fn desktop() -> TestApp {
     TestApp::new(app)
 }
 
+/// The key `kind`, pressed while the person works on `screen`.
+fn pressed(kind: ShellKeyKind, screen: ScreenId) -> ShellEvent {
+    ShellEvent::Key(ShellKey { kind, phase: ShellKeyPhase::Pressed, number: 0, screen })
+}
+
 /// The Super key, pressed while the person works on `screen`.
 fn super_key(screen: u32) -> ShellEvent {
-    ShellEvent::Key(ShellKey { kind: ShellKeyKind::Menu, number: 0, screen: ScreenId(screen) })
+    pressed(ShellKeyKind::Menu, ScreenId(screen))
 }
 
 fn windows(titles: &[&str]) -> ShellEvent {
@@ -355,11 +363,7 @@ fn a_key_of_the_desktop_s_is_the_person_s_and_opens_a_menu_on_its_screen() {
 #[test]
 fn a_key_of_the_desktop_s_opens_a_panel_s_menu_with_the_keyboard_in_it() {
     let mut app = desktop();
-    app.tell_shell(ShellEvent::Key(ShellKey {
-        kind: ShellKeyKind::OrbMenu,
-        number: 0,
-        screen: ScreenId(1),
-    }));
+    app.tell_shell(pressed(ShellKeyKind::OrbMenu, ScreenId(1)));
     app.expect(Role::MenuItem, "Quiet");
     app.press("Down");
     app.press("Enter");
@@ -579,7 +583,7 @@ fn a_panel_is_tinted_with_the_window_color_the_person_chose() {
 
 /// The key that gives the taskbar of the first screen the keyboard.
 fn orb_menu_key() -> ShellEvent {
-    ShellEvent::Key(ShellKey { kind: ShellKeyKind::OrbMenu, number: 0, screen: ScreenId(1) })
+    pressed(ShellKeyKind::OrbMenu, ScreenId(1))
 }
 
 #[test]
@@ -598,19 +602,100 @@ fn what_a_panel_announces_is_heard_with_the_keyboard_elsewhere() {
     assert_eq!(said.iter().map(|said| &said.text[..]).collect::<Vec<_>>(), ["Other windows"; 2]);
 }
 
+/// Whether the panel that the test drives has the keyboard.
+fn has_keyboard(app: &TestApp) -> bool {
+    let engine = app.engine();
+    engine.host.platform().keyboard_on() == Some(engine.window())
+}
+
 #[test]
 fn escape_in_a_panel_that_stays_gives_the_keyboard_back() {
     let mut app = desktop();
     app.tell_shell(orb_menu_key());
-    let has_keys = |app: &TestApp| {
-        let engine = app.engine();
-        engine.host.platform().keyboard_on() == Some(engine.window())
-    };
     app.press("Escape");
-    assert!(has_keys(&app), "the first closes the menu");
+    assert!(has_keyboard(&app), "the first closes the menu");
     app.press("Escape");
-    assert!(!has_keys(&app));
+    assert!(!has_keyboard(&app));
     assert_eq!(app.windows(), 1, "the taskbar stays");
+}
+
+#[test]
+fn a_press_lends_the_keyboard_until_what_it_opened_has_closed() {
+    let mut app = desktop();
+    app.give_panel_keyboard();
+    app.right_click(Role::Button, "Taller");
+    assert!(has_keyboard(&app), "the menu takes the keys");
+    app.press("Down");
+    app.press("Enter");
+    app.expect_none(Role::MenuItem, "Quiet");
+    assert!(!has_keyboard(&app));
+    // A press that opens nothing keeps it no longer than the button is
+    // down.
+    app.give_panel_keyboard();
+    app.click(Role::Button, "Taller");
+    assert!(!has_keyboard(&app));
+}
+
+/// A panel with a field and a button beside it.
+#[derive(Default)]
+struct Answer(String);
+
+#[derive(Clone, Debug, PartialEq)]
+enum AnswerCommand {
+    Typed(String),
+    Send,
+}
+
+impl Commands for AnswerCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            AnswerCommand::Typed(_) => "answer.typed",
+            AnswerCommand::Send => "answer.send",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        let words = if *self == AnswerCommand::Send { "Send" } else { "Reply" };
+        Some(Text::verbatim(words))
+    }
+}
+
+impl SetsValue<String> for AnswerCommand {
+    fn with_value(self, value: String) -> AnswerCommand {
+        AnswerCommand::Typed(value)
+    }
+}
+
+impl Component for Answer {
+    type Command = AnswerCommand;
+
+    fn view(&self) -> Element<AnswerCommand> {
+        row![text_field(&self.0, AnswerCommand::Typed), button(AnswerCommand::Send)].into_element()
+    }
+
+    fn run(&mut self, command: AnswerCommand, _cx: &mut Cx<Answer>) {
+        if let AnswerCommand::Typed(said) = command {
+            self.0 = said;
+        }
+    }
+}
+
+#[test]
+fn a_press_in_a_field_keeps_the_keyboard_that_it_lent() {
+    let mut app = TestApp::new(
+        App::new("org.dukovo.desktop")
+            .shell(|screen| Window::new(Answer::default()).panel(bar_on(screen.id))),
+    );
+    app.give_panel_keyboard();
+    app.click(Role::TextField, "Reply");
+    app.type_text("Yes");
+    assert!(has_keyboard(&app));
+    app.click(Role::Button, "Send");
+    assert!(!has_keyboard(&app));
 }
 
 #[test]
@@ -624,4 +709,49 @@ fn a_panel_takes_the_keyboard_only_in_what_the_person_began() {
     assert_ne!(claim(&mut app), Some(Claim::Person));
     app.tell_shell(orb_menu_key());
     assert_eq!(claim(&mut app), Some(Claim::Person));
+}
+
+/// Pictures of the windows 0 and 1, of one that is not there and of the
+/// desktop 1, side by side.
+struct Pictures;
+
+impl Component for Pictures {
+    type Command = BarCommand;
+
+    fn view(&self) -> Element<BarCommand> {
+        let place = |picture: shell::WindowPicture| {
+            picture.width(Length::Fixed(64.0)).height(Length::Fixed(24.0))
+        };
+        row![
+            place(window_picture(1)),
+            place(window_picture(0).strength(0.5)),
+            place(window_picture(9)),
+            place(desktop_picture(1)),
+        ]
+        .spacing(10.0)
+    }
+
+    fn run(&mut self, _command: BarCommand, _cx: &mut Cx<Pictures>) {}
+}
+
+#[test]
+fn a_panel_s_pictures_are_told_with_their_places_in_the_screen_s_points() {
+    let app = App::new("org.dukovo.desktop")
+        .shell(|screen| Window::new(Pictures).panel(bar_on(screen.id)));
+    let mut app = TestApp::new(app);
+    // In the middle of the bar, which is 40 high.
+    let picture = |of, x, strength| Pictured { of, place: (x, 8, 64, 24), strength };
+    let desktop = |x| picture(PictureOf::Desktop(1), x, WHOLE);
+    assert_eq!(app.window_pictures(), [desktop(222)], "no window is there yet");
+    app.tell_shell(windows(&["Notes", "Mail"]));
+    app.set_text_size(150);
+    let larger = |of, x, strength| Pictured { of, place: (x, 2, 96, 36), strength };
+    assert_eq!(
+        app.window_pictures(),
+        [
+            larger(PictureOf::Window(1), 0, WHOLE),
+            larger(PictureOf::Window(0), 111, 500),
+            larger(PictureOf::Desktop(1), 333, WHOLE),
+        ]
+    );
 }

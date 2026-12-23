@@ -146,7 +146,8 @@ pub(super) fn sign<C>(desk: &Desk, icon: Option<&Icon>) -> Element<C> {
             icon::decorative(name).width(Length::Fixed(SIDE)).height(Length::Fixed(SIDE))
         }
         Some(Icon::App(app)) => app_icon(desk, Some(app), Side::Bar, SIDE),
-        None => app_icon(desk, None, Side::Bar, SIDE),
+        // No sender has one of the desktop's own.
+        Some(Icon::Own(_)) | None => app_icon(desk, None, Side::Bar, SIDE),
     }
 }
 

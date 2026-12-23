@@ -18,6 +18,10 @@
 //! `dukovo_test_input_v1` goes through the same calls as a device's, so
 //! it counts as real input in a test image.
 //!
+//! A step of the wheel is no such input: a program pastes nothing for it.
+//! The one thing it lets is noted apart ([`Inputs::scrolled`]), and has no
+//! serial, since the protocol gives a wheel's event none.
+//!
 //! The clipboard's kinds are told as before, without their bytes.
 //! Watchers ([`super::control`]) and elevated programs are the
 //! person's own and are not held to this rule.
@@ -43,6 +47,11 @@ pub const PASTE_WINDOW: Duration = Duration::from_secs(1);
 /// [`PASTE_WINDOW`] in nanoseconds, as the monotonic clock counts.
 pub const PASTE_WINDOW_NS: u64 = PASTE_WINDOW.as_secs() * 1_000_000_000;
 
+/// How many steps of the wheel are remembered: a hand that spins a wheel
+/// turns it by fewer notches in [`PASTE_WINDOW`], and one step each is all
+/// that fingers on a touchpad come to in that time. The oldest go first.
+const SCROLLS_MOST: usize = 64;
+
 /// What one program was sent.
 #[derive(Debug)]
 struct Sent {
@@ -64,6 +73,10 @@ pub struct Inputs {
     /// The programs that were brought an act of the person's in the last
     /// [`PASTE_WINDOW`], with the time of the last.
     acts: Vec<(ClientId, u64)>,
+    /// The programs that the wheel was turned over in the last
+    /// [`PASTE_WINDOW`], with the time of each step that has led to nothing
+    /// yet: no more than [`SCROLLS_MOST`].
+    scrolls: Vec<(ClientId, u64)>,
 }
 
 impl Inputs {
@@ -125,6 +138,24 @@ impl Inputs {
     pub fn brought_at(&self, program: &ClientId, now_ns: u64) -> Option<u64> {
         let act = self.acts.iter().find(|(other, _)| other == program);
         act.map(|&(_, at)| at).filter(|&at| within(at, now_ns))
+    }
+
+    /// The wheel, or fingers that scroll, went a step on over a surface of
+    /// `program` at `now_ns`.
+    pub fn scrolled(&mut self, program: &ClientId, now_ns: u64) {
+        self.scrolls.retain(|(_, at)| within(*at, now_ns));
+        if self.scrolls.len() == SCROLLS_MOST {
+            self.scrolls.remove(0);
+        }
+        self.scrolls.push((program.clone(), now_ns));
+    }
+
+    /// Whether that was so in the last [`PASTE_WINDOW`] before `now_ns`. The
+    /// step is spent with the answer, as each lets one thing.
+    pub fn take_scroll(&mut self, program: &ClientId, now_ns: u64) -> bool {
+        let good = |(over, at): &(ClientId, u64)| over == program && within(*at, now_ns);
+        let step = self.scrolls.iter().position(good);
+        step.map(|at| self.scrolls.remove(at)).is_some()
     }
 
     /// The program that was sent the last press, or brought the last act,
@@ -196,7 +227,7 @@ mod tests {
     use smithay::reexports::wayland_server::Display;
     use smithay::reexports::wayland_server::backend::{ClientData, ClientId};
 
-    use super::{Inputs, PASTE_WINDOW_NS};
+    use super::{Inputs, PASTE_WINDOW_NS, SCROLLS_MOST};
 
     struct Nothing;
 
@@ -257,6 +288,30 @@ mod tests {
         // The person is at work in that program.
         assert_eq!(inputs.pressed_since(999), Some(&first));
         assert_eq!(inputs.pressed_since(1_000), None);
+    }
+
+    #[test]
+    fn a_step_of_the_wheel_lets_one_thing_in_time_and_is_no_press() {
+        let mut inputs = Inputs::default();
+        let (over, beside) = two();
+        inputs.scrolled(&over, 1_000);
+        assert!(!inputs.take_scroll(&beside, 1_000));
+        assert!(inputs.take_scroll(&over, 1_000 + PASTE_WINDOW_NS));
+        assert!(!inputs.take_scroll(&over, 1_000 + PASTE_WINDOW_NS), "it is spent");
+        inputs.scrolled(&over, 5_000);
+        assert!(!inputs.take_scroll(&over, 5_001 + PASTE_WINDOW_NS), "it is late");
+        inputs.scrolled(&over, 9_000);
+        assert!(!inputs.pressed_lately(&over, 9_000) && !inputs.brought_lately(&over, 9_000));
+        assert_eq!(inputs.pressed_since(0), None);
+    }
+
+    #[test]
+    fn no_more_steps_are_kept_than_a_hand_turns_in_a_second() {
+        let mut inputs = Inputs::default();
+        let program = two().0;
+        (0..1_000).for_each(|at| inputs.scrolled(&program, at));
+        let kept = (0..1_000).filter(|_| inputs.take_scroll(&program, 1_000)).count();
+        assert_eq!(kept, SCROLLS_MOST);
     }
 
     #[test]

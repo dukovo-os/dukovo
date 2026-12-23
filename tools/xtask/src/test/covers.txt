@@ -554,6 +554,13 @@ desktop-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/progr
 desktop-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
 desktop-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
 desktop-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-glance userspace/programs/desktopd/ userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/dukui/
+desktop-glance userspace/programs/launchers/ userspace/launchers/ userspace/wallpapers/ userspace/programs/settings-file/ userspace/programs/terminal/ userspace/programs/nukesh/
+desktop-glance userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/consoled/ userspace/programs/display/
+desktop-glance userspace/programs/inputd/ userspace/programs/input/ kernel/drivers/virtio/
+desktop-glance userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+desktop-glance tools/xtask/src/test/cases/desktop-glance.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/test/cases/desktop-terminal.rs
+desktop-glance tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 desktop-keys userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-keys userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-keys userspace/programs/touchpad/

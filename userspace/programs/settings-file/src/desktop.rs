@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What desktop.json(5) holds: the taskbar, the Super menu and the
-//! wallpaper, as the person has them.
+//! What desktop.json(5) holds: the taskbar, the Super menu, the wallpaper
+//! and the icons on the desktop, as the person has them.
 //!
 //! Two files hold it, as windowd.json(5) is held: the system's,
 //! [`SYSTEM`], for everyone, and the person's own, [`PERSONAL`] in their
@@ -24,6 +24,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::{Reading, object_of, read};
+
+mod icons;
+
+pub use icons::{
+    At, CELLS_MOST, ICON_NAME_MOST, ICON_SIZES, ICONS_MOST, IconScreens, Icons, Item, Sort,
+};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";
@@ -68,6 +74,14 @@ pub const SIGNS_MOST: usize = 32;
 
 /// How many bytes the name of a tile or a sign has at the most: a few words.
 const NAME_MOST: usize = 64;
+
+/// How many desktops a screen's row holds at the most, as the window server
+/// has it: more are told apart by no dot and no picture.
+pub const DESKTOPS_MOST: usize = 16;
+
+/// How many bytes a desktop's name has at the most, which is what the window
+/// server takes.
+pub const DESKTOP_NAME_MOST: usize = 64;
 
 /// Whose file is laid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +238,11 @@ pub struct Desktop {
     pub super_menu: SuperMenu,
     /// What is behind the windows.
     pub wallpaper: Wallpaper,
+    /// The icons on the desktop.
+    pub icons: Icons,
+    /// The names of each screen's desktops by the screen's name, one for each
+    /// place of its row and empty for a desktop without one.
+    pub desktops: BTreeMap<String, Vec<String>>,
     /// The panel beside the screen's edge.
     pub center: Center,
     /// The time and the month.
@@ -258,6 +277,8 @@ impl Default for Desktop {
                 match_theme: true,
                 screens: BTreeMap::new(),
             },
+            icons: Icons::default(),
+            desktops: BTreeMap::new(),
             center: Center { tiles: TILES.map(str::to_owned).to_vec() },
             clock: Clock::default(),
             fixed: BTreeSet::new(),
@@ -321,6 +342,33 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("clock.week_numbers", |set, file, key, value| {
         put(&mut set.clock.week_numbers, file.flag(key, value));
+    }),
+    ("icons.show", |set, file, key, value| {
+        put(&mut set.icons.show, file.flag(key, value));
+    }),
+    ("icons.items", |set, file, key, value| {
+        put(&mut set.icons.items, file.icon_items(key, value));
+    }),
+    ("icons.size", |set, file, key, value| {
+        put(&mut set.icons.size, file.whole(key, value, &ICON_SIZES));
+    }),
+    ("icons.grid", |set, file, key, value| {
+        put(&mut set.icons.grid, file.flag(key, value));
+    }),
+    ("icons.arrange", |set, file, key, value| {
+        put(&mut set.icons.arrange, file.flag(key, value));
+    }),
+    ("icons.sort", |set, file, key, value| {
+        put(&mut set.icons.sort, file.word(key, value, &Sort::WORDS));
+    }),
+    ("icons.one_press", |set, file, key, value| {
+        put(&mut set.icons.one_press, file.flag(key, value));
+    }),
+    ("icons.screens", |set, file, key, value| {
+        put(&mut set.icons.screens, file.word(key, value, &IconScreens::WORDS));
+    }),
+    ("desktops", |set, file, key, value| {
+        file.desktops(key, value, &mut set.desktops);
     }),
 ];
 
@@ -470,6 +518,57 @@ impl Reading<'_> {
             );
         }
         picture
+    }
+
+    /// `value`, which is to be an object of screens' names and the list of
+    /// each one's desktops, which takes the place of the list in `screens`.
+    fn desktops(&mut self, key: &str, value: &Value, screens: &mut BTreeMap<String, Vec<String>>) {
+        let Some(entries) = self.object(key, value) else { return };
+        for (screen, value) in entries {
+            if !names_a_screen(screen) {
+                self.complain(key, "has an entry whose key cannot be a screen's");
+                continue;
+            }
+            if screens.len() == SCREENS_MOST && !screens.contains_key(screen) {
+                self.complain(key, format_args!("has more than {SCREENS_MOST} screens"));
+                break;
+            }
+            let key = format!("{key}.{screen}");
+            let Some(list) = value.as_array() else {
+                self.complain(&key, "is not a list of desktops");
+                continue;
+            };
+            if list.len() > DESKTOPS_MOST {
+                self.complain(&key, format_args!("has more than {DESKTOPS_MOST} desktops"));
+            }
+            let row = list.iter().take(DESKTOPS_MOST).enumerate();
+            let names = row.map(|(at, entry)| self.desktop(&format!("{key}.{at}"), entry));
+            screens.insert(screen.clone(), names.collect());
+        }
+    }
+
+    /// The name of the desktop `value`, which is to be an object; empty for
+    /// one that has none or a wrong one.
+    fn desktop(&mut self, key: &str, value: &Value) -> String {
+        let mut name = String::new();
+        for (within, value) in self.object(key, value).into_iter().flatten() {
+            let key = format!("{key}.{within}");
+            if within != "name" {
+                self.complain(&key, "is not a setting the desktop knows");
+                continue;
+            }
+            let right = |name: &&str| {
+                name.len() <= DESKTOP_NAME_MOST && !name.chars().any(char::is_control)
+            };
+            match value.as_str().filter(right) {
+                Some(read) => read.clone_into(&mut name),
+                None => self.complain(
+                    &key,
+                    format_args!("is {value}, not a name of at most {DESKTOP_NAME_MOST} bytes"),
+                ),
+            }
+        }
+        name
     }
 
     /// `value`, which is to be an object of screens' keys and what each
@@ -701,6 +800,33 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_s_desktops_are_read_by_their_places_and_the_person_s_list_wins() {
+        let (desktop, wrong) = laid(
+            r#"{"desktops": {"DP-1": [{"name": "Mail"}], "DP-2": [{"name": "Play"}]}}"#,
+            r#"{"desktops": {"DP-1": [{"name": "Work"}, {}, {"name": "Music"}]}}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(desktop.desktops["DP-1"], ["Work", "", "Music"]);
+        assert_eq!(desktop.desktops["DP-2"], ["Play"]);
+    }
+
+    #[test]
+    fn a_wrong_desktop_is_said_and_keeps_its_place() {
+        let long = "x".repeat(DESKTOP_NAME_MOST + 1);
+        let text = serde_json::json!({ "desktops": {
+            "": [], "a": 3, "b": [3, {"name": long}, {"name": 1, "color": 2}, {"name": "c"}],
+        } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        assert_eq!(desktop.desktops["b"], ["", "", "", "c"]);
+        assert_eq!(wrong.len(), 6, "{wrong:?}");
+        assert!(!desktop.desktops.contains_key("a"));
+        let row = vec![serde_json::json!({}); DESKTOPS_MOST + 1];
+        let text = serde_json::json!({ "desktops": { "a": row } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.desktops["a"].len(), wrong.len()), (DESKTOPS_MOST, 1));
+    }
+
+    #[test]
     fn a_key_the_system_fixes_is_not_the_persons_to_change() {
         let (desktop, wrong) = laid(
             r#"{"fixed": ["wallpaper.picture", "main_screen", "wallpaper", 7],
@@ -724,6 +850,60 @@ mod tests {
         assert!(desktop.wallpaper.span, "a key beside it is still the person's");
         assert_eq!(desktop.main_screen, None);
         assert!(desktop.is_fixed("wallpaper.picture") && !desktop.is_fixed("taskbar.pinned"));
+    }
+
+    #[test]
+    fn with_no_icons_key_settings_and_terminal_stand_on_the_grid_of_the_main_screen() {
+        let icons = Desktop::default().icons;
+        let launchers: Vec<_> = icons.items.iter().map(|item| item.launcher.as_str()).collect();
+        assert_eq!(launchers, ["settings", "terminal"]);
+        assert!(icons.show && icons.grid && !icons.arrange && !icons.one_press);
+        assert_eq!((icons.size, icons.sort, icons.screens), (48, Sort::None, IconScreens::Main));
+    }
+
+    #[test]
+    fn an_icon_is_a_launcher_alone_or_with_a_name_and_a_place_that_may_lie_between_cells() {
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"icons": {"items": ["help", {"launcher": "terminal", "name": "Shell", "at": [1, 2.5]},
+                "help"], "size": 96, "sort": "kind", "screens": "all", "show": false,
+                "grid": false, "arrange": true, "one_press": true}}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        let icons = desktop.icons;
+        let shell = Item {
+            launcher: "terminal".into(),
+            name: Some("Shell".into()),
+            at: Some(At::new(1.0, 2.5)),
+        };
+        assert_eq!(icons.items, [Item::new("help"), shell.clone()]);
+        assert_eq!(
+            shell.value(),
+            serde_json::json!({ "launcher": "terminal", "name": "Shell", "at": [1, 2.5] })
+        );
+        assert_eq!((icons.size, icons.sort, icons.screens), (96, Sort::Kind, IconScreens::All));
+        assert!(!icons.show && !icons.grid && icons.arrange && icons.one_press);
+    }
+
+    #[test]
+    fn a_wrong_icon_is_said_and_the_others_stand() {
+        let long = "x".repeat(ICON_NAME_MOST + 1);
+        let text = serde_json::json!({ "icons": { "size": 31, "items": [
+            "a b", 3, {"name": "n"}, {"launcher": "a/x", "name": long, "at": [1], "glow": 1},
+            {"launcher": "b/x", "name": "a\nb", "at": [-1, 0]}, "c/x",
+        ] } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        let items = desktop.icons.items;
+        assert_eq!(items, [Item::new("a/x"), Item::new("b/x"), Item::new("c/x")]);
+        assert_eq!((wrong.len(), desktop.icons.size), (9, 48), "{wrong:#?}");
+    }
+
+    #[test]
+    fn there_are_no_more_icons_than_their_most() {
+        let ids: Vec<String> = (0..=ICONS_MOST).map(|at| format!("a/{at}")).collect();
+        let text = serde_json::json!({ "icons": { "items": ids } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.icons.items.len(), wrong.len()), (ICONS_MOST, 1));
     }
 
     #[test]

@@ -12,13 +12,16 @@ use input::abi::{
     BTN_LEFT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_SPACE, KEY_SYSRQ,
     KEY_TAB, KEY_UP,
 };
-use window_protocols::shell::Shot;
+use smithay::utils::Rectangle;
+use window_protocols::client::SceneTarget;
+use window_protocols::shell::{SceneKind, Shot, WHOLE};
 use window_test::Heard;
 
 use super::desktopd::Desktopd;
+use super::moving::{own_corner, window_at};
 use super::{Program, World, framed, middle};
 use crate::clients::Kind;
-use crate::screen_picture::marking::{Marking, Way};
+use crate::screen_picture::marking::{Marking, Thing, Way};
 use crate::screen_picture::taking::Pixels;
 use crate::screen_picture::{Taken, WAITING_MOST};
 use crate::screens::BACKGROUND;
@@ -30,7 +33,7 @@ const SIZE: (u32, u32) = (320, 200);
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// The colour of `pixels` at (`x`, `y`), and how much it covers.
-fn at(pixels: &Pixels, (x, y): (u32, u32)) -> ([u8; 3], u8) {
+pub(super) fn at(pixels: &Pixels, (x, y): (u32, u32)) -> ([u8; 3], u8) {
     let at = ((y * pixels.size.0 + x) * 4) as usize;
     let pixel = &pixels.bytes[at..at + 4];
     ([pixel[2], pixel[1], pixel[0]], pixel[3])
@@ -47,7 +50,7 @@ impl World {
     }
 
     /// The one picture that was taken since this was last asked.
-    fn picture(&mut self) -> Taken {
+    pub(super) fn picture(&mut self) -> Taken {
         self.settle();
         let mut taken = self.desktop.take_pictures();
         assert_eq!(taken.len(), 1);
@@ -85,6 +88,10 @@ fn print_dims_the_screen_and_enter_takes_all_of_it_as_it_was() {
     assert!(world.marks());
     let dimmed = world.colour(5, 700);
     assert!(dimmed.iter().zip(BACKGROUND).all(|(now, was)| *now < was), "{dimmed:?}");
+    // The window under the pointer, which a press takes, is lit.
+    assert_eq!(world.colour(left + 9, top + 9), pattern::colour(7, 9, 9));
+    world.point(5, 700);
+    world.settle();
     assert_ne!(world.colour(left + 9, top + 9), pattern::colour(7, 9, 9));
 
     world.tap(KEY_ENTER);
@@ -94,6 +101,25 @@ fn print_dims_the_screen_and_enter_takes_all_of_it_as_it_was() {
     assert_eq!(at(&taken.pixels, (left + 9, top + 9)), (pattern::colour(7, 9, 9), 255));
     assert!(!world.marks());
     assert_eq!(world.colour(5, 700), BACKGROUND);
+}
+
+#[test]
+fn of_a_window_that_another_covers_a_part_of_the_edge_alone_is_lit() {
+    let mut world = World::one_screen();
+    let (behind, front) = ((40, 40), (140, 100));
+    let _programs = [window_at(&mut world, behind, 7), window_at(&mut world, front, 8)];
+    let inside = |(left, top): (i32, i32)| {
+        let own = own_corner((left, top));
+        (own.0 as u32 + 9, own.1 as u32 + 9)
+    };
+    world.tap(KEY_SYSRQ);
+    for (corner, seed, lit) in [(behind, 7, false), (front, 8, true)] {
+        let (x, y) = inside(corner);
+        world.point(x as i32, y as i32);
+        world.settle();
+        let is_lit = world.colour(x, y) == pattern::colour(seed, 9, 9);
+        assert_eq!(is_lit, lit, "{seed}");
+    }
 }
 
 #[test]
@@ -176,6 +202,51 @@ fn a_private_window_and_an_elevated_one_are_a_plate_in_a_picture_and_none_of_the
         world.tap(KEY_ENTER);
         world.takes_nothing();
     }
+}
+
+#[test]
+fn a_view_of_the_desktop_s_is_taken_as_it_shows_with_the_plates_where_the_windows_are() {
+    let (mut world, _elevated) = World::with_window(Kind::Elevated);
+    // One in front of the other: in its own place that is covered whole.
+    let front = world.program();
+    world.show(&front, (600, 400), 9);
+    world.settle();
+    let desktopd = Desktopd::on(&mut world);
+    let output = world.ask(&desktopd.program, |client| client.outputs()[0].clone());
+    let scene = desktopd.shell.scene(&output, SceneKind::Spread).unwrap();
+    let frame = framed(SIZE).0.frame;
+    let place = (40, 60, frame.w as u32, frame.h as u32);
+    let list = desktopd.list(&mut world);
+    let window = list.windows.iter().find(|window| window.elevated).unwrap().id;
+    scene.set_target(SceneTarget { window, place, strength: WHOLE }, &desktopd.windows).unwrap();
+    scene.commit(0).unwrap();
+    desktopd.catches_up(&mut world);
+    world.settle();
+    let own = {
+        let surface = framed(SIZE).0.surface;
+        (40 + (surface.x - frame.x) as u32, 60 + (surface.y - frame.y) as u32)
+    };
+    assert_eq!(world.colour(own.0 + 9, own.1 + 9), pattern::colour(7, 9, 9));
+
+    world.chord(KEY_LEFTMETA, KEY_SYSRQ);
+    let taken = world.picture();
+    assert_eq!(taken.left_out, 1);
+    let plate = at(&taken.pixels, (own.0 + 9, own.1 + 9));
+    for (x, y) in [(300, 20), (20, 180)] {
+        assert_eq!(at(&taken.pixels, (own.0 + x, own.1 + y)), plate, "({x}, {y})");
+    }
+    // The other has no place in the view.
+    assert_eq!(at(&taken.pixels, (512, 384)), (BACKGROUND, 255));
+
+    // The person marks a window where the view has it.
+    world.point(own.0 as i32 + 50, own.1 as i32 + 50);
+    world.tap(KEY_SYSRQ);
+    world.tap(KEY_TAB);
+    let (marking, _) = world.desktop.picturing();
+    let marking = marking.unwrap();
+    let frames: Vec<_> = marking.windows().iter().map(|seen| seen.frame).collect();
+    assert_eq!(frames, [Rectangle::new((40, 60).into(), (frame.w, frame.h).into())]);
+    assert_eq!(marking.lit(), Some(Thing::Window(0)));
 }
 
 #[test]

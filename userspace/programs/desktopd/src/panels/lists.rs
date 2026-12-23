@@ -17,6 +17,9 @@ use crate::quick::{Quick, QuickCommand};
 /// How wide the list is.
 const WIDE: f64 = 330.0;
 
+/// How high the row of a volume is.
+const HIGH: f64 = 72.0;
+
 /// The launcher that opens a volume, until there is a file manager.
 const TERMINAL: &str = "terminal";
 
@@ -72,13 +75,19 @@ pub(super) fn volumes<T: Component>(
     quick: &Shared<Quick>,
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
-) -> WindowId {
+) {
     let asked = names(&quick.get());
-    cx.send(quick, QuickCommand::Volumes);
     let mut panel = over(screen, "volumes", banners::corner(points(WIDE), 0, ABOVE));
     panel.dismiss = true;
     let list = Volumes { quick: quick.clone(), desk: desk.clone(), asked };
-    cx.open_window(Window::new(list).panel(panel).unique(()))
+    let window = cx.open_window(Window::new(list).panel(panel).unique(()));
+    cx.send(quick, QuickCommand::Volumes(screen, window));
+}
+
+/// How high the list of `count` volumes is, with its frame.
+pub(super) fn high(count: usize) -> f64 {
+    let lines = count.saturating_sub(1) as f64;
+    2.0 * EDGE + count as f64 * HIGH + lines
 }
 
 /// Opens a terminal in the volume `name` of `quick`, if it is still there.
@@ -133,6 +142,7 @@ fn row_of(quick: &Quick, volume: &Volume) -> Element<ListCommand> {
     .align(Align::Center)
     .padding(10.0)
     .width(Length::Fill)
+    .height(Length::Fixed(HIGH))
 }
 
 impl Component for Volumes {
@@ -169,7 +179,7 @@ impl Component for Volumes {
                     cx.close_window();
                 } else if there != self.asked {
                     self.asked = there;
-                    cx.send(&self.quick, QuickCommand::Volumes);
+                    cx.send(&self.quick, QuickCommand::ReadRooms);
                 }
             }
         }

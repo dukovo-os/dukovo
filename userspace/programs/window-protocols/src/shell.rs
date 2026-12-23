@@ -7,7 +7,7 @@
 //! pictures behind the windows, and starting programs. The window server offers the global
 //! on the desktop's own connection alone.
 
-use wayland_backend::protocol::ArgumentType::{Fd, Int, NewId, Object, Str, Uint};
+use wayland_backend::protocol::ArgumentType::{Array, Fd, Int, NewId, Object, Str, Uint};
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
 use crate::{WL_OUTPUT, WL_SURFACE, XDG_POPUP};
@@ -19,7 +19,7 @@ pub const ID_MOST: usize = 256;
 /// How many bytes the folder a program starts in has at the most.
 pub const FOLDER_MOST: usize = 1024;
 
-/// How many bytes the name of a surface has at the most.
+/// How many bytes the name of a surface or of a desktop has at the most.
 pub const NAME_MOST: usize = 64;
 
 /// The most bytes that `say` takes, which is what the screen reader is told
@@ -43,6 +43,16 @@ pub const LENGTH_MOST: u32 = 16384;
 /// How long a picture takes at the most to come in the place of
 /// another, in milliseconds.
 pub const FADE_MOST_MS: u32 = 1000;
+
+/// How many pictures of windows and desktops a surface has at the most:
+/// more than anyone tells apart at once.
+pub const PICTURES_MOST: usize = 64;
+
+/// How long a scene moves the windows at the most, in milliseconds.
+pub const MOVE_MOST_MS: u32 = 1000;
+
+/// All of something, where a strength or a progress says how much of it.
+pub const WHOLE: u32 = 1000;
 
 /// The desktop that stands for all of a screen's, in `set_wallpaper`.
 pub const EVERY_DESKTOP: u32 = u32::MAX;
@@ -108,6 +118,7 @@ pub static MANAGER: Interface = Interface {
         message("pong", &[Uint]),
         message("say", &[Str(AllowNull::No), Uint]),
         message("take_picture", &[Uint, Uint]),
+        about("get_scene", &[NewId, Object(AllowNull::No), Uint], Some(&SCENE), &[&WL_OUTPUT]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -135,6 +146,14 @@ pub static SURFACE: Interface = Interface {
         message("leave_keyboard", &[]),
         about("get_popup", &[Object(AllowNull::No)], None, &[&XDG_POPUP]),
         message("ack_configure", &[Uint]),
+        message("clear_pictures", &[]),
+        about(
+            "add_picture",
+            &[Object(AllowNull::No), Int, Int, Uint, Uint, Uint],
+            None,
+            &[&WINDOW],
+        ),
+        message("add_desktop_picture", &[Uint, Int, Int, Uint, Uint, Uint]),
     ],
     events: &[
         message("configure", &[Uint, Uint, Uint]),
@@ -153,10 +172,23 @@ pub static WINDOWS: Interface = Interface {
         DESTROY_MESSAGE,
         message("clear", &[Uint]),
         about("show_desktop", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
+        about("add_desktop", &[Object(AllowNull::No)], None, &[&WL_OUTPUT]),
+        about("close_desktop", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
+        about("move_desktop", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
+        about(
+            "name_desktop",
+            &[Object(AllowNull::No), Uint, Str(AllowNull::No)],
+            None,
+            &[&WL_OUTPUT],
+        ),
+        about("arrange", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
+        message("show_group", &[Uint, Uint]),
+        about("look_through", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
     ],
     events: &[
         about("window", &[NewId], Some(&WINDOW), &[]),
-        about("desktops", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
+        about("desktops", &[Object(AllowNull::No), Array, Uint], None, &[&WL_OUTPUT]),
+        about("arranged", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
         message("done", &[]),
     ],
     c_ptr: None,
@@ -174,6 +206,8 @@ pub static WINDOW: Interface = Interface {
         message("close", &[Uint]),
         about("move_to", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
         message("show_everywhere", &[Uint]),
+        message("peek", &[Uint]),
+        about("open_menu", &[Object(AllowNull::No), Int, Int, Uint], None, &[&WL_OUTPUT]),
     ],
     events: &[
         message("identity", &[Uint, Str(AllowNull::No), Uint]),
@@ -181,6 +215,9 @@ pub static WINDOW: Interface = Interface {
         message("state", &[Uint]),
         about("place", &[Object(AllowNull::No), Uint, Int, Int, Uint, Uint], None, &[&WL_OUTPUT]),
         message("used", &[Uint]),
+        message("group", &[Uint]),
+        message("progress", &[Uint, Uint]),
+        message("badge", &[Uint]),
         message("closed", &[]),
     ],
     c_ptr: None,
@@ -204,12 +241,29 @@ pub static AREA: Interface = Interface {
     c_ptr: None,
 };
 
+/// `dukovo_shell_scene_v1`: where the windows of a screen go for a view.
+pub static SCENE: Interface = Interface {
+    name: "dukovo_shell_scene_v1",
+    version: 1,
+    requests: &[
+        DESTROY_MESSAGE,
+        about("set_target", &[Object(AllowNull::No), Int, Int, Uint, Uint, Uint], None, &[&WINDOW]),
+        about("unset_target", &[Object(AllowNull::No)], None, &[&WINDOW]),
+        about("set_front", &[Object(AllowNull::No)], None, &[&WINDOW]),
+        message("set_ground", &[Uint]),
+        message("commit", &[Uint]),
+        message("leave", &[Uint]),
+    ],
+    events: &[message("arrived", &[]), message("left", &[]), message("closed", &[])],
+    c_ptr: None,
+};
+
 /// `dukovo_shell_keys_v1`: the keys that are the desktop's own.
 pub static KEYS: Interface = Interface {
     name: "dukovo_shell_keys_v1",
     version: 1,
     requests: &[DESTROY_MESSAGE],
-    events: &[about("key", &[Uint, Uint, Uint, Object(AllowNull::No)], None, &[&WL_OUTPUT])],
+    events: &[about("key", &[Uint, Uint, Int, Uint, Object(AllowNull::No)], None, &[&WL_OUTPUT])],
     c_ptr: None,
 };
 
@@ -233,6 +287,8 @@ pub mod manager {
     pub const SAY: u16 = 8;
     /// The request `take_picture`: of, serial.
     pub const TAKE_PICTURE: u16 = 9;
+    /// The request `get_scene`: id, output, kind.
+    pub const GET_SCENE: u16 = 10;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -251,6 +307,8 @@ pub mod manager {
     pub const BAD_TEXT: u32 = 3;
     /// The error `bad_picture`.
     pub const BAD_PICTURE: u32 = 4;
+    /// The error `bad_scene`.
+    pub const BAD_SCENE: u32 = 5;
 }
 
 /// The numbers of the requests, the events and the errors of a surface.
@@ -277,6 +335,12 @@ pub mod surface {
     pub const GET_POPUP: u16 = 10;
     /// The request `ack_configure`: serial.
     pub const ACK_CONFIGURE: u16 = 11;
+    /// The request `clear_pictures`.
+    pub const CLEAR_PICTURES: u16 = 12;
+    /// The request `add_picture`: window, x, y, width, height, strength.
+    pub const ADD_PICTURE: u16 = 13;
+    /// The request `add_desktop_picture`: desktop, x, y, width, height, strength.
+    pub const ADD_DESKTOP_PICTURE: u16 = 14;
     /// The event `configure`: serial, width, height.
     pub const CONFIGURE: u16 = 0;
     /// The event `suspended`: suspended.
@@ -303,12 +367,28 @@ pub mod windows {
     pub const CLEAR: u16 = 1;
     /// The request `show_desktop`: output, desktop, serial.
     pub const SHOW_DESKTOP: u16 = 2;
+    /// The request `add_desktop`: output.
+    pub const ADD_DESKTOP: u16 = 3;
+    /// The request `close_desktop`: output, desktop.
+    pub const CLOSE_DESKTOP: u16 = 4;
+    /// The request `move_desktop`: output, desktop, to.
+    pub const MOVE_DESKTOP: u16 = 5;
+    /// The request `name_desktop`: output, desktop, name.
+    pub const NAME_DESKTOP: u16 = 6;
+    /// The request `arrange`: output, layout.
+    pub const ARRANGE: u16 = 7;
+    /// The request `show_group`: group, serial.
+    pub const SHOW_GROUP: u16 = 8;
+    /// The request `look_through`: output, through.
+    pub const LOOK_THROUGH: u16 = 9;
     /// The event `window`: id.
     pub const WINDOW: u16 = 0;
-    /// The event `desktops`: output, count, shown.
+    /// The event `desktops`: output, desktops, shown.
     pub const DESKTOPS: u16 = 1;
+    /// The event `arranged`: output, arranged, layouts.
+    pub const ARRANGED: u16 = 2;
     /// The event `done`.
-    pub const DONE: u16 = 2;
+    pub const DONE: u16 = 3;
 }
 
 /// The numbers of the requests, the events and the errors of a window.
@@ -325,6 +405,10 @@ pub mod window {
     pub const MOVE_TO: u16 = 5;
     /// The request `show_everywhere`: everywhere.
     pub const SHOW_EVERYWHERE: u16 = 6;
+    /// The request `peek`: peek.
+    pub const PEEK: u16 = 7;
+    /// The request `open_menu`: output, x, y, serial.
+    pub const OPEN_MENU: u16 = 8;
     /// The event `identity`: kind, app, elevated.
     pub const IDENTITY: u16 = 0;
     /// The event `title`: title.
@@ -335,8 +419,36 @@ pub mod window {
     pub const PLACE: u16 = 3;
     /// The event `used`: order.
     pub const USED: u16 = 4;
+    /// The event `group`: group.
+    pub const GROUP: u16 = 5;
+    /// The event `progress`: kind, done.
+    pub const PROGRESS: u16 = 6;
+    /// The event `badge`: count.
+    pub const BADGE: u16 = 7;
     /// The event `closed`.
-    pub const CLOSED: u16 = 5;
+    pub const CLOSED: u16 = 8;
+}
+
+/// The numbers of the requests, the events and the errors of a scene.
+pub mod scene {
+    /// The request `set_target`: window, x, y, width, height, strength.
+    pub const SET_TARGET: u16 = 1;
+    /// The request `unset_target`: window.
+    pub const UNSET_TARGET: u16 = 2;
+    /// The request `set_front`: window.
+    pub const SET_FRONT: u16 = 3;
+    /// The request `set_ground`: strength.
+    pub const SET_GROUND: u16 = 4;
+    /// The request `commit`: duration_ms.
+    pub const COMMIT: u16 = 5;
+    /// The request `leave`: duration_ms.
+    pub const LEAVE: u16 = 6;
+    /// The event `arrived`.
+    pub const ARRIVED: u16 = 0;
+    /// The event `left`.
+    pub const LEFT: u16 = 1;
+    /// The event `closed`.
+    pub const CLOSED: u16 = 2;
 }
 
 /// The numbers of the requests and the events of the area.
@@ -357,7 +469,7 @@ pub mod area {
 
 /// The numbers of the requests, the events and the errors of the keys.
 pub mod keys {
-    /// The event `key`: kind, number, serial, output.
+    /// The event `key`: kind, phase, number, serial, output.
     pub const KEY: u16 = 0;
 }
 
@@ -428,6 +540,27 @@ impl Layer {
             0 => Some(Layer::Background),
             1 => Some(Layer::Panel),
             2 => Some(Layer::Top),
+            _ => None,
+        }
+    }
+}
+
+/// What a scene shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SceneKind {
+    /// The windows of a desktop side by side.
+    Spread = 0,
+    /// The windows of a desktop over the row of desktops.
+    Overview = 1,
+}
+
+impl SceneKind {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<SceneKind> {
+        match number {
+            0 => Some(SceneKind::Spread),
+            1 => Some(SceneKind::Overview),
             _ => None,
         }
     }
@@ -541,6 +674,110 @@ impl Belongs {
     }
 }
 
+/// The places that the windows of a screen are laid into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Layout {
+    /// Two halves.
+    Halves = 1,
+    /// Two thirds and one third.
+    TwoThirds = 2,
+    /// Three columns.
+    Columns = 3,
+    /// Four quarters.
+    Quarters = 4,
+    /// One large, and two over each other beside it.
+    Stacked = 5,
+    /// A quarter, a half and a quarter.
+    Middle = 6,
+}
+
+impl Layout {
+    /// All of them, in the order they are shown.
+    pub const ALL: [Layout; 6] = [
+        Layout::Halves,
+        Layout::TwoThirds,
+        Layout::Columns,
+        Layout::Quarters,
+        Layout::Stacked,
+        Layout::Middle,
+    ];
+
+    /// What `number` stands for, if anything.
+    pub fn of(number: u32) -> Option<Layout> {
+        Layout::ALL.into_iter().find(|layout| *layout as u32 == number)
+    }
+
+    /// The layouts that `bits` holds, as the event `arranged` says them.
+    pub fn held(bits: u32) -> impl Iterator<Item = Layout> {
+        Layout::ALL.into_iter().filter(move |layout| bits & layout.bit() != 0)
+    }
+
+    /// Its bit in the event `arranged`.
+    #[must_use]
+    pub const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
+/// What the progress of something in a window says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Progress {
+    /// There is nothing to show.
+    #[default]
+    None = 0,
+    /// It goes on.
+    Normal = 1,
+    /// It waits.
+    Paused = 2,
+    /// It went wrong.
+    Failed = 3,
+    /// It goes on, and nobody knows how far it is.
+    Busy = 4,
+}
+
+impl Progress {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<Progress> {
+        match number {
+            0 => Some(Progress::None),
+            1 => Some(Progress::Normal),
+            2 => Some(Progress::Paused),
+            3 => Some(Progress::Failed),
+            4 => Some(Progress::Busy),
+            _ => None,
+        }
+    }
+}
+
+/// What became of a key of the desktop's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Phase {
+    /// It was pressed.
+    Pressed = 0,
+    /// It is held to choose.
+    Held = 1,
+    /// It was let go: what is chosen is to be done.
+    LetGo = 2,
+    /// Nothing is to come of it.
+    Canceled = 3,
+}
+
+impl Phase {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<Phase> {
+        match number {
+            0 => Some(Phase::Pressed),
+            1 => Some(Phase::Held),
+            2 => Some(Phase::LetGo),
+            3 => Some(Phase::Canceled),
+            _ => None,
+        }
+    }
+}
+
 /// A key that is the desktop's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -559,8 +796,21 @@ pub enum Key {
     Area = 5,
     /// Alt+F4 while no window has the keyboard.
     Leave = 6,
-    /// The center, with quick settings and notifications: Super+N, and a tap of four fingers.
-    Center = 7,
+    /// The windows in the order they were used: Alt+Tab.
+    Switch = 7,
+    /// Those of the app of the window the person works in: Alt and the key above Tab.
+    SwitchApp = 8,
+    /// Every window side by side: Super+W, or three fingers up.
+    Spread = 9,
+    /// Those of one app: Super+Shift+W.
+    SpreadApp = 10,
+    /// The desktops of the screen: Super+Tab, or four fingers up.
+    Overview = 11,
+    /// The keyboard to what lies on the desktop, as Super+D cleared it.
+    Desk = 12,
+    /// The center, with quick settings and notifications: Super+N, and a tap of four
+    /// fingers.
+    Center = 13,
 }
 
 impl Key {
@@ -574,7 +824,13 @@ impl Key {
             4 => Some(Key::Taskbar),
             5 => Some(Key::Area),
             6 => Some(Key::Leave),
-            7 => Some(Key::Center),
+            7 => Some(Key::Switch),
+            8 => Some(Key::SwitchApp),
+            9 => Some(Key::Spread),
+            10 => Some(Key::SpreadApp),
+            11 => Some(Key::Overview),
+            12 => Some(Key::Desk),
+            13 => Some(Key::Center),
             _ => None,
         }
     }
@@ -595,12 +851,15 @@ mod tests {
             ("error.bad_layer", manager::BAD_LAYER),
             ("error.bad_text", manager::BAD_TEXT),
             ("error.bad_picture", manager::BAD_PICTURE),
+            ("error.bad_scene", manager::BAD_SCENE),
             ("layer.background", Layer::Background as u32),
             ("layer.panel", Layer::Panel as u32),
             ("layer.top", Layer::Top as u32),
             ("session.locked", session::LOCKED),
             ("session.front", session::FRONT),
             ("session.new", session::NEW),
+            ("scene.spread", SceneKind::Spread as u32),
+            ("scene.overview", SceneKind::Overview as u32),
             ("how.person", How::Person as u32),
             ("how.administrator", How::Administrator as u32),
             ("shot.part", Shot::Part as u32),
@@ -622,10 +881,19 @@ mod tests {
             ("backdrop.none", Backdrop::None as u32),
             ("backdrop.glass", Backdrop::Glass as u32),
         ];
-        let windows_entries = [];
+        let layouts = ["halves", "two_thirds", "columns", "quarters", "stacked", "middle"];
+        let layouts = layouts.map(|name| format!("layout.{name}"));
+        let mut windows_entries = vec![("layout.none", 0)];
+        let numbered = layouts.iter().zip(Layout::ALL);
+        windows_entries.extend(numbered.map(|(name, layout)| (name.as_str(), layout as u32)));
         let window_entries = [
             ("kind.program", Belongs::Program as u32),
             ("kind.launcher", Belongs::Launcher as u32),
+            ("progress.none", Progress::None as u32),
+            ("progress.normal", Progress::Normal as u32),
+            ("progress.paused", Progress::Paused as u32),
+            ("progress.failed", Progress::Failed as u32),
+            ("progress.busy", Progress::Busy as u32),
             ("state.active", state::ACTIVE),
             ("state.minimized", state::MINIMIZED),
             ("state.maximized", state::MAXIMIZED),
@@ -647,7 +915,17 @@ mod tests {
             ("kind.taskbar", Key::Taskbar as u32),
             ("kind.area", Key::Area as u32),
             ("kind.leave", Key::Leave as u32),
+            ("kind.switch", Key::Switch as u32),
+            ("kind.switch_app", Key::SwitchApp as u32),
+            ("kind.spread", Key::Spread as u32),
+            ("kind.spread_app", Key::SpreadApp as u32),
+            ("kind.overview", Key::Overview as u32),
+            ("kind.desk", Key::Desk as u32),
             ("kind.center", Key::Center as u32),
+            ("phase.pressed", Phase::Pressed as u32),
+            ("phase.held", Phase::Held as u32),
+            ("phase.let_go", Phase::LetGo as u32),
+            ("phase.canceled", Phase::Canceled as u32),
         ];
         let tables = [
             xml::written(&MANAGER, &manager_entries),
@@ -655,6 +933,7 @@ mod tests {
             xml::written(&WINDOWS, &windows_entries),
             xml::written(&WINDOW, &window_entries),
             xml::written(&AREA, &area_entries),
+            xml::written(&SCENE, &[]),
             xml::written(&KEYS, &keys_entries),
         ];
         assert_eq!(xml::read(XML), tables);
@@ -675,6 +954,7 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::PONG)].name, "pong");
         assert_eq!(MANAGER.requests[usize::from(manager::SAY)].name, "say");
         assert_eq!(MANAGER.requests[usize::from(manager::TAKE_PICTURE)].name, "take_picture");
+        assert_eq!(MANAGER.requests[usize::from(manager::GET_SCENE)].name, "get_scene");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
@@ -691,6 +971,12 @@ mod tests {
         assert_eq!(SURFACE.requests[usize::from(surface::LEAVE_KEYBOARD)].name, "leave_keyboard");
         assert_eq!(SURFACE.requests[usize::from(surface::GET_POPUP)].name, "get_popup");
         assert_eq!(SURFACE.requests[usize::from(surface::ACK_CONFIGURE)].name, "ack_configure");
+        assert_eq!(SURFACE.requests[usize::from(surface::CLEAR_PICTURES)].name, "clear_pictures");
+        assert_eq!(SURFACE.requests[usize::from(surface::ADD_PICTURE)].name, "add_picture");
+        assert_eq!(
+            SURFACE.requests[usize::from(surface::ADD_DESKTOP_PICTURE)].name,
+            "add_desktop_picture"
+        );
         assert_eq!(SURFACE.events[usize::from(surface::CONFIGURE)].name, "configure");
         assert_eq!(SURFACE.events[usize::from(surface::SUSPENDED)].name, "suspended");
         assert_eq!(SURFACE.events[usize::from(surface::DISMISSED)].name, "dismissed");
@@ -698,8 +984,15 @@ mod tests {
         assert_eq!(WINDOWS.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(WINDOWS.requests[usize::from(windows::CLEAR)].name, "clear");
         assert_eq!(WINDOWS.requests[usize::from(windows::SHOW_DESKTOP)].name, "show_desktop");
+        assert_eq!(WINDOWS.requests[usize::from(windows::ADD_DESKTOP)].name, "add_desktop");
+        assert_eq!(WINDOWS.requests[usize::from(windows::CLOSE_DESKTOP)].name, "close_desktop");
+        assert_eq!(WINDOWS.requests[usize::from(windows::MOVE_DESKTOP)].name, "move_desktop");
+        assert_eq!(WINDOWS.requests[usize::from(windows::ARRANGE)].name, "arrange");
+        assert_eq!(WINDOWS.requests[usize::from(windows::SHOW_GROUP)].name, "show_group");
+        assert_eq!(WINDOWS.requests[usize::from(windows::LOOK_THROUGH)].name, "look_through");
         assert_eq!(WINDOWS.events[usize::from(windows::WINDOW)].name, "window");
         assert_eq!(WINDOWS.events[usize::from(windows::DESKTOPS)].name, "desktops");
+        assert_eq!(WINDOWS.events[usize::from(windows::ARRANGED)].name, "arranged");
         assert_eq!(WINDOWS.events[usize::from(windows::DONE)].name, "done");
         assert_eq!(WINDOW.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(WINDOW.requests[usize::from(window::ACTIVATE)].name, "activate");
@@ -708,11 +1001,16 @@ mod tests {
         assert_eq!(WINDOW.requests[usize::from(window::CLOSE)].name, "close");
         assert_eq!(WINDOW.requests[usize::from(window::MOVE_TO)].name, "move_to");
         assert_eq!(WINDOW.requests[usize::from(window::SHOW_EVERYWHERE)].name, "show_everywhere");
+        assert_eq!(WINDOW.requests[usize::from(window::PEEK)].name, "peek");
+        assert_eq!(WINDOW.requests[usize::from(window::OPEN_MENU)].name, "open_menu");
         assert_eq!(WINDOW.events[usize::from(window::IDENTITY)].name, "identity");
         assert_eq!(WINDOW.events[usize::from(window::TITLE)].name, "title");
         assert_eq!(WINDOW.events[usize::from(window::STATE)].name, "state");
         assert_eq!(WINDOW.events[usize::from(window::PLACE)].name, "place");
         assert_eq!(WINDOW.events[usize::from(window::USED)].name, "used");
+        assert_eq!(WINDOW.events[usize::from(window::GROUP)].name, "group");
+        assert_eq!(WINDOW.events[usize::from(window::PROGRESS)].name, "progress");
+        assert_eq!(WINDOW.events[usize::from(window::BADGE)].name, "badge");
         assert_eq!(WINDOW.events[usize::from(window::CLOSED)].name, "closed");
         assert_eq!(AREA.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(AREA.requests[usize::from(area::GET_NOTIFICATIONS)].name, "get_notifications");
@@ -721,6 +1019,16 @@ mod tests {
         assert_eq!(AREA.events[usize::from(area::NOTIFICATIONS)].name, "notifications");
         assert_eq!(AREA.events[usize::from(area::NO_NOTIFICATIONS)].name, "no_notifications");
         assert_eq!(AREA.events[usize::from(area::ACTING)].name, "acting");
+        assert_eq!(SCENE.requests[usize::from(DESTROY)].name, "destroy");
+        assert_eq!(SCENE.requests[usize::from(scene::SET_TARGET)].name, "set_target");
+        assert_eq!(SCENE.requests[usize::from(scene::UNSET_TARGET)].name, "unset_target");
+        assert_eq!(SCENE.requests[usize::from(scene::SET_FRONT)].name, "set_front");
+        assert_eq!(SCENE.requests[usize::from(scene::SET_GROUND)].name, "set_ground");
+        assert_eq!(SCENE.requests[usize::from(scene::COMMIT)].name, "commit");
+        assert_eq!(SCENE.requests[usize::from(scene::LEAVE)].name, "leave");
+        assert_eq!(SCENE.events[usize::from(scene::ARRIVED)].name, "arrived");
+        assert_eq!(SCENE.events[usize::from(scene::LEFT)].name, "left");
+        assert_eq!(SCENE.events[usize::from(scene::CLOSED)].name, "closed");
         assert_eq!(KEYS.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(KEYS.events[usize::from(keys::KEY)].name, "key");
     }
@@ -736,10 +1044,17 @@ mod tests {
         assert_eq!(Keyboard::of(Keyboard::OnDemand as u32), Some(Keyboard::OnDemand));
         assert_eq!(Backdrop::of(Backdrop::Glass as u32), Some(Backdrop::Glass));
         assert_eq!(Belongs::of(Belongs::Launcher as u32), Some(Belongs::Launcher));
-        assert_eq!(Shot::of(Shot::Screen as u32), Some(Shot::Screen));
-        assert_eq!(Shot::of(3), None);
+        assert_eq!(SceneKind::of(SceneKind::Overview as u32), Some(SceneKind::Overview));
+        assert_eq!(Progress::of(Progress::Busy as u32), Some(Progress::Busy));
+        assert_eq!(Phase::of(Phase::Canceled as u32), Some(Phase::Canceled));
         assert_eq!(Key::of(Key::Center as u32), Some(Key::Center));
-        assert_eq!(Key::of(8), None);
+        assert_eq!((Shot::of(Shot::Screen as u32), Shot::of(3)), (Some(Shot::Screen), None));
+        assert_eq!((SceneKind::of(2), Progress::of(5), Phase::of(4)), (None, None, None));
+        assert_eq!(Key::of(14), None);
+        for (number, layout) in (1..).zip(Layout::ALL) {
+            assert_eq!((Layout::of(number), layout.bit()), (Some(layout), 1 << number));
+        }
+        assert_eq!((Layout::of(0), Layout::of(7)), (None, None));
     }
 
     #[test]
@@ -747,12 +1062,16 @@ mod tests {
         for said in [
             format!("An ID has at\n        most {ID_MOST} bytes"),
             format!("it has at most {NAME_MOST} bytes"),
+            format!("for its number. It has at most {NAME_MOST} bytes"),
             format!("They have at most {SAID_MOST} bytes"),
             format!("the window's title, of at most {TITLE_MOST} bytes"),
             format!("It has at most {ACTING_MOST} bytes"),
             format!("one longer than {LENGTH_MOST}"),
             format!("milliseconds, at most {FADE_MOST_MS}"),
             format!("all of them for {EVERY_DESKTOP:#x}"),
+            format!("A surface has at most {PICTURES_MOST} pictures"),
+            format!("Over so many milliseconds, at most {MOVE_MOST_MS}"),
+            format!("covers what is under it,\n        of {WHOLE}"),
         ] {
             assert!(XML.contains(&said), "{said}");
         }

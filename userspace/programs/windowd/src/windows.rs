@@ -26,19 +26,25 @@
 //! Nothing here reaches the seat: who has the keyboard is the
 //! [`Shell`](crate::shell::Shell)'s to say.
 
+mod arrange;
 pub mod desks;
 mod dialogs;
 pub mod glaze;
+mod groups;
 mod known;
+pub mod layouts;
 mod shape;
+mod stack;
+mod stuck;
 pub use known::Known;
 pub mod resize;
 mod told;
 mod unseen;
+pub mod views;
 pub mod work;
 pub mod zones;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
@@ -59,18 +65,21 @@ use window_frame::{
     Bar, Beneath, Button, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
 };
 
-use desks::{Desks, Row};
+use desks::{Desk, Desks, Moved, Row};
 use resize::Resize;
 use shape::Lead;
 use work::Reserved;
-use zones::{Fills, Outer, Side, Splits, Zone};
+use zones::{Divider, Fills, Outer, Side, Splits, Zone};
 
 use crate::clients::{self, Kind, Peer};
 use crate::look::Dress;
 use crate::picture::{On, Picture};
+use crate::plates::Plate;
 use crate::screens::layout;
+use crate::shell::app_of;
 
 use crate::titlebar::TitleBar;
+use dialogs::Veil;
 
 /// How far down and to the right of the window before it a new window
 /// shows.
@@ -115,13 +124,16 @@ pub enum Under {
         /// Where the surface's top left corner is on the desktop.
         at: Point<f64, Logical>,
     },
+    /// The edge of a window that clearing the desk took off it
+    /// ([`crate::shell_protocol::cleared`]).
+    Edge,
 }
 
 impl Under {
     /// The window, if any.
     pub fn window(&self) -> Option<&Window> {
         match self {
-            Under::Nothing | Under::Panel { .. } => None,
+            Under::Nothing | Under::Panel { .. } | Under::Edge => None,
             Under::Surface { window, .. } | Under::Part { window, .. } => Some(window),
         }
     }
@@ -161,11 +173,11 @@ pub struct Split {
     /// The screen's name, and which of its desktops.
     screen: String,
     desk: usize,
-    /// Whether the drag moves where the sides meet.
-    across: bool,
+    /// The divider the drag moves across the screen, if any.
+    across: Option<Divider>,
     /// The side whose parts it moves the meeting of, if any.
     down: Option<Side>,
-    /// Where the sides met, and that side's parts, when it began.
+    /// Where that divider was, and that side's parts met, when it began.
     from: Point<i32, Logical>,
 }
 
@@ -173,7 +185,8 @@ impl Split {
     /// Whether a window snapped to `zone` has another area when the
     /// splits move.
     fn moves(&self, zone: Zone) -> bool {
-        self.across || matches!(zone, Zone::Quarter(side, _) if Some(side) == self.down)
+        self.across.is_some_and(|divider| zone.lies_on(divider))
+            || matches!(zone, Zone::Quarter(side, _) if Some(side) == self.down)
     }
 }
 
@@ -205,21 +218,6 @@ struct Came {
     at: Point<i32, Logical>,
     /// The corner the last change put it at.
     put: Point<i32, Logical>,
-}
-
-/// What changes of a screen's desktops (ADR 0726).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Desk {
-    /// A desktop is made after the one that shows, and shows.
-    New,
-    /// The one that shows closes: its windows are on the one before
-    /// it, or on the one after for the first, which shows.
-    Close,
-    /// The one after shows, or the one before.
-    Step {
-        /// Whether the one before.
-        back: bool,
-    },
 }
 
 /// A screen: its name and its area of the desktop.
@@ -258,24 +256,13 @@ fn told(surface: &WlSurface, states: &SurfaceData, screen: &Output) {
 /// Has `states` say which sides of a window lie against its screen's
 /// edges because it is snapped to `zone`, or none for `None`.
 fn tiled(states: &mut ToplevelStateSet, zone: Option<Zone>) {
-    let sides = |zone: Zone| -> [(State, bool); 4] {
-        let (side, level) = match zone {
-            Zone::Half(side) => (side, None),
-            Zone::Quarter(side, level) => (side, Some(level)),
-        };
-        [
-            (State::TiledLeft, side == zones::Side::Left),
-            (State::TiledRight, side == zones::Side::Right),
-            (State::TiledTop, level != Some(zones::Level::Lower)),
-            (State::TiledBottom, level != Some(zones::Level::Upper)),
-        ]
-    };
-    let none = [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom];
-    for (state, lies) in zone.map_or(none.map(|state| (state, false)), sides) {
-        if lies {
-            states.set(state);
+    let against = zone.map_or([false; 4], Zone::against);
+    let edges = [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom];
+    for (edge, against) in edges.into_iter().zip(against) {
+        if against {
+            states.set(edge);
         } else {
-            states.unset(state);
+            states.unset(edge);
         }
     }
 }
@@ -291,6 +278,7 @@ struct Shown {
     acting: Option<(String, usize)>,
     active: bool,
     edited: bool,
+    kept: bool,
     lit: Lit,
     pressed: Option<Button>,
 }
@@ -394,11 +382,17 @@ pub struct Framed {
     used: u64,
     /// The window this one is a dialog of ([`dialogs`]).
     parent: Option<Window>,
+    /// Whether its program does not answer ([`crate::answers`]): its title
+    /// says so, and its content is dimmed.
+    stuck: bool,
     /// What the renderer knows the veil over the window's content by,
-    /// whether it shows, and the hatch it is in high contrast.
+    /// which veil shows, and its picture if it has one: the hatch of high
+    /// contrast, or the dimming of a window whose program does not answer.
     veil: Id,
-    veiled: bool,
-    hatch: Option<Picture>,
+    veiled: Veil,
+    veil_picture: Option<Picture>,
+    /// How it shows where a slow machine moves it.
+    plate: Plate,
 }
 
 impl Framed {
@@ -439,6 +433,16 @@ impl Framed {
     /// the layout in pixels has it. No other frame has any.
     pub fn halo(&self) -> &[Picture] {
         &self.halo
+    }
+
+    /// How the window shows where a slow machine moves it.
+    pub fn plate(&self) -> &Plate {
+        &self.plate
+    }
+
+    /// Whether its program is elevated: its frame says so.
+    pub fn is_elevated(&self) -> bool {
+        self.elevated
     }
 
     /// The window's title.
@@ -706,16 +710,19 @@ impl Framed {
         let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
         let edited = TitleBar::of(&self.window).hints().edited;
+        let kept = TitleBar::of(&self.window).above();
         let acting = named(self.acting.as_ref());
-        let look = Look { title: &self.title, acting, active, elevated, edited, lit, pressed };
+        let title = self.title_shown().into_owned();
+        let look = Look { title: &title, acting, active, elevated, edited, kept, lit, pressed };
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
         });
         let titled = before.is_some_and(|shown| {
-            shown.title == self.title
+            shown.title == title
                 && shown.acting == self.acting
                 && shown.edited == edited
+                && shown.kept == kept
                 && shown.lit == lit
                 && shown.pressed == pressed
         });
@@ -743,6 +750,7 @@ impl Framed {
                 active,
                 elevated,
                 edited: false,
+                kept: false,
                 lit: Lit::NONE,
                 pressed: None,
             };
@@ -755,9 +763,9 @@ impl Framed {
             }
         }
         self.keep_mark(mark);
-        let (title, acting) = (self.title.clone(), self.acting.clone());
+        let acting = self.acting.clone();
         self.shown =
-            Some(Shown { zoom, drawn: layout, title, acting, active, edited, lit, pressed });
+            Some(Shown { zoom, drawn: layout, title, acting, active, edited, kept, lit, pressed });
         true
     }
 
@@ -775,6 +783,7 @@ impl Framed {
             active,
             elevated: self.elevated,
             edited: shown.edited,
+            kept: shown.kept,
             lit: shown.lit,
             pressed: shown.pressed,
         };
@@ -794,8 +803,16 @@ impl Framed {
         };
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
-        let look =
-            Look { title: "", acting: None, active, elevated, edited: false, lit, pressed: None };
+        let look = Look {
+            title: "",
+            acting: None,
+            active,
+            elevated,
+            edited: false,
+            kept: false,
+            lit,
+            pressed: None,
+        };
         // The region is in the bar, which the first strip holds.
         let beneath = self.beneath.first();
         self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
@@ -869,6 +886,15 @@ pub struct Windows {
     /// The screen that shows larger than it is, by its name, and the
     /// zoom that what is windowd's own is drawn for on it meanwhile.
     enlarged: Option<(String, Zoom)>,
+    /// The applications whose windows' contents the person hides in
+    /// previews.
+    pub hidden: BTreeSet<String>,
+    /// Which windows are side by side as one.
+    groups: groups::Groups,
+    /// What was arranged of each screen, by the screen's name.
+    arranged: BTreeMap<String, arrange::Arranged>,
+    /// What has windows elsewhere than in their own places ([`views`]).
+    pub views: views::Views,
 }
 
 impl Windows {
@@ -893,6 +919,7 @@ impl Windows {
         for index in 0..self.framed.len() {
             let framed = &mut self.framed[index];
             framed.shown = None;
+            framed.plate.forget();
             // What lay beneath a frame of glass is looked at again,
             // and no other frame is drawn over anything.
             (framed.beneath, framed.seen) = (Vec::new(), None);
@@ -944,6 +971,26 @@ impl Windows {
         all
     }
 
+    /// The windows of the desktop at `desk` of the screen named `screen`
+    /// that are not minimized, from the front to the back: as they lie
+    /// over one another, or will once the desktop shows
+    /// ([`Windows::desk`]).
+    pub fn of_desk(&self, screen: &str, desk: usize) -> Vec<&Framed> {
+        let mut all: Vec<&Framed> = if self.shown_desk(screen) == desk {
+            self.stacked().collect()
+        } else {
+            let mut all = self.by_use();
+            all.sort_by_key(|framed| !self.kept_above(&framed.window));
+            all
+        };
+        all.retain(|framed| {
+            framed.screen == screen
+                && (framed.desk == desk || framed.everywhere())
+                && !framed.minimized
+        });
+        all
+    }
+
     /// The windows of the desktops that show, minimized ones too, the
     /// one that last had the keyboard first: what the list of windows
     /// holds.
@@ -955,12 +1002,18 @@ impl Windows {
 
     /// The desktops of the screen named `screen`.
     fn row(&self, screen: &str) -> Row {
-        self.desks.rows.get(screen).copied().unwrap_or_default()
+        self.desks.row(screen)
     }
 
-    /// Each screen's desktops, and where the zones of each meet.
+    /// Each screen's desktops, and what there is of each.
     pub fn desks(&self) -> &Desks {
         &self.desks
+    }
+
+    /// Calls the desktop at `desk` of the screen named `screen` by `name`
+    /// ([`Desks::call`]).
+    pub fn call_desk(&mut self, screen: &str, desk: usize, name: &str) {
+        self.desks.call(screen, desk, name);
     }
 
     /// Has the screens' desktops be `desks`, before any window shows:
@@ -977,7 +1030,7 @@ impl Windows {
     }
 
     /// The name of the screen the place `at` is on, or of the first.
-    fn screen_name_at(&self, at: Point<f64, Logical>) -> Option<String> {
+    pub fn screen_name_at(&self, at: Point<f64, Logical>) -> Option<String> {
         let under = self.space.output_under(at).next();
         under.or_else(|| self.space.outputs().next()).map(Output::name)
     }
@@ -995,45 +1048,32 @@ impl Windows {
         }
     }
 
-    /// Changes the desktops of the screen the place `at` is on as
-    /// `change` says. The window `along`, if it is on that screen, is
-    /// then on the desktop that shows. Returns whether another desktop
-    /// shows: none does at the row's end, for the only desktop that
-    /// would close, or in a row that is full.
-    pub fn desk(&mut self, at: Point<f64, Logical>, change: Desk, along: Option<&Window>) -> bool {
-        let Some(screen) = self.screen_name_at(at) else { return false };
+    /// Changes the desktops of the screen named `screen` as `change` says.
+    /// The window `along`, if it is on that screen, is then on the desktop
+    /// that shows. Returns where the desktops are then, and whether another
+    /// one shows, or `None` if nothing changed ([`Row::change`]).
+    pub fn desk(
+        &mut self,
+        screen: &str,
+        change: Desk,
+        along: Option<&Window>,
+    ) -> Option<(Moved, bool)> {
         // A window goes along with the windows fastened to it, or the
         // window it is fastened to, and their dialogs.
         let mut along = along.map_or_default(|window| self.family_of(&self.holder(window)));
-        along.extend(self.everywhere_on(&screen));
-        let mut row = self.row(&screen);
-        let moved: fn(usize, usize) -> usize = match change {
-            Desk::New => desks::after_add,
-            Desk::Close => desks::after_close,
-            Desk::Step { .. } => |desk, _| desk,
-        };
-        let changed = match change {
-            Desk::New => row.add(),
-            Desk::Close => row.close(),
-            Desk::Step { back } => row.step(back),
-        };
-        let Some(changed) = changed else { return false };
+        along.extend(self.everywhere_on(screen));
+        let before = self.row(screen);
+        let showed: Vec<Window> =
+            self.space.elements().filter(|window| self.is_on(window, screen)).cloned().collect();
+        let mut row = before;
+        let moved = row.change(change)?;
         for framed in self.framed.iter_mut().filter(|framed| framed.screen == screen) {
-            framed.desk = moved(framed.desk, changed);
+            framed.desk = moved.now(framed.desk);
             if along.contains(&framed.window) {
                 framed.desk = row.shown();
             }
         }
-        self.desks.rows.insert(screen.clone(), row);
-        // Each desktop's splits go where the desktop does: a new one
-        // has none, and a closed one's are let go.
-        let splits = core::mem::take(&mut self.desks.splits);
-        let kept = splits.into_iter().filter_map(|((name, desk), splits)| {
-            let closed = change == Desk::Close && desk == changed;
-            let desk = if name == screen { moved(desk, changed) } else { desk };
-            (!closed || name != screen).then_some(((name, desk), splits))
-        });
-        self.desks.splits = kept.collect();
+        self.desks.follow(screen, row, moved);
         // The windows that show now are over one another as they were
         // last used.
         let mut order: Vec<usize> =
@@ -1047,7 +1087,16 @@ impl Windows {
             }
         }
         self.restack();
-        true
+        let another = row.numbers()[row.shown()] != before.numbers()[before.shown()];
+        if another {
+            self.slide(screen, &before, &showed);
+        }
+        Some((moved, another))
+    }
+
+    /// Whether `window` is on the screen named `screen`.
+    fn is_on(&self, window: &Window, screen: &str) -> bool {
+        self.framed(window).is_some_and(|framed| framed.screen == screen)
     }
 
     /// Whether `window` shows: it is not minimized, and on a desktop
@@ -1056,10 +1105,9 @@ impl Windows {
         self.framed(window).is_some_and(|framed| !framed.minimized && self.on_shown_desk(framed))
     }
 
-    /// The window last used of those that show on the screen the place
-    /// `at` is on.
-    pub fn last_used_at(&self, at: Point<f64, Logical>) -> Option<Window> {
-        let screen = self.screen_name_at(at)?;
+    /// The window last used of those that show on the screen named
+    /// `screen`.
+    pub fn last_used_on(&self, screen: &str) -> Option<Window> {
         let shows = |framed: &&Framed| framed.screen == screen && self.showing(&framed.window);
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
     }
@@ -1080,16 +1128,16 @@ impl Windows {
         std::iter::successors(Some(window), |window| self.parent(window))
     }
 
-    /// Whether `window` stays above the others: its program or the
-    /// person keeps it, or a window it is a dialog of.
-    fn kept_above(&self, window: &Window) -> bool {
-        self.with_parents(window).any(|window| TitleBar::of(window).above())
-    }
-
     /// Whether `window` is told to no other program: its program says
-    /// it is private, or says so of a window it is a dialog of.
+    /// it is private, or the person hides the contents of its application's
+    /// windows, or either is so of a window it is a dialog of.
     pub fn private(&self, window: &Window) -> bool {
-        self.with_parents(window).any(|window| TitleBar::of(window).hints().private)
+        let hidden = |window: &Window| {
+            !self.hidden.is_empty()
+                && window.toplevel().is_some_and(|toplevel| self.hidden.contains(&app_of(toplevel)))
+        };
+        self.with_parents(window)
+            .any(|window| TitleBar::of(window).hints().private || hidden(window))
     }
 
     /// Whether `window`, which shows for the first time, takes the
@@ -1101,29 +1149,6 @@ impl Windows {
         !self.kept_above(window)
             || self.kept_above(has)
             || self.with_parents(window).any(|of| of == has)
-    }
-
-    /// Brings the windows that are kept above in front of the others,
-    /// in the order they are in.
-    pub fn restack(&mut self) {
-        let shows = self.space.elements().count();
-        let kept: Vec<Window> =
-            self.space.elements().filter(|window| self.kept_above(window)).cloned().collect();
-        let in_front = self.space.elements().skip(shows - kept.len());
-        if in_front.filter(|window| self.kept_above(window)).count() == kept.len() {
-            return;
-        }
-        for window in kept {
-            self.space.raise_element(&window, false);
-        }
-    }
-
-    /// The window the keyboard goes to when its window goes: the one in
-    /// front that is not kept above, which never takes it by itself, or
-    /// else the one in front.
-    pub fn next_for_keys(&self) -> Option<Window> {
-        let ordinary = self.space.elements().rev().find(|window| !self.kept_above(window));
-        ordinary.cloned().or_else(|| self.front())
     }
 
     /// Asks the program of `window`, which fills a screen's area or a
@@ -1147,14 +1172,6 @@ impl Windows {
     /// The desktop that shows of the screen named `screen`, by its place.
     pub fn shown_desk(&self, screen: &str) -> usize {
         self.row(screen).shown()
-    }
-
-    /// How many of the windows that show, from the front, lie over the
-    /// panels of the screen named `screen`: the first that fills it with
-    /// no frame, and those in front of that one.
-    pub fn over_panels(&self, screen: &str) -> usize {
-        let fills = |framed: &Framed| framed.layout.shape == Shape::Full && framed.screen == screen;
-        self.stacked().position(fills).map_or(0, |at| at + 1)
     }
 
     /// The window in front.
@@ -1402,7 +1419,10 @@ impl Windows {
         match fills {
             Fills::Screen => self.full_on(index, screen),
             Fills::All => self.maximize_on(index, self.work_of(screen)),
-            Fills::Zone(zone) => self.snap_on(index, screen, zone),
+            Fills::Zone(zone) => {
+                self.snap_on(index, screen, zone);
+                self.enter_group(index);
+            }
             Fills::Nothing => {
                 let window = self.framed[index].window.clone();
                 self.restore(&window);
@@ -1479,29 +1499,6 @@ impl Windows {
         Some((fills, filled))
     }
 
-    /// What is offered after `window` was snapped: the largest zone
-    /// of its screen's desktop that no snapped window has a place in,
-    /// the zone's area, and the windows of that desktop that are not
-    /// snapped, the one that last had the keyboard first. `None` with
-    /// no such zone or no such window.
-    pub fn offered(
-        &self,
-        window: &Window,
-    ) -> Option<(Zone, Rectangle<i32, Logical>, Vec<&Framed>)> {
-        let snapped = self.framed(window)?;
-        let (name, desk) = (&snapped.screen, snapped.desk);
-        let area =
-            self.screens().iter().find(|(other, _)| other == name).map(|on| self.work_of(on))?;
-        let here = |framed: &&Framed| framed.screen == *name && framed.desk == desk;
-        let taken = |framed: &Framed| framed.zone.filter(|_| !framed.minimized && !framed.full);
-        let zones: Vec<Zone> = self.framed.iter().filter(here).filter_map(taken).collect();
-        let zone = zones::free(&zones)?;
-        let mut others = self.by_use();
-        others.retain(|framed| here(framed) && taken(framed).is_none() && !framed.full);
-        let area = self.splits_of(name, desk).area(area, zone);
-        (!others.is_empty()).then_some((zone, area, others))
-    }
-
     /// Where `window` goes when it is restored: where it is, for one
     /// that fills nothing of its screen.
     pub fn restores_to(&self, window: &Window) -> Option<Restore> {
@@ -1547,9 +1544,13 @@ impl Windows {
         let area =
             self.screens().iter().find(|(name, _)| *name == screen).map(|on| self.work_of(on))?;
         let split = Split {
-            across: edge.left() || edge.right(),
-            down: (edge.top() || edge.bottom()).then_some(zone.side()),
-            from: self.splits_of(&screen, desk).meet(area, zone.side()),
+            across: (edge.left() || edge.right()).then(|| zone.divider(edge)),
+            down: zone.side().filter(|_| edge.top() || edge.bottom()),
+            from: self.splits_of(&screen, desk).meet(
+                area,
+                zone.divider(edge),
+                zone.side().unwrap_or(Side::Left),
+            ),
             screen,
             desk,
         };
@@ -1557,7 +1558,8 @@ impl Windows {
             let framed = &mut self.framed[index];
             let Some(zone) = framed.zone else { continue };
             let content = framed.window.geometry().size;
-            framed.resize = Some(Resize::new(zone.inner(), framed.frame(), content));
+            let edge = zone.moved_edge(split.across.unwrap_or(Divider::Sides));
+            framed.resize = Some(Resize::new(edge, framed.frame(), content));
         }
         Some(split)
     }
@@ -1594,25 +1596,29 @@ impl Windows {
         // How near each edge of the work area the splits may come.
         let (mut left, mut top) = (area.loc.x, area.loc.y);
         let (mut right, mut bottom) = (area.loc.x + area.size.w, area.loc.y + area.size.h);
+        let now = self.splits_of(&split.screen, split.desk);
+        let divider = split.across.unwrap_or(Divider::Sides);
         for index in &along {
             let (width, height) = self.least_frame(*index);
-            match self.framed[*index].zone.map(Zone::inner) {
-                Some(inner) if inner.right() => left = left.max(area.loc.x + width),
-                Some(_) => right = right.min(area.loc.x + area.size.w - width),
-                None => {}
-            }
-            match self.framed[*index].zone.map(Zone::inner) {
-                Some(inner) if inner.bottom() => top = top.max(area.loc.y + height),
-                Some(inner) if inner.top() => {
-                    bottom = bottom.min(area.loc.y + area.size.h - height);
+            let Some(zone) = self.framed[*index].zone else { continue };
+            let (edge, has) = (zone.moved_edge(divider), now.area(area, zone));
+            if split.across.is_some_and(|divider| zone.lies_on(divider)) {
+                if edge.right() {
+                    left = left.max(has.loc.x + width);
+                } else {
+                    right = right.min(has.loc.x + has.size.w - width);
                 }
-                _ => {}
+            }
+            if edge.bottom() {
+                top = top.max(area.loc.y + height);
+            } else if edge.top() {
+                bottom = bottom.min(area.loc.y + area.size.h - height);
             }
         }
         let to = split.from + by;
         let mut splits = self.splits_of(&split.screen, split.desk);
-        if split.across {
-            splits.meet_across(area, to.x.min(right).max(left));
+        if let Some(divider) = split.across {
+            splits.move_divider(area, divider, to.x.min(right).max(left));
         }
         if let Some(side) = split.down {
             splits.meet_down(area, side, to.y.min(bottom).max(top));
@@ -1834,8 +1840,10 @@ impl Windows {
             used: 0,
             parent,
             veil: Id::new(),
-            veiled: false,
-            hatch: None,
+            stuck: false,
+            veiled: Veil::None,
+            veil_picture: None,
+            plate: Plate::default(),
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
@@ -1961,6 +1969,9 @@ impl Windows {
             self.framed[index].at = self.attached_at(index);
         }
         self.put(index);
+        if (before.shape == Shape::Full) != (shape == Shape::Full) {
+            self.restack();
+        }
         true
     }
 
@@ -2025,7 +2036,9 @@ impl Windows {
         among: impl Iterator<Item = &'a Framed>,
         at: Point<f64, Logical>,
     ) -> Under {
-        for framed in among {
+        // Nothing reaches a window that a view of the desktop's has.
+        let scenes = &self.views.scenes;
+        for framed in among.filter(|framed| !scenes.lives(&framed.screen)) {
             let window = &framed.window;
             // The content of a window that has a modal dialog showing,
             // and its popups, hear no pointer: it is windowd's there.
@@ -2040,7 +2053,8 @@ impl Windows {
             // The mark is windowd's over whatever the program draws there,
             // but for its popups, which are asked first.
             let mark = framed.mark.filter(|_| framed.acting.is_some());
-            let part = framed.layout.part_at_marked(within.x, within.y, mark);
+            let kept = TitleBar::of(window).above();
+            let part = framed.layout.part_at_pinned(within.x, within.y, mark, kept);
             match part {
                 Part::Outside => continue,
                 Part::Content if !blocked => {
@@ -2431,8 +2445,8 @@ impl Windows {
         let dress = self.dress.clone();
         let still = self.still;
         let (screens, zooms) = (self.screens(), self.zooms());
-        let mut changed = false;
-        for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
+        let mut changed = self.settle_views();
+        for framed in self.with_drawn_frames() {
             // A frame is drawn for the screen most of its window is
             // on, the screen its program is told to draw for.
             let on = most_of(&screens, Windows::on(framed));
@@ -2455,7 +2469,7 @@ impl Windows {
     pub fn fade(&mut self, now_ns: u64) -> bool {
         let dress = self.dress.clone();
         let mut fades = false;
-        for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
+        for framed in self.with_drawn_frames() {
             fades |= framed.fade(&dress, now_ns);
         }
         fades

@@ -36,6 +36,7 @@ use crate::backdrop::Beneath;
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
 use crate::letters::{Face, Letters, fitted, middle, words};
+use crate::menu::RED;
 use crate::pill::{self, Stands::OnBar, Who};
 use crate::theme::{Glass, Pane, Theme, Tone};
 
@@ -102,6 +103,8 @@ pub struct Look<'a> {
     /// Whether the window has changes not saved: its close button has a
     /// dot in the place of its cross until the pointer is on it.
     pub edited: bool,
+    /// Whether the window is kept on top: a pin shows left of its buttons.
+    pub kept: bool,
     /// How far each button is lit: the one the pointer is on in full,
     /// once its fade is over.
     pub lit: Lit,
@@ -142,7 +145,7 @@ const RESTORE: [Stroke; 6] = [
 ];
 
 /// Close: a cross.
-const CLOSE: [Stroke; 2] = [((1.5, 1.5), (8.5, 8.5)), ((8.5, 1.5), (1.5, 8.5))];
+pub(crate) const CLOSE: [Stroke; 2] = [((1.5, 1.5), (8.5, 8.5)), ((8.5, 1.5), (1.5, 8.5))];
 
 /// A tick, in a box of [`MARK_BOX`].
 const TICK: [Stroke; 2] = [((1.5, 5.5), (4.0, 8.0)), ((4.0, 8.0), (8.5, 2.5))];
@@ -167,7 +170,7 @@ pub const ADMINISTRATOR: &str = "Administrator";
 
 /// Draws the strokes `strokes` of a mark in the box `side` wide and
 /// high whose top left corner is `at`.
-fn mark(
+pub(crate) fn mark(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
     at: (f32, f32),
@@ -611,6 +614,42 @@ fn on_shared_bar(theme: &Theme, letters: &dyn Letters, layout: &Layout, who: Who
         .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title))
 }
 
+/// `layout` with the room that the pin of a window kept on top leaves.
+fn pinned(layout: &Layout, look: &Look<'_>) -> Layout {
+    if look.kept { layout.pinned() } else { *layout }
+}
+
+/// The pin of a window that is kept on top, in a box of [`PIN_BOX`]: its
+/// head and its collar, and its needle.
+const PIN_BOX: f32 = 16.0;
+const PIN: [[(f32, f32); 4]; 3] = [
+    [(5.0, 1.5), (11.0, 1.5), (11.0, 3.5), (5.0, 3.5)],
+    [(6.0, 3.5), (10.0, 3.5), (10.8, 8.0), (5.2, 8.0)],
+    [(3.5, 8.0), (12.5, 8.0), (12.5, 10.0), (3.5, 10.0)],
+];
+const NEEDLE: Stroke = ((8.0, 10.0), (8.0, 15.0));
+
+/// Draws the pin in the square box `at`, in red with a dark
+/// edge that sets it off from any title bar.
+fn draw_pin(canvas: &mut Canvas<'_>, at: Rect) {
+    let scale = at.w as f32 / PIN_BOX;
+    let point = |(x, y): (f32, f32)| (at.x as f32 + x * scale, at.y as f32 + y * scale);
+    let red = RED;
+    let edge = red.towards(Colour::BLACK, 130);
+    let needle = [Line { from: point(NEEDLE.0), to: point(NEEDLE.1) }];
+    canvas.stroke(&needle, 1.6 * scale, edge);
+    for part in PIN {
+        let around = part.map(point);
+        let next = around.iter().cycle().skip(1);
+        let lines: Vec<Line> =
+            around.iter().zip(next).map(|(&from, &to)| Line { from, to }).collect();
+        canvas.stroke(&lines, 1.6 * scale, edge);
+    }
+    for part in PIN {
+        canvas.shape(&part.map(point), red);
+    }
+}
+
 /// Where the frame of `layout` as `look` has it shows the mark of the AI
 /// client that acts in the window, drawn with `theme` and `letters`: none
 /// if no client does, or for a window with no frame.
@@ -621,6 +660,7 @@ pub fn mark_at(
     look: &Look<'_>,
 ) -> Option<Rect> {
     let who = look.acting.filter(|_| layout.shape.framed())?;
+    let layout = &pinned(layout, look);
     Some(match layout.bar {
         Bar::Shared => on_shared_bar(theme, letters, layout, who),
         Bar::Full => {
@@ -629,6 +669,67 @@ pub fn mark_at(
             following_title(theme, letters, layout, look.title, who, room).0
         }
     })
+}
+
+/// Writes the title in `room`, a part of the title bar.
+fn write_title(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    letters: &dyn Letters,
+    room: Rect,
+    look: &Look<'_>,
+) {
+    let tone = theme.tone(look.active, look.elevated);
+    let face = theme.text.title_face();
+    let at = (room.x, middle(letters, face, room.y, room.h));
+    let shadow = tone.title_shadow;
+    // On glass the title's shadow is all around its letters; on
+    // any other frame it is the title again, a line lower.
+    let spread = theme.pane.map_or(0, |pane| pane.title_halo);
+    let under = (shadow.cover > 0 && spread == 0).then_some((theme.hairline, shadow));
+    if shadow.cover > 0 && spread > 0 {
+        title_shadow(canvas, letters, at, room.w, face, look.title, shadow, spread);
+    }
+    words(canvas, letters, at, room.w, face, look.title, tone.title, under);
+}
+
+/// Draws the line and the ring around the content of `layout`.
+fn around_content(canvas: &mut Canvas<'_>, theme: &Theme, layout: &Layout, look: &Look<'_>) {
+    let line = theme.hairline;
+    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
+    canvas.fill(layout.content.grown(line), theme.content_line);
+}
+
+/// Draws the frame of `layout` for a box of windowd's own that looks as a
+/// window does: with a picture that `sign` draws where a window's icon is,
+/// and a close button and no other. Nothing shows through it. What the
+/// canvas held is gone, and the content is the caller's to draw.
+pub(crate) fn own_frame(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    sign: impl FnOnce(&mut Canvas<'_>, Rect),
+    canvas: &mut Canvas<'_>,
+) {
+    canvas.clear();
+    match &theme.pane {
+        Some(pane) => glass_box(canvas, theme, pane, layout, look, None),
+        None => plain_box(canvas, theme, layout, look),
+    }
+    around_content(canvas, theme, layout, look);
+    sign(canvas, layout.icon);
+    write_title(canvas, theme, letters, title_before_close(theme, layout), look);
+    button(canvas, theme, layout, look, Button::Close);
+    if let Some(pane) = &theme.pane {
+        button_glow(canvas, pane, layout, look, Button::Close);
+    }
+}
+
+/// The room of the title of a frame whose one button is the close button.
+pub(crate) fn title_before_close(theme: &Theme, layout: &Layout) -> Rect {
+    let to = layout.button(Button::Close).x - theme.title_gap;
+    Rect { w: (to - layout.title.x).max(0), ..layout.title }
 }
 
 /// What every frame has over its box: the ring and the line around
@@ -640,10 +741,11 @@ fn furnish(
     layout: &Layout,
     look: &Look<'_>,
 ) {
-    let tone = theme.tone(look.active, look.elevated);
-    let line = theme.hairline;
-    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(line), theme.content_line);
+    let layout = &pinned(layout, look);
+    if let Some(pin) = layout.pin().filter(|_| look.kept) {
+        draw_pin(canvas, pin);
+    }
+    around_content(canvas, theme, layout, look);
 
     let icon_at = (layout.icon.x, layout.icon.y);
     if look.elevated {
@@ -657,7 +759,6 @@ fn furnish(
         } else {
             layout.title
         };
-        let face = theme.text.title_face();
         let room = match look.acting {
             Some(who) => {
                 let (mark, title) = following_title(theme, letters, layout, look.title, who, room);
@@ -666,16 +767,7 @@ fn furnish(
             }
             None => room,
         };
-        let at = (room.x, middle(letters, face, room.y, room.h));
-        let shadow = tone.title_shadow;
-        // On glass the title's shadow is all around its letters; on
-        // any other frame it is the title again, a line lower.
-        let spread = theme.pane.map_or(0, |pane| pane.title_halo);
-        let under = (shadow.cover > 0 && spread == 0).then_some((line, shadow));
-        if shadow.cover > 0 && spread > 0 {
-            title_shadow(canvas, letters, at, room.w, face, look.title, shadow, spread);
-        }
-        words(canvas, letters, at, room.w, face, look.title, tone.title, under);
+        write_title(canvas, theme, letters, room, look);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);
@@ -737,6 +829,7 @@ fn whole(
     if let Some(region) = layout.region {
         canvas.open(region);
     }
+    let layout = &pinned(layout, look);
     if layout.bar == Bar::Shared {
         // Over what the program draws of the bar, which cannot hide it.
         if let Some(who) = look.acting {
@@ -842,6 +935,7 @@ pub(crate) mod tests {
         elevated: false,
         edited: false,
         lit: Lit::NONE,
+        kept: false,
         pressed: None,
     };
 
@@ -882,6 +976,56 @@ pub(crate) mod tests {
         let mut columns = (0..rect.w).filter(differs);
         let first = columns.next()?;
         Some((first, columns.next_back().unwrap_or(first)))
+    }
+
+    #[test]
+    fn a_window_kept_on_top_has_a_red_pin_left_of_its_buttons_and_its_title_ends_before_it() {
+        let theme = Theme::basic();
+        let layout = Layout::of(&theme, (400, 100), Shape::Normal, Bar::Full, None);
+        let pin = layout.pin().unwrap();
+        assert!(pin.right() < layout.buttons[0].x && pin.bottom() < layout.bar_rows());
+        let bounds = layout.bounds();
+        let draw = |look: &Look<'_>| {
+            let mut pixels = vec![0; Canvas::bytes_of(&bounds)];
+            let canvas = &mut Canvas::over(bounds, &mut pixels);
+            frame(&theme, &crate::letters::Fixed::new(), &layout, look, canvas);
+            pixels
+        };
+        let long = "A title that is longer than the title bar of its window has room for";
+        let bare = Look { title: "", ..PLAIN };
+        let (without, with) = (draw(&bare), draw(&Look { kept: true, ..bare }));
+        let titled = draw(&Look { kept: true, title: long, ..PLAIN });
+        let red = RED;
+        let middle = at(&with, bounds, pin.x + pin.w / 2, pin.y + pin.h / 3);
+        assert_eq!(middle, [red.red, red.green, red.blue, 255]);
+        for y in bounds.y..bounds.bottom() {
+            for x in bounds.x..bounds.right() {
+                let beside = !pin.contains(x, y);
+                assert!(!beside || at(&with, bounds, x, y) == at(&without, bounds, x, y));
+                // The title reaches no pixel of the pin, nor any past it.
+                let past = x >= pin.x;
+                assert!(!past || at(&titled, bounds, x, y) == at(&with, bounds, x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn the_pin_is_a_part_of_its_own_while_the_window_is_kept_on_top() {
+        let theme = Theme::basic();
+        for bar in [Bar::Full, Bar::Shared] {
+            let layout = Layout::of(&theme, (640, 200), Shape::Normal, bar, None);
+            let pin = layout.pin().unwrap();
+            let (x, y) = (pin.x + pin.w / 2, pin.y + pin.h / 2);
+            assert_eq!(layout.part_at_pinned(x, y, None, true), Part::Pin);
+            assert_eq!(layout.part_at_pinned(x, y, None, false), Part::Title);
+            assert_eq!(layout.part_at_pinned(x, y, Some(pin), true), Part::Mark);
+            assert_eq!(layout.part_at_pinned(pin.x - 2, y, None, true), Part::Title);
+        }
+        let full = Layout::of(&theme, (640, 200), Shape::Full, Bar::Full, None);
+        assert_eq!(full.pin(), None);
+        // A bar with no room between the icon and the buttons has no pin.
+        let least = Layout::least(&theme, Bar::Full);
+        assert_eq!(Layout::of(&theme, least, Shape::Normal, Bar::Full, None).pin(), None);
     }
 
     #[test]

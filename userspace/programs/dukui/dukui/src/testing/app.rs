@@ -1143,7 +1143,7 @@ impl TestWindow<'_> {
     }
 
     /// Whether it stays above the other windows (`.keep_above`, or the
-    /// window menu's Keep Above).
+    /// window menu's Keep on top).
     #[must_use]
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();
@@ -1162,7 +1162,8 @@ impl TestWindow<'_> {
     /// to 1, if any.
     #[must_use]
     pub fn taskbar_progress(&self) -> Option<f64> {
-        self.app.engine().host.shown().taskbar_progress()
+        let engine = self.app.engine();
+        engine.host.platform().on_taskbar(engine.window()).0
     }
 
     /// The size limits and the shape it keeps, as the window server was

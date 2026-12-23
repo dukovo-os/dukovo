@@ -9,7 +9,7 @@
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::spec::{Check, Group, Method, Spec};
+use super::spec::{Check, Group, Mark, Method, Spec};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
 use crate::element::{Act, MadeAt};
@@ -41,15 +41,31 @@ impl<C> Entry<C> {
         Entry { specs, _commands: PhantomData }
     }
 
-    /// The same item with `image` before its label, in place of its
-    /// command's icon: for what is not in the system's set, such as an
+    /// The same item or submenu with `image` before its label, in place of
+    /// its command's icon: for what is not in the system's set, such as an
     /// app's own icon. A check item or a radio item keeps its mark, and a
     /// command bar shows the command's own icon.
     #[must_use]
     pub fn picture(mut self, image: &Image) -> Entry<C> {
         for spec in &mut self.specs {
-            if let Spec::Command { check: check @ Check::None, .. } = spec {
-                *check = Check::Picture(image.clone());
+            match spec {
+                Spec::Command { check: check @ Check::None, .. } => {
+                    *check = Check::Picture(image.clone());
+                }
+                Spec::Submenu { mark, .. } => *mark = Some(Mark::Picture(image.clone())),
+                _ => {}
+            }
+        }
+        self
+    }
+
+    /// The same submenu with the system's icon `name` before its label, for
+    /// a submenu built with its menu, as `submenu!` makes it.
+    #[must_use]
+    pub fn icon(mut self, name: &'static str) -> Entry<C> {
+        for spec in &mut self.specs {
+            if let Spec::Submenu { mark, .. } = spec {
+                *mark = Some(Mark::Icon(name));
             }
         }
         self
@@ -331,7 +347,8 @@ where
 pub fn submenu_of<C>(label: impl Into<Text>, fill: impl FnOnce(&mut Collector<C>)) -> Entry<C> {
     let mut entries = Collector::new();
     fill(&mut entries);
-    Entry::of(vec![Spec::Submenu { label: label.into(), items: Rc::new(entries.specs) }])
+    let items = Rc::new(entries.specs);
+    Entry::of(vec![Spec::Submenu { label: label.into(), mark: None, items }])
 }
 
 /// A menu: its title, then its entries, each an item, a separator, a

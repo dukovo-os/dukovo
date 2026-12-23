@@ -40,6 +40,15 @@ pub(crate) enum Check {
     Radio(bool),
 }
 
+/// What a submenu shows before its label.
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    /// The system's icon of this name.
+    Icon(&'static str),
+    /// This picture.
+    Picture(Image),
+}
+
 /// The standard menus (`menu::file!` and the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Group {
@@ -90,7 +99,7 @@ pub(crate) enum Spec {
     /// What the items below it are about.
     Heading(Text),
     /// A submenu built with its menu.
-    Submenu { label: Text, items: Rc<Vec<Spec>> },
+    Submenu { label: Text, mark: Option<Mark>, items: Rc<Vec<Spec>> },
     /// A submenu built when it opens.
     Lazy { label: Text, source: Rc<dyn MenuSource> },
     /// Show Details, which a context menu holds for an element with a

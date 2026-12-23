@@ -9,9 +9,9 @@ use notifications::{Change, Request};
 
 use super::center::notes::press;
 use super::super_menu::{self, At};
-use super::{leave, remove};
+use super::{leave, remove, views};
 use crate::desk::{Desk, DeskCommand};
-use crate::menus::{Action, NoteAsk};
+use crate::menus::{Action, NoteAsk, RowAct};
 use crate::notes::{self, Notes, NotesCommand};
 
 /// Does what `action` asks, from a panel on `screen`: what opens a panel
@@ -28,6 +28,11 @@ pub(super) fn act<T: Component>(
         Action::Details(id) => super_menu::open(&At::Details(id), screen, desk, cx),
         Action::Uninstall(id) => remove::open(id, screen, desk, cx),
         Action::Session(ask) if leave::asks_first(ask) => leave::open(ask, screen, desk, cx),
+        Action::EveryWindow => views::spread(screen, desk, cx),
+        Action::Row(screen, RowAct::Name(place) | RowAct::NameShown(place)) => {
+            views::overview(screen, Some(place as usize), desk, cx);
+        }
+        Action::Row(screen, RowAct::EveryDesktop) => views::overview(screen, None, desk, cx),
         Action::Notes(NoteAsk::Press(id, button)) => {
             press(id, Some(&button), screen, &Shared::of_app(), desk, cx);
         }
