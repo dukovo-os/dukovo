@@ -145,6 +145,8 @@ pub(in super::super) fn pill<C: Commands>(
 pub(in super::super) enum Face {
     /// A card of Alt+Tab's panel.
     Card,
+    /// A card of a button's previews.
+    Preview,
     /// A line of its list.
     Line,
     /// A window of Spread, which the window server draws.
@@ -288,7 +290,8 @@ impl<C: Commands> Widget<C> for Spotted<C> {
             Face::Card if self.spot.chosen => chosen_card(cx, painter, bounds),
             Face::Line if self.spot.chosen => chosen_line(cx, painter, bounds),
             Face::Dot => dot(cx, painter, bounds, self.hovered),
-            Face::Card | Face::Line | Face::Window => {}
+            Face::Preview if self.spot.chosen => hot_card(cx, painter, bounds),
+            Face::Card | Face::Line | Face::Window | Face::Preview => {}
         }
         cx.paint_child(0, painter);
     }
@@ -349,19 +352,35 @@ fn ember(
 }
 
 fn chosen_card(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
-    let shape = RoundedRect::new(rect, 4.0);
     if cx.scheme() != Scheme::HighContrast {
-        let top = Point::new(0.0, rect.top());
-        let bottom = Point::new(0.0, rect.bottom());
-        painter
-            .fill(&shape, Gradient::linear(top, bottom, [(0.0, white(0.22)), (1.0, white(0.08))]));
-        let light = Rect::new(
-            Point::new(rect.left() + 2.0, rect.top() + 1.0),
-            Size::new(rect.width() - 4.0, 1.0),
-        );
-        painter.fill(&light, white(0.35));
+        lit(painter, rect, 4.0);
     }
     ember(cx, painter, rect, 4.0, (1.0, 0.0));
+}
+
+/// The light on a card that is chosen.
+fn lit(painter: &mut Painter<'_>, rect: Rect, corner: f64) {
+    let top = Point::new(0.0, rect.top());
+    let bottom = Point::new(0.0, rect.bottom());
+    let fill = Gradient::linear(top, bottom, [(0.0, white(0.22)), (1.0, white(0.08))]);
+    painter.fill(&RoundedRect::new(rect, corner), fill);
+    let light = Rect::new(
+        Point::new(rect.left() + 2.0, rect.top() + 1.0),
+        Size::new(rect.width() - 4.0, 1.0),
+    );
+    painter.fill(&light, white(0.35));
+}
+
+/// The card of a preview that the pointer or the keyboard is on.
+fn hot_card(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
+    let edge = RoundedRect::new(rect.inset(0.5), 3.0);
+    if cx.scheme() == Scheme::HighContrast {
+        painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(2.0));
+        return;
+    }
+    lit(painter, rect, 3.0);
+    let line = Color::rgb8(190, 225, 255).with_alpha(0.55);
+    painter.stroke(&edge, line, &StrokeStyle::new(1.0));
 }
 
 fn chosen_line(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
@@ -376,7 +395,7 @@ fn chosen_line(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
     painter.stroke(&edge, Color::rgb8(190, 225, 255).with_alpha(0.55), &line);
 }
 
-fn dot(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, lit: bool) {
+pub(in super::super) fn dot(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, lit: bool) {
     let round = RoundedRect::new(rect, rect.width() / 2.0);
     let edge = RoundedRect::new(rect.inset(0.5), rect.width() / 2.0 - 0.5);
     if cx.scheme() == Scheme::HighContrast {
@@ -552,6 +571,8 @@ pub(in super::super) struct Takes<C> {
     pub wheel: Option<fn(i32) -> C>,
     /// Whether it takes the focus itself, where no field in it does.
     pub focus: bool,
+    /// What the pointer's coming and going send.
+    pub over: Option<(C, C)>,
 }
 
 /// `child`, whose keys and wheel `takes` has, whatever in it has the focus.
@@ -646,6 +667,20 @@ impl<C: Commands> Widget<C> for Surfaced<C> {
                 Handled::Yes
             }
             Event::Scroll(scroll) => self.scroll(cx, scroll),
+            Event::Pointer(pointer) if pointer.phase() == PointerPhase::Leave => {
+                if let Some((_, go)) = self.takes.over.clone() {
+                    cx.send(go);
+                }
+                Handled::No
+            }
+            Event::Pointer(pointer)
+                if matches!(pointer.phase(), PointerPhase::Enter | PointerPhase::Move) =>
+            {
+                if let Some((come, _)) = self.takes.over.clone() {
+                    cx.send(come);
+                }
+                Handled::No
+            }
             Event::Pointer(pointer)
                 if pointer.phase() == PointerPhase::Down
                     && pointer.button() == Some(PointerButton::Primary) =>

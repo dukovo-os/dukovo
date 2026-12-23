@@ -16,10 +16,9 @@
 
 use std::cell::RefCell;
 
-use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
-use smithay::backend::renderer::utils::{CommitCounter, with_renderer_surface_state};
-use smithay::backend::renderer::{Color32F, Renderer, TextureFilter};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
+use smithay::backend::renderer::{Color32F, Renderer};
 use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Point, Rectangle};
 use window_frame::theme::Pane;
@@ -29,10 +28,7 @@ use window_protocols::shell::{Backdrop, Layer};
 use super::{Panel, Surfaces};
 use crate::picture::Picture;
 use crate::scene::{Onto, Piece, Scene};
-use crate::windows::glaze::{pixels_of, solid};
-
-/// What a piece of a frame was when it was looked at.
-type Told = (Id, CommitCounter, Rectangle<i32, Physical>);
+use crate::windows::glaze::{Told, pixels_of, smoothing, solid, told};
 
 /// The blurred picture behind a panel, if it has one.
 #[derive(Debug, Default)]
@@ -119,9 +115,9 @@ impl Panel {
         let all = Rect::new(0, 0, on.size.w, on.size.h);
         let band = backdrop::band(all, under.pane.blur);
         let near = Rectangle::new(on.loc + Point::from((band.x, band.y)), (band.w, band.h).into());
-        let told = |piece: &Piece| piece.told_by(zoom);
+        let told = |piece: &Piece| told(piece, zoom);
         let lower_told: Vec<Told> =
-            lower.iter().map(told).filter(|(_, _, lies)| lies.overlaps(near)).collect();
+            lower.iter().map(told).filter(|((_, _, lies), _)| lies.overlaps(near)).collect();
         let own_told: Vec<Told> = own.iter().map(told).collect();
         let mut made = self.glass.0.borrow_mut();
         let on = (on, under.zoom);
@@ -203,11 +199,7 @@ impl Scene<'_> {
             let Some(last) = layers.iter().rposition(glass) else { continue };
             let (_, zoom) = self.windows.on_at(area.loc.to_f64());
             let Some(pane) = theme.zoomed(zoom).pane else { continue };
-            // What is drawn larger than it is has its pixels as the
-            // screen's own frame has them.
-            let filter =
-                if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
-            renderer.upscale_filter(filter)?;
+            renderer.upscale_filter(smoothing(zoom))?;
             let onto = Onto::new(area, zoom.number());
             let under = Under { onto, frame: onto.rect(area), zoom, pane, ground: theme.ground };
             for layer in &layers[..=last] {
@@ -235,7 +227,7 @@ impl Scene<'_> {
                 panel.glaze(renderer, under, &lower)?;
             }
             let mut its = Vec::new();
-            panel.pieces(renderer, under.onto, &mut its)?;
+            panel.pieces(renderer, &self.panels.copies, under.onto, &mut its)?;
             lower.splice(0..0, its);
         }
         Ok(())

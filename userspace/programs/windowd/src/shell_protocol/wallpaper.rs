@@ -329,8 +329,10 @@ impl Wallpapers {
         comes
     }
 
-    /// Adds to `pieces` the picture of the desktop at `desk` of `screen`,
-    /// whose area of the desktop is `area`, from the front to the back.
+    /// Adds to `pieces` the picture of the desktop at `under` of `screen`,
+    /// whose area of the desktop is `area`, and over it that of the one at
+    /// `over`, if there is one, with how much of it shows, of 1: from the
+    /// front to the back.
     ///
     /// # Errors
     ///
@@ -339,12 +341,12 @@ impl Wallpapers {
         &self,
         renderer: &mut PixmanRenderer,
         (screen, area): (&Output, Rectangle<i32, Logical>),
-        desk: usize,
+        (under, over): (usize, Option<(usize, f64)>),
         onto: Onto,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
         let Some(held) = self.screens.get(&screen.name()) else { return Ok(()) };
-        let (Some(paper), Some(size)) = (held.of(desk), pixels_of(screen)) else { return Ok(()) };
+        let Some(size) = pixels_of(screen) else { return Ok(()) };
         // The screen's own pixels, as many times larger as the magnifier
         // shows them: the picture is that large exactly, whatever the
         // screen's points round to.
@@ -353,7 +355,6 @@ impl Wallpapers {
             onto.place(area.loc),
             size.to_f64().upscale(times).to_i32_round::<i32>(),
         );
-        let fade = held.fade.as_ref().filter(|fade| Rc::ptr_eq(&fade.to, paper));
         let mut lay = |paper: &Paper, share: f32| {
             pieces.push(Piece::Paper(Laid {
                 texture: paper.texture(renderer)?,
@@ -365,6 +366,15 @@ impl Wallpapers {
             }));
             Ok(())
         };
+        let under = held.of(under);
+        // Two desktops with one picture show it as they do at rest.
+        let over = over.and_then(|(desk, share)| Some((held.of(desk)?, share)));
+        let is_under = |over: &Rc<Paper>| under.is_some_and(|under| Rc::ptr_eq(over, under));
+        if let Some((over, share)) = over.filter(|(over, _)| !is_under(over)) {
+            lay(over, share as f32)?;
+        }
+        let Some(paper) = under else { return Ok(()) };
+        let fade = held.fade.as_ref().filter(|fade| Rc::ptr_eq(&fade.to, paper));
         lay(paper, fade.map_or(1.0, |fade| fade.share))?;
         fade.and_then(|fade| fade.from.as_ref()).map_or(Ok(()), |from| lay(from, 1.0))
     }

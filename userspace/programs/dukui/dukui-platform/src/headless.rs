@@ -102,6 +102,9 @@ struct Screenless {
     limits: Limits,
     above: bool,
     hints: Hints,
+    /// What its taskbar button was told.
+    progress: Option<f64>,
+    attention: bool,
 }
 
 /// A window's frames as the screen has them.
@@ -232,6 +235,8 @@ pub struct Headless {
     screen: Arc<Mutex<Screen>>,
     /// A render thread took the presenter.
     taken: bool,
+    /// The count the taskbar was told of last.
+    badge: u32,
     scale: f64,
     next_window: u32,
     clipboard: Arc<Memory>,
@@ -309,6 +314,7 @@ impl Headless {
             events: VecDeque::new(),
             screen: Arc::default(),
             taken: false,
+            badge: 0,
             scale,
             next_window: 1,
             clipboard: Arc::default(),
@@ -610,6 +616,19 @@ impl Headless {
         self.windows.get(&window).map(|screenless| screenless.hints)
     }
 
+    /// What the taskbar was told of the window: how far something in it
+    /// is, and whether it asks for the person.
+    pub fn on_taskbar(&self, window: WindowId) -> (Option<f64>, bool) {
+        self.windows
+            .get(&window)
+            .map_or((None, false), |screenless| (screenless.progress, screenless.attention))
+    }
+
+    /// The count the taskbar was told of last.
+    pub fn badge(&self) -> u32 {
+        self.badge
+    }
+
     /// Whether the window fills the screen.
     pub fn is_full_screen(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|screenless| screenless.before_full.is_some())
@@ -739,6 +758,8 @@ impl Platform for Headless {
             limits: options.limits,
             above: options.above,
             hints: options.hints,
+            progress: None,
+            attention: false,
         };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
@@ -817,6 +838,21 @@ impl Platform for Headless {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?.hints = hints;
+        Ok(())
+    }
+
+    fn set_progress(&mut self, window: WindowId, done: Option<f64>) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.progress = done;
+        Ok(())
+    }
+
+    fn set_badge(&mut self, count: u32) -> Result<(), PlatformError> {
+        self.badge = count;
+        Ok(())
+    }
+
+    fn request_attention(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.attention = true;
         Ok(())
     }
 

@@ -267,8 +267,12 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	(*screens.*_key_*.scale*). *"normal"* as built.
 
 *look.motion*
-	*"full"*, a button's fill fades in and out under the pointer, or
-	*"reduced"*, it changes at once. *"full"* as built.
+	*"full"*, windows are seen to go where they go when the desk is
+	cleared, another desktop comes, or a view of the desktop shows them
+	elsewhere, and a button's fill fades in and out under the pointer. Or
+	*"reduced"*, every window is in its place at once, how the screen was
+	fades out over that within 100 milliseconds, and the fill changes at
+	once. *"full"* as built.
 
 *look.transparency*
 	*"full"*, or *"reduced"*, which has the desktop draw its frames

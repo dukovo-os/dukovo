@@ -13,6 +13,8 @@ mod dialog;
 mod leave;
 mod lines;
 mod notice;
+mod overview;
+mod previews;
 mod remove;
 mod spread;
 mod super_menu;

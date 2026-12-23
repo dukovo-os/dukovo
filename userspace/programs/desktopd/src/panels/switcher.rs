@@ -11,9 +11,9 @@ use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
-use super::{app_icon, over, points};
+use super::views::{icon, spoken, title};
+use super::{over, points};
 use crate::desk::{Desk, DeskCommand, SwitcherInput, ViewCommand};
-use crate::icons::Side;
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::switcher::{Arrangement, INSET, Key, PICTURE, Switcher, TITLE, UNDER_TITLE};
 use crate::views::{Entry, View};
@@ -110,33 +110,6 @@ fn boxed(switcher: &Switcher, desk: &Desk) -> ((i32, i32), (u32, u32)) {
 fn place(switcher: &Switcher, desk: &Desk) -> PanelPlace {
     let ((_, top), size) = boxed(switcher, desk);
     PanelPlace { size, edges: edge::TOP, margin: [top, 0, 0, 0], reserve: 0 }
-}
-
-/// The name of the app of `entry`, or "Program" for one without.
-fn app_name(entry: &Entry) -> Text {
-    if entry.app.is_empty() { t!("a-program") } else { Text::data(&entry.app) }
-}
-
-/// The title of `entry`, with that it does not answer unless it says so.
-pub(super) fn title(entry: &Entry) -> Text {
-    let title = Text::data(&entry.title);
-    let says_so = entry.title.to_lowercase().contains("not answering");
-    if entry.stuck && !says_so { t!("window-stuck-title", title = title) } else { title }
-}
-
-/// What the screen reader calls the window of `entry`.
-pub(super) fn spoken(entry: &Entry) -> Text {
-    let name = t!("window-name", title = Text::data(&entry.title), app = app_name(entry));
-    let name = if entry.minimized { t!("window-minimized", name = name) } else { name };
-    if entry.stuck { t!("window-stuck", name = name) } else { name }
-}
-
-/// The icon of `entry`'s app, `size` across.
-pub(super) fn icon<C>(desk: &Desk, entry: &Entry, size: f64) -> Element<C> {
-    let id = entry.key.launcher();
-    let large =
-        size > SMALL_ICON && id.is_some_and(|id| desk.icons().get(id, Side::Large).is_some());
-    app_icon(desk, id, if large { Side::Large } else { Side::Bar }, size)
 }
 
 fn rect(left: f64, top: f64, width: f64, height: f64) -> Rect {
@@ -346,6 +319,7 @@ impl Component for SwitcherPanel {
             ground: None,
             wheel: Some(SwitcherCommand::Wheel),
             focus: true,
+            over: None,
         };
         surface(takes, panel)
             .initial_focus()

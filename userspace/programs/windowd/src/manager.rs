@@ -769,6 +769,9 @@ impl Manager {
             Hold::Keys { .. } => return self.let_go(shell),
             _ => return,
         }
+        if *under == Under::Edge {
+            return shell.uncover_desk();
+        }
         let Some(window) = under.window().cloned() else { return };
         shell.focus(Some(&window));
         let Under::Part { part, .. } = under else { return };

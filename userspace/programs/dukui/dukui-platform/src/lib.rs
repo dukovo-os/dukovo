@@ -1127,6 +1127,35 @@ pub trait Platform {
         Err(PlatformError::Lacks("a window's hints"))
     }
 
+    /// Shows how far something in the window is on its taskbar button, from
+    /// 0 to 1; none takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_progress(&mut self, _window: WindowId, _done: Option<f64>) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Puts `count` on the app's taskbar button; 0 takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_badge(&mut self, _count: u32) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Has the window's taskbar button ask for the person, until the
+    /// window has the keyboard.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn request_attention(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
     /// Asks for the window to fill its screen with no frame, or to be as
     /// it was before. The window server answers with a configure.
     ///

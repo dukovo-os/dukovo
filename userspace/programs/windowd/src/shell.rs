@@ -122,6 +122,7 @@ use crate::settings::TitleBars;
 use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
+use crate::taskbar_protocol;
 use crate::tearing;
 #[cfg(feature = "test-input")]
 use crate::test_input::{self, TestInput};
@@ -233,6 +234,10 @@ pub struct Shell {
     /// each with whether it may, until the choices are kept in the
     /// person's settings.
     pub chosen: Vec<(String, bool)>,
+    /// The counts that programs put on their taskbar buttons.
+    pub badges: taskbar_protocol::Badges,
+    /// Kept for as long as programs may say what their buttons show.
+    _taskbar: GlobalId,
     /// The programs' objects for the times of input events.
     pub stamps: Stamps,
     /// The files the programs' pixels are in.
@@ -323,6 +328,8 @@ impl Shell {
             #[cfg(feature = "test-input")]
             test_input: TestInput::new(display),
             reader: Reader::new(display),
+            badges: taskbar_protocol::Badges::default(),
+            _taskbar: taskbar_protocol::offer(display),
             stamps: Stamps::offer(display),
             files: Files::default(),
             held: None,
@@ -574,6 +581,7 @@ impl Shell {
             None => self.end_popups(window),
         }
         if let Some(window) = window {
+            taskbar_protocol::seen(window);
             self.windows.unminimize(window);
             self.windows.used(window);
         }
@@ -636,6 +644,21 @@ impl Shell {
             keyboard.unset_grab(self);
             let to = self.after_popups_of(root);
             keyboard.set_focus(self, to, next);
+        }
+    }
+
+    /// The popups of `windows` are done: the windows go where nothing
+    /// reaches them.
+    pub fn close_popups(&mut self, windows: &[Window]) {
+        let roots = windows.iter().filter_map(|window| window.wl_surface().map(Cow::into_owned));
+        for root in roots {
+            self.end_popups_of(&root);
+            let popups: Vec<PopupKind> =
+                PopupManager::popups_for_surface(&root).map(|(popup, _)| popup).collect();
+            for popup in &popups {
+                // A window that is gone has none any more.
+                let _ = PopupManager::dismiss_popup(&root, popup);
+            }
         }
     }
 
@@ -857,20 +880,29 @@ impl Shell {
     }
 
     /// The windows that show on `screen`, each once: on the first of
-    /// the screens it is on.
+    /// the screens it is on, or for one that only a view of the desktop's
+    /// shows, on its own.
     fn windows_on<'a>(&'a self, screen: &'a Output) -> impl Iterator<Item = &'a Window> {
         let space = &self.windows.space;
         let first = move |window: &&Window| {
             space.outputs_for_element(window).first().is_some_and(|its| its == screen)
         };
-        space.elements().filter(first)
+        let viewed = self.windows.opened().iter().filter(move |framed| {
+            framed.screen() == screen.name()
+                && space.element_location(&framed.window).is_none()
+                && self.windows.in_a_view(framed)
+        });
+        space.elements().filter(first).chain(viewed.map(|framed| &framed.window))
     }
 
     /// Whether a program with a window on `screen` waits to hear that a
-    /// frame was shown, or when.
+    /// frame was shown, or when. windowd itself does while windows move: a
+    /// frame that moves none by a whole pixel is followed by the next at the
+    /// next beat, and not at once.
     pub fn owes_frame(&self, screen: &Output) -> bool {
         let panels = self.desktopd.surfaces.owe_frame(screen);
         panels
+            || self.windows.views.go_on()
             || self.windows_on(screen).any(|window| {
                 let mut owed = false;
                 window.with_surfaces(|_, states| {
@@ -1074,6 +1106,7 @@ impl XdgShellHandler for Shell {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let is = |window: &Window| window.toplevel().is_some_and(|its| *its == surface);
         self.waiting.retain(|window| !is(window));
+        taskbar_protocol::window_gone(self, &surface);
         let Some(window) = self.window(&surface) else { return };
         // The window it was a dialog of has the keyboard again, if it
         // had it.

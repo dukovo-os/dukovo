@@ -11,6 +11,7 @@ mod again;
 mod any;
 mod appearance;
 mod checked;
+mod cleared;
 mod clipboard;
 mod consent;
 mod desks;
@@ -34,7 +35,9 @@ mod layouts;
 mod levels;
 mod locked;
 mod managed;
+mod moving;
 mod notices;
+mod outlines;
 mod paced;
 mod pads;
 mod panels;
@@ -52,8 +55,10 @@ mod shell_keys;
 mod shell_launch;
 mod shell_windows;
 mod shortcuts;
+mod slides;
 mod snap;
 mod suspended;
+mod taskbar;
 #[cfg(feature = "test-input")]
 mod test_input;
 // The test driver is used only by the tests of the test input, which a

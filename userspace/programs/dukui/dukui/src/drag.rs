@@ -607,6 +607,9 @@ pub(crate) struct Dragging {
     /// What a rest of the pointer over the element sends while a drag is
     /// over it.
     pub(crate) spring: Option<SpringSpec>,
+    /// Whether only a press that moves more to a side than up or down
+    /// starts the drag.
+    pub(crate) sideways: bool,
 }
 
 /// The command `.spring_loaded`'s `make` builds.

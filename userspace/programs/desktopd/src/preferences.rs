@@ -96,7 +96,7 @@ pub struct Write {
     system: PathBuf,
     person: PathBuf,
     within: &'static str,
-    key: &'static str,
+    key: String,
     value: Box<dyn Fn(&Desktop) -> Value + Send>,
 }
 
@@ -126,7 +126,7 @@ impl Write {
             if let Some(text) = before {
                 let _ = under.lay("the person's", text, Whose::Person);
             }
-            with(before, &[self.within], self.key, &(self.value)(&under)).map(Some)
+            with(before, &[self.within], &self.key, &(self.value)(&under)).map(Some)
         })
     }
 }
@@ -241,18 +241,37 @@ impl Preferences {
     fn set(
         &mut self,
         within: &'static str,
-        key: &'static str,
+        key: &str,
         value: impl Fn(&Desktop) -> Value + Send + 'static,
     ) -> Result<(), Text> {
         let name = format!("{within}.{key}");
-        if self.desktop.is_fixed(&name) {
+        if self.desktop.is_fixed(&name) || self.desktop.is_fixed(within) {
             return Err(t!("setting-fixed", name = name, file = self.system.display().to_string()));
         }
-        let shown = json!({ within: { key: value(&self.desktop) } }).to_string();
+        let key = key.to_owned();
+        let shown = json!({ within: { (key.as_str()): value(&self.desktop) } }).to_string();
         let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
         let (system, person) = (self.system.clone(), self.person.clone());
         self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
         Ok(())
+    }
+
+    /// Has the desktops of the screen called `screen` be called `names`, in
+    /// the order of its row. A list that the system fixes stays as it is, in
+    /// silence: the person did not ask for the writing of it.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn keep_desktops(&mut self, screen: &str, names: &[String]) -> Result<(), Text> {
+        if self.desktop.is_fixed("desktops") {
+            return Ok(());
+        }
+        let row: Vec<Value> = names
+            .iter()
+            .map(|name| if name.is_empty() { json!({}) } else { json!({ "name": name }) })
+            .collect();
+        self.set("desktops", screen, move |_| Value::from(row.clone()))
     }
 
     /// Has the list of pins `pins` be as `edit` leaves it.
@@ -373,6 +392,21 @@ mod tests {
             set.wrote(change.as_ref());
             assert_eq!(*set.desktop(), shown, "it showed so before it was written");
         }
+    }
+
+    #[test]
+    fn a_screen_s_desktops_are_written_by_their_places_and_not_over_a_fixed_key() {
+        let (mut set, _) = files("desktops", "{}", r#"{"desktops": {"DP-2": [{"name": "Play"}]}}"#);
+        set.keep_desktops("DP-1", &["Work".into(), String::new(), "Music".into()]).unwrap();
+        write(&mut set);
+        let text = fs::read_to_string(set.file()).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = serde_json::json!([{"name": "Work"}, {}, {"name": "Music"}]);
+        assert_eq!(file["desktops"]["DP-1"], row);
+        assert_eq!(set.desktop().desktops["DP-2"], ["Play"]);
+        let (mut set, _) = files("fixed-desktops", r#"{"fixed": ["desktops"]}"#, "");
+        set.keep_desktops("DP-1", &["Work".into()]).unwrap();
+        assert!(set.next_write().is_none());
     }
 
     #[test]

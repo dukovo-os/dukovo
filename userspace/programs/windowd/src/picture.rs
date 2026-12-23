@@ -110,16 +110,35 @@ impl Picture {
         picture
     }
 
+    /// The picture of `pixels`, which fill `rect` of a screen at `zoom`, a
+    /// row after another from the top: each has how much it covers in the
+    /// highest byte, its red in the next, its green in the one after and
+    /// its blue in the lowest.
+    pub fn of_pixels(zoom: Zoom, rect: Rect, pixels: &[u32]) -> Picture {
+        let mut picture = Picture::default();
+        picture.fill(zoom, rect, |bytes| {
+            for (into, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+                *into = pixel.to_ne_bytes();
+            }
+        });
+        picture
+    }
+
     /// Draws the picture anew: `draw` draws in `rect`, for a screen at
     /// `zoom`. What the picture held is gone.
     pub fn draw(&mut self, zoom: Zoom, rect: Rect, draw: impl FnOnce(&mut Canvas<'_>)) {
+        self.fill(zoom, rect, |pixels| draw(&mut Canvas::over(rect, pixels)));
+    }
+
+    /// Has `fill` put the pixels of `rect` there, for a screen at `zoom`.
+    fn fill(&mut self, zoom: Zoom, rect: Rect, fill: impl FnOnce(&mut [u8])) {
         (self.zoom, self.rect) = (zoom, rect);
         let size = (rect.w, rect.h);
         let mut opaque = Vec::new();
         let mut context = self.buffer.render();
         context.resize(size);
         let drawn = context.draw(|pixels| {
-            draw(&mut Canvas::over(rect, pixels));
+            fill(pixels);
             opaque = opaque_rects(rect, pixels);
             Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
         });
@@ -143,6 +162,12 @@ impl Picture {
             let whole = right > left && bottom > top;
             whole.then(|| Rectangle::new((left, top).into(), (right - left, bottom - top).into()))
         })
+    }
+
+    /// How many pixels of a screen whose zoom is `screen` it fills, wide and
+    /// high.
+    pub fn size_on(&self, screen: f64) -> Size<i32, Physical> {
+        Fit::new(Point::default(), self.zoom, screen).rect(self.rect).size
     }
 
     /// Where the pixels lie from the corner of what they are a picture
@@ -171,12 +196,27 @@ impl Picture {
         corner: Point<i32, Physical>,
         screen: f64,
     ) -> Result<Laid, PixmanError> {
+        self.laid_faint(renderer, (corner, screen), 1.0)
+    }
+
+    /// The same as [`Picture::laid`] has it, with `strength` of it showing,
+    /// of 1.
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take the pixels in.
+    pub fn laid_faint(
+        &self,
+        renderer: &mut PixmanRenderer,
+        (corner, screen): (Point<i32, Physical>, f64),
+        strength: f32,
+    ) -> Result<Laid, PixmanError> {
         let onto = Fit::new(corner, self.zoom, screen).rect(self.rect);
         let pixels = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             onto.loc.to_f64(),
             &self.buffer,
-            None,
+            Some(strength),
             None,
             None,
             Kind::Unspecified,

@@ -26,6 +26,8 @@
 //! is cut to the rectangle around its parts ([`Cut`]), and drawn in the
 //! parts alone.
 
+pub mod desk;
+
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{
@@ -47,12 +49,16 @@ use window_frame::{Colour, Shape, Theme};
 use window_protocols::shell::Layer;
 
 use crate::banners::Banners;
+use crate::copies::{self, Asked, Of};
 use crate::near;
 use crate::picture::{Fit, Laid, Picture};
 use crate::shell_protocol::surfaces::Surfaces;
 use crate::shell_protocol::wallpaper::{self, Wallpapers};
 use crate::windows::zones::Fills;
 use crate::windows::{Framed, Windows};
+
+pub use desk::Desk;
+use desk::filled;
 
 render_elements! {
     /// One thing a screen's frame is drawn from.
@@ -66,6 +72,8 @@ render_elements! {
     Popup=WaylandSurfaceRenderElement<PixmanRenderer>,
     /// A surface of a window, where the window's frame lets it show.
     Window=Cut,
+    /// A small picture of a window or a desktop.
+    Small=CropRenderElement<copies::Laid>,
     /// A rectangle of one colour: the ground under a window's content,
     /// or a part of a preview.
     Solid=SolidColorRenderElement,
@@ -133,6 +141,13 @@ pub struct Cut {
     around: CropRenderElement<WaylandSurfaceRenderElement<PixmanRenderer>>,
     /// The parts.
     parts: [Option<Rectangle<i32, Physical>>; 2],
+    /// How many of the screen's pixels a point of the window is across,
+    /// which is not as many as the screen has where a window shows at
+    /// another size.
+    zoom: f64,
+    /// Whether it does: a pixel of the surface then colors those beside the
+    /// one it lies on, and at its edges some of what is under it shows.
+    scaled: bool,
 }
 
 impl Cut {
@@ -157,15 +172,22 @@ impl Cut {
         near::draw(&self.around, frame, (self.src(), dst), &damage, &[], around)
     }
 
-    /// `surface` where it lies in `parts` of a screen's frame, if
-    /// anywhere.
+    /// `surface` where it lies in `parts` of the frame of the screen
+    /// `onto`, if anywhere.
     fn of(
         surface: WaylandSurfaceRenderElement<PixmanRenderer>,
         parts: [Option<Rectangle<i32, Physical>>; 2],
+        onto: Onto,
     ) -> Option<Cut> {
         let around = parts.into_iter().flatten().reduce(Rectangle::merge)?;
-        let around = CropRenderElement::from_element(surface, 1.0, around)?;
-        Some(Cut { around, parts })
+        let around = CropRenderElement::from_element(surface, onto.zoom, around)?;
+        Some(Cut { around, parts, zoom: onto.zoom, scaled: onto.scaled })
+    }
+
+    /// `rect` with its edges `by` pixels further out.
+    fn grown(rect: Rectangle<i32, Physical>, by: i32) -> Rectangle<i32, Physical> {
+        let size = (rect.size.w + 2 * by, rect.size.h + 2 * by);
+        Rectangle::new(rect.loc - Point::from((by, by)), size.into())
     }
 
     /// What of `rects`, which are reckoned from the place `from` of the
@@ -202,8 +224,8 @@ impl Element for Cut {
         self.around.transform()
     }
 
-    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.around.geometry(scale)
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.around.geometry(Scale::from(self.zoom))
     }
 
     fn damage_since(
@@ -211,14 +233,22 @@ impl Element for Cut {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.around.damage_since(scale, commit)
+        let changed = self.around.damage_since(Scale::from(self.zoom), commit);
+        if !self.scaled {
+            return changed;
+        }
+        let all = Rectangle::from_size(self.geometry(scale).size);
+        changed.into_iter().filter_map(|rect| Cut::grown(rect, 1).intersection(all)).collect()
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         // Between the parts the surface hides nothing: what is under
         // it there shows wherever the frame over it is see-through.
         let from = self.geometry(scale).loc;
-        self.kept(from, self.around.opaque_regions(scale)).collect()
+        let opaque = self.around.opaque_regions(Scale::from(self.zoom)).into_iter();
+        let inward = if self.scaled { -1 } else { 0 };
+        let opaque = opaque.map(|rect| Cut::grown(rect, inward)).filter(|rect| !rect.is_empty());
+        self.kept(from, opaque).collect()
     }
 
     fn alpha(&self) -> f32 {
@@ -418,6 +448,9 @@ pub struct Scene<'a> {
     pub wallpapers: &'a Wallpapers,
     /// The box over them.
     pub over: Option<Over<'a>>,
+    /// The windows that box offers, and where each one's small picture lies
+    /// over it on the desktop.
+    pub offered: &'a [(Window, Rectangle<i32, Logical>)],
     /// The help line of a desktop with no window.
     pub help: Option<Over<'a>>,
     /// The preview under one of them.
@@ -447,12 +480,17 @@ pub struct Scene<'a> {
 /// than it is, and from a place of it other than its corner (ADR
 /// 0886): by more pixels to a point, with every place moved up and to
 /// the left by as many pixels as the view's corner is from the
-/// screen's.
+/// screen's. A window that is not in its own place has the screen drawn so
+/// too ([`Onto::posed`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Onto {
     corner: Point<i32, Logical>,
     zoom: f64,
     shift: Point<i32, Physical>,
+    /// How much shows of what is drawn, of 1.
+    strength: f32,
+    /// Whether that is a window at another size than its own.
+    scaled: bool,
 }
 
 impl Onto {
@@ -463,13 +501,13 @@ impl Onto {
 
     /// The screen whose area of the desktop is `screen`, at `zoom`.
     pub fn new(screen: Rectangle<i32, Logical>, zoom: f64) -> Onto {
-        Onto { corner: screen.loc, zoom, shift: Point::default() }
+        Onto::seen_from(screen, zoom, (0, 0))
     }
 
     /// That screen drawn at `zoom` pixels to a point, with what would
     /// lie at the pixel `shift` in its frame's corner.
     pub fn seen_from(screen: Rectangle<i32, Logical>, zoom: f64, shift: (i32, i32)) -> Onto {
-        Onto { corner: screen.loc, zoom, shift: shift.into() }
+        Onto { corner: screen.loc, zoom, shift: shift.into(), strength: 1.0, scaled: false }
     }
 
     /// The place of the desktop `at` as a place of the frame, to the
@@ -517,68 +555,30 @@ impl Scene<'_> {
         }
         let own =
             self.card.into_iter().chain(self.acting).chain(self.level).chain(self.banners.overs());
-        for over in own.chain(self.over) {
+        for over in own {
             pieces.push(onto.own(renderer, over)?);
         }
-        if let Some(output) = self.windows.output_of(screen) {
+        let output = self.windows.output_of(screen);
+        pieces.extend(output.into_iter().flat_map(|output| self.offered_on(output, onto)));
+        if let Some(over) = self.over {
+            pieces.push(onto.own(renderer, over)?);
+        }
+        if let Some(output) = output {
             self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
             self.pieces_under(renderer, Layer::Top, (output, screen), onto, &mut pieces)?;
         }
         Ok(pieces)
     }
 
-    /// Adds to `pieces` what lies under the panels of `layer` on
-    /// `output`, the screen whose area of the desktop is `screen`, from
-    /// the front to the back: the layers are, from the front, the panels
-    /// of `top`, the window that fills the screen and those in front of
-    /// it, the panels of `panel`, the other windows, and what lies behind
-    /// them all ([`Behind`]).
-    ///
-    /// # Errors
-    ///
-    /// If the renderer cannot take in pixels of windowd's own.
-    pub fn pieces_under(
-        &self,
-        renderer: &mut PixmanRenderer,
-        layer: Layer,
-        (output, screen): (&Output, Rectangle<i32, Logical>),
-        onto: Onto,
-        pieces: &mut Vec<Piece>,
-    ) -> Result<(), PixmanError> {
-        let behind = Behind { panels: self.panels, wallpapers: self.wallpapers };
-        if layer == Layer::Background {
-            return behind.paper(renderer, self.windows, (output, screen), onto, pieces);
-        }
-        let over = self.windows.over_panels(&output.name());
-        if layer == Layer::Top {
-            let first = self.windows.stacked().take(over);
-            self.stack(renderer, first, (screen, onto), pieces)?;
-            self.panels.pieces(renderer, Layer::Panel, (output, onto), pieces)?;
-        }
-        if let Some(help) = self.help {
-            pieces.push(onto.own(renderer, help)?);
-        }
-        self.stack(renderer, self.windows.stacked().skip(over), (screen, onto), pieces)?;
-        behind.pieces(renderer, self.windows, screen, onto, pieces)
-    }
-
-    /// Adds to `pieces` what `among`, some of the windows from the front
-    /// to the back, are drawn from, with the preview under one of them.
-    fn stack<'a>(
-        &self,
-        renderer: &mut PixmanRenderer,
-        among: impl Iterator<Item = &'a Framed>,
-        (screen, onto): (Rectangle<i32, Logical>, Onto),
-        pieces: &mut Vec<Piece>,
-    ) -> Result<(), PixmanError> {
-        let theme = self.windows.theme();
-        for framed in among {
-            of_window(renderer, theme, framed, (screen, onto), pieces)?;
-            if let Some(preview) = self.preview.filter(|preview| *preview.window == framed.window) {
-                preview.pieces(theme, onto, pieces);
-            }
-        }
-        Ok(())
+    /// The small pictures of the windows that are offered, on the screen
+    /// `output`.
+    fn offered_on(self, output: &Output, onto: Onto) -> impl Iterator<Item = Piece> {
+        self.offered.iter().filter_map(move |(window, place)| {
+            let asked = Asked::on(output, Of::Window(window.clone()), place.size);
+            let size = place.size.to_physical_precise_round(onto.zoom());
+            let lies = Rectangle::new(onto.place(place.loc), size);
+            self.panels.copies.piece(&asked, lies, lies, 1.0)
+        })
     }
 }
 
@@ -621,8 +621,8 @@ impl Behind<'_> {
         onto: Onto,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        let desk = windows.shown_desk(&on.0.name());
-        self.wallpapers.pieces(renderer, on, desk, onto, pieces)
+        let desks = windows.papers_on(&on.0.name());
+        self.wallpapers.pieces(renderer, on, desks, onto, pieces)
     }
 }
 
@@ -665,6 +665,7 @@ impl Scene<'_> {
             || self.help.is_some()
             || self.preview.is_some()
             || !self.banners.is_empty()
+            || !self.windows.at_rest()
             || self.windows.output_of(screen).is_some_and(|output| self.panels.covers(output))
         {
             return None;
@@ -711,33 +712,38 @@ fn window(
         points.to_physical_precise_round(onto.zoom)
     };
     let origin = fit.point(drawn.surface.x, drawn.surface.y) - pixels(framed.window.geometry().loc);
-    for (popup, within) in PopupManager::popups_for_surface(&surface) {
+    // A window at another size than its own shows none: those that a view of
+    // the desktop's came upon are closed, and nothing reaches one that its
+    // program opens meanwhile.
+    let popups = PopupManager::popups_for_surface(&surface);
+    for (popup, within) in popups.filter(|_| !onto.scaled) {
         let offset = framed.window.geometry().loc + within - popup.geometry().loc;
         pieces.extend(render_elements_from_surface_tree(
             renderer,
             popup.wl_surface(),
             origin + pixels(offset),
             onto.zoom,
-            1.0,
+            onto.strength,
             Kind::Unspecified,
         ));
     }
+    let own = |renderer: &mut PixmanRenderer, picture: &Picture| {
+        let laid = picture.laid_faint(renderer, (corner, onto.zoom), onto.strength)?;
+        Ok::<_, PixmanError>(Piece::Own(laid))
+    };
     // What a frame of glass draws around its box lies outside the
     // box: among the strips or after them is all one.
     for strip in framed.strips().iter().chain(framed.halo()).filter(|_| line.is_some()) {
-        pieces.push(Piece::Own(strip.laid(renderer, corner, onto.zoom)?));
+        pieces.push(own(renderer, strip)?);
     }
     // While a modal dialog of the window shows, its content is veiled:
     // dimmed, or hatched in high contrast.
     match framed.veil() {
-        Some((_, Some(hatch))) => pieces.push(Piece::Own(hatch.laid(renderer, corner, onto.zoom)?)),
-        Some((id, None)) => pieces.push(Piece::Solid(SolidColorRenderElement::new(
-            id.clone(),
-            fit.rect(drawn.content),
-            CommitCounter::default(),
-            solid(Colour::BLACK.covering(VEIL_COVER)),
-            Kind::Unspecified,
-        ))),
+        Some((_, Some(hatch))) => pieces.push(own(renderer, hatch)?),
+        Some((id, None)) => {
+            let dim = Colour::BLACK.covering(VEIL_COVER);
+            pieces.push(filled(id, fit.rect(drawn.content), dim, onto));
+        }
         None => {}
     }
     // A full-screen window shows on its screen alone, whatever size
@@ -753,40 +759,30 @@ fn window(
         &surface,
         origin,
         onto.zoom,
-        1.0,
+        onto.strength,
         Kind::Unspecified,
     );
-    let cut = whole.into_iter().filter_map(|surface| Cut::of(surface, parts));
+    let cut = whole.into_iter().filter_map(|surface| Cut::of(surface, parts, onto));
     pieces.extend(cut.map(Piece::Window));
     // Behind the surface, the bar itself where the program draws a
     // part of the bar: what the program leaves see-through there shows
     // the bar (ADR 0862).
     if let Some(under) = framed.under().filter(|_| line.is_some()) {
-        pieces.push(Piece::Own(under.laid(renderer, corner, onto.zoom)?));
+        pieces.push(own(renderer, under)?);
     }
     if let Some((id, around)) = framed.around() {
-        pieces.push(Piece::Solid(SolidColorRenderElement::new(
-            id.clone(),
-            onto.rect(around),
-            CommitCounter::default(),
-            solid(Colour::BLACK),
-            Kind::Unspecified,
-        )));
+        pieces.push(filled(id, onto.rect(around), Colour::BLACK, onto));
     } else if let Some(line) = line
         && !(fit.is_pixel_for_pixel() && onto.zoom.fract() == 0.0)
+        // A window that is faint shows what lies under it all the same.
+        && onto.strength >= 1.0
         && drawn.bar_rows() > 0
     {
         // Pixels shown at another size than their own fade out over
         // the last of them at each edge, and would show a tenth or
         // more of what lies under the window there: under the content
         // is the colour of the line around it.
-        pieces.push(Piece::Solid(SolidColorRenderElement::new(
-            framed.ground().clone(),
-            fit.rect(drawn.content),
-            CommitCounter::default(),
-            solid(line),
-            Kind::Unspecified,
-        )));
+        pieces.push(filled(framed.ground(), fit.rect(drawn.content), line, onto));
     }
     Ok(())
 }

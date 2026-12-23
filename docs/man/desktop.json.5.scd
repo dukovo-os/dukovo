@@ -5,7 +5,8 @@ desktop.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-desktop.json - how the desktop's taskbar, Super menu and wallpaper are set
+desktop.json - how the desktop's taskbar, Super menu, wallpaper and desktops
+are set
 
 # SYNOPSIS
 
@@ -45,12 +46,15 @@ Each is one JSON object, which has no comments:
     "screens": {
       "virtio0/1": {"picture": "/users/ada/Pictures/hills.png", "fit": "fit"}
     }
+  },
+  "desktops": {
+    "DP-1": [{"name": "Work"}, {}, {"name": "Music"}]
   }
 }
 ```
 
 The example has each key with the value it has as built, but for
-*main_screen* and *wallpaper.screens*, which have none.
+*main_screen*, *wallpaper.screens* and *desktops*, which have none.
 
 A launcher is named by its ID: the ID of the bundle and the launcher's own,
 as _org.dukovo.mosaic/main_, or a word alone for a program of the system, as
@@ -126,6 +130,19 @@ The menu that the Super button and the Super key open.
 	*fit* or both, 64 screens at the most. It has none as built. While
 	*wallpaper.span* is *true* it is not looked at.
 
+# DESKTOPS
+
+*desktops*
+	An object from the name of a screen, as _DP-1_, to the list of its
+	desktops in the order of their row, 16 at the most and 64 screens at the
+	most. Each is an object, whose *name* is what the desktop is called, at
+	most 64 bytes without control characters; a desktop without one is
+	called by its number. At a sign-in the screen has at least as many
+	desktops as its list has. It has none as built. The person's list of a
+	screen takes the place of the system's. *desktopd*(8) writes it as
+	desktops are named, moved and closed, and leaves out the unnamed ones at
+	the end of a row.
+
 # KEYS THE SYSTEM FIXES
 
 *fixed*
@@ -138,8 +155,8 @@ The menu that the Super button and the Super key open.
 # CHANGING THE SETTINGS
 
 *desktopd*(8) follows both files while it runs, and writes to the person's
-what the person does in the menus and by dragging: the pins and what the
-Super menu shows.
+what the person does in the menus and by dragging: the pins, what the Super
+menu shows, and the names and the order of the desktops.
 
 A program that changes a key writes the whole file beside the old one, which
 the new one then replaces, under a lock on _.desktop.json.lock_ in the same

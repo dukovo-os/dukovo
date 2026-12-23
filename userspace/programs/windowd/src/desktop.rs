@@ -18,6 +18,7 @@ mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
 mod panels;
+mod views;
 
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -1307,6 +1308,7 @@ where
             self.reader_key = ReaderKey::default();
         }
         self.settle_help();
+        self.settle_views();
         let changed = core::mem::take(&mut self.shell.changed);
         if changed.windows {
             self.find_under();
@@ -1553,6 +1555,7 @@ where
             Told::Nothing => {}
             Told::Shown(screen, time_ns) => {
                 self.showed = true;
+                self.beat_of_views(&screen, time_ns);
                 self.shell.frame_shown(&screen, Duration::from_nanos(time_ns));
             }
             Told::Front => self.put_pointer(),
@@ -2656,7 +2659,8 @@ where
     /// on a window long enough to hint it, or the hours of the screen
     /// tint begin or end, or something of a card is due, or the mark of an
     /// AI client goes, or a key that desktopd did not read is windowd's to
-    /// do, on the monotonic clock, if any is due.
+    /// do, or windows that it has elsewhere are to be in their places since
+    /// it hangs, on the monotonic clock, if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
@@ -2672,6 +2676,7 @@ where
             self.mouse.as_ref().and_then(MouseKeys::due),
             self.tint_due,
             self.panels_due(),
+            self.views_due(),
             self.shell.desktopd.key_due(),
         ];
         due.into_iter().flatten().min()
@@ -2713,7 +2718,8 @@ where
         // A fade is stepped by the frames that are drawn: while one
         // goes on each screen is due its next frame, and once it is
         // over nothing is due for it (a desktop at rest draws nothing).
-        let fades = self.shell.windows.fade(now_ns) | self.panels_step(now_ns);
+        let fades =
+            self.shell.windows.fade(now_ns) | self.panels_step(now_ns) | self.views_step(now_ns);
         let dress = self.shell.windows.dress().clone();
         if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
@@ -2749,6 +2755,8 @@ where
         } else {
             Ok(false)
         };
+        let offered = self.manager.picture_places();
+        let copied = self.renew_copies(&offered, now_ns);
         // The rings are drawn for this frame before what it is drawn from
         // is gathered.
         let locating = self.locate_step(now_ns, pointer.current_location());
@@ -2768,6 +2776,7 @@ where
             card: self.shell.cards.over(),
             acting: self.status.as_ref().map(Status::over),
             over: self.manager.over(),
+            offered: &offered,
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
@@ -2781,9 +2790,10 @@ where
             let due = self.screens.due(now_ns).is_some_and(|due| due <= now_ns);
             if due { scene.glaze_panels(&mut self.renderer) } else { Ok(()) }
         });
-        let drawn = glazed.map_err(Failed::from).and_then(|()| {
+        let drawn = copied.and(glazed.map_err(Failed::from)).and_then(|()| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
         });
+        let drawn = drawn.and_then(|()| self.freshen_copies(now_ns));
         let card = self.shell.cards.area();
         let card_drawn = card.is_some_and(|area| {
             self.screens.is_drawn((area.loc + area.size.downscale(2).to_point()).to_f64())

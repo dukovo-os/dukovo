@@ -203,17 +203,37 @@ A button says how its app is:
   been.
 - While an app starts its button fills from the left, until a window of
   it shows, for 5 seconds at the most.
+- A bar along the button's lower part shows how far something of its
+  windows is: green, amber while paused, red once failed, and a part that
+  moves while the app is only busy. With reduced motion it stands still.
+- A number in its top corner says how much waits in the app, _99+_ at the
+  most.
 - Under the pointer the button glows in the color of its icon.
 
 A press on a button, or *Enter* or *Space* on it, starts an app that has
 no window there. It minimizes the only window when that one has the
-keyboard, and otherwise shows it. With several windows it shows the one
-used last, and when one of them has the keyboard, the next of them in
-the order they opened. The middle button, or a press with *Shift*, opens
+keyboard, and otherwise shows it. With several windows it opens their
+previews. The middle button, or a press with *Shift*, opens
 a new window of the app. A press with *Ctrl+Shift* starts it as the
 administrator, for an app of the system's, when the person is an
 administrator. *Super+1* to *Super+9* press the first nine buttons
 (*KEYS*).
+
+A pointer resting on the button of an app with windows, for 0.4 seconds,
+opens their previews over it: a card for each window with its icon, title
+and picture. While they are open another button changes them at once, and
+they close 0.3 seconds after the pointer left both. A press on a card
+shows the window, its close button or a middle press closes it, and a
+right press opens its menu. A card rested on for half a second shows its
+window, and the others as outlines. A layout group with a window of the
+app has one more card, which brings back all of it. More than 12 windows,
+or more than fit across the screen, are a list of titles. With the
+keyboard, *Up* or *Down* on a button opens them, the arrows move, *Enter*
+shows, *Delete* closes, *Menu* or *Shift+F10* opens the window's menu and
+*Esc* goes back to the button.
+
+A right press on a button, or a drag upward from it, opens its menu, which
+begins with the app's own tasks.
 
 A button is dragged to another place among the pins. A running app
 dropped among the pins is pinned. A pinned app that runs, dropped past
@@ -230,7 +250,9 @@ button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
 cable, 192.168.1.20", "Volume 60%", or the whole date and the week.
 
-The strip at the end does what *Super+D* does (*KEYS*).
+The strip at the end does what *Super+D* does (*KEYS*). A pointer resting
+on it for half a second shows the desktop through the windows until it
+leaves.
 
 # THE SUPER MENU
 
@@ -294,7 +316,7 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *Terminal*, *Terminal as administrator*; *Search*, *Shut down or sign
   out*; *Desktop*.
 - A button of the taskbar: the app's tasks; its name, for a new window;
-  *Run as administrator*; *Pin to the taskbar* or *Unpin from the
+  *Run as administrator*, unless a task of the app's says the same; *Pin to the taskbar* or *Unpin from the
   taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
 - An empty part of the taskbar: *Show the desktop*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
@@ -821,10 +843,13 @@ These keys are the desktop's own and reach no program:
 	that has the keyboard while no shell takes them.
 
 *Super+D*
-	Minimizes the windows that show, on every screen. Pressed again,
-	brings back exactly those, in the order they were and with the
-	keyboard where it was, unless a window was opened or brought forward
-	since.
+	Clears the desk: each window that shows, on every screen, slides past
+	the nearest edge of its screen, leaves 12 points of itself there, and
+	counts as minimized. A press on one of these edges brings all of them
+	back, in the order they were and with the keyboard where it was, and
+	so does *Super+D* while no window shows. A window that opens meanwhile
+	leaves the others where they are, and the next *Super+D* clears it
+	away too.
 
 *Alt+F4*
 	Asks the window worked in to close. In a graphical session with its
@@ -860,7 +885,8 @@ These keys are the desktop's own and reach no program:
 	is on, and shows it.
 
 *Super+Ctrl+Left*, *Super+Ctrl+Right*
-	Shows the desktop before or after it. With Shift held too, the
+	Shows the desktop before or after it: its windows slide in from that
+	side as the others go out at the other. With Shift held too, the
 	window worked in goes along.
 
 *Super+Ctrl+F4*

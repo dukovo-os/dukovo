@@ -14,6 +14,7 @@
 
 mod ground;
 mod marks;
+mod on_button;
 mod plate;
 mod strokes;
 mod words;

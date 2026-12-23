@@ -33,7 +33,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-use window_protocols::client::{Global, TypedEnter};
+use window_protocols::client::{Global, Taskbar, TypedEnter};
 
 /// The number the terminal knows a window by.
 pub type Number = u32;
@@ -152,6 +152,9 @@ pub struct Told {
     /// The global through which a terminal the system started says
     /// which shell an Enter went to.
     typing: Option<Global>,
+    /// The global through which a program says what its button on the
+    /// taskbar shows.
+    on_taskbar: Option<Global>,
     /// What was heard and is not yet acted on.
     pub heard: VecDeque<Heard>,
     /// What a window was asked to be since its last configure.
@@ -176,6 +179,9 @@ pub struct Desktop {
     /// one after the window server offered it, which it may do once the
     /// terminal has started.
     typed: Option<TypedEnter>,
+    /// What says what the terminal's taskbar button shows, once it was
+    /// used.
+    taskbar: Option<Taskbar>,
     /// What the window server offers and said.
     pub told: Told,
 }
@@ -203,7 +209,7 @@ impl Desktop {
         let registry = connection.display().get_registry(&handle, ());
         connection.display().sync(&handle, Round(1));
         let told = Told { registry: Some(registry), ..Told::default() };
-        Ok(Desktop { connection, queue, typed: None, told })
+        Ok(Desktop { connection, queue, typed: None, taskbar: None, told })
     }
 
     /// Takes what the window server offers into use, once it said all
@@ -317,6 +323,18 @@ impl Desktop {
         }
     }
 
+    /// What says what the terminal's button on the taskbar shows, bound at
+    /// its first use; none where the window server has no taskbar to tell.
+    pub fn taskbar(&mut self) -> Option<&Taskbar> {
+        if self.taskbar.is_none()
+            && let (Some(global), Some(registry)) = (self.told.on_taskbar, &self.told.registry)
+        {
+            let backend = self.connection.backend();
+            self.taskbar = Taskbar::bind(&backend, &registry.id(), global).ok();
+        }
+        self.taskbar.as_ref()
+    }
+
     /// Lets the person move the window `toplevel` with the pointer, as
     /// the title bar does: `serial` is that of the button that went
     /// down.
@@ -414,6 +432,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "dukovo_session_manager_v1" => told.names = Some(name),
             "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
             "dukovo_typed_v1" => told.typing = Some((name, version)),
+            "dukovo_taskbar_v1" => told.on_taskbar = Some((name, version)),
             _ => {}
         }
     }

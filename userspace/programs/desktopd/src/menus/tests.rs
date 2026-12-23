@@ -152,7 +152,62 @@ fn the_other_menus_have_their_lines() {
     assert_eq!(ids(&recent("terminal", &apps, &desktop)), ["open", "-", "forget", "clear"]);
     assert_eq!(ids(&place("terminal", &apps)), ["open"]);
     assert!(place("help", &apps).is_empty());
-    assert_eq!(ids(&taskbar()), ["desktop"]);
+}
+
+/// The taskbar's menu on screen 1.
+fn bar(arranged: bool, windows: bool) -> Vec<Entry> {
+    taskbar(super::Desk { screen: ScreenId(1), arranged, windows })
+}
+
+#[test]
+fn the_taskbar_s_menu_shows_every_window_and_arranges_them_or_puts_them_back() {
+    let menu = bar(false, true);
+    assert_eq!(ids(&menu), ["every-window", "arrange", "-", "desktop"]);
+    assert_eq!(
+        found(&menu, "every-window").action.as_ref().map(Action::keys),
+        Some(&["Super+W"][..])
+    );
+    let arrange = found(&menu, "arrange");
+    assert_eq!(english(&arrange.words), "Arrange the windows");
+    assert_eq!(arrange.action, Some(Action::Arrange(ScreenId(1), true)));
+    assert!(!arrange.dimmed);
+    let back = bar(true, true);
+    assert_eq!(english(&found(&back, "arrange").words), "Put them back");
+    assert_eq!(found(&back, "arrange").action, Some(Action::Arrange(ScreenId(1), false)));
+    assert!(found(&bar(false, false), "arrange").dimmed, "there is no window");
+}
+
+#[test]
+fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
+    let screen = ScreenId(1);
+    let middle = desktop(screen, 1, 3);
+    assert_eq!(ids(&middle), ["go", "name", "-", "left", "right", "-", "close"]);
+    let keys = |id| found(&middle, id).action.as_ref().map(Action::keys);
+    assert_eq!(
+        [keys("go"), keys("name"), keys("close")],
+        [Some(&["Enter"][..]), Some(&["F2"][..]), Some(&["Delete"][..])]
+    );
+    assert_eq!(found(&middle, "left").action, Some(Action::Row(screen, RowAct::Move(1, 0))));
+    assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
+    assert_eq!(ids(&desktop(screen, 0, 2)), ["go", "name", "-", "right", "-", "close"]);
+    assert_eq!(ids(&desktop(screen, 0, 1)), ["go", "name"]);
+}
+
+#[test]
+fn the_desktops_button_s_menu_lists_them_with_the_one_that_shows_ticked() {
+    let names = |count: usize| (0..count).map(|at| Text::data(&format!("d{at}"))).collect();
+    let menu = desktops(ScreenId(1), names(3), 1, 16);
+    assert_eq!(
+        ids(&menu),
+        ["desktop:0", "desktop:1", "desktop:2", "-", "new", "name", "close", "-", "every-desktop"]
+    );
+    assert_eq!(found(&menu, "desktop:1").ticked, Some(true));
+    assert_eq!(found(&menu, "desktop:0").ticked, Some(false));
+    let close = Action::Row(ScreenId(1), RowAct::CloseShown(1));
+    assert!(close.keys().is_empty(), "Delete does not reach the taskbar");
+    assert_eq!(found(&menu, "close").action, Some(close));
+    let full = desktops(ScreenId(1), names(16), 0, 16);
+    assert!(!ids(&full).contains(&"new"), "a row holds no more");
 }
 
 #[test]
@@ -205,4 +260,42 @@ fn a_windows_menu_shows_it_or_closes_it() {
     assert_eq!(ids(&menu), ["show", "-", "close"]);
     assert_eq!(found(&menu, "show").action, Some(Action::Raise(7)));
     assert_eq!(found(&menu, "close").action, Some(Action::Close(vec![7])));
+}
+
+#[test]
+fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
+    let task = |id: &str, name: &str| Task { id: id.into(), name: name.into() };
+    let launcher = Launcher {
+        id: "terminal".into(),
+        name: "Terminal".into(),
+        everyones: true,
+        tasks: vec![
+            task("window", "New window"),
+            task("administrator", "New window as administrator"),
+        ],
+        ..Launcher::default()
+    };
+    let system = System {
+        launcher,
+        program: "/system/commands/terminal".into(),
+        arguments: vec![],
+        task_arguments: BTreeMap::new(),
+    };
+    let apps = Apps::join(&[], &[system], &Language::new("en"));
+    let desktop = Desktop::default();
+    let menu = app("terminal", &apps, &desktop, rules());
+    assert!(ids(&menu).contains(&"run-as-administrator"), "the Super menu keeps its line");
+    let history = History::default();
+    let pins = vec!["terminal".to_owned()];
+    let inputs =
+        Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
+    let pinned = buttons(&inputs, ScreenId(1), 0);
+    let menu = button(&pinned[0], &apps, &desktop, rules());
+    assert!(!ids(&menu).contains(&"run-as-administrator"));
+    let asks = found(&menu, "task:administrator");
+    assert_eq!(asks.icon, Some(Icon::Set("shield")));
+    assert!(matches!(&asks.action, Some(Action::Start { how: How::Administrator, .. })));
+    let standard = Rules { administrator: false, ..rules() };
+    let menu = button(&pinned[0], &apps, &desktop, standard);
+    assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
 }

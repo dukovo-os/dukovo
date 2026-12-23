@@ -14,8 +14,9 @@
 //! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
 //! asked of the sign-in service ([`session`]), removing an app
 //! ([`uninstall`]), the notice of the first time ([`first_time`]) and the
-//! views over the windows ([`views`]): Alt+Tab ([`switcher`]) and Spread
-//! ([`spread`]). None of these draws a widget or opens a window. Where a
+//! views over the windows ([`views`]): Alt+Tab ([`switcher`]), Spread
+//! ([`spread`]) and the desktops' overview ([`overview`]), whose names
+//! [`desktops`] keeps. None of these draws a widget or opens a window. Where a
 //! file or a socket is, the caller says: the system's places are constants
 //! beside what reads them.
 //!
@@ -29,16 +30,19 @@
 
 pub mod apps;
 pub mod desk;
+pub mod desktops;
 pub mod first_time;
 pub mod icons;
 pub mod log;
 pub mod look;
 pub mod machine;
 pub mod menus;
+pub mod overview;
 pub mod panels;
 pub mod person;
 pub mod pictures;
 pub mod preferences;
+pub mod previews;
 pub mod search;
 pub mod session;
 pub mod spread;

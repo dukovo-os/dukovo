@@ -94,7 +94,9 @@ fn an_apps_number_presses_its_button() {
     stage.key(ShellKeyKind::App, 3);
     assert!(matches!(stage.asked()[..], [ShellRequest::Minimize(2)]));
     stage.key(ShellKeyKind::App, 4);
-    assert!(matches!(stage.asked()[..], [ShellRequest::Activate(4)]));
+    assert!(stage.asked().is_empty(), "several windows show their previews");
+    stage.app.window(1);
+    stage.app.expect(Role::List, "Windows");
     stage.key(ShellKeyKind::NewWindow, 2);
     assert_eq!(stage.launched(), [launch("web")]);
 }

@@ -5,10 +5,11 @@
 //! layout that is free, a tile for each window that is not snapped, to
 //! press or choose by the keys (ADR 0727).
 //!
-//! A tile's picture is a plain plate with the window's icon:
-//! [`Offers::picture_places`] says where each lies, for the windows'
-//! small pictures to be drawn there. The tiles' look and places are the
-//! frame library's ([`window_frame::tiles`]).
+//! A tile's picture is a plain plate with the window's icon, and over it
+//! lies the small picture of the window where [`Offers::picture_places`]
+//! says ([`crate::copies`]). A private window's keeps to the plate. The
+//! tiles' look and places are the frame library's
+//! ([`window_frame::tiles`]).
 
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Rectangle};

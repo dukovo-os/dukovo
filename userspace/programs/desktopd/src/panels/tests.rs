@@ -26,6 +26,8 @@ use crate::person::{Person, Places};
 mod dialogs;
 mod keys;
 mod notice;
+mod overview;
+mod previews;
 mod states;
 mod super_menu;
 mod taskbar;

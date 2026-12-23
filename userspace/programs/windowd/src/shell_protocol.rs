@@ -16,6 +16,8 @@
 //! are the desktop's own, and [`launch`] has apps started. What a person
 //! has to have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
+//! [`scenes`] has the windows of a screen elsewhere for a view of the
+//! desktop's.
 //!
 //! **When desktopd is gone or hangs,** windowd goes on: it keeps the
 //! pictures, forgets the panels, and does itself what it can for the
@@ -42,9 +44,10 @@ use crate::shell::Shell;
 use crate::starts::MINUTE_NS;
 
 pub mod belongs;
-mod cleared;
+pub mod cleared;
 pub mod keys;
 pub mod launch;
+pub mod scenes;
 mod serials;
 pub mod started;
 pub mod surfaces;
@@ -138,8 +141,8 @@ pub struct Desktopd {
     pub launches: launch::Launches,
     /// What windows are told apart by.
     pub owners: belongs::Owners,
-    /// What clearing the desk minimized, until it is put back.
-    cleared: Option<cleared::Cleared>,
+    /// Its views, which have windows elsewhere than in their places.
+    scenes: scenes::Made,
 }
 
 /// Sends the event `opcode` of `object` with `args`. An object whose
@@ -172,7 +175,7 @@ impl Desktopd {
             keys: keys::Taken::default(),
             launches: launch::Launches::default(),
             owners: belongs::Owners::default(),
-            cleared: None,
+            scenes: scenes::Made::default(),
         }
     }
 
@@ -289,6 +292,7 @@ impl Desktopd {
         self.program = None;
         self.alive.asked_ns = None;
         self.keys.lost();
+        self.scenes.lost();
         self.launches.let_go();
     }
 }
@@ -374,6 +378,15 @@ impl ObjectData<Shell> for Offer {
             }
             (manager::GET_KEYS, Some(Argument::NewId(object))) => {
                 keys::get(shell, object).map(Some)
+            }
+            (manager::GET_SCENE, Some(Argument::NewId(object))) => {
+                let (Some(Argument::Object(output)), Some(Argument::Uint(kind))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                let screen = screen_of(handle, &output);
+                scenes::get(shell, object, screen, kind).map(Some)
             }
             (manager::SET_WALLPAPER, Some(Argument::Object(output))) => {
                 let (desktop, file) = (args.next(), args.next());

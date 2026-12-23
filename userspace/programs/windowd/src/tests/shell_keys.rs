@@ -114,6 +114,7 @@ fn alt_and_f4_closes_a_window_and_is_the_desktop_s_while_none_has_the_keyboard()
     assert!(told(&mut world, &program).contains(&Heard::Close));
     assert_eq!(sent(&mut world, &desktopd), []);
     chord(&mut world, SUPER, KEY_D);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Desk, 0)]);
     chord(&mut world, &[KEY_LEFTALT], KEY_F4);
     assert_eq!(sent(&mut world, &desktopd), [(Key::Leave, 0)]);
     assert!(!told(&mut world, &program).contains(&Heard::Close));

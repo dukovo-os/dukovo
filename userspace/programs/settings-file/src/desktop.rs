@@ -51,6 +51,14 @@ const SCREEN_MOST: usize = 128;
 /// kernel's limit.
 const PATH_MOST: usize = 4096;
 
+/// How many desktops a screen's row holds at the most, as the window server
+/// has it: more are told apart by no dot and no picture.
+pub const DESKTOPS_MOST: usize = 16;
+
+/// How many bytes a desktop's name has at the most, which is what the window
+/// server takes.
+pub const DESKTOP_NAME_MOST: usize = 64;
+
 /// Whose file is laid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whose {
@@ -184,6 +192,9 @@ pub struct Desktop {
     pub super_menu: SuperMenu,
     /// What is behind the windows.
     pub wallpaper: Wallpaper,
+    /// The names of each screen's desktops by the screen's name, one for each
+    /// place of its row and empty for a desktop without one.
+    pub desktops: BTreeMap<String, Vec<String>>,
     /// The keys that the person's file does not change, such as
     /// `wallpaper.picture`.
     pub fixed: BTreeSet<String>,
@@ -209,6 +220,7 @@ impl Default for Desktop {
                 match_theme: true,
                 screens: BTreeMap::new(),
             },
+            desktops: BTreeMap::new(),
             fixed: BTreeSet::new(),
         }
     }
@@ -254,6 +266,9 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("wallpaper.screens", |set, file, key, value| {
         file.wallpapers(key, value, &mut set.wallpaper.screens);
+    }),
+    ("desktops", |set, file, key, value| {
+        file.desktops(key, value, &mut set.desktops);
     }),
 ];
 
@@ -361,6 +376,57 @@ impl Reading<'_> {
             );
         }
         picture
+    }
+
+    /// `value`, which is to be an object of screens' names and the list of
+    /// each one's desktops, which takes the place of the list in `screens`.
+    fn desktops(&mut self, key: &str, value: &Value, screens: &mut BTreeMap<String, Vec<String>>) {
+        let Some(entries) = self.object(key, value) else { return };
+        for (screen, value) in entries {
+            if !names_a_screen(screen) {
+                self.complain(key, "has an entry whose key cannot be a screen's");
+                continue;
+            }
+            if screens.len() == SCREENS_MOST && !screens.contains_key(screen) {
+                self.complain(key, format_args!("has more than {SCREENS_MOST} screens"));
+                break;
+            }
+            let key = format!("{key}.{screen}");
+            let Some(list) = value.as_array() else {
+                self.complain(&key, "is not a list of desktops");
+                continue;
+            };
+            if list.len() > DESKTOPS_MOST {
+                self.complain(&key, format_args!("has more than {DESKTOPS_MOST} desktops"));
+            }
+            let row = list.iter().take(DESKTOPS_MOST).enumerate();
+            let names = row.map(|(at, entry)| self.desktop(&format!("{key}.{at}"), entry));
+            screens.insert(screen.clone(), names.collect());
+        }
+    }
+
+    /// The name of the desktop `value`, which is to be an object; empty for
+    /// one that has none or a wrong one.
+    fn desktop(&mut self, key: &str, value: &Value) -> String {
+        let mut name = String::new();
+        for (within, value) in self.object(key, value).into_iter().flatten() {
+            let key = format!("{key}.{within}");
+            if within != "name" {
+                self.complain(&key, "is not a setting the desktop knows");
+                continue;
+            }
+            let right = |name: &&str| {
+                name.len() <= DESKTOP_NAME_MOST && !name.chars().any(char::is_control)
+            };
+            match value.as_str().filter(right) {
+                Some(read) => read.clone_into(&mut name),
+                None => self.complain(
+                    &key,
+                    format_args!("is {value}, not a name of at most {DESKTOP_NAME_MOST} bytes"),
+                ),
+            }
+        }
+        name
     }
 
     /// `value`, which is to be an object of screens' keys and what each
@@ -589,6 +655,33 @@ mod tests {
         assert_eq!(desktop.taskbar.pinned, ["terminal"]);
         assert_eq!((desktop.wallpaper.fit, desktop.wallpaper.span), (Fit::Fit, true));
         assert_eq!(desktop.super_menu, Desktop::default().super_menu);
+    }
+
+    #[test]
+    fn a_screen_s_desktops_are_read_by_their_places_and_the_person_s_list_wins() {
+        let (desktop, wrong) = laid(
+            r#"{"desktops": {"DP-1": [{"name": "Mail"}], "DP-2": [{"name": "Play"}]}}"#,
+            r#"{"desktops": {"DP-1": [{"name": "Work"}, {}, {"name": "Music"}]}}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(desktop.desktops["DP-1"], ["Work", "", "Music"]);
+        assert_eq!(desktop.desktops["DP-2"], ["Play"]);
+    }
+
+    #[test]
+    fn a_wrong_desktop_is_said_and_keeps_its_place() {
+        let long = "x".repeat(DESKTOP_NAME_MOST + 1);
+        let text = serde_json::json!({ "desktops": {
+            "": [], "a": 3, "b": [3, {"name": long}, {"name": 1, "color": 2}, {"name": "c"}],
+        } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        assert_eq!(desktop.desktops["b"], ["", "", "", "c"]);
+        assert_eq!(wrong.len(), 6, "{wrong:?}");
+        assert!(!desktop.desktops.contains_key("a"));
+        let row = vec![serde_json::json!({}); DESKTOPS_MOST + 1];
+        let text = serde_json::json!({ "desktops": { "a": row } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.desktops["a"].len(), wrong.len()), (DESKTOPS_MOST, 1));
     }
 
     #[test]

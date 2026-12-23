@@ -64,11 +64,6 @@ impl Windows {
         &self.framed
     }
 
-    /// How often a window was given the keyboard or brought forward.
-    pub fn uses(&self) -> u64 {
-        self.uses
-    }
-
     /// Has `window`, or the window it is fastened to, be on all desktops of
     /// its screen with its dialogs, or on the one that shows alone.
     pub fn show_everywhere(&mut self, window: &Window, on: bool) {
@@ -87,7 +82,7 @@ impl Windows {
 
     /// The windows on the screen named `screen` that are on all of its
     /// desktops, and their dialogs: they are on whichever comes to show.
-    pub(super) fn everywhere_on(&self, screen: &str) -> Vec<Window> {
+    pub fn everywhere_on(&self, screen: &str) -> Vec<Window> {
         let on = |framed: &&Framed| {
             framed.screen == screen && self.with_parents(&framed.window).any(everywhere)
         };
