@@ -296,8 +296,9 @@ impl<const N: usize> NameBuf<N> {
 
 /// Whether two names are the same to FAT: equal but for case.
 pub fn same(a: &str, b: &str) -> bool {
-    if a.len() == b.len() && a.eq_ignore_ascii_case(b) {
-        return true;
+    // Every name of a directory is compared to find one.
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
     }
     a.chars().flat_map(char::to_uppercase).eq(b.chars().flat_map(char::to_uppercase))
 }
@@ -417,6 +418,24 @@ pub fn short_form(name: &str) -> ShortForm {
     }
 }
 
+/// The highest numeric tail a short name gets.
+pub const TAIL_MAX: u32 = 32;
+
+/// The numeric tail of `name`, if it has one that [`with_tail`] gives, of
+/// at most [`TAIL_MAX`].
+pub fn tail(name: &[u8; 11]) -> Option<u32> {
+    let base = name[..8].trim_ascii_end();
+    let at = base.iter().rposition(|&b| b == b'~')?;
+    let digits = &base[at + 1..];
+    if !(1..=2).contains(&digits.len()) || digits[0] == b'0' {
+        return None;
+    }
+    let n = digits
+        .iter()
+        .try_fold(0, |n, &b| b.is_ascii_digit().then(|| n * 10 + u32::from(b - b'0')))?;
+    (n <= TAIL_MAX).then_some(n)
+}
+
 /// `basis` with the numeric tail `~n`, its base cut to make room.
 pub fn with_tail(basis: &[u8; 11], n: u32) -> [u8; 11] {
     let mut digits = [0u8; 10];
@@ -470,6 +489,13 @@ mod tests {
         assert_eq!(with_tail(&short("ALONGNAM.TEX"), 1), short("ALONGN~1.TEX"));
         assert_eq!(with_tail(&short("AB"), 12), short("AB~12"));
         assert_eq!(with_tail(&short("ABCDEFGH"), 123456), short("A~123456"));
+        for n in 1..=TAIL_MAX {
+            assert_eq!(tail(&with_tail(&short("ALONGNAM.TEX"), n)), Some(n));
+        }
+        assert_eq!(tail(&short("A~B~7")), Some(7));
+        for none in ["ALONGNAM", "A~", "A~0", "A~07", "A~33", "A~100", "A~1B", "A.~1"] {
+            assert_eq!(tail(&short(none)), None, "{none}");
+        }
     }
 
     #[test]

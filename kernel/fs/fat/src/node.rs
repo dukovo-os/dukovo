@@ -493,7 +493,7 @@ impl FatNode {
         let len = name::units(name, &mut units).map_err(name_error)?;
         let (short, case, long) = match short_form(name) {
             ShortForm::Exact(short, case) => {
-                if self.survey(names, name, &[], skip)?.0 {
+                if self.survey::<0>(names, name, &[], skip)?.0 {
                     return Err(Error::Exists);
                 }
                 (short, case, false)
@@ -519,24 +519,17 @@ impl FatNode {
         as_is: bool,
         skip: &[u32],
     ) -> Result<[u8; 11]> {
-        let mut candidates = [[0u8; 11]; 33];
-        for round in 0..2 {
-            let basis = if round == 0 { basis } else { hashed(&basis, name) };
-            let mut count = 0;
-            if as_is && round == 0 {
-                candidates[0] = basis;
-                count = 1;
-            }
-            for n in 1..=32 {
-                candidates[count] = name::with_tail(&basis, n);
-                count += 1;
-            }
-            let (exists, used) = self.survey(names, name, &candidates[..count], skip)?;
-            if exists {
-                return Err(Error::Exists);
-            }
-            if let Some(i) = (0..count).find(|&i| used & (1 << i) == 0) {
-                return Ok(candidates[i]);
+        let bases = [basis, hashed(&basis, name)];
+        let (exists, used) = self.survey(names, name, &bases, skip)?;
+        if exists {
+            return Err(Error::Exists);
+        }
+        if as_is && used[0] & 1 == 0 {
+            return Ok(basis);
+        }
+        for (basis, used) in bases.iter().zip(used) {
+            if let Some(n) = (1..=name::TAIL_MAX).find(|n| used & (1 << n) == 0) {
+                return Ok(name::with_tail(basis, n));
             }
         }
         Err(Error::NoSpace)

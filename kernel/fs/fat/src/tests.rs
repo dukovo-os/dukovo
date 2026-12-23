@@ -427,6 +427,28 @@ fn remove_rename_and_replace() {
 }
 
 #[test]
+fn hundreds_of_names_that_begin_alike_get_short_names_of_their_own() {
+    let volume = Volume::new(&mkfs(16, 16 << 10, 4));
+    let dir = volume.root().create("Screenshots", Kind::Directory, DIR).unwrap();
+    let name = |n: usize| format!("Screenshot {n:04}.png");
+    for n in 0..300 {
+        make_file(&dir, &name(n), &pattern(n as u32, 10));
+    }
+    // Taken by its long name and by a short one.
+    assert_eq!(dir.create("SCREENSHOT 0299.PNG", Kind::File, FILE).map(|_| ()), Err(Error::Exists));
+    assert_eq!(dir.create("screen~7.png", Kind::File, FILE).map(|_| ()), Err(Error::Exists));
+    // A tail that is free again is used again.
+    dir.remove(&name(6)).unwrap();
+    make_file(&dir, "Screenshot of a tail.png", &[]);
+    assert_eq!(dir.create("screen~7.png", Kind::File, FILE).map(|_| ()), Err(Error::Exists));
+    // It says so of two entries with one short name.
+    fsck(&volume.image());
+    for n in (0..300).filter(|&n| n != 6) {
+        assert_eq!(read_all(&dir.lookup(&name(n)).unwrap()), pattern(n as u32, 10));
+    }
+}
+
+#[test]
 fn a_removed_file_lives_while_in_use() {
     let volume = Volume::new(&mkfs(16, 32768, 4));
     let root = volume.root();
