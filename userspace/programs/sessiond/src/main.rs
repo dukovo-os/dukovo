@@ -47,6 +47,7 @@ mod spark;
 #[cfg(test)]
 mod testing;
 mod ui;
+mod unfinished;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -66,10 +67,11 @@ use ::display::screen_link::{
 };
 use accounts::request::{self, Answer, Prompted, Request};
 use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
+use file_work::allow::Running;
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
 use session_screens::backdrop::Backdrop;
-use session_screens::view::{Aid, Control, PowerItem};
+use session_screens::view::{Aid, Control, Leaving, PowerItem};
 use session_screens::{draw, magnify, spoken};
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
@@ -97,7 +99,8 @@ use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
 use crate::sleep::Sleeping;
 use crate::socket::{Arrived, Brighten, Listening, Peer, Request as Asking};
-use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
+use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui, WRONG_PASSWORD};
+use crate::unfinished::{Then, Unfinished};
 
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
@@ -130,7 +133,6 @@ const ASK_MINUTES: u32 = 30;
 
 const STOPPED: &str = "Your desktop stopped and could not start again. Sign in again, or use a \
                        text console with Ctrl+Alt+F2.";
-const WRONG_PASSWORD: &str = "That password is not right.";
 
 /// What a request that needs consoled answers while it is away.
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
@@ -303,6 +305,8 @@ struct Sessiond {
     going: Option<Going>,
     /// The passwords and answers programs of the sessions ask for.
     prompts: Prompts,
+    /// The work on files that runs in the sessions, and who waits for it.
+    unfinished: Unfinished,
     /// The wait of the prompt about to show for its app's name.
     naming: Naming,
     /// The sessions told that a prompt waits for them, whose window
@@ -397,6 +401,7 @@ impl Sessiond {
             power_check: None,
             going: None,
             prompts: Prompts::default(),
+            unfinished: Unfinished::default(),
             naming: Naming::default(),
             told_waiting: BTreeSet::new(),
             backdrop: None,
@@ -966,6 +971,7 @@ impl Sessiond {
         for heard in self.authd.heard(now) {
             match heard {
                 authd::Heard::Connected => {
+                    self.forget_work();
                     // Nothing is named when sessiond knows no session:
                     // authd would sweep the folders of sessions whose
                     // window servers have yet to connect again.
@@ -988,6 +994,9 @@ impl Sessiond {
                     }
                     self.kept = self.kept.take().filter(|(of, _)| *of != number);
                     self.ui.thawed(number);
+                }
+                authd::Heard::Event(ScreenEvent::Working { number, work }) => {
+                    self.work_runs(number, work.as_deref(), now);
                 }
                 authd::Heard::Event(ScreenEvent::GuestWiping) => self.ui.set_guest_busy(true),
                 authd::Heard::Event(ScreenEvent::GuestReady) => {
@@ -1242,6 +1251,7 @@ impl Sessiond {
         self.opened.remove(&number);
         self.adopting.remove(&number);
         self.prompts.ended(number);
+        self.unfinished.ended(number);
         self.told_waiting.remove(&number);
         self.backdrop = self.backdrop.take().filter(|(of, _)| *of != number);
         self.frozen.remove(&number);
@@ -1333,8 +1343,9 @@ impl Sessiond {
                 Answer::Done(String::new())
             }
             Asking::SignOut => {
-                let done = own.map_or_default(|n| self.sessions.sign_out(n, false));
-                self.perform(done, now);
+                if let Some(number) = own {
+                    self.leave(number, Leaving::SignOut, now);
+                }
                 Answer::Done(String::new())
             }
             Asking::Sleep | Asking::Power(_) if own.is_none() || own != self.sessions.front() => {
@@ -1723,11 +1734,11 @@ impl Sessiond {
             }
             Intent::SignOut => {
                 let lent = self.sessions.lent();
-                let mut done = self.sessions.secure_done(false, false);
-                if let Some(number) = lent {
-                    done.extend(self.sessions.sign_out(number, false));
-                }
+                let done = self.sessions.secure_done(false, false);
                 self.perform(done, now);
+                if let Some(number) = lent {
+                    self.leave(number, Leaving::SignOut, now);
+                }
                 self.ui.people_screen();
             }
             Intent::Cancel => {
@@ -1752,6 +1763,18 @@ impl Sessiond {
             Intent::Prompted { id: Key::Verify(number, id), answer } => {
                 self.confirm(number, id, answer, now);
             }
+            Intent::Prompted { id: Key::Unfinished(number), answer } => {
+                self.prompts.take(Key::Unfinished(number));
+                let then = match answer {
+                    Given::Unfinished(then) => then,
+                    // Escape is Stay, and nothing else has an answer here.
+                    Given::Password(_) | Given::Chose(_) | Given::Canceled => Then::Stay,
+                };
+                if let Some(leaving) = self.unfinished.answered(number, then) {
+                    self.leave_now(number, leaving, now);
+                }
+                self.offer_prompts(now);
+            }
             Intent::Prompted { id: Key::Authd(id), answer } => {
                 // Never what was given: only that it was. A password for a
                 // prompt that is gone is wiped as it is dropped.
@@ -1760,7 +1783,7 @@ impl Sessiond {
                     let typed = match answer {
                         Given::Password(password) => Prompted::Password(password.take()),
                         Given::Chose(choice) => Prompted::Chose(choice),
-                        Given::Canceled => Prompted::Cancelled,
+                        Given::Canceled | Given::Unfinished(_) => Prompted::Cancelled,
                     };
                     self.prompted(id, typed, now);
                 }
@@ -1816,7 +1839,7 @@ impl Sessiond {
                 let request = Request::Check { name: name.clone(), password: password.take() };
                 self.authd.ask(request, &[], For::Verify(number, id), now);
             }
-            Given::Chose(_) | Given::Canceled => {
+            Given::Chose(_) | Given::Unfinished(_) | Given::Canceled => {
                 self.verified(number, id, Verdict::Canceled, "", now);
             }
         }
@@ -1916,7 +1939,8 @@ impl Sessiond {
         };
         let raised = self.sessions.raised();
         let opens = self.sessions.prompting() != Some(asked.session);
-        if (opens && (raised || required)) || !self.sessions.may_prompt(asked.session) {
+        let needs_key = required && asked.is_trusted();
+        if (opens && (raised || needs_key)) || !self.sessions.may_prompt(asked.session) {
             // Asked about again when it is about to show.
             self.naming.forget();
             return;
@@ -2166,11 +2190,13 @@ impl Sessiond {
     /// if one is to, at `now`.
     fn power(&mut self, item: PowerItem, signing_out: Option<Number>, now: u64) {
         if let Some(number) = signing_out {
-            let mut done = self.sessions.secure_done(false, false);
-            done.extend(self.sessions.sign_out(number, false));
+            let done = self.sessions.secure_done(false, false);
             self.perform(done, now);
-            self.going = Some(Going::after(number, item, now));
-            return;
+            let leaving = match item {
+                PowerItem::ShutDown => Leaving::ShutDown,
+                PowerItem::Restart => Leaving::Restart,
+            };
+            return self.leave(number, leaving, now);
         }
         let power = match item {
             PowerItem::ShutDown => Power::Off,
@@ -2181,6 +2207,66 @@ impl Sessiond {
         } else {
             eprintln!("sessiond: cannot power {}: {CONSOLED_AWAY}", power.word());
             self.ui.failed(CONSOLED_AWAY);
+        }
+    }
+
+    /// The person of session `number` leaves it, as `leaving` says, at
+    /// `now`. While work on files is running they are asked first.
+    fn leave(&mut self, number: Number, leaving: Leaving, now: u64) {
+        match self.unfinished.leave(number, leaving) {
+            Some(running) => self.prompts.unfinished(number, running, leaving),
+            None => self.leave_now(number, leaving, now),
+        }
+    }
+
+    /// Session `number` signs out at `now`, and then the machine powers off
+    /// or restarts, if that is how it is left.
+    fn leave_now(&mut self, number: Number, leaving: Leaving, now: u64) {
+        let item = match leaving {
+            Leaving::SignOut => None,
+            Leaving::ShutDown => Some(PowerItem::ShutDown),
+            Leaving::Restart => Some(PowerItem::Restart),
+        };
+        let done = self.sessions.sign_out(number, false);
+        self.perform(done, now);
+        let Some(item) = item else { return };
+        // While the work ran, someone else may have signed in.
+        let other = |of: &Session| of.number != number && of.phase != Phase::Ending;
+        if self.sessions.all().any(other) {
+            eprintln!("sessiond: the machine stays on: another person signed in meanwhile");
+        } else {
+            self.going = Some(Going::after(number, item, now));
+        }
+    }
+
+    /// authd said what `work` on files runs for session `number`, at `now`,
+    /// as docd told it.
+    fn work_runs(&mut self, number: Number, work: Option<&str>, now: u64) {
+        let running = work.and_then(|work| {
+            let running = serde_json::from_str::<Running>(work).ok().filter(Running::is_sound);
+            if running.is_none() {
+                eprintln!("sessiond: authd told of work in session {number} that is not clear");
+            }
+            running
+        });
+        if let Some(running) = running
+            && let Some(asked) = self.prompts.runs_on(number, running)
+        {
+            self.ui.prompt_changed(asked);
+        }
+        if let Some(leaving) = self.unfinished.heard(number, running) {
+            eprintln!("sessiond: the work in session {number} is done, and it signs out");
+            self.prompts.take(Key::Unfinished(number));
+            self.leave_now(number, leaving, now);
+        }
+    }
+
+    /// authd started again: what runs is not known, and nobody is signed out
+    /// for it.
+    fn forget_work(&mut self) {
+        for number in self.unfinished.forget() {
+            eprintln!("sessiond: session {number} stays: authd started again");
+            self.prompts.take(Key::Unfinished(number));
         }
     }
 
