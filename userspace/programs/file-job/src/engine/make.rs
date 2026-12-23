@@ -137,7 +137,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 /// The facts of something that comes of no file.
 pub(super) fn nothing(kind: Kind) -> Facts {
     let none = Moment::default();
-    let seen = Seen { dev: 0, ino: 0, size: 0, modified: none, changed: none };
+    let folder = kind == Kind::Folder;
+    let seen = Seen { dev: 0, ino: 0, folder, size: 0, modified: none, changed: none };
     Facts { seen, kind, links: 1, held: 0, mode: 0, owner: (0, 0), accessed: none }
 }
 

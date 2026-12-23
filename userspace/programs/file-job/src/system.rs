@@ -300,15 +300,17 @@ fn kind(mode: libc::mode_t) -> Kind {
 
 fn facts(st: &libc::stat) -> Facts {
     let moment = |seconds, nanoseconds| Moment(seconds, u32::try_from(nanoseconds).unwrap_or(0));
+    let kind = kind(st.st_mode);
     Facts {
         seen: Seen {
             dev: st.st_dev,
             ino: st.st_ino,
+            folder: kind == Kind::Folder,
             size: u64::try_from(st.st_size).unwrap_or(0),
             modified: moment(st.st_mtime, st.st_mtime_nsec),
             changed: moment(st.st_ctime, st.st_ctime_nsec),
         },
-        kind: kind(st.st_mode),
+        kind,
         links: st.st_nlink,
         held: u64::try_from(st.st_blocks).unwrap_or(0) * 512,
         mode: st.st_mode & 0o7777,

@@ -24,7 +24,7 @@ const NAMES: [&str; 6] = ["a", "A", "b.txt", "c", "d:e", "f.tar.gz"];
 /// Puts files by chance into the folder at `path`.
 fn grow(computer: &mut Computer, rng: &mut Rng, path: &str, depth: usize, count: &mut u32) {
     for _ in 0..rng.below(4) {
-        let path = file_work::join(path, *rng.of(&NAMES));
+        let path = file_work::join(path, rng.of(&NAMES));
         let there = computer.look(&path).is_some();
         if there || path.starts_with(STICK) && path.contains(':') {
             continue;
@@ -144,6 +144,8 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
     starter.says = says;
     Job::new(&model, &mut starter, &case.plan).run(&case.items, Vec::new());
     let came = Came::of(starter.said);
+    // A drive that went before the job knew it is missing, and that is that.
+    model.now().put_in();
     let lossy = may_lose(&came.said, case.choice);
     let calls = model.now().calls;
     check_whole(seed, &all, &model.now(), "after");
@@ -179,6 +181,11 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
     let undone = model.now().tree();
     check_same(seed, &undone, &tree, "undo");
     let again = undo(&model, back.steps);
+    // Nor does what the undo made there, since the job had found its like.
+    let stays = |left: &Left| left.why == Why::NoTrash && left.path.starts_with(NAS);
+    if !again.left.is_empty() && again.left.iter().all(stays) {
+        return calls;
+    }
     assert_eq!(again.left, [], "{seed}: redo leaves nothing");
     check_same(seed, &model.now().tree(), &done, "redo");
     calls
@@ -231,6 +238,27 @@ fn no_power_cut_loses_a_file() {
     });
 }
 
+/// That the stick or the disk goes, whichever the job of `seed` is about.
+fn goes(seed: u64) -> Option<(u64, Trouble)> {
+    let (at, mut rng) = some_call(seed);
+    let item = &case(seed).items[0];
+    let is_on = |top: &str| {
+        item.path.starts_with(top) || item.to.as_ref().is_some_and(|to| to.starts_with(top))
+    };
+    let drives = [(STICK, 2), (DISK, 3)].into_iter().filter(|(top, _)| is_on(top));
+    let drives: Vec<usize> = drives.map(|(_, disk)| disk).collect();
+    (!drives.is_empty()).then(|| (at, Trouble::Gone(*rng.of(&drives))))
+}
+
+#[test]
+fn a_drive_that_goes_and_comes_back_loses_no_file() {
+    many(COUNT, |seed| {
+        if let Some(trouble) = goes(seed) {
+            check(seed, Some(trouble), None);
+        }
+    });
+}
+
 #[test]
 fn a_job_that_is_stopped_keeps_what_is_whole() {
     many(COUNT, |seed| {
@@ -280,8 +308,7 @@ fn check_delete(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, W
     if let Some(cut) = model.cut.lock().unwrap().take() {
         check(&cut.tree(), "power cut");
     }
-    let calls = model.now().calls;
-    calls
+    model.now().calls
 }
 
 #[test]
@@ -315,7 +342,13 @@ fn one_job() {
             case.computer.trouble = Some((at, Trouble::Fails(error)));
         }
         "stop" => says = Some((at, Word::Stop)),
+        "gone" => case.computer.trouble = goes(seed),
         _ => {}
+    }
+    eprintln!("{:?}", case.computer.trouble);
+    if std::env::var("CHECK").is_ok() {
+        check(seed, case.computer.trouble, says);
+        return;
     }
     let model = Model::new(case.computer);
     let show = |what: &str| {

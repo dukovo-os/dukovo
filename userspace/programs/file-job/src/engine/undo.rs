@@ -29,8 +29,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             match self.undo_some(&mut steps, &mut undone) {
                 Err(Halt::Again) => {
                     self.start_over();
+                    if let Some(full) = &mut self.full {
+                        full.retain(|step| !undone.contains(step));
+                    }
                     steps.extend(undone.drain(..).rev());
                 }
+                Ok(()) => match self.full.take() {
+                    // By now what else was put into them may be out.
+                    Some(full) if !full.is_empty() => steps.extend(full.into_iter().rev()),
+                    _ => return Ok(()),
+                },
                 ended => return ended,
             }
         }
@@ -141,13 +149,20 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(Some((at, name, facts)))
     }
 
-    /// Whether the file at `path` is the one a step left there, but new
-    /// since this undo took it back there from another drive.
+    /// Whether the file at `path` is the one a step left there, but with
+    /// other numbers: its drive was taken out and put in again, or this undo
+    /// took it back there from another drive.
     fn is_renewed(&self, path: &str, facts: &Facts, seen: &Seen) -> bool {
+        if !is_like(seen, &facts.seen) {
+            return false;
+        }
+        if facts.seen.dev != seen.dev && facts.seen.ino == seen.ino {
+            return true;
+        }
         let mut at = Some(path);
         while let Some(path) = at {
             if self.renewed.contains(path) {
-                return facts.kind == Kind::Folder || is_like(seen, &facts.seen);
+                return true;
             }
             at = split(path).map(|(above, _)| above);
         }
@@ -181,7 +196,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let Some((at, name, facts)) = self.still_there(path, None, seen)? else { return Ok(()) };
         let folder = facts.kind == Kind::Folder;
         let same = facts.seen.same_content(seen) || self.is_renewed(path, &facts, seen);
-        if !folder && !(same && facts.seen.size == 0) {
+        if !(folder || same && facts.seen.size == 0) {
             self.leave(path, None, Why::Changed);
             return Ok(());
         }
@@ -194,7 +209,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             };
             let Err(e) = gone else { break };
             if e.raw_os_error() == Some(libc::ENOTEMPTY) {
-                self.leave(path, None, Why::Changed);
+                match &mut self.full {
+                    Some(full) => full.push(Step::New { path: path.to_owned(), seen: *seen }),
+                    None => self.leave(path, None, Why::Changed),
+                }
                 return Ok(());
             }
             if self.failed(path, None, &e)? == Next::LeftOut {

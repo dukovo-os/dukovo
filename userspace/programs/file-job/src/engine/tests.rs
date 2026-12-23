@@ -62,6 +62,8 @@ fn plan(act: Act) -> Plan {
 struct Starter<'a> {
     model: &'a Model,
     said: Vec<Report>,
+    /// How many reports there were at its last answer.
+    answered: usize,
     /// What it says once this many calls were made.
     says: Option<(u64, Word)>,
     answer: Answer,
@@ -70,7 +72,7 @@ struct Starter<'a> {
 impl<'a> Starter<'a> {
     fn new(model: &'a Model, others: Choice) -> Starter<'a> {
         let answer = Answer { rows: Vec::new(), others, leave_same: false };
-        Starter { model, said: Vec::new(), says: None, answer }
+        Starter { model, said: Vec::new(), answered: 0, says: None, answer }
     }
 }
 
@@ -88,8 +90,10 @@ impl Talk for Starter<'_> {
         assert!(self.said.len() < 10_000, "the job does not end");
         let mut said = self.said.iter().rev();
         match said.find(|report| !matches!(report, Report::Progress(_))) {
-            Some(Report::Clashes { more, .. }) => {
+            // Once: a job that is paused after that waits for more.
+            Some(Report::Clashes { more, .. }) if self.answered < self.said.len() => {
                 assert!(!more, "it waits after the last group");
+                self.answered = self.said.len();
                 Some(Word::Answer(self.answer.clone()))
             }
             Some(Report::Held { .. }) => {

@@ -2071,6 +2071,31 @@ fn dirty_pages_of_files_on_disks_are_counted_until_written() {
     assert_eq!(tmpfs.counted_pages(), 0);
 }
 
+/// What was forgotten is read from the disk again, and what the disk does
+/// not have is not forgotten.
+#[test]
+fn a_file_whose_pages_were_forgotten_is_read_from_the_disk() {
+    let disk = FakeDisk { limit: 1 << 20, ..FakeDisk::default() };
+    let cache = FileCache::new(0, 0);
+    let data = std::vec![7u8; 3 * 4096];
+    assert_eq!(cache.write(0, &Slice(&data), &disk), Ok(data.len()));
+    cache.sync(&disk).unwrap();
+    assert_eq!(cache.write(4096, &Slice(&[9]), &disk), Ok(1));
+    cache.forget(&disk);
+    assert_eq!((cache.pages(), cache.dirty_pages()), (1, 1));
+    cache.sync(&disk).unwrap();
+    cache.forget(&disk);
+    assert_eq!(cache.pages(), 0);
+    let mut out = std::vec![0u8; data.len()];
+    assert_eq!(cache.read(0, &mut SliceMut(&mut out[..]), &disk), Ok(data.len()));
+    assert_eq!((out[4095], out[4096], out[4097]), (7, 9, 7));
+
+    let tmpfs = FileCache::new(0, 0);
+    assert_eq!(tmpfs.write(0, &Slice(&data), &Memory), Ok(data.len()));
+    tmpfs.forget(&Memory);
+    assert_eq!(tmpfs.pages(), 3);
+}
+
 /// A write from a bad buffer, one whose pages cannot be made, keeps what
 /// it wrote before it, makes up none of the file's other bytes, cached or
 /// on the disk, and leaves zeros past the file's end.

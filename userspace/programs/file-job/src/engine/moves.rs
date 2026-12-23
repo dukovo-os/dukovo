@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use file_work::plan::{Item, Seen, Step};
 use file_work::said::Why;
-use file_work::{is_in, split};
+use file_work::split;
 
 use super::clashes::Over;
 use super::copy::{Taken, To};
@@ -440,6 +440,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         for name in names {
             went = went.max(self.take(&inner, &name, copy, take)?);
         }
+        if self.joined.contains(&self.hash(copy)) {
+            // What is in the copy did not all come from here.
+            went = went.max(Went::Renamed);
+        }
         if !take || self.stopping {
             went = Went::Not;
         }
@@ -451,29 +455,31 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 went = Went::Not;
             }
         }
-        if went == Went::Whole && how == How::Made {
-            // All of it is there as it was, so all of its steps are one,
-            // and those from before a drive went too.
-            self.steps.truncate(first);
-            if self.again {
-                self.steps.steps.retain(|step| {
-                    !matches!(step, Step::Moved { from, to, .. }
-                        if is_in(from, &path) && is_in(to, copy))
-                });
-            }
-            let to = copy.to_owned();
-            self.note(if self.putting_back {
-                Step::Back { path: to, seen }
-            } else {
-                Step::Moved { from: path, to, seen }
-            });
-            return Ok(went);
-        }
         if how == How::Made {
+            let steps = if self.again {
+                // Some of it may have gone before the drive did.
+                let mut steps = self.steps.take_those_of(&path, copy);
+                steps.retain(|step| !matches!(step, Step::New { path, .. } if path == copy));
+                if steps.iter().any(|step| !is_as_it_was(step, &path, copy)) {
+                    went = went.max(Went::Renamed);
+                }
+                steps
+            } else {
+                self.steps.split_off(first)
+            };
+            if went == Went::Whole {
+                // All of it is there as it was, so all of its steps are one.
+                let to = copy.to_owned();
+                self.note(if self.putting_back {
+                    Step::Back { path: to, seen }
+                } else {
+                    Step::Moved { from: path, to, seen }
+                });
+                return Ok(went);
+            }
             // It goes last when this is undone, if it is empty then.
-            let step = Step::New { path: copy.to_owned(), seen };
-            self.steps.bytes += step.size();
-            self.steps.steps.insert(first, step);
+            self.note(Step::New { path: copy.to_owned(), seen });
+            steps.into_iter().for_each(|step| self.note(step));
         }
         if went != Went::Not && !self.putting_back {
             self.note(Step::Gone { path, folder: true, mode: facts.mode });
@@ -497,6 +503,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 }
 
+/// Whether `step`, one of a move of the folder `path` to `copy`, says no more
+/// than that something is in the one as it was in the other.
+fn is_as_it_was(step: &Step, path: &str, copy: &str) -> bool {
+    match step {
+        Step::Moved { from, to, .. } => from.strip_prefix(path) == to.strip_prefix(copy),
+        _ => false,
+    }
+}
+
 /// `items`, each of which gets another name in its own folder, in an order
 /// in which a name that one of them has now is free before another gets it.
 /// Where names go around in a circle one of them has the name `spare`
@@ -517,7 +532,7 @@ pub(super) fn in_turn(items: &[Item], mut spare: impl FnMut(&str) -> String) -> 
         }
         if at == Some(start) && line.len() > 1 {
             // The last one goes to where the first one is.
-            let away = join_above(&line[0].path, spare(&line[0].path));
+            let away = join_above(&line[0].path, &spare(&line[0].path));
             turn.push(Item { to: Some(away.clone()), ..line[0].clone() });
             line[0] = Item { path: away, seen: None, ..line[0].clone() };
         }
@@ -527,8 +542,8 @@ pub(super) fn in_turn(items: &[Item], mut spare: impl FnMut(&str) -> String) -> 
 }
 
 /// `name` in the folder that `path` is in.
-fn join_above(path: &str, name: String) -> String {
-    split(path).map_or(name.clone(), |(folder, _)| file_work::join(folder, &name))
+fn join_above(path: &str, name: &str) -> String {
+    split(path).map_or_else(|| name.to_owned(), |(folder, _)| file_work::join(folder, name))
 }
 
 #[cfg(test)]

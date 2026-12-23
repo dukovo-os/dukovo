@@ -1590,6 +1590,12 @@ impl Node for BtrfsNode {
         }
     }
 
+    fn forget(&self) {
+        if let Some(cache) = &self.cache {
+            cache.forget(&FileBacking(self));
+        }
+    }
+
     fn access(&self) -> Access {
         let inode = self.inode();
         Access { owner: inode.uid, group: inode.gid, mode: (inode.mode & 0o7777) as u16 }

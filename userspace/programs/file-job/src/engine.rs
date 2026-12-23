@@ -34,7 +34,7 @@ mod tests;
 mod trash;
 mod undo;
 
-use clashes::Met;
+use clashes::{Met, PutAway};
 use copy::{Batch, To};
 use moves::{Away, Carried};
 use trash::Bin;
@@ -122,9 +122,28 @@ impl Steps {
         self.steps.push(step);
     }
 
-    fn truncate(&mut self, len: usize) {
-        self.steps.truncate(len);
-        self.bytes = self.steps.iter().map(Step::size).sum();
+    /// Takes the steps after the first `len` out.
+    fn split_off(&mut self, len: usize) -> Vec<Step> {
+        let steps = self.steps.split_off(len);
+        self.bytes -= steps.iter().map(Step::size).sum::<usize>();
+        steps
+    }
+
+    /// Takes the steps of a move of the folder `path` to `copy` out.
+    fn take_those_of(&mut self, path: &str, copy: &str) -> Vec<Step> {
+        let is_of = |step: &mut Step| match step {
+            Step::Made { path: to, .. }
+            | Step::New { path: to, .. }
+            | Step::Back { path: to, .. } => is_in(to, copy),
+            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => {
+                is_in(from, path) && is_in(to, copy)
+            }
+            Step::Gone { path: from, .. } => is_in(from, path),
+            Step::Trashed { .. } | Step::Rights { .. } => false,
+        };
+        let steps: Vec<Step> = self.steps.extract_if(.., is_of).collect();
+        self.bytes -= steps.iter().map(Step::size).sum::<usize>();
+        steps
     }
 }
 
@@ -151,6 +170,17 @@ pub struct Job<'a, F: Files, T: Talk> {
     /// The paths this job gave a file, each with where that is from, as
     /// numbers: what is there is its own.
     given: HashMap<u64, u64>,
+    /// Those of them that no step says yet, since the drive went right then.
+    unnoted: HashSet<u64>,
+    /// The folders that hold something else too than what this job copied
+    /// from one folder.
+    joined: HashSet<u64>,
+    /// What was put back where it was, and in which folder, since the drives
+    /// were written out last.
+    put_back: Vec<(String, PutAway)>,
+    /// The new folders that an undo found something in, which another item
+    /// may have put there: they are looked at once more in the end.
+    full: Option<Vec<Step>>,
     /// The paths this job took something away from, likewise.
     gone: HashSet<u64>,
     /// Drives that can go and were changed since they were written out, by
@@ -228,6 +258,10 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             chain: Vec::new(),
             hashes: RandomState::new(),
             given: HashMap::new(),
+            unnoted: HashSet::new(),
+            joined: HashSet::new(),
+            put_back: Vec::new(),
+            full: Some(Vec::new()),
             gone: HashSet::new(),
             unsaved: HashMap::new(),
             parts: Vec::new(),
@@ -306,9 +340,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
 
     /// Goes through `items`, of which the first `done` are finished.
     fn round(&mut self, items: &[Item], done: &mut usize) -> Done<()> {
-        for at in *done..items.len() {
+        for (at, item) in items.iter().enumerate().skip(*done) {
             self.listen()?;
-            self.item(&items[at])?;
+            self.item(item)?;
             if self.is_settled() {
                 *done = at + 1;
                 self.keep();
@@ -376,6 +410,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             self.tried(&at.path, None, |files| files.write_out(&at.folder))?;
         }
         self.parts.clear();
+        self.put_back.clear();
         Ok(())
     }
 
@@ -394,7 +429,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         self.later.clear();
         self.hollow.clear();
         self.unsaved.clear();
-        self.batch = Batch::default();
+        self.drop_batch();
         self.carrying = false;
         self.throwing = false;
         self.resolving = false;
@@ -407,6 +442,12 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 let _ = self.files.remove(&at.folder, &name);
             }
         }
+        // The drive may have put it in the Trash again.
+        for (folder, put_away) in std::mem::take(&mut self.put_back) {
+            if let Ok(into) = self.place(&folder) {
+                self.fetch_back(&into, put_away);
+            }
+        }
         self.check_steps();
     }
 
@@ -415,6 +456,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     fn check_steps(&mut self) {
         let mut steps = Steps::default();
         for mut step in std::mem::take(&mut self.steps).steps {
+            let is_copy = matches!(step, Step::Made { .. });
             let stands = match &mut step {
                 Step::Made { path, seen }
                 | Step::New { path, seen }
@@ -422,17 +464,17 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 | Step::Trashed { at: path, seen, .. }
                 | Step::Moved { to: path, seen, .. }
                 | Step::Rights { path, seen, .. } => {
-                    let now = self
-                        .facts_at(path)
-                        .filter(|now| now.kind == Kind::Folder || copy::is_like(seen, &now.seen));
+                    let now = self.facts_at(path);
+                    let stands = now.as_ref().is_some_and(|now| copy::is_like(seen, &now.seen));
+                    let path = self.hash(path);
                     match now {
-                        Some(now) => *seen = now.seen,
-                        None => {
-                            let path = self.hash(path);
-                            self.given.remove(&path);
-                        }
+                        Some(now) if stands => *seen = now.seen,
+                        // Perhaps the drive took no more than its time back,
+                        // which shows when its turn comes again.
+                        Some(_) if is_copy => _ = self.unnoted.insert(path),
+                        _ => _ = self.given.remove(&path),
                     }
-                    now.is_some()
+                    stands
                 }
                 Step::Gone { path, .. } | Step::Found { from: path, .. } => {
                     self.seen_at(path).is_none()

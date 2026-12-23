@@ -872,6 +872,12 @@ impl Node for FatNode {
         self.fs.sync_all()
     }
 
+    fn forget(&self) {
+        if let Some(cache) = &self.cache {
+            cache.forget(&FileBacking(self));
+        }
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

@@ -12,7 +12,7 @@ use file_work::plan::{Act, Item, Word};
 use file_work::said::{Answer, Choice, Clash, Report, Side, Why};
 use file_work::{join, split};
 
-use super::copy::To;
+use super::copy::{To, is_like};
 use super::{At, Done, Halt, Job, Next};
 use crate::files::{Facts, Files, Kind};
 use crate::talk::Talk;
@@ -174,8 +174,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let there = self.tried(&met.from, Some(&met.to), |files| files.facts(&into.folder, new))?;
         let Some(there) = there else { return Ok(()) };
         // What it made there itself before a drive went is found when it
-        // gets there.
-        if let Some(there) = there.filter(|_| !self.is_own(&met.to, &met.from)) {
+        // gets there, unless the drive took it back.
+        let is_own = |job: &mut Self, there: &Facts| {
+            let own = job.is_own(&met.to, &met.from);
+            let same = there.kind == facts.kind && is_like(&facts.seen, &there.seen);
+            if own && !same {
+                job.given.remove(&job.hash(&met.to));
+            }
+            own && same
+        };
+        if let Some(there) = there.filter(|there| !is_own(self, there)) {
             // The person saw one certain file: another that came since is
             // not what they meant.
             if self.is_ours(&into, new) {
@@ -276,17 +284,27 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     /// Puts back what [`Job::put_away`] took, since nothing came of what was
     /// to have the name.
-    pub(super) fn put_back_again(&mut self, into: &At<F>, name: &str, put_away: &PutAway) {
-        let Some((files, thrown)) = split(&put_away.at) else { return };
-        let Ok(bin) = self.place(files) else { return };
-        let back = self.files.rename(&bin.folder, thrown, &into.folder, &put_away.name);
-        if back.is_ok() {
-            self.forget_thrown(&put_away.at);
-            self.steps.truncate(put_away.steps);
-            if let Some(from) = put_away.given {
+    pub(super) fn put_back_again(&mut self, into: &At<F>, name: &str, put_away: PutAway) {
+        let (steps, given) = (put_away.steps, put_away.given);
+        if self.fetch_back(into, put_away) {
+            self.steps.split_off(steps);
+            if let Some(from) = given {
                 self.given.insert(self.hash(&into.path_of(name)), from);
             }
         }
+    }
+
+    /// Has what was thrown away have its name in `into` again, and says
+    /// whether it does.
+    pub(super) fn fetch_back(&mut self, into: &At<F>, put_away: PutAway) -> bool {
+        let Some((files, thrown)) = split(&put_away.at) else { return false };
+        let Ok(bin) = self.place(files) else { return false };
+        let back = self.files.rename(&bin.folder, thrown, &into.folder, &put_away.name);
+        if back.is_ok() {
+            self.forget_thrown(&put_away.at);
+        }
+        self.put_back.push((into.path.clone(), put_away));
+        back.is_ok()
     }
 }
 

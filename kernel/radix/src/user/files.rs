@@ -3173,6 +3173,13 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             sync(file)?;
             answer(label, 0, [0; 8])
         }
+        file::FORGET => {
+            file::ForgetArgs::decode(args)?;
+            let file = file_of(found, Rights::READ)?;
+            sync(file)?;
+            file.at.node.forget();
+            answer(label, 0, [0; 8])
+        }
         file::SEEK => {
             let a = file::SeekArgs::decode(args)?;
             let file = file_of(found, Rights::NONE)?;

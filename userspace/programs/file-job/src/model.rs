@@ -503,10 +503,17 @@ impl Computer {
         let changed = if fat { modified } else { node.changed };
         let size = size as u64;
         Ok(Facts {
-            seen: Seen { dev: at.dev, ino: at.ino, size, modified, changed },
+            seen: Seen {
+                dev: at.dev,
+                ino: at.ino,
+                folder: kind == Kind::Folder,
+                size,
+                modified,
+                changed,
+            },
             kind,
             links: node.links,
-            held: if size % 5 == 0 { size / 2 } else { size },
+            held: if size.is_multiple_of(5) { size / 2 } else { size },
             mode: node.mode,
             owner: node.owner,
             accessed: node.accessed,

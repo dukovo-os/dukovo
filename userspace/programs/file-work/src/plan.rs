@@ -28,8 +28,11 @@ pub struct Moment(pub i64, pub u32);
 pub struct Seen {
     /// The filesystem it is on.
     pub dev: u64,
-    /// Its number there.
+    /// Its number there, which a drive may give to another file once this
+    /// one is gone.
     pub ino: u64,
+    /// Whether it is a folder.
+    pub folder: bool,
     /// Its size.
     pub size: u64,
     /// When its content was changed last, as anyone may set it.
@@ -43,7 +46,7 @@ impl Seen {
     /// Whether both are of one file, whatever is in it now.
     #[must_use]
     pub fn same_file(&self, other: &Seen) -> bool {
-        (self.dev, self.ino) == (other.dev, other.ino)
+        (self.dev, self.ino, self.folder) == (other.dev, other.ino, other.folder)
     }
 
     /// Whether both are of one file with the same content. A second name
@@ -349,8 +352,14 @@ impl Step {
 mod tests {
     use super::{Act, Item, May, Moment, Person, Plan, Rights, Seen, Step, Whom, Word};
 
-    const SEEN: Seen =
-        Seen { dev: 1, ino: 2, size: 3, modified: Moment(4, 5), changed: Moment(6, 7) };
+    const SEEN: Seen = Seen {
+        dev: 1,
+        ino: 2,
+        folder: false,
+        size: 3,
+        modified: Moment(4, 5),
+        changed: Moment(6, 7),
+    };
 
     fn line(said: &impl serde::Serialize) -> String {
         serde_json::to_string(said).unwrap()
@@ -370,7 +379,7 @@ mod tests {
         assert_eq!(line(&Word::Begin), r#""begin""#);
         assert_eq!(
             line(&Word::Steps(vec![Step::Made { path: "/a".into(), seen: SEEN }])),
-            r#"{"steps":[{"made":{"path":"/a","seen":{"dev":1,"ino":2,"size":3,"modified":[4,5],"changed":[6,7]}}}]}"#
+            r#"{"steps":[{"made":{"path":"/a","seen":{"dev":1,"ino":2,"folder":false,"size":3,"modified":[4,5],"changed":[6,7]}}}]}"#
         );
         let rights = Rights {
             may: vec![(Whom::Others, May::Read), (Whom::Person(1001), May::Change)],
@@ -389,7 +398,8 @@ mod tests {
         assert!(SEEN.same_file(&renamed) && SEEN.same_content(&renamed));
         let written = Seen { size: 9, ..SEEN };
         assert!(SEEN.same_file(&written) && !SEEN.same_content(&written));
-        let another = Seen { ino: 9, ..SEEN };
-        assert!(!SEEN.same_file(&another) && !SEEN.same_content(&another));
+        for another in [Seen { ino: 9, ..SEEN }, Seen { folder: true, ..SEEN }] {
+            assert!(!SEEN.same_file(&another) && !SEEN.same_content(&another));
+        }
     }
 }

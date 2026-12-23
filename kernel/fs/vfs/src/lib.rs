@@ -1085,6 +1085,10 @@ pub trait Node: Send + Sync + Any {
         Ok(())
     }
 
+    /// Drops what memory holds of a file's data and the disk has too, for
+    /// the next read to come from the disk ([`cache::FileCache::forget`]).
+    fn forget(&self) {}
+
     /// The block device a block device node stands for.
     fn block_device(&self) -> Option<radix_block::DeviceRef> {
         None

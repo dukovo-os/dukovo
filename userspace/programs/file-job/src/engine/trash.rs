@@ -244,7 +244,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.throwing = true;
         let taken = self.take(from, name, &bin.files.path, true);
         self.throwing = false;
-        let mut steps = self.steps.steps.split_off(first);
+        let mut steps = if self.again {
+            self.steps.take_those_of(&path, &bin.files.path_of(&thrown))
+        } else {
+            self.steps.split_off(first)
+        };
         if taken? != Went::Not || self.facts_at(&path).is_none() {
             return Ok(Ok((thrown, true)));
         }

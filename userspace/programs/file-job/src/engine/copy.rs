@@ -97,6 +97,9 @@ struct Part<F: Files> {
     copied: Option<Copied>,
 }
 
+/// Has something get a name in a folder that nothing there has.
+type Give<'a, F> = dyn Fn(&F, &<F as Files>::Folder, &str) -> io::Result<()> + 'a;
+
 /// What came of copying a file's content.
 struct Copied {
     /// The old file as it was read.
@@ -113,7 +116,7 @@ struct Made<F: Files> {
 }
 
 enum End<F: Files> {
-    Name(Part<F>),
+    Name(Box<Part<F>>),
     Dress(Made<F>),
 }
 
@@ -233,20 +236,30 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 if self.take_name((from, name, &facts), into, &mut to, &make)? != Taken::Yes {
                     return Ok(());
                 }
+                // Should the drive go now, this job made it all the same.
+                let goal = self.hash(&into.path_of(&to.name));
+                self.given.insert(goal, self.hash(&path));
+                self.unnoted.insert(goal);
                 true
             }
         };
         let entered = self.enter(into, &to.name, None);
         if made && !matches!(entered, Ok(Some(_))) {
             // It is empty, and nothing would say that this job made it.
-            let _ = self.files.remove_folder(&into.folder, &to.name);
+            if self.files.remove_folder(&into.folder, &to.name).is_ok() {
+                self.given.remove(&self.hash(&into.path_of(&to.name)));
+            }
         }
         let Some((at, there)) = entered? else { return Ok(()) };
         // One that an earlier try of this job made is its own too, and what
         // another item adds to one is covered by the step that made it.
         let own = made || self.is_own(&at.path, &path);
-        let before = self.given.insert(self.hash(&at.path), self.hash(&path));
-        let covered = to.covered || made || before.is_some();
+        let goal = self.hash(&at.path);
+        let covered = to.covered || self.given.contains_key(&goal);
+        let unnoted = self.unnoted.remove(&goal);
+        if self.given.get(&goal) != Some(&self.hash(&path)) {
+            self.joined.insert(goal);
+        }
         // What a job as root makes belongs to whoever has the folder that
         // it goes to, however deep it is.
         let owner = if made { into.owner } else { at.owner };
@@ -254,7 +267,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if self.carrying {
             let how = if own { How::Made } else { How::There };
             self.note_carried(&path, facts.seen, &to.name, how);
-        } else if made && !to.covered {
+        } else if unnoted && !to.covered {
             self.note(Step::Made { path: at.path.clone(), seen: there.seen });
         }
         self.chain.push(at.id);
@@ -368,10 +381,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         self.batch.uncopied.0 += 1;
         self.batch.uncopied.1 += facts.seen.size;
-        self.batch.ends.push_back(End::Name(part));
+        self.batch.ends.push_back(End::Name(Box::new(part)));
         let (files, bytes) = self.batch.uncopied;
         if files >= TOGETHER.0 || bytes >= TOGETHER.1 {
-            self.copy_small()?
+            self.copy_small()?;
         } else {
             return Ok(());
         }
@@ -458,15 +471,26 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 Some(None) => return Ok(Way::Clear),
                 Some(Some(there)) => there,
             };
-            if self.is_own(&goal, &path) && there.kind == facts.kind {
-                if facts.kind == Kind::Folder {
+            if self.is_own(&goal, &path) {
+                let same = facts.kind == there.kind && is_like(&facts.seen, &there.seen);
+                if same && facts.kind == Kind::Folder {
                     return Ok(Way::Into);
                 }
-                let like = facts.kind == Kind::File && is_like(&facts.seen, &there.seen);
-                if like || self.holds_same((from, name, facts), (into, &to.name, &there))? {
+                if same && facts.kind == Kind::File
+                    || self.holds_same((from, name, facts), (into, &to.name, &there))?
+                {
                     self.has_name((from, name, facts.seen), into, to);
                     return Ok(Way::Shut);
                 }
+                // The drive took the copy back, and this is what was there
+                // before, or somebody else's.
+                self.given.remove(&self.hash(&goal));
+            }
+            if self.again
+                && let Some(own) = self.next_own(into, &to.name, facts, &path)
+            {
+                to.name = own;
+                continue;
             }
             let itself = there.id() == facts.id() && from.id == into.id;
             if itself && !to.free {
@@ -500,13 +524,27 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
     }
 
+    /// The name after `name` in `into` that this job gave the file at `path`
+    /// before a drive went, since another of its files had that name.
+    fn next_own(&mut self, into: &At<F>, name: &str, facts: &Facts, path: &str) -> Option<String> {
+        let mut name = name.to_owned();
+        while self.is_ours(into, &name) {
+            name = names::next(&name, facts.kind == Kind::Folder);
+            if self.is_own(&into.path_of(&name), path) {
+                return Some(name);
+            }
+        }
+        None
+    }
+
     /// Whether what has the name in `into` was put there by this job, of
     /// another item: two of them never replace each other, as `A` and `a`
     /// would on a drive to which they are one name. The second gets the next
     /// free one.
     pub(super) fn is_ours(&mut self, into: &At<F>, name: &str) -> bool {
         let known = self.known_name(into, name);
-        !self.undoing() && self.given.contains_key(&self.hash(&into.path_of(&known)))
+        let path = self.hash(&into.path_of(&known));
+        !self.undoing() && (self.given.contains_key(&path) || self.joined.contains(&path))
     }
 
     /// Takes that a file is where it goes to already. `found` is whether
@@ -529,7 +567,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         (from, name, facts): (&At<F>, &str, &Facts),
         into: &At<F>,
         to: &mut To,
-        make: &dyn Fn(&F, &F::Folder, &str) -> io::Result<()>,
+        make: &Give<'_, F>,
     ) -> Done<Taken> {
         let path = from.path_of(name);
         loop {
@@ -550,7 +588,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.will_change(into);
             let Err(e) = make(self.files, &into.folder, &to.name) else { return Ok(Taken::Yes) };
             if let Some(put_away) = put_away {
-                self.put_back_again(into, &to.name, &put_away);
+                self.put_back_again(into, &to.name, put_away);
             }
             match e.raw_os_error() {
                 Some(libc::EXDEV) => return Ok(Taken::Apart),
@@ -586,18 +624,21 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Takes that the copy of the file `name` has its name and is whole.
     fn has_name(&mut self, (from, name, seen): (&At<F>, &str, Seen), into: &At<F>, to: &To) {
         let (old, path) = (from.path_of(name), into.path_of(&to.name));
-        let first = self.given.insert(self.hash(&path), self.hash(&old)).is_none();
-        if let Some(twin) = self.twins.get_mut(&(seen.dev, seen.ino)) {
-            if twin.is_empty() {
-                twin.clone_from(&path);
-            }
+        let new = self.hash(&path);
+        let first = self.given.insert(new, self.hash(&old)).is_none() | self.unnoted.remove(&new);
+        if let Some(twin) = self.twins.get_mut(&(seen.dev, seen.ino))
+            && twin.is_empty()
+        {
+            twin.clone_from(&path);
         }
         if self.carrying {
             self.waiting_bytes += seen.size;
             self.note_carried(&old, seen, &to.name, How::Made);
         } else if first && !to.covered {
-            if let Some(seen) = self.seen_at(&path) {
-                self.note(Step::Made { path, seen });
+            match self.seen_at(&path) {
+                Some(seen) => self.note(Step::Made { path, seen }),
+                // The drive went right behind it.
+                None => _ = self.unnoted.insert(new),
             }
         }
         self.count();
@@ -647,7 +688,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let parts: Vec<&Part<F>> = ends
             .iter()
             .filter_map(|end| match end {
-                End::Name(part) if part.copied.is_none() => Some(part),
+                End::Name(part) if part.copied.is_none() => Some(&**part),
                 _ => None,
             })
             .collect();
@@ -699,7 +740,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         };
         let Some(copied) = copied else { return Ok(()) };
         part.copied = Some(copied);
-        self.batch.ends.push_back(End::Name(part));
+        self.batch.ends.push_back(End::Name(Box::new(part)));
         self.flush_when_full()
     }
 
@@ -884,7 +925,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     /// Gives a copy that is whole its name.
-    fn name_part(&mut self, mut part: Part<F>) -> Done<()> {
+    fn name_part(&mut self, mut part: Box<Part<F>>) -> Done<()> {
         let Some(copied) = part.copied.take() else { return Ok(()) };
         let (from, into) = (Arc::clone(&part.from), Arc::clone(&part.into));
         let rename = |files: &F, folder: &F::Folder, new: &str| {
@@ -913,6 +954,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(())
     }
 
+    /// Takes away what is not whole, before the job begins anew.
+    pub(super) fn drop_batch(&mut self) {
+        for end in std::mem::take(&mut self.batch).ends {
+            if let End::Name(mut part) = end {
+                remove_part(self.files, &mut part);
+            }
+        }
+    }
+
     /// Takes away what is not whole, when the job ends in the middle; the
     /// folders it made are finished as they are.
     pub(super) fn drop_parts(&mut self) {
@@ -937,10 +987,12 @@ fn remove_part<F: Files>(files: &F, part: &mut Part<F>) {
     }
 }
 
-/// Whether what a job gave a name is there as it left it: the size of the
-/// old file and its time, which FAT keeps to two seconds.
+/// Whether what a job gave a name is there as it left it: a folder whatever
+/// is in it, a file with the size of the old one and its time, which FAT
+/// keeps to two seconds.
 pub(super) fn is_like(seen: &Seen, there: &Seen) -> bool {
-    seen.size == there.size && seen.modified.0.abs_diff(there.modified.0) <= 2
+    let is_near = seen.modified.0.abs_diff(there.modified.0) <= 2;
+    seen.folder == there.folder && (seen.folder || seen.size == there.size && is_near)
 }
 
 /// What a copy goes by.

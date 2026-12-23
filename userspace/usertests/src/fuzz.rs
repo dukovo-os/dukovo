@@ -161,6 +161,7 @@ const LABELS: [u32; 47] = [
     file::STAT,
     file::SET_SIZE,
     file::SYNC,
+    file::FORGET,
 ];
 
 /// Paths for the directory methods, in the program's read-only data: a few
@@ -1054,7 +1055,7 @@ fn file_words(label: u32) -> Option<u64> {
         file::READ => file::ReadArgs::WORDS,
         file::WRITE => file::WriteArgs::WORDS,
         file::SET_SIZE => file::SetSizeArgs::WORDS,
-        directory::SYNC | directory::INFO | file::STAT | file::SYNC => 0,
+        directory::SYNC | directory::INFO | file::STAT | file::SYNC | file::FORGET => 0,
         _ => return None,
     };
     Some(words as u64)

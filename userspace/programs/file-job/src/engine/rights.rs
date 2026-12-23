@@ -230,7 +230,8 @@ mod tests {
 
     fn facts(kind: Kind, mode: u32) -> Facts {
         let none = Moment::default();
-        let seen = Seen { dev: 1, ino: 1, size: 0, modified: none, changed: none };
+        let folder = kind == Kind::Folder;
+        let seen = Seen { dev: 1, ino: 1, folder, size: 0, modified: none, changed: none };
         Facts { seen, kind, links: 1, held: 0, mode, owner: (1000, 1000), accessed: none }
     }
 
