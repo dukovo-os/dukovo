@@ -172,8 +172,12 @@ mod tests {
                 number("idle", "wakes", 0, Unit::Times),
             ]
         );
-        let render =
-            Thread { row: "typing".into(), value: 3_100_200, wakes: 2, name: "dukui render 1".into() };
+        let render = Thread {
+            row: "typing".into(),
+            value: 3_100_200,
+            wakes: 2,
+            name: "dukui render 1".into(),
+        };
         assert_eq!(said.threads, [render]);
         assert_eq!(
             said.failures,

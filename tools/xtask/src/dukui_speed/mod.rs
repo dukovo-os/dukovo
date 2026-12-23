@@ -192,7 +192,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         verdict::keep_lower(&mut said, &count(&over)?);
     }
 
-    let report = verdict::report(&said, &budgets, main.as_ref());
+    let report = verdict::report(&said, &qemu, &budgets, main.as_ref());
     let path = dir.join("dukui.md");
     std::fs::write(&path, &report).context(|| format!("writing {}", path.display()))?;
     if let Some(summary) = &asked.summary {

@@ -69,15 +69,14 @@ pub fn broken(said: &Said, budgets: &Budgets, main: Option<&Budgets>, whole: boo
     broken
 }
 
-/// The report, in Markdown: a table of every number, what is worth a look,
-/// and which threads each row's time went to.
-pub fn report(said: &Said, budgets: &Budgets, main: Option<&Budgets>) -> String {
+/// The report, in Markdown: a table of every number that QEMU `qemu`
+/// counted, what is worth a look, and which threads each row's time went to.
+pub fn report(said: &Said, qemu: &str, budgets: &Budgets, main: Option<&Budgets>) -> String {
     let mut out = String::from("## What DukUI's apps cost\n\n");
     let _ = writeln!(
         out,
-        "Counted by QEMU {}: user and kernel instructions of a step, the same on any machine. \
-         `window` is the app and the window server, `machine` the whole machine.\n",
-        budgets.qemu
+        "Counted by QEMU {qemu}: user and kernel instructions of a step, the same on any \
+         machine. `window` is the app and the window server, `machine` the whole machine.\n"
     );
     let _ = writeln!(out, "| Row | Number | Counted | Budget | Change | |");
     let _ = writeln!(out, "| --- | --- | ---: | ---: | ---: | --- |");
@@ -216,7 +215,7 @@ mod tests {
         .unwrap();
         let said = said("SPEED typing window 1030000 ns\nSPEED idle wakes 0 times\n");
         assert!(broken(&said, &budgets(), Some(&main), true).is_empty());
-        assert!(report(&said, &budgets(), Some(&main)).contains("over since main"));
+        assert!(report(&said, "8.2.2", &budgets(), Some(&main)).contains("over since main"));
         assert_eq!(broken(&said, &budgets(), None, true).len(), 1);
     }
 
@@ -233,7 +232,7 @@ mod tests {
     fn the_report_shows_the_change_and_the_threads() {
         let log = "SPEED typing window 970000 ns\nSPEED-THREAD typing 600000 ns 2 times render\n\
                    SPEED-THREAD typing 370000 ns 1 times speed-notes\n";
-        let report = report(&said(log), &budgets(), None);
+        let report = report(&said(log), "8.2.2", &budgets(), None);
         let row = "| typing | window | 970000 instructions | 1000000 | -3.0% | lower its budget |";
         assert!(report.contains(row), "{report}");
         let named = "- typing: render 600000 in 2 wake-ups, speed-notes 370000 in 1 wake-ups\n";
