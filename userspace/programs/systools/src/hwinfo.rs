@@ -7,12 +7,12 @@
 //!
 //! The tables come whole from the kernel through the platform capability
 //! in SLOT_PLATFORM (radix-platform(2)'s `smbios`), which a program has
-//! when it was given admin.hardware, as dmidecode reads Linux's
-//! `/sys/firmware/dmi/tables` as root. Without it hwinfo shows what anyone
-//! may read in `/kernel/class/dmi/id`: the machine, board, chassis and
-//! firmware, without the processors and memory. Serial numbers and the
-//! UUID are left out unless asked for (`-s`), so that the output can be
-//! shared as it is.
+//! when it was given admin.hardware or admin.hardware-read, as dmidecode
+//! reads Linux's `/sys/firmware/dmi/tables` as root. Without it hwinfo
+//! shows what anyone may read in `/kernel/class/dmi/id`: the machine,
+//! board, chassis and firmware, without the processors and memory. Serial
+//! numbers and the UUID are left out unless asked for (`-s`), so that the
+//! output can be shared as it is.
 //!
 //! The memory section adds what each memory module's SPD EEPROM says of
 //! it, which the kernel reads over the SMBus and shows in
@@ -53,8 +53,8 @@ const LABEL: usize = 18;
 const NO_TABLES: &str = "the firmware gives no SMBIOS tables";
 
 /// What needs the tables whole.
-const NEEDS_CAPABILITY: &str =
-    "this program holds no platform capability: it needs admin.hardware (spark(8))";
+const NEEDS_CAPABILITY: &str = "this program holds no platform capability: it needs admin.hardware or \
+     admin.hardware-read (spark(8))";
 
 /// The tables, as the kernel gives them.
 pub struct Tables {

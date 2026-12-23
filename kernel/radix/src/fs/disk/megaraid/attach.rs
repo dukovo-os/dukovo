@@ -479,7 +479,13 @@ impl Adapter {
         let attached = Attached { disk, target, name: name.clone(), letter, serial, gone: false };
         self.disks.lock_irq()[number] = Some(attached);
         let ident = Some(ident(&found.inquiry, serial));
-        register(Entry { name: name.clone(), device: device.clone(), place: None, ident });
+        register(Entry {
+            name: name.clone(),
+            device: device.clone(),
+            place: None,
+            transport: Some("raid"),
+            ident,
+        });
         partitions(&name, &device);
         known.unusable.retain(|&unusable| unusable != target);
         true

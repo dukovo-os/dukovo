@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What the network cards say of themselves, on any machine: `network ports`
+# has every card with its driver, queues and packet sizes, as the kernel's
+# files and `nic -i` have them; a card with a cage tells what is in it, or
+# that nothing is; and a card whose light can blink blinks for a second. A
+# card whose firmware tells its version, as Intel's X710 does, says the same
+# one in `nic -i` and on the Hardware page.
+about = "Every network card says its driver, queues, packet sizes, module and firmware the same way everywhere, and blinks its light when asked, where it has one"
+time = "3m"
+
+[[step]]
+run = "sh"
+input = '''
+network ports --json > ~/lab-ports.json || exit 1
+[ "$(jq '.ports | length' ~/lab-ports.json)" -gt 0 ] || exit 1
+jq -r '.ports[] | [.name, .driver, .queues, .mtu, .mtu_most] | @tsv' ~/lab-ports.json > ~/lab-ports
+while IFS="$(printf '\t')" read -r port driver queues mtu most; do
+    [ "$(cat "/kernel/class/net/$port/mtu")" = "$mtu" ] || { echo "$port: MTU $mtu"; exit 1; }
+    [ "$mtu" -le "$most" ] && [ "$queues" -ge 1 ] || { echo "$port: $queues queues, $mtu of $most"; exit 1; }
+    nic -i "$port" | grep -qx "driver: $driver" || { echo "$port: $driver"; exit 1; }
+    echo "$port: $driver, $queues queues, MTU $mtu of $most"
+done < ~/lab-ports || exit 1
+echo "every card says the same"
+'''
+exit = 0
+expect = ["net0: ", "every card says the same"]
+[[step]]
+run = "sh"
+input = '''
+for port in $(cut -f 1 ~/lab-ports); do
+    version=$(nic -i "$port" | sed -n 's/^firmware-version: *//p')
+    [ -z "$version" ] && continue
+    hardware firmware --json | grep -qF "\"$version\"" || { echo "$port: firmware $version"; exit 1; }
+    echo "$port has firmware $version"
+done
+echo "the firmware is the same everywhere"
+'''
+exit = 0
+expect = "the firmware is the same everywhere"
+# Only root reads a module.
+[[step]]
+run = "sh"
+root = true
+input = '''
+for port in $(jq -r '.ports[] | select(.cage) | .name' /users/lab/lab-ports.json); do
+    network optics "$port" || exit 1
+done
+for port in $(jq -r '.ports[] | select(.blinks) | .name' /users/lab/lab-ports.json); do
+    network blink "$port" 1 && sleep 2 || exit 1
+done
+rm /users/lab/lab-ports.json /users/lab/lab-ports && echo "the cages and the lights did as asked"
+'''
+exit = 0
+expect = "the cages and the lights did as asked"

@@ -22,6 +22,7 @@ const PAGES = [
   [/^service:(.+)$/, (found) => [`/services/${encodeURIComponent(found[1])}`, `${found[1]} service`]],
   [/^certificate:/, () => ['/certificates', 'Certificates']],
   [/^(temp:|memory-test$)/, () => ['/hardware', 'Hardware']],
+  [/^net-(optics|bond|slow):/, () => ['/networking', 'Networking']],
   [/^(update-[a-z-]+|start-failed)$/, () => ['/updates#happened', 'What happened']],
 ];
 

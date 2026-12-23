@@ -584,6 +584,47 @@ pub(crate) fn summary(cpuid: Cpuid<'_>) -> Summary {
     }
 }
 
+/// Which processor it is, for a hardware profile (ADR 0750).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Identity {
+    /// `GenuineIntel`, `AuthenticAMD`.
+    pub(crate) vendor: String,
+    pub(crate) family: u32,
+    pub(crate) model: u32,
+    pub(crate) stepping: u32,
+    /// The brand string, as [`model_name`] gives it.
+    pub(crate) name: Option<String>,
+    /// The logical CPUs a core runs: 1 or more.
+    pub(crate) threads_per_core: u32,
+    /// Whether its cores are of more than one kind.
+    pub(crate) hybrid: bool,
+    /// What the machine runs on, when it is a virtual one: `KVM`, `VMware`,
+    /// or what the host calls itself.
+    pub(crate) hypervisor: Option<String>,
+}
+
+/// Which processor `cpuid` reads.
+pub(crate) fn identity(cpuid: Cpuid<'_>) -> Identity {
+    let processor = Processor::read(cpuid);
+    let [highest, ..] = cpuid(0, 0);
+    let [highest_extended, ..] = cpuid(0x8000_0000, 0);
+    // Intel says it in leaf 7's EDX, AMD in the EAX of its leaf of how the
+    // cores are laid out.
+    let hybrid = highest >= 7 && cpuid(7, 0)[3] & (1 << 15) != 0
+        || (0x8000_0026..0x8001_0000).contains(&highest_extended)
+            && cpuid(0x8000_0026, 0)[0] & (1 << 30) != 0;
+    Identity {
+        vendor: processor.vendor,
+        family: processor.family,
+        model: processor.model,
+        stepping: processor.stepping,
+        name: processor.model_name,
+        threads_per_core: processor.threads_per_core.max(1),
+        hybrid,
+        hypervisor: processor.hypervisor,
+    }
+}
+
 /// The CPUs the kernel runs.
 pub(crate) fn cpus() -> Result<u32, Fail> {
     let text = std::fs::read_to_string("/kernel/cpus")
@@ -755,6 +796,26 @@ mod tests {
     fn leaf_0x1f_reaches_the_package_past_its_dies() {
         let p = Processor::read(&two_dies);
         assert_eq!((p.threads_per_core, p.per_package), (2, 8));
+    }
+
+    #[test]
+    fn a_processor_of_two_kinds_of_core_says_so_as_its_maker_does() {
+        assert!(!identity(&kaby_lake).hybrid && !identity(&qemu_amd).hybrid);
+        let intel = |leaf, sub| match (leaf, sub) {
+            (7, 0) => [0, 0, 0, 1 << 15],
+            _ => kaby_lake(leaf, sub),
+        };
+        assert!(identity(&intel).hybrid);
+        let amd = |highest: u32| {
+            move |leaf, sub| match (leaf, sub) {
+                (0x8000_0000, _) => [highest, 0, 0, 0],
+                (0x8000_0026, 0) => [1 << 30, 0, 0, 0],
+                _ => qemu_amd(leaf, sub),
+            }
+        };
+        assert!(identity(&amd(0x8000_0028)).hybrid);
+        // One without the leaf answers it with another's words.
+        assert!(!identity(&amd(0x8000_0021)).hybrid);
     }
 
     /// QEMU's default CPU under KVM on an AMD host: no brand string

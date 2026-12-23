@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A port of 10 Gb/s and more, cabled straight to one of the lab PC's
+# (fast-ports.sh beside this file sets that up and puts it back): four
+# streams of TCP fill it both ways, with packets of 1,500 bytes and of 9,000,
+# and the card reports no error for it. The bar is what the wire can carry,
+# less a little: 9.41 Gb/s of TCP with packets of 1,500 bytes, and 9.9 with
+# those of 9,000, which is what Linux gets out of it. One stream's speed is
+# printed, and held to nothing. Both ends' addresses are of the range kept
+# for measurements (198.18.0.0/15, RFC 2544).
+#
+# A machine without such a port, or a lab PC without one, skips it. The
+# machine's network settings are put back at the end.
+about = "TCP fills a port of 10 Gb/s both ways, with ordinary and with jumbo packets, without an error on the card"
+time = "10m"
+host_needs = ["ip", "iperf3"]
+
+[[step]]
+run = "sh"
+input = '''
+network ports --json | jq -r '
+    [.ports[] | select(.up and .mbps >= 10000 and .bond == null and .bridge == null)][0]
+    | select(. != null) | .name' > ~/lab-fast-port
+[ -s ~/lab-fast-port ] && echo "the port is $(cat ~/lab-fast-port)"
+'''
+expect = "the port is "
+or_skip = "needs a port of 10 Gb/s or more with a cable to the lab PC"
+[[step]]
+host = "sh {here}/fast-ports.sh look 1"
+[[step]]
+host = "sh {here}/fast-ports.sh one {port:iperf}"
+root = true
+background = true
+ready = "fast ports ready"
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+port=$(cat /users/lab/lab-fast-port)
+rm -rf /tmp/lab-fast && mkdir /tmp/lab-fast && cp /system/settings/network /tmp/lab-fast || exit 1
+network set "$port" fixed 198.18.0.2/24 || exit 1
+for second in 1 2 3 4 5 6 7 8 9 10; do
+    ping -c 1 -W 1 198.18.0.1 > /dev/null && { echo "the lab PC answers"; exit 0; }
+done
+exit 1
+'''
+exit = 0
+expect = "the lab PC answers"
+
+# Gigabits a second that the other end counted, times 10 and rounded down.
+[[step]]
+run = "sh"
+input = '''
+speed() {
+    iperf3 --client 198.18.0.1 --port {port:iperf} --time 10 --json "$@" |
+        jq '.end.sum_received.bits_per_second / 100000000 | floor'
+}
+one=$(speed) && out=$(speed --parallel 4) && in=$(speed --parallel 4 --reverse) || exit 1
+echo "one stream: $one tenths of a Gb/s; four: $out out, $in in"
+[ "$out" -ge 90 ] && [ "$in" -ge 90 ] && echo "ordinary packets fill it"
+'''
+exit = 0
+expect = "ordinary packets fill it"
+[[step]]
+run = "sh"
+root = true
+input = '''
+network mtu "$(cat /users/lab/lab-fast-port)" 9000 && sleep 2
+ping -c 3 -M do -s 8972 198.18.0.1
+'''
+exit = 0
+expect = "3 packets transmitted, 3 received"
+[[step]]
+run = "sh"
+input = '''
+speed() {
+    iperf3 --client 198.18.0.1 --port {port:iperf} --time 10 --json "$@" |
+        jq '.end.sum_received.bits_per_second / 100000000 | floor'
+}
+one=$(speed) && out=$(speed --parallel 4) && in=$(speed --parallel 4 --reverse) || exit 1
+echo "one stream: $one tenths of a Gb/s; four: $out out, $in in"
+[ "$out" -ge 95 ] && [ "$in" -ge 95 ] && echo "jumbo packets fill it"
+'''
+exit = 0
+expect = "jumbo packets fill it"
+[[step]]
+run = "sh"
+input = '''
+network ports --json | jq -c --arg port "$(cat ~/lab-fast-port)" \
+    '.ports[] | select(.name == $port) | .errors'
+'''
+expect = ['"crc":0', '"send":0']
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+cp /tmp/lab-fast/network /system/settings/network && service netd reload &&
+    rm -r /tmp/lab-fast /users/lab/lab-fast-port && echo "the settings are back"
+'''
+exit = 0
+expect = "the settings are back"

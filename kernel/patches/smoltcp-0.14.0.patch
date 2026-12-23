@@ -203,7 +203,11 @@ calls that pass octets straight across wake the receiving end's receive
 waker and, when a read tells the window across, the sending end's send
 waker, as a segment carrying them would; and `wake` on the TCP, UDP and
 ICMP sockets wakes both, for a change to the interface that no socket
-sees.
+sees. A segment that opens a window that was shut wakes the send
+waker too, not only one that acknowledges octets: a sender that passes
+its octets across waits for room with none of its own unacknowledged,
+and slept on when the window came to it in a segment, as it does while a
+capture watches the interface.
 
 An interface sending what its sockets hold passes over a socket that
 certainly has nothing to send before it works out anything else for it:
@@ -242,6 +246,43 @@ For checkpoint and restore (ADR 0958):
   remote end's PAWS check needs. What a socket learns of its path (RTT,
   congestion window, out-of-order octets) starts afresh. SYN-SENT,
   SYN-RECEIVED and TIME-WAIT are not carried.
+
+For connections whose buffers change (ADR 0679):
+
+- A socket kept the buffers it was made with, so what one connection
+  carried in a round trip was fixed as it opened. `replace_receive_buffer`
+  and `replace_transmit_buffer` give an open one others, with all that is
+  in them, out-of-order octets too. `set_buffers_most` says how long they
+  may get, for the window scale of the SYN. `wants_receive_buffer` and
+  `wants_transmit_buffer` say that longer ones would have the connection
+  go faster, and `is_quiet` that they do nothing for it.
+- Octets were taken up to the window last told to the remote end, however
+  long the receive buffer was: with a shorter one after a repair, which
+  a record can ask for, more came than there was room for, and an
+  assertion failed. They are taken as far as the buffer reaches.
+- CUBIC and Reno grew their window by one segment for each ACK. A remote
+  end that takes many segments as one (GRO, LRO) sends one ACK for all, so
+  slow start took as many round trips as segments. They count the octets
+  acknowledged, as Linux does; after an RTO, one segment at most for the
+  first ACK (RFC 3465).
+- A window that shut and opened again while octets were under way left the
+  connection with no timer. If the remote end had dropped them, as one that
+  made its buffer shorter does, nothing was sent ever again. The
+  retransmission timer is set.
+- When a retransmission was acknowledged and the remote end, with SACK, had
+  nothing of what was sent after it, a segment went again for each round
+  trip. All of it is lost then, and goes again as the congestion window
+  allows.
+
+The MTU of an interface can change while it runs (ADR 0676), but Interface
+read its device's capabilities once. `look_at_capabilities` reads them
+again.
+
+An ICMP socket bound to an identifier took echo requests that carry it as
+well as replies. One that pings an address of its own interface hears its
+request first, which took the room of the reply: a ping longer than half
+the buffer was never answered. The interface answers requests, so the
+socket takes replies alone, as Linux's ping sockets do.
 
 To be offered upstream.
 
@@ -5291,3 +5332,650 @@ To be offered upstream.
 +        assert!(!fresh.timestamp_enabled());
 +    }
  }
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -2871,6 +2871,12 @@
+         };
+         let new_remote_win_len = (repr.window_len as usize) << (scale as usize);
+         let is_window_update = new_remote_win_len != self.remote_win_len;
++        // A task that passes octets across waits for the window to open, with
++        // none of its own to be acknowledged.
++        #[cfg(feature = "async")]
++        if self.remote_win_len == 0 && is_window_update {
++            self.tx_waker.wake();
++        }
+         self.remote_win_len = new_remote_win_len;
+ 
+         self.congestion_controller
+--- a/src/socket/tcp/congestion/cubic.rs
++++ b/src/socket/tcp/congestion/cubic.rs
+@@ -110,8 +110,6 @@
+     }
+ 
+     fn on_ack(&mut self, now: Instant, len: usize, in_flight: usize, rtt: &RttEstimator) {
+-        let segment = len.min(self.mss);
+-
+         self.absorb_idle(now);
+ 
+         if in_flight == 0 {
+@@ -126,6 +124,17 @@
+             return;
+         }
+ 
++        // The window grows by what an ACK acknowledges and not by the ACK, as
++        // Linux's does: a remote that takes many segments as one (GRO, LRO)
++        // answers them with one ACK. The first after an RTO may acknowledge
++        // much that had arrived long before, and counts as one segment
++        // (RFC 3465 section 2.3).
++        let acked = if self.in_rto_recovery {
++            len.min(self.mss)
++        } else {
++            len
++        };
++
+         // New data was ACKed: a timer-based loss episode, if any, is over.
+         self.in_rto_recovery = false;
+         self.started = true;
+@@ -137,10 +146,11 @@
+             self.set_w_est(self.cwnd);
+             return;
+         } else if self.cwnd < self.ssthresh {
+-            // Slow start: increase `cwnd` by 1 MSS per ACK.
++            // Slow start: increase `cwnd` by what was ACKed, up to where it ends.
+             self.cwnd = self
+                 .cwnd
+-                .saturating_add(segment)
++                .saturating_add(acked)
++                .min(self.ssthresh)
+                 .min(self.rwnd)
+                 .max(self.mss);
+             return;
+@@ -173,7 +183,7 @@
+         // RFC 9438 §4.3: advance our reno-like suggested cwnd.
+         // When cwnd exceeds prior cwnd, change α_cubic to match Reno's AIMD.
+         let w_est = {
+-            let step = ((self.mss * segment) as u64) << W_EST_SHIFT;
++            let step = ((self.mss * acked) as u64) << W_EST_SHIFT;
+             let step = step / self.cwnd.max(1) as u64;
+             if self.w_est >> W_EST_SHIFT >= self.cwnd_prior as u64 {
+                 self.w_est += step;
+@@ -200,7 +210,7 @@
+ 
+         // TODO: clamps to 0 on small w_cubic_target (i.e. close to plateau)
+         // add additional counter (linux `cwnd_cnt`?) to track "lost" bytes
+-        let increment = w_cubic_target.saturating_sub(self.cwnd) * segment / self.cwnd.max(1);
++        let increment = w_cubic_target.saturating_sub(self.cwnd) * acked / self.cwnd.max(1);
+         self.cwnd = (self.cwnd + increment).min(self.rwnd).max(self.mss);
+     }
+ 
+--- a/src/socket/tcp/congestion/reno.rs
++++ b/src/socket/tcp/congestion/reno.rs
+@@ -46,6 +46,14 @@
+             return;
+         }
+ 
++        // The window grows by what an ACK acknowledges, as CUBIC's does (see
++        // there).
++        let acked = if self.in_rto_recovery {
++            len.min(self.mss)
++        } else {
++            len
++        };
++
+         // New data was ACKed: a timer-based loss episode, if any, is over.
+         self.in_rto_recovery = false;
+ 
+@@ -57,11 +65,11 @@
+         }
+ 
+         let inc = if self.cwnd < self.ssthresh {
+-            // Slow start: increase `cwnd` by 1 MSS per ACK.
+-            len.min(self.mss)
++            // Slow start: increase `cwnd` by what was ACKed, up to where it ends.
++            acked.min(self.ssthresh - self.cwnd)
+         } else {
+             // Congestion avoidance: increase by ~1 MSS per RTT.
+-            (self.mss * self.mss / self.cwnd).max(1)
++            (self.mss * acked / self.cwnd).max(1)
+         };
+ 
+         self.cwnd = self.cwnd.saturating_add(inc).min(self.rwnd).max(self.mss);
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -7,6 +7,8 @@
+ use core::task::Waker;
+ use core::{fmt, mem};
+ 
++use managed::ManagedSlice;
++
+ use crate::phy::PacketMeta;
+ #[cfg(feature = "async")]
+ use crate::socket::WakerRegistration;
+@@ -671,6 +673,20 @@
+     /// The congestion control algorithm.
+     congestion_controller: congestion::AnyController,
+ 
++    /// The longest its buffers are to grow to, which the window scale it offers is for.
++    buffers_most: usize,
++    /// When its last SYN went out, and how long the answer took: the round trip of the
++    /// connection's path, before anything of its own waits there.
++    syn_sent_at: Option<Instant>,
++    syns_sent: u8,
++    opened_in: Option<Duration>,
++    /// When the round trip began that data came in last, and what had been read by then.
++    round_began: Option<(Instant, TcpSeqNumber)>,
++    /// Whether it got a shorter receive buffer since it last told the remote endpoint its window.
++    window_shrank: bool,
++    /// Whether its owner reads so much in a round trip that the receive buffer limits it.
++    receive_wanted: bool,
++
+     /// tsval generator - if some, tcp timestamp is enabled
+     tsval_generator: Option<TcpTimestampGenerator>,
+     /// What this connection adds to the generator's tsval, so that its
+@@ -695,6 +711,13 @@
+ 
+ const DEFAULT_MSS: usize = 536;
+ 
++/// The shortest time the reading of a receive buffer is judged by: a shorter round trip is less
++/// than an owner may take to be scheduled.
++const ROUND_TRIP_LEAST: Duration = Duration::from_millis(1);
++/// The round trip a connection is taken to have whose handshake did not tell: long, so that its
++/// receive buffer is rather too long than too short.
++const ROUND_TRIP_UNKNOWN: Duration = Duration::from_millis(100);
++
+ /// How many ranges the remote endpoint said it has (SACK) a socket keeps.
+ const SACKED: usize = 4;
+ 
+@@ -729,8 +752,6 @@
+         if rx_capacity > (1 << 30) {
+             panic!("receiving buffer too large, cannot exceed 1 GiB")
+         }
+-        let rx_cap_log2 = mem::size_of::<usize>() * 8 - rx_capacity.leading_zeros() as usize;
+-
+         Socket {
+             state: State::Closed,
+             timer: Timer::new(),
+@@ -755,7 +776,7 @@
+             remote_last_ack: None,
+             remote_last_win: 0,
+             remote_win_len: 0,
+-            remote_win_shift: rx_cap_log2.saturating_sub(16) as u8,
++            remote_win_shift: Self::window_shift(rx_capacity),
+             remote_win_scale: None,
+             remote_has_sack: false,
+             remote_mss: DEFAULT_MSS,
+@@ -773,6 +794,13 @@
+             ack_delay_timer: AckDelayTimer::Idle,
+             challenge_ack_timer: Instant::from_secs(0),
+             nagle: true,
++            buffers_most: 0,
++            syn_sent_at: None,
++            syns_sent: 0,
++            opened_in: None,
++            round_began: None,
++            window_shrank: false,
++            receive_wanted: false,
+             tsval_generator: None,
+             tsval_offset: 0,
+             last_remote_tsval: 0,
+@@ -1487,10 +1515,13 @@
+         self.state
+     }
+ 
+-    fn reset(&mut self) {
+-        let rx_cap_log2 =
+-            mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
++    /// How far the window of a receive buffer of `capacity` octets is shifted (RFC 7323).
++    fn window_shift(capacity: usize) -> u8 {
++        let log2 = mem::size_of::<usize>() * 8 - capacity.leading_zeros() as usize;
++        log2.saturating_sub(16) as u8
++    }
+ 
++    fn reset(&mut self) {
+         self.state = State::Closed;
+         self.timer = Timer::new();
+         self.rtte = RttEstimator::default();
+@@ -1507,7 +1538,13 @@
+         self.remote_last_win = 0;
+         self.remote_win_len = 0;
+         self.remote_win_scale = None;
+-        self.remote_win_shift = rx_cap_log2.saturating_sub(16) as u8;
++        self.remote_win_shift = Self::window_shift(self.rx_buffer.capacity().max(self.buffers_most));
++        self.syn_sent_at = None;
++        self.syns_sent = 0;
++        self.opened_in = None;
++        self.round_began = None;
++        self.window_shrank = false;
++        self.receive_wanted = false;
+         self.remote_mss = DEFAULT_MSS;
+         self.remote_last_ts = None;
+         self.answer_due = false;
+@@ -1810,6 +1847,107 @@
+         !self.tx_buffer.is_full()
+     }
+ 
++    /// Say that the owner of the socket gives it longer buffers, of up to `most` octets, as it
++    /// asks for them ([`grow_receive_buffer`](Self::grow_receive_buffer)): the window scale it
++    /// offers as it opens is for a window that long. Only a closed socket takes it.
++    ///
++    /// `most` is at most 1 GiB, as [`Socket::new`] says.
++    pub fn set_buffers_most(&mut self, most: usize) {
++        if self.state == State::Closed {
++            self.buffers_most = most.min(1 << 30);
++            self.remote_win_shift =
++                Self::window_shift(self.rx_buffer.capacity().max(self.buffers_most));
++        }
++    }
++
++    /// Whether a receive buffer twice as long would have the connection go faster: its owner
++    /// read half of this one's worth within a round trip, so the window it offers is what the
++    /// remote endpoint waits for.
++    pub fn wants_receive_buffer(&self) -> bool {
++        // The window scale the connection agreed on limits it too: none, 64 KiB.
++        let most = (u16::MAX as usize) << self.remote_win_shift;
++        self.receive_wanted && self.rx_buffer.capacity() < self.buffers_most.min(most)
++    }
++
++    /// Whether nothing waits in its buffers at `now`, and nothing came from the remote endpoint
++    /// for `span`: longer buffers do nothing for it.
++    pub fn is_quiet(&self, now: Instant, span: Duration) -> bool {
++        self.rx_buffer.is_empty()
++            && self.tx_buffer.is_empty()
++            && self.assembler.is_empty()
++            && self.remote_last_ts.is_some_and(|at| now >= at + span)
++    }
++
++    /// Whether a transmit buffer twice as long would have the connection go faster: it is full,
++    /// and the network and the remote endpoint take more than half of it at once.
++    pub fn wants_transmit_buffer(&self) -> bool {
++        let takes = self.congestion_controller.inner().window().min(self.remote_win_len);
++        let capacity = self.tx_buffer.capacity();
++        self.tx_buffer.is_full() && capacity < self.buffers_most && takes > capacity / 2
++    }
++
++    /// Put the receive buffer in `storage`, with all that is in it, and offer a window of its
++    /// length. One shorter than the socket's own takes nothing over: the socket must hold nothing
++    /// it received. What the remote endpoint sent for the longer window then is dropped where it
++    /// does not fit, and it sends that again. Returns the storage the socket had, or `storage` if
++    /// it does not take it: for that, or for one longer than it was told of
++    /// ([`set_buffers_most`](Self::set_buffers_most)).
++    pub fn replace_receive_buffer(
++        &mut self,
++        storage: ManagedSlice<'a, u8>,
++    ) -> Result<ManagedSlice<'a, u8>, ManagedSlice<'a, u8>> {
++        let shorter = storage.len() < self.rx_buffer.capacity();
++        if storage.len() > self.buffers_most || (shorter && !self.assembler.is_empty()) {
++            return Err(storage);
++        }
++        let had = self.rx_buffer.move_to(storage)?;
++        self.receive_wanted = false;
++        self.round_began = None;
++        self.window_shrank |= shorter;
++        Ok(had)
++    }
++
++    /// Put the transmit buffer in `storage`, with all that is in it, as
++    /// [`replace_receive_buffer`](Self::replace_receive_buffer) does the other.
++    pub fn replace_transmit_buffer(
++        &mut self,
++        storage: ManagedSlice<'a, u8>,
++    ) -> Result<ManagedSlice<'a, u8>, ManagedSlice<'a, u8>> {
++        if storage.len() > self.buffers_most {
++            return Err(storage);
++        }
++        self.tx_buffer.move_to(storage)
++    }
++
++    /// How long the answer to the socket's SYN took, as it comes at `now`: `None` if it sent
++    /// several, as the answer may be to any.
++    fn handshake_took(&self, now: Instant) -> Option<Duration> {
++        (self.syns_sent == 1)
++            .then(|| self.syn_sent_at.map(|at| now - at))
++            .flatten()
++    }
++
++    /// Looks at how much of what came was read since the round trip began, as more comes at
++    /// `now`. Data that comes after a pause begins another.
++    fn judge_receive_buffer(&mut self, now: Instant) {
++        let read = self.remote_seq_no;
++        let Some((began, from)) = self.round_began else {
++            self.round_began = Some((now, read));
++            return;
++        };
++        let elapsed = now - began;
++        let trip = self
++            .opened_in
++            .unwrap_or(ROUND_TRIP_UNKNOWN)
++            .max(ROUND_TRIP_LEAST);
++        if elapsed <= trip * 2 && (read - from) * 2 > self.rx_buffer.capacity() {
++            self.receive_wanted = true;
++        }
++        if elapsed >= trip {
++            self.round_began = Some((now, read));
++        }
++    }
++
+     /// Return the maximum number of bytes inside the recv buffer.
+     #[inline]
+     pub fn recv_capacity(&self) -> usize {
+@@ -2081,6 +2219,16 @@
+             return;
+         }
+         let una = self.local_seq_no;
++        // All that was sent before the recovery had time to come before this
++        // partial ACK of the retransmission. A remote endpoint with SACK that
++        // says of none of it that it came lost all of it: it goes again as
++        // the congestion window allows, not a segment for each round trip.
++        if acked > 0 && self.remote_has_sack && self.sacked[0].is_none() && una >= high_rxt {
++            self.recovery = None;
++            self.retransmit_hole = None;
++            self.remote_last_seq = una;
++            return;
++        }
+         self.retransmit_hole = self.lost_after(high_rxt).or_else(|| {
+             // What a partial ACK stops at is lost too, if not yet retransmitted.
+             let end = self.sacked[0].map_or(point, |(left, _)| left);
+@@ -2204,6 +2352,7 @@
+         // segments, is right-shifted by [advertised scale value] bits[...]
+         reply_repr.window_len = self.scaled_window();
+         self.remote_last_win = reply_repr.window_len;
++        self.window_shrank = false;
+ 
+         // If the remote supports selective acknowledgement, add the option to the outgoing
+         // segment.
+@@ -2499,6 +2648,9 @@
+         } else {
+             window_start
+         };
++        // No further than the buffer reaches: it may be shorter than when the window was told, or
++        // than the one of the socket that a repair goes on for.
++        let window_end = window_end.min(self.remote_seq_no + self.rx_buffer.capacity());
+         let segment_start = repr.seq_number;
+         let segment_end = repr.seq_number + repr.payload.len();
+ 
+@@ -2732,6 +2884,7 @@
+ 
+             // ACK packets in the SYN-RECEIVED state change it to ESTABLISHED.
+             (State::SynReceived, TcpControl::None) => {
++                self.opened_in = self.handshake_took(cx.now());
+                 self.set_state(State::Established);
+             }
+ 
+@@ -2777,6 +2930,7 @@
+                 }
+ 
+                 if repr.ack_number.is_some() {
++                    self.opened_in = self.handshake_took(cx.now());
+                     self.set_state(State::Established);
+                 } else {
+                     self.set_state(State::SynReceived);
+@@ -3020,6 +3174,12 @@
+         if self.remote_win_len != 0 && self.timer.is_zero_window_probe() {
+             tcp_trace!("stopping zero-window-probe timer");
+             self.timer.set_for_idle(cx.now(), self.keep_alive);
++            // The remote end may have shut its window on octets under way, and dropped them: no
++            // new one may go for the window they are past, so only the timer sends them again.
++            if self.flight_size() > 0 {
++                let rto = self.rtte.retransmission_timeout();
++                self.timer.set_for_retransmit(cx.now(), rto);
++            }
+         }
+ 
+         let payload_len = payload.len();
+@@ -3059,6 +3219,7 @@
+                 self.rx_buffer.len() + contig_len
+             );
+             self.rx_buffer.enqueue_unallocated(contig_len);
++            self.judge_receive_buffer(cx.now());
+ 
+             // There's new data in rx_buffer, notify waiting task if any.
+             #[cfg(feature = "async")]
+@@ -3223,6 +3384,9 @@
+     }
+ 
+     fn ack_to_transmit(&self) -> bool {
++        if self.window_shrank {
++            return true;
++        }
+         if let Some(remote_last_ack) = self.remote_last_ack {
+             remote_last_ack < self.remote_seq_no + self.rx_buffer.len()
+         } else {
+@@ -3712,6 +3876,12 @@
+             .max(repr.seq_number + repr.segment_len());
+         self.remote_last_ack = repr.ack_number;
+         self.remote_last_win = repr.window_len;
++        self.window_shrank = false;
++
++        if repr.control == TcpControl::Syn {
++            self.syn_sent_at = Some(cx.now());
++            self.syns_sent = self.syns_sent.saturating_add(1);
++        }
+ 
+         if repr.segment_len() > 0 {
+             self.rtte
+--- a/src/storage/ring_buffer.rs
++++ b/src/storage/ring_buffer.rs
+@@ -83,6 +83,26 @@
+         cmp::min(self.window(), self.capacity() - self.get_idx(self.length))
+     }
+ 
++    /// Put the buffer in `storage`: every element stays where it is counted from the first one,
++    /// those written ahead of the last one too. Returns the storage it had, or `storage` if that
++    /// is shorter and the buffer is not empty: what is written ahead is lost in a shorter one.
++    pub fn move_to(&mut self, storage: ManagedSlice<'a, T>) -> Result<ManagedSlice<'a, T>, ManagedSlice<'a, T>>
++    where
++        T: Copy,
++    {
++        let mut storage = storage;
++        let capacity = self.capacity();
++        if storage.len() >= capacity {
++            let (behind, first) = self.storage.split_at(self.read_at);
++            storage[..first.len()].copy_from_slice(first);
++            storage[first.len()..capacity].copy_from_slice(behind);
++        } else if !self.is_empty() {
++            return Err(storage);
++        }
++        self.read_at = 0;
++        Ok(core::mem::replace(&mut self.storage, storage))
++    }
++
+     /// Query whether the buffer is empty.
+     pub fn is_empty(&self) -> bool {
+         self.len() == 0
+--- a/src/iface/interface/mod.rs
++++ b/src/iface/interface/mod.rs
+@@ -313,6 +313,15 @@
+         }
+     }
+ 
++    /// Look at the capabilities of the device again, after its MTU changed.
++    ///
++    /// Its medium must be the same as it was.
++    pub fn look_at_capabilities(&mut self, device: &mut (impl Device + ?Sized)) {
++        let caps = device.capabilities();
++        assert_eq!(caps.medium, self.inner.caps.medium);
++        self.inner.caps = caps;
++    }
++
+     /// Get the socket context.
+     ///
+     /// The context is needed for some socket methods.
+--- a/src/socket/icmp.rs
++++ b/src/socket/icmp.rs
+@@ -273,8 +273,8 @@
+     ///
+     /// To [send] and [recv] ICMP packets that are not associated with a specific UDP
+     /// port, the socket may be bound to a specific ICMP identifier using
+-    /// [IcmpEndpoint::Ident]. This is useful for sending and receiving Echo Request/Reply
+-    /// messages.
++    /// [IcmpEndpoint::Ident]. This is useful for sending Echo Requests and receiving
++    /// the Replies to them.
+     ///
+     /// ```
+     /// use smoltcp::wire::IpListenEndpoint;
+@@ -545,10 +545,10 @@
+                 }
+             }
+             // If we are bound to a specific ICMP identifier value, only accept an
+-            // Echo Request/Reply with the identifier field matching the endpoint
+-            // port.
+-            (&Endpoint::Ident(bound_ident), &Icmpv4Repr::EchoRequest { ident, .. })
+-            | (&Endpoint::Ident(bound_ident), &Icmpv4Repr::EchoReply { ident, .. }) => {
++            // Echo Reply with the identifier field matching the endpoint port.
++            // The interface answers requests, and one this socket sent to an
++            // address of the interface's own would take the reply's room.
++            (&Endpoint::Ident(bound_ident), &Icmpv4Repr::EchoReply { ident, .. }) => {
+                 ident == bound_ident
+             }
+             _ => false,
+@@ -607,12 +607,12 @@
+                 }
+             }
+             // If we are bound to a specific ICMP identifier value, only accept an
+-            // Echo Request/Reply with the identifier field matching the endpoint
+-            // port.
+-            (
+-                &Endpoint::Ident(bound_ident),
+-                &Icmpv6Repr::EchoRequest { ident, .. } | &Icmpv6Repr::EchoReply { ident, .. },
+-            ) => ident == bound_ident,
++            // Echo Reply with the identifier field matching the endpoint port.
++            // The interface answers requests, and one this socket sent to an
++            // address of the interface's own would take the reply's room.
++            (&Endpoint::Ident(bound_ident), &Icmpv6Repr::EchoReply { ident, .. }) => {
++                ident == bound_ident
++            }
+             _ => false,
+         }
+     }
+@@ -819,6 +819,12 @@
+         data: &[0xff; 16],
+     };
+ 
++    static ECHOV4_REPLY: Icmpv4Repr = Icmpv4Repr::EchoReply {
++        ident: 0x1234,
++        seq_no: 0x5678,
++        data: &[0xff; 16],
++    };
++
+     static LOCAL_IPV4_REPR: IpRepr = IpRepr::Ipv4(Ipv4Repr {
+         src_addr: LOCAL_IPV4,
+         dst_addr: REMOTE_IPV4,
+@@ -956,15 +962,17 @@
+ 
+         let mut bytes = [0xff; 24];
+         let mut packet = Icmpv4Packet::new_unchecked(&mut bytes[..]);
+-        ECHOV4_REPR.emit(&mut packet, &checksum);
++        ECHOV4_REPLY.emit(&mut packet, &checksum);
+         let data = &*packet.into_inner();
+ 
+-        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR));
+-        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR);
++        // A request is the interface's to answer.
++        assert!(!socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR));
++        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY));
++        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY);
+         assert!(socket.can_recv());
+ 
+-        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR));
+-        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR);
++        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY));
++        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY);
+ 
+         assert_eq!(socket.recv(), Ok((data, REMOTE_IPV4.into())));
+         assert!(!socket.can_recv());
+@@ -983,7 +991,7 @@
+         let checksum = ChecksumCapabilities::default();
+         let mut bytes = [0xff; 20];
+         let mut packet = Icmpv4Packet::new_unchecked(&mut bytes);
+-        let icmp_repr = Icmpv4Repr::EchoRequest {
++        let icmp_repr = Icmpv4Repr::EchoReply {
+             ident: 0x4321,
+             seq_no: 0x5678,
+             data: &[0xff; 16],
+@@ -1080,6 +1088,12 @@
+         data: &[0xff; 16],
+     };
+ 
++    static ECHOV6_REPLY: Icmpv6Repr = Icmpv6Repr::EchoReply {
++        ident: 0x1234,
++        seq_no: 0x5678,
++        data: &[0xff; 16],
++    };
++
+     static LOCAL_IPV6_REPR: Ipv6Repr = Ipv6Repr {
+         src_addr: LOCAL_IPV6,
+         dst_addr: REMOTE_IPV6,
+@@ -1217,15 +1231,17 @@
+ 
+         let mut bytes = [0xff; 24];
+         let mut packet = Icmpv6Packet::new_unchecked(&mut bytes[..]);
+-        ECHOV6_REPR.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
++        ECHOV6_REPLY.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
+         let data = &*packet.into_inner();
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        // A request is the interface's to answer.
++        assert!(!socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+         assert!(socket.can_recv());
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+ 
+         assert_eq!(socket.recv(), Ok((data, REMOTE_IPV6.into())));
+         assert!(!socket.can_recv());
+@@ -1245,14 +1261,14 @@
+ 
+         let mut bytes = [0xff; 24];
+         let mut packet = Icmpv6Packet::new_unchecked(&mut bytes[..]);
+-        ECHOV6_REPR.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
++        ECHOV6_REPLY.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+         assert!(socket.can_recv());
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+ 
+         let mut buffer = [0u8; 1];
+         assert_eq!(
+@@ -1275,7 +1291,7 @@
+         let checksum = ChecksumCapabilities::default();
+         let mut bytes = [0xff; 20];
+         let mut packet = Icmpv6Packet::new_unchecked(&mut bytes);
+-        let icmp_repr = Icmpv6Repr::EchoRequest {
++        let icmp_repr = Icmpv6Repr::EchoReply {
+             ident: 0x4321,
+             seq_no: 0x5678,
+             data: &[0xff; 16],
+--- a/src/iface/interface/tests/ipv4.rs
++++ b/src/iface/interface/tests/ipv4.rs
+@@ -898,6 +898,19 @@
+         Some(Packet::new_ipv4(ipv4_reply, IpPayload::Icmpv4(echo_reply)))
+     );
+ 
++    // The request is not the socket's; a reply to one of its own is.
++    assert!(!sockets.get_mut::<icmp::Socket>(socket_handle).can_recv());
++    let mut bytes = [0xff; 24];
++    let mut packet = Icmpv4Packet::new_unchecked(&mut bytes[..]);
++    echo_reply.emit(&mut packet, &ChecksumCapabilities::default());
++    let icmp_data = &*packet.into_inner();
++    assert_eq!(
++        iface
++            .inner
++            .process_icmpv4(&mut sockets, ipv4_repr, icmp_data),
++        None
++    );
++
+     let socket = sockets.get_mut::<icmp::Socket>(socket_handle);
+     assert!(socket.can_recv());
+     assert_eq!(

@@ -55,6 +55,19 @@ pub fn set_congestion(congestion: Congestion) {
     RENO.store(congestion == Congestion::Reno, Ordering::Relaxed);
 }
 
+/// The longest a TCP socket's buffers grow to (ADR 0679): what a connection
+/// at 10 Gb/s has under way in 3 ms, or one at 1 Gb/s in 30.
+pub const BUFFERS_MOST: usize = 4 * 1024 * 1024;
+
+/// Which of a TCP socket's two buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Buffer {
+    /// Of what came, until the program reads it.
+    Receive,
+    /// Of what the program sent, until the other end has it.
+    Transmit,
+}
+
 /// The buffers of a TCP socket, lent to it for as long as it lives.
 pub struct TcpMemory {
     /// The bytes that came, until the program reads them: the window it
@@ -157,6 +170,27 @@ impl<L: Link> Stack<L> {
             receive: lent(receive.into_storage()),
             transmit: lent(transmit.into_storage()),
         })
+    }
+
+    /// Has the TCP socket `handle` hold what goes by `way` in `memory`, with
+    /// all it holds: longer memory whenever it likes, shorter only when it
+    /// holds nothing. Returns the memory it had, or `memory` if it does not
+    /// take it (ADR 0679).
+    pub fn exchange(
+        &mut self,
+        handle: SocketHandle,
+        way: Buffer,
+        memory: &'static mut [u8],
+    ) -> Result<&'static mut [u8], &'static mut [u8]> {
+        let Some(socket) = self.socket_mut::<tcp::Socket<'static>>(handle) else {
+            return Err(memory);
+        };
+        match way {
+            Buffer::Receive => socket.replace_receive_buffer(memory.into()),
+            Buffer::Transmit => socket.replace_transmit_buffer(memory.into()),
+        }
+        .map(lent)
+        .map_err(lent)
     }
 
     /// Takes the UDP socket `handle` out of the stack, as

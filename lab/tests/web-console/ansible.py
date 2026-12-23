@@ -176,9 +176,15 @@ sent to a reports server, or send what waits there (SET_UP). The boot tests
 memory-test-start and admin-reports run them, and the browser tests
 web-console/hardware and web-console/report use them. Nor is power.sleep,
 which would put the lab machine to sleep under the round: the boot test
-admin-hardware and web-console/hardware sleep for a minute. The Hardware page's
-reads and reports.crashes, reports.draft, reports.list and reports.status are
-run: any machine answers them.
+admin-hardware and web-console/hardware sleep for a minute. Nor are
+hardware.profile-change and hardware.profile-text, which need the draft or
+the profile that another call made, and hardware.profile-send and
+hardware.profile-delete, which send a profile of the machine to a reports
+server or take one off it. The boot test hardware-profile runs their command,
+and web-console/hardware uses them. The Hardware page's other reads,
+hardware.profiles and hardware.profile-draft among them, and reports.crashes,
+reports.draft, reports.list and reports.status are run: any machine answers
+them.
 
 Nor are the containers' actions, `containers.*`, `containers-machine.*` and
 the six of the services that run a container (CONTAINER_SERVICES): they need
@@ -250,6 +256,12 @@ TRIED = {
     "ssh.set", "ssh.keep", "ssh.undo", "console.keep", "console.undo",
     "console.certificate",
 }
+# The Ports and Bonds panels' changes make bonds and VLANs of cards a machine may not have, change what its
+# cards say and do, or blink their lights: an example must never change a real machine's network.
+LINKS = {
+    "network.bond-add", "network.bond-set", "network.bond-remove", "network.vlan-add", "network.vlan-remove",
+    "network.mtu", "network.lldp", "network.blink",
+}
 UNDER = {"ssh.on", "ssh.off"}
 # The examples of these name the snapshot lab-before of /users, which
 # snapshots.take makes after the reads have run and which has no undo to
@@ -306,7 +318,10 @@ UNDER = {"ssh.on", "ssh.off"}
 # round would run it, or has none to run; reports.redact needs a draft that
 # only reports.draft's answer holds, reports.send and reports.retry send a
 # person's report to a reports server, and reports.delete takes one off it,
-# which none can take back.
+# which none can take back. hardware.profile-change needs a draft and
+# hardware.profile-text a profile that a test has sent, and
+# hardware.profile-send and hardware.profile-delete send one of the machine to
+# a reports server or take one off it.
 # power.sleep puts the machine to sleep under the round.
 # console.client-remove names the AI client lab-read of lab-reader, which no
 # lab machine has, and a client that is removed is not put back.
@@ -335,6 +350,7 @@ SET_UP = {
     "alerts.push-add", "alerts.push-remove", "alerts.channel-about",
     "hardware.memtest", "hardware.memtest-cancel", "power.sleep",
     "reports.redact", "reports.send", "reports.retry", "reports.delete",
+    "hardware.profile-change", "hardware.profile-text", "hardware.profile-send", "hardware.profile-delete",
     "console.client-remove",
 }
 # storage.grow's example grows vdb, a boot test's second disk with room after its last
@@ -351,7 +367,7 @@ NO_BAY = {"storage.disk-blink", "storage.disk-remove"}
 LEFT_ALONE = {
     "certificate.renew", "checks.last", "checks.run", "lab.missing", "metrics.usage", "metrics.around", "service.usage",
     "storage.usage",
-} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY
+} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY | LINKS
 # The reads whose example names a disk of the boot tests, vda, which ask after this machine's own disk instead.
 ON_THIS_MACHINE = {"storage.health"}
 

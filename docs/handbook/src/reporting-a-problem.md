@@ -106,7 +106,7 @@ Each piece that is cut out is replaced by a mark that the preview shows:
 
 | What is cut out | The mark |
 | --- | --- |
-| The names of the accounts | `[user]` |
+| The names of the accounts and the full names of their owners | `[user]` |
 | The paths of their home folders | `/users/[user]` |
 | The host name, and the names in the hosts file | `[host]` |
 | IPv4 addresses, and IPv6 addresses (not the loopback address) | `[IPv4]`, `[IPv6]` |

@@ -648,6 +648,10 @@ impl Nic for Card {
         self.rings.dropped()
     }
 
+    fn fastest(&self) -> u32 {
+        1_000
+    }
+
     fn stop(&mut self) {
         if !self.stopped {
             self.stopped = true;

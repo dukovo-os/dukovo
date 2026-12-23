@@ -61,7 +61,10 @@ impl Never {
     /// What a client is told, after the action's name.
     pub fn words(self) -> &'static str {
         match self {
-            Never::Secret => "takes or shows a password, a key or a token, which no AI client sees",
+            Never::Secret => {
+                "takes or shows what no AI client sees: a password, a key or a token, or a text \
+                 that is a person's to read"
+            }
             Never::Document => "takes a document, which no AI client sends",
             Never::LongRead => "runs as a task, which no AI client reads",
             Never::WhoGetsIn => "changes who gets in, which no AI client may ask for",

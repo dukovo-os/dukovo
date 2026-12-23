@@ -127,7 +127,7 @@ fn check_crash(crash: &str) -> Result<(), Bad> {
 }
 
 /// Checks `draft`, a kept draft's ID.
-fn check_draft(draft: &str) -> Result<(), Bad> {
+pub(super) fn check_draft(draft: &str) -> Result<(), Bad> {
     if is_hex(draft, 32) {
         return Ok(());
     }
@@ -135,7 +135,7 @@ fn check_draft(draft: &str) -> Result<(), Bad> {
 }
 
 /// Checks `sha256`, the hash of a kept draft's text.
-fn check_sha256(sha256: &str) -> Result<(), Bad> {
+pub(super) fn check_sha256(sha256: &str) -> Result<(), Bad> {
     if is_hex(sha256, 64) {
         return Ok(());
     }

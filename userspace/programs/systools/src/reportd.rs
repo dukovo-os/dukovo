@@ -11,7 +11,9 @@
 //! asks may read, redacts it, and sends exactly the bytes the person saw
 //! and chose to send, to the reports server report.toml names. Nothing
 //! else makes or sends a report: there is no automatic sending, and no
-//! setting for it.
+//! setting for it. A hardware profile (ADR 0750) goes the same way, for an
+//! administrator: [`profile`] is what it holds, and [`profiles`] keeps,
+//! sends and deletes it.
 //!
 //! - A thread reads the kernel's crash records (`/devices/crashes`, ADR
 //!   0530), unwinds each from its stack and the program's files
@@ -26,13 +28,16 @@
 
 mod drafts;
 mod intake;
+mod keeper;
 mod panics;
 mod parts;
+mod profile;
+mod profiles;
 mod queue;
 mod record;
 mod security;
 mod server;
-mod settings;
+pub(crate) mod settings;
 mod signature;
 mod socket;
 mod store;
@@ -50,6 +55,7 @@ use std::time::Duration;
 use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
+use crate::reports::profiles::{Choice, Drafted as ProfileDraft, Profiles as Shares, Shared};
 use crate::reports::protocol::{
     self, About, Answers, Crash, Drafted, Edits, KeptText, SOCKET, Sent, Status, TEXT_MAX, Waiting,
 };
@@ -95,6 +101,8 @@ pub struct Reportd {
     version: String,
     /// The drafts kept for the people who asked (ADR 0568).
     drafts: drafts::Drafts,
+    /// The machine's hardware profiles (ADR 0750).
+    profiles: profiles::Profiles,
 }
 
 impl Reportd {
@@ -108,6 +116,7 @@ impl Reportd {
             serving: AtomicUsize::new(0),
             version: facts::gather().version,
             drafts: drafts::Drafts::default(),
+            profiles: profiles::Profiles::new(dir),
         }
     }
 
@@ -447,6 +456,8 @@ impl Reportd {
                 ),
             );
         }
+        let settings = self.settings();
+        self.profiles.send_due(&settings, &settings, now);
     }
 
     /// The reports of `asker` that wait.
@@ -535,6 +546,44 @@ impl Reportd {
             .ok_or_else(|| format!("no report {number} sent from here is yours"))
     }
 
+    /// What was shared of the machine's hardware, and whether to ask.
+    fn profiles(&self) -> Shares {
+        self.profiles.list(&self.settings(), &profile::read::version(), profile::read::devices_now)
+    }
+
+    /// A new draft of the machine's hardware profile for `asker`.
+    fn draft_profile(&self, asker: Asker) -> Result<ProfileDraft, String> {
+        let found = profile::read::of_machine(self.profiles.is_first())?;
+        self.profiles.draft(asker.user, found, &self.settings(), now())
+    }
+
+    /// `asker`'s draft of a profile with what `choice` leaves in it.
+    fn change_profile(
+        &self,
+        asker: Asker,
+        draft: (&str, &str),
+        choice: &Choice,
+    ) -> Result<ProfileDraft, String> {
+        self.profiles.change(asker.user, draft, choice, &self.settings(), now())
+    }
+
+    /// Queues `asker`'s draft of a profile and tries it at once.
+    fn send_profile(&self, asker: Asker, draft: (&str, &str)) -> Result<Shared, String> {
+        let settings = self.settings();
+        self.profiles.send(asker.user, draft, &settings, &settings, now())
+    }
+
+    /// The text of the profile `id`, sent or waiting.
+    fn profile_text(&self, id: &str) -> Result<String, String> {
+        self.profiles.text(id)
+    }
+
+    /// Deletes the profile `id` from the server and here.
+    fn delete_profile(&self, id: &str) -> Result<(), String> {
+        let settings = self.settings();
+        self.profiles.delete(id, &settings, &settings, now())
+    }
+
     /// Puts crash `id` away: listed, never offered again.
     fn forget(&self, asker: Asker, id: &str) -> Result<(), String> {
         let mut kept = self
@@ -616,7 +665,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let dir = Path::new(store::DIR);
     let reportd = Arc::new(Reportd::new(dir, settings));
-    reportd.store.make().map_err(|err| util::failed(&dir.display(), err))?;
+    reportd
+        .store
+        .make()
+        .and_then(|()| reportd.profiles.make())
+        .map_err(|err| util::failed(&dir.display(), err))?;
     let listener = socket::listen()?;
     start_threads(&reportd);
     reportd.refresh_notice();

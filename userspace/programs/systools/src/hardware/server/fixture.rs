@@ -260,6 +260,13 @@ pub(crate) fn r740() -> Machine {
             true,
             10_000,
         );
+        machine.put(
+            &format!("kernel/class/net/net{}/card", 6 + function),
+            &format!(
+                "driver radix-intel-net\nmodel Intel X710 SFP+\nbus 0000:5e:00.{function}\n\
+                 fastest 10000\nfirmware 9.53\n"
+            ),
+        );
     }
     machine.put(
         "kernel/firmware/microcode",

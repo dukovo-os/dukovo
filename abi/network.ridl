@@ -56,6 +56,12 @@
 //! and, with the control right, a macvlan or ipvlan segment, whose
 //! members are on the network of one of the machine's interfaces, each
 //! with an address of its own there (ADRs 0943, 0944).
+//!
+//! Since version 10 the control right sets how long a packet an interface
+//! sends (`set_mtu`, ADR 0676), and makes bonds, several cards used as one
+//! (`add_link`, `set_bond` and `set_master`, ADR 0677). It also says what a
+//! card tells what it is plugged into (`announce`), and has its lights blink
+//! (`blink`, ADR 0678).
 
 module network;
 
@@ -220,6 +226,61 @@ enum LinkKind: u32 {
     /// the program that opens it (`open_tunnel`). Its link is down while
     /// no program has it open. (Since version 6, ADR 0339.)
     tunnel = 3;
+    /// A bond: the cards made its ports are used as one interface, as
+    /// `set_bond` says, and it has the addresses, as a bridge has. Until
+    /// then it is an active-backup one. (Since version 10, ADR 0677.)
+    bond = 4;
+}
+
+/// How a bond uses its ports, by Linux's numbers and with its names (since
+/// version 10, ADR 0677).
+enum BondMode: u32 {
+    /// Each packet on the next port, Linux's balance-rr. The switch must be
+    /// set up for it.
+    round_robin = 0;
+    /// One port, active-backup, and another when its link goes down.
+    active_backup = 1;
+    /// Each connection on one port, balance-xor. The switch must be set up
+    /// for it.
+    xor = 2;
+    /// Every packet on every port, broadcast.
+    broadcast = 3;
+    /// Each connection on one of the ports that LACP agrees on with the
+    /// switch, 802.3ad.
+    lacp = 4;
+    /// Each connection on the port with the most bandwidth to spare,
+    /// balance-tlb, with any switch.
+    send_load = 5;
+    /// And what other machines send over IPv4 shared among the ports too,
+    /// balance-alb.
+    both_load = 6;
+}
+
+/// What picks a connection's port in the modes xor and lacp, by the numbers
+/// of Linux's xmit_hash_policy (since version 10).
+enum BondHash: u32 {
+    /// The MAC addresses alone.
+    layer2 = 0;
+    /// The IP addresses, and TCP's and UDP's ports.
+    layer34 = 1;
+    /// The MAC and IP addresses.
+    layer23 = 2;
+}
+
+/// What `set_bond` sets (since version 10, ADR 0677).
+struct BondSettings {
+    /// A BondMode.
+    mode: u32;
+    /// A BondHash.
+    hash: u32;
+    /// 1 to have the switch send LACP's frames every second and not every
+    /// 30, so that a port that carries nothing is left after 3 seconds
+    /// though its link is up; else 0.
+    fast: u32;
+    /// The interface, by its number, that is the active port whenever its
+    /// link is up, in the modes active_backup, send_load and both_load; 0
+    /// for none.
+    primary: u32;
 }
 
 /// What a segment is (since version 9, ADR 0944).
@@ -381,7 +442,7 @@ struct CaptureCounts {
 
 /// A range of the network's ports, and the rights to connect out, to
 /// listen on them, and to set the interfaces up.
-interface network = 0x000f version 9 {
+interface network = 0x000f version 10 {
     kind = network;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`:
     /// one that is neither bound nor connected (POSIX's `socket`). Needs
@@ -428,30 +489,35 @@ interface network = 0x000f version 9 {
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 bad_address, no_device, not_supported];
     /// Makes an interface of `kind` named `name`, 1 to 15 letters,
-    /// digits, `.`, `-` and `_`: a bridge, a tunnel, or a VLAN numbered
-    /// `vlan`, 1 to 4094, on the interface numbered `parent`; both are
-    /// ignored for a bridge or a tunnel. Its number. Fails with occupied
+    /// digits, `.`, `-` and `_`: a bridge, a bond, a tunnel, or a VLAN
+    /// numbered `vlan`, 1 to 4094, on the interface numbered `parent`; both
+    /// are ignored for the others. Its number. Fails with occupied
     /// if an interface has the name or the parent has a VLAN with that
     /// number, invalid_argument for a name or number not allowed,
-    /// no_device for a parent that is not there, not_supported for `lo`
-    /// or a tunnel as a parent, and no_room once there are sixteen
+    /// no_device for a parent that is not there, not_supported for `lo`,
+    /// a tunnel or a bond's port as a parent, and no_room once there are sixteen
     /// interfaces besides `lo`. Needs the control right. (Since version
     /// 4.)
     method add_link = 6 (kind: LinkKind, parent: u32, vlan: u32, name: in bytes)
                         -> (interface: u32)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 bad_address, occupied, no_device, not_supported, no_room, no_memory];
-    /// Makes the interface numbered `interface` a port of the bridge
-    /// numbered `bridge`, or of no bridge for 0. A port's addresses are
-    /// taken away, and its frames go through the bridge; a bridge has its
-    /// first port's MAC address. Fails with no_device for an interface or
-    /// bridge that is not there, and not_supported for `lo`, a bridge or
-    /// a tunnel as a port. Needs the control right. (Since version 4.)
+    /// Makes the interface numbered `interface` a port of the bridge or,
+    /// since version 10, the bond numbered `bridge`, or of none for 0. A
+    /// port's addresses are taken away, and its frames go through the
+    /// bridge or bond, which has its first port's MAC address. Fails with
+    /// no_device for an interface, bridge or bond that is not there;
+    /// not_supported for `lo`, a bridge or a tunnel as a port, and for a
+    /// bond's anything but a card whose driver takes the frames of several
+    /// MAC addresses; occupied for an interface on which there are members
+    /// of a macvlan or ipvlan segment, or for a bond's port VLANs; and
+    /// no_room for a bond's ninth port. Needs the control right. (Since
+    /// version 4.)
     method set_master = 7 (interface: u32, bridge: u32) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_device,
-                not_supported, no_memory];
-    /// Takes the bridge, VLAN or tunnel numbered `interface` away, and
-    /// the VLANs on it; a bridge's ports are left as interfaces of their
+                not_supported, occupied, no_room, no_memory];
+    /// Takes the bridge, bond, VLAN or tunnel numbered `interface` away, and
+    /// the VLANs on it; a bridge's or bond's ports are left as interfaces of their
     /// own, without addresses, and a tunnel's file fails as no_device from
     /// then on. Fails with no_device for one that is not there, and
     /// not_supported for `lo` or a card. Needs the control right. (Since
@@ -557,4 +623,54 @@ interface network = 0x000f version 9 {
     method make_segment = 13 (options: in bytes, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
                 no_device, not_supported, no_memory, bad_address];
+    /// Has the interface numbered `interface` send packets of up to `mtu`
+    /// bytes, its MTU, and take the frames of such, or as long ones as it
+    /// does without being told for 0: 1,500 for most cards, 1,420 for a
+    /// tunnel, and for a VLAN or a bridge as much as the interfaces beneath
+    /// it take. `/kernel/class/net/<name>/mtu` says what it is and `max_mtu`
+    /// the most it can be. A VLAN never has more than its parent, or a bridge
+    /// more than the least of its ports: when theirs get shorter so does
+    /// its, and it gets back what it was told when they allow it again. A
+    /// bond's ports have its own, at most what each of their cards takes.
+    /// Fails with no_device for an interface that is not there,
+    /// not_supported for `lo` or a bond's port, and out_of_range for one
+    /// below 1,280 or above the most. Needs the control right. (Since version 10, ADR 0676.)
+    method set_mtu = 14 (interface: u32, mtu: u32) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_device, out_of_range,
+                not_supported, no_memory];
+    /// Has the bond numbered `interface` use its ports as `settings`, a
+    /// BondSettings structure, says, from now on; its ports and addresses
+    /// stay. Fails with no_device for one that is not a bond, or a primary
+    /// port that is no interface, and invalid_argument for settings that
+    /// are of another length or not among those there are. Needs the
+    /// control right. (Since version 10, ADR 0677.)
+    method set_bond = 15 (interface: u32, settings: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address, no_device];
+    /// Has the card numbered `interface` send `data`, an LLDP data unit
+    /// (IEEE 802.1AB) of up to ANNOUNCE_MOST bytes, to what it is plugged
+    /// into: at once, or once its link is up, and then every 30 seconds, in
+    /// a frame from its own address. It takes the place of what the card
+    /// sent before; none at all, 0 bytes, stops that. Fails with no_device
+    /// for an interface that is not there, not_supported for one that is
+    /// not a card, and invalid_argument for more bytes. Needs the control
+    /// right. (Since version 10, ADR 0678.)
+    method announce = 16 (interface: u32, data: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address, no_device, not_supported, no_memory];
+    /// Has the lights of the card numbered `interface` blink for `seconds`,
+    /// up to BLINK_MOST, so that somebody finds its port; or no longer, for
+    /// 0. Fails with no_device for an interface that is not there,
+    /// not_supported for one whose lights cannot be told to, and
+    /// out_of_range for a longer time. Needs the control right. (Since
+    /// version 10, ADR 0678.)
+    method blink = 17 (interface: u32, seconds: u32) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_device, out_of_range,
+                not_supported];
 }
+
+/// The most bytes that `announce` sends: what an Ethernet frame holds.
+const ANNOUNCE_MOST: u64 = 1500;
+
+/// The longest that `blink` has a card's lights blink, in seconds: an hour.
+const BLINK_MOST: u32 = 3600;

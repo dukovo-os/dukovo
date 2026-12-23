@@ -37,6 +37,7 @@ use radix_sync::{Mutex, Once, SpinLock};
 use radix_uacpi::power::Fields;
 use radix_uacpi::{Hid, Node};
 
+use crate::fs::disk;
 use crate::{Arch, acpi, sched};
 
 /// Sunrise Point's LPSS I2C functions: LP's six, then H's four.
@@ -155,6 +156,9 @@ impl radix_i2c::Platform for Waits {
     }
 }
 
+/// The driver's name, its crate's.
+const DRIVER: &str = "radix-i2c";
+
 /// Whether `function` is one of LPSS's I2C controllers.
 pub fn is_lpss(function: &Function) -> bool {
     function.vendor_id() == 0x8086 && LPSS_DEVICES.contains(&function.device_id())
@@ -208,10 +212,15 @@ pub fn find() {
     for (place, found) in found.iter().enumerate() {
         let Some(found) = found else { continue };
         let speed = bus_speed(place);
-        let Some((controller, firmware)) = start(found, speed) else { continue };
+        let pci = found.function.and_then(|i| FUNCTIONS.lock()[i].as_ref().map(Function::address));
+        let Some((controller, firmware)) = start(found, speed) else {
+            if let Some(address) = pci {
+                disk::set_failure(address, DRIVER, &"it was not set up; the log says why");
+            }
+            continue;
+        };
         let index = COUNT.load(Ordering::Relaxed);
         let depths = controller.depths();
-        let pci = found.function.and_then(|i| FUNCTIONS.lock()[i].as_ref().map(Function::address));
         BUSES[index].call_once(|| Bus {
             node: found.node,
             kind: found.kind,
@@ -221,7 +230,7 @@ pub fn find() {
         });
         COUNT.store(index + 1, Ordering::Release);
         if let Some(address) = pci {
-            crate::fs::disk::set_driver(address, "radix-i2c");
+            disk::set_driver(address, DRIVER);
         }
         numbers[place] = Some(FIRST_NUMBER + index);
         log_bus(index, depths.0, firmware);

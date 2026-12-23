@@ -39,6 +39,10 @@
 //! - [`websocket_opening`] and [`websocket_frames`]: the request that opens
 //!   the Terminal's socket, and the frames a browser sends on it.
 //!
+//! And of what hardware at the machine's edge sends: [`lldp_frame`], a
+//! frame from whatever a cable goes to, and [`optics_module`], the memory
+//! of a module someone plugged in.
+//!
 //! Each parser that checks is given the console's own name, origin and
 //! challenge ([`ORIGIN`], [`CHALLENGE`]), so that a check that passes can
 //! be written. None of them reads a file, except the check of a time zone
@@ -466,6 +470,17 @@ pub fn websocket_frames(bytes: &[u8], piece: usize) -> (usize, Option<u16>) {
         assert!(frames.held() <= MESSAGE_MAX + SLACK, "{} bytes held", frames.held());
     }
     (messages, None)
+}
+
+/// Reads bytes as a frame a card heard, and as a card's `lldp` file.
+pub fn lldp_frame(bytes: &[u8]) {
+    let _ = crate::lldp::parse(bytes);
+    let _ = crate::lldp::read(&String::from_utf8_lossy(bytes));
+}
+
+/// Reads bytes as a module's memory.
+pub fn optics_module(bytes: &[u8]) {
+    let _ = crate::optics::parse(bytes);
 }
 
 #[cfg(test)]

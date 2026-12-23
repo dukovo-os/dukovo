@@ -37,6 +37,7 @@ use radix_vfs::synthetic::{FixedDir, ListedDir, Listing, read_bytes};
 use radix_vfs::{Access, Error, In, Kind, Node, NodeRef, Out, Result, Stat, Text, mem, next_id};
 
 use super::super::disk::megaraid::{self, Adapter, HEALTH_SIZE, LINE, TEST_SIZE};
+use super::asked::{asked, stat};
 use super::value;
 
 /// Adds `raid` to `root`, when a controller is there.
@@ -130,23 +131,6 @@ fn zeroed(len: usize) -> Result<Vec<u8, Kmalloc>> {
     radix_mm::bytes::zeroed(len, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| Error::NoMemory)
 }
 
-/// What a file of a controller's says of itself: `size` bytes, as they
-/// were at `taken`.
-fn stat(id: u64, size: usize, taken: u64) -> Stat {
-    Stat {
-        kind: Kind::File,
-        size: size as u64,
-        allocated: 0,
-        id,
-        created: taken,
-        modified: taken,
-        accessed: taken,
-        changed: taken,
-        links: 1,
-        device: 0,
-    }
-}
-
 /// `health` or `test`: a file for each physical disk of a controller, by
 /// its device ID.
 struct Disks {
@@ -169,73 +153,7 @@ impl Listing for Disks {
         });
         let device = device.ok_or(Error::NotFound)?;
         let Disks { adapter, record } = *self;
-        Ok(mem::arc(DiskFile { id: next_id(), adapter, record, device })?)
-    }
-}
-
-/// `health/<device id>` or `test/<device id>`: asks the disk when opened.
-struct DiskFile {
-    id: u64,
-    adapter: &'static Adapter,
-    record: Record,
-    device: u16,
-}
-
-impl Node for DiskFile {
-    fn access(&self) -> Access {
-        // Each open sends the disk commands: root's alone.
-        Access { owner: 0, group: 0, mode: 0o400 }
-    }
-
-    fn read_only(&self) -> bool {
-        true
-    }
-
-    fn stat(&self) -> Stat {
-        stat(self.id, self.record.size(), 0)
-    }
-
-    fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
-        let bytes = self.record.read(self.adapter, self.device)?;
-        Ok(Some(mem::arc(Answered { id: self.id, bytes, taken: radix_vfs::now() })?))
-    }
-
-    fn read(&self, offset: u64, out: &mut dyn Out) -> Result<usize> {
-        // Read without a handle (no `open` first): asked now.
-        read_bytes(&self.record.read(self.adapter, self.device)?, offset, out)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// A disk's record as one handle read it.
-struct Answered {
-    id: u64,
-    bytes: Vec<u8, Kmalloc>,
-    taken: u64,
-}
-
-impl Node for Answered {
-    fn access(&self) -> Access {
-        Access { owner: 0, group: 0, mode: 0o400 }
-    }
-
-    fn read_only(&self) -> bool {
-        true
-    }
-
-    fn stat(&self) -> Stat {
-        stat(self.id, self.bytes.len(), self.taken)
-    }
-
-    fn read(&self, offset: u64, out: &mut dyn Out) -> Result<usize> {
-        read_bytes(&self.bytes, offset, out)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
+        asked(record.size(), move || record.read(adapter, device))
     }
 }
 

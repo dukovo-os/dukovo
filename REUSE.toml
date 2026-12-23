@@ -383,6 +383,13 @@ path = "userspace/programs/systools/src/containers/dumps/*.json"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The sample hardware profile that reportd's tests read
+# (userspace/programs/systools/src/reportd/profile/tests.rs).
+[[annotations]]
+path = "userspace/programs/systools/src/reportd/profile/sample.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The sectors of an exFAT volume exfat-fuse wrote, which the exFAT
 # driver's tests read (kernel/fs/exfat/src/tests.rs).
 [[annotations]]

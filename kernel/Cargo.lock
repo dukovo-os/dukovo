@@ -300,6 +300,7 @@ dependencies = [
  "radix-nic",
  "radix-ntfs",
  "radix-nvme",
+ "radix-packet",
  "radix-posix",
  "radix-pstate",
  "radix-pvscsi",
@@ -668,6 +669,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
  "radix-nic",
+ "radix-packet",
 ]
 
 [[package]]
@@ -771,6 +773,7 @@ dependencies = [
  "managed",
  "radix-abi",
  "radix-bpf",
+ "radix-packet",
  "radix-random",
  "radix-sync",
  "sha2",
@@ -782,6 +785,7 @@ name = "radix-nic"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
+ "radix-packet",
 ]
 
 [[package]]
@@ -804,6 +808,10 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
 ]
+
+[[package]]
+name = "radix-packet"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "radix-posix"
@@ -991,6 +999,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
  "radix-nic",
+ "radix-packet",
 ]
 
 [[package]]

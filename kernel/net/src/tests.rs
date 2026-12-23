@@ -16,8 +16,9 @@ use smoltcp::socket::{icmp, tcp, udp};
 use smoltcp::wire::{IpAddress, IpEndpoint, IpVersion, Ipv6Address, Ipv6Cidr};
 
 use crate::{
-    Across, ConnectError, FRAME, Ipv4Address, Ipv4Cidr, Link, Loopback, Medium, Memory, OtherEnd,
-    PingError, PingMemory, Pinger, Stack, Tap, TcpMemory, UdpMemory, parse_cidr,
+    Across, ConnectError, FRAME, Ipv4Address, Ipv4Cidr, LARGE, Link, Loopback, Medium, Memory,
+    Note, OtherEnd, PingError, PingMemory, Pinger, Stack, TAGGED_FRAME, Taken, Tap, TcpMemory,
+    UdpMemory, parse_cidr,
 };
 
 pub(crate) type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
@@ -40,11 +41,11 @@ impl Link for End {
         self.mac
     }
 
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         let got = self.inbox.borrow_mut().pop_front()?;
         let len = got.len().min(frame.len());
         frame[..len].copy_from_slice(&got[..len]);
-        Some(len)
+        Some(Taken::frame(len))
     }
 
     fn can_send(&mut self) -> bool {
@@ -72,8 +73,11 @@ fn leak<T: Clone>(value: T, len: usize) -> &'static mut [T] {
 
 pub(crate) fn memory() -> Memory {
     Memory {
-        receive: leak(0u8, FRAME),
-        transmit: leak(0u8, FRAME),
+        receive: leak(0u8, LARGE),
+        ahead: leak(0u8, TAGGED_FRAME),
+        transmit: leak(0u8, LARGE),
+        frame: leak(0u8, TAGGED_FRAME),
+        mtu: 1500,
         sockets: Box::leak(Box::new([SocketStorage::EMPTY; 4])),
     }
 }
@@ -206,6 +210,26 @@ fn ignores_replies_for_other_pingers_and_garbage_frames() {
     run(&mut a, &mut b, &mut now, 5);
     assert_eq!(mine.reply(&mut a), None);
     assert_eq!(theirs.reply(&mut a), Some((5, Ipv4Address::new(10, 0, 0, 2))));
+}
+
+#[test]
+fn a_request_takes_none_of_the_room_for_replies() {
+    let (mut a, mut b) = pair();
+    let ours = Pinger::new(&mut a, ping_memory(), 1).ok().unwrap();
+    let theirs = Pinger::new(&mut b, ping_memory(), 1).ok().unwrap();
+    let mut now = 0;
+    // More requests with the pinger's own identifier than it has room for,
+    // as a machine that pings itself sends.
+    for seq in 0..6 {
+        theirs.send(&mut b, Ipv4Address::new(10, 0, 0, 1), seq).unwrap();
+        run(&mut a, &mut b, &mut now, 5);
+        assert_eq!(theirs.reply(&mut b), Some((seq, Ipv4Address::new(10, 0, 0, 1))));
+    }
+    let socket = a.socket_mut::<icmp::Socket<'static>>(ours.handle).unwrap();
+    assert!(!socket.can_recv(), "a request is the stack's to answer");
+    ours.send(&mut a, Ipv4Address::new(10, 0, 0, 2), 9).unwrap();
+    run(&mut a, &mut b, &mut now, 5);
+    assert_eq!(ours.reply(&mut a), Some((9, Ipv4Address::new(10, 0, 0, 2))));
 }
 
 /// Where each of a pinger's buffers is, and how long.
@@ -541,7 +565,10 @@ fn knows_its_addresses_and_routes() {
 pub(crate) fn loopback() -> Stack<Loopback> {
     let memory = Memory {
         receive: leak(0u8, 4096),
+        ahead: leak(0u8, 0),
         transmit: leak(0u8, 4096),
+        frame: leak(0u8, 4096),
+        mtu: 4096,
         sockets: Box::leak(Box::new([SocketStorage::EMPTY; 4])),
     };
     let mut stack = Stack::new(Loopback::new(leak(0u8, 16384), 4096), memory, 3, 0);
@@ -561,9 +588,13 @@ fn the_loopback_link_gives_back_what_is_sent_in_order() {
         assert!(link.send(&[round + 100; 5]));
         assert!(!link.can_send(), "two packets leave no room for a third of 30 bytes");
         assert!(!link.send(&[0; 30]));
-        assert_eq!(link.receive(&mut frame), Some(30));
+        assert_eq!(link.receive(&mut frame), Some(Taken { len: 30, note: Note::MADE }));
         assert_eq!(frame[..30], [round; 30]);
-        assert_eq!(link.receive(&mut frame[..3]), Some(3), "a short buffer takes what fits");
+        assert_eq!(
+            link.receive(&mut frame[..3]),
+            Some(Taken { len: 3, note: Note::MADE }),
+            "a short buffer takes what fits"
+        );
         assert_eq!(frame[..3], [round + 100; 3]);
         assert_eq!(link.receive(&mut frame), None);
     }
@@ -770,7 +801,7 @@ fn a_connection_on_the_loopback_link_ends_without_waiting() {
 
 /// A loopback stack with a connection from 127.0.0.1:49152 to a server
 /// at port 80, made: the stack, the client's handle and the server's.
-fn connected() -> (Stack<Loopback>, SocketHandle, SocketHandle) {
+pub(crate) fn connected() -> (Stack<Loopback>, SocketHandle, SocketHandle) {
     let mut lo = loopback();
     let local = Ipv4Address::new(127, 0, 0, 1);
     let server = lo.add_socket(tcp_memory().socket()).ok().unwrap();

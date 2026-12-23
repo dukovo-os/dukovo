@@ -1619,6 +1619,150 @@ compares = true
 tests = { checks = "admind::actions::network::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
 
 [[action]]
+id = "network.ports"
+title = "List the network ports"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/ports"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bonds"
+title = "List the bonds"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/bonds"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.optics"
+title = "Read the optical modules"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/optics"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.optics-history"
+title = "Show the modules' history"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/optics-history"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bond-add"
+title = "Add a bond"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/bonds"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bond-set"
+title = "Change a bond"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/bonds/{name}/set"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bond-remove"
+title = "Remove a bond"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/bonds/{name}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.vlan-add"
+title = "Add a VLAN"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/vlans"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.vlan-remove"
+title = "Remove a VLAN"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/vlans/{name}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.mtu"
+title = "Set a card's MTU"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/cards/{card}/mtu"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.lldp"
+title = "Say who the machine is on a card"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/cards/{card}/lldp"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.blink"
+title = "Blink a port's lights"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/ports/{port}/blink"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
 id = "firewall.list"
 title = "List the firewall's rules"
 area = "firewall"
@@ -3537,6 +3681,78 @@ runs = "as-administrator"
 long = false
 compares = false
 tests = { checks = "admind::actions::hardware::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "hardware.profiles"
+title = "List the hardware profiles"
+area = "hardware"
+changes = false
+method = "GET"
+path = "/api/1/hardware/profiles"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::hardware_profiles::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "hardware.profile-draft"
+title = "Draft a hardware profile"
+area = "hardware"
+changes = false
+method = "POST"
+path = "/api/1/hardware/profiles/drafts"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::hardware_profiles::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "hardware.profile-change"
+title = "Choose what a hardware profile holds"
+area = "hardware"
+changes = false
+method = "POST"
+path = "/api/1/hardware/profiles/drafts/{draft}/choice"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::hardware_profiles::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "hardware.profile-send"
+title = "Send a hardware profile"
+area = "hardware"
+changes = true
+method = "POST"
+path = "/api/1/hardware/profiles/drafts/{draft}/send"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::hardware_profiles::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "hardware.profile-text"
+title = "Show the text of a hardware profile"
+area = "hardware"
+changes = false
+method = "POST"
+path = "/api/1/hardware/profiles/{profile}/text"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::hardware_profiles::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "hardware.profile-delete"
+title = "Delete a hardware profile"
+area = "hardware"
+changes = true
+method = "POST"
+path = "/api/1/hardware/profiles/{profile}/delete"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::hardware_profiles::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
 
 [[action]]
 id = "hardware.server"

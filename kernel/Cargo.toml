@@ -92,6 +92,7 @@ members = [
     "lib/ksyms",
     "lib/cpuflaws",
     "lib/microcode",
+    "lib/packet",
     "lib/posix",
     "lib/pstate",
     "lib/random",

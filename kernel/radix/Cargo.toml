@@ -76,6 +76,7 @@ radix-mm = { path = "../mm" }
 radix-net = { path = "../net" }
 radix-megaraid = { path = "../drivers/megaraid" }
 radix-nic = { path = "../drivers/nic" }
+radix-packet = { path = "../lib/packet" }
 radix-posix = { path = "../lib/posix" }
 radix-pstate = { path = "../lib/pstate" }
 radix-pvscsi = { path = "../drivers/pvscsi" }

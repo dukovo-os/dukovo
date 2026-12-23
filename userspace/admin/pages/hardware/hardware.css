@@ -51,3 +51,31 @@
 .hw-host > .card { height: 100%; }
 .hw-row { cursor: pointer; }
 .hw-record pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .857rem; }
+/* Sharing a hardware profile: the dialog, and the profiles sent. */
+.hw-share { max-width: 44.286rem; overflow: hidden; }
+/* The parts and the text scroll, so that Send and Cancel stay in view. */
+.hw-share .dialog-head, .hw-share .dialog-foot { flex: none; }
+.hw-share .dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.hw-share h3 { font: 600 1rem var(--font-ui); margin: .714rem 0 .286rem; }
+.hw-share p { margin: 0; }
+.hw-share-content { display: flex; flex-direction: column; gap: .857rem; }
+.hw-share-content[hidden] { display: none; }
+.hw-share .tabs { align-self: flex-start; }
+.hw-share-errors:empty, .hw-share-notes:empty { display: none; }
+.hw-share-parts { list-style: none; margin: 0; padding: 0; }
+.hw-share-parts li { display: flex; flex-wrap: wrap; gap: .286rem 1.143rem; justify-content: space-between; padding: .429rem 0; border-top: 1px solid var(--border); }
+.hw-share-parts .check > span { min-width: 0; overflow-wrap: anywhere; }
+.hw-share-parts b { font-weight: 600; }
+.hw-share-parts small { display: block; color: var(--muted); }
+.hw-share-parts li > .check:first-child { flex: 1 1 18rem; }
+.hw-share-mark { margin-left: auto; }
+.hw-share-text { margin: 0; max-height: 24rem; overflow: auto; font: .857rem/1.5 var(--font-mono); white-space: pre; user-select: text; padding: .714rem; border: 1px solid var(--border); border-radius: .357rem; background: var(--sunken); color: var(--text); }
+.hw-share-text[hidden] { display: none; }
+.hw-share-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .714rem; }
+.hw-share-list li { display: flex; flex-direction: column; gap: .429rem; }
+.hw-share-list li + li { padding-top: .714rem; border-top: 1px solid var(--border); }
+.hw-share-row { display: flex; flex-wrap: wrap; gap: .571rem; justify-content: space-between; align-items: center; }
+.hw-share-what { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.hw-share-what small { color: var(--muted); }
+.hw-tell { margin-top: .286rem; display: block; }
+.hw-tell[hidden] { display: none; }

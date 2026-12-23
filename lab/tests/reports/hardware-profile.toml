@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A hardware profile of the machine the test runs on, sent to the staging
+# reports server that runs on the lab PC (report-server.py and
+# report-lab.sh beside this file) in place of the project's own. hardware
+# share --save writes the profile's text, and profile-lab.sh, beside this
+# file, looks in it for every serial number that hardware show --json,
+# lsblk and the kernel's files give, for every MAC address and for the host
+# name, none of which may be there: a real machine's firmware and disks
+# write what QEMU does not. It then drafts and sends the profile with
+# hardware share draft and send, as the web console does; the server's
+# copy comes back to the machine, which compares it with the saved text
+# byte for byte, as it does the text that hardware share text gives. hardware
+# share list shows it, and hardware share delete takes it off the server
+# (ADR 0750). The authority and the keys are the test's own, and both
+# machines' clocks have to be right, as the certificate holds dates.
+#
+# A profile is of the whole machine, so every hardware share runs as root.
+# Over SSH there is no terminal for the preview's keys, so the test uses
+# the forms that print JSON. The boot test hardware-profile drives the
+# preview.
+about = "A profile of the lab machine is saved with hardware share and holds no serial number, MAC address or host name, is sent to the lab PC's staging server over HTTPS, which keeps it byte for byte, and is listed, read again and deleted (ADR 0750)"
+time = "10m"
+host_needs = ["python3", "openssl", "scp"]
+
+[[step]]
+host = "sh {here}/report-lab.sh serve {port:reports} {peer}"
+background = true
+ready = "report server ready"
+
+[[step]]
+host = "sh {here}/../services/copy-file.sh ca.pem {machine} {machine-port:22}"
+expect = "copied: ca.pem"
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/profile-lab.sh {machine} {machine-port:22}"
+expect = "copied: profile-lab.sh"
+[[step]]
+run = "sh -c 'cp /users/lab/ca.pem /system/settings/ssl/lab-reports-ca.pem && cat > /system/settings/report.toml && service reportd restart && sleep 2 && echo configured'"
+root = true
+input = """
+server = "https://{peer}:{port:reports}"
+ca = ["/system/settings/ssl/lab-reports-ca.pem"]
+"""
+expect = "configured"
+
+# The text, saved and sent nowhere, and what may not be in it.
+[[step]]
+run = "sh -c 'rm -f /tmp/lab-profile.json && hardware share --save /tmp/lab-profile.json'"
+root = true
+expect = "Nothing was sent."
+[[step]]
+run = "sh /users/lab/profile-lab.sh leaks /tmp/lab-profile.json"
+root = true
+expect = "none in the text"
+
+# Sent as it was drafted: the server has the bytes that were saved.
+[[step]]
+run = "sh /users/lab/profile-lab.sh send"
+root = true
+expect = "\"counted_from\":\""
+[[step]]
+host = "sh -c 'python3 -I {here}/report-server.py show-profile reports > got.json && echo read'"
+expect = "read"
+[[step]]
+host = "sh {here}/../services/copy-file.sh got.json {machine} {machine-port:22}"
+expect = "copied: got.json"
+[[step]]
+run = "sh -c 'cmp /users/lab/got.json /tmp/lab-profile.json && echo the server has the same bytes'"
+root = true
+expect = "the server has the same bytes"
+
+# It is listed, read again and deleted, and the server then has none.
+[[step]]
+run = "hardware share list"
+root = true
+expect = "Profiles sent"
+[[step]]
+run = "sh /users/lab/profile-lab.sh read /tmp/lab-profile.json"
+root = true
+expect = "the machine kept the same bytes"
+[[step]]
+run = "sh /users/lab/profile-lab.sh delete"
+root = true
+expect = "If it was counted, it leaves the totals with the next count."
+[[step]]
+host = "python3 -I {here}/report-server.py show-profile reports"
+exit = 1
+expect = "0 are"
+
+# The machine as it was.
+[[step]]
+run = "sh -c 'rm -f /system/settings/report.toml /system/settings/ssl/lab-reports-ca.pem /users/lab/ca.pem /users/lab/got.json /users/lab/profile-lab.sh /users/lab/draft.json /tmp/lab-profile.json && service reportd restart && echo cleaned'"
+root = true
+expect = "cleaned"

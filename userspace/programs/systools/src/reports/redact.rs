@@ -8,7 +8,7 @@
 //!
 //! | mark        | what it replaces                                          |
 //! |-------------|-----------------------------------------------------------|
-//! | `[user]`    | the name of a person's account, and the name in `/users/` |
+//! | `[user]`    | a person's name: the account's, the full one, and the one in `/users/` |
 //! | `[host]`    | the machine's name and the names in the hosts file        |
 //! | `[IPv4]`    | an IPv4 address, but loopback's and `0.0.0.0`             |
 //! | `[IPv6]`    | an IPv6 address, but `::1` and `::`                       |
@@ -31,10 +31,15 @@
 
 use std::cmp::Reverse;
 use std::fs;
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
+use radix_abi::errors::Kernel;
+use radix_smbios::{Entry, Ids, Table, kind};
+
 use super::protocol::CutBy;
+use crate::hwinfo::Tables;
 use crate::{diskhealth, hwinfo, lsusb};
 
 const USER: &str = "[user]";
@@ -93,7 +98,7 @@ const PLACEHOLDERS: [&str; 12] = [
 /// The names a text is cut by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lists {
-    /// The names of the people's accounts.
+    /// The people's names: their accounts' and their full ones.
     pub users: Vec<String>,
     /// The machine's names.
     pub hosts: Vec<String>,
@@ -103,6 +108,45 @@ pub struct Lists {
     pub serials: Vec<String>,
     /// The machine ID.
     pub machine: Option<String>,
+}
+
+impl Lists {
+    /// This machine's, and what of it could not be read.
+    fn gather() -> (Lists, Vec<&'static str>) {
+        let mut unread = Vec::new();
+        let mut text = |path: &str, what| match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound || path == accounts::PASSWD {
+                    unread.push(what);
+                }
+                String::new()
+            }
+        };
+        let users = person_names(&text(accounts::PASSWD, "the accounts"));
+        let hosts = host_names(&crate::util::hostname(), &text(HOSTS, "the hosts file"));
+        let machine = text(MACHINE_ID, "the machine ID");
+        let machine = machine.lines().next().map(|id| id.trim().to_string());
+        let lists = Lists {
+            users,
+            hosts,
+            wifi: wifi_names(),
+            serials: serial_numbers(&mut unread),
+            machine: machine.filter(|id| is_secret(id)),
+        };
+        (lists, unread)
+    }
+
+    /// Every name of this machine, for a check that lets nothing through
+    /// that it did not look for.
+    ///
+    /// # Errors
+    ///
+    /// What could not be read, in words.
+    pub fn complete() -> Result<Lists, String> {
+        let (lists, unread) = Lists::gather();
+        if unread.is_empty() { Ok(lists) } else { Err(unread.join(" and ")) }
+    }
 }
 
 /// A name to cut and the mark that replaces it, in lowercase ASCII for the
@@ -151,20 +195,12 @@ impl Redactor {
         Redactor { words }
     }
 
-    /// The redactor for this machine: the names of the people's accounts,
-    /// the machine's names, the Wi-Fi networks it knows, its serial
-    /// numbers and its machine ID. It reads files only root reads, so it
+    /// The redactor for this machine: the people's names, the machine's,
+    /// the Wi-Fi networks it knows, its serial numbers and its machine ID,
+    /// as far as they can be read. It reads files only root reads, so it
     /// runs in reportd.
     pub fn from_system() -> Redactor {
-        let passwd = fs::read_to_string(accounts::PASSWD).unwrap_or_default();
-        let hosts = fs::read_to_string(HOSTS).unwrap_or_default();
-        Redactor::new(Lists {
-            users: person_names(&passwd),
-            hosts: host_names(&crate::util::hostname(), &hosts),
-            wifi: wifi_names(),
-            serials: serial_numbers(),
-            machine: machine_id(),
-        })
+        Redactor::new(Lists::gather().0)
     }
 
     /// `text` with each piece that names someone replaced by its mark, and
@@ -477,13 +513,17 @@ fn homes(text: &str) -> Vec<Cut> {
     cuts
 }
 
-/// The names of the people's accounts in the passwd file `text`: those of
-/// persons, not root's or a service's, whose names are ordinary words.
+/// The names of the people with an account in the passwd file `text`, the
+/// account's and the full one: those of persons, not root's or a service's,
+/// whose names are ordinary words. What follows a comma in a full name is
+/// no name, but a room or a telephone number.
 fn person_names(passwd: &str) -> Vec<String> {
     accounts::users(passwd)
         .entries()
         .filter(|user| user.is_person())
-        .map(|user| user.name.clone())
+        .flat_map(|user| [&user.name, user.full_name.split(',').next().unwrap_or_default()])
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
         .collect()
 }
 
@@ -527,26 +567,33 @@ fn is_secret(value: &str) -> bool {
         && !PLACEHOLDERS.contains(&value.to_ascii_lowercase().as_str())
 }
 
-/// The serial numbers the machine has: the firmware's (SMBIOS) for the
-/// machine, its board and its chassis, and the serial numbers of its disks
-/// and USB devices.
-fn serial_numbers() -> Vec<String> {
-    let mut serials = Vec::new();
-    for field in [
-        "product_serial",
-        "board_serial",
-        "chassis_serial",
-        "product_uuid",
-        "board_asset_tag",
-        "chassis_asset_tag",
-    ] {
-        serials.extend(read_line(&Path::new(hwinfo::DMI).join(field)));
+/// The serial numbers the machine has: the firmware's (SMBIOS), and those
+/// of its disks and USB devices. The firmware's are in its tables alone,
+/// which take the platform capability reportd's service has: the kernel
+/// gives none of them in `/kernel/class/dmi/id`. What cannot be read goes
+/// into `unread`.
+fn serial_numbers(unread: &mut Vec<&'static str>) -> Vec<String> {
+    let mut serials = match hwinfo::read_tables() {
+        Ok(tables) => firmware_serials(&tables),
+        // Firmware without the tables has no serial number to tell.
+        Err(why) if why == Kernel::NotSupported.status(0) => Vec::new(),
+        Err(_) => {
+            unread.push("the firmware's tables");
+            Vec::new()
+        }
+    };
+    match diskhealth::disks() {
+        Ok(disks) => {
+            serials.extend(disks.iter().map(|disk| diskhealth::device_text(disk, "serial")));
+        }
+        Err(_) => unread.push("the disks"),
     }
-    for disk in diskhealth::disks().unwrap_or_default() {
-        serials.push(diskhealth::device_text(&disk, "serial"));
-    }
-    for device in fs::read_dir(lsusb::DEVICES).into_iter().flatten().flatten() {
-        serials.extend(read_line(&device.path().join("serial")));
+    match fs::read_dir(lsusb::DEVICES) {
+        Ok(devices) => serials.extend(
+            devices.flatten().filter_map(|device| read_line(&device.path().join("serial"))),
+        ),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => unread.push("the USB devices"),
     }
     serials.retain(|serial| is_secret(serial));
     serials.sort();
@@ -554,9 +601,34 @@ fn serial_numbers() -> Vec<String> {
     serials
 }
 
-/// The machine ID, if a program made one.
-fn machine_id() -> Option<String> {
-    read_line(Path::new(MACHINE_ID)).filter(|id| is_secret(id))
+/// Where SMBIOS keeps serial numbers and asset tags: the type of structure
+/// and the offsets of its strings. The machine, its boards, its chassis,
+/// its processors, its memory modules, a laptop's battery, and the power
+/// supplies.
+const SERIALS: [(u8, &[usize]); 7] = [
+    (kind::SYSTEM, &[0x07]),
+    (kind::BOARD, &[0x07, 0x08]),
+    (kind::CHASSIS, &[0x07, 0x08]),
+    (kind::PROCESSOR, &[0x20, 0x21]),
+    (kind::MEMORY_DEVICE, &[0x18, 0x19]),
+    (22, &[0x07]),
+    (39, &[0x08, 0x09]),
+];
+
+/// The serial numbers, the asset tags and the machine's UUID in the
+/// firmware's tables.
+fn firmware_serials(tables: &Tables) -> Vec<String> {
+    let Some(entry) = Entry::parse(&tables.entry) else { return Vec::new() };
+    let table = Table::new(&tables.structures, entry.count);
+    let uuid = Ids::read(&table, entry.version()).product_uuid.map(|uuid| uuid.to_string());
+    let mut serials: Vec<String> = uuid.into_iter().collect();
+    for (kind, offsets) in SERIALS {
+        for structure in table.of(kind) {
+            let texts = offsets.iter().filter_map(|&offset| structure.string(offset));
+            serials.extend(texts.map(|text| text.to_string().trim().to_string()));
+        }
+    }
+    serials
 }
 
 /// The first line of a file, trimmed, if it has one.
@@ -568,6 +640,7 @@ fn read_line(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hardware::show::tests::{entry, structure};
 
     fn names(users: &[&str], hosts: &[&str]) -> Redactor {
         let own = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect();
@@ -598,6 +671,14 @@ mod tests {
                 ("bob smith", "bob smith", 0),
                 ("café ann\u{e9}", "café ann\u{e9}", 0),
             ],
+        );
+    }
+
+    #[test]
+    fn a_full_name_is_cut_whole() {
+        check(
+            &names(&["alice", "Alice Liddell"], &[]),
+            &[("the PC of alice liddell", "the PC of [user]", 1), ("Liddell", "Liddell", 0)],
         );
     }
 
@@ -751,6 +832,51 @@ mod tests {
         );
     }
 
+    /// Every kind of part whose serial number or asset tag the firmware
+    /// tells, at the offsets of the SMBIOS specification 3.7, 7.2 to 7.40.
+    #[test]
+    fn the_firmwares_serial_numbers_and_asset_tags_are_found() {
+        let part = |kind: u8, length: usize, strings: &[(usize, &str)]| {
+            let mut fields = vec![0u8; length - 4];
+            for (number, (offset, _)) in (1u8..).zip(strings) {
+                fields[offset - 4] = number;
+            }
+            let texts: Vec<&str> = strings.iter().map(|(_, text)| *text).collect();
+            structure(kind, &fields, &texts)
+        };
+        let structures = [
+            part(1, 0x1b, &[(0x04, "Dell Inc."), (0x07, "MACHINE-1"), (0x19, "06B9")]),
+            part(2, 0x0f, &[(0x05, "0Y7WYT"), (0x07, "/BOARD-1/CN/"), (0x08, "BOARD-TAG")]),
+            part(3, 0x15, &[(0x06, "A00"), (0x07, "CHASSIS-1"), (0x08, "OFFICE 12 ")]),
+            part(4, 0x2a, &[(0x10, "Intel(R) Core(TM)"), (0x20, "CPU-1"), (0x21, "CPU-TAG")]),
+            part(17, 0x28, &[(0x17, "Samsung"), (0x18, "DIMM-1"), (0x19, "DIMM-TAG")]),
+            part(17, 0x28, &[(0x18, "DIMM-2"), (0x1a, "M378A1K43BB2-CRC")]),
+            part(22, 0x1a, &[(0x05, "SMP"), (0x07, "BATTERY-1"), (0x08, "DELL 42JTY")]),
+            part(39, 0x16, &[(0x06, "PWR SPLY"), (0x08, "SUPPLY-1"), (0x09, "SUPPLY-TAG")]),
+            structure(127, &[], &[]),
+        ];
+        let found = firmware_serials(&Tables { entry: entry(), structures: structures.concat() });
+        assert_eq!(
+            found,
+            [
+                "MACHINE-1",
+                "/BOARD-1/CN/",
+                "BOARD-TAG",
+                "CHASSIS-1",
+                "OFFICE 12",
+                "CPU-1",
+                "CPU-TAG",
+                "DIMM-1",
+                "DIMM-TAG",
+                "DIMM-2",
+                "BATTERY-1",
+                "SUPPLY-1",
+                "SUPPLY-TAG",
+            ]
+        );
+        assert!(firmware_serials(&Tables { entry: vec![], structures: vec![] }).is_empty());
+    }
+
     #[test]
     fn serials_that_are_placeholders_or_unset_are_not_worth_cutting() {
         for value in [
@@ -776,9 +902,9 @@ mod tests {
     fn only_persons_accounts_are_named() {
         let passwd = "root:x:0:0:Administrator:/:/system/commands/nukesh\n\
                       web:x:300:300::/:/system/commands/false\n\
-                      alice:x:1000:1000:Alice Liddell:/users/alice:/system/commands/nukesh\n\
+                      alice:x:1000:1000:Alice Liddell, Room 2:/users/alice:/system/commands/nukesh\n\
                       bob:x:1001:1001::/users/bob:/system/commands/nukesh\n";
-        assert_eq!(person_names(passwd), ["alice", "bob"]);
+        assert_eq!(person_names(passwd), ["alice", "Alice Liddell", "bob"]);
     }
 
     #[test]

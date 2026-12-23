@@ -48,6 +48,7 @@ use super::controller::{Name, Path, RECOVERY_NS, RESET_US, Why, alloc, read_devi
 use super::hid::{HidPlan, MAX_HIDS};
 use super::shown::{self, RootHub, Shown};
 use super::{Kind, STARTS, Start};
+use crate::fs::disk;
 use crate::hid::{BoxedLayout, Feature, Port};
 use crate::sched;
 
@@ -99,6 +100,7 @@ struct Hub {
     /// The ports whose device could not be set up, a bit each.
     failed: u16,
     errors: u8,
+    descriptor: HubDescriptor,
 }
 
 /// What the thread keeps of a HID interface it reads.
@@ -152,7 +154,7 @@ pub fn run(index: usize) {
         super::looked();
         return;
     };
-    crate::fs::disk::set_driver(start.address, "radix-usbhc");
+    disk::set_driver(start.address, start.kind.driver());
     for port in 1..=controller.hcd.ports() {
         controller.port_changed(port, true);
     }
@@ -298,6 +300,7 @@ impl Legacy {
         let mut work = Vec::new_in(heap);
         if buffer.try_reserve_exact(BUFFER_SIZE).is_err() || work.try_reserve_exact(WORK).is_err() {
             error!("USB: out of memory for the controller at {}", start.address);
+            disk::set_failure(start.address, start.kind.driver(), &"out of memory");
             return None;
         }
         while buffer.push_within_capacity(0).is_ok() {}
@@ -306,6 +309,7 @@ impl Legacy {
             Ok(started) => started,
             Err(err) => {
                 warn!("USB: the controller at {} could not be started: {err}", start.address);
+                disk::set_failure(start.address, start.kind.driver(), &err);
                 return None;
             }
         };
@@ -459,7 +463,7 @@ impl Legacy {
         sched::sleep_ns(ADDRESS_NS);
         let target = Target { address, ..target };
         let result = self.configure(path, target, max, name);
-        let configured = match result {
+        let mut configured = match result {
             Ok(done) => done,
             Err(why) => {
                 name.clear();
@@ -468,6 +472,11 @@ impl Legacy {
                 return Err(why);
             }
         };
+        // A root port of these controllers does not say.
+        configured.1.removable = self
+            .devices
+            .iter()
+            .find_map(|d| super::hub::removable_behind(&d.hub.as_ref()?.descriptor, d.path, path));
         let (plan, shown) = &*configured;
         let heap = HEAP.with(Flags::MAY_SLEEP);
         let attached = Attached {
@@ -725,8 +734,8 @@ impl Legacy {
         };
         let pipe = self.listen(endpoint, report)?;
         let address = status.address;
-        self.devices[at].hub =
-            Some(Hub { ports, pipe, endpoint: address, report, failed: 0, errors: 0 });
+        let hub = Hub { ports, pipe, endpoint: address, report, failed: 0, errors: 0, descriptor };
+        self.devices[at].hub = Some(hub);
         for port in 1..=ports {
             self.queue(target.address, port);
         }

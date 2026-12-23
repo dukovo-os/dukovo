@@ -7,7 +7,9 @@
 //! `network show` says what each card has now and what network(5) says of
 //! it, as text or as JSON, which the web console's Networking page reads.
 //! `network set` changes a card's settings, at once or tried with an undo,
-//! and `network keep` and `network undo` end the trial. The command line is
+//! and `network keep` and `network undo` end the trial. `ports`, `bonds`
+//! and `optics` show the cards, bonds and modules, and `bond`, `vlan`,
+//! `mtu` and `lldp` change what network(5) says of them. The command line is
 //! a list of words and the options `--json` and `--try SECONDS`, which may
 //! come before the words or after them: [`parse`] reads it, and [`main`]
 //! gives the words to the command they name.
@@ -16,8 +18,12 @@
 //! kernel and netd hold, and read `/system/settings/network` for what
 //! netd was told.
 
+mod edit;
+pub mod link;
+mod sections;
 pub mod set;
 mod show;
+mod view;
 
 use crate::args::{Arg, Args};
 use crate::trial;
@@ -27,7 +33,14 @@ const USAGE: &str = "Usage: network [show] [CARD] [--json]\n       \
                      network set CARD dhcp [metered auto|yes|no] [--try SECONDS]\n       \
                      network set CARD fixed ADDRESS/PREFIX... [router ADDRESS] [dns ADDRESS...] \
                      [metered auto|yes|no] [--try SECONDS]\n       \
-                     network keep | undo\n  \
+                     network keep | undo\n       \
+                     network ports | bonds [--json]\n       \
+                     network optics [PORT] [--json]\n       \
+                     network bond add NAME PORT... | bond set NAME ... | bond remove NAME\n       \
+                     network vlan add PARENT NUMBER | vlan remove NAME\n       \
+                     network mtu CARD BYTES|default\n       \
+                     network lldp CARD yes|no\n       \
+                     network blink PORT [SECONDS|stop]\n  \
                      CARD           a card's name, or its MAC address\n  \
                      --json         the cards as JSON\n  \
                      --try SECONDS  try the change: Spark undoes it after SECONDS, 10 to 3600, \
@@ -67,22 +80,36 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         return Ok(0);
     };
     let words: Vec<&str> = command.words.iter().map(String::as_str).collect();
-    let changes = matches!(words.first(), Some(&("set" | "keep" | "undo")));
-    if command.json && changes {
-        return Err(usage(format!("{USAGE}\n--json goes with show")));
+    let verb = words.first().copied().unwrap_or_default();
+    let changes = matches!(verb, "set" | "keep" | "undo" | "bond" | "vlan" | "mtu");
+    if command.json && (changes || matches!(verb, "lldp" | "blink")) {
+        return Err(usage(format!("{USAGE}\n--json goes with show, ports, bonds and optics")));
     }
-    if command.seconds.is_some() && words.first() != Some(&"set") {
-        return Err(usage(format!("{USAGE}\n--try goes with set")));
+    if command.seconds.is_some() && !matches!(verb, "set" | "bond" | "vlan" | "mtu") {
+        return Err(usage(format!("{USAGE}\n--try goes with set, bond, vlan and mtu")));
     }
     // A word that names no command is a card's name, so each command goes
     // above the arm of the card.
     match words.as_slice() {
         ["set", rest @ ..] => set::run(rest, command.seconds),
         [verb @ ("keep" | "undo")] => set::end(verb),
+        ["bond" | "vlan" | "mtu" | "lldp", ..] => edit::run(&words, command.seconds),
+        ["blink", rest @ ..] => edit::blink(rest),
+        ["ports"] => view::print(&view::ports(&read()?), command.json, view::Ports::text),
+        ["bonds"] => view::print(&view::bonds(&read()?), command.json, view::Bonds::text),
+        ["optics", rest @ ..] if rest.len() <= 1 => {
+            let optics = view::optics(&read()?, rest.first().copied())?;
+            view::print(&optics, command.json, view::Optics::text)
+        }
         [] | ["show"] => show::run(None, command.json),
         ["show", card] | [card] => show::run(Some(card), command.json),
         _ => Err(usage(format!("{USAGE}\nno such command: {}", words.join(" ")))),
     }
+}
+
+/// The machine as the commands that show it read it.
+fn read() -> Result<view::Machine, Fail> {
+    view::Machine::read(&view::Sources::system())
 }
 
 #[cfg(test)]

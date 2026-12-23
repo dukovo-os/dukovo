@@ -17,7 +17,7 @@ use smoltcp::wire::{IpAddress, IpEndpoint};
 
 use crate::ipv6::{Address, Settings};
 use crate::tests::{End, ends, memory, udp_memory};
-use crate::{FULL_NS, Ipv4Address, Ipv4Cidr, Link, STUCK_NS, Stack};
+use crate::{FULL_NS, Ipv4Address, Ipv4Cidr, Link, STUCK_NS, Stack, Taken};
 
 const MS: u64 = 1_000_000;
 
@@ -32,7 +32,7 @@ impl Link for Full {
         self.end.mac()
     }
 
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         self.end.receive(frame)
     }
 

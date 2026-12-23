@@ -339,7 +339,9 @@ cannot check the tags, needs *--unchecked*.
 	the card of this machine whose MAC address is _new_, which then
 	has its addresses; *--card* _old_*=automatic* takes the section's
 	*address*, *router*, *dns* and *dhcp* lines out, so that its card
-	asks DHCP. Every other line of the file stays as it was.
+	asks DHCP. For a port of a bond, _new_ takes its place in the
+	bond's *ports* and *primary* lines, or with *automatic* it is taken
+	out of them. Every other line of the file stays as it was.
 
 	With *--plan --json*, nothing is received: it prints, as JSON, what
 	the restore would bring across and how this machine differs. Its
@@ -349,8 +351,9 @@ cannot check the tags, needs *--unchecked*.
 	and *version*; *places*, each *path*, *folder* and *bytes*;
 	*needed*, the bytes of the root's places, *free*, the bytes free on
 	the root, and *fits*; *hardware*, *then* and *now*; *cards*, each
-	old card with addresses of its own (*old*, with its *name*, *mac*,
-	*addresses* and *router*), the card of this machine it goes to
+	old card with addresses of its own or in a bond (*old*, with its
+	*name*, *mac*, *addresses* and *router*, those of its *bond* if it
+	was a port of one), the card of this machine it goes to
 	(*new*), and its *choice*, *fixed* or *automatic*; and
 	*firewall_on_missing*, the *firewall*(8) rules that name a card of
 	the old machine that this one lacks. What a record of format 1 does

@@ -1031,6 +1031,7 @@ fn the_progress_follows_the_log_to_the_end() {
         "100%",
         "✓  Saving the answers",
         "Remove the install stick, then restart.",
+        "with \"hardware share\".",
         "< Restart >",
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");

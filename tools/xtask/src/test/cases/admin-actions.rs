@@ -28,6 +28,8 @@
 //! admin-accounts makes it. apps.sheet, which names an app that no catalog
 //! of the guest lists, is APP-101, or APP-103 when the guest can read none:
 //! admin-updates reads the sheet of an app of a catalog it adds.
+//! The reads of hardware profiles run as the person, and reportd answers an
+//! administrator alone: they are ADM-123 for bob.
 //! websites.check and websites.plan are answered 200 here, though the guest
 //! has no nginx and the example's owner is no account: their commands end
 //! with status 1 and print the JSON that says why, which is an answer
@@ -101,7 +103,7 @@ const ROUTE: &str = "admin-actions";
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-actions",
-    about: "Each action of the web console is called through its route and typed as its shown command, and both do the same: the list of GET /api/1/actions is the one admin actions --json prints; a read is 200 for bob and alice, or the machine's own refusal for one that names what this guest has not (snapshots.browse, backups.show, move.plan, accounts.show, accounts.rules, apps.sheet); a change or a read an administrator runs ADM-122 for bob and ADM-106 for alice locked, by POST for a change and for a read that takes or answers with a secret; console.export, which a person runs with their own rights, copies the settings for bob and for alice locked and changes nothing the second time; a name in an address that is none ADM-125 with its field; a token made with admin token add reads and changes within its scopes, is ADM-124 outside them, ADM-108 with a cookie and ADM-115 once removed; POST /api/1/show and admin show give the command that, typed in alice's elevated pane, prints what a read's route answers and leaves the example service as the route's change did; the undo of examples.undo puts a change back; console.reach changes admin.toml keeping its comments, has admind read it again, and puts back the same by its undo and by its shown command, and refuses a word that is no reach with ADM-125 and the field reach; admind's log has a line for each change and none for a read that worked; each change's answer says changed, which is true for a restart and a renewal, which compare nothing, and false for the second run of each change whose compares is true, from the state the first left, with changed nothing at the end of its log line; certificate.renew makes the machine's certificate anew, which the console then serves, with its fingerprint in the issue file (ADR 0514)",
+    about: "Each action of the web console is called through its route and typed as its shown command, and both do the same: the list of GET /api/1/actions is the one admin actions --json prints; a read is 200 for bob and alice, or the machine's own refusal for one that names what this guest has not (snapshots.browse, backups.show, move.plan, accounts.show, accounts.rules, apps.sheet), and the hardware profiles' reads are ADM-123 for bob, whom reportd refuses; a change or a read an administrator runs ADM-122 for bob and ADM-106 for alice locked, by POST for a change and for a read that takes or answers with a secret; console.export, which a person runs with their own rights, copies the settings for bob and for alice locked and changes nothing the second time; a name in an address that is none ADM-125 with its field; a token made with admin token add reads and changes within its scopes, is ADM-124 outside them, ADM-108 with a cookie and ADM-115 once removed; POST /api/1/show and admin show give the command that, typed in alice's elevated pane, prints what a read's route answers and leaves the example service as the route's change did; the undo of examples.undo puts a change back; console.reach changes admin.toml keeping its comments, has admind read it again, and puts back the same by its undo and by its shown command, and refuses a word that is no reach with ADM-125 and the field reach; admind's log has a line for each change and none for a read that worked; each change's answer says changed, which is true for a restart and a renewal, which compare nothing, and false for the second run of each change whose compares is true, from the state the first left, with changed nothing at the end of its log line; certificate.renew makes the machine's certificate anew, which the console then serves, with its fingerprint in the issue file (ADR 0514)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -591,6 +593,11 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   drafts a report and cuts from it.
 /// - `storage.raid-levels` and `storage.raid-tests` ask controller 0, and
 ///   this guest has no RAID controller: ADM-123, 422.
+/// - `hardware.profile-change` asks for another choice of the draft its
+///   example names, which reportd never made: RPT-101, 422.
+///   `hardware.profile-text` reads a profile that was never sent: hardware
+///   share text ends with reportd's words, ADM-123, 422. The boot test
+///   hardware-profile sends a profile and reads it.
 /// - `updates.slots` reads the slots of an installed system, which this
 ///   guest, started from a USB stick, has none of: sysupdate ends with its
 ///   own words, ADM-123, 422. `admin-updates` reads them on an installed
@@ -622,7 +629,8 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "accounts.screens" => &[(422, "ADM-123")],
         "apps.show" | "updates.slots" => &[(422, "ADM-123")],
         "apps.sheet" => &[(422, "APP-101"), (422, "APP-103")],
-        "reports.redact" => &[(422, "RPT-101")],
+        "reports.redact" | "hardware.profile-change" => &[(422, "RPT-101")],
+        "hardware.profile-text" => &[(422, "ADM-123")],
         "service.container" | "service.container-flaws" => &[(422, "CTR-103")],
         id if id.starts_with("containers.") || id.starts_with("containers-machine.") => {
             &[(422, "CTR-101")]
@@ -708,16 +716,17 @@ fn projection(id: &str, answer: &Value) -> Value {
         // programs do. Their shape holds.
         "account.show" | "accounts.last" | "accounts.show" | "firewall.dropped"
         | "firewall.status" | "lab.log" | "logs.read" | "logs.read-all" | "metrics.around"
-        | "network.connections" | "network.show" | "power.usage" | "reliability.alerts"
-        | "reliability.dumps" | "reliability.failed" | "reliability.start"
-        | "reliability.starts" | "service.status" | "service.timers" | "service.usage"
-        | "storage.health" | "storage.log" | "storage.show" | "storage.usage" => shape(answer),
+        | "network.bonds" | "network.connections" | "network.optics" | "network.ports"
+        | "network.show" | "power.usage" | "reliability.alerts" | "reliability.dumps"
+        | "reliability.failed" | "reliability.start" | "reliability.starts" | "service.status"
+        | "service.timers" | "service.usage" | "storage.health" | "storage.log" | "storage.show"
+        | "storage.usage" => shape(answer),
         // A catalog the guest cannot read is said with the words of why
         // each time it is tried, which are not always the same ones.
         "apps.search" => shape(answer),
         // Each call keeps a draft of its own: its name is new each time,
         // and the text, its hash and its parts are the same.
-        "reports.draft" => {
+        "reports.draft" | "hardware.profile-draft" => {
             let mut draft = answer.clone();
             if let Value::Object(fields) = &mut draft {
                 fields.remove("draft");
@@ -820,8 +829,18 @@ fn who_may(test: &mut Test) -> Result<(), String> {
     problems.end("who may")
 }
 
+/// The reads that run as the person and answer an administrator alone:
+/// reportd knows who asks, and refuses bob (ADR 0750).
+const REFUSED_BY_REPORTD: [&str; 4] = [
+    "hardware.profiles",
+    "hardware.profile-draft",
+    "hardware.profile-change",
+    "hardware.profile-text",
+];
+
 /// One action, asked by bob and by alice, locked: a read the person runs
-/// is answered to both, and a change or an administrator's read refused.
+/// is answered to both, but for [`REFUSED_BY_REPORTD`], and a change or an
+/// administrator's read refused.
 /// A change the person makes with their own rights is answered to both
 /// too: [`own_changes`] runs those whose route this test calls, and the
 /// boot test of its route the others.
@@ -833,7 +852,11 @@ fn who_may_ask(test: &mut Test, action: &Action) -> Result<(), String> {
     if !action.changes && !action.admin {
         for who in [Who::Bob, Who::Alice] {
             let reply = test.run(who, action, &action.args)?;
-            read_answer(reply, id, who.name())?;
+            if matches!(who, Who::Bob) && REFUSED_BY_REPORTD.contains(&id.as_str()) {
+                reply.refused(&format!("{id} read by bob"), 422, "ADM-123")?;
+            } else {
+                read_answer(reply, id, who.name())?;
+            }
         }
         return Ok(());
     }

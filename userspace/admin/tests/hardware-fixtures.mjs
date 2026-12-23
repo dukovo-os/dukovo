@@ -201,23 +201,23 @@ export const diskHealth = (disk = 'sda', more = {}) => plain({
 });
 
 const device = (name, group, more = {}) => ({
-  name, group, names: [], ids: '8086:1533', driver: 'igb', driver_told: true, state: 'working', where: 'PCI 0000:03:00.0', hidden: false, ...more,
+  name, group, system: [], ids: '8086:1533', driver: 'igb', driver_told: true, state: 'working', where: 'PCI 0000:03:00.0', hidden: false, ...more,
 });
 
 /** `hardware devices --json`: two network cards (one with no cable), a controller, a USB disk and a serial adapter, a screen, a card the system cannot tell the driver of, one with no driver, and two bridges that work. */
 export const devices = () => plain({
   format: 1,
   devices: [
-    device('Intel I219-LM', 'network', { names: ['net0'], ids: '8086:15b8', driver: 'e1000e', where: 'PCI 0000:00:1f.6' }),
-    device('Intel I210', 'network', { names: ['net1'], state: 'no-link' }),
-    device('Intel Q170 SATA controller', 'storage', { names: ['sda', 'sdb'], ids: '8086:a102', driver: 'ahci', where: 'PCI 0000:00:17.0' }),
-    device('Seagate Expansion', 'storage', { names: ['sdc'], ids: '0bc2:2312', driver: 'usb-storage', where: 'USB 2-1' }),
+    device('Intel I219-LM', 'network', { system: ['net0'], ids: '8086:15b8', driver: 'e1000e', where: 'PCI 0000:00:1f.6' }),
+    device('Intel I210', 'network', { system: ['net1'], state: 'no-link' }),
+    device('Intel Q170 SATA controller', 'storage', { system: ['sda', 'sdb'], ids: '8086:a102', driver: 'ahci', where: 'PCI 0000:00:17.0' }),
+    device('Seagate Expansion', 'storage', { system: ['sdc'], ids: '0bc2:2312', driver: 'usb-storage', where: 'USB 2-1' }),
     device('FTDI FT232R serial adapter', 'usb', { ids: '0403:6001', driver: 'ftdi_sio', where: 'USB 1-2' }),
     device('Intel HD Graphics 530', 'display', { ids: '8086:1912', driver: 'efifb', where: 'PCI 0000:00:02.0' }),
-    device('Intel Management Engine interface', 'other', { ids: '8086:a13a', driver: null, state: null, where: 'PCI 0000:00:16.0' }),
+    device('Intel Management Engine interface', 'other', { ids: '8086:a13a', driver: null, state: 'no-driver', where: 'PCI 0000:00:16.0' }),
     device('Unknown device', 'other', { ids: '1234:5678', driver: null, driver_told: false, state: null, where: 'PCI 0000:04:00.0' }),
     device('Intel PCI bridge', 'other', { ids: '8086:a110', hidden: true, driver: 'pcieport', where: 'PCI 0000:00:1c.0' }),
-    device('Intel host bridge', 'other', { ids: '8086:1910', hidden: true, driver: null, where: 'PCI 0000:00:00.0' }),
+    device('Intel host bridge', 'other', { ids: '8086:1910', hidden: true, driver: null, state: null, where: 'PCI 0000:00:00.0' }),
   ],
 });
 
@@ -448,3 +448,39 @@ export const powerUsage = (more = {}) => plain({
   ],
   ...more,
 });
+
+/** What `hardware.profiles` answers: by default a machine that shared nothing and has no reason to ask. */
+export const profiles = (more = {}) => ({
+  enabled: true, server: 'reports.dukovo.org', version: '1.0.0-alpha.3', offer: null, sent: [], waiting: [], ...more,
+});
+
+const part = (number, group, name, more = {}) => ({
+  number, group, name, class: null, count: 1, id: null, driver: null, state: null, error: null, included: true, problems: false, ...more,
+});
+
+/** The parts of the drafts: two devices, one plugged in, a disk and a monitor. */
+export const PARTS = [
+  part(1, 'device', 'Intel Corporation Ethernet Connection (2) I219-LM', { class: 'Ethernet controller', id: '8086:15b7', driver: 'e1000e', state: 'working' }),
+  part(2, 'device', 'Intel Corporation Wireless 8260', { class: 'Network controller', id: '8086:24f3', state: 'no-driver', count: 2 }),
+  part(3, 'plugged-in', 'Logitech Unifying Receiver', { class: 'Input device', id: '046d:c52b', driver: 'usbhid', state: 'failed', error: 'timed out' }),
+  part(4, 'disk', 'Samsung SSD 970 EVO 500GB'),
+  part(5, 'monitor', 'DELL U2719D'),
+];
+
+/**
+ * A draft as `hardware.profile-draft` answers it, with `choice` (the
+ * arguments of a change) made of the parts, and a text and hash that say
+ * which.
+ */
+export function drafted(choice = {}, more = {}) {
+  const numbers = (list) => new Set((list ?? '').split(',').filter(Boolean).map(Number));
+  const out = numbers(choice.leave_out);
+  const marked = numbers(choice.problems);
+  const parts = PARTS.map((one) => ({ ...one, included: !out.has(one.number), problems: !out.has(one.number) && marked.has(one.number) }));
+  const key = `${[...out].join('.')}-${[...marked].join('.')}`;
+  return {
+    draft: 'a'.repeat(32), sha256: (`${key}`.replace(/\D/g, (c) => (c === '-' ? 'e' : 'f')) + '0'.repeat(64)).slice(0, 64), server: 'reports.dukovo.org',
+    text: `{\n  "format": "dukovo-hardware-profile 1",\n  "choice": "${key}"\n}\n`,
+    parts, matched: [], health: 0, past_limits: 0, ...more,
+  };
+}

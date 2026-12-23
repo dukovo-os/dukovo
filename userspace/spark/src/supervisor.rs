@@ -348,14 +348,18 @@ fn grant_network(network: Option<u32>, spec: &Spec, child: u32) -> Result<(), St
 }
 
 /// Gives `child` the platform capability in SLOT_PLATFORM if `spec` asks
-/// for admin.hardware, with the read and control rights, and the copy and
+/// for admin.hardware, with the read and control rights, or for
+/// admin.hardware-read, with the read right alone; and the copy and
 /// transfer rights so that it lasts through `fork` (ADR 0208).
 fn grant_platform(platform: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
-    if !spec.hardware {
+    if !spec.hardware && !spec.hardware_read {
         return Ok(());
     }
     let platform = platform.ok_or("Spark has no platform capability to give")?;
-    let rights = Rights::READ.union(Rights::CONTROL).union(Rights::COPY).union(Rights::TRANSFER);
+    let mut rights = Rights::READ.union(Rights::COPY).union(Rights::TRANSFER);
+    if spec.hardware {
+        rights = rights.union(Rights::CONTROL);
+    }
     process::share(&SYS, child, platform, SLOT_PLATFORM, rights, 0)
         .map_err(|status| format!("giving it the platform failed: {:#x}", status.0))
 }

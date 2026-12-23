@@ -15,22 +15,30 @@
 //! not have the heap make and zero 128 KiB for each (ADR 0185). What a
 //! closed socket left in a buffer stays out of reach: smoltcp reads only
 //! the bytes written to a buffer since it was lent.
+//!
+//! A connection that goes faster than its buffers let it gets longer ones
+//! ([`grow_tcp`]), up to an eighth of memory for all of them, and gives
+//! them back when it is quiet ([`shorten_tcp`], ADR 0679).
 
 use alloc::vec::Vec;
 use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use radix_klog::warn;
-use radix_mm::Kmalloc;
 use radix_mm::lease::{self, Lease};
+use radix_mm::{FRAMES, Kmalloc, PAGE_SIZE};
 use radix_net::smoltcp::iface::SocketHandle;
+use radix_net::smoltcp::socket::tcp;
 use radix_net::smoltcp::socket::{icmp, udp};
-use radix_net::{PingMemory, Stack, TcpMemory, UdpMemory};
+use radix_net::smoltcp::time::{Duration, Instant};
+use radix_net::{BUFFERS_MOST, Buffer, PingMemory, Stack, TcpMemory, UdpMemory};
 use radix_sync::Mutex;
 
-use super::{Card, kmalloc, values};
+use super::{Card, StackLock, kmalloc, values};
 
-/// The bytes a TCP socket holds each way: the most it offers the other
-/// end, and the most it sends before an answer.
+/// The bytes a TCP socket holds each way as it is made: the most it offers
+/// the other end, and the most it sends before an answer, until its
+/// connection shows that it goes faster than that ([`grow_tcp`]).
 pub const TCP_BUFFER: usize = 65_536;
 /// The bytes of datagrams a UDP socket holds each way: the longest the
 /// loopback interface carries fits, 65,507 bytes, as on Linux.
@@ -45,12 +53,11 @@ pub const UDP_RECEIVE_DATAGRAMS: usize = UDP_BUFFER / 256;
 /// nothing.
 pub const UDP_SEND_DATAGRAMS: usize = 16;
 
-/// The bytes of messages a ping socket holds each way on an interface,
-/// and how many: the longest it sends is a quarter of them, an echo
-/// request of 4,096 bytes with its header (ADR 0336).
-pub const PING_BUFFER: usize = 16_384;
+/// The bytes of messages a ping socket holds each way on an interface: as a
+/// UDP socket's, the longest the loopback interface carries fits.
+pub const PING_BUFFER: usize = UDP_BUFFER;
+/// How many messages a ping socket holds each way on an interface.
 pub const PING_MESSAGES: usize = 16;
-pub const PING_MAX: usize = PING_BUFFER / 4;
 
 /// How many buffers of [`TCP_BUFFER`] bytes are kept once their sockets
 /// closed: 32 sockets' worth, 4 MiB. A server's connections end in
@@ -71,10 +78,11 @@ fn buffer() -> Option<Vec<u8, Kmalloc>> {
     spare.or_else(|| radix_mm::bytes::zeroed(TCP_BUFFER, kmalloc()).ok())
 }
 
-/// Keeps `buffer`, which a socket that closed gave back, if there is room
-/// among the spares; else it goes back to the heap.
+/// Keeps `buffer`, which a socket gave back, if there is room among the
+/// spares; else, or if it is a longer one, it goes back to the heap.
 fn keep(buffer: Vec<u8, Kmalloc>) {
     if buffer.len() != TCP_BUFFER {
+        LONG.fetch_sub(buffer.len(), Ordering::Relaxed);
         return;
     }
     let mut spare = SPARE.lock();
@@ -85,6 +93,33 @@ fn keep(buffer: Vec<u8, Kmalloc>) {
     // Freed without the lock.
     drop(spare);
     drop(buffer);
+}
+
+/// The bytes of all TCP buffers longer than [`TCP_BUFFER`].
+static LONG: AtomicUsize = AtomicUsize::new(0);
+
+/// The most bytes the longer buffers may take, so that a server's many
+/// connections leave memory for all else: an eighth of the machine's.
+fn long_most() -> usize {
+    FRAMES.managed_pages() as usize * PAGE_SIZE / 8
+}
+
+/// Whether the longer buffers take half of what they may or more, so that
+/// quiet connections should give theirs back soon.
+pub fn is_long_scarce() -> bool {
+    LONG.load(Ordering::Relaxed) >= long_most() / 2
+}
+
+/// A buffer of `len` bytes, more than [`TCP_BUFFER`], counted among the
+/// longer ones, of which there are no more than `most` bytes then.
+fn long_buffer(len: usize, most: usize) -> Option<Vec<u8, Kmalloc>> {
+    if LONG.fetch_add(len, Ordering::Relaxed) + len <= most
+        && let Ok(buffer) = radix_mm::bytes::zeroed(len, kmalloc())
+    {
+        return Some(buffer);
+    }
+    LONG.fetch_sub(len, Ordering::Relaxed);
+    None
 }
 
 /// The leases of a TCP socket's memory.
@@ -132,8 +167,20 @@ pub fn lend_ping() -> Option<(PingLeases, PingMemory)> {
 
 /// Memory for a TCP socket, lent from the heap.
 pub fn lend_tcp() -> Option<(TcpLeases, TcpMemory)> {
-    let receive = buffer()?;
-    let Some(transmit) = buffer() else {
+    lend_tcp_for(0, 0)
+}
+
+/// Memory for a TCP socket, lent from the heap, that has room for `receive`
+/// bytes that came and `transmit` to send, however long the buffers of the
+/// others are: for a connection that goes on.
+pub fn lend_tcp_for(receive: usize, transmit: usize) -> Option<(TcpLeases, TcpMemory)> {
+    let buffer_for = |len: usize| match len {
+        0..=TCP_BUFFER => buffer(),
+        _ if len > BUFFERS_MOST => None,
+        _ => long_buffer(len.next_power_of_two(), usize::MAX),
+    };
+    let receive = buffer_for(receive)?;
+    let Some(transmit) = buffer_for(transmit) else {
         keep(receive);
         return None;
     };
@@ -260,6 +307,108 @@ impl TcpLeases {
             [take_back(self.receive, places.receive), take_back(self.transmit, places.transmit)]
         };
         ended.into_iter().all(|ended| ended)
+    }
+
+    fn of(&mut self, way: Buffer) -> &mut Lease<u8, Kmalloc> {
+        match way {
+            Buffer::Receive => &mut self.receive,
+            Buffer::Transmit => &mut self.transmit,
+        }
+    }
+
+    /// Whether a buffer of the socket is longer than it was made with.
+    pub fn is_long(&self) -> bool {
+        self.receive.len().max(self.transmit.len()) > TCP_BUFFER
+    }
+
+    /// The bytes the socket holds of what goes by `way`.
+    pub fn capacity(&self, way: Buffer) -> usize {
+        match way {
+            Buffer::Receive => self.receive.len(),
+            Buffer::Transmit => self.transmit.len(),
+        }
+    }
+}
+
+/// Has the TCP socket `handle` of `stack` hold what goes by `way` in
+/// `buffer`, in place of the memory lent through `leases`. Returns whether
+/// it does, and the buffer it had then, or else `buffer`, to give back
+/// without the stack's lock.
+#[allow(unsafe_code)]
+fn exchange(
+    stack: &mut Stack<Card>,
+    handle: SocketHandle,
+    leases: &mut TcpLeases,
+    way: Buffer,
+    buffer: Vec<u8, Kmalloc>,
+) -> (bool, Option<Vec<u8, Kmalloc>>) {
+    let (lease, memory) = lease::lend(buffer);
+    let (ended, place, taken) = match stack.exchange(handle, way, memory) {
+        Ok(had) => (core::mem::replace(leases.of(way), lease), ptr::from_mut(had), true),
+        Err(same) => (lease, ptr::from_mut(same), false),
+    };
+    // SAFETY: `place` is what came back as the return value of the stack's
+    // `exchange`: what the socket had, or what it did not take. It is a raw
+    // pointer since, and nothing else reaches the memory.
+    let back = unsafe { ended.take_back(place) }.ok();
+    if back.is_none() {
+        warn!("Net: a TCP socket's memory did not come back as its buffer changed");
+    }
+    (taken, back)
+}
+
+/// Has the TCP socket `handle` of the stack under `lock` hold twice as much
+/// of what goes by `way` as it does, in memory lent through `leases`: false
+/// if it has the most, or there is no memory for it (ADR 0679). The lock is
+/// held for one copy of what the socket holds, and not while the heap makes
+/// a buffer or frees one.
+pub fn grow_tcp(
+    lock: &StackLock,
+    handle: SocketHandle,
+    leases: &mut TcpLeases,
+    way: Buffer,
+) -> bool {
+    let twice = leases.capacity(way) * 2;
+    if twice > BUFFERS_MOST {
+        return false;
+    }
+    let Some(buffer) = long_buffer(twice, long_most()) else { return false };
+    let mut stack = lock.lock();
+    let (taken, back) = exchange(&mut stack, handle, leases, way, buffer);
+    drop(stack);
+    back.into_iter().for_each(keep);
+    taken
+}
+
+/// Has the TCP socket `handle` of the stack under `lock` give back the
+/// memory lent through `leases` that is longer than it was made with, if it
+/// holds nothing and nothing came for `quiet_ns` at `now_ns`. Waits for no
+/// lock: whoever holds one may wait for the memory this gives back.
+pub fn shorten_tcp(
+    lock: &StackLock,
+    handle: SocketHandle,
+    leases: &mut TcpLeases,
+    (now_ns, quiet_ns): (u64, u64),
+) {
+    let now = Instant::from_micros((now_ns / 1_000) as i64);
+    let quiet = lock.try_lock().is_some_and(|stack| {
+        stack
+            .socket::<tcp::Socket<'static>>(handle)
+            .is_some_and(|socket| socket.is_quiet(now, Duration::from_micros(quiet_ns / 1_000)))
+    });
+    if !quiet {
+        return;
+    }
+    for way in [Buffer::Receive, Buffer::Transmit] {
+        if leases.capacity(way) == TCP_BUFFER {
+            continue;
+        }
+        let Some(short) = buffer() else { return };
+        let back = match lock.try_lock() {
+            Some(mut stack) => exchange(&mut stack, handle, leases, way, short).1,
+            None => Some(short),
+        };
+        back.into_iter().for_each(keep);
     }
 }
 

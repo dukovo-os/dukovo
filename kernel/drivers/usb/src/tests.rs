@@ -312,6 +312,28 @@ fn a_hub_descriptor_says_its_ports() {
 }
 
 #[test]
+fn a_hub_descriptor_says_which_ports_devices_stay_on() {
+    let parse = |bytes: &[u8], usb3| hub::HubDescriptor::parse(bytes, usb3).unwrap();
+    // A USB 2 compound hub of eight ports whose own devices are on ports 1
+    // and 8: two bytes of DeviceRemovable, then PortPwrCtrlMask.
+    let compound = parse(&[11, 0x29, 8, 0x0d, 0x00, 50, 0, 0x02, 0x01, 0xff, 0xff], false);
+    assert_eq!(compound.removable(1), Some(false));
+    assert_eq!(compound.removable(2), Some(true));
+    assert_eq!(compound.removable(8), Some(false));
+    assert_eq!((compound.removable(0), compound.removable(9)), (None, None));
+    // A USB 3 hub of four ports, port 3's device soldered on.
+    let usb3 = parse(&[12, 0x2a, 4, 0x09, 0x00, 50, 0, 0, 0, 0, 0x08, 0x00], true);
+    assert_eq!(usb3.removable(3), Some(false));
+    assert_eq!(usb3.removable(4), Some(true));
+    // Descriptors cut short of the bitmap, or of its second byte, by what
+    // came or by their own length.
+    assert_eq!(parse(&[9, 0x29, 4, 0, 0, 1, 0], false).removable(1), None);
+    assert_eq!(parse(&[11, 0x29, 8, 0, 0, 1, 0, 0x02], false).removable(1), None);
+    assert_eq!(parse(&[7, 0x29, 4, 0, 0, 1, 0, 0x02, 0xff], false).removable(1), None);
+    assert_eq!(parse(&[12, 0x2a, 4, 0, 0, 1, 0, 0, 0, 0, 0x08], true).removable(3), None);
+}
+
+#[test]
 fn port_statuses_read_by_the_hubs_layout() {
     use hub::{PortStatus, feature};
     // A USB 2 hub's port: connected, enabled, powered, low speed; the

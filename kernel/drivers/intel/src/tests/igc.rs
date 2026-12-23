@@ -14,17 +14,26 @@ use radix_nic::{Error, Filtered, Nic, Receive};
 use super::igb::{
     CTRL_EXT, Card, DRV_LOAD, IVAR0, QUEUE_ENABLE, RXDCTL, SIZE, SW_FW_SYNC, TXDCTL, Variant, frame,
 };
-use super::{alloc, entry, macs, no_delay};
+use super::{entry, macs, with_resources};
 use crate::Card as Running;
 use crate::Interrupt;
 use crate::igc::{self, Mac};
 
-const I225: Variant =
-    Variant { icr: 0x1500, ims: 0x1508, imc: 0x150c, reset: 1 << 29, phy: 0, fast: true };
+const I225: Variant = Variant {
+    icr: 0x1500,
+    ims: 0x1508,
+    imc: 0x150c,
+    reset: 1 << 29,
+    phy: 0,
+    fast: true,
+    apart: false,
+};
 
 fn start(card: &Arc<Card>, interrupt: Interrupt) -> Result<Running, Error> {
     let regs = Mmio::fake(card.clone(), SIZE);
-    igc::start("I225-V", regs, interrupt, [0x02, 0, 0, 0, 0, 1], &mut alloc, &mut no_delay)
+    with_resources(&mut |_| false, |resources| {
+        igc::start("I225-V", regs, interrupt, [0x02, 0, 0, 0, 0, 1], resources)
+    })
 }
 
 #[test]

@@ -7,8 +7,9 @@
 //!   its IDs, class and revision in hexadecimal; `numa_node`; its PCIe
 //!   error files ([`crate::pcie`], ADR 0663); `label` and `index`, for an
 //!   onboard device the SMBIOS tables name (ADR 0666); and, since ADR 0668,
-//!   `driver`, a link to the driver that took it; the speed and width of
-//!   its PCIe link now and at most (`current_link_speed`,
+//!   `driver`, a link to the driver that took it, or `bind_error`, the
+//!   driver that knows it and why that could not set it up (ADR 0750); the
+//!   speed and width of its PCIe link now and at most (`current_link_speed`,
 //!   `current_link_width`, `max_link_speed`, `max_link_width`); and a
 //!   bridge's `secondary_bus_number` and `subordinate_bus_number`, the
 //!   first and last bus behind it;
@@ -39,7 +40,7 @@ use radix_vfs::{Error, Kind, NodeRef, Result, Text, mem, next_id};
 
 use super::setting::{setting, trigger};
 use super::value;
-use crate::fs::disk::{self, Kept, PciFunction};
+use crate::fs::disk::{self, Failure, Kept, PciFunction};
 use crate::pcie::{self, Class, Refusal, Slot};
 
 /// Adds `pci` to `bus`.
@@ -178,6 +179,8 @@ impl Listing for Devices {
             let mut target = TextBuf::<48>::new();
             let _ = write!(target, "../../drivers/{driver}");
             dir.add("driver", Link::make(next_id(), target.as_str())?)?;
+        } else if let Some(Failure { driver, why, .. }) = disk::failure(address) {
+            dir.add("bind_error", value(move |text| writeln!(text, "{driver}: {why}"))?)?;
         }
         add_error_files(&dir, address)?;
         if let Some((label, index)) = crate::dmi::onboard_at(address) {

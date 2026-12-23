@@ -29,6 +29,10 @@
 # memory test at the next restart, asked and taken back with the restart's
 # question read and cancelled (`GET /api/1/hardware/memtest`,
 # `POST /api/1/hardware/memtest/next-start`, `POST /api/1/hardware/memtest/cancel`).
+# Last, in Chromium, a hardware profile of the machine is read, sent to the
+# staging reports server on the lab PC, read again and deleted
+# (hardware-share.mjs; the boot test reports/hardware-profile holds what the
+# profile may not have).
 # The machine is never restarted: the test that restarts it for the memory is
 # hardware/memtest-start's. In Chromium it sleeps once, for a minute, and
 # wakes by itself.
@@ -55,13 +59,15 @@
 # hardware.power, hardware.screens, hardware.inputs, hardware.memtest,
 # hardware.memtest-cancel, hardware.memtest-status, hardware.bmc-sensors,
 # hardware.bmc-events, hardware.identify, hardware.processors,
-# hardware.memory. hardware.bmc-sensors, hardware.bmc-events and hardware.identify
-# are the BMC card's, which a machine with a BMC has: a lab machine in QEMU has
+# hardware.memory, hardware.profiles, hardware.profile-draft,
+# hardware.profile-change, hardware.profile-send, hardware.profile-text,
+# hardware.profile-delete. hardware.bmc-sensors, hardware.bmc-events and
+# hardware.identify are the BMC card's, which a machine with a BMC has: a lab machine in QEMU has
 # none, so the browser steps hold only that the card is not there, and the
 # card's drawing is held by the page's own tests (userspace/admin/tests).
-about = "The web console's Hardware page in each engine: This machine from hardware show and the slots once unlocked, Check the hardware run to its end and held to hardware last and hardware history, the temperatures and fans from hardware sensors, the disks' own tests, the devices from hardware devices held to lspci, the hardware errors card from hardware errors, the screens from hardware screens, the input devices from hardware inputs, the memory test asked for the next restart and taken back, Restart and Shut down asked and cancelled, a restart at a time and its Cancel, a shut down with the typed name taken back within its minute, the Power use card with the programs that use power and another profile chosen and put back, the Sleep card with its last sleep and its settings changed and put back, Sleep now asked and cancelled, a minute's sleep in Chromium, a reader, and the phone"
+about = "The web console's Hardware page in each engine: This machine from hardware show and the slots once unlocked, Check the hardware run to its end and held to hardware last and hardware history, the temperatures and fans from hardware sensors, the disks' own tests, the devices from hardware devices held to lspci, the hardware errors card from hardware errors, the screens from hardware screens, the input devices from hardware inputs, the memory test asked for the next restart and taken back, a hardware profile sent to a staging server and deleted, Restart and Shut down asked and cancelled, a restart at a time and its Cancel, a shut down with the typed name taken back within its minute, the Power use card with the programs that use power and another profile chosen and put back, the Sleep card with its last sleep and its settings changed and put back, Sleep now asked and cancelled, a minute's sleep in Chromium, a reader, and the phone"
 time = "30m"
-host_needs = ["curl"]
+host_needs = ["python3", "openssl", "scp", "curl"]
 
 [[step]]
 run = "sh -c 'echo lab-console-password | user add --admin wc-hw && echo lab-console-password | user add wc-hw-reader && user set --console --yes wc-hw-reader'"
@@ -216,6 +222,33 @@ expect = "1"
 run = "sh -c 'hardware memtest --status --json | grep -c \"asked.: *null\"'"
 root = true
 expect = "1"
+
+# A hardware profile, sent to the staging server that runs on the lab PC in
+# place of the project's own, which report.toml(5) names with its authority.
+# reportd reads its settings when it starts.
+[[step]]
+host = "sh {here}/../reports/report-lab.sh serve {port:reports} {peer}"
+background = true
+ready = "report server ready"
+[[step]]
+host = "sh {here}/../services/copy-file.sh ca.pem {machine} {machine-port:22}"
+expect = "copied: ca.pem"
+[[step]]
+run = "sh -c 'cp /users/lab/ca.pem /system/settings/ssl/lab-reports-ca.pem && cat > /system/settings/report.toml && service reportd restart && sleep 2 && echo configured'"
+root = true
+input = """
+server = "https://{peer}:{port:reports}"
+ca = ["/system/settings/ssl/lab-reports-ca.pem"]
+"""
+expect = "configured"
+[[step]]
+browser = "hardware-share.mjs"
+engines = ["chromium"]
+port = 9090
+[[step]]
+run = "sh -c 'rm -f /system/settings/report.toml /system/settings/ssl/lab-reports-ca.pem /users/lab/ca.pem && service reportd restart && echo cleaned'"
+root = true
+expect = "cleaned"
 
 # The machine as it was: no check kept, no memory test asked, nothing waiting, and the accounts gone.
 [[step]]
