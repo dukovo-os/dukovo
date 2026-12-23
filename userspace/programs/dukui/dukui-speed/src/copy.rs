@@ -14,7 +14,8 @@ const BYTES: usize = 256_000_000;
 /// something beside them.
 const TIMES: u32 = 8;
 
-/// The line `copy: N MB/s`.
+/// The line `copy: N MB/s`, and the time of one copy as the lab's `measure`
+/// step reads a benchmark's row.
 pub fn measure() -> String {
     // Filled with something, so that each page is the program's own before
     // the clock runs.
@@ -27,7 +28,16 @@ pub fn measure() -> String {
         black_box(&mut to);
         best = best.min(began.elapsed());
     }
-    format!("copy: {} MB/s", rate(BYTES, best))
+    report(best)
+}
+
+/// What a best copy in `best` is told as.
+fn report(best: Duration) -> String {
+    format!(
+        "copy: {} MB/s\nBENCH name=copy_256_mb ns={} iterations={TIMES}",
+        rate(BYTES, best),
+        best.as_nanos()
+    )
 }
 
 /// The speed, in millions of bytes a second, at which `bytes` were copied
@@ -40,6 +50,14 @@ fn rate(bytes: usize, took: Duration) -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_told_to_a_reader_and_to_the_lab() {
+        assert_eq!(
+            report(Duration::from_millis(16)),
+            "copy: 16000 MB/s\nBENCH name=copy_256_mb ns=16000000 iterations=8"
+        );
+    }
 
     #[test]
     fn a_rate_is_millions_of_bytes_a_second() {

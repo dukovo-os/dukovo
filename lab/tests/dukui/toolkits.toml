@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The apps of DukUI's speed rows as GTK 4, Qt 6 Widgets and Electron draw
+# them (`ob twins`, ADR 1050): the machine boots Linux with the same apps,
+# which play the same rows on the machine's own screen, and then Dukovo,
+# which says how fast the machine copies memory. The numbers of the other
+# toolkits are in the Linux boot's log, `linux-boot-<n>-twins.log`, and
+# DukUI's are in the log of dukui/speed: `ob bench --dukui --keep` takes
+# both. A report, as that test is. It is skipped where the lab has no kit of
+# the comparison, which `ob lab` makes once `ob twins` was run there, and by
+# name only, as the rows of three toolkits take an hour.
+about = "The same apps written with GTK 4, Qt 6 and Electron play DukUI's speed rows on Linux, on the machine's own screen; a report only, never a failure for being slow"
+time = "20m"
+kit = "twins"
+only_by_name = true
+fresh = true
+host_needs = ["scp", "ssh"]
+
+[[step]]
+run = "hardware screens --json"
+expect = '"plugged":true'
+or_skip = "needs a machine with a screen plugged in"
+[[step]]
+run = "rm -rf dukui-speed"
+[[step]]
+host = "sh {here}/../services/copy-program.sh dukui-speed {machine} {machine-port:22}"
+expect = "copied: dukui-speed"
+[[step]]
+run = "hardware show"
+[[step]]
+run = "hardware screens"
+[[step]]
+measure = "dukui-speed/dukui-speed copy"
+[[step]]
+run = "rm -rf dukui-speed"

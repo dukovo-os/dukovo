@@ -33,6 +33,8 @@ run = "hardware show"
 [[step]]
 run = "hardware screens"
 [[step]]
+run = "tune"
+[[step]]
 run = "dukui-speed/dukui-speed copy"
 expect = "copy: "
 

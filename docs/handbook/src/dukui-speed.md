@@ -124,6 +124,11 @@ answer, how many had none within 2 seconds, and how many came while a
 frame was still under way. A comparison with many in the last two says
 little.
 
+On a real machine the lab runs both: `./ob lab run dukui/speed --machine M`
+times DukUI's rows, and `./ob lab run dukui/toolkits --machine M` boots Linux
+on it with the other toolkits. That one takes an hour and runs by name only,
+and `./ob lab` makes its kit once `./ob twins` was run there.
+
 ## Adding a row
 
 A row is in `dukui-speed/src/rows/`: its name, what it is, and either

@@ -196,6 +196,23 @@ fn twin_options(cmdline: &str) -> Vec<&str> {
     options
 }
 
+/// Says how Linux sets the first CPU's clock, for whoever compares its times
+/// with another system's.
+fn describe_clock() {
+    let read = |file: &str| {
+        let path = format!("/sys/devices/system/cpu/cpu0/cpufreq/{file}");
+        std::fs::read_to_string(path).map_or_else(|_| "-".into(), |text| text.trim().to_owned())
+    };
+    println!(
+        "linux-bench: clock: driver {}, governor {}, preference {}, {} to {} kHz",
+        read("scaling_driver"),
+        read("scaling_governor"),
+        read("energy_performance_preference"),
+        read("cpuinfo_min_freq"),
+        read("cpuinfo_max_freq")
+    );
+}
+
 /// Runs the toolkit comparison to its end.
 pub fn twins() {
     mount_scratch();
@@ -206,6 +223,7 @@ pub fn twins() {
         std::thread::sleep(Duration::from_millis(50));
     }
     describe_cards();
+    describe_clock();
     make_runtime();
     let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let status = Command::new(TWIN_DRIVE)
