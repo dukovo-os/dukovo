@@ -35,6 +35,61 @@
       "products": [{ "@id": "pkg:generic/libxml2@2.15.4" }],
       "status": "fixed",
       "status_notes": "Commit 36ea881b made xmlOutputBufferCreateFilename close the encoding handler on failure, which htmlSaveFileFormat closed again; commit a530ff12 removed the second close three days later. Every release that holds the first holds the second, so no release has the flaw. In 2.15.4 xmlOutputBufferCreateFilename leaves the handler to its caller on failure (commit fcb7a777), and htmlSaveFileFormat closes it once. OSV's record names no fixed commit, so it matches every commit after the one that brought the flaw."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-47", "aliases": ["CVE-2026-103995"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0011 of the python3.12 port carries commit 2b773ede, with which http.client takes only digits as a Content-Length and only hexadecimal digits as a chunk's size. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-48", "aliases": ["CVE-2026-116566"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0012 of the python3.12 port carries commit e79b33bf, with which socket.getaddrinfo() refuses a null byte in a host or a port. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-49", "aliases": ["CVE-2026-107784"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The flaw is in what tarfile's filters make of a name with a Windows drive, such as C:foo. Python on Radix has POSIX paths, in which no name has a drive: os.path.join puts C:foo below the destination, as it does any other name."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-50", "aliases": ["CVE-2026-115559"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0013 of the python3.12 port carries commit 712ab1d4, with which IMAP4.starttls() drops the responses read before TLS. 3.12 has no read buffer of its own to empty as well: it reads through a file object, which starttls() makes anew. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-51", "aliases": ["CVE-2026-115791"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0014 of the python3.12 port carries commit 57d1e4ca, with which the commands of tarfile, zipfile and gzip no longer look for modules in the current folder. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-53", "aliases": ["CVE-2026-124249"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0006 of the python3.12 port carries commit c43d8adf, with which http.cookiejar asks the cookie policy before an expired cookie deletes a stored one. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-54", "aliases": ["CVE-2026-147483"] },
+      "products": [{ "@id": "pkg:generic/python@3.15.3" }],
+      "status": "fixed",
+      "status_notes": "Patch 0011 of the python port carries commit 095a8c22, with which http.client refuses a response whose Content-Length headers differ. No release of 3.15 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-55", "aliases": ["CVE-2026-16052"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0015 of the python3.12 port carries commit f35432b2, with which http.cookies refuses a semicolon in every attribute of a cookie but Comment, which is quoted. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-56", "aliases": ["CVE-2026-19552"] },
+      "products": [{ "@id": "pkg:generic/python@3.15.3" }],
+      "status": "fixed",
+      "status_notes": "Patch 0012 of the python port carries commit 5ae6ca4a, with which ssl.get_server_certificate(), given ca_certs, checks the name a certificate is for. No release of 3.15 holds it yet."
     }
   ]
 }

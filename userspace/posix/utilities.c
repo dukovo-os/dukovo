@@ -572,7 +572,7 @@ static void describing(void) {
 	RUN_WITH(5, "{", "", 0, "/bin/jq", ".");
 }
 
-// mandoc's tools on a page of their own, less's helpers, a terminal
+// mandoc's tools on a page of their own, less's helper, a terminal
 // description compiled, and the other names of grep and less.
 static void documents(void) {
 	STATUS(0, "/bin/mkdir", "-p", "/tmp/documents/man/man1");
@@ -585,9 +585,7 @@ static void documents(void) {
 	RUN_WITH(0, ".so /tmp/documents/man/man1/duke.1\n", "a page for the tools", 1, "/bin/soelim");
 	STATUS(0, "/bin/makewhatis", "/tmp/documents/man");
 	CONTAINS("duke(1) - a page for the tools", "/bin/whatis", "-M", "/tmp/documents/man", "duke");
-	OUTPUT("", "a b\n", "/bin/lessecho", "a", "b");
-	RUN_WITH(0, "#command\nQ quit\n", "", 1, "/bin/lesskey", "-o", "/tmp/documents/keys", "-");
-	STATUS(0, "/bin/test", "-s", "/tmp/documents/keys");
+	OUTPUT("", "a b\n", "/system/libraries/less/lessecho", "a", "b");
 	OUTPUT("duke|a test terminal,\n\tcols#80, lines#24,\n",
 			"duke|a test terminal,\n\tcols#80, lines#24,\n", "/bin/tee", "/tmp/documents/duke.ti");
 	STATUS(0, "/bin/tic", "-o", "/tmp/documents/terminfo", "/tmp/documents/duke.ti");
@@ -768,8 +766,9 @@ static void editing(void) {
 	STATUS(0, "/bin/rm", "-r", "/tmp/editing");
 }
 
-// The terminal tools at a terminal, and what tty says without one; and
-// zipcloak, which asks for its password there.
+// The terminal tools at a terminal, and what tty says without one; less,
+// with a key of a lesskey file; and zipcloak, which asks for its password
+// there.
 static void terminals(void) {
 	TYPE_AT("24 80", "", "/bin/stty", "size");
 	TYPE_AT("/devices/pts/", "", "/bin/tty");
@@ -779,6 +778,8 @@ static void terminals(void) {
 	TYPE_AT("\033c", "", "/bin/reset");
 	TYPE_AT("\033[2J", "", "/bin/clear");
 	STATUS(0, "/bin/mkdir", "-p", "/tmp/terminals");
+	OUTPUT("#command\nx quit\n", "#command\nx quit\n", "/bin/tee", "/tmp/terminals/keys");
+	TYPE_AT("(END)", "x", "/bin/less", "--lesskey-src=/tmp/terminals/keys", "/tmp/terminals/keys");
 	OUTPUT("secret\n", "secret\n", "/bin/tee", "/tmp/terminals/s");
 	STATUS(0, "/bin/sh", "-c", "cd /tmp/terminals && zip -q t.zip s");
 	// It asks twice, and throws away what was typed before each question,

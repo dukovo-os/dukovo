@@ -1,0 +1,52 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-License-Identifier: Python-2.0
+
+Commit 095a8c223edea836e093e11c96bbc324a8e73ad8 of CPython's 3.15
+branch, which fixes CVE-2026-147483. http.client takes the first of
+several Content-Length headers, so behind a proxy that takes another
+one, a response's body can pass for the next response. The patch refuses
+a response whose lengths differ, as RFC 9112 section 6.3 requires. The
+3.12 branch has the same flaw and holds no backport; with patch 0011 its
+code here is 3.15's, apart from line numbers.
+
+From: "Miss Islington (bot)" <31488909+miss-islington@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 06:23:23 -0800
+Subject: [3.15] gh-163335: Fail parsing an HTTP response with conflicting
+ Content-Lengths (GH-163346) (GH-163468)
+---
+ Lib/http/client.py | 22 ++++++++++++++--------
+ 1 file changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/Lib/http/client.py b/Lib/http/client.py
+index 798d117..e702bd0 100644
+--- a/Lib/http/client.py
++++ b/Lib/http/client.py
+@@ -385,14 +385,20 @@ class HTTPResponse(io.BufferedIOBase):
+         self.will_close = self._check_close()
+ 
+         # do we have a Content-Length?
+-        # NOTE: RFC 2616, S4.4, #3 says we ignore this if tr_enc is "chunked"
+-        self.length = None
+-        length = self.headers.get("content-length")
+-        if length is not None:
+-            # RFC 9112, section 5.1: optional whitespace (SP / HTAB) around
+-            # the field value is not part of the value.
+-            length = length.strip(' \t')
+-        if length and not self.chunked and _is_legal_content_length(length):
++        lengths_csv = ",".join(self.headers.get_all("content-length", ()))
++        # RFC 9112, section 5.1: optional whitespace (SP / HTAB) around
++        # the field value is not part of the value.
++        lengths = [v.strip(' \t') for v in lengths_csv.split(",")]
++        length = lengths.pop() if lengths else ""
++        if self.chunked:
++            # NOTE: RFC 2616, S4.4, #3 says we ignore this if tr_enc is "chunked"
++            self.length = None
++        elif not all(v == length for v in lengths):
++            # RFC 9112, section 6.3: An invalid Content-Length is an
++            # unrecoverable error unless it's a comma-separated list of all
++            # the same value.
++            raise HTTPException(f"got conflicting Content-Length values")
++        elif _is_legal_content_length(length):
+             self.length = int(length)
+         else:
+             self.length = None

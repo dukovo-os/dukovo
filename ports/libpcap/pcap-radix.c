@@ -693,7 +693,7 @@ int pcapint_platform_finddevs(pcap_if_list_t *devices, char *errbuf)
 		}
 		if_freenameindex(names);
 	}
-	if (pcap_add_any_dev(devices, errbuf) == NULL)
+	if (pcapint_add_any_dev(devices, errbuf) == NULL)
 		return -1;
 	return 0;
 }
