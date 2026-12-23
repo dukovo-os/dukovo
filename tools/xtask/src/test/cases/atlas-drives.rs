@@ -9,10 +9,9 @@
 //! alice is one.
 //!
 //! Two FAT sticks are in from the start, sdb and sdc, and Spark mounts
-//! them as root's, which all may read, as alice sees at console 1, where
-//! her shell then stays in a folder of sdc. Bob signs in at the screen:
-//! volumed mounts sdb again, as his, and leaves sdc, which her shell has
-//! open, as it was. A FAT, an exFAT and an NTFS stick plugged in after
+//! them as root's, which all may read, as alice sees at console 1, where a
+//! program of hers then holds sdc open. Bob signs in at the screen: volumed
+//! mounts sdb again, as his, and leaves sdc, which is in use, as it was. A FAT, an exFAT and an NTFS stick plugged in after
 //! that are mounted as his at once.
 //!
 //! At console 2 bob writes a file to each of his four and reads it back;
@@ -54,7 +53,7 @@ const DEVICES: &[&str] = &[
 
 pub const CASE: Case = Case {
     name: "atlas-drives",
-    about: "whose a USB drive is (ADR 1223): a FAT stick in from the start is root's until bob, a Standard account, signs in at the graphical sign-in, and is mounted again as his, but one that a shell has open is left as it was; a FAT, an exFAT and an NTFS stick plugged in then are his at once; he writes all four without an administrator, alice is refused what is on them and may write nothing there, eject unmounts them as before, and the host reads what he wrote",
+    about: "whose a USB drive is (ADR 1223): a FAT stick in from the start is root's until bob, a Standard account, signs in at the graphical sign-in, and is mounted again as his, but one that a program has open is left as it was; a FAT, an exFAT and an NTFS stick plugged in then are his at once; he writes all four without an administrator, alice is refused what is on them and may write nothing there, eject unmounts them as before, and the host reads what he wrote",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -198,19 +197,21 @@ fn drives(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 }
 
 /// Alice signs in at console 1, sees that the two sticks are root's, which
-/// all may read, and leaves her shell in sdc.
+/// all may read, and has a program hold sdc open: that a shell is in a
+/// folder keeps nothing in use, as its path is the shell's alone.
 fn alice_in_sdc(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["ctrl-alt-f1"])?;
     answer_prompt(vm, "Name:", "alice")?;
     answer_prompt(vm, "Password:", ALICE_PASSWORD)?;
     let look = "clear; cd /volumes/sdc; \
-                echo \"at start $(stat -c '%u %a' /volumes/sdb) and $(stat -c '%u %a' .)\"";
+                echo \"at start $(stat -c '%u %a' /volumes/sdb) and $(stat -c '%u %a' .)\"; \
+                sleep 100000 < . & sleep 1; kill -0 $! && echo it is held";
     answer_prompt(vm, "$", look)?;
-    vm.expect_screen(&["at start 0 755 and 0 755"])
+    vm.expect_screen(&["at start 0 755 and 0 755", "it is held"])
 }
 
-/// Bob signs in at the screen: sdb becomes his, and sdc, which alice's shell
-/// has open, does not.
+/// Bob signs in at the screen: sdb becomes his, and sdc, which alice's
+/// program has open, does not.
 fn bob_at_the_screen(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["alt-f7"])?;
     // What was typed stays on console 1's screen until the graphical
@@ -250,7 +251,7 @@ fn bob_writes(vm: &mut Vm) -> Result<(), String> {
 
 /// Alice, at console 1 and without elevate, is refused what bob wrote and a
 /// name that is not there with the same words, and a file of her own; the
-/// stick her shell is in is as it was.
+/// stick her program has open is as it was.
 fn alice_is_refused(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["alt-f1"])?;
     let look = "clear; for v in sdb PLUGFAT PLUGEXFAT PLUGNTFS; do \
