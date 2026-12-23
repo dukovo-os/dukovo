@@ -13,7 +13,7 @@
 # is built into `go tool pprof` with its svgpan script (BSD-3-Clause), and
 # lib/time/zoneinfo.zip is the time zone database, in the public domain.
 name = "go-radix"
-version = "1.27.4"
+version = "1.27.5"
 summary = "Go's compiler, tools and standard library, built for Dukovo"
 license = "BSD-3-Clause AND Apache-2.0 AND LicenseRef-tz-public-domain"
 homepage = "https://go.dev"
@@ -30,8 +30,8 @@ series = "1.27"
 
 [source]
 git = "https://github.com/golang/go.git"
-commit = "7b2881024c95a11ddb86663a616340aa3a88b67f"
-tag = "go1.27.4"
+commit = "f5502b774a978526436e7e00b1ddcdd37467d183"
+tag = "go1.27.5"
 
 [bundle]
 id = "dev.go.go"

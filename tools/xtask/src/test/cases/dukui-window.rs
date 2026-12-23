@@ -216,7 +216,7 @@ pub(super) fn make_disk_of(
 ) -> Result<(), String> {
     let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
     let target = ctx.target.join(TARGET);
-    userspace::forget_stale_std_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
+    userspace::forget_stale_programs_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain).map_err(|err| err.to_string())?;
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", FEATURE]);
     for package in packages {

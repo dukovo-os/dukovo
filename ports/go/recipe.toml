@@ -12,10 +12,10 @@
 # names, is used if it is the minimum or later; failing that, ob downloads
 # Go's own toolchain module, checks its size and SHA-256 and unpacks it
 # once into target/ports/sources. The pins are sum.golang.org's for
-# golang.org/toolchain@v0.0.1-go1.27.4.linux-amd64:
-# h1:8Tl0rBb7KdISSdPkZBjlpZxsUBb+004GI/SM2XbmSqI=
+# golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64:
+# h1:sPYjVmg/vHAi/rEghTfQ5CSKqd8QbAv6L5gH4KGPkms=
 name = "go"
-version = "1.27.4"
+version = "1.27.5"
 summary = "the Go toolchain, for programs in Go"
 license = "BSD-3-Clause"
 homepage = "https://go.dev"
@@ -26,12 +26,12 @@ series = "1.27"
 
 [source]
 git = "https://github.com/golang/go.git"
-commit = "7b2881024c95a11ddb86663a616340aa3a88b67f"
-tag = "go1.27.4"
+commit = "f5502b774a978526436e7e00b1ddcdd37467d183"
+tag = "go1.27.5"
 
 [bootstrap]
 minimum = "1.24.6"
-url = "https://proxy.golang.org/golang.org/toolchain/@v/v0.0.1-go1.27.4.linux-amd64.zip"
-sha256 = "7ecd542f86ccbbb5017de33ac529872bc48c71f4edb658d63a18d2206f482b9b"
-size = 75846323
-root = "golang.org/toolchain@v0.0.1-go1.27.4.linux-amd64"
+url = "https://proxy.golang.org/golang.org/toolchain/@v/v0.0.1-go1.27.5.linux-amd64.zip"
+sha256 = "4759eb3a2fe575e774414e1d470f4ba6306dabcd41721064d788ef09836a1476"
+size = 75939601
+root = "golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64"

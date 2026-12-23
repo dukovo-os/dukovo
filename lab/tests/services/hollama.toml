@@ -51,7 +51,7 @@ host = "curl -s -u anyone:lab-hollama-pass http://{machine}:{machine-port:4173}/
 expect = "<title>Hollama</title>"
 [[step]]
 host = "curl -s -u anyone:lab-hollama-pass http://{machine}:{machine-port:4173}/ollama/api/version"
-expect = "0.40.19"
+expect = "0.40.25"
 # Ollama itself answers on the machine alone.
 [[step]]
 host = "sh -c 'curl -s -m 5 http://{machine}:{machine-port:11434}/api/version || echo unreached'"

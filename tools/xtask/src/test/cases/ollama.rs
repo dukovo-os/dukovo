@@ -32,7 +32,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// Ollama's bundle file.
-const FILE: &str = "com.ollama.ollama-0.40.19.dkv";
+const FILE: &str = "com.ollama.ollama-0.40.25.dkv";
 
 /// The start of the name of the bundle file: the only bundle on the disk.
 pub(in crate::test) const BUNDLE_PREFIX: &str = "com.ollama.ollama-";
@@ -183,7 +183,7 @@ engine)
 	check removed ollama rm tiny
 	check gone sh -c '! ollama list | grep -q "^tiny"'
 	check models test "$(elevate stat -c '%U %a' "$models")" = "ollama 755"
-	check log logged 'Listening on 127.0.0.1:11434 (version 0.40.19)'
+	check log logged 'Listening on 127.0.0.1:11434 (version 0.40.25)'
 	;;
 esac
 echo "$1 $held of $checked"
@@ -214,15 +214,15 @@ fn ollama(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&[
         "ollama, as the account ollama, starting once an administrator enables it",
         // The line goes on past the screen's edge.
-        "installed com.ollama.ollama 0.40.19, for everyone",
+        "installed com.ollama.ollama 0.40.25, for everyone",
     ])?;
     vm.expect_anywhere("authd: made the account ollama (")?;
     answer_prompt(vm, "$", "clear; elevate service ollama enable; echo \"enable $?\"")?;
     vm.expect_screen(&["enable 0"])?;
-    vm.expect_anywhere("Listening on 127.0.0.1:11434 (version 0.40.19)")?;
+    vm.expect_anywhere("Listening on 127.0.0.1:11434 (version 0.40.25)")?;
     // ollama runs with the access of whoever runs it: its first run asks,
     // with a warning, then asks the server its version.
-    run_answering_until(vm, "clear; ollama --version", "ollama version is 0.40.19", 120)?;
+    run_answering_until(vm, "clear; ollama --version", "ollama version is 0.40.25", 120)?;
     unlock(vm)?;
     // The engine loads the model under emulation in a minute or two.
     run_step(vm, SCRIPT, "model", 8, 600)?;

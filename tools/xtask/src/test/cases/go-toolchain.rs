@@ -6,7 +6,7 @@
 //! and a second disk holds the `.dkv` file `ob ports` packed for Go, a
 //! module of userspace/go and two files for gofmt. Alice installs the
 //! bundle for herself, in her own applications folder; go asks, with a
-//! warning, whether it may run with her access, then says it is go1.27.4
+//! warning, whether it may run with her access, then says it is go1.27.5
 //! on radix/amd64, and its environment names the bundle as GOROOT with cgo
 //! off and no other toolchain taken. gofmt lists a file that is not
 //! formatted, rewrites it as the formatted file on the disk is, and then
@@ -28,7 +28,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// Go's bundle file.
-pub(in crate::test) const FILE: &str = "dev.go.go-1.27.4.dkv";
+pub(in crate::test) const FILE: &str = "dev.go.go-1.27.5.dkv";
 
 /// The start of the name of the bundle file on the disk: the only bundle it
 /// holds, and the one the disks of the other bundles leave out.
@@ -85,7 +85,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "go-toolchain",
-    about: "Go, the catalog's Go toolchain, runs: on a root grown to 3 GiB, installed for one person from its .dkv file, go asks whether it may run with her access and says it is go1.27.4 on radix/amd64, its environment has the bundle as GOROOT, cgo off and GOTOOLCHAIN local; gofmt lists a file that is not formatted, rewrites it as the formatted file is and then lists nothing; a module of a program with goroutines, JSON and a test is built, run, vetted and tested, and a second go build is served from the build cache and compiles nothing",
+    about: "Go, the catalog's Go toolchain, runs: on a root grown to 3 GiB, installed for one person from its .dkv file, go asks whether it may run with her access and says it is go1.27.5 on radix/amd64, its environment has the bundle as GOROOT, cgo off and GOTOOLCHAIN local; gofmt lists a file that is not formatted, rewrites it as the formatted file is and then lists nothing; a module of a program with goroutines, JSON and a test is built, run, vetted and tested, and a second go build is served from the build cache and compiles nothing",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -163,7 +163,7 @@ fn go_toolchain(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.type_text("a")?;
     // The shell's prompt is back when go has ended.
     answer_prompt_within(vm, "$", "clear; cat /tmp/version", FIRST_RUN_SECONDS)?;
-    vm.expect_screen(&["go version go1.27.4 radix/amd64"])?;
+    vm.expect_screen(&["go version go1.27.5 radix/amd64"])?;
 
     // The bundle is its own root, nothing downloads a toolchain, and C code
     // is not built, as the system has no C compiler.
