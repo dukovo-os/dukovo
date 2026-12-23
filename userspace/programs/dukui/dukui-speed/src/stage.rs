@@ -194,18 +194,19 @@ impl Stage {
         })
     }
 
-    /// Clicks at `place`, which is in `window`, and waits for the window to
-    /// have the keyboard. A window that opens long after what asked for it
-    /// does not take the keyboard by itself (windowd(1)).
+    /// Brings `window` in front of the window that has the keyboard, with
+    /// Alt+Tab as a person would, and waits until it has it. A window that
+    /// opens long after what asked for it does not take the keyboard by
+    /// itself, and may be under the one that has it (windowd(1)).
     ///
     /// # Errors
     ///
     /// When it does not get it in time.
-    pub fn bring_forward(&mut self, window: u32, place: Place) -> Result<(), String> {
-        self.click(Button::Left, place)?;
+    pub fn bring_forward(&mut self, window: u32) -> Result<(), String> {
+        self.press("Alt+Tab")?;
         let active = |said: &WindowsSaid| (said.active == window).then_some(());
         self.driver.wait_for(PATIENCE, active).map_err(|why| why.to_string())?.ok_or_else(|| {
-            format!("a click gave the window no keyboard in {PATIENCE:?}: {}", self.standing())
+            format!("Alt+Tab gave the window no keyboard in {PATIENCE:?}: {}", self.standing())
         })
     }
 

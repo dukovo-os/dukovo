@@ -16,9 +16,6 @@ const PROGRAM: Program = Program { file: "speed-notes", app_id: NOTES };
 /// The newest note, which the list shows first once the notes are read.
 const NEWEST: &str = "Note 1000000";
 
-/// What the window says where the open note would be, before one is open.
-const NONE_OPEN: &str = "Pick a note, or make a new one";
-
 /// How far two fingers scroll in a step, in logical pixels: a brisk scroll
 /// at 60 steps a second.
 const FINGERS: f64 = 24.0;
@@ -90,8 +87,7 @@ fn set_to_type(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     stage.press("Ctrl+Shift+N")?;
     let second = stage.new_window(PROGRAM, &[first])?;
     stage.find(second, "item", NEWEST)?;
-    let aside = stage.find(second, "label", NONE_OPEN)?;
-    stage.bring_forward(second, aside)?;
+    stage.bring_forward(second)?;
     stage.press("Ctrl+N")?;
     stage.wait_for_text_field()?;
     Ok(Box::new(|stage, number| {
