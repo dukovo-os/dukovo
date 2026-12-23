@@ -766,8 +766,8 @@ icon, the program's name, the title and a few lines of the text.
 - A banner never takes the keyboard from the window you type in.
 
 You see your own programs' notifications and the system's. Another
-person's programs cannot put words on your screens. `notifications`
-lists everything that was sent, whoever it was for.
+person's programs cannot put words on your screens, nor read what
+yours send. `notifications` lists yours and the system's.
 
 Where and for how long they show is yours to set:
 
