@@ -834,11 +834,17 @@ mod tests {
             self.put(&format!("net/{name}/operstate"), &format!("{state}\n"));
         }
 
+        /// A USB device, with the next number, as the kernel numbers them:
+        /// devices are listed by it, and a folder's entries have no order.
         fn usb_device(&self, name: &str, ids: (u16, u16), hub_ports: u8, product: &str) {
             let bus: u8 = name.split('-').next().unwrap().parse().unwrap();
+            let is_device =
+                |entry: &fs::DirEntry| !entry.file_name().to_string_lossy().contains(':');
+            let before = fs::read_dir(self.root.join("usb"))
+                .map_or(0, |entries| entries.flatten().filter(is_device).count());
             self.put(&format!("usb/{name}/idVendor"), &format!("{:04x}\n", ids.0));
             self.put(&format!("usb/{name}/idProduct"), &format!("{:04x}\n", ids.1));
-            self.put(&format!("usb/{name}/devnum"), &format!("{}\n", 2 + hub_ports));
+            self.put(&format!("usb/{name}/devnum"), &format!("{}\n", 2 + before));
             self.put(&format!("usb/{name}/busnum"), &format!("{bus}\n"));
             self.put(&format!("usb/{name}/maxchild"), &format!("{hub_ports}\n"));
             self.put(&format!("usb/{name}/speed"), "480\n");
