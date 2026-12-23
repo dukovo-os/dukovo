@@ -14,11 +14,15 @@
 //!
 //! When a column's width does not follow a drag, read `widget.rs`: the rows
 //! take their widths from the table's [`ColumnLayout`] when they lay out.
+//! When a column is missing or narrower than its layout says, read
+//! `fit.rs`.
 
 mod columns;
 mod copy;
+mod fit;
 mod head;
 mod header;
+mod menu;
 mod rows;
 mod shared;
 mod sorts;
@@ -57,10 +61,6 @@ use shared::{Shared, Sorting};
 use source::Rows;
 use widget::TableKind;
 
-/// The least width of a column that shares the room, until
-/// `.least_width` says another, in logical pixels.
-const LEAST_SHARED: f64 = 160.0;
-
 /// A method that describes one cell of a table's column.
 type CellFn<T, I> = Rc<dyn Fn(&T, &I) -> Element<<T as Component>::Command>>;
 
@@ -74,7 +74,7 @@ pub struct TableColumn<T: Component, I> {
     hidden: bool,
     required: bool,
     rare: bool,
-    least: f64,
+    least: Option<f64>,
     leaves: Option<u32>,
     sort: Option<ElementKey>,
     cell: CellFn<T, I>,
@@ -98,7 +98,7 @@ where
         hidden: false,
         required: false,
         rare: false,
-        least: LEAST_SHARED,
+        least: None,
         leaves: None,
         sort: None,
         cell: Rc::new(move |component, item| cell(component, item).into_element()),
@@ -165,7 +165,7 @@ impl<T: Component, I> TableColumn<T, I> {
     /// that leave do, in logical pixels: 160, without this.
     #[must_use]
     pub fn least_width(mut self, width: f64) -> TableColumn<T, I> {
-        self.least = width;
+        self.least = Some(width);
         self
     }
 
@@ -243,17 +243,18 @@ fn describe_row<T: Component, I>(
     item: &I,
 ) -> Element<T::Command> {
     let shown = shared.arrange();
-    let columns = shown.iter().map(|shown| shown.column).collect();
+    // The first column declared names the row, wherever the person moved
+    // it.
+    let names = shown.iter().min().copied();
     let cells = shown
         .iter()
-        .enumerate()
-        .map(|(at, shown)| {
-            let meta = &shared.columns[shown.column];
-            let content = cells[shown.column](component, item);
-            CellKind::element(content, meta.title.clone(), meta.align, at == 0)
+        .map(|column| {
+            let meta = &shared.columns[*column];
+            let content = cells[*column](component, item);
+            CellKind::element(content, meta.title.clone(), meta.align, Some(*column) == names)
         })
         .collect();
-    RowKind::element(shared, columns, cells)
+    RowKind::element(shared, shown, cells)
 }
 
 impl<T, I, K, S> Table<T, I, K, S>
@@ -385,7 +386,11 @@ where
     S: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        if self.shared.menu_lacks_layout() {
+            menu::warn_of_no_layout(std::any::type_name::<T>());
+        }
         let parts = self.list.into_parts();
+        self.shared.leave_room(parts.look.inset);
         let source: Rc<dyn ListSource> = Rc::new(Rows { list: parts.source });
         let mut rows = Parts { source, ..parts }.element();
         if let Some(name) = self.rows_name {
@@ -395,7 +400,7 @@ where
             .shared
             .arrange()
             .into_iter()
-            .map(|shown| HeaderKind::element(&self.shared, shown.column))
+            .map(|column| HeaderKind::element(&self.shared, column))
             .collect();
         let head = HeadKind::element(&self.shared, cells);
         let children = vec![head, rows];

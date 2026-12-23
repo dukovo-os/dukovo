@@ -27,6 +27,7 @@ use crate::{Keys, Text};
 
 use super::drag::{Dragger, Spot};
 use super::entries::Entry;
+use super::grid::Grid;
 use super::index::first_words;
 use super::marks::{Aids, AidsSource, ScrollMark};
 use super::moves::{Move, Place, Step};
@@ -244,11 +245,11 @@ pub(crate) trait ListSource {
         Some(Role::List)
     }
 
-    /// How many items a row of the list holds, which is one unless the
-    /// source is a grid's. The list's entries are then its rows; a click
-    /// or a key chooses an item in a row by its place in it.
-    fn columns(&self) -> usize {
-        1
+    /// What a grid adds to a list, whose entries are then its rows: a
+    /// click or a key chooses an item in a row by its cell. None for a
+    /// list.
+    fn grid(&self) -> Option<&dyn Grid> {
+        None
     }
 
     /// The item at `cell` of the row `row`, which is the row itself in a

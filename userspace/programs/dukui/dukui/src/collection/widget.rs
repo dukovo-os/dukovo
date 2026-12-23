@@ -16,6 +16,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use dukui_tokens::Resolved;
+
 use crate::CommandState;
 use crate::access;
 use crate::element::{Act, ElementKind};
@@ -31,8 +33,10 @@ use crate::widget::{
 };
 use crate::window_tree::env::Direction;
 
+use super::arranging::Look;
 use super::entries::{Entries, Entry};
 use super::find::Find;
+use super::grid::Across;
 use super::index::Index;
 use super::list::ListKind;
 use super::marks::Marks;
@@ -79,6 +83,13 @@ struct Keyboard {
 pub(crate) struct ListWidget {
     pub(super) source: Rc<dyn ListSource>,
     pub(super) scrolling: ScrollOptions,
+    look: Look,
+    /// The room around the rows, as the last layout measured it.
+    pub(super) inset: f64,
+    /// The cells of a grid's rows, as the last layout set them.
+    pub(super) across: Across,
+    /// The entry under the pointer, and the cell of a grid's row.
+    pub(super) hovered: Option<(Entry, usize)>,
     pub(super) snapshot: Option<Snapshot>,
     pub(super) entries: Entries,
     /// Whether a row was measured, so the estimate is a row's height.
@@ -105,7 +116,7 @@ pub(crate) struct ListWidget {
     /// The entry the keyboard is on.
     pub(super) cursor: Option<Entry>,
     /// Which cell of its row the keyboard is on, in a list whose rows hold
-    /// several (`ListSource::columns`).
+    /// several (`ListSource::grid`).
     pub(super) cell: usize,
     /// The row `cx.reveal` asked for, which the next layout scrolls into
     /// sight once it knows how tall the view is.
@@ -165,6 +176,10 @@ impl ListWidget {
         let mut widget = ListWidget {
             source: Rc::clone(&kind.source),
             scrolling: kind.scrolling.clone(),
+            look: kind.look,
+            inset: 0.0,
+            across: Across::one(0.0),
+            hovered: None,
             snapshot: None,
             entries: Entries::new(0, FIRST_ESTIMATE),
             measured: false,
@@ -214,6 +229,7 @@ impl ListWidget {
         let started = self.source.selection_start();
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
+        self.look = kind.look;
         let fresh =
             self.snapshot.as_ref().is_none_or(|last| !Rc::ptr_eq(&last.held, &snapshot.held));
         if fresh {
@@ -286,6 +302,7 @@ impl ListWidget {
         let started = self.source.selection_start();
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
+        self.look = kind.look;
         let Some(filled) = &kind.filled else {
             // An element the host did not fill has no rows.
             self.shown.clear();
@@ -407,9 +424,9 @@ impl ListWidget {
     fn keep_keyboard(&mut self, keyboard: &Keyboard, last: Option<&Snapshot>) {
         let Some(snapshot) = &self.snapshot else { return };
         let source = &self.source;
-        let now = |key: &ElementKey, was: usize| match source.columns() {
-            1 => source.position_since(snapshot, key, was),
-            _ => source.item_position(snapshot, key),
+        let now = |key: &ElementKey, was: usize| match source.grid() {
+            None => source.position_since(snapshot, key, was),
+            Some(_) => source.item_position(snapshot, key),
         };
         let kept = match (&keyboard.key, keyboard.was) {
             (EntryKey::Item(key), Entry::Item(row)) => now(key, row),
@@ -435,9 +452,30 @@ impl ListWidget {
                 })
         };
         let Some(item) = kept.or_else(near) else { return };
-        let Some(row) = source.row_of(snapshot, item) else { return };
-        self.cell = item.saturating_sub(source.item_of(snapshot, row, 0));
+        self.put_cursor(item);
+    }
+
+    /// Puts the keyboard on the item `item`, in its cell of a grid.
+    /// Returns the entry that is the item's row.
+    pub(super) fn put_cursor(&mut self, item: usize) -> Option<Entry> {
+        let snapshot = self.snapshot.as_ref()?;
+        let row = self.source.row_of(snapshot, item)?;
+        self.cell = self.source.grid().map_or(0, |grid| grid.cell_of(snapshot, item));
         self.cursor = Some(Entry::Item(row));
+        self.cursor
+    }
+
+    /// Reads a grid's items in as many cells to a row as there is room for
+    /// in rows `room` wide. Where that is another number than they are in,
+    /// the host describes every row anew, in this frame.
+    fn split_to_fit(&mut self, room: f64, tokens: &Resolved) {
+        let (Some(grid), Some(snapshot)) = (self.source.grid(), &self.snapshot) else { return };
+        self.across = grid.shape().across(room, tokens);
+        if let Some(split) = grid.split(snapshot, self.across.count) {
+            self.read(split);
+            self.shown.clear();
+            self.redescribe = true;
+        }
     }
 
     /// The end that `.on_near_end` was sent for, once other items were read
@@ -749,7 +787,8 @@ impl ListWidget {
     /// The entry at `y` down the widget, if a row is there.
     pub(super) fn entry_at(&self, y: f64) -> Option<Entry> {
         let content = y + self.offset;
-        if self.entries.len() == 0 || content < 0.0 || content >= self.entries.total() {
+        let rows = self.inset..self.entries.bottom();
+        if self.entries.len() == 0 || !rows.contains(&content) {
             return None;
         }
         if let Some(child) = self.pinned
@@ -765,8 +804,14 @@ impl ListWidget {
     /// Where the pinned header `at` sits down the widget: at the top, or
     /// pushed up by the next section's header.
     pub(super) fn pinned_top(&self, at: usize) -> f64 {
-        let next = self.entries.next_header_top(at).unwrap_or(self.entries.total());
+        let next = self.entries.next_header_top(at).unwrap_or(self.entries.bottom());
         (next - self.offset - self.entries.height(at)).min(0.0)
+    }
+
+    /// The width the rows take of a list `width` wide, which a scroll bar
+    /// `track` wide, the index and the room around the rows leave.
+    pub(super) fn rows_in(&self, width: f64, track: f64) -> f64 {
+        (width - track - self.index_room() - 2.0 * self.inset).max(0.0)
     }
 
     /// Measures the children with `width` and notes their heights, keeping
@@ -778,7 +823,7 @@ impl ListWidget {
         let mut track = 0.0;
         for _ in 0..2 {
             track = if !self.touchpad && self.entries.total() > view + SLACK { TRACK } else { 0.0 };
-            let rows = (width - track - self.index_room()).max(0.0);
+            let rows = self.rows_in(width, track);
             let room =
                 Constraints { min: Size::new(rows, 0.0), max: Size::new(rows, f64::INFINITY) };
             let heights: Vec<(Entry, f64)> = (0..self.shown.len().min(cx.len()))
@@ -844,7 +889,7 @@ impl ListWidget {
                 y = self.pinned_top(at);
                 self.pinned = Some(child);
             }
-            cx.place(child, Point::new(0.0, y), size);
+            cx.place(child, Point::new(self.inset, y), size);
         }
         let mut have: Vec<usize> =
             self.shown.iter().filter_map(|entry| self.entries.index_of(*entry)).collect();
@@ -944,9 +989,16 @@ impl AnyWidget for ListWidget {
         if self.entries.len() == 0 {
             return self.layout_empty(cx, room, width);
         }
+        self.inset = self.look.inset.map_or(0.0, |inset| inset.px(cx.inherited.tokens));
+        self.entries.set_pad(self.inset);
+        self.split_to_fit(self.rows_in(width, self.track), cx.inherited.tokens);
         self.take_jump();
         let view = if room.max.height.is_finite() { room.max.height } else { FIRST_SCREEN };
-        self.track = self.measure_rows(cx, width, view);
+        let track = self.measure_rows(cx, width, view);
+        if track != self.track {
+            self.track = track;
+            self.split_to_fit(self.rows_in(width, track), cx.inherited.tokens);
+        }
         self.return_to_row(view);
         let height = if room.max.height.is_finite() {
             room.max.height
@@ -959,7 +1011,7 @@ impl AnyWidget for ListWidget {
             self.move_to(if edge == Edge::Top { 0.0 } else { self.limit });
         }
         self.reveal_asked();
-        self.place_rows(cx, (width - self.track - self.index_room()).max(0.0));
+        self.place_rows(cx, self.rows_in(width, self.track));
         self.place_parts(cx);
         self.viewport
     }

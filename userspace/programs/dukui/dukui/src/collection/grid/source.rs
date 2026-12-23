@@ -9,6 +9,11 @@
 //! sends) is the list source's, asked with the item's index in the items.
 //! A click or a key names an item in a row by the cell it is on
 //! (`ListSource::item_of`).
+//!
+//! How many cells a row holds may follow the grid's width, which only its
+//! widget knows: when a layout has room for another number, the widget has
+//! the snapshot it holds split again ([`Grid::split`]) and its rows
+//! described anew, in the same frame.
 
 use std::any::Any;
 use std::ops::Range;
@@ -26,8 +31,12 @@ use super::super::marks::Aids;
 use super::super::moves::Step;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::cells::{CellKind, RowKind};
-use super::rows::{Rows, section_rows};
-use super::{GridColumns, Shape};
+use super::rows::Rows;
+use super::{Across, Grid, GridColumns, Shape};
+
+/// How wide a grid is taken to be before its first layout, for the cells
+/// the first fill describes.
+const FIRST_ROOM: f64 = 800.0;
 
 /// What a grid keeps in the snapshot it gives the list.
 struct Held {
@@ -39,21 +48,68 @@ struct Held {
 /// A list's source whose entries are rows of cells.
 pub(super) struct Cells {
     list: Rc<dyn ListSource>,
-    columns: usize,
+    shape: Shape,
 }
 
 impl Cells {
     /// The items of `list` in cells laid out as `shape` says.
     pub(super) fn new(list: Rc<dyn ListSource>, shape: Shape) -> Cells {
-        let columns = match shape.columns {
-            GridColumns::Count(count) => count.max(1),
-            GridColumns::Spread(_) | GridColumns::Fill(_) => 1,
-        };
-        Cells { list, columns }
+        Cells { list, shape }
     }
 
-    fn held(snapshot: &Snapshot) -> Option<&Held> {
+    fn grid_of(snapshot: &Snapshot) -> Option<&Held> {
         snapshot.held.downcast_ref::<Held>()
+    }
+
+    /// How many cells a row of a new snapshot holds: as many as the grid's
+    /// last layout had room for, which `last` was split by, unless the view
+    /// says how many.
+    fn cells_since(&self, last: Option<&Held>) -> usize {
+        match (self.shape.columns, last) {
+            (GridColumns::Spread(_) | GridColumns::Fill(_), Some(last)) => last.rows.cells(),
+            (columns, _) => Across::of(columns, 0.0, FIRST_ROOM).count,
+        }
+    }
+
+    /// The list's snapshot of `items` in `rows`.
+    fn snapshot(items: Snapshot, rows: Rc<Rows>, changed: bool) -> Snapshot {
+        Snapshot {
+            len: rows.len(),
+            sections: items.sections.as_deref().map(|counts| rows.of_sections(counts).into()),
+            changed,
+            // A change of items moves the cells of every row after it.
+            changes: None,
+            held: Rc::new(Held { items, rows }),
+        }
+    }
+}
+
+impl Grid for Cells {
+    fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    fn cells(&self, snapshot: &Snapshot) -> usize {
+        Self::grid_of(snapshot).map_or(1, |held| held.rows.cells())
+    }
+
+    fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot> {
+        let held = Self::grid_of(snapshot).filter(|held| held.rows.cells() != cells)?;
+        let items = held.items.clone();
+        let rows = Rows::new(cells, self.shape.flow, items.len, items.sections.as_deref());
+        Some(Self::snapshot(items, Rc::new(rows), true))
+    }
+
+    fn held(&self, snapshot: &Snapshot, row: usize) -> usize {
+        Self::grid_of(snapshot).and_then(|held| held.rows.held(row)).unwrap_or(0)
+    }
+
+    fn cell_of(&self, snapshot: &Snapshot, item: usize) -> usize {
+        Self::grid_of(snapshot).and_then(|held| held.rows.place(item)).map_or(0, |(_, cell)| cell)
+    }
+
+    fn sections(&self, snapshot: &Snapshot) -> Option<Rc<[usize]>> {
+        Self::grid_of(snapshot)?.items.sections.clone()
     }
 }
 
@@ -63,42 +119,39 @@ impl ListSource for Cells {
     }
 
     fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
-        let last = last.and_then(Self::held);
+        let last = last.and_then(Self::grid_of);
         let items = self.list.read(owner, last.map(|last| &last.items))?;
-        let same_rows = |last: &Held| {
-            !items.changed && last.items.sections == items.sections && last.items.len == items.len
+        let cells = self.cells_since(last);
+        let alike = |last: &&Held| {
+            (last.rows.cells(), last.rows.flow()) == (cells, self.shape.flow)
+                && last.items.len == items.len
+                && last.items.sections == items.sections
         };
-        let rows = match last {
-            Some(last) if same_rows(last) => Rc::clone(&last.rows),
-            _ => Rc::new(Rows::new(self.columns, items.len, items.sections.as_deref())),
+        let (rows, changed) = match last.filter(alike) {
+            Some(last) => (Rc::clone(&last.rows), items.changed),
+            None => {
+                let sections = items.sections.as_deref();
+                let rows = Rows::new(cells, self.shape.flow, items.len, sections);
+                (Rc::new(rows), last.is_some() || items.changed)
+            }
         };
-        let sections =
-            items.sections.as_deref().map(|counts| section_rows(self.columns, counts).into());
-        let (len, changed) = (rows.len(), items.changed);
-        // A change of items moves the cells of every row after it.
-        Some(Snapshot {
-            held: Rc::new(Held { items, rows }),
-            len,
-            sections,
-            changed,
-            changes: None,
-        })
+        Some(Self::snapshot(items, rows, changed))
     }
 
     fn describe(&self, owner: &dyn Any, snapshot: &Snapshot, entry: Entry) -> Option<Rc<Node>> {
-        let held = Self::held(snapshot)?;
+        let held = Self::grid_of(snapshot)?;
         let Entry::Item(row) = entry else {
             return self.list.describe(owner, &held.items, entry);
         };
-        let (first, count) = held.rows.get(row)?;
-        let cells = (first..first + count)
-            .map(|item| {
+        let cells = (0..held.rows.held(row)?)
+            .map(|cell| {
+                let item = held.rows.item(row, cell)?;
                 let content = self.list.describe(owner, &held.items, Entry::Item(item))?;
                 let selected = self.list.selected(&held.items, item);
                 Some(CellKind { position: item + 1, count: held.items.len, selected }.node(content))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(RowKind { columns: self.columns }.node(cells))
+        Some(RowKind { shape: self.shape }.node(cells))
     }
 
     fn row_name(&self, _owner: &dyn Any, _snapshot: &Snapshot, _index: usize) -> Option<Text> {
@@ -110,29 +163,30 @@ impl ListSource for Cells {
     }
 
     fn key(&self, snapshot: &Snapshot, row: usize) -> ElementKey {
-        let Some(held) = Self::held(snapshot) else { return ElementKey::new(row) };
-        match held.rows.get(row) {
-            Some((first, _)) => self.list.key(&held.items, first),
+        let Some(held) = Self::grid_of(snapshot) else { return ElementKey::new(row) };
+        match held.rows.item(row, 0) {
+            Some(first) => self.list.key(&held.items, first),
             None => ElementKey::new(row),
         }
     }
 
     fn position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
-        let held = Self::held(snapshot)?;
-        held.rows.row_of(self.list.position(&held.items, key)?)
+        let held = Self::grid_of(snapshot)?;
+        let (row, _) = held.rows.place(self.list.position(&held.items, key)?)?;
+        Some(row)
     }
 
     fn item_key(&self, snapshot: &Snapshot, item: usize) -> ElementKey {
-        Self::held(snapshot)
+        Self::grid_of(snapshot)
             .map_or_else(|| ElementKey::new(item), |held| self.list.key(&held.items, item))
     }
 
     fn item_position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
-        self.list.position(&Self::held(snapshot)?.items, key)
+        self.list.position(&Self::grid_of(snapshot)?.items, key)
     }
 
     fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey> {
-        self.list.section_key(&Self::held(snapshot)?.items, section)
+        self.list.section_key(&Self::grid_of(snapshot)?.items, section)
     }
 
     fn selects(&self) -> Selects {
@@ -146,15 +200,16 @@ impl ListSource for Cells {
     }
 
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
-        Self::held(snapshot).map_or_else(Vec::new, |held| self.list.selected_indices(&held.items))
+        Self::grid_of(snapshot)
+            .map_or_else(Vec::new, |held| self.list.selected_indices(&held.items))
     }
 
     fn item_selected(&self, snapshot: &Snapshot, item: usize) -> bool {
-        Self::held(snapshot).is_some_and(|held| self.list.selected(&held.items, item))
+        Self::grid_of(snapshot).is_some_and(|held| self.list.selected(&held.items, item))
     }
 
     fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
-        self.list.anchor(&Self::held(snapshot)?.items)
+        self.list.anchor(&Self::grid_of(snapshot)?.items)
     }
 
     fn selection_start(&self) -> Option<ElementKey> {
@@ -162,15 +217,15 @@ impl ListSource for Cells {
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
-        self.list.select(&Self::held(snapshot)?.items, gesture)
+        self.list.select(&Self::grid_of(snapshot)?.items, gesture)
     }
 
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
-        self.list.pruned(&Self::held(snapshot)?.items)
+        self.list.pruned(&Self::grid_of(snapshot)?.items)
     }
 
     fn activate(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
-        self.list.activate(&Self::held(snapshot)?.items, item)
+        self.list.activate(&Self::grid_of(snapshot)?.items, item)
     }
 
     fn activations(
@@ -179,16 +234,13 @@ impl ListSource for Cells {
         snapshot: &Snapshot,
         entries: &[Entry],
     ) -> Vec<(usize, Act)> {
-        let Some(held) = Self::held(snapshot) else { return Vec::new() };
+        let Some(held) = Self::grid_of(snapshot) else { return Vec::new() };
         // The grid's entries are its rows; the list under it counts items.
         let items: Vec<Entry> = entries
             .iter()
             .flat_map(|entry| match *entry {
-                Entry::Item(row) => held
-                    .rows
-                    .get(row)
-                    .map_or(0..0, |(first, count)| first..first + count)
-                    .map(Entry::Item)
+                Entry::Item(row) => (0..held.rows.held(row).unwrap_or(0))
+                    .filter_map(|cell| held.rows.item(row, cell).map(Entry::Item))
                     .collect(),
                 Entry::Header(section) => vec![Entry::Header(section)],
             })
@@ -197,11 +249,11 @@ impl ListSource for Cells {
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
-        self.list.keys_of(&Self::held(snapshot)?.items, indices)
+        self.list.keys_of(&Self::grid_of(snapshot)?.items, indices)
     }
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
-        self.list.place_of(&Self::held(snapshot)?.items, spot)
+        self.list.place_of(&Self::grid_of(snapshot)?.items, spot)
     }
 
     fn drops_on_rows(&self) -> bool {
@@ -213,11 +265,11 @@ impl ListSource for Cells {
     }
 
     fn reorders(&self) -> Option<bool> {
-        None
+        self.list.reorders()
     }
 
-    fn reorder(&self, _snapshot: &Snapshot, _moved: &[usize], _step: Step) -> Option<Act> {
-        None
+    fn reorder(&self, snapshot: &Snapshot, moved: &[usize], step: Step) -> Option<Act> {
+        self.list.reorder(&Self::grid_of(snapshot)?.items, moved, step)
     }
 
     fn visible(
@@ -226,13 +278,8 @@ impl ListSource for Cells {
         shown: Range<usize>,
         ahead: Range<usize>,
     ) -> Option<Act> {
-        let held = Self::held(snapshot)?;
-        let items = |rows: Range<usize>| {
-            let (first, _) = held.rows.get(rows.start)?;
-            let (last, count) = held.rows.get(rows.end.checked_sub(1)?)?;
-            Some(first..last + count)
-        };
-        self.list.visible(&held.items, items(shown)?, items(ahead)?)
+        let held = Self::grid_of(snapshot)?;
+        self.list.visible(&held.items, held.rows.span(shown)?, held.rows.span(ahead)?)
     }
 
     fn near_end(&self) -> Option<Act> {
@@ -244,7 +291,7 @@ impl ListSource for Cells {
     }
 
     fn folded(&self, snapshot: &Snapshot, folded: &[usize]) -> Option<Act> {
-        self.list.folded(&Self::held(snapshot)?.items, folded)
+        self.list.folded(&Self::grid_of(snapshot)?.items, folded)
     }
 
     fn empty(&self) -> Option<Rc<Node>> {
@@ -252,7 +299,8 @@ impl ListSource for Cells {
     }
 
     fn aids(&self, owner: &dyn Any, snapshot: &Snapshot) -> Aids {
-        Self::held(snapshot).map_or_else(Aids::default, |held| self.list.aids(owner, &held.items))
+        Self::grid_of(snapshot)
+            .map_or_else(Aids::default, |held| self.list.aids(owner, &held.items))
     }
 
     fn section_index(&self) -> bool {
@@ -271,22 +319,23 @@ impl ListSource for Cells {
         Some(Role::Grid)
     }
 
-    fn columns(&self) -> usize {
-        self.columns
+    fn grid(&self) -> Option<&dyn Grid> {
+        Some(self)
     }
 
     fn item_of(&self, snapshot: &Snapshot, row: usize, cell: usize) -> usize {
-        match Self::held(snapshot).and_then(|held| held.rows.get(row)) {
-            Some((first, count)) => first + cell.min(count.saturating_sub(1)),
-            None => row,
-        }
+        let found = Self::grid_of(snapshot).and_then(|held| {
+            let last = held.rows.held(row)?.checked_sub(1)?;
+            held.rows.item(row, cell.min(last))
+        });
+        found.unwrap_or(row)
     }
 
     fn row_of(&self, snapshot: &Snapshot, item: usize) -> Option<usize> {
-        Self::held(snapshot)?.rows.row_of(item)
+        Self::grid_of(snapshot)?.rows.place(item).map(|(row, _)| row)
     }
 
     fn items(&self, snapshot: &Snapshot) -> usize {
-        Self::held(snapshot).map_or(0, |held| held.items.len)
+        Self::grid_of(snapshot).map_or(0, |held| held.items.len)
     }
 }
