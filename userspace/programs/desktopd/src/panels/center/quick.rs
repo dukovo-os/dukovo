@@ -37,6 +37,10 @@ const SIGN: f64 = 20.0;
 /// How high a tile is.
 const TILE: f64 = 68.0;
 
+/// The room before a tile's words, and after them.
+const INSET: f64 = 7.0;
+const INSET_END: f64 = 3.0;
+
 /// The least side of a small press.
 const ARROW: f64 = 24.0;
 
@@ -134,15 +138,21 @@ impl<C: Commands> Widget<C> for Cornered {
 fn tile(sign: Element<NoteCommand>, called: Tile, how: Text, press: Press) -> Element<NoteCommand> {
     let side = Length::Fixed(SIGN);
     let opens = press.opens();
-    let inside = col![
+    let words = col![
         sign.width(side).height(side),
         name(called.name()),
         row![aside(how.clone()), opens.then(on)].spacing(4.0).align(Align::Center),
     ]
     .spacing(1.0)
-    .padding(7.0)
     .align(Align::Start)
     .width(Length::Fill);
+    // Less room after the words than before them: at the largest size the
+    // longest name takes it.
+    let more = Length::Fixed(INSET - INSET_END);
+    let inside = col![spacer().height(more), row![spacer().width(more), words].spacing(0.0)]
+        .spacing(0.0)
+        .padding(INSET_END)
+        .width(Length::Fill);
     let face = plate(Face::Tile(press.lit), called.name(), press.command.clone());
     let face = match press.turns {
         _ if opens => face.opens(false),

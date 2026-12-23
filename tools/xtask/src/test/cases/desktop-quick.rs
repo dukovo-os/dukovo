@@ -11,7 +11,7 @@
 //! once the screens show the people and her session is behind.
 
 use super::super::*;
-use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
+use super::desktop_start::{alice_has_a_desktop, boot_untouched};
 use super::help_session::as_root;
 use super::session_prompts::{rest_of_line, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, DISKS};
@@ -40,7 +40,7 @@ pub const CASE: Case = Case {
         "-device",
         "virtio-sound-pci,audiodev=snd0",
     ],
-    script: prepare_untouched,
+    script: boot_untouched,
     disks: DISKS,
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: quick }),
 };

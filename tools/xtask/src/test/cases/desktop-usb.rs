@@ -12,7 +12,7 @@
 
 use super::super::*;
 use super::desktop_quick::{answers, power_off, refused_behind};
-use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
+use super::desktop_start::{alice_has_a_desktop, boot_untouched};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::session_prompts::terminal;
 
@@ -35,7 +35,7 @@ pub const CASE: Case = Case {
     image: TestImage::Plain,
     cpu_model: None,
     qemu: CARD_AND_TABLET,
-    script: prepare_untouched,
+    script: boot_untouched,
     disks: USB_DISKS,
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: stick }),
 };
