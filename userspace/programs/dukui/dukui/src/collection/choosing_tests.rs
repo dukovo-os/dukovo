@@ -378,6 +378,22 @@ fn a_check_box_puts_a_row_in_the_selection_with_no_key_held() {
 }
 
 #[test]
+fn check_boxes_for_fingers_come_with_the_first_touch() {
+    let mut app = files(4, Shape::Table, framed().check_boxes_for_fingers());
+    let [bare, top, _, bottom] = place(&mut app, Shape::Table, 1);
+    let middle = f64::midpoint(top, bottom);
+    app.press_at((14.0, middle));
+    app.release_at((14.0, middle));
+    assert_eq!(place(&mut app, Shape::Table, 1)[0], bare, "a mouse needs none");
+    app.tap_at((60.0, middle));
+    let left = place(&mut app, Shape::Table, 1)[0];
+    assert!(left > bare + 10.0, "the first column makes room: {left} after {bare}");
+    let next = place(&mut app, Shape::Table, 3);
+    app.tap_at((14.0, f64::midpoint(next[1], next[3])));
+    assert_eq!(seen().chosen, [1, 3]);
+}
+
+#[test]
 fn a_check_box_is_at_the_corner_of_a_cell() {
     let mut app = files(4, Shape::Grid, framed().check_boxes(true));
     app.click(Role::GridCell, "File 1");

@@ -1403,9 +1403,7 @@ impl<V: Value> LineWidget<V> {
                     Handled::Yes
                 })
             }
-            Key::Named(Named::Tab)
-                if plain && self.kind.tab_completes && suggesting.showing() =>
-            {
+            Key::Named(Named::Tab) if plain && self.kind.tab_completes && suggesting.showing() => {
                 let text = suggesting.lit().or(suggesting.get(0)).map(|one| one.text.clone())?;
                 self.replace_text(cx, &text);
                 Some(Handled::Yes)

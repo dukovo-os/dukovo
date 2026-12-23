@@ -18,6 +18,7 @@ use crate::widget::PaintCx;
 use crate::window_tree::env::Direction;
 
 use super::entries::Entry;
+use super::selecting::CheckBoxes;
 use super::source::Selects;
 use super::widget::ListWidget;
 
@@ -33,7 +34,12 @@ const CORNER_PLACE: f64 = 24.0;
 impl ListWidget {
     /// Whether the items have check boxes.
     fn has_checks(&self) -> bool {
-        self.source.selecting().check_boxes && self.source.selects() == Selects::Many
+        let has = match self.source.selecting().check_boxes {
+            CheckBoxes::None => false,
+            CheckBoxes::ForFingers => self.fingers,
+            CheckBoxes::Shown => true,
+        };
+        has && self.source.selects() == Selects::Many
     }
 
     /// The room that each row leaves at its start for its check box.

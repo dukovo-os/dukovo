@@ -24,8 +24,18 @@
 pub struct Selecting {
     pub(super) frame: bool,
     pub(super) headers: bool,
-    pub(super) check_boxes: bool,
+    pub(super) check_boxes: CheckBoxes,
     pub(super) one_press: bool,
+}
+
+/// When items have check boxes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CheckBoxes {
+    #[default]
+    None,
+    /// Once a finger has touched the collection.
+    ForFingers,
+    Shown,
 }
 
 impl Selecting {
@@ -74,7 +84,15 @@ impl Selecting {
     /// touched the collection.
     #[must_use]
     pub fn check_boxes(mut self, shown: bool) -> Selecting {
-        self.check_boxes = shown;
+        self.check_boxes = if shown { CheckBoxes::Shown } else { CheckBoxes::None };
+        self
+    }
+
+    /// Has the check boxes of [`Selecting::check_boxes`] from the first time
+    /// a finger touches the collection, and none for a person with a mouse.
+    #[must_use]
+    pub fn check_boxes_for_fingers(mut self) -> Selecting {
+        self.check_boxes = CheckBoxes::ForFingers;
         self
     }
 
