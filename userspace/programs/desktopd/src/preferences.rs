@@ -86,7 +86,7 @@ pub fn banner_seconds(files: &[PathBuf]) -> Option<u32> {
         let text = read(file).ok().flatten()?;
         let value: Value = serde_json::from_str(&text).ok()?;
         let seconds = value.get("notifications")?.get("timeout_seconds")?.as_u64()?;
-        u32::try_from(seconds).ok().filter(|seconds| (1..=3600).contains(seconds))
+        u32::try_from(seconds).ok().filter(|seconds| (1..=60).contains(seconds))
     };
     files.iter().rev().find_map(set)
 }

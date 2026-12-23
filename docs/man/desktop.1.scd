@@ -209,14 +209,17 @@ sound output, and one for the battery on a machine that has one; and
 always a bell, with the number of notifications not yet seen, or a moon
 while do not disturb is on. A press on the network, the volume, the
 battery, the bell or the clock opens the center (*THE CENTER*). On the
-volume's mark the wheel changes the volume by 2 in a hundred, the middle
-button mutes, and a right press lists the outputs, *Mute* and *Settings*.
-A right press on the battery offers the power modes, one on the bell
-*Do not disturb* and *Clear all*. The clock is on every screen,
-the time over the date in the person's formats. A pointer resting on a
+volume's mark the wheel changes the volume by 2 in a hundred and the middle
+button mutes. The clock is on every screen, the time over the date in the
+person's formats. A pointer resting on a
 button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
 cable, 192.168.1.20", "Volume 60%", or the whole date and the week.
+
+*Choose which icons show...*, in the menus of the marks, hides those of the
+network, the volume and the battery (*desktop.json*(5), _taskbar.hidden_icons_). An
+arrow then stands before the others, and shows the hidden ones while it is
+pressed in.
 
 The strip at the end does what *Super+D* does (*KEYS*).
 
@@ -285,6 +288,15 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *Run as administrator*; *Pin to the taskbar* or *Unpin from the
   taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
 - An empty part of the taskbar: *Show the desktop*.
+- The sign for sticks, cards and discs: *Open* and *Eject* for each.
+- The network: how it is connected; *Copy the address*; *Network status*;
+  *Choose which icons show...*, as in the next two.
+- The volume: *Mute*; the outputs, to choose the one that plays.
+- The battery: the power modes, for who may change them
+  (*session.toml*(5)); *What uses power*.
+- The bell: *Do not disturb* for an hour, until tomorrow morning or until
+  it is turned off; *Clear all*.
+- The clock: *Show the date*, *Show seconds*, *Copy the date and time*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the Super menu and the taskbar; *App
   details*; *Uninstall...*.

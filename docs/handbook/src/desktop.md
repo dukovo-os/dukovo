@@ -809,6 +809,12 @@ and a tap of four fingers open the center beside the screen's edge.
   one are folded into one line. *Clear all* removes them.
 - At the foot is the month.
 
+A right press on a mark is the short way to what you change most: the
+output that plays, the power mode, an hour of quiet, the address of the
+computer. *Choose which icons show...* there hides the marks you do not need
+behind a small arrow, and a right press on the clock adds the seconds or
+takes the date away.
+
 Do not disturb can be on for an hour, until tomorrow morning or until you
 turn it off; `notifications set schedule` gives it hours (notifications(1)).
 

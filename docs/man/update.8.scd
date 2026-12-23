@@ -59,9 +59,10 @@ that the update server offers.
 	updates the apps installed for everyone, asking first unless
 	*--yes* is given. An administrator's, through *elevate*(8).
 
-	With *--restart*, the computer then restarts into what is staged,
-	as the desktop restarts it: apps are asked to save first. With
-	*--tonight*, the apps update in tonight's window, which *bundle
+	With *--restart*, the computer then restarts into what is staged. In
+	a session at the screens it restarts as the desktop does it: apps
+	are asked to save first. From a console or over SSH it restarts as
+	with *reboot*(8). With *--tonight*, the apps update in tonight's window, which *bundle
 	update --tonight* has (*bundle*(1)), and *updated*(8) restarts into the
 	system or firmware update at the window's end, 03:00 or the
 	*restart* time of *updates.toml*(5). A computer that sleeps then does

@@ -595,9 +595,8 @@ fn apply(yes: bool, only: Option<&str>, then: Then) -> Result<i32, Fail> {
         Then::Nothing if last::is_root() => wake_updated(),
         Then::Nothing => {}
         _ if !staged_before() => println!("update: nothing needs a restart"),
-        // Every app is asked to save first, as for any restart.
         Then::Restart => {
-            session::ask("restart").map_err(|why| {
+            restart().map_err(|why| {
                 fail(format!("the update waits for a restart, which was refused: {}", why.message))
             })?;
         }
@@ -609,6 +608,15 @@ fn apply(yes: bool, only: Option<&str>, then: Then) -> Result<i32, Fail> {
         }
     }
     Ok(0)
+}
+
+/// Restarts the computer. In a session at the screens every app is asked to
+/// save first, as when the desktop restarts it; a console, a program over
+/// SSH and a computer without screens restart as with reboot(8).
+fn restart() -> Result<(), Fail> {
+    let asked =
+        if session::is_at_the_screens()? { session::ask("restart") } else { power::ask("reboot") };
+    asked.map(|_| ())
 }
 
 /// `update apply --only apps` or `--only ID`: the apps alone. Unlike the

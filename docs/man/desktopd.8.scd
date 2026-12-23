@@ -5,7 +5,7 @@ desktopd(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-desktopd - the desktop's taskbar, Super menu and wallpaper
+desktopd - the desktop's taskbar, Super menu, notifications and wallpaper
 
 # SYNOPSIS
 
@@ -15,8 +15,9 @@ _/system/commands/desktopd_ _connection_ [*plain*]
 
 desktopd draws what a person sees around their windows in a graphical
 session: the taskbar of each screen, the Super menu and its search, the
-right-press menus, its dialogs and notice, and the picture behind the
-windows. *desktop*(1) says what each of these does.
+right-press menus, the banners of notifications, the center with the quick
+settings and the month, the list of sticks and cards, its dialogs and
+notice, and the picture behind the windows. *desktop*(1) says what each of these does.
 
 *windowd*(1) starts it, as soon as it runs in a screen session, unless
 *session.shell* in *windowd.json*(5) is *false* (ADR 1201). Nobody else

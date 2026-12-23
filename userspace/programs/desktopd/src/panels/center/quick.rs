@@ -147,9 +147,8 @@ fn tile(sign: Element<NoteCommand>, called: Tile, how: Text, press: Press) -> El
     .align(Align::Start)
     .width(Length::Fill);
     // Less room after the words than before them: at the largest size the
-    // longest name takes it.
-    let more = Length::Fixed(INSET - INSET_END);
-    let inside = col![spacer().height(more), row![spacer().width(more), words].spacing(0.0)]
+    // longest name takes it. The tile centers them from top to bottom.
+    let inside = row![spacer().width(Length::Fixed(INSET - INSET_END)), words]
         .spacing(0.0)
         .padding(INSET_END)
         .width(Length::Fill);
