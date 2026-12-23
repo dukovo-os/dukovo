@@ -12,6 +12,7 @@
 mod acts;
 mod copies;
 mod dialog;
+mod edit;
 mod lay;
 mod leave;
 mod lines;

@@ -71,6 +71,8 @@ pub struct Places {
     pub windows: PathBuf,
     /// The system's launchers.
     pub launchers: PathBuf,
+    /// The list of the pages of Settings, for the search.
+    pub pages: PathBuf,
     /// The system's wallpapers.
     pub wallpapers: PathBuf,
     /// bundled's socket.
@@ -97,6 +99,7 @@ impl Places {
             settings: settings_file::desktop::SYSTEM.into(),
             windows: settings_file::windows::SYSTEM.into(),
             launchers: launchers::DIR.into(),
+            pages: crate::settings_pages::FILE.into(),
             wallpapers: crate::wallpaper::DIR.into(),
             bundled: crate::apps::SOCKET.into(),
             sessiond: crate::session::SOCKET.into(),

@@ -82,7 +82,10 @@ fn recent(id: &str) -> Item {
 fn the_menu_shows_the_person_the_places_that_open_and_what_is_pinned_and_recent() {
     let shown = menu(1920);
     let model = shown.model();
-    assert_eq!((model.person.name.as_str(), model.places.clone()), ("Ana", vec![Place::Help]));
+    assert_eq!(
+        (model.person.as_ref().unwrap().name.as_str(), model.places.clone()),
+        ("Ana", vec![Place::Help])
+    );
     assert_eq!(model.pinned.as_ref().unwrap().len(), 7);
     let recent: Vec<&str> = model.recent.as_ref().unwrap().iter().map(|t| t.app.as_str()).collect();
     assert_eq!(recent, ["b1/x", "b0/x"]);
@@ -379,4 +382,59 @@ fn a_result_stays_chosen_while_windows_come_and_go() {
     let gone = Results { windows: Vec::new(), ..before };
     shown.refresh(Model::default(), size(1920, 1040), &gone);
     assert_eq!(shown.result(), Some(0), "the best match, now that the window is closed");
+}
+
+/// Settings and the manual, which the places open.
+fn systems() -> Apps {
+    let system = |id: &str| launchers::System {
+        launcher: Launcher { id: id.into(), name: id.into(), ..Launcher::default() },
+        program: "/system/commands/x".into(),
+        arguments: vec![],
+        task_arguments: std::collections::BTreeMap::new(),
+        pages: Vec::new(),
+    };
+    Apps::join(&[], &["settings", "help"].map(system), &[], &Language::new("en"))
+}
+
+/// The settings of a person whose desktop.json has `super_menu`.
+fn of(super_menu: &str) -> Settings {
+    let mut desktop = settings_file::desktop::Desktop::default();
+    let text = format!(r#"{{"super_menu": {super_menu}}}"#);
+    let person = settings_file::desktop::Whose::Person;
+    assert_eq!(desktop.lay("the person's", &text, person), [""; 0]);
+    desktop.super_menu
+}
+
+#[test]
+fn the_places_are_as_the_person_has_them_and_a_folder_is_not_one_yet() {
+    let places = |settings: &str| made(&systems(), &usage(), &of(settings), "en").places;
+    assert_eq!(places("{}"), [Place::Settings, Place::Help]);
+    let changed = r#"{"places": {"order": ["run", "/data", "help"], "added": ["run", "/data"]}}"#;
+    assert_eq!(places(changed), [Place::Settings, Place::Run, Place::Help]);
+    assert_eq!(places(r#"{"places": {"hidden": ["settings"]}}"#), [Place::Help]);
+    // What nothing is there to open has no line.
+    let bare = made(&Apps::default(), &usage(), &of(r#"{"places": {"added": ["run"]}}"#), "en");
+    assert_eq!(bare.places, [Place::Run]);
+}
+
+#[test]
+fn the_run_place_opens_the_run_box_and_settings_opens_settings() {
+    let settings = of(r#"{"places": {"added": ["run"]}}"#);
+    let mut shown = Menu::open(made(&systems(), &usage(), &settings, "en"), size(1920, 1040));
+    assert_eq!(shown.press(&Item::Place(Place::Run), Key::Enter), Outcome::Run);
+    let opened = shown.press(&Item::Place(Place::Settings), Key::Enter);
+    assert_eq!(opened, open_of("settings", How::Person));
+}
+
+#[test]
+fn without_the_person_the_column_starts_with_the_places() {
+    let model = made(&systems(), &usage(), &of(r#"{"show_person": false}"#), "en");
+    assert_eq!(model.person, None);
+    for (width, first) in [
+        (1920, vec![vec![Item::Place(Place::Settings)], vec![Item::Place(Place::Help)]]),
+        (640, vec![vec![Item::Place(Place::Settings), Item::Place(Place::Help)]]),
+    ] {
+        let rows = Menu::open(model.clone(), size(width, 1040)).rows(Area::Places);
+        assert_eq!(rows[..rows.len() - 1], first[..], "{width}");
+    }
 }

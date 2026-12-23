@@ -80,7 +80,9 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
             "start-at-sign-in",
             "-",
             "details",
-            "uninstall"
+            "uninstall",
+            "-",
+            "edit-menu"
         ]
     );
     let tasks = menu.iter().filter(|e| matches!(e, Entry::Line(l) if l.id.starts_with("task:")));
@@ -96,7 +98,9 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
             "pin-taskbar",
             "start-at-sign-in",
             "-",
-            "details"
+            "details",
+            "-",
+            "edit-menu"
         ]
     );
     assert_eq!(found(&menu, "run-as-administrator").icon, Some(Icon::Set("shield")));
@@ -109,7 +113,16 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
 fn a_launcher_of_the_persons_own_is_changed_and_removed_in_place_of_details() {
     let (apps, desktop) = (apps(), Desktop::default());
     let menu = app("own/mine", &apps, &desktop, rules());
-    let all = ["pin-menu", "pin-taskbar", "start-at-sign-in", "-", "change", "remove"];
+    let all = [
+        "pin-menu",
+        "pin-taskbar",
+        "start-at-sign-in",
+        "-",
+        "change",
+        "remove",
+        "-",
+        "edit-menu",
+    ];
     let start = ["open", "run-as-administrator", "-"];
     assert_eq!(ids(&menu), [&start[..], &all].concat());
     assert_eq!(found(&menu, "remove").action, Some(Action::Remove("own/mine".into())));
@@ -160,7 +173,7 @@ fn an_empty_part_ticks_what_shows_and_a_line_turns_it_over() {
 
 #[test]
 fn the_super_buttons_menu_shows_only_what_exists() {
-    let menu = orb(&apps(), rules());
+    let menu = orb(&apps(), &Desktop::default(), rules());
     assert_eq!(
         ids(&menu),
         [
@@ -180,7 +193,9 @@ fn the_super_buttons_menu_shows_only_what_exists() {
             "run",
             "-",
             "leave",
-            "desktop"
+            "desktop",
+            "-",
+            "edit-menu"
         ]
     );
     let leave = found(&menu, "leave");
@@ -189,8 +204,11 @@ fn the_super_buttons_menu_shows_only_what_exists() {
         ids(&leave.submenu),
         ["lock", "switch", "sign-out", "-", "sleep", "restart", "shut-down"]
     );
-    let bare = orb(&Apps::default(), Rules::default());
-    assert_eq!(ids(&bare), ["apps", "-", "search", "run", "-", "leave", "desktop"]);
+    let bare = orb(&Apps::default(), &Desktop::default(), Rules::default());
+    assert_eq!(
+        ids(&bare),
+        ["apps", "-", "search", "run", "-", "leave", "desktop", "-", "edit-menu"]
+    );
 }
 
 #[test]
@@ -199,8 +217,6 @@ fn the_other_menus_have_their_lines() {
     assert_eq!(ids(&account()), ["lock", "switch", "sign-out"]);
     assert_eq!(ids(&recent("a/x", &apps, &desktop)), ["open", "pin-menu", "-", "forget", "clear"]);
     assert_eq!(ids(&recent("terminal", &apps, &desktop)), ["open", "-", "forget", "clear"]);
-    assert_eq!(ids(&place("terminal", &apps)), ["open"]);
-    assert!(place("help", &apps).is_empty());
     assert_eq!(ids(&strip()), ["desktop"]);
 }
 
@@ -230,7 +246,7 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
         button(&list[0], &apps, &Desktop::default(), rules())
     };
     let menu = menu_of(Some("a/x"), 3);
-    assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "close"]);
+    assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "close", "-", "edit-menu"]);
     assert_eq!(english(&found(&menu, "open").words), "Alpha");
     // The app's own icon is on its line and on its tasks.
     let own = Some(Icon::App("a/x".into()));
@@ -244,8 +260,11 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
     assert_eq!(english(&found(&menu, "close").words), "Close all 3 windows");
     assert_eq!(english(&found(&menu_of(Some("a/x"), 1), "close").words), "Close window");
     let pinned = menu_of(Some("terminal"), 0);
-    assert_eq!(ids(&pinned), ["open", "run-as-administrator", "pin-taskbar", "details"]);
-    assert_eq!(ids(&menu_of(None, 1)), ["close"]);
+    assert_eq!(
+        ids(&pinned),
+        ["open", "run-as-administrator", "pin-taskbar", "details", "-", "edit-menu"]
+    );
+    assert_eq!(ids(&menu_of(None, 1)), ["close", "-", "edit-menu"]);
 }
 
 #[test]
@@ -260,7 +279,7 @@ fn a_windows_menu_shows_it_or_closes_it() {
 fn a_menu_names_the_keys_as_built_and_none_for_a_line_whose_keys_the_person_changed() {
     let keys = |changes: &[(&'static str, &'static str)]| {
         let table = Table::new(changes.iter().copied()).0;
-        let menu = keyed(orb(&apps(), rules()), &table);
+        let menu = keyed(orb(&apps(), &Desktop::default(), rules()), &table);
         [found(&menu, "search").keys(), found(&menu, "desktop").keys(), found(&menu, "logs").keys()]
     };
     assert_eq!(keys(&[]), [&["Super+S"][..], &["Super+D"], &[]]);
@@ -273,7 +292,7 @@ fn a_menu_names_the_keys_as_built_and_none_for_a_line_whose_keys_the_person_chan
 fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
     let mut desktop = Desktop::default();
     let menu = taskbar(&desktop, rules());
-    assert_eq!(ids(&menu), ["desktop", "-", "locked", "hide", "-", "settings"]);
+    assert_eq!(ids(&menu), ["desktop", "-", "locked", "hide", "-", "settings", "-", "edit-menu"]);
     let locked = found(&menu, "locked");
     assert_eq!(
         (locked.ticked, &locked.action),
@@ -282,7 +301,10 @@ fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
     let hide = found(&menu, "hide");
     assert_eq!((hide.ticked, &hide.action), (Some(false), &Some(Action::Bar(Bar::Hide(true)))));
     let _ = desktop.lay("the system's", r#"{"fixed": ["taskbar.hide"]}"#, Whose::System);
-    assert_eq!(ids(&taskbar(&desktop, rules())), ["desktop", "-", "locked", "-", "settings"]);
+    assert_eq!(
+        ids(&taskbar(&desktop, rules())),
+        ["desktop", "-", "locked", "-", "settings", "-", "edit-menu"]
+    );
 }
 
 #[test]
@@ -328,4 +350,109 @@ fn an_app_s_menu_ticks_whether_it_starts_at_a_sign_in_and_leaves_the_line_out_wh
     desktop.session.startup = Vec::new();
     desktop.fixed.insert("session.startup".into());
     assert_eq!(line(&desktop), None);
+}
+
+/// Settings and the manual, which the places open.
+fn places_apps() -> Apps {
+    let system = |id: &str| System {
+        launcher: Launcher { id: id.into(), name: id.into(), ..Launcher::default() },
+        program: "/system/commands/x".into(),
+        arguments: vec![],
+        task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
+    };
+    Apps::join(&[], &["settings", "help"].map(system), &[], &Language::new("en"))
+}
+
+fn fixed(key: &str) -> Desktop {
+    let mut desktop = Desktop::default();
+    let text = format!(r#"{{"fixed": ["{key}"]}}"#);
+    assert_eq!(desktop.lay("the system's", &text, Whose::System), [""; 0]);
+    desktop
+}
+
+/// `desktop.json` with the lines `lines` taken out of the menu `menu`.
+fn hiding(menu: MenuName, lines: &[&str]) -> Desktop {
+    let mut desktop = Desktop::default();
+    let mut menus = serde_json::Map::new();
+    menus.insert(menu.word().into(), lines.into());
+    let text = serde_json::json!({ "menus": { "hidden": menus } }).to_string();
+    assert_eq!(desktop.lay("the person's", &text, Whose::Person), [""; 0]);
+    desktop
+}
+
+#[test]
+fn a_places_menu_opens_it_takes_it_out_and_goes_to_choose_places() {
+    let (apps, desktop) = (places_apps(), Desktop::default());
+    let menu = place(Place::Help, &apps, &desktop, rules());
+    assert_eq!(ids(&menu), ["open", "-", "remove-place", "-", "choose-places"]);
+    assert_eq!(found(&menu, "remove-place").action, Some(Action::RemovePlace("help".into())));
+    let run = place(Place::Run, &apps, &desktop, rules());
+    assert_eq!(found(&run, "open").action, Some(Action::Run));
+    // Nothing is changed of a fixed list, and no page is where Settings is not.
+    let menu = place(Place::Help, &apps, &fixed("super_menu.places"), Rules::default());
+    assert_eq!(ids(&menu), ["open"]);
+}
+
+#[test]
+fn edit_this_menu_is_last_in_the_three_menus_and_lists_every_line() {
+    let (apps, desktop) = (apps(), Desktop::default());
+    for (name, menu) in [
+        (MenuName::SuperButton, orb(&apps, &desktop, rules())),
+        (MenuName::App, app("a/x", &apps, &desktop, rules())),
+        (MenuName::App, app("own/mine", &apps, &desktop, rules())),
+        (MenuName::Taskbar, taskbar(&desktop, rules())),
+    ] {
+        let Some(Entry::Line(last)) = menu.last() else { panic!("{name:?} has no last line") };
+        let Some(Action::Edit(of, lines)) = &last.action else { panic!("{name:?}: {last:?}") };
+        assert_eq!((last.id.as_str(), *of), ("edit-menu", name));
+        let listed: Vec<&str> = lines.iter().map(|line| line.word.as_str()).collect();
+        let had: Vec<&str> = ids(&menu).into_iter().filter(|id| *id != "-").collect();
+        assert!(had[..had.len() - 1].iter().all(|id| listed.contains(id)), "{listed:?}");
+        // The table that says what can be taken out has all of them.
+        assert!(listed.iter().all(|word| name.lines().contains(word)), "{name:?} {listed:?}");
+    }
+    assert!(MenuName::ALL.iter().all(|name| !name.lines().contains(&"edit-menu")));
+}
+
+#[test]
+fn an_apps_tasks_are_one_line_of_the_list() {
+    let menu = app("a/x", &apps(), &Desktop::default(), rules());
+    let Some(Entry::Line(Line { action: Some(Action::Edit(_, lines)), .. })) = menu.last() else {
+        panic!("no list")
+    };
+    let tasks: Vec<_> = lines.iter().filter(|line| line.word == "tasks").collect();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(english(&tasks[0].words), "The app's own tasks");
+    let hidden = hiding(MenuName::App, &["tasks"]);
+    let menu = app("a/x", &apps(), &hidden, rules());
+    assert!(!menu.iter().any(|e| matches!(e, Entry::Line(l) if l.id.starts_with("task:"))));
+}
+
+#[test]
+fn a_group_whose_lines_are_all_taken_out_leaves_no_separator() {
+    let hidden = hiding(MenuName::Taskbar, &["locked", "hide", "edit-menu", "gone"]);
+    assert_eq!(ids(&taskbar(&hidden, rules())), ["desktop", "-", "settings", "-", "edit-menu"]);
+    let all = hiding(MenuName::Taskbar, MenuName::Taskbar.lines());
+    assert_eq!(ids(&taskbar(&all, rules())), ["edit-menu"]);
+}
+
+#[test]
+fn a_line_taken_out_of_one_menu_stays_in_another() {
+    let hidden = hiding(MenuName::Taskbar, &["desktop"]);
+    assert!(ids(&orb(&apps(), &hidden, rules())).contains(&"desktop"));
+}
+
+#[test]
+fn a_fixed_list_of_what_is_taken_out_has_no_line_to_edit_it() {
+    let menu = taskbar(&fixed("menus.hidden"), rules());
+    assert!(!ids(&menu).contains(&"edit-menu"));
+}
+
+#[test]
+fn what_shows_an_app_large_has_every_line_and_no_line_to_edit() {
+    let hidden = hiding(MenuName::App, &["open", "details"]);
+    let lines = app_lines("e/x", &apps(), &hidden, rules());
+    let ids = ids(&lines);
+    assert!(ids.contains(&"open") && ids.contains(&"details") && !ids.contains(&"edit-menu"));
 }

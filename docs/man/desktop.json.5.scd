@@ -145,6 +145,20 @@ The menu that the Super button and the Super key open.
 	Whether it shows what is pinned, what was used last, and the list
 	of all apps: each *true* or *false*. *true* as built.
 
+*super_menu.show_person*
+	Whether it shows the person's picture and name: *true* or *false*.
+	*true* as built. With it hidden, the arrow of the power button still
+	has the account's menu.
+
+*super_menu.places*
+	What the person changed of the places at its left: an object of the
+	lists *order*, *hidden* and *added*, 64 entries each at the most. A
+	place is *"settings"*, *"help"* or *"run"*, or a folder's whole path.
+	*order* is the places as the person ordered them, *hidden* those that
+	do not show, and *added* those that show though they are off as
+	built, which *"run"* is. A folder is kept and not shown, as nothing
+	opens a folder yet. *{}* as built.
+
 *super_menu.power_button*
 	What the power button in it does: *"shut-down"*, *"restart"*,
 	*"sleep"*, *"sign-out"* or *"lock"*. *"shut-down"* as built.
@@ -232,6 +246,27 @@ its program ends, whatever is here.
 	Those of *session.startup* that are turned off, and wait to be turned
 	on again. *[]* as built.
 
+# MENUS
+
+*menus.hidden*
+	The lines that the person took out of the menus with *Edit this menu*
+	(*desktop*(1), *MENUS*): an object from a menu to the list of its
+	lines. *{}* as built. A line that is not one of its menu's hides
+	nothing, and *Edit this menu* itself cannot be taken out.
+
+	*"super-button"*: *"apps"*, *"power-options"*, *"logs"*,
+	*"network"*, *"disks"*, *"terminal"*, *"terminal-administrator"*,
+	*"settings"*, *"super-menu-settings"*, *"search"*, *"run"*, *"leave"*
+	(*Shut down or sign out*) and *"desktop"*.
+
+	*"app"*, the menu of an app in the Super menu and on its button of
+	the taskbar: *"open"*, *"run-as-administrator"*, *"tasks"* (all of
+	the app's own), *"pin-menu"*, *"pin-taskbar"*, *"details"*,
+	*"uninstall"*, *"change"*, *"remove"* and *"close"*.
+
+	*"taskbar"*, the menu of an empty part of it: *"desktop"*, *"locked"*,
+	*"hide"* and *"settings"*.
+
 # KEYS THE SYSTEM FIXES
 
 *fixed*
@@ -245,7 +280,8 @@ its program ends, whatever is here.
 
 *desktopd*(8) follows both files while it runs, and writes to the person's
 what the person does in the menus and by dragging: the pins, what the Super
-menu shows, and the taskbar's edge, size, lock, hiding and clock.
+menu shows and the order of its places, the lines taken out of the menus,
+and the taskbar's edge, size, lock, hiding and clock.
 
 A program that changes a key writes the whole file beside the old one, which
 the new one then replaces, under a lock on _.desktop.json.lock_ in the same

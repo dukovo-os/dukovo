@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Super menu's search: over the apps and their tasks, the open
-//! windows, the session's actions and sums.
+//! windows, the pages of Settings, the session's actions and sums.
 //!
 //! Every word typed must match, in any order: at the start of a word of the
 //! name, of a keyword or as initials; failing that anywhere in a word; and
@@ -10,7 +10,8 @@
 //! missing or swapped with its neighbor. Results come by the kind of match,
 //! then by how often the person opened them after typing that text, by how
 //! often and how lately at all, apps before windows before actions, by name
-//! and by ID, so that the order is the same each time.
+//! and by ID, so that the order is the same each time. A page of Settings is
+//! never the best match while an app matches as well as it does.
 //!
 //! [`Index`] folds each app's words once, when the list of apps changes, so
 //! that a typed letter costs little.
@@ -21,6 +22,7 @@ use std::cmp::Ordering;
 use std::ops::Range;
 
 use crate::apps::Apps;
+use crate::settings_pages::Page;
 use crate::text::Language;
 use crate::usage::{Score, Usage};
 
@@ -147,6 +149,8 @@ pub enum Target {
     Window(u64),
     /// Something the session does.
     Action(Action),
+    /// The page of Settings with this ID.
+    Setting(String),
     /// A sum, with what it comes to, which Enter copies.
     Sum(String),
 }
@@ -186,6 +190,8 @@ pub struct Results {
     pub windows: Vec<Hit>,
     /// Session actions.
     pub actions: Vec<Hit>,
+    /// Pages of Settings.
+    pub settings: Vec<Hit>,
     /// What the text comes to, when it is a sum: a view shows it first.
     pub sum: Option<Hit>,
 }
@@ -326,6 +332,7 @@ impl Entry {
             Target::App(_) | Target::Task { .. } | Target::Sum(_) => 0,
             Target::Window(_) => 1,
             Target::Action(_) => 2,
+            Target::Setting(_) => 3,
         }
     }
 
@@ -408,6 +415,7 @@ pub struct Index {
     language: Language,
     apps: Vec<Entry>,
     actions: Vec<Entry>,
+    pages: Vec<Entry>,
 }
 
 impl Index {
@@ -434,7 +442,23 @@ impl Index {
                 Entry::new(Target::Action(a), a.id(), a.name(), keywords, language)
             })
             .collect();
-        Index { language: language.clone(), apps: entries, actions }
+        Index { language: language.clone(), apps: entries, actions, pages: Vec::new() }
+    }
+
+    /// The index with the pages of Settings in it. Each word of a page
+    /// stands alone, so that no run of them reads as initials.
+    #[must_use]
+    pub fn with_pages(mut self, pages: &[Page]) -> Index {
+        self.pages = pages
+            .iter()
+            .map(|page| {
+                let id = format!("setting:{}", page.id);
+                let words = page.words.iter().map(String::as_str);
+                let target = Target::Setting(page.id.clone());
+                Entry::new(target, &id, &page.title, words, &self.language)
+            })
+            .collect();
+        self
     }
 
     fn words(&self, query: &str) -> Vec<Vec<char>> {
@@ -474,6 +498,7 @@ impl Index {
             .collect();
         let found = |entries| Self::found(entries, &typed, &text, usage, now);
         let (apps, windows, actions) = (found(&self.apps), found(&windows), found(&self.actions));
+        let pages = found(&self.pages);
         let sum = sum(query, decimal).map(|value| Hit {
             target: Target::Sum(value.clone()),
             name: value,
@@ -485,6 +510,11 @@ impl Index {
             .into_iter()
             .filter_map(|group| group.first())
             .min_by(|a, b| a.order(b));
+        let page = pages.first().filter(|page| {
+            apps.first().is_none_or(|app| app.kind > page.kind)
+                && best.is_none_or(|best| page.order(best).is_lt())
+        });
+        let best = page.or(best);
         let rest = |group: &[Found<'_>]| {
             group
                 .iter()
@@ -496,6 +526,7 @@ impl Index {
         results.apps = rest(&apps);
         results.windows = rest(&windows);
         results.actions = rest(&actions);
+        results.settings = rest(&pages);
         results
     }
 

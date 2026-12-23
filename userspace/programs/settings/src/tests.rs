@@ -32,6 +32,10 @@ impl Drop for Folder {
 }
 
 impl Folder {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
     /// Files of which the person's desktop.json is `desktop` and the
     /// system's `system`, if they are not empty.
     pub(crate) fn with(desktop: &str, system: &str) -> Folder {
@@ -62,10 +66,6 @@ impl Folder {
         let root: Value = serde_json::from_str(&text).unwrap();
         let (group, name) = key.path();
         group.map_or(Some(&root), |group| root.get(group))?.get(name).cloned()
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
     }
 }
 
@@ -420,7 +420,7 @@ fn a_number_is_typed_as_well_as_dragged_to() {
 }
 
 #[test]
-fn a_place_is_turned_off_moved_and_added() {
+fn a_place_is_turned_off_and_moved() {
     let mut stage = Stage::new();
     let places = Key::Desktop("super_menu.places");
     stage.go("Super menu");
@@ -437,19 +437,16 @@ fn a_place_is_turned_off_moved_and_added() {
     stage.app.settle();
     let order = json!({"order": ["settings", "run", "help"], "hidden": ["help"]});
     assert_eq!(stage.folder.has(places), Some(order));
+}
 
-    let folder = stage.folder.path().join("Projects");
-    fs::create_dir(&folder).unwrap();
-    stage.app.click(Role::Button, "Add a folder...");
-    stage.app.answer_file_chooser([folder.clone()]);
-    stage.app.settle();
-    let added = stage.folder.has(places).unwrap()["added"].clone();
-    assert_eq!(added, json!([folder]));
-    stage.app.expect(Role::ListItem, "Projects");
-    stage.app.right_click(Role::ListItem, "Projects");
-    stage.app.click(Role::MenuItem, "Remove from the list");
-    stage.app.settle();
-    stage.app.expect_none(Role::ListItem, "Projects");
+/// Nothing opens a folder yet, so one that the file has is no row, and none
+/// can be added.
+#[test]
+fn a_folder_of_the_places_is_not_listed_and_none_can_be_added() {
+    let mut stage = Stage::with(r#"{"super_menu": {"places": {"added": ["/data"]}}}"#, "");
+    stage.go("Super menu");
+    assert_eq!(stage.app.find(Role::List, "Places").items(), ["Settings", "Help", "Run"]);
+    stage.app.expect_none(Role::Button, "Add a folder...");
 }
 
 #[test]
@@ -496,7 +493,7 @@ fn the_reader_has_the_rows_of_a_page_in_their_order() {
         let found = order.iter().position(|its| format!("{its:?}").contains(words));
         found.unwrap_or_else(|| panic!("no {words:?} in {order:#?}"))
     };
-    let stops = ["Pages", "Pinned", "My name and picture", "Power button", "Add a folder"];
+    let stops = ["Pages", "Pinned", "My name and picture", "Power button", "Put this page back"];
     assert!(stops.map(at).is_sorted(), "{order:#?}");
     assert_eq!(stage.app.find(Role::List, "Places").items(), ["Settings", "Help", "Run"]);
 }

@@ -278,7 +278,8 @@ impl Taskbar {
         };
         let side = fixed(across);
         let pictures = pictures.map(|own| own_picture(&desk, own).width(side).height(side));
-        let menu = menus::keyed(menus::orb(desk.apps(), desk.rules()), desk.keys());
+        let menu =
+            menus::keyed(menus::orb(desk.apps(), desk.settings(), desk.rules()), desk.keys());
         let place = fixed(f64::from(measures.orb_place()));
         let (width, height) =
             if measures.is_side() { (Length::Fill, place) } else { (place, Length::Fill) };

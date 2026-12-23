@@ -7,7 +7,7 @@ use dukui::prelude::*;
 use dukui::shell::ScreenId;
 
 use super::super_menu::{self, At};
-use super::{leave, remove, run};
+use super::{edit, leave, remove, run};
 use crate::desk::{Desk, DeskCommand};
 use crate::menus::Action;
 
@@ -25,6 +25,7 @@ pub(super) fn act<T: Component>(
         Action::Details(id) => super_menu::open(&At::Details(id), screen, desk, cx),
         Action::Uninstall(id) => remove::open(id, screen, desk, cx),
         Action::Run => run::open(screen, desk, cx),
+        Action::Edit(menu, lines) => edit::open(menu, lines, screen, desk, cx),
         Action::Session(ask) if leave::asks_first(ask) => leave::open(ask, screen, desk, cx),
         action => {
             cx.send(desk, DeskCommand::Do(action));

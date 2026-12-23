@@ -5,7 +5,7 @@
 //!
 //! What it knows without any panel: the apps its menus show ([`apps`]) and
 //! their icons ([`icons`]), how they are used ([`usage`]), the Super menu's
-//! search ([`search`]), the pictures behind the windows ([`wallpaper`]),
+//! search ([`search`]) with the pages of Settings ([`settings_pages`]), the pictures behind the windows ([`wallpaper`]),
 //! the state the notification area shows ([`machine`]), the person
 //! ([`person`]) and their settings ([`preferences`]).
 //!
@@ -42,6 +42,7 @@ pub mod preferences;
 pub mod run;
 pub mod search;
 pub mod session;
+pub mod settings_pages;
 pub mod startup;
 mod store;
 pub mod super_menu;

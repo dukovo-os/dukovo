@@ -226,11 +226,16 @@ opens the Super menu over it, and closes it again. So does a press
 anywhere else. It opens at the top, with an empty search field.
 
 At the left are the person's picture and name, which open a menu of
-*Lock*, *Switch user* and *Sign out*; the places, of which there is
-*Help*, the manual; and at the foot *Lock* and the power button with an
+*Lock*, *Switch user* and *Sign out*; the places, which as built are
+*Settings* and *Help*, the manual, and can have *Run*, which opens the Run
+box; and at the foot *Lock* and the power button with an
 arrow. The power button does what *super_menu.power_button* says
 (*desktop.json*(5)), *Shut down* as built, and the arrow lists *Lock*,
 *Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*.
+
+The places are the person's to choose, on the Super menu's page of
+*settings*(1). In the menu a place is dragged onto another to take its
+place in the order, and a right press takes it out.
 
 At the right are the search field and:
 
@@ -253,7 +258,8 @@ and on a low one the menu takes the whole height and its panel scrolls.
 
 Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
-windows, and at what the session does, which is *Lock*, *Switch user*,
+windows, at the pages of *settings*(1) by their titles and the words on
+them, and at what the session does, which is *Lock*, *Switch user*,
 *Sign out*, *Sleep*, *Restart*, *Shut down* and *Dark theme*. A text such
 as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
 parentheses, and *Enter* copies the result.
@@ -267,7 +273,8 @@ what the person opened after typing the same text, then by what they
 open often and lately.
 
 The best match comes first and larger, and the others stand under *Apps*,
-*Open windows* and *Actions*. Buttons over the results show one group
+*Open windows*, *Settings* and *Actions*. A page of Settings is never the
+best match while an app matches as well. Buttons over the results show one group
 alone when there is more than one. Where there is room, the chosen app is
 shown large beside the list, with what its right press offers. When
 nothing matches, the menu says *Nothing here is called that.*
@@ -293,9 +300,16 @@ keyboard, shows a menu. A line that cannot be done is left out.
   details*; *Uninstall...*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
-- A place: *Open*.
+- A place: *Open*, *Remove from Super menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
   *All apps*.
+
+*Edit this menu* is the last line of the menus of the Super button, of an
+app and of an empty part of the taskbar. It lists every line of the menu
+with a box that says whether it shows. A change shows at once; *Put back*
+shows every line again, and *Done*, *Enter*, *Escape* or a press beside the
+list ends it. Where the system's *desktop.json*(5) fixes *menus.hidden*,
+there is no such line.
 
 *App details* shows the app's publisher and version, whom it is installed
 for, what it takes on disk and what it may do.

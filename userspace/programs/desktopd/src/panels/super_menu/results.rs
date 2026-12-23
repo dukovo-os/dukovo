@@ -32,13 +32,13 @@ const ACTION: f64 = 27.0;
 pub(super) fn app_of(hit: &Hit) -> Option<&str> {
     match &hit.target {
         Target::App(app) | Target::Task { app, .. } => Some(app),
-        Target::Window(_) | Target::Action(_) | Target::Sum(_) => None,
+        Target::Window(_) | Target::Action(_) | Target::Sum(_) | Target::Setting(_) => None,
     }
 }
 
 /// Whether `hit` has a menu: what the session does has none, nor has a sum.
 pub(super) fn has_menu(hit: &Hit) -> bool {
-    !matches!(hit.target, Target::Action(_) | Target::Sum(_))
+    !matches!(hit.target, Target::Action(_) | Target::Sum(_) | Target::Setting(_))
 }
 
 /// The icon of what the session does, or the desktop.
@@ -96,6 +96,7 @@ impl SuperMenu {
                 Some(if desk.dark() { t!("dark-on") } else { t!("dark-off") })
             }
             Target::Action(_) => None,
+            Target::Setting(id) => desk.page(id).map(|page| Text::data(&page.group)),
             Target::Sum(_) => Some(t!("sum-hint")),
         }
     }
@@ -103,6 +104,10 @@ impl SuperMenu {
     /// What the reader calls `row`.
     pub(super) fn result_name(&self, row: &Row) -> Text {
         let name = Text::data(&row.hit.name);
+        // Its group alone does not say that it is a page.
+        if let Target::Setting(_) = row.hit.target {
+            return t!("result-setting", name = name);
+        }
         match self.kind(&row.hit) {
             Some(kind) => t!("result", name = name, kind = kind),
             None => name,
@@ -115,6 +120,7 @@ impl SuperMenu {
         match &hit.target {
             Target::Action(action) => picture(icon_of_action(*action), size),
             Target::Sum(_) => picture("accessories-calculator", size),
+            Target::Setting(_) => super::super::app_icon(&desk, Some(menus::SETTINGS), side, size),
             Target::Window(id) => {
                 let window = desk.windows().iter().find(|window| window.id == *id);
                 let app = window.and_then(|window| window.launcher.as_deref());
@@ -219,7 +225,7 @@ impl SuperMenu {
             Target::App(app) | Target::Task { app, .. } => {
                 menus::app(app, desk.apps(), desk.settings(), desk.rules())
             }
-            Target::Action(_) | Target::Sum(_) => Vec::new(),
+            Target::Action(_) | Target::Sum(_) | Target::Setting(_) => Vec::new(),
         };
         let element = plate
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])

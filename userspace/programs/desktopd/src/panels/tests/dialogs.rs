@@ -191,7 +191,8 @@ fn an_app_is_uninstalled_by_the_keyboard_alone() {
     stage.apps(vec![zed(false)]);
     stage.menu();
     stage.app.type_text("zed");
-    stage.app.press("Shift+F10 End Enter");
+    // "Edit this menu" is the last line, and "Uninstall..." the one above.
+    stage.app.press("Shift+F10 End Up Enter");
     stage.app.window(1);
     stage.app.press("Enter");
     assert_eq!(request(&asked), "remove\torg.example.zed\tme\tkeep-data\n");

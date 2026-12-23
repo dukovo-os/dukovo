@@ -21,10 +21,12 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
+use settings_file::desktop::SYSTEM_PLACES;
 use settings_file::desktop::{Desktop, Edge, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
 
 use crate::startup::APPS_MOST;
+use crate::menus::MenuName;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +97,17 @@ impl Bar {
             Bar::Locked(on) | Bar::Hide(on) | Bar::Date(on) | Bar::Seconds(on) => on.into(),
         }
     }
+}
+
+/// `all` with `moved` at the place of `onto`, or as it is where one of the
+/// two is not in it.
+fn reordered(mut all: Vec<String>, moved: &str, onto: &str) -> Vec<String> {
+    let at = |all: &[String], place: &str| all.iter().position(|its| its == place);
+    if let (Some(from), Some(to)) = (at(&all, moved), at(&all, onto)) {
+        let place = all.remove(from);
+        all.insert(to, place);
+    }
+    all
 }
 
 /// A part of the Super menu that can be hidden.
@@ -321,6 +334,67 @@ impl Preferences {
         })
     }
 
+    /// Takes the place `place` out of the Super menu.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn remove_place(&mut self, place: String) -> Result<(), Text> {
+        self.set("super_menu", "places", move |desktop| {
+            let mut places = desktop.super_menu.places.clone();
+            let built = SYSTEM_PLACES.iter().any(|(its, built)| *its == place && *built);
+            places.show(&place, built, false);
+            places.value()
+        })
+    }
+
+    /// Has the place `moved` of the Super menu stand where `onto` does:
+    /// after it when it comes from above, and before it from below.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn move_place(&mut self, moved: String, onto: String) -> Result<(), Text> {
+        self.set("super_menu", "places", move |desktop| {
+            let mut places = desktop.super_menu.places.clone();
+            let all = places.all(&SYSTEM_PLACES).into_iter().map(|(its, _)| its);
+            places.order = reordered(all.collect(), &moved, &onto);
+            places.value()
+        })
+    }
+
+    /// Takes `line` out of the menu `menu`, or with `hidden` unset puts it
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn hide_line(&mut self, menu: MenuName, line: String, hidden: bool) -> Result<(), Text> {
+        self.set("menus", "hidden", move |desktop| {
+            let mut menus = desktop.hidden_lines.clone();
+            let lines = menus.entry(menu.word().to_owned()).or_default();
+            lines.retain(|its| *its != line);
+            if hidden {
+                lines.push(line.clone());
+            }
+            menus.retain(|_, lines| !lines.is_empty());
+            json!(menus)
+        })
+    }
+
+    /// Has every line of the menu `menu` show again.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn put_back(&mut self, menu: MenuName) -> Result<(), Text> {
+        self.set("menus", "hidden", move |desktop| {
+            let mut menus = desktop.hidden_lines.clone();
+            menus.remove(menu.word());
+            json!(menus)
+        })
+    }
+
     /// Pins the launcher `id` at the end of `pins`. One that is pinned has
     /// nothing written.
     ///
@@ -468,6 +542,15 @@ mod tests {
 
     use super::*;
     use crate::text::english;
+
+    #[test]
+    fn a_place_dropped_on_another_takes_its_place_from_above_or_below() {
+        let all = || ["a", "b", "c"].map(str::to_owned).to_vec();
+        assert_eq!(reordered(all(), "a", "c"), ["b", "c", "a"]);
+        assert_eq!(reordered(all(), "c", "a"), ["c", "a", "b"]);
+        assert_eq!(reordered(all(), "b", "b"), all());
+        assert_eq!(reordered(all(), "gone", "a"), all());
+    }
 
     fn files(name: &str, system: &str, person: &str) -> (Preferences, Vec<String>) {
         let folder = crate::scratch::folder(name);

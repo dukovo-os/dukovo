@@ -103,8 +103,12 @@ impl Stage {
         fs::create_dir_all(personal.parent().unwrap()).unwrap();
         fs::write(&personal, settings).unwrap();
         made(&home);
+        // The list of pages as settings(1) prints it.
+        let pages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../settings/search.json");
+        fs::copy(pages, home.join("search.json")).unwrap();
         let places = Places {
             launchers: launchers_at(&home.join("launchers")),
+            pages: home.join("search.json"),
             settings: home.join("system.json"),
             windows: home.join("windowd.json"),
             wallpapers: wallpapers_at(&home.join("wallpapers")),

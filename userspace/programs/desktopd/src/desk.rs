@@ -33,13 +33,14 @@ use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
 use crate::machine::{AUDIO, Machine, POLL_EVERY};
-use crate::menus::{Action, Rules};
+use crate::menus::{Action, MenuName, Rules};
 use crate::person::{Person, Places};
 use crate::pictures::{Own, Pictures, Portrait};
 use crate::preferences::{Pins, Preferences, set_dark};
 use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
+use crate::settings_pages::{self, Page};
 use crate::startup::{APPS_MOST, EVERY, Startup};
 use crate::taskbar::ink::Ink;
 use crate::taskbar::{self, Button, Deed, History, Press};
@@ -131,6 +132,8 @@ pub enum DeskCommand {
     Told(ShellEvent),
     /// bundled told the list of the apps, or why it does not.
     Apps(Result<Vec<Launcher>, String>),
+    /// The pages of Settings were read, or were not, and why.
+    Pages(Result<Vec<Page>, String>),
     /// Icons were drawn.
     Icons(Made),
     /// The person's own picture was read, or was not, and why.
@@ -193,6 +196,20 @@ pub enum DeskCommand {
     Enlarge(String),
     /// The pins of a list are to be these.
     Pins(Pins, Vec<String>),
+    /// A place of the Super menu goes where another is, the first of the
+    /// two.
+    Places(String, String),
+    /// A line of a menu is taken out of it, or is put back.
+    Hide {
+        /// The menu.
+        menu: MenuName,
+        /// The line's word in `menus.hidden`.
+        line: String,
+        /// Whether it is taken out.
+        hidden: bool,
+    },
+    /// Every line of this menu shows again.
+    PutBack(MenuName),
     /// The dialog opened that removes the app with this bundle's ID: what
     /// came of one before is not its.
     AsksToRemove(String),
@@ -232,6 +249,7 @@ impl Commands for DeskCommand {
             DeskCommand::Begin => "desk.begin",
             DeskCommand::Told(_) => "desk.told",
             DeskCommand::Apps(_) => "desk.apps",
+            DeskCommand::Pages(_) => "desk.pages",
             DeskCommand::Icons(_) => "desk.icons",
             DeskCommand::Portrait(_) => "desk.portrait",
             DeskCommand::Settings => "desk.settings",
@@ -250,6 +268,9 @@ impl Commands for DeskCommand {
             DeskCommand::Do(_) => "desk.do",
             DeskCommand::Enlarge(_) => "desk.enlarge",
             DeskCommand::Pins(..) => "desk.pins",
+            DeskCommand::Places(..) => "desk.places",
+            DeskCommand::Hide { .. } => "desk.hide",
+            DeskCommand::PutBack(_) => "desk.put-back",
             DeskCommand::AsksToRemove(_) => "desk.asks-to-remove",
             DeskCommand::Own(_) => "desk.own",
             DeskCommand::Copies(_) => "desk.copies",
@@ -328,6 +349,8 @@ pub struct Desk {
     keys: Table,
     apps: Apps,
     index: Index,
+    /// The pages of Settings, once read.
+    pages: Vec<Page>,
     usage: Usage,
     icons: Icons,
     pictures: Pictures,
@@ -440,6 +463,7 @@ impl Desk {
             keys: keys_by(&windows),
             windows,
             apps: Apps::default(),
+            pages: Vec::new(),
             usage,
             icons: Icons::default(),
             pictures: Pictures::default(),
@@ -487,9 +511,23 @@ impl Desk {
         self.runs.list(&system);
         let joined = Apps::join(bundles, &system, &self.own, &self.language);
         let changes = apps::changes(&self.apps, &joined);
-        self.index = Index::new(&joined, &self.language);
         self.apps = joined;
+        self.index_anew();
         changes
+    }
+
+    /// Prepares the search of what there is now. The pages of Settings are
+    /// found only where Settings is there to open them.
+    fn index_anew(&mut self) {
+        let settings = self.apps.get(crate::menus::SETTINGS).is_some();
+        let pages = if settings { &self.pages[..] } else { &[] };
+        self.index = Index::new(&self.apps, &self.language).with_pages(pages);
+    }
+
+    /// The page of Settings with the ID `id`.
+    #[must_use]
+    pub fn page(&self, id: &str) -> Option<&Page> {
+        self.pages.iter().find(|page| page.id == id)
     }
 
     /// The person.
@@ -870,6 +908,7 @@ impl Desk {
                 Ok(())
             }
             Action::Show(part, shown) => self.preferences.show(part, shown),
+            Action::RemovePlace(place) => self.preferences.remove_place(place),
             Action::Bar(bar) => self.preferences.set_bar(bar),
             Action::Desktop => {
                 cx.ask_shell(ShellRequest::Clear);
@@ -891,7 +930,8 @@ impl Desk {
             | Action::AllApps
             | Action::Search
             | Action::Run
-            | Action::CopyTime => Ok(()),
+            | Action::CopyTime
+            | Action::Edit(..) => Ok(()),
         };
         self.changed(done, cx);
     }
@@ -1150,6 +1190,8 @@ impl Desk {
         if let Some(path) = self.person.shown.picture.clone().filter(|_| !self.plain) {
             cx.spawn_blocking(move || Portrait::read(&path), DeskCommand::Portrait);
         }
+        let pages = self.places.pages.clone();
+        cx.spawn_blocking(move || settings_pages::read(&pages), DeskCommand::Pages);
         if self.follows != Follows::TheSystem {
             return Ok(());
         }
@@ -1217,6 +1259,11 @@ impl Model for Desk {
                 self.apps_listed = true;
                 log::say(&why);
             }
+            DeskCommand::Pages(Ok(pages)) => {
+                self.pages = pages;
+                self.index_anew();
+            }
+            DeskCommand::Pages(Err(why)) => log::say(&why),
             DeskCommand::Icons(made) => {
                 self.icons.made(&made);
                 log_all(made.failed);
@@ -1259,6 +1306,18 @@ impl Model for Desk {
                 if let Some(work) = self.icons.enlarge(&id, &self.places.bundled) {
                     cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
                 }
+            }
+            DeskCommand::Places(moved, onto) => {
+                let done = self.preferences.move_place(moved, onto);
+                self.changed(done, cx);
+            }
+            DeskCommand::Hide { menu, line, hidden } => {
+                let done = self.preferences.hide_line(menu, line, hidden);
+                self.changed(done, cx);
+            }
+            DeskCommand::PutBack(menu) => {
+                let done = self.preferences.put_back(menu);
+                self.changed(done, cx);
             }
             DeskCommand::Pins(pins, list) => {
                 let done = self.preferences.set_pins(pins, list);
@@ -1396,6 +1455,7 @@ mod tests {
             settings: nowhere.clone(),
             windows: nowhere.clone(),
             launchers: nowhere.clone(),
+            pages: nowhere.clone(),
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
             sessiond: nowhere.clone(),

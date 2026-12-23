@@ -263,12 +263,6 @@ place-hidden = Not shown
 place-up = Move up
 place-down = Move down
 place-none = Select a place first
-place-remove = Remove from the list
-added-by-you = Added by you
-add-folder = Add a folder...
-add-folder-title = Add a folder to the Super menu
-folder-unnamed = This folder cannot be added, as its name is not text.
-places-full = The list has { $most } of your folders, which is the most it takes
 
 ## Startup apps
 
@@ -289,6 +283,7 @@ sign-in = At sign-in
 ## Added by you
 
 own-programs = Added by you
+folder-unnamed = This folder cannot be added, as its name is not text.
 own-programs-words = own programs scripts commands launchers custom
 own-programs-note = Your own programs and scripts. They stand in the Super menu with the other apps, and only you see them.
 own-add = Add a program...

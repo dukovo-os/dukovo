@@ -51,7 +51,7 @@ copy-time = Copy the date and time
 ## The Super menu
 
 search = Search
-search-hint = Type to search apps and windows
+search-hint = Type to search apps, settings and windows
 search-stays = Searching only this computer. Nothing leaves it.
 all-apps = All apps
 back = Back
@@ -269,3 +269,21 @@ open-again-asks = Open your apps again?
 open-again-says = The desktop ended before you signed out. These apps were open: { $apps }.
 open-them = Open them
 not-now = Not now
+
+## Places of the Super menu, and what Settings has in its search
+
+remove-from-menu = Remove from Super menu
+choose-places = Choose places...
+settings-heading = SETTINGS
+# What the screen reader calls a page of Settings that a search found.
+result-setting = { $name }, in Settings
+
+## Edit this menu
+
+edit-menu = Edit this menu
+# One line that stands for the tasks of whichever app.
+own-tasks = The app's own tasks
+line-shown = shown
+line-hidden = hidden
+put-back = Put back
+done = Done

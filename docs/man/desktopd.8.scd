@@ -104,6 +104,11 @@ _/system/settings/desktop.json_, _~/.config/desktop.json_
 _/system/resources/launchers/_
 	The system's launchers and their icons (*launchers*(5)).
 
+_/system/resources/settings/search.json_
+	The pages of *settings*(1), which the Super menu's search finds. Read
+	once at the start; without it the search finds no page, which the
+	system log says.
+
 _~/.local/share/launchers/_
 	The launchers of the person's own (*launchers*(5)), followed while it
 	runs.

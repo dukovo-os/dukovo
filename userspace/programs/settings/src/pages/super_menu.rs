@@ -4,13 +4,11 @@
 //! The Super menu: what it shows, its power button, and the places on its
 //! left, which are a list of the page's own.
 
-use std::path::Path;
-
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use serde_json::{Value, json};
-use settings_file::desktop::{PLACES_MOST, Places, SYSTEM_PLACES};
+use settings_file::desktop::{Places, SYSTEM_PLACES};
 
 use super::{Group, Page};
 use crate::change::Edit;
@@ -69,7 +67,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The folders that the person added, which putting the page back leaves in
-/// the list, where the system has them: last.
+/// the file, though they are not listed until something opens a folder.
 fn stays(key: Key, value: &Value) -> Option<Value> {
     let words = |list: &str| value.get(list).and_then(Value::as_array).cloned();
     let mut added = (key == PLACES).then(|| words("added")).flatten()?;
@@ -137,12 +135,6 @@ enum ListCommand {
     Down,
     /// The person went to another row.
     Pick(SelectionChange<String>),
-    /// The folder is taken out.
-    Remove(String),
-    /// Asks for a folder.
-    Add,
-    /// The folder that was chosen, if one was.
-    Added(Option<FileRef>),
 }
 
 impl Commands for ListCommand {
@@ -154,15 +146,12 @@ impl Commands for ListCommand {
             ListCommand::Up => "places.up",
             ListCommand::Down => "places.down",
             ListCommand::Pick(_) => "places.pick",
-            ListCommand::Remove(_) => "places.remove",
-            ListCommand::Add => "places.add",
-            ListCommand::Added(_) => "places.added",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            ListCommand::Pick(_) | ListCommand::Added(_) => Attributes::new().internal(),
+            ListCommand::Pick(_) => Attributes::new().internal(),
             // What dragging a place does, for who does not drag.
             ListCommand::Up => Attributes::new().standard("file.move-to").shortcuts(UP),
             ListCommand::Down => Attributes::new().standard("file.move-to").shortcuts(DOWN),
@@ -176,8 +165,6 @@ impl Commands for ListCommand {
             ListCommand::Show(..) => Some(Text::verbatim("")),
             ListCommand::Up => Some(t!("place-up")),
             ListCommand::Down => Some(t!("place-down")),
-            ListCommand::Remove(_) => Some(t!("place-remove")),
-            ListCommand::Add => Some(t!("add-folder")),
             _ => None,
         }
     }
@@ -199,21 +186,19 @@ struct List {
     picked: Selection<String>,
 }
 
-/// What a place is called, and its icon.
+/// What a place of the system's is called, and its icon.
 fn face(place: &str) -> (Text, &'static str) {
     match place {
         "settings" => (t!("place-settings"), "preferences-system"),
         "help" => (t!("place-help"), "help-browser"),
-        "run" => (t!("place-run"), "utilities-terminal"),
-        folder => {
-            let name = Path::new(folder).file_name().map(|name| name.to_string_lossy());
-            (Text::data(&name.unwrap_or(folder.into())), "folder")
-        }
+        _ => (t!("place-run"), "utilities-terminal"),
     }
 }
 
-fn is_folder(place: &str) -> bool {
-    place.starts_with('/')
+/// Whether `place` is listed: one of the system's. A folder that was added
+/// is not, as nothing opens a folder yet.
+fn is_listed(place: &str) -> bool {
+    SYSTEM_PLACES.iter().any(|(its, _)| *its == place)
 }
 
 impl List {
@@ -222,7 +207,9 @@ impl List {
     }
 
     fn places(&self) -> Vec<(String, bool)> {
-        self.store.get().desktop().super_menu.places.all(&SYSTEM_PLACES)
+        let mut all = self.store.get().desktop().super_menu.places.all(&SYSTEM_PLACES);
+        all.retain(|(place, _)| is_listed(place));
+        all
     }
 
     fn row(_: &List, (place, shown): &(String, bool)) -> Element<ListCommand> {
@@ -236,7 +223,6 @@ impl List {
             tick,
             decorative(picture),
             if *shown { words } else { words.opacity(0.65) },
-            is_folder(place).then(|| text(t!("added-by-you")).caption()),
         ]
         .spacing(12.0)
         .align(Align::Center)
@@ -256,7 +242,6 @@ impl List {
         context_menu![
             (!first).then(|| item(ListCommand::Up)),
             (!last).then(|| item(ListCommand::Down)),
-            is_folder(&place).then(|| item(ListCommand::Remove(place))),
         ]
     }
 
@@ -275,17 +260,6 @@ impl List {
             places.order = order(all.collect());
         };
         self.does(change, cx);
-    }
-
-    /// Adds the folder that was chosen, as the last place.
-    fn add(&self, folder: &FileRef, cx: &mut Cx<List>) {
-        // The menu goes to a folder by its whole path from the root.
-        let Some(path) = FileRef::at("/").path_of(folder) else {
-            cx.show_note(t!("folder-unnamed"));
-            return;
-        };
-        let place = format!("/{path}");
-        self.does(move |places| places.show(&place, false, true), cx);
     }
 }
 
@@ -325,8 +299,7 @@ impl Component for List {
             .offer(ListCommand::Up)
             .offer(ListCommand::Down)
             .height(Length::Fixed(ROW * count as f64));
-        let places = Ground::Edge.under(places).max_width(LIST);
-        col![places, row![button(ListCommand::Add)]].spacing(12.0)
+        Ground::Edge.under(places).max_width(LIST)
     }
 
     fn command_state(&self, command: &ListCommand) -> CommandState {
@@ -334,12 +307,7 @@ impl Component for List {
         if store.is_fixed(PLACES) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
-        let added = store.desktop().super_menu.places.added.len();
         match command {
-            // What is past the most would be passed over as the file is read.
-            ListCommand::Add if added >= PLACES_MOST => {
-                CommandState::unavailable(t!("places-full", most = PLACES_MOST))
-            }
             ListCommand::Up | ListCommand::Down if self.picked.only().is_none() => {
                 CommandState::unavailable(t!("place-none"))
             }
@@ -367,13 +335,6 @@ impl Component for List {
                 self.orders(move |all| stepped(all, &place, up), cx);
             }
             ListCommand::Pick(change) => self.picked.apply(change),
-            ListCommand::Remove(place) => self.does(move |places| places.remove(&place), cx),
-            ListCommand::Add => {
-                let request = FolderRequest::new().title(t!("add-folder-title"));
-                cx.choose_folder(request, ListCommand::Added);
-            }
-            ListCommand::Added(Some(folder)) => self.add(&folder, cx),
-            ListCommand::Added(None) => {}
         }
     }
 }

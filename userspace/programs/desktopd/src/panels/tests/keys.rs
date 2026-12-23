@@ -49,7 +49,7 @@ fn the_super_buttons_menu_key_puts_the_keyboard_in_its_menu() {
 fn a_right_press_opens_a_menu_after_the_super_buttons_was_closed_by_keys() {
     let mut stage = Stage::new(&["terminal"]);
     stage.key(ShellKeyKind::OrbMenu, 0);
-    stage.app.press("Up Up Right");
+    stage.app.press("Up Up Up Right");
     assert!(has_focus(&mut stage, Role::MenuItem, "Lock"));
     stage.app.press("Escape Escape Escape");
     for (role, name, item) in [
