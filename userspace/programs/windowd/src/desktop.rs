@@ -43,7 +43,7 @@ use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::Window;
-use smithay::input::keyboard::{FilterResult, ModifiersState, XkbConfig};
+use smithay::input::keyboard::{FilterResult, Keysym, ModifiersState, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, Resource};
@@ -87,13 +87,14 @@ use crate::shell::Shell;
 use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::started::TERMINAL;
 use crate::shell_protocol::surfaces::keyboard::Key as TypedKey;
+use crate::stuck::Stuck;
 #[cfg(feature = "test-input")]
 use crate::test_input;
 use crate::tinting;
 use crate::tips::{self, Help};
 #[cfg(test)]
 use crate::typed::Typed;
-use crate::windows::Under;
+use crate::windows::{Framed, Under};
 use screen_colors::filter::{self, Filter};
 use screen_colors::tint;
 use window_frame::level::{self, Icon, Level, Shows};
@@ -126,8 +127,8 @@ enum Kept {
     /// A key of the desktop's aids.
     Aid(Aid),
     /// A key while the window manager has the keys, with Ctrl and Shift
-    /// held or not.
-    Key { ctrl: bool, shift: bool },
+    /// held or not, and what it types in the layout's Latin letters.
+    Key { ctrl: bool, shift: bool, letter: Option<char> },
     /// The secure key, where the kernel did not keep it: it asks
     /// nothing.
     Secure,
@@ -458,6 +459,7 @@ where
         let double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
         self.manager.double_click_ns = double_click_ns;
         self.manager.snap_bar = settings.snap_bar;
+        self.manager.shake = settings.shake;
         self.shell.cards.set_double_click(double_click_ns);
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             // The ranges a setting is held to fit both.
@@ -467,6 +469,7 @@ where
         self.shell.title_bars = settings.title_bars.clone();
         self.shell.shortcuts.set_kept(&settings.global_shortcuts);
         self.shell.settle_bars();
+        self.shell.windows.hidden.clone_from(&settings.hidden_previews);
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.locate = settings.locate_pointer;
@@ -1169,10 +1172,13 @@ where
         }
     }
 
-    /// What the keys of the desktop's changed of the settings since
+    /// What the keys of the desktop's and a window's menu changed of the
+    /// settings since
     /// this was last asked, for the person's file.
     pub fn chose(&mut self) -> Vec<Choice> {
-        core::mem::take(&mut self.chose)
+        let mut chose = core::mem::take(&mut self.chose);
+        chose.append(&mut self.shell.chose);
+        chose
     }
 
     /// The applications the person chose, from a window's menu, to
@@ -1270,6 +1276,7 @@ where
         // found gone just below.
         let _ = self.display.flush_clients();
         self.clients.let_go(&mut self.display, &mut self.shell);
+        self.settle_stuck();
         self.shell.sessions.set_front(self.screens.front());
         self.shell.refresh();
         let unsent = self.shell.appearance.flush();
@@ -1338,6 +1345,32 @@ where
         let _ = self.display.flush_clients();
     }
 
+    /// Has the windows of the programs that do not answer look so, and no
+    /// other.
+    fn settle_stuck(&mut self) {
+        let Shell { answers, windows, changed, .. } = &mut self.shell;
+        answers.prune();
+        changed.windows |= windows.mark_stuck(|surface| answers.is_stuck(surface));
+    }
+
+    /// The programs the person chose to end since this was last asked.
+    pub fn take_ends(&mut self) -> Vec<Stuck> {
+        core::mem::take(&mut self.shell.ends)
+    }
+
+    /// The program that runs as `process` was not ended, for `why`, in words
+    /// that go after its name: the person reads it in a notice.
+    pub fn not_ended(&mut self, now_ns: u64, process: u64, why: &str) {
+        let is = |framed: &&Framed| Stuck::of(&framed.window).is_some_and(|p| p.process == process);
+        let framed = self.shell.windows.opened().iter().find(is);
+        let name = framed.map(Framed::title).filter(|title| !title.is_empty());
+        let title = format!("{} was not ended", name.unwrap_or("The program"));
+        let mut letters = why.chars();
+        let first = letters.next().map(|first| first.to_uppercase().to_string());
+        let body = format!("{}{}.", first.unwrap_or_default(), letters.as_str());
+        self.notified(now_ns, own_notice(&title, &body));
+    }
+
     /// Shows the help line in the middle of the first screen of an
     /// unlocked desktop while no window is open and no taskbar is there,
     /// whose menu has all that the line tells of, and takes it away when
@@ -1376,6 +1409,34 @@ where
     #[cfg(test)]
     pub fn help_words(&self) -> Option<&'static str> {
         self.help.as_ref().map(Help::words)
+    }
+
+    /// The box over a window whose program does not answer, if it shows.
+    #[cfg(test)]
+    pub fn stuck_box(&self) -> Option<&crate::stuck::Sheet> {
+        match self.manager.showing() {
+            Some(crate::manager::Showing::Stuck(sheet)) => Some(sheet),
+            _ => None,
+        }
+    }
+
+    /// The window's menu that has the keys, if one shows.
+    #[cfg(test)]
+    pub fn window_menu(&self) -> Option<crate::manager::Showing<'_>> {
+        use crate::manager::Showing;
+        self.manager.showing().filter(|showing| matches!(showing, Showing::Menu(..)))
+    }
+
+    /// Whether a line of the window's menu has its own menu open.
+    #[cfg(test)]
+    pub fn window_menu_is_open_beside(&self) -> bool {
+        self.manager.menu_beside()
+    }
+
+    /// Whether a tip shows.
+    #[cfg(test)]
+    pub fn tip_shows(&self) -> bool {
+        self.manager.shows_tip()
     }
 
     /// The rows of the sign-out sheet, if it shows: what each says, the
@@ -1651,7 +1712,7 @@ where
         let words = |row: &Row| match row {
             Row::Line { words, .. } | Row::Says(words) => Some(words.clone()),
             Row::Client { name, doing } => Some(format!("{name}: {doing}")),
-            Row::Gap => None,
+            Row::Choice { .. } | Row::Gap => None,
         };
         panel.rows().filter_map(|(row, area)| Some((words(row)?, area))).collect()
     }
@@ -1897,7 +1958,7 @@ where
             its.map(|(key, number)| Kept::Desktop(key, number)).or_else(ask)
         };
         let (what, modifiers_changed) =
-            keyboard.input_intercept(&mut self.shell, xkb, state, |shell, held, _| {
+            keyboard.input_intercept(&mut self.shell, xkb, state, |shell, held, symbol| {
                 if !pressed {
                     shell.shortcuts.released(code);
                     let was_kept = kept.iter().position(|other| *other == code);
@@ -1940,7 +2001,9 @@ where
                         Kept::BesideCard
                     }
                 } else if takes && !(offers && own(held, code).is_some()) {
-                    Kept::Key { ctrl: held.ctrl, shift: held.shift }
+                    let letter = symbol.raw_latin_sym_or_raw_current_sym();
+                    let letter = letter.and_then(Keysym::key_char);
+                    Kept::Key { ctrl: held.ctrl, shift: held.shift, letter }
                 } else if let Some(own) = own(held, code) {
                     own
                 } else if let Some(fired) = shell.shortcuts.fired(held, code) {
@@ -1976,7 +2039,9 @@ where
             Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
             Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
-            Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
+            Some(Kept::Key { ctrl, shift, letter }) => {
+                self.manager.key(&mut self.shell, code, letter, (ctrl, shift));
+            }
             Some(Kept::Desktop(key, number)) => self.send_key((key, number), desktopd, time_ns),
             // It puts away the list, or a menu of windowd's own.
             None if tapped && (!takes || offers) && desktopd.is_some() => {
@@ -2636,6 +2701,7 @@ where
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
+            self.shell.answers.due(now_ns),
             self.shell.cards.due(now_ns),
             self.shell.consents.acting.due(),
             self.shell.places.due(now_ns),
@@ -2679,7 +2745,7 @@ where
             self.arrange()?;
             self.settle();
         }
-        if self.manager.rested(&mut self.shell, now_ns) {
+        if self.shell.answers.tick(now_ns) | self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
         if self.manager.hint(&self.shell, now_ns) {

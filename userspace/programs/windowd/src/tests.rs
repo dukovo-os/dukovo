@@ -53,6 +53,7 @@ mod shell_launch;
 mod shell_windows;
 mod shortcuts;
 mod snap;
+mod stuck;
 mod suspended;
 #[cfg(feature = "test-input")]
 mod test_input;
@@ -64,6 +65,7 @@ mod text_input;
 mod typed;
 mod typing;
 mod who;
+mod window_menu;
 mod zoomed;
 
 use std::cell::RefCell;
@@ -251,6 +253,13 @@ impl World {
                 Err(TryRecvError::Disconnected) => panic!("the program ended"),
             }
         }
+    }
+
+    /// Has `program` answer what windowd asked it: whether it is there. A
+    /// test's program hears nothing while it has no job.
+    fn pongs(&mut self, program: &Program) {
+        self.ask(program, |client| client.caught_up().unwrap());
+        self.settle();
     }
 
     /// Has `program` show its window of `size` with the pattern of
@@ -524,6 +533,7 @@ fn look(active: bool) -> Look<'static> {
         active,
         elevated: false,
         edited: false,
+        kept: false,
         lit: Lit::NONE,
         pressed: None,
     }

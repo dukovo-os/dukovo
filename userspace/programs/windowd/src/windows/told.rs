@@ -85,6 +85,12 @@ impl Windows {
         }
     }
 
+    /// Has `window`, which has not shown yet, be on all desktops from the
+    /// first.
+    pub fn begins_everywhere(window: &Window) {
+        window.user_data().get_or_insert(Everywhere::default).0.set(true);
+    }
+
     /// The windows on the screen named `screen` that are on all of its
     /// desktops, and their dialogs: they are on whichever comes to show.
     pub(super) fn everywhere_on(&self, screen: &str) -> Vec<Window> {
@@ -140,6 +146,19 @@ impl Windows {
             self.space.unmap_elem(window);
         }
         showing
+    }
+
+    /// The windows that show on the screen `window` is on, but it, the
+    /// windows it is a dialog of and the dialogs of them all, from the back
+    /// to the front.
+    pub fn beside(&self, window: &Window) -> Vec<Window> {
+        let family = self.family_of(&self.root(window));
+        let Some(screen) = self.framed(window).map(Framed::screen) else { return Vec::new() };
+        let on = |other: &&Window| {
+            !family.contains(other)
+                && self.framed(other).is_some_and(|framed| framed.screen() == screen)
+        };
+        self.space.elements().filter(on).cloned().collect()
     }
 
     /// Shows `windows` again where they were, over one another as they are

@@ -19,7 +19,7 @@
 //! a line of its own, and is written as it is: windowd has made it
 //! plain before it comes here.
 
-mod flow;
+pub(crate) mod flow;
 pub(crate) mod icons;
 mod parts;
 #[cfg(test)]
@@ -31,7 +31,8 @@ use crate::letters::{Face, Letters, middle, words};
 use crate::panel::{cast, with_shadow};
 use crate::theme::Theme;
 pub use parts::DETAILS;
-use parts::{Column, Item, Set, plain};
+pub(crate) use parts::Set;
+use parts::{Column, Item, plain};
 
 /// The mark in the card's strip.
 const MARK: &str = "Dukovo";
@@ -350,7 +351,12 @@ pub struct Laid {
 
 /// The rows of the buttons: each takes as many as fit, and each row
 /// ends where the band does.
-fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[Button<'_>]) -> (Vec<Rect>, i32) {
+pub(crate) fn button_rows(
+    set: Set<'_>,
+    width: i32,
+    aside: i32,
+    buttons: &[Button<'_>],
+) -> (Vec<Rect>, i32) {
     let face = set.body();
     let height = set.em(185).max(set.letters.rows(face) + 2 * set.em(30));
     let gap = set.em(45);
@@ -514,13 +520,13 @@ impl Laid {
 }
 
 /// The color of the card's fill at the row `y` of its box.
-fn fill_at(theme: &Theme, around: Rect, y: i32) -> Colour {
+pub(crate) fn fill_at(theme: &Theme, around: Rect, y: i32) -> Colour {
     let share = ((y - around.y).clamp(0, around.h) * 255 / around.h.max(1)) as u8;
     theme.consent.pane.towards(theme.consent.background, share)
 }
 
 /// The radius of the card's corners.
-fn radius_of(theme: &Theme) -> i32 {
+pub(crate) fn radius_of(theme: &Theme) -> i32 {
     2 * theme.panel.radius
 }
 
@@ -661,7 +667,7 @@ fn draw_item(set: Set<'_>, item: &Item, lit: Lit, (x, y): (i32, i32), canvas: &m
 }
 
 /// Draws the ring that shows what has the keyboard, just inside `rect`.
-fn focus_ring(set: Set<'_>, rect: Rect, radius: i32, canvas: &mut Canvas<'_>) {
+pub(crate) fn focus_ring(set: Set<'_>, rect: Rect, radius: i32, canvas: &mut Canvas<'_>) {
     canvas.ring(rect, radius, 2 * set.theme.hairline, set.theme.consent.focus);
 }
 
@@ -741,7 +747,7 @@ fn dashes(set: Set<'_>, rect: Rect, color: Colour, canvas: &mut Canvas<'_>) {
 }
 
 /// Draws the button at `rect` that says `said`.
-fn draw_button(
+pub(crate) fn draw_button(
     set: Set<'_>,
     rect: Rect,
     said: &str,

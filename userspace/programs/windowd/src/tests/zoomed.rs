@@ -233,7 +233,9 @@ fn the_window_menu_and_a_tip_are_drawn_in_the_pixels_of_their_screen() {
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
     let canvas = &mut Canvas::over(all, &mut drawn);
     window_frame::panel::draw(&theme, &letters, width, &entries, None, canvas);
-    let under_bar = pixels(half_more, (corner.0, corner.1 + plain.bar_rows()));
+    // The screen has no room for all of it under the title bar.
+    let rows = window_frame::panel::place(&basic, MENU_WIDTH, &entries).size.1;
+    let under_bar = pixels(half_more, (corner.0, (corner.1 + plain.bar_rows()).min(512 - rows)));
     world.shows_drawn((all, &drawn), under_bar, &[], false);
     world.tap(KEY_ESC);
     world.settle();

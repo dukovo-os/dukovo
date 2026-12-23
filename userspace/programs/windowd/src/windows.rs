@@ -34,6 +34,8 @@ mod groups;
 mod known;
 pub mod layouts;
 mod shape;
+mod stack;
+mod stuck;
 pub use known::Known;
 pub mod resize;
 mod told;
@@ -41,7 +43,7 @@ mod unseen;
 pub mod work;
 pub mod zones;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
@@ -72,8 +74,10 @@ use crate::clients::{self, Kind, Peer};
 use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::screens::layout;
+use crate::shell::app_of;
 
 use crate::titlebar::TitleBar;
+use dialogs::Veil;
 
 /// How far down and to the right of the window before it a new window
 /// shows.
@@ -269,6 +273,7 @@ struct Shown {
     acting: Option<(String, usize)>,
     active: bool,
     edited: bool,
+    kept: bool,
     lit: Lit,
     pressed: Option<Button>,
 }
@@ -372,11 +377,15 @@ pub struct Framed {
     used: u64,
     /// The window this one is a dialog of ([`dialogs`]).
     parent: Option<Window>,
+    /// Whether its program does not answer ([`crate::answers`]): its title
+    /// says so, and its content is dimmed.
+    stuck: bool,
     /// What the renderer knows the veil over the window's content by,
-    /// whether it shows, and the hatch it is in high contrast.
+    /// which veil shows, and its picture if it has one: the hatch of high
+    /// contrast, or the dimming of a window whose program does not answer.
     veil: Id,
-    veiled: bool,
-    hatch: Option<Picture>,
+    veiled: Veil,
+    veil_picture: Option<Picture>,
 }
 
 impl Framed {
@@ -684,16 +693,19 @@ impl Framed {
         let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
         let edited = TitleBar::of(&self.window).hints().edited;
+        let kept = TitleBar::of(&self.window).above();
         let acting = named(self.acting.as_ref());
-        let look = Look { title: &self.title, acting, active, elevated, edited, lit, pressed };
+        let title = self.title_shown().into_owned();
+        let look = Look { title: &title, acting, active, elevated, edited, kept, lit, pressed };
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
         });
         let titled = before.is_some_and(|shown| {
-            shown.title == self.title
+            shown.title == title
                 && shown.acting == self.acting
                 && shown.edited == edited
+                && shown.kept == kept
                 && shown.lit == lit
                 && shown.pressed == pressed
         });
@@ -721,6 +733,7 @@ impl Framed {
                 active,
                 elevated,
                 edited: false,
+                kept: false,
                 lit: Lit::NONE,
                 pressed: None,
             };
@@ -733,9 +746,9 @@ impl Framed {
             }
         }
         self.keep_mark(mark);
-        let (title, acting) = (self.title.clone(), self.acting.clone());
+        let acting = self.acting.clone();
         self.shown =
-            Some(Shown { zoom, drawn: layout, title, acting, active, edited, lit, pressed });
+            Some(Shown { zoom, drawn: layout, title, acting, active, edited, kept, lit, pressed });
         true
     }
 
@@ -753,6 +766,7 @@ impl Framed {
             active,
             elevated: self.elevated,
             edited: shown.edited,
+            kept: shown.kept,
             lit: shown.lit,
             pressed: shown.pressed,
         };
@@ -772,8 +786,16 @@ impl Framed {
         };
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
-        let look =
-            Look { title: "", acting: None, active, elevated, edited: false, lit, pressed: None };
+        let look = Look {
+            title: "",
+            acting: None,
+            active,
+            elevated,
+            edited: false,
+            kept: false,
+            lit,
+            pressed: None,
+        };
         // The region is in the bar, which the first strip holds.
         let beneath = self.beneath.first();
         self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
@@ -847,6 +869,9 @@ pub struct Windows {
     /// The screen that shows larger than it is, by its name, and the
     /// zoom that what is windowd's own is drawn for on it meanwhile.
     enlarged: Option<(String, Zoom)>,
+    /// The applications whose windows' contents the person hides in
+    /// previews.
+    pub hidden: BTreeSet<String>,
     /// Which windows are side by side as one.
     groups: groups::Groups,
     /// What was arranged of each screen, by the screen's name.
@@ -1052,16 +1077,16 @@ impl Windows {
         std::iter::successors(Some(window), |window| self.parent(window))
     }
 
-    /// Whether `window` stays above the others: its program or the
-    /// person keeps it, or a window it is a dialog of.
-    fn kept_above(&self, window: &Window) -> bool {
-        self.with_parents(window).any(|window| TitleBar::of(window).above())
-    }
-
     /// Whether `window` is told to no other program: its program says
-    /// it is private, or says so of a window it is a dialog of.
+    /// it is private, or the person hides the contents of its application's
+    /// windows, or either is so of a window it is a dialog of.
     pub fn private(&self, window: &Window) -> bool {
-        self.with_parents(window).any(|window| TitleBar::of(window).hints().private)
+        let hidden = |window: &Window| {
+            !self.hidden.is_empty()
+                && window.toplevel().is_some_and(|toplevel| self.hidden.contains(&app_of(toplevel)))
+        };
+        self.with_parents(window)
+            .any(|window| TitleBar::of(window).hints().private || hidden(window))
     }
 
     /// Whether `window`, which shows for the first time, takes the
@@ -1073,29 +1098,6 @@ impl Windows {
         !self.kept_above(window)
             || self.kept_above(has)
             || self.with_parents(window).any(|of| of == has)
-    }
-
-    /// Brings the windows that are kept above in front of the others,
-    /// in the order they are in.
-    pub fn restack(&mut self) {
-        let shows = self.space.elements().count();
-        let kept: Vec<Window> =
-            self.space.elements().filter(|window| self.kept_above(window)).cloned().collect();
-        let in_front = self.space.elements().skip(shows - kept.len());
-        if in_front.filter(|window| self.kept_above(window)).count() == kept.len() {
-            return;
-        }
-        for window in kept {
-            self.space.raise_element(&window, false);
-        }
-    }
-
-    /// The window the keyboard goes to when its window goes: the one in
-    /// front that is not kept above, which never takes it by itself, or
-    /// else the one in front.
-    pub fn next_for_keys(&self) -> Option<Window> {
-        let ordinary = self.space.elements().rev().find(|window| !self.kept_above(window));
-        ordinary.cloned().or_else(|| self.front())
     }
 
     /// Asks the program of `window`, which fills a screen's area or a
@@ -1795,8 +1797,9 @@ impl Windows {
             used: 0,
             parent,
             veil: Id::new(),
-            veiled: false,
-            hatch: None,
+            stuck: false,
+            veiled: Veil::None,
+            veil_picture: None,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
@@ -1922,6 +1925,9 @@ impl Windows {
             self.framed[index].at = self.attached_at(index);
         }
         self.put(index);
+        if (before.shape == Shape::Full) != (shape == Shape::Full) {
+            self.restack();
+        }
         true
     }
 
@@ -2001,7 +2007,8 @@ impl Windows {
             // The mark is windowd's over whatever the program draws there,
             // but for its popups, which are asked first.
             let mark = framed.mark.filter(|_| framed.acting.is_some());
-            let part = framed.layout.part_at_marked(within.x, within.y, mark);
+            let kept = TitleBar::of(window).above();
+            let part = framed.layout.part_at_pinned(within.x, within.y, mark, kept);
             match part {
                 Part::Outside => continue,
                 Part::Content if !blocked => {

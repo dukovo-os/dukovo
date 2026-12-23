@@ -19,9 +19,10 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_KP0,
-    KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_K,
+    KEY_KP0, KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_SPACE, KEY_T, KEY_TAB,
+    KEY_UP,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -545,7 +546,22 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     // Down chooses the first line that can be chosen: a window that is
     // neither maximized nor minimized has nothing to restore.
     world.tap(KEY_DOWN);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 7"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 11"]);
+    // The menu a line opens is read as one of its own, and so is the way
+    // back.
+    for _ in 0..5 {
+        world.tap(KEY_DOWN);
+    }
+    says_of_own(&mut own, world.reader_told(&reader));
+    world.tap(KEY_RIGHT);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["A new desktop, 2 of 2"]);
+    world.tap(KEY_LEFT);
+    assert_eq!(
+        says_of_own(&mut own, world.reader_told(&reader)),
+        ["Move to desktop, 7 of 11, collapsed"]
+    );
+    world.tap(KEY_K);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 11"]);
 }
 
 #[test]

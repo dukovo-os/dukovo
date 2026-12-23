@@ -137,8 +137,10 @@ fn colour(world: &mut World, (x, y): (i32, i32)) -> [u8; 3] {
     world.colour(x as u32, y as u32)
 }
 
-/// Fails if anything is drawn or due in a hundred turns.
-fn rests(world: &mut World) {
+/// Fails if anything is drawn or due in a hundred turns once `programs`
+/// have answered what windowd asked them.
+fn rests(world: &mut World, programs: &[&Program]) {
+    programs.iter().for_each(|program| world.pongs(program));
     let before = world.showed();
     for _ in 0..100 {
         world.turn();
@@ -173,13 +175,13 @@ fn a_frame_of_glass_over_the_bare_desktop_is_glass_over_the_desktop_s_colour() {
         // nothing more is drawn.
         let (_, basic) = whole(&Theme::basic().zoomed(zoom), &layout, &look(true));
         assert_ne!(drawn, basic);
-        rests(&mut world);
+        rests(&mut world, &[&program]);
     }
 }
 
 #[test]
 fn what_lies_under_a_frame_of_glass_shows_through_it_blurred() {
-    let (mut world, _behind, _front) = two_windows();
+    let (mut world, back, front) = two_windows();
     let theme = glass(Scheme::Dark);
     let (layout, corner) = frame_of(&theme, FRONT.0, 1);
     let (behind, behind_at) = frame_of(&theme, BEHIND.0, 0);
@@ -210,15 +212,15 @@ fn what_lies_under_a_frame_of_glass_shows_through_it_blurred() {
     let gone = world.shows(0);
     step(&mut world, KEY_DOWN, AWAY);
     shows_glass_over(&mut world, &gone, &theme, (&layout, corner), &look(true));
-    rests(&mut world);
+    rests(&mut world, &[&back, &front]);
 }
 
 #[test]
 fn a_frame_of_glass_is_drawn_again_when_what_lies_under_it_changes_and_not_otherwise() {
-    let (mut world, behind, _front) = two_windows();
+    let (mut world, behind, front) = two_windows();
     let theme = glass(Scheme::Dark);
     let (layout, corner) = frame_of(&theme, FRONT.0, 1);
-    rests(&mut world);
+    rests(&mut world, &[&behind, &front]);
 
     // The window behind draws itself dark: the frame in front of it is
     // dark there too, at the next frame.
@@ -235,7 +237,7 @@ fn a_frame_of_glass_is_drawn_again_when_what_lies_under_it_changes_and_not_other
     step(&mut world, KEY_DOWN, AWAY);
     shows_glass_over(&mut world, &gone, &theme, (&layout, corner), &look(true));
     assert_eq!(colour(&mut world, over), dark);
-    rests(&mut world);
+    rests(&mut world, &[&behind, &front]);
 }
 
 #[test]
@@ -294,7 +296,7 @@ fn high_contrast_and_an_elevated_window_s_frame_let_nothing_show_through() {
         window_frame::draw::frame(&theme, &Fixed::new(), &layout, &elevated, canvas);
         world.shows_drawn((strip, &drawn), corner, &[layout.content], false);
     }
-    rests(&mut world);
+    rests(&mut world, &[&behind, &root]);
 }
 
 #[test]

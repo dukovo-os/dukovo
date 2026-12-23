@@ -23,6 +23,7 @@
 //! - [`letters`] writes the words: in the desktop's fonts, or in the
 //!   consoles' letters where those are not installed.
 //! - [`draw`] is the frame itself.
+//! - [`menu`] is the look of a window's menu.
 //! - [`panel`] is the boxes windowd shows over the windows: its menu
 //!   and its list.
 //! - [`banner`] is a notification as windowd shows it, and the notice
@@ -32,6 +33,7 @@
 //! - [`consent`] is the card that asks the person yes or no: before an
 //!   AI client uses an app, or a program gets a shortcut that works from
 //!   anywhere.
+//! - [`stuck`] is the box over a window whose program does not answer.
 //! - [`tip`] is the name of a button, shown under it.
 //! - [`level`] is the box shown for a moment when the brightness
 //!   changes, the touchpad is switched or the charger is plugged in or
@@ -52,9 +54,11 @@ pub mod draw;
 pub mod layout;
 pub mod letters;
 pub mod level;
+pub mod menu;
 pub mod panel;
 pub mod picker;
 pub mod pill;
+pub mod stuck;
 pub mod theme;
 pub mod tiles;
 pub mod tip;

@@ -147,7 +147,6 @@ impl Picture {
 
     /// Where the pixels lie from the corner of what they are a picture
     /// of, in the pixels they were drawn for.
-    #[cfg(test)]
     pub fn rect(&self) -> Rect {
         self.rect
     }
@@ -186,7 +185,6 @@ impl Picture {
 
     /// The picture's pixels, a row after another from the top, each
     /// blue, green, red and how much it covers.
-    #[cfg(test)]
     pub fn pixels(&self) -> Vec<u8> {
         let mut buffer = self.buffer.clone();
         let mut held = Vec::new();

@@ -86,7 +86,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
@@ -104,6 +104,7 @@ use window_frame::{Bar, Edge};
 
 use crate::access;
 use crate::activation::Forward;
+use crate::answers::Answers;
 use crate::appearance::{self, Appearance};
 use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
@@ -118,10 +119,12 @@ use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
 use crate::reader::{self, Reader};
 use crate::session_protocol::Sessions;
-use crate::settings::TitleBars;
+use crate::settings::{Choice, TitleBars};
+use crate::shake::Shaken;
 use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
+use crate::stuck::Stuck;
 use crate::tearing;
 #[cfg(feature = "test-input")]
 use crate::test_input::{self, TestInput};
@@ -233,6 +236,11 @@ pub struct Shell {
     /// each with whether it may, until the choices are kept in the
     /// person's settings.
     pub chosen: Vec<(String, bool)>,
+    /// What else the person chose in a window's menu, until it is kept in
+    /// their settings.
+    pub chose: Vec<Choice>,
+    /// What the last shake of a window minimized.
+    pub shook: Option<Shaken>,
     /// The programs' objects for the times of input events.
     pub stamps: Stamps,
     /// The files the programs' pixels are in.
@@ -269,6 +277,11 @@ pub struct Shell {
     pub shortcuts: Shortcuts,
     /// Which shells the Enter the person pressed went to.
     pub typed: Typed,
+    /// Which programs answer windowd.
+    pub answers: Answers,
+    /// The programs the person ended because they did not answer, until the
+    /// session has them ended.
+    pub ends: Vec<Stuck>,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -348,6 +361,10 @@ impl Shell {
             pointer: CursorImageStatus::default_named(),
             title_bars: TitleBars::default(),
             chosen: Vec::new(),
+            chose: Vec::new(),
+            shook: None,
+            answers: Answers::default(),
+            ends: Vec::new(),
             changed: Changed::default(),
             lights: None,
         }
@@ -576,6 +593,9 @@ impl Shell {
         if let Some(window) = window {
             self.windows.unminimize(window);
             self.windows.used(window);
+            if let Some(toplevel) = window.toplevel() {
+                self.answers.ask(toplevel);
+            }
         }
         // Each window is told here whether it is the one the person
         // works in, and only when that changed.
@@ -779,6 +799,14 @@ impl Shell {
         let before = self.before(&window);
         let known = before.as_ref().map(|(place, back)| Known { place, back: *back });
         let parent = self.parent_of(&toplevel);
+        if let Some(Known { place, .. }) = known {
+            if place.above {
+                TitleBar::of(&window).keep_above(&self.display, true);
+            }
+            if place.everywhere {
+                Windows::begins_everywhere(&window);
+            }
+        }
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
@@ -1060,6 +1088,10 @@ impl ShmHandler for Shell {
 impl XdgShellHandler for Shell {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.answers.answered(&client);
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {

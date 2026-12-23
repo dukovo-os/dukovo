@@ -73,7 +73,7 @@ impl Paper {
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
     /// The manager's object.
-    desk: Option<Shell>,
+    pub(crate) desk: Option<Arc<Shell>>,
     /// The panels, by their numbers.
     panels: Vec<Panel>,
 }
@@ -128,14 +128,14 @@ impl Client {
                 return Err("the window server offers no dukovo_shell_manager_v1".to_owned());
             };
             let desk = Shell::bind(&self.connection.backend(), &registry.id(), global)?;
-            self.desk.desk = Some(desk);
+            self.desk.desk = Some(Arc::new(desk));
         }
         self.caught_up()
     }
 
     /// desktopd's manager, once it is bound.
     fn desk(&self) -> Outcome<&Shell> {
-        self.desk.desk.as_ref().ok_or_else(|| "the desktop's manager is not bound".into())
+        self.desk.desk.as_deref().ok_or_else(|| "the desktop's manager is not bound".into())
     }
 
     /// The object of the screen at place `screen`.

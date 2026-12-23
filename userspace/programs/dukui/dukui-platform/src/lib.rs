@@ -305,7 +305,7 @@ pub struct WindowState {
     /// it is drawn with no layers (section 35.5).
     pub resizing: bool,
     /// The window server keeps it above the person's other windows: the
-    /// app asked, or the person chose Keep Above.
+    /// app asked, or the person chose Keep on top.
     pub above: bool,
 }
 

@@ -1127,7 +1127,7 @@ impl TestWindow<'_> {
     }
 
     /// Whether it stays above the other windows (`.keep_above`, or the
-    /// window menu's Keep Above).
+    /// window menu's Keep on top).
     #[must_use]
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();

@@ -582,6 +582,64 @@ whether the screen showed the program's own memory (*zero_copy*). A
 commit that never showed, as one that the next took the place of, is
 told as discarded.
 
+# THE WINDOW'S MENU
+
+The menu of a window is one and the same wherever it is opened from: the
+right button on the title bar, *Alt+Space*, the window's own program
+(*xdg_toplevel.show_window_menu*), and *desktopd*(8) for a button of the
+taskbar, which names the place on the screen and an input of the
+person's. It shows whole on the screen, over the taskbar if its place is
+there, solid in every look, and has the keyboard. *desktop*(1) says what
+its lines do. A line that cannot be done now is dimmed:
+
+- *Restore* for a window that is neither minimized nor fills anything.
+- *Move* and *Size* for a window that fills a zone or its screen, and for
+  one that does not show; *Size* also for one of a fixed size.
+- *Minimize* and *Maximize* for a minimized one, *Maximize* also for one
+  that is maximized or full screen.
+- *Put it in a layout* for one that is full screen or does not show.
+- *Move to desktop* for one that is on all desktops, and there the line
+  of the desktop it is on, which has a dot.
+- *Hide contents in previews* for one whose program hides it itself, where
+  it is also checked, and for one with no application ID.
+
+*Put it in a layout*, *Move to desktop* and *Move to screen*, which only
+shows with two screens or more, open a menu of their own beside the line,
+at the right, or at the left where the right has no room. It opens once the
+pointer has rested on the line for 200 milliseconds, and at once by a press,
+*Right* or *Enter*. *Left* and *Esc* close it, and so does the pointer
+resting on another line. *Up*, *Down*, *Home* and *End* go through the lines,
+and a letter to the next line that begins with it. Among the layouts the
+arrows go from zone to zone, and *Esc* alone goes back. A screen is named
+by its maker and model, with its connector's name if two are alike, or by
+that name if it does not say them.
+
+# A WINDOW THAT DOES NOT ANSWER
+
+windowd asks a program whether it is there (*xdg_wm_base.ping*) when the
+person turns to a window of its: gives it the keyboard, presses it or
+closes it. It asks nobody else, and a program one question at a time.
+
+A program that has not answered within 5 seconds is stuck. The title of
+each of its windows is followed by *(not answering)*, in the list of
+windows and to the screen reader too, their contents are darker by a
+quarter, and *desktopd*(8) is told so with the state *stuck*. All of it
+ends with the answer.
+
+When the person closes a window of a stuck program, windowd shows a box
+over it that says for how long the program has not answered. *Wait*, which
+has the keyboard first, and *Esc* close the box. *End it* ends the program,
+and what was not saved in it is lost. A press beside the box does nothing.
+If the program answers while the box shows, the box goes and the window is
+asked to close as any other.
+
+In a screen session *authd*(8) ends the program, asked by *sessiond*(8)
+with the process that the kernel says made the connection. In a desktop
+without them windowd ends that process itself, if it is of its own account.
+When a program could not be ended, a notification says so where windowd
+knows it, and the log says why. The box of an elevated program's window has
+*Wait* alone: such a program is ended from a terminal.
+
 # FULL SCREEN
 
 A program asks for its window to fill a screen
@@ -610,8 +668,12 @@ Through _dukovo_title_bar_v1_ version 3 (ADR 1055), each from the
 window's next commit:
 
 A window can be kept above the others: its program asks, or the person
-chooses Keep Above in the window's menu, which any window has. It lies
-above ordinary windows and below windowd's menus, cards and banners,
+chooses *Keep on top* in the window's menu, which any window has. It lies
+above ordinary windows, below the panels of the layer _top_, windowd's
+menus, cards and banners, and below a window that fills the screen, unless
+the person turns to it after that one. Its title bar shows a red pin at the
+left of the buttons, with the tip *Kept on top*, and a press on the pin ends
+it. It
 keeps that across minimizing, and is not given the keyboard for it: one
 that is kept above when it first shows leaves the keyboard with the
 window that has it, unless that one is kept above too or the new window
@@ -1125,8 +1187,9 @@ a time.
 
 windowd keeps where each named window was: its screen, the place and
 the size of its frame, and whether it was maximized or snapped and to
-what, and its group (*desktop*(1), *SNAPPING*). A window that shows with a name windowd knows is asked for that
-size in its first configure and shows there, on the desktop that
+what, and its group (*desktop*(1), *SNAPPING*), and whether the person
+keeps it on top and shows it on all desktops. A window that shows with a
+name windowd knows is asked for that size in its first configure and shows there, on the desktop that
 shows, and never minimized. If its screen is not there it shows on the
 screen the pointer is on, and goes to its own when that is back.
 
@@ -1206,8 +1269,8 @@ the layout types is dropped.
 A panel of the desktop's (*THE DESKTOP'S SHELL*) is a window to the
 reader, by the name *desktopd* gave it.
 
-windowd's own lists, the window menu and the notifications are read
-as a window's, and what it does to the window with the keyboard is
+windowd's own lists, the window's menu and the menus of desktops and
+screens beside it, and the notifications are read as a window's, and what it does to the window with the keyboard is
 said in a word. A card (*CARDS*) is said as it appears, who asks first,
 and read part by part once Super+A sent the keyboard to it. The name of
 an AI client is said as it begins to act. Around the thing the reader is on windowd draws the

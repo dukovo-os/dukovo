@@ -36,7 +36,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
-use smithay::utils::{Logical, Rectangle};
+use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{
@@ -47,7 +47,7 @@ use window_protocols::title_bar;
 use super::belongs::Belongs;
 use super::serials::Use;
 use super::{Fault, cleaned, screen_of, send, text_of};
-use crate::manager::close;
+use crate::manager::{Asked, close};
 use crate::shell::Shell;
 use crate::starts::MINUTE_NS;
 use crate::titlebar::TitleBar;
@@ -181,6 +181,7 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
     };
     let bits = [
         (framed.minimized(), state::MINIMIZED),
+        (framed.stuck(), state::STUCK),
         (shell.windows.private(&framed.window), state::PRIVATE),
         (hints.edited, state::EDITED),
         (framed.everywhere(), state::EVERYWHERE),
@@ -497,6 +498,26 @@ impl Shell {
             (window::CLOSE, &[Argument::Uint(serial)]) => {
                 if self.person_has(serial, Use::Closing, "close a window") {
                     close(self, window);
+                }
+            }
+            (
+                window::OPEN_MENU,
+                [
+                    Argument::Object(output),
+                    Argument::Int(x),
+                    Argument::Int(y),
+                    Argument::Uint(serial),
+                ],
+            ) => {
+                let area = screen_of(handle, output)
+                    .and_then(|screen| self.windows.space.output_geometry(&screen));
+                if let Some(area) = area
+                    && self.person_has(*serial, Use::Request, "open a window's menu")
+                {
+                    // A place off the screen is brought onto it.
+                    let within = |at: i32, room: i32| at.clamp(0, (room - 1).max(0));
+                    let at = (within(*x, area.size.w), within(*y, area.size.h));
+                    self.asked.push(Asked::Menu(window.clone(), area.loc + Point::from(at)));
                 }
             }
             (window::MOVE_TO, [Argument::Object(output), Argument::Uint(desk)]) => {

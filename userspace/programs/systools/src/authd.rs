@@ -473,6 +473,7 @@ mod ai_store;
 mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
+mod ending;
 mod groups;
 mod guest;
 mod help;
@@ -1067,6 +1068,9 @@ impl Authd {
                 }
                 Request::EndScreenSession { number, forced } => {
                     (self.end_screen_session(&files, *number, *forced, peer), now)
+                }
+                Request::EndProgram { number, process } => {
+                    (self.end_program(&files, *number, *process, peer), now)
                 }
                 Request::ScreenEvents => (self.screen_events(i, &files, peer), now),
                 Request::ScreenSessions { numbers } => {

@@ -10,7 +10,8 @@
 //! look and the lines' places are the frame library's
 //! ([`window_frame::panel`]).
 
-use smithay::utils::{Logical, Point, Rectangle};
+use smithay::utils::{Logical, Point, Rectangle, Size};
+use window_frame::menu::{self, Check, Icon};
 use window_frame::panel::{self, Entry, Mark, Placed};
 use window_frame::{Theme, Zoom};
 
@@ -32,6 +33,16 @@ pub enum Row {
         /// Whether it cannot be chosen now.
         off: bool,
     },
+    /// A line of a window's menu, as [`menu::Choice`] has it.
+    Choice {
+        words: String,
+        key: &'static str,
+        icon: Option<Icon>,
+        check: Check,
+        /// Whether it opens another menu.
+        opens: bool,
+        off: bool,
+    },
     /// Words to read, which nobody chooses.
     Says(String),
     /// A name, and on a second line what goes on in that name, which
@@ -47,11 +58,39 @@ impl Row {
             Row::Line { words, key, mark, off } => {
                 Entry::Line { words, key, mark: *mark, off: *off }
             }
+            Row::Choice { words, key, icon, check, opens, off } => Entry::Choice(menu::Choice {
+                words,
+                key,
+                icon: *icon,
+                check: *check,
+                opens: *opens,
+                off: *off,
+            }),
             Row::Says(words) => Entry::Says(words),
             Row::Client { name, doing } => Entry::Two(name, doing),
             Row::Gap => Entry::Gap,
         }
     }
+}
+
+/// Where a box `size` large goes that a line at `line` of the box `of`
+/// opens: from the line's height, at the right of `of`, or at the left
+/// where only that has room, and whole on `screen` as far as it fits.
+pub fn beside(
+    size: Size<i32, Logical>,
+    of: Rectangle<i32, Logical>,
+    line: Rectangle<i32, Logical>,
+    screen: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let (right, left) = (of.loc.x + of.size.w, of.loc.x - size.w);
+    let ends = screen.loc + screen.size.to_point();
+    let at_left = right + size.w > ends.x && left >= screen.loc.x;
+    let x = if at_left { left } else { right };
+    let within = |at: i32, size: i32, from: i32, to: i32| at.min(to - size).max(from);
+    Point::from((
+        within(x, size.w, screen.loc.x, ends.x),
+        within(line.loc.y, size.h, screen.loc.y, ends.y),
+    ))
 }
 
 /// A panel on the desktop.
@@ -141,6 +180,28 @@ impl Panel {
         let size = panel.area().size;
         let at = under.loc + Point::from((under.size.w - size.w, -size.h - dress.theme.banner.gap));
         panel.at = Point::from((at.x.max(screen.0.loc.x), at.y.max(screen.0.loc.y)));
+        panel
+    }
+
+    /// The menu of `rows` that a line of another opens: beside the box
+    /// `of`, from the height of that line, which lies at `line`
+    /// ([`beside`]), and as wide as its longest line.
+    pub fn beside(
+        dress: &Dress,
+        rows: Vec<Row>,
+        (of, line): (Rectangle<i32, Logical>, Rectangle<i32, Logical>),
+        on: On,
+    ) -> Panel {
+        let theme = &dress.theme;
+        let entries: Vec<Entry<'_>> = rows.iter().map(Row::entry).collect();
+        let width = menu::width(theme, &*dress.letters, &entries);
+        // Letters are shaped for the screen's pixels, and may be a little
+        // wider there than for the theme's own.
+        let width = (width + width / 32).min(theme.panel.list_width);
+        let mut panel = Panel::new(dress, width, rows, None, line.loc, on);
+        let inset = theme.panel.padding + theme.hairline;
+        let line = Rectangle::new(line.loc - Point::from((0, inset)), line.size);
+        panel.at = beside(panel.area().size, of, line, on.0);
         panel
     }
 
@@ -255,7 +316,7 @@ impl Panel {
         let entries: Vec<Entry<'_>> = self.rows[shown].iter().map(Row::entry).collect();
         let (zoom, theme) = (self.zoom, dress.theme.zoomed(self.zoom));
         let width = zoom.pixels(self.width);
-        let all = panel::bounds(&theme, panel::place(&theme, width, &entries).size);
+        let all = panel::bounds_of(&theme, width, &entries);
         self.picture.draw(zoom, all, |canvas| {
             panel::draw(&theme, &*dress.letters, width, &entries, chosen, canvas);
         });
@@ -320,12 +381,41 @@ impl Panel {
     /// Chooses the next row that can be chosen after the one that is,
     /// or before it for `back`, going round at the ends.
     pub fn step(&mut self, dress: &Dress, back: bool) {
+        self.step_to(dress, back, |_| true);
+    }
+
+    /// Chooses the first row that can be chosen, or the last.
+    pub fn go_to_end(&mut self, dress: &Dress, last: bool) {
+        let from = |row: &usize| self.can_choose(*row);
+        let row =
+            if last { (0..self.rows.len()).rfind(from) } else { (0..self.rows.len()).find(from) };
+        self.choose(dress, row);
+    }
+
+    /// Chooses the next row whose words begin with `letter`, small or
+    /// large, after the one that is chosen, going round. The choice stays
+    /// if no row's do.
+    pub fn step_to_letter(&mut self, dress: &Dress, letter: char) {
+        let small = |letter: char| letter.to_lowercase().next();
+        self.step_to(dress, false, |row| match row {
+            Row::Choice { words, .. } | Row::Line { words, .. } => {
+                words.chars().next().and_then(small) == small(letter)
+            }
+            _ => false,
+        });
+    }
+
+    /// Chooses the next row that can be chosen and is one `wanted` says yes
+    /// to, or the one before for `back`, if there is one.
+    fn step_to(&mut self, dress: &Dress, back: bool, wanted: impl Fn(&Row) -> bool) {
         let count = self.rows.len();
         let from = self.chosen.unwrap_or(if back { 0 } else { count.saturating_sub(1) });
         let next = (1..=count)
             .map(|by| if back { (from + count - by % count) % count } else { (from + by) % count })
-            .find(|row| self.can_choose(*row));
-        self.choose(dress, next);
+            .find(|row| self.can_choose(*row) && wanted(&self.rows[*row]));
+        if next.is_some() {
+            self.choose(dress, next);
+        }
     }
 }
 

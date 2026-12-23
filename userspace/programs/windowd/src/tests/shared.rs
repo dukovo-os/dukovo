@@ -5,10 +5,11 @@
 //! say in it, and a program that asks who decorates its window.
 
 use input::abi::{BTN_LEFT, KEY_ENTER, KEY_LEFTALT, KEY_SPACE, KEY_UP};
-use window_frame::panel::{Entry, Mark};
+use window_frame::panel::Entry;
 use window_frame::{Bar, Layout, Rect, Shape, Theme};
 use window_test::{BarSaid, Client, Decoration, Heard, Mode, Open, Scheme, ToneSaid};
 
+use super::window_menu::menu_of;
 use super::{PATIENCE, Program, World, framed, look};
 use crate::look::Places;
 use crate::screens::BACKGROUND;
@@ -49,21 +50,9 @@ fn shared(size: (u32, u32), shape: Shape) -> Layout {
 
 /// The window menu's lines for a window that shares its bar or may,
 /// with the line for the full bar ticked or not.
-fn menu(full: bool) -> [Entry<'static>; 10] {
-    let line = |words, key, mark, off| Entry::Line { words, key, mark, off };
-    let mark = if full { Mark::Tick } else { Mark::None };
-    [
-        line("Restore", "", Mark::None, true),
-        line("Move", "", Mark::None, false),
-        line("Size", "", Mark::None, false),
-        line("Minimize", "", Mark::None, false),
-        line("Maximize", "", Mark::None, false),
-        line("Keep Above", "", Mark::None, false),
-        Entry::Gap,
-        line("Full title bar for this app", "", mark, false),
-        Entry::Gap,
-        line("Close", "Alt+F4", Mark::None, false),
-    ]
+fn menu(full: bool) -> Vec<Entry<'static>> {
+    let on: &[&str] = if full { &["Full title bar for this app"] } else { &[] };
+    menu_of(&["Restore"], on, true)
 }
 
 impl World {
@@ -351,7 +340,7 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.tap(KEY_UP);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
+    world.shows_panel(MENU_WIDTH, &menu(false), Some(12), under_bar);
     world.tap(KEY_ENTER);
     world.settle();
     // Chosen, the program is told the bar is windowd's whole, and

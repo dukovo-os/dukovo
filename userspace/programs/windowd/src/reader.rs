@@ -523,7 +523,7 @@ impl Reader {
         // that the numbers follow the order the windows came in.
         for framed in all.iter().rev() {
             let Some(toplevel) = framed.window.toplevel() else { continue };
-            let (title, program) = (framed.title().to_owned(), app_of(toplevel));
+            let (title, program) = (framed.title_shown().into_owned(), app_of(toplevel));
             let shape = shape_of(windows, framed);
             let kind = match clients::kind_of(toplevel.wl_surface()) {
                 Some(clients::Kind::App(_)) => Kind::App,

@@ -280,6 +280,14 @@ pub enum Said {
         /// The rule.
         rule: AiRule,
     },
+    /// The program of [`Says::EndProgram`] was not ended. One that was is
+    /// known by its connection, which closes.
+    NotEnded {
+        /// The process that was named.
+        process: u64,
+        /// Why, in words for the person of at most [`WORDS_MAX`] bytes.
+        why: String,
+    },
     /// An app asks for an administrator's rights, and the secure screen
     /// is to say which client had it ask: [`Says::WhoAsked`] with this
     /// number answers.
@@ -429,11 +437,10 @@ impl Said {
                 Said::Started { serial: number_of(serial)?, process: Ok(process_of(process)?) }
             }
             ("not-started", Some(serial), Some(first)) => {
-                let why = words.fold(first.to_owned(), |why, word| why + " " + word);
-                if why.len() > WORDS_MAX || why.contains(char::is_control) {
-                    return None;
-                }
-                Said::Started { serial: number_of(serial)?, process: Err(why) }
+                Said::Started { serial: number_of(serial)?, process: Err(why_of(first, words)?) }
+            }
+            ("not-ended", Some(process), Some(first)) => {
+                Said::NotEnded { process: process_of(process)?, why: why_of(first, words)? }
             }
             ("ai-actions", Some(serial), Some(rule)) if words.next().is_none() => {
                 Said::AiActions { serial: number_of(serial)?, rule: AiRule::of(rule)? }
@@ -501,6 +508,9 @@ impl fmt::Display for Said {
             }
             Said::Started { serial, process: Err(why) } => {
                 write!(f, "not-started {serial} {}", plain(why, WORDS_MAX, ' '))
+            }
+            Said::NotEnded { process, why } => {
+                write!(f, "not-ended {process} {}", plain(why, WORDS_MAX, ' '))
             }
             Said::AiActions { serial, rule } => {
                 write!(f, "ai-actions {serial} {}", rule.word())
@@ -624,6 +634,10 @@ pub enum Says {
         /// How it starts.
         how: Launches,
     },
+    /// The person would have the program that connected as this process
+    /// ended, as its window does not answer: authd ends it, or
+    /// [`Said::NotEnded`] says why not.
+    EndProgram(u64),
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
     /// name, what they allow that client; empty, every client.
@@ -825,6 +839,7 @@ impl Says {
                 Says::App { serial: number_of(serial)?, id, opens }
             }
             ("launch", rest) => launch_of(rest)?,
+            ("end-program", process) => Says::EndProgram(process_of(process)?),
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
                 None => Says::AiActions(number_of(rest)?, String::new()),
@@ -880,6 +895,7 @@ impl fmt::Display for Says {
                 write!(f, "launch {serial} {} {launcher}", how.word())?;
                 task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))
             }
+            Says::EndProgram(process) => write!(f, "end-program {process}"),
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
             }
@@ -915,6 +931,13 @@ fn plain(text: &str, most: usize, with: char) -> String {
         end -= 1;
     }
     text[..end].chars().map(|c| if c.is_control() { with } else { c }).collect()
+}
+
+/// The why that ends a line, of its `first` word and the `rest`: at most
+/// [`WORDS_MAX`] bytes, with no control character.
+fn why_of<'a>(first: &str, rest: impl Iterator<Item = &'a str>) -> Option<String> {
+    let why = rest.fold(first.to_owned(), |why, word| why + " " + word);
+    (why.len() <= WORDS_MAX && !why.contains(char::is_control)).then_some(why)
 }
 
 /// A client's name: a text there is, of at most [`WORDS_MAX`] bytes, with
@@ -1183,6 +1206,7 @@ mod tests {
             Said::Started { serial: 4, process: Ok(812) },
             Said::Started { serial: 5, process: Err("the app  is not installed".into()) },
             Said::Started { serial: 6, process: Err(String::new()) },
+            Said::NotEnded { process: 803, why: "it is not  running".into() },
             Said::AiActions { serial: 7, rule: AiRule::Allowed },
             Said::AiActions { serial: 8, rule: AiRule::Unknown },
             Said::WhoAsks { serial: 9, app: "org.dukovo.disks".into() },
@@ -1271,6 +1295,9 @@ mod tests {
             "started 4 7 more",
             "started x 7",
             "not-started 4",
+            "not-ended 4",
+            "not-ended 0 it is not running",
+            "not-ended x it is not running",
             "ai-actions 4",
             "ai-actions 4 sometimes",
             "ai-actions 4 ask me",
@@ -1340,6 +1367,7 @@ mod tests {
             Says::SignOutCanceled,
             Says::Picture,
             Says::Terminal,
+            Says::EndProgram(803),
             Says::ActionsLog,
             Says::Sleep,
             Says::Brightness(Step::Up),
@@ -1409,6 +1437,10 @@ mod tests {
     #[test]
     fn lines_the_window_server_does_not_say_are_passed_over() {
         for unknown in [
+            "end-program",
+            "end-program 0",
+            "end-program -4",
+            "end-program 4 5",
             "brightness",
             "brightness 60",
             "brightness up now",

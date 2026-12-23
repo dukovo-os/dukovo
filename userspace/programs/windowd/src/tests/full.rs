@@ -6,11 +6,11 @@
 
 use display_pattern::pattern;
 use input::abi::{KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_SPACE};
-use window_frame::panel::{Entry, Mark};
 use window_frame::{Bar, Layout, Shape, Theme};
 use window_test::{Heard, Open};
 
 use super::screens::pixel;
+use super::window_menu::menu_of;
 use super::{Program, World, framed, look, middle};
 use crate::screens::BACKGROUND;
 
@@ -162,17 +162,8 @@ fn the_keys_and_the_window_menu_put_a_full_screen_window_back() {
     world.settle();
     // The menu, at the screen's corner: Restore and no other change of
     // the window's place.
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    let menu = [
-        line("Restore", "", false),
-        line("Move", "", true),
-        line("Size", "", true),
-        line("Minimize", "", false),
-        line("Maximize", "", true),
-        line("Keep Above", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ];
+    let off = ["Move", "Size", "Maximize", "Put it in a layout"];
+    let menu = menu_of(&off, &[], false);
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     world.shows_panel(330, &menu, None, (0, 0));

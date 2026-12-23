@@ -10,7 +10,6 @@ use input::abi::{
     KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use window_frame::letters::Fixed;
-use window_frame::panel::{Entry, Mark};
 use window_frame::picker::{self, Menu, Numbers, Part, Placed};
 use window_frame::tiles::{self, Face, Grid};
 use window_frame::{Bar, Button, Canvas, Layout, Rect, Shape, Theme};
@@ -18,6 +17,7 @@ use window_test::Heard;
 
 use super::laid::settings;
 use super::screens::pixel;
+use super::window_menu::menu_of;
 use super::{Program, World, framed, middle};
 use crate::screens::BACKGROUND;
 use crate::windows;
@@ -697,17 +697,7 @@ fn the_window_menu_restores_a_snapped_window_and_maximizes_it() {
     fills(&mut world, ((0, 0), (512, 768)), size, 6);
     // The menu of a snapped window: it is restored to be moved or
     // resized, and can be maximized as it is.
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    let menu = [
-        line("Restore", "", false),
-        line("Move", "", true),
-        line("Size", "", true),
-        line("Minimize", "", false),
-        line("Maximize", "", false),
-        line("Keep Above", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ];
+    let menu = menu_of(&["Move", "Size"], &[], false);
     let bar = Theme::basic().bar;
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();

@@ -16,6 +16,7 @@ use window_test::{Heard, Open};
 
 use super::kept::{closes, drags, file, opens, world_on};
 use super::shared::{FULL_BAR, SHARED_BAR};
+use super::window_menu::menu_of;
 use super::{World, framed, look, middle, pattern};
 use crate::clients::{App, Kind};
 use crate::screens::BACKGROUND;
@@ -119,17 +120,7 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
     // asked.
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    let menu = [
-        line("Restore", "", true),
-        line("Move", "", false),
-        line("Size", "", false),
-        line("Minimize", "", false),
-        line("Maximize", "", false),
-        line("Keep Above", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ];
+    let menu = menu_of(&["Restore"], &[], false);
     world.shows_panel(MENU_WIDTH, &menu, None, (corner.0, corner.1 + 36));
 }
 

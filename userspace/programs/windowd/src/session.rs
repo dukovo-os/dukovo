@@ -75,6 +75,7 @@ use crate::screen_link::{Said, Says, ScreenLink, Step};
 use crate::settings::{Files, Locking, Looks, SignIn};
 use crate::shell_protocol::launch::Start;
 use crate::socket::Listening;
+use crate::stuck;
 use crate::terminal;
 
 pub use desktopd::Up;
@@ -343,6 +344,7 @@ impl Session {
             }
             let now = time::monotonic_ns();
             self.start_apps();
+            self.end_programs(now);
             self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
@@ -565,6 +567,26 @@ impl Session {
         }
     }
 
+    /// Has the programs ended that the person chose to end because they do
+    /// not answer: by sessiond, or, in a desktop that never had one, by
+    /// windowd itself. Without the one that is away nothing ends, as windowd
+    /// may signal none of the person's programs in a screen session.
+    fn end_programs(&mut self, now_ns: u64) {
+        for program in self.desktop.take_ends() {
+            let ended = match &mut self.screen {
+                Some(screen) if !screen.link.is_gone() => {
+                    screen.link.say(&Says::EndProgram(program.process));
+                    Ok(())
+                }
+                Some(_) => Err("the session's service does not answer".to_owned()),
+                None => stuck::end(program),
+            };
+            if let Err(why) = ended {
+                self.desktop.not_ended(now_ns, program.process, &why);
+            }
+        }
+    }
+
     /// Starts the program of the system's that `start` asks for in this
     /// desktop. Returns its process, or why there is none, in words for the
     /// person.
@@ -776,6 +798,9 @@ impl Session {
                 Said::Started { serial, process } => {
                     self.desktop
                         .app_started(serial, process.as_ref().copied().map_err(|why| &**why));
+                }
+                Said::NotEnded { process, why } => {
+                    self.desktop.not_ended(time::monotonic_ns(), process, &why);
                 }
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
                 Said::WhoAsks { serial, app } => self.desktop.who_asks(serial, &app),

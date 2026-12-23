@@ -23,6 +23,7 @@ use crate::canvas::{Canvas, Colour, Rect, all_round};
 use crate::colour::reads;
 use crate::draw::{ADMINISTRATOR, icon, shield, tick};
 use crate::letters::{Letters, middle, words};
+use crate::menu::{self, Choice};
 use crate::theme::Theme;
 
 /// The least contrast the word that marks an elevated window's line
@@ -58,6 +59,9 @@ pub enum Entry<'a> {
         /// Whether it cannot be chosen now.
         off: bool,
     },
+    /// A line of a menu, which the person can choose unless it is off. A
+    /// panel with one is a menu, and looks as [`crate::menu`] has it.
+    Choice(Choice<'a>),
     /// Words to read, which nobody chooses.
     Says(&'a str),
     /// A name, and on a line of its own under it what goes on in that
@@ -71,7 +75,7 @@ pub enum Entry<'a> {
 impl Entry<'_> {
     /// Whether the person can choose the entry.
     pub fn can_be_chosen(&self) -> bool {
-        matches!(self, Entry::Line { off: false, .. })
+        matches!(self, Entry::Line { off: false, .. } | Entry::Choice(Choice { off: false, .. }))
     }
 }
 
@@ -97,6 +101,13 @@ impl Placed {
 pub fn bounds(theme: &Theme, size: (i32, i32)) -> Rect {
     let outside = Rect::new(0, 0, size.0, size.1).grown(theme.hairline);
     with_shadow(theme, outside, theme.panel.shadow_rows)
+}
+
+/// The rectangle a panel of `entries`, `width` wide, is drawn in: that of
+/// [`bounds`], or, for a menu, its box with a menu's own shadow.
+pub fn bounds_of(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Rect {
+    let size = place(theme, width, entries).size;
+    if menu::is(entries) { menu::bounds(theme, size) } else { bounds(theme, size) }
 }
 
 /// The rectangle around `shape`, which is the box of a panel, a notice
@@ -160,7 +171,7 @@ pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
         .iter()
         .map(|entry| {
             let rows = match entry {
-                Entry::Line { .. } | Entry::Says(_) => panel.row,
+                Entry::Line { .. } | Entry::Choice(_) | Entry::Says(_) => panel.row,
                 // Two lines of words, with less room between them than
                 // two entries have.
                 Entry::Two(..) => panel.row * 5 / 3,
@@ -205,6 +216,9 @@ pub fn draw(
     chosen: Option<usize>,
     canvas: &mut Canvas<'_>,
 ) {
+    if menu::is(entries) {
+        return menu::draw(theme, letters, width, entries, chosen, canvas);
+    }
     let (panel, hairline) = (&theme.panel, theme.hairline);
     let placed = place(theme, width, entries);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
@@ -214,6 +228,8 @@ pub fn draw(
         let (said, key, mark, off) = match entry {
             Entry::Line { words, key, mark, off } => (words, *key, *mark, *off),
             Entry::Says(words) => (words, "", Mark::None, false),
+            // A panel with one is a menu, which is drawn above.
+            Entry::Choice(_) => continue,
             Entry::Two(name, under) => {
                 two_lines(theme, letters, *rect, [name, under], canvas);
                 continue;

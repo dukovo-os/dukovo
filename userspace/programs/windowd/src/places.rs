@@ -10,7 +10,7 @@
 //! keeps a table of where each window with a key last was (a
 //! [`Place`]): the screen, the corner and the size of its frame there,
 //! what of the screen it filled, its desktop, and whether it was
-//! minimized. A window that shows with a key the table has shows on
+//! minimized, kept on top or on all desktops. A window that shows with a key the table has shows on
 //! that screen, at that corner and size, filling what it filled
 //! ([`crate::windows`]).
 //!
@@ -106,6 +106,9 @@ pub struct Place {
     pub minimized: bool,
     /// The number of the group of windows it was in, 0 for none.
     pub group: u32,
+    /// Whether the person kept it on top, and had it on all desktops.
+    pub above: bool,
+    pub everywhere: bool,
 }
 
 /// The name a program gave a window, kept with the window.
@@ -357,6 +360,8 @@ fn text_of(table: &Table, open: impl Fn(&Key) -> bool) -> String {
             "fills": fills_name(place.fills),
             "minimized": place.minimized,
             "group": place.group,
+            "on_top": place.above,
+            "all_desktops": place.everywhere,
             "open": open(key),
         })
     };
@@ -455,6 +460,8 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
             _ => None,
         }
     };
+    // An older windowd wrote neither mark.
+    let flag = |name: &str| entry.get(name).map_or(Some(false), Value::as_bool);
     let key = Key { app: text("app")?, name: text("name")? };
     let named = !key.app.is_empty() && (1..=NAME_MOST).contains(&key.name.len());
     let place = Place {
@@ -470,6 +477,8 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
             Some(group) => u32::try_from(group.as_u64()?).ok()?,
             None => 0,
         },
+        above: flag("on_top")?,
+        everywhere: flag("all_desktops")?,
     };
     let open = match entry.get("open") {
         Some(open) => open.as_bool()?,
@@ -578,6 +587,8 @@ mod tests {
             fills,
             minimized: false,
             group: 0,
+            above: false,
+            everywhere: false,
         }
     }
 
@@ -607,7 +618,14 @@ mod tests {
     #[test]
     fn the_table_reads_back_from_the_text_it_is_written_as() {
         let upper = Fills::Zone(Zone::Quarter(Side::Right, Level::Upper));
-        let never = Place { at: None, frame: None, minimized: true, ..place((0, 0), Fills::All) };
+        let never = Place {
+            at: None,
+            frame: None,
+            minimized: true,
+            above: true,
+            everywhere: true,
+            ..place((0, 0), Fills::All)
+        };
         let kept = vec![
             (key("main"), place((40, -3), Fills::Nothing)),
             (key("side"), place((7, 9), upper)),

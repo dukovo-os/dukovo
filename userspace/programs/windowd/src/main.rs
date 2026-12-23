@@ -34,6 +34,7 @@
 
 mod access;
 mod activation;
+mod answers;
 mod app_list;
 mod appearance;
 mod apps;
@@ -80,6 +81,7 @@ mod screens;
 mod session;
 mod session_protocol;
 mod settings;
+mod shake;
 mod shell;
 mod shell_protocol;
 mod shm;
@@ -88,6 +90,7 @@ mod snap_bar;
 mod socket;
 mod stamps;
 mod starts;
+mod stuck;
 mod tearing;
 mod terminal;
 #[cfg(feature = "test-input")]
@@ -99,6 +102,7 @@ mod titlebar;
 #[cfg(feature = "test-input")]
 mod tree_kept;
 mod typed;
+mod window_menu;
 mod windows;
 
 #[cfg(test)]

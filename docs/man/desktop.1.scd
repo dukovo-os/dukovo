@@ -88,11 +88,38 @@ The pointer works a window by its frame:
 A minimized window shows nowhere and is still in the list of windows
 (*KEYS*), which brings it back.
 
-The window's menu has *Restore*, *Move*, *Size*, *Minimize*, *Maximize*
-and *Close*. *Move* and *Size* give the arrow keys the window: each
-press moves it, or its right and bottom edges, 16 pixels, or one pixel
-with Ctrl; *Enter* keeps the change and *Esc* takes it back. A program
-may draw a part of its windows' title bars itself, as a browser does
+The window's menu, which *Alt+Space* shows too, has these lines. One that
+cannot be done now is dimmed, and a key that does the same is at its right.
+
+- *Restore*, *Move*, *Size*, *Minimize* and *Maximize*. *Move* and *Size*
+  give the arrow keys the window: each press moves it, or its right and
+  bottom edges, 16 pixels, or one pixel with Ctrl; *Enter* keeps the
+  change and *Esc* takes it back.
+- *Put it in a layout* shows the layouts beside the line, and a click on a
+  zone snaps the window there (*SNAPPING*). *Move to desktop* shows the
+  desktops of the window's screen, with a dot at the window's own, and
+  *A new desktop*, which makes one behind the last and moves the window
+  there. *Move to screen* shows the other screens, if there are any.
+- *Keep on top* keeps the window over all that are not kept so. A red pin
+  shows in its title bar, and a press on the pin ends it.
+- *Show on all desktops* shows the window on every desktop of its screen.
+- *Hide contents in previews* shows no contents of the app's windows in the
+  pictures of windows, from then on.
+- *Close*.
+
+A window that is given a name by its program (below) is kept on top and
+shown on all desktops at the next sign-in as well.
+
+A window whose program does not answer for 5 seconds after the person turned
+to it says *(not answering)* behind its title and is darker. Closing it
+shows a box: *Wait*, or *End it*, which ends the program and loses what was
+not saved in it (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*).
+
+If *windows.shake* is on (*windowd.json*(5)), a window that is shaken from
+side to side by its title bar minimizes the others, and brings them back
+when it is shaken again.
+
+A program may draw a part of its windows' title bars itself, as a browser does
 for its tabs and *terminal*(1) for its own; the menu of such a window
 also has *Full title bar for this app*, which gives its windows the
 desktop's whole bar from then on (*windowd.json*(5)). Under what such
@@ -832,8 +859,9 @@ These keys are the desktop's own and reach no program:
 	computer down.
 
 *Alt+Space*
-	Shows that window's menu. The arrow keys choose a line, *Enter*
-	takes it, and *Esc* puts the menu away.
+	Shows that window's menu. The arrow keys, or a line's first letter,
+	choose a line, *Enter* takes it, and *Esc* puts the menu away. *Right*
+	opens the menu of a line that has one, and *Left* closes that.
 
 *Super+Left*, *Super+Right*
 	Snaps the window worked in to that half of its screen, and a window

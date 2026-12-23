@@ -688,6 +688,10 @@ impl Sessiond {
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
                 }
+                Do::EndProgram(number, process) => {
+                    let request = Request::EndProgram { number, process };
+                    self.authd.ask(request, &[], For::EndProgram(number, process), now);
+                }
                 Do::AiService(number) => {
                     let request = Request::ScreenAiService { number };
                     self.authd.ask(request, &[], For::AiService(number), now);
@@ -1068,6 +1072,16 @@ impl Sessiond {
             }
             (For::App(number, serial), Answer::Refused(words)) => {
                 self.app_started(number, serial, Err(refusal_words(&words)));
+            }
+            (For::EndProgram(number, process), Answer::Done(_)) => {
+                eprintln!("sessiond: session {number} ended the program of process {process}");
+            }
+            (For::EndProgram(number, process), Answer::Refused(words)) => {
+                let why = refusal_words(&words);
+                eprintln!("sessiond: session {number}: {why}");
+                if let Some(link) = self.links.get_mut(&number) {
+                    link.say(&Said::NotEnded { process, why });
+                }
             }
             (For::AiService(number), Answer::Done(_)) => self.ai_service(number),
             (For::AiService(number), Answer::Refused(words)) => {

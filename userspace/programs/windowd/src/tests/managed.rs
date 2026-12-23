@@ -16,6 +16,7 @@ use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard, Open, ResizeEdge};
 
 use super::snap::rest;
+use super::window_menu::menu_of;
 use super::{PATIENCE, World, framed, look, middle};
 use crate::look::Places;
 use crate::screens::BACKGROUND;
@@ -44,18 +45,9 @@ pub(super) fn on(layout: &Layout, button: Button) -> (i32, i32) {
 }
 
 /// The window menu's lines for a window that is maximized or not.
-pub(super) fn menu(maximized: bool) -> [Entry<'static>; 8] {
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    [
-        line("Restore", "", !maximized),
-        line("Move", "", maximized),
-        line("Size", "", maximized),
-        line("Minimize", "", false),
-        line("Maximize", "", maximized),
-        line("Keep Above", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ]
+pub(super) fn menu(maximized: bool) -> Vec<Entry<'static>> {
+    let off: &[&str] = if maximized { &["Move", "Size", "Maximize"] } else { &["Restore"] };
+    menu_of(off, &[], false)
 }
 
 /// The list's lines for windows of `titles`, and where the list's
@@ -686,7 +678,7 @@ fn the_window_menu_does_what_the_buttons_do_and_has_the_keys_move_and_resize() {
     world.shows_panel(MENU_WIDTH, &menu(false), Some(1), under_bar);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
+    world.shows_panel(MENU_WIDTH, &menu(false), Some(13), under_bar);
     for _ in 0..4 {
         world.tap(KEY_DOWN);
     }
