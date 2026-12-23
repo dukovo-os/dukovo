@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bins;
 pub mod engine;
 pub mod files;
 #[cfg(test)]

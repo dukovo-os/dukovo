@@ -141,26 +141,42 @@ pub fn next(name: &str, folder: bool) -> String {
 #[must_use]
 pub fn next_within(name: &str, folder: bool, max: usize) -> String {
     let (stem, ending) = if folder { (name, "") } else { stem_and_ending(name) };
-    let numbered = stem.strip_suffix(')').and_then(|rest| {
+    let (stem, number) = numbered(stem);
+    fitted(stem, &format!(" ({})", number.saturating_add(1)), ending, max)
+}
+
+/// The stem before the number that [`next`] gave it, and that number: 1
+/// where it has none.
+fn numbered(stem: &str) -> (&str, u32) {
+    let parted = stem.strip_suffix(')').and_then(|rest| {
         let (before, number) = rest.rsplit_once(" (")?;
         let plain = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
         let number: u32 = number.parse().ok().filter(|_| plain)?;
         (number >= 2 && !before.is_empty()).then_some((before, number))
     });
-    let (stem, number) = numbered.unwrap_or((stem, 1));
-    fitted(stem, &format!(" ({})", number.saturating_add(1)), ending, max)
+    parted.unwrap_or((stem, 1))
+}
+
+/// What a file is called while another gets its name, where two change
+/// theirs with each other: `report (k3f9).txt`, with four letters or digits
+/// of `random`. A person finds it if the power is cut right then.
+#[must_use]
+pub fn aside(name: &str, random: u32) -> String {
+    let (stem, ending) = stem_and_ending(name);
+    fitted(stem, &format!(" ({})", letters(random)), ending, NAME_MAX)
 }
 
 /// What a file is called while it is not yet whole: `.report.txt.part-k3f9`,
 /// with four letters or digits of `random`.
 #[must_use]
 pub fn part(name: &str, random: u32) -> String {
+    fitted(&format!(".{name}"), &format!("{PART}{}", letters(random)), "", NAME_MAX)
+}
+
+fn letters(random: u32) -> String {
     const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-    let mut end = PART.to_owned();
-    for at in 0..4 {
-        end.push(char::from(LETTERS[(random >> (5 * at)) as usize % LETTERS.len()]));
-    }
-    fitted(&format!(".{name}"), &end, "", NAME_MAX)
+    let letter = |at| char::from(LETTERS[(random >> (5 * at)) as usize % LETTERS.len()]);
+    (0..4).map(letter).collect()
 }
 
 /// Whether `name` is one that [`part`] gives.
@@ -171,6 +187,21 @@ pub fn is_part(name: &str) -> bool {
         && before.starts_with('.')
         && letters.len() == 4
         && letters.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+/// Whether `part` is what [`part`] gives for `name`, or for a name that
+/// [`next`] gave in its place.
+#[must_use]
+pub fn is_part_of(part: &str, name: &str) -> bool {
+    let whole = part.rsplit_once(PART).and_then(|(before, _)| before.strip_prefix('.'));
+    let Some(whole) = whole.filter(|_| is_part(part)) else { return false };
+    let plain = |name: &str| {
+        let (stem, ending) = stem_and_ending(name);
+        (numbered(stem).0.to_owned(), ending.to_owned())
+    };
+    // One of a long name has only its beginning.
+    let is_cut = part.len() + char::MAX.len_utf8() > NAME_MAX;
+    plain(whole) == plain(name) || is_cut && name.starts_with(whole)
 }
 
 /// `stem`, `middle` and `ending` as one name of at most [`NAME_MAX`]
@@ -184,7 +215,9 @@ fn fitted(stem: &str, middle: &str, ending: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAME_MAX, Names, Refused, is_part, next, part, stem_and_ending};
+    use super::{
+        NAME_MAX, Names, Refused, aside, is_part, is_part_of, next, part, stem_and_ending,
+    };
 
     #[test]
     fn a_name_is_parted_before_its_ending() {
@@ -236,6 +269,29 @@ mod tests {
         {
             assert!(!is_part(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_part_is_known_by_the_name_it_was_to_get() {
+        let long = "€".repeat(85);
+        for (whole, name) in [
+            ("a.txt", "a.txt"),
+            ("a (2).txt", "a.txt"),
+            ("a.txt", "a (3).txt"),
+            (long.as_str(), long.as_str()),
+        ] {
+            assert!(is_part_of(&part(whole, 9), name), "{whole} {name}");
+        }
+        for (part, name) in [
+            (part("b.txt", 9), "a.txt"),
+            (part("a.txt", 9), "a"),
+            (part("a", 9), "a.txt"),
+            ("a.txt".into(), "a.txt"),
+            (aside("a.txt", 9), "a.txt"),
+        ] {
+            assert!(!is_part_of(&part, name), "{part} {name}");
+        }
+        assert_eq!(aside("a.txt", 0), "a (aaaa).txt");
     }
 
     #[test]

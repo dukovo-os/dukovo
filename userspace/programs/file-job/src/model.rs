@@ -13,7 +13,7 @@ use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
 use crate::why::error;
 
 /// xorshift64*: the same numbers for the same seed.
@@ -615,6 +615,20 @@ impl Files for Model {
 
     fn facts_of(&self, held: Held<'_, Model>) -> io::Result<Facts> {
         self.call()?.facts(of(held))
+    }
+
+    fn real(&self, path: &str) -> io::Result<String> {
+        reach(self, path).map(|_| path.to_owned())
+    }
+
+    fn disks(&self, folders: &[String]) -> BTreeSet<String> {
+        folders.iter().map(|folder| self.drive(folder).source).collect()
+    }
+
+    fn tops(&self) -> Vec<String> {
+        let computer = self.now();
+        let here = |disk: &&Disk| disk.present && !disk.kind.remote;
+        computer.disks.iter().filter(here).map(|disk| disk.path.clone()).collect()
     }
 
     fn drive(&self, path: &str) -> Drive {

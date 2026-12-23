@@ -77,6 +77,9 @@ pub enum Act {
     PutBack,
     /// Deletes it for good.
     Delete,
+    /// Deletes for good what is in the Trash of the drive that is attached
+    /// at the item, or, without items, of each drive of this computer.
+    Empty,
     /// Makes the folder `to`.
     MakeFolder,
     /// Makes the file `to`: a copy of the item, or empty for an item whose
@@ -205,10 +208,15 @@ pub struct Plan {
     pub act: Act,
     /// For whom.
     pub person: Person,
-    /// Whether an earlier run of it was cut off. What then has its name
-    /// already and holds the same is done and not asked about.
+    /// Whether an earlier run of it was cut off or, for an undo, stopped.
+    /// What then has its name already and holds the same is done and not
+    /// asked about, and what was left half copied goes.
     #[serde(default)]
     pub going_on: bool,
+    /// Whether nothing is done but to take away what an earlier run had only
+    /// half copied when it was cut off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clearing: bool,
     /// Whether each copy is read back from the drive and compared.
     #[serde(default)]
     pub check: bool,
@@ -222,7 +230,15 @@ impl Plan {
     /// A plan of these words' version to do `act` for `person`.
     #[must_use]
     pub fn new(act: Act, person: Person) -> Plan {
-        Plan { version: VERSION, act, person, going_on: false, check: false, as_of: None }
+        Plan {
+            version: VERSION,
+            act,
+            person,
+            going_on: false,
+            clearing: false,
+            check: false,
+            as_of: None,
+        }
     }
 }
 
@@ -245,6 +261,8 @@ pub enum Word {
     Stop,
     /// What to do where a name was taken.
     Answer(Answer),
+    /// Read each further copy back and compare it, or do not.
+    Check(bool),
     /// Look into this folder too.
     Look(String),
 }
@@ -338,22 +356,46 @@ pub enum Step {
 }
 
 impl Step {
-    /// About how many bytes a line has of it.
+    /// The path of what it left, and the one that has been moved, if one
+    /// has. What it took away is where it was.
     #[must_use]
-    pub fn size(&self) -> usize {
-        let paths = match self {
+    pub fn paths(&self) -> (&str, Option<&str>) {
+        match self {
             Step::Made { path, .. }
             | Step::New { path, .. }
             | Step::Gone { path, .. }
-            | Step::Back { path, .. } => path.len(),
-            Step::Rights { path, access, inherited, .. } => {
-                let list = |list: &Option<Vec<u8>>| list.as_ref().map_or(0, |list| 4 * list.len());
-                path.len() + list(access) + list(inherited)
-            }
-            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => from.len() + to.len(),
-            Step::Trashed { from, at, .. } => from.len() + at.len(),
+            | Step::Back { path, .. }
+            | Step::Rights { path, .. } => (path, None),
+            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => (to, Some(from)),
+            Step::Trashed { from, at, .. } => (at, Some(from)),
+        }
+    }
+
+    /// The file it left as it was then, if it left one.
+    pub fn seen_mut(&mut self) -> Option<&mut Seen> {
+        match self {
+            Step::Made { seen, .. }
+            | Step::New { seen, .. }
+            | Step::Moved { seen, .. }
+            | Step::Found { seen, .. }
+            | Step::Trashed { seen, .. }
+            | Step::Back { seen, .. }
+            | Step::Rights { seen, .. } => Some(seen),
+            Step::Gone { .. } => None,
+        }
+    }
+
+    /// About how many bytes a line has of it.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let (path, other) = self.paths();
+        let paths = path.len() + other.map_or(0, str::len);
+        let list = |list: &Option<Vec<u8>>| list.as_ref().map_or(0, |list| 4 * list.len());
+        let lists = match self {
+            Step::Rights { access, inherited, .. } => list(access) + list(inherited),
+            _ => 0,
         };
-        200 + paths
+        200 + paths + lists
     }
 }
 

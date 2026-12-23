@@ -99,7 +99,13 @@ fn keeper_in(path: &str, home: &str) -> Option<Keeper> {
 #[must_use]
 pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
     let away = match act {
-        Act::Copy | Act::Link | Act::MakeFolder | Act::MakeFile | Act::Undo | Act::Look => None,
+        Act::Copy
+        | Act::Link
+        | Act::MakeFolder
+        | Act::MakeFile
+        | Act::Empty
+        | Act::Undo
+        | Act::Look => None,
         Act::Rename => keeper(&item.path, home).filter(|&keeper| keeper != Keeper::HomeFolder),
         Act::Rights(_) => keeper_in(&item.path, home),
         Act::Move | Act::Trash | Act::PutBack | Act::Delete => keeper(&item.path, home),

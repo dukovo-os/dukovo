@@ -206,11 +206,6 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// of it is written out.
     fn carry(&mut self, from: &At<F>, name: &str, facts: Facts, into: &At<F>, to: To) -> Done<()> {
         let path = from.path_of(name);
-        if self.quick {
-            let to = into.path_of(&to.name);
-            self.rest.push(Item::going(path, to));
-            return Ok(());
-        }
         let clashed = self.clashed;
         // Known before the first byte, so that a job that is stopped in the
         // middle notes what it made.
