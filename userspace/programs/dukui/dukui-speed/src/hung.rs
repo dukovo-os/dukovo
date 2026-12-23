@@ -51,8 +51,7 @@ impl Model for Hung {
 /// the bytes read, which is only when there is no pipe to be had.
 fn read_forever() -> u64 {
     let Ok((mut reader, _writer)) = std::io::pipe() else { return 0 };
-    let read = reader.read(&mut [0]).unwrap_or_default();
-    read as u64
+    reader.read(&mut [0]).map_or(0, |read| read as u64)
 }
 
 #[cfg(test)]
