@@ -15,6 +15,7 @@
 //! bytes on each.
 #![forbid(unsafe_code)]
 
+pub mod bundle;
 pub mod cargo;
 mod error;
 pub mod identity;

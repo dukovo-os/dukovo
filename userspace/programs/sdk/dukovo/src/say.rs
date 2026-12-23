@@ -84,11 +84,7 @@ impl Say {
     /// `text` in `tone`, where there is color.
     #[must_use]
     pub fn tone(&self, tone: Tone, text: &str) -> String {
-        if self.color {
-            format!("\x1b[{}m{text}\x1b[0m", tone.code())
-        } else {
-            text.to_string()
-        }
+        if self.color { format!("\x1b[{}m{text}\x1b[0m", tone.code()) } else { text.to_string() }
     }
 
     /// News: `state` in `tone`, then `text`. A program reads `fields`

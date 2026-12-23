@@ -13,20 +13,36 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use app_build::bundle::{self, Bundle};
 use app_build::cargo::{Cargo, Package, Profile};
 use app_build::kit::Kit;
 use app_build::{Context, Error, Result, toolchain};
 use serde_json::Value;
 
 use crate::Env;
-use crate::cli::Given;
+use crate::cli::{Command as Typed, Given, flag};
+use crate::packages::{self, Part};
 
-/// The file that makes a Cargo package an app.
-pub const BUNDLE: &str = "bundle.toml";
+/// `dukovo build`.
+pub const BUILD: Typed = Typed {
+    name: "build",
+    group: None,
+    operands: "",
+    brief: "build it for Dukovo",
+    help: "Builds the app for Dukovo and prints where its program is. `run` and `pack`\n\
+           do this by themselves.",
+    flags: &[flag("release", None, "build what `pack` packs, and not what `run` runs")],
+    words: &[],
+    run: Some(build),
+};
 
-/// The SDK an app is built with, and where Cargo finds the app.
+/// The app at hand, ready to be built.
 #[derive(Debug)]
 pub struct Ready {
+    /// The folder of the app.
+    pub folder: PathBuf,
+    /// Its `bundle.toml`.
+    pub bundle: Bundle,
     /// The SDK's package for Rust.
     pub kit: Kit,
     /// The folder of its toolchain.
@@ -50,9 +66,8 @@ impl Ready {
     }
 }
 
-/// `dukovo build`.
-pub fn build(env: &Env, given: &Given) -> Result<()> {
-    let ready = ready(env, &app_folder(env)?)?;
+fn build(env: &Env, given: &Given) -> Result<()> {
+    let ready = ready(env)?;
     let profile = if given.has("release") { Profile::Release } else { Profile::Run };
     let began = std::time::Instant::now();
     let program = ready.cargo().build(profile, &|news| env.say.done("moved", news))?;
@@ -68,25 +83,26 @@ pub fn build(env: &Env, given: &Given) -> Result<()> {
 ///
 /// If there is none, or several and none is named.
 pub fn app_folder(env: &Env) -> Result<PathBuf> {
-    if let Some(folder) = env.here.ancestors().find(|folder| folder.join(BUNDLE).is_file()) {
+    if let Some(folder) = env.here.ancestors().find(|folder| folder.join(bundle::FILE).is_file()) {
         return Ok(folder.to_path_buf());
     }
-    Err(Error::new(format!("there is no app here: no {BUNDLE} in this folder or above it"))
+    Err(Error::new(format!("there is no app here: no {} in this folder or above it", bundle::FILE))
         .hint("`dukovo new NAME` writes one, and `dukovo init` makes one of a project you have."))
 }
 
-/// The SDK of the app in `folder`, with its toolchain made, and the app's
-/// package as Cargo has it.
+/// The app at hand, with its SDK and toolchain on this computer.
 ///
 /// # Errors
 ///
 /// If something is missing and cannot be fetched, or Cargo cannot read the
 /// app.
-pub fn ready(env: &Env, folder: &Path) -> Result<Ready> {
+pub fn ready(env: &Env) -> Result<Ready> {
+    let folder = app_folder(env)?;
+    let bundle = Bundle::read(&folder)?;
     let me = std::env::current_exe().context(|| "finding this program".to_string())?;
-    let sdk = "1.0";
-    let kit = Kit::open(&env.home.sdk(sdk).join("rust"))?;
-    let name = toolchain::name(sdk);
+    let sdk = packages::need(env, &bundle.sdk, &[Part::Rust])?;
+    let kit = Kit::open(&sdk.join(Part::Rust.name()))?;
+    let name = toolchain::name(&bundle.sdk);
     let made = env.home.toolchains().join(&name);
     let rustup = Path::new("rustup");
     if !toolchain::is_made(&kit, &me, &made) {
@@ -97,8 +113,8 @@ pub fn ready(env: &Env, folder: &Path) -> Result<Ready> {
     if toolchain::folder_of(rustup, &name)?.is_none() {
         toolchain::tell_rustup(rustup, &name, &made)?;
     }
-    let package = package(&name, folder)?;
-    Ok(Ready { kit, toolchain: made, me, package })
+    let package = package(&name, &folder)?;
+    Ok(Ready { folder, bundle, kit, toolchain: made, me, package })
 }
 
 /// The package in `folder` as Cargo has it.
@@ -124,11 +140,10 @@ fn package(toolchain: &str, folder: &Path) -> Result<Package> {
 /// The package of `manifest` in what `cargo metadata` wrote.
 fn package_of(metadata: &Value, manifest: &Path) -> Option<Package> {
     let path = |value: &Value| value.as_str().map(PathBuf::from);
-    let package = metadata
-        .get("packages")?
-        .as_array()?
-        .iter()
-        .find(|package| package.get("manifest_path").and_then(path).as_deref() == Some(manifest))?;
+    let package =
+        metadata.get("packages")?.as_array()?.iter().find(|package| {
+            package.get("manifest_path").and_then(path).as_deref() == Some(manifest)
+        })?;
     let name = package.get("name")?.as_str()?.to_string();
     let programs: Vec<&str> = package
         .get("targets")?

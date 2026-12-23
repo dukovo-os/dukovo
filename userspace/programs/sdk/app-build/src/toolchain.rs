@@ -170,7 +170,8 @@ impl Links {
             }
             // What a link leads to, since a relative one would lead
             // elsewhere from its new place.
-            let real = std::fs::metadata(&from).context(|| format!("reading {}", from.display()))?;
+            let real =
+                std::fs::metadata(&from).context(|| format!("reading {}", from.display()))?;
             if real.is_dir() {
                 self.tree(&from, &to, &below)?;
             } else {

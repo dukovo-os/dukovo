@@ -4,7 +4,7 @@
 //! What can be typed after `dukovo`: the table [`crate::cli`] reads a line
 //! by, and the help that is made of it.
 
-use crate::cli::{Command, EVERYWHERE, Flag, Group, flag};
+use crate::cli::{Command, EVERYWHERE, Flag, Group};
 use crate::say::{Say, Tone};
 use crate::work;
 
@@ -23,18 +23,9 @@ const GROUPS: &[(Group, &str)] = &[
     (Group::TheKit, "The kit"),
 ];
 
-/// Every command, in the order of the list.
-pub const COMMANDS: &[Command] = &[Command {
-    name: "build",
-    group: None,
-    operands: "",
-    brief: "build it for Dukovo",
-    help: "Builds the app for Dukovo and prints where its program is. `run` and `pack`\n\
-           do this by themselves.",
-    flags: &[flag("release", None, "build what `pack` packs, and not what `run` runs")],
-    words: &[],
-    run: Some(work::build),
-}];
+/// Every command, in the order of the list. Each is written where its work
+/// is done.
+pub const COMMANDS: &[Command] = &[work::BUILD];
 
 /// What `--help` prints for the command `path`, or the list of them all.
 #[must_use]

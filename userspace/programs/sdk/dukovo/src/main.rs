@@ -19,6 +19,8 @@ mod cc;
 mod cli;
 mod commands;
 mod home;
+mod machine;
+mod packages;
 mod say;
 mod work;
 

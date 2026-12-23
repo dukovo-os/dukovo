@@ -144,7 +144,8 @@ pub fn read(
         }
         let known = path.last().map_or(commands, |command| command.words);
         if let Some(option) = option_name(word) {
-            let (name, value) = option.split_once('=').map_or((option, None), |(n, v)| (n, Some(v)));
+            let (name, value) =
+                option.split_once('=').map_or((option, None), |(n, v)| (n, Some(v)));
             let flag = find_flag(&path, name).ok_or_else(|| unknown_option(&path, word))?;
             let value = match (flag.value, value) {
                 (None, None) => String::new(),

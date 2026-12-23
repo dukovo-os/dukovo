@@ -102,7 +102,9 @@ impl Kit {
             name: krate.name.clone(),
             version: krate.version.clone(),
             // Part by part, so that Windows' separator is between them.
-            dir: Some(krate.folder.split('/').fold(self.folder.clone(), |dir, part| dir.join(part))),
+            dir: Some(
+                krate.folder.split('/').fold(self.folder.clone(), |dir, part| dir.join(part)),
+            ),
         };
         crates.iter().map(patch).collect()
     }

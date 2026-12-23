@@ -25,9 +25,10 @@ use serde_json::Value;
 use crate::process::{self, step};
 use crate::{Args, Context, Ctx, Error, Result, image, patched, ports, userspace};
 
-/// The start files and libraries of the C library in the package. The rest
-/// of what a program links is Rust's.
-const LIBRARIES: [&str; 13] = [
+/// The start files and libraries of the C library in the package, and the
+/// one library of C that DukUI is linked with. The rest of what a program
+/// links is Rust's.
+const LIBRARIES: [&str; 14] = [
     "Scrt1.o",
     "crti.o",
     "crtn.o",
@@ -41,6 +42,7 @@ const LIBRARIES: [&str; 13] = [
     "libssp_nonshared.a",
     "libunwind.a",
     "libutil.a",
+    "libxkbcommon.a",
 ];
 
 /// compiler-rt's helpers, by the name the target's description gives them.
@@ -51,11 +53,12 @@ const DUKUI: &str = "dukui";
 
 /// The files and folders of the tree that DukUI's crates read outside
 /// their own folders.
-const BESIDE: [&str; 5] = [
+const BESIDE: [&str; 6] = [
     "Cargo.toml",
     "kernel/Cargo.toml",
     "userspace/programs/Cargo.toml",
     "userspace/programs/dukui/interface",
+    "userspace/programs/window-frame/themes",
     "abi",
 ];
 

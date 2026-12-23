@@ -368,11 +368,7 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 /// What a compilation is, as text: the format, the package, and rustc's
 /// arguments with paths written as names, each crate it is given by its
 /// identity, and what only says where things are left out.
-fn identity(
-    args: &[String],
-    maps: &Maps,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> String {
+fn identity(args: &[String], maps: &Maps, env: &dyn Fn(&str) -> Option<String>) -> String {
     let mut parts = vec![FORMAT.to_string()];
     for key in ["CARGO_PKG_NAME", "CARGO_PKG_VERSION", "CARGO_MANIFEST_DIR"] {
         parts.push(format!("{key}={}", maps.normalize(&env(key).unwrap_or_default())));
