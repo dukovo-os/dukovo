@@ -155,8 +155,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             entered => entered?,
         };
         let facts = files.facts_of(Held::Folder(&folder))?;
-        let (path, id) = (at.path_of(name), facts.id());
-        Ok(Arc::new(Place { folder, path, id, owner: facts.owner, fresh: false }))
+        Ok(Arc::new(Place::new(folder, at.path_of(name), &facts)))
     }
 
     /// Puts `name` in `from` in the Trash, and gives its path there, or why
@@ -415,11 +414,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let names = files.names(&folder)?;
             files.make_folder(&into.folder, new, 0o700)?;
             let made = files.enter(&into.folder, new)?;
-            let id = files.facts_of(Held::Folder(&made))?.id();
-            let owner = facts.owner;
-            let (path, goal) = (from.path_of(name), into.path_of(new));
-            let source = Place { folder, path, id: facts.id(), owner, fresh: false };
-            let made = Place { folder: made, path: goal, id, owner, fresh: true };
+            let new_facts = files.facts_of(Held::Folder(&made))?;
+            let source = Place::new(folder, from.path_of(name), &there);
+            let made = Place::new(made, into.path_of(new), &new_facts);
+            let made = Place { owner: facts.owner, fresh: true, ..made };
             Ok((Arc::new(source), names, Arc::new(made)))
         })();
         let (source, names, made) = match opened {

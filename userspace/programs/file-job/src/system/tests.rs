@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use file_work::plan::{Act, Item, Person, Plan, Word};
+use file_work::said::{How, Report};
+
+use super::*;
+use crate::engine::Job;
+use crate::talk::Talk;
+
+fn mount(path: &str, source: &str, kind: &str) -> Mount {
+    let (source, path, kind) = (source.into(), path.into(), kind.into());
+    Mount { source, path, kind, read_only: false, label: None, owner: None }
+}
+
+/// What the kernel says of the disks: a stick, a disk of NVMe, and one that
+/// turns.
+fn says(disk: &str, what: &str) -> Option<String> {
+    let said = match (disk, what) {
+        ("sdb1" | "nvme0n1p2" | "sdc1", "partition") => "1",
+        ("sdb", "transport") => "usb",
+        ("sdc", "queue/rotational") | ("sdb" | "sdc", "size") => "1",
+        _ => return None,
+    };
+    Some(said.to_owned())
+}
+
+#[test]
+fn a_drive_is_known_by_the_disk_that_its_partition_is_on() {
+    let mounts = [
+        mount("/", "nvme0n1p2", "btrfs"),
+        mount("/volumes/STICK", "sdb1", "fat"),
+        mount("/volumes/LOCKED", "sdb1-unlocked", "ntfs"),
+        mount("/volumes/OLD", "sdc1", "ext4"),
+        mount("/network/nas", "sshfs", "fuse"),
+    ];
+    let drive = |path: &str| drive_of(&mounts, path, &says);
+    let system = drive("/users/dana/a");
+    assert_eq!((system.source.as_str(), system.top.as_str()), ("nvme0n1p2", "/"));
+    assert!(system.clones && !system.is_fleeting() && !system.spins);
+    let stick = drive("/volumes/STICK/photos");
+    assert_eq!((stick.names, stick.file_max), (Names::Windows, Some(FAT_FILE_MAX)));
+    assert!(stick.removable && drive("/volumes/LOCKED").removable);
+    assert!(drive("/volumes/OLD").spins && !drive("/volumes/OLD").removable);
+    assert!(drive("/network/nas/a").remote);
+    // A name that only begins alike is another folder.
+    assert_eq!(drive("/volumes/STICKER").top, "/");
+}
+
+/// A folder that goes with the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let name = format!("file-job-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        Folder(folder)
+    }
+
+    fn at(&self, path: &str) -> String {
+        self.0.join(path).to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn errno_of<V>(done: io::Result<V>) -> Option<i32> {
+    done.err().and_then(|e| e.raw_os_error())
+}
+
+#[test]
+fn a_name_in_use_is_not_given_and_a_link_not_followed() {
+    let folder = Folder::new("names");
+    fs::write(folder.at("a"), "a").unwrap();
+    fs::write(folder.at("b"), "b").unwrap();
+    fs::create_dir(folder.at("in")).unwrap();
+    symlink(folder.at("in"), folder.at("link")).unwrap();
+    symlink(folder.at("a"), folder.at("to a")).unwrap();
+    let top = Dir::open(&folder.at("")).unwrap();
+    assert_eq!(errno_of(System.rename(&top, "a", &top, "b")), Some(libc::EEXIST));
+    assert_eq!(errno_of(System.rename(&top, "a", &top, "to a")), Some(libc::EEXIST));
+    assert_eq!(errno_of(System.make_folder(&top, "in", 0o700)), Some(libc::EEXIST));
+    assert_eq!(errno_of(System.create(&top, "to a", 0o600)), Some(libc::EEXIST));
+    assert!(System.enter(&top, "link").is_err() && System.open(&top, "to a").is_err());
+    assert_eq!(System.facts(&top, "link").unwrap().unwrap().kind, Kind::Link);
+    assert_eq!(System.facts(&top, "none").unwrap(), None);
+    System.remove(&top, "to a").unwrap();
+    assert_eq!(fs::read_to_string(folder.at("a")).unwrap(), "a");
+}
+
+#[test]
+fn rights_go_to_the_file_that_was_looked_at() {
+    let folder = Folder::new("rights");
+    fs::write(folder.at("a"), "a").unwrap();
+    let top = Dir::open(&folder.at("")).unwrap();
+    let seen = System.facts(&top, "a").unwrap().unwrap();
+    let rights = NewRights { mode: 0o640, ..NewRights::default() };
+    System.set_rights(&top, "a", seen.id(), &rights).unwrap();
+    assert_eq!(System.facts(&top, "a").unwrap().unwrap().mode, 0o640);
+    // Another file has its name now.
+    fs::write(folder.at("b"), "b").unwrap();
+    fs::rename(folder.at("b"), folder.at("a")).unwrap();
+    let before = fs::metadata(folder.at("a")).unwrap().mode();
+    assert_eq!(errno_of(System.set_rights(&top, "a", seen.id(), &rights)), Some(libc::ESTALE));
+    assert_eq!(fs::metadata(folder.at("a")).unwrap().mode(), before);
+}
+
+/// Keeps what a job says.
+struct Said(Vec<Report>);
+
+impl Talk for Said {
+    fn say(&mut self, report: Report) {
+        self.0.push(report);
+    }
+
+    fn heard(&mut self) -> Option<Word> {
+        None
+    }
+
+    fn hear(&mut self, _: Option<Duration>) -> Option<Word> {
+        Some(Word::Stop)
+    }
+
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+#[test]
+fn a_copy_of_real_files_is_whole_and_an_undo_puts_it_in_the_trash() {
+    let folder = Folder::new("copy");
+    fs::create_dir_all(folder.at("home/from/far")).unwrap();
+    let large: Vec<u8> = (0..3_000_000_u32).map(|at| (at / 7) as u8).collect();
+    fs::write(folder.at("home/from/large"), &large).unwrap();
+    fs::write(folder.at("home/from/far/run"), "run").unwrap();
+    fs::set_permissions(folder.at("home/from/far/run"), fs::Permissions::from_mode(0o750)).unwrap();
+    symlink("far/run", folder.at("home/from/link")).unwrap();
+    let uid = fs::metadata(&folder.0).unwrap().uid();
+    let person = Person { uid, home: folder.at("home") };
+    let run = |act: Act, items: &[Item], steps| {
+        let mut said = Said(Vec::new());
+        Job::new(&System, &mut said, &Plan::new(act, person.clone())).run(items, steps);
+        let Some(Report::Ended(ended)) = said.0.last() else { panic!("no end: {:?}", said.0) };
+        assert_eq!((ended.how, ended.left), (How::Done, 0), "{:?}", said.0);
+        let steps = said.0.into_iter().filter_map(|report| match report {
+            Report::Steps(steps) => Some(steps),
+            _ => None,
+        });
+        steps.flatten().collect::<Vec<_>>()
+    };
+    let item = Item::going(folder.at("home/from"), folder.at("home/to"));
+    let steps = run(Act::Copy, &[item], Vec::new());
+    assert!(fs::read(folder.at("home/to/large")).unwrap() == large);
+    let facts = |path: &str| {
+        let facts = fs::symlink_metadata(folder.at(path)).unwrap();
+        (facts.mode(), facts.len(), facts.mtime(), facts.mtime_nsec())
+    };
+    for path in ["", "/large", "/far", "/far/run", "/link"] {
+        assert_eq!(facts(&format!("home/from{path}")), facts(&format!("home/to{path}")), "{path}");
+    }
+    run(Act::Undo, &[], steps);
+    assert!(!fs::exists(folder.at("home/to")).unwrap());
+    let thrown = folder.at("home/.local/share/Trash/files/to/far/run");
+    assert_eq!(fs::read_to_string(thrown).unwrap(), "run");
+}
