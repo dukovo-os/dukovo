@@ -12,11 +12,11 @@
 //! ([`Platform::ask_shell`](crate::Platform::ask_shell)).
 
 use std::io;
-use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
-pub use window_protocols::client::{
-    Lies as PanelPlace, ShellDesktops, ShellList, ShellSession, ShellWindow,
+pub use window_protocols::shell::held::{
+    Desktops as ShellDesktops, Lies as PanelPlace, List as ShellList, Session as ShellSession,
+    Window as ShellWindow,
 };
 pub use window_protocols::shell::{
     Backdrop, EVERY_DESKTOP, How, Key as ShellKeyKind, Keyboard as PanelKeyboard, LENGTH_MOST,
@@ -208,12 +208,19 @@ pub(crate) fn check_place(place: &PanelPlace) -> Result<(), PlatformError> {
     Err(PlatformError::Io(io::Error::new(io::ErrorKind::InvalidInput, why)))
 }
 
+/// A file that holds a picture.
+#[cfg(unix)]
+pub type PictureFile = std::os::fd::OwnedFd;
+/// A file that holds a picture.
+#[cfg(not(unix))]
+pub type PictureFile = std::fs::File;
+
 /// A picture in a memory file sealed against every change, with rows of
 /// 32-bit pixels, `0xXXRRGGBB`.
 #[derive(Clone, Debug)]
 pub struct Picture {
     /// The file.
-    pub file: Arc<OwnedFd>,
+    pub file: Arc<PictureFile>,
     /// Its size, which is the screen's [`Screen::pixels`].
     pub size: Size,
     /// The bytes from a row to the next.

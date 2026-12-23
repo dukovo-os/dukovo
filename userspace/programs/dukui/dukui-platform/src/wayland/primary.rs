@@ -27,8 +27,8 @@
 //! takes another. So a selection windowd refuses leaves the one before
 //! selected.
 
-use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{self, PipeReader};
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wayland_client::protocol::wl_seat;
@@ -213,7 +213,7 @@ impl Clipboard for WaylandPrimary {
         locked(&self.held).kinds.clone()
     }
 
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let reader = {
             let held = locked(&self.held);
             let offer = held.selection.as_ref().filter(|_| held.kinds.iter().any(|k| k == mime));
@@ -228,7 +228,7 @@ impl Clipboard for WaylandPrimary {
             reader
         };
         flush(&self.connection)?;
-        Ok(reader.into())
+        Ok(reader)
     }
 }
 
@@ -309,7 +309,7 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()> 
                 let bytes = offer.and_then(|offer| offer.bytes(&mime_type).map(Arc::from));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
-                    let _ = clipboard::serve(fd, bytes);
+                    let _ = clipboard::serve(fd.into(), bytes);
                 }
             }
             zwp_primary_selection_source_v1::Event::Cancelled => {

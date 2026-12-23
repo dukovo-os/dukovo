@@ -12,6 +12,8 @@ use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc}
 
 use crate::{WL_OUTPUT, WL_SURFACE, XDG_POPUP};
 
+pub mod held;
+
 /// How many bytes the ID of a launcher or of a task, and what a window's
 /// `identity` names, have at the most.
 pub const ID_MOST: usize = 256;

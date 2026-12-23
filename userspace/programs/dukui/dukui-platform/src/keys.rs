@@ -8,7 +8,6 @@
 use std::time::Duration;
 
 use keymap::Dead;
-use xkbcommon::xkb::keysyms as sym;
 
 use crate::WindowId;
 
@@ -141,29 +140,39 @@ impl KeyEvent {
     }
 }
 
+/// The keysyms of the dead keys, as X11 numbers them (`XK_dead_grave` and
+/// the rest of keysymdef.h).
+const DEAD: [(u32, Dead); 18] = [
+    (0xfe50, Dead::Grave),
+    (0xfe51, Dead::Acute),
+    (0xfe52, Dead::Circumflex),
+    (0xfe53, Dead::Tilde),
+    (0xfe54, Dead::Macron),
+    (0xfe55, Dead::Breve),
+    (0xfe56, Dead::AboveDot),
+    (0xfe57, Dead::Diaeresis),
+    (0xfe58, Dead::AboveRing),
+    (0xfe59, Dead::DoubleAcute),
+    (0xfe5a, Dead::Caron),
+    (0xfe5b, Dead::Cedilla),
+    (0xfe5c, Dead::Ogonek),
+    (0xfe60, Dead::BelowDot),
+    (0xfe61, Dead::Hook),
+    (0xfe62, Dead::Horn),
+    (0xfe68, Dead::BelowMacron),
+    (0xfe6e, Dead::BelowComma),
+];
+
 /// The dead key the keysym `keysym` is, if it is one.
 fn dead_of(keysym: u32) -> Option<Dead> {
-    Some(match keysym {
-        sym::KEY_dead_grave => Dead::Grave,
-        sym::KEY_dead_acute => Dead::Acute,
-        sym::KEY_dead_circumflex => Dead::Circumflex,
-        sym::KEY_dead_tilde => Dead::Tilde,
-        sym::KEY_dead_macron => Dead::Macron,
-        sym::KEY_dead_breve => Dead::Breve,
-        sym::KEY_dead_abovedot => Dead::AboveDot,
-        sym::KEY_dead_diaeresis => Dead::Diaeresis,
-        sym::KEY_dead_hook => Dead::Hook,
-        sym::KEY_dead_abovering => Dead::AboveRing,
-        sym::KEY_dead_doubleacute => Dead::DoubleAcute,
-        sym::KEY_dead_caron => Dead::Caron,
-        sym::KEY_dead_horn => Dead::Horn,
-        sym::KEY_dead_belowdot => Dead::BelowDot,
-        sym::KEY_dead_belowcomma => Dead::BelowComma,
-        sym::KEY_dead_cedilla => Dead::Cedilla,
-        sym::KEY_dead_ogonek => Dead::Ogonek,
-        sym::KEY_dead_belowmacron => Dead::BelowMacron,
-        _ => return None,
-    })
+    DEAD.iter().find(|(number, _)| *number == keysym).map(|(_, dead)| *dead)
+}
+
+/// The keysym of the dead key `dead`, which [`Key::Other`] holds, if it has
+/// one.
+#[must_use]
+pub fn keysym_of(dead: Dead) -> Option<u32> {
+    DEAD.iter().find(|(_, named)| *named == dead).map(|(keysym, _)| *keysym)
 }
 
 /// The letter or digit the key of Linux code `code` types on the US
@@ -181,6 +190,8 @@ pub fn us_latin(code: u32) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
+    use xkbcommon::xkb::keysyms as sym;
+
     use super::*;
 
     fn key(key: Key) -> KeyEvent {
@@ -221,6 +232,7 @@ mod tests {
         ];
         for (keysym, dead) in keysyms {
             assert_eq!(key(Key::Other(keysym)).dead(), Some(dead));
+            assert_eq!(keysym_of(dead), Some(keysym));
         }
         for dead in Dead::ALL {
             assert!(keysyms.iter().any(|(_, named)| *named == dead), "{dead:?} has no keysym");

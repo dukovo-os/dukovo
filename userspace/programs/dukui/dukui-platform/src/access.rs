@@ -511,6 +511,7 @@ fn fitted(mut update: Update, most: usize) -> (Vec<u8>, Vec<u32>) {
 /// [`PIECE_MOST`] bytes: those `update_part` sends, then the last, which
 /// `update` sends. [`Listener::take`] keeps an update to [`WHOLE_MOST`]
 /// bytes, which is 64 pieces.
+#[cfg(any(target_os = "radix", feature = "wayland", test))]
 pub(crate) fn pieces(bytes: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let last = bytes.len().saturating_sub(1) / PIECE_MOST * PIECE_MOST;
     let (before, last) = bytes.split_at(last);

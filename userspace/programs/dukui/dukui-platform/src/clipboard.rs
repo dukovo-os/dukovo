@@ -18,8 +18,7 @@
 //! read and fill. The window server's is in `wayland::clipboard`.
 
 use std::fmt;
-use std::io;
-use std::os::fd::OwnedFd;
+use std::io::{self, PipeReader, PipeWriter};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::PlatformError;
@@ -111,7 +110,7 @@ pub trait Clipboard: fmt::Debug + Send + Sync {
     ///
     /// When the clipboard holds no such kind, the window server lacks a
     /// clipboard or is gone, or no pipe can be made.
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError>;
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError>;
 }
 
 /// The clipboard of a platform that has none.
@@ -129,7 +128,7 @@ impl Clipboard for Lacking {
         Vec::new()
     }
 
-    fn receive(&self, _mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, _mime: &str) -> Result<PipeReader, PlatformError> {
         Err(PlatformError::Lacks("a clipboard"))
     }
 }
@@ -141,10 +140,10 @@ impl Clipboard for Lacking {
 /// # Errors
 ///
 /// When the pipe or the thread cannot be made.
-pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<OwnedFd> {
+pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<PipeReader> {
     let (reader, writer) = io::pipe()?;
-    serve(writer.into(), bytes)?;
-    Ok(reader.into())
+    serve(writer, bytes)?;
+    Ok(reader)
 }
 
 /// Writes `bytes` into `writer` on a thread of its own and closes it. A
@@ -153,12 +152,11 @@ pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<OwnedFd> {
 /// # Errors
 ///
 /// When the thread cannot be made.
-pub(crate) fn serve(writer: OwnedFd, bytes: Arc<[u8]>) -> io::Result<()> {
+pub(crate) fn serve(mut writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
     std::thread::Builder::new().name("clipboard-serve".into()).spawn(move || {
-        let mut file = std::fs::File::from(writer);
         // A reader that closed its end before the last byte wanted no
         // more of them.
-        let _ = io::Write::write_all(&mut file, &bytes);
+        let _ = io::Write::write_all(&mut writer, &bytes);
     })?;
     Ok(())
 }
@@ -191,7 +189,7 @@ struct Inner {
     later: bool,
     /// The pastes that wait: each pipe, with the kind it asked for and
     /// the generation it asked of.
-    asked: Vec<(OwnedFd, String, u64)>,
+    asked: Vec<(PipeWriter, String, u64)>,
     /// Whether every selection is refused, as windowd's primary
     /// selection is while middle-click paste is off.
     refusing: bool,
@@ -297,7 +295,7 @@ impl Clipboard for Memory {
         self.inner().offer.as_ref().map_or_default(Offer::kinds)
     }
 
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let mut inner = self.inner();
         let bytes = inner.offer.as_ref().and_then(|offer| offer.bytes(mime));
         let bytes = bytes.map(Arc::<[u8]>::from).ok_or_else(|| {
@@ -309,8 +307,8 @@ impl Clipboard for Memory {
         if inner.later {
             let (reader, writer) = io::pipe()?;
             let generation = inner.generation;
-            inner.asked.push((writer.into(), mime.to_owned(), generation));
-            return Ok(reader.into());
+            inner.asked.push((writer, mime.to_owned(), generation));
+            return Ok(reader);
         }
         drop(inner);
         Ok(pipe_with(bytes)?)
@@ -328,9 +326,9 @@ mod tests {
         Offer { contents: vec![content], sensitive: false }
     }
 
-    fn read(fd: OwnedFd) -> Vec<u8> {
+    fn read(mut pipe: PipeReader) -> Vec<u8> {
         let mut bytes = Vec::new();
-        std::fs::File::from(fd).read_to_end(&mut bytes).unwrap();
+        pipe.read_to_end(&mut bytes).unwrap();
         bytes
     }
 

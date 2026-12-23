@@ -45,17 +45,17 @@ pub mod placement;
 pub mod present;
 pub mod shell;
 pub mod text_input;
+#[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
 
 use std::fmt;
 use std::io;
-use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use access::{PIECE_MOST, WHOLE_MOST, as_read};
 pub use clipboard::{Clipboard, Content, Offer};
-pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
+pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
@@ -65,6 +65,7 @@ use shell::{Panel, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
+#[cfg(any(target_os = "radix", feature = "wayland"))]
 pub use wayland::Wayland;
 pub use window_protocols::look::{Measurement, Temperature};
 
@@ -827,7 +828,7 @@ pub const NAME_MOST: usize = 255;
 /// Where an app's windows live: the window server, or no screen at all.
 ///
 /// The UI thread calls it in a cycle, through [`EventLoop::wait_with`]:
-/// [`Platform::prepare`], a wait on [`Platform::fd`] with what else the
+/// [`Platform::prepare`], a wait on [`Platform::wait`] with what else the
 /// thread waits for, [`Platform::ready`], then [`Platform::events`]; in
 /// between, it opens windows and hands over frames.
 ///
@@ -850,8 +851,13 @@ pub trait Platform {
     /// When the window server is gone.
     fn prepare(&mut self) -> Result<Interest, PlatformError>;
 
-    /// The descriptor the event loop waits on, if the platform has one.
-    fn fd(&self) -> Option<BorrowedFd<'_>>;
+    /// What the event loop waits on for the platform.
+    fn wait(&self) -> Wait<'_>;
+
+    /// Gives the platform what wakes the loop that waits for it, before
+    /// its first wait: one whose [`Platform::wait`] is [`Wait::Waker`] says
+    /// with it that it has events.
+    fn wake_with(&mut self, _waker: Waker) {}
 
     /// When the platform is to be called again whatever comes, as for a
     /// key that repeats while it is held.

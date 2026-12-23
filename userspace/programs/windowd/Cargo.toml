@@ -79,7 +79,7 @@ display-pattern = { path = "../display-pattern" }
 dukui-driver = { path = "../dukui/dukui-driver" }
 # DukUI's Wayland platform, which a test connects to the desktop as an
 # app does.
-dukui-platform = { path = "../dukui/dukui-platform" }
+dukui-platform = { path = "../dukui/dukui-platform", features = ["wayland"] }
 # The display layer itself, which the tests draw through with stand-in
 # cards, so that the kernel's own code checks what windowd asks for.
 radix-display = { path = "../../../kernel/lib/display" }

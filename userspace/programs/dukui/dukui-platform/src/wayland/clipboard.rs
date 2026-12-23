@@ -25,8 +25,8 @@
 //! `WAYLAND_DEBUG=1` for the `set_selection` and the serial it carried;
 //! when a drag ends as it starts, at the `start_drag` and its serial.
 
-use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{self, PipeReader};
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wayland_client::protocol::wl_data_device_manager::DndAction;
@@ -264,7 +264,7 @@ impl Clipboard for WaylandClipboard {
         locked(&self.held).kinds.clone()
     }
 
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let reader = {
             let held = locked(&self.held);
             let offer = held.selection.as_ref().filter(|_| held.kinds.iter().any(|k| k == mime));
@@ -279,7 +279,7 @@ impl Clipboard for WaylandClipboard {
             reader
         };
         flush(&self.connection)?;
-        Ok(reader.into())
+        Ok(reader)
     }
 }
 
@@ -415,7 +415,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
                 let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type).map(Arc::from));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
-                    let _ = clipboard::serve(fd, bytes);
+                    let _ = clipboard::serve(fd.into(), bytes);
                 }
             }
             wl_data_source::Event::Cancelled => {

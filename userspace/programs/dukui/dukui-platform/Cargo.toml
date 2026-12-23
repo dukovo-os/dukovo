@@ -10,23 +10,41 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The Wayland platform on Linux, which only the tests in the tree use, against
+# a windowd of their own: a developer's computer then needs no libxkbcommon to
+# test and preview an app. On Dukovo the platform is always there.
+wayland = ["dep:wayland-client", "dep:wayland-protocols", "dep:xkbcommon"]
+
 [dependencies]
 # What a window holds, as DukUI's adapter gives it for the screen reader.
 accesskit = "0.25.2"
 # The dead keys a key event can be.
 keymap = { path = "../../keymap" }
-libc = "0.2.191"
 # Version 2 of the screen reader's format, which the tree is written in
 # (dukovo-accessibility(7)).
 reading = { path = "../../reading" }
 sysapi = { path = "../../sysapi" }
+# The protocols of Dukovo's own: the look and the frame clock.
+window-protocols = { path = "../../window-protocols" }
+
+[target.'cfg(any(target_os = "linux", target_os = "radix"))'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "radix")'.dependencies]
 wayland-client = "0.31.14"
 # The protocols windowd offers beside xdg-shell: scaling, presentation
 # feedback, one-color buffers, input times and pointer shapes.
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
-# The protocols of Dukovo's own: the look and the frame clock.
-window-protocols = { path = "../../window-protocols" }
 xkbcommon = { version = "0.8.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31.14", optional = true }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"], optional = true }
+xkbcommon = { version = "0.8.0", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dukui-platform = { path = ".", features = ["wayland"] }
 
 [lints]
 workspace = true

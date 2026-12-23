@@ -28,7 +28,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -45,7 +45,7 @@ use window_protocols::client::SurfaceAcks;
 use super::{dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
 use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
-use crate::{Event, Interest, PlatformError, Rect, WindowId};
+use crate::{Event, Interest, PlatformError, Rect, Wait, WindowId};
 
 /// A window's objects that the render thread draws through, which the
 /// UI thread made.
@@ -464,8 +464,8 @@ impl Presenter for WaylandPresenter {
         Ok(if sent { Interest::Read } else { Interest::ReadWrite })
     }
 
-    fn fd(&self) -> Option<BorrowedFd<'_>> {
-        Some(self.connection.as_fd())
+    fn wait(&self) -> Wait<'_> {
+        Wait::For(self.connection.as_fd())
     }
 
     fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError> {

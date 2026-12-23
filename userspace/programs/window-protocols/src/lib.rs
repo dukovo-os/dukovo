@@ -18,15 +18,25 @@
 
 #![forbid(unsafe_code)]
 
+// The tables are written with `wayland-backend`'s types, which builds on
+// Dukovo and Linux alone. On a developer's macOS or Windows, where an app is
+// previewed with no window server, `protocol` holds the same types under
+// the same path.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+extern crate self as wayland_backend;
+
 use wayland_backend::protocol::Interface;
 
 pub mod accessibility;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod client;
 pub mod consent;
 pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod look;
 pub mod power;
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+pub mod protocol;
 pub mod reader;
 pub mod session;
 pub mod shell;
