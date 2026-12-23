@@ -55,6 +55,7 @@ pub fn doing(row: &Row, places: &Places) -> Text {
         }
         (Act::Move, None) => t!("file-kit-doing-move", count = count, name = name, to = to),
         (Act::Link, _) => t!("file-kit-doing-link", count = count, name = name, to = to),
+        (Act::Point(_), _) => t!("file-kit-doing-point", count = count, name = name),
         (Act::Rename, _) => t!("file-kit-doing-rename", count = count, name = name),
         (Act::Trash, _) => t!("file-kit-doing-trash", count = count, name = name),
         (Act::PutBack, _) => t!("file-kit-doing-put-back", count = count, name = name),
@@ -75,6 +76,7 @@ fn undone(doing: &Doing) -> Text {
         Act::Copy => t!("file-kit-act-copy", count = count, name = name),
         Act::Move => t!("file-kit-act-move", count = count, name = name),
         Act::Link => t!("file-kit-act-link", count = count, name = name),
+        Act::Point(_) => t!("file-kit-act-point", count = count, name = name),
         Act::Rename => t!("file-kit-act-rename", count = count, name = name),
         Act::Trash => t!("file-kit-act-trash", count = count, name = name),
         Act::PutBack => t!("file-kit-act-put-back", count = count, name = name),
@@ -108,6 +110,7 @@ pub fn done(doing: &Doing, places: &Places) -> Text {
         Act::Copy => t!("file-kit-done-copy", count = count, name = name, to = to),
         Act::Move => t!("file-kit-done-move", count = count, name = name, to = to),
         Act::Link => t!("file-kit-done-link", count = count, name = name, to = to),
+        Act::Point(_) => t!("file-kit-done-point", count = count, name = name),
         Act::Rename => t!("file-kit-done-rename", count = count, name = name),
         Act::Trash => t!("file-kit-done-trash", count = count, name = name),
         Act::PutBack => t!("file-kit-done-put-back", count = count, name = name),

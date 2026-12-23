@@ -24,6 +24,7 @@ use settings_file::desktop::Desktop;
 use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
+use uninstall::{Data, ELEVATE, bundle_of};
 
 use crate::apps::{self, Apps, Follow};
 use crate::first_time::{self, Notice};
@@ -38,7 +39,6 @@ use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
 use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
-use crate::uninstall::{self, Data, ELEVATE, bundle_of};
 use crate::usage::Usage;
 use crate::wallpaper::{self, Painter, Shown};
 

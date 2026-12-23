@@ -140,20 +140,6 @@ shut-down-asks = Shut down this computer?
 restart-asks = Restart this computer?
 leave-says = Your apps are asked to save first. Nothing is lost without asking you.
 
-uninstall = Uninstall
-uninstall-asks = Uninstall { $app }?
-others-go = This also removes { $apps }.
-app-takes = It takes { $size } with your settings and data.
-data-asks = Your settings and data of it
-data-keep = Keep its settings and data
-data-delete = Delete them too. This cannot be undone.
-everyones-goes = Everyone on this computer has it, and it goes for all of them. Each person's settings and data stay.
-again = To have it again, run: bundle install { $bundle }
-still-open = { $app } is still open. It is removed once you have closed it.
-removing = Removing it…
-administrator-asked = An administrator's password is asked for first.
-removed = { $app } was removed
-
 ## The notices
 
 notice-of = Dukovo
@@ -177,10 +163,6 @@ session-refused = { $what }: { $why }
 session-closed = { $what }: the sign-in service closed without an answer.
 session-silent = { $what }: the sign-in service did not answer.
 session-gone = { $what }: the sign-in service is not running.
-apps-silent = The app service did not answer: { $why }.
-apps-unread = The app service gave no answer that can be read.
-administrator-not-asked = The administrator could not be asked: { $why }.
-administrator-refused = The administrator did not allow it.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
 pins-full = No more than { $most } apps can be pinned there.

@@ -96,8 +96,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             Step::Moved { from, to, .. } | Step::Trashed { from, at: to, .. } => {
                 there(from) && !there(to)
             }
-            // The old rights once more do no harm.
-            Step::Rights { .. } => false,
+            // Once more does no harm.
+            Step::Pointed { .. } | Step::Rights { .. } => false,
         }
     }
 
@@ -126,6 +126,12 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 }
                 self.putting_back = true;
                 self.put_back(&Item::going(at.as_str(), from.as_str()))
+            }
+            Step::Pointed { path, to, seen } => {
+                let Some((at, name, facts)) = self.still_there(path, None, seen)? else {
+                    return Ok(());
+                };
+                self.point(&at, &name, &facts, to)
             }
             Step::Rights { path, seen, owner, group, mode, access, inherited } => {
                 let Some((at, name, facts)) = self.still_there(path, None, seen)? else {

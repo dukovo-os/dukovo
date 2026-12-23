@@ -205,6 +205,9 @@ pub trait Files: Sync {
         to: &Self::Folder,
         new: &str,
     ) -> io::Result<()>;
+    /// Gives the file `new` the name `name` in the place of the file that
+    /// has it, in one step.
+    fn replace(&self, folder: &Self::Folder, new: &str, name: &str) -> io::Result<()>;
     /// Removes a file or link.
     fn remove(&self, folder: &Self::Folder, name: &str) -> io::Result<()>;
     /// Removes an empty folder.

@@ -48,14 +48,16 @@ unlocks it. Windows' own device encryption gives every drive one, and
 keeps it in its user's Microsoft account.
 
 Unlocking needs the administrator: run unlock with *elevate*(8). The person at
-the screen unlocks a drive from Atlas without one, and may have its key kept in
-their keyring (*authd*(8), DRIVES).
+the screen needs none. In a terminal there, as from Atlas, *authd*(8) unlocks
+the drive for them: it asks for the password or the recovery key on the trusted
+prompt, not in the terminal, and may keep it in their keyring. The _device_ can
+be the drive's name then too.
 
 # OPTIONS
 
 *-r*, *--read-only*
-	Unlock it only to read. A device that refuses writes is unlocked
-	only to read anyway.
+	Unlock it only to read, which needs the administrator. A device that
+	refuses writes is unlocked only to read anyway.
 
 # EXIT STATUS
 

@@ -10,17 +10,22 @@
 //!
 //! A volume whose BitLocker is suspended keeps its key in the clear, and
 //! unlocks without asking.
+//!
+//! Without root's rights it has authd(8) unlock the volume, which asks on
+//! the trusted prompt, for the person at the screen ([`crate::drives::ask`]).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 
+use file_work::drives::Ask;
 use radix_abi::{Status, block, file};
 use radix_bitlocker::format::{self, METADATA_AREA, Metadata, Volume, protection};
 use radix_bitlocker::keys::{self, Key, Secret, Zeroizing};
 
 use crate::args::{Arg, Args};
+use crate::drives::ask::{asks_for, have_done};
 use crate::prompt::{self, Answer};
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail, usage};
@@ -41,6 +46,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     let Some(what) = what else { return Err(usage("no device given".into())) };
+    if let Some(name) = asks_for(&what).filter(|_| !read_only) {
+        have_done(&Ask::Unlock { name: name.clone() }, &name)?;
+        writeln!(io::stdout(), "unlock: {name} is unlocked")?;
+        return Ok(0);
+    }
     let name = what.strip_prefix("/devices/").unwrap_or(&what).to_string();
     let locked = Locked::open_for(&name, read_only).map_err(util::fail)?;
     let mut out = io::stdout().lock();

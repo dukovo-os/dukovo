@@ -1620,6 +1620,7 @@ dependencies = [
  "settings-file",
  "supplies",
  "sysapi",
+ "uninstall",
  "window-protocols",
 ]
 
@@ -7600,6 +7601,15 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "uninstall"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "serde_json",
+ "sysapi",
+]
 
 [[package]]
 name = "universal-hash"

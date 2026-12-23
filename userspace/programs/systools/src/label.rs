@@ -6,14 +6,17 @@
 //! do for their formats (ADR 1223). A volume at `/volumes` is unmounted for
 //! it and mounted again at the place of its new name, its owner's as
 //! before. authd(8) has it change the drives that a person renames, so
-//! that what a stranger's drive holds is read in a process of its own.
+//! that what a stranger's drive holds is read in a process of its own, and
+//! without root's rights it asks authd for that itself.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 
 use disk::label::{Format, Refused, set};
+use file_work::drives::Ask;
 
 use crate::args::{Arg, Args};
+use crate::drives::ask::{asks_for, have_done};
 use crate::probe::{self, Filesystem};
 use crate::util::{self, Fail, usage};
 use crate::{blockdev, df, eject, volumed};
@@ -47,6 +50,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     };
     let name =
         name.into_string().map_err(|_| util::fail("the name is not text in UTF-8".into()))?;
+    if let Some(drive) = asks_for(&what) {
+        have_done(&Ask::Rename { name: drive.clone(), to: name }, &drive)?;
+        writeln!(out, "label: {drive} has its new name")?;
+        return Ok(0);
+    }
     let format = format_of(found(&device)?.kind)
         .ok_or_else(|| util::fail(format!("{device}: its format's labels cannot be changed")))?;
     let refused = |refused| util::fail(format!("{device}: {}", words(refused, &name)));

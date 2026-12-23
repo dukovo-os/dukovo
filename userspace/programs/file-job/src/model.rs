@@ -759,6 +759,24 @@ impl Files for Model {
         })
     }
 
+    fn replace(&self, folder: &Handle, new: &str, name: &str) -> io::Result<()> {
+        self.now().others_wait();
+        self.changing(folder.dev, |computer| {
+            let at = computer.find(*folder, new)?.ok_or_else(|| error(libc::ENOENT))?;
+            let there = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
+            computer.may(*folder)?;
+            if computer.folder(there).is_ok() {
+                return Err(error(libc::EISDIR));
+            }
+            computer.change(there, |node| node.links -= 1)?;
+            computer.change_names(*folder, |names| {
+                names.remove(new);
+                names.insert(name.to_owned(), at.ino);
+            })?;
+            computer.change(at, |_| ())
+        })
+    }
+
     fn remove(&self, folder: &Handle, name: &str) -> io::Result<()> {
         self.now().others_wait();
         self.changing(folder.dev, |computer| {

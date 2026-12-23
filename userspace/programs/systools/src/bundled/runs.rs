@@ -663,6 +663,13 @@ fn offering(
     apps
 }
 
+/// Whether an app of the bundle `id` that `uid` started runs now.
+pub(super) fn is_running(shared: &Shared, uid: u32, id: &str) -> bool {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    watchers.iter().any(|w| w.uid == uid && w.id == id)
+}
+
 /// `run-of`: the app of `uid`'s whose first process is `process`.
 fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     let mut watchers = shared.watchers();
@@ -749,7 +756,11 @@ mod tests {
         assert!(run_of(&shared, 1000, 72).is_err(), "another process of theirs");
         assert!(run_of(&shared, 1001, 71).is_err(), "another account asks");
         assert!(run_of(&shared, 1000, 71).is_ok(), "asked again");
+        assert!(is_running(&shared, 1000, "org.example.mail"));
+        assert!(!is_running(&shared, 1000, "org.example.mai"), "another app");
+        assert!(!is_running(&shared, 1001, "org.example.mail"), "another account's");
         drop(runner);
+        assert!(!is_running(&shared, 1000, "org.example.mail"), "it ended");
         assert!(run_of(&shared, 1000, 71).is_err(), "it ended");
         assert!(shared.watchers().is_empty());
     }

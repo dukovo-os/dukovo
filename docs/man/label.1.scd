@@ -29,8 +29,11 @@ label: mounted the exFAT filesystem of sdb1 at /volumes/SUMMER, for ann
 A volume at _/volumes_ is unmounted for it, and mounted again at the place
 of its new name, as the account's whose it was. One that something has open
 stays as it is, with its old name. A volume mounted elsewhere has to be
-unmounted first. In Atlas, *Rename the drive* does the same for the person
-whose drive it is.
+unmounted first.
+
+The person at the screen gives a drive of theirs another name without
+*elevate*(8), in a terminal there or with *Rename the drive* in Atlas:
+*authd*(8) does it for them.
 
 What a name can have is up to the volume's format, and label refuses what
 does not fit before it changes anything:

@@ -5,8 +5,7 @@
 //!
 //! bundled's protocol is private to the program that serves it, so the two
 //! request lines and the answers read here are written again, and a test
-//! holds them to that source. All of it waits for bundled and is not for
-//! the thread that draws. `log` shows what bundled did.
+//! holds them to that source. `log` shows what bundled did.
 //!
 //! bundled removes an app that is everyone's for an administrator alone, so
 //! that goes by elevate(8), which asks for their password at the system's
@@ -35,6 +34,9 @@ const FACTS_MOST: u64 = 1024 * 1024;
 
 /// The most characters of why something was not done.
 const WHY_MOST: usize = 300;
+
+/// Where bundled answers.
+pub const SOCKET: &str = "/system/live/bundled/socket";
 
 /// The command that runs another as an administrator, elevate(8).
 pub const ELEVATE: &str = "/system/commands/elevate";
@@ -81,7 +83,7 @@ fn remove_line(bundle: &str, data: Data) -> String {
 /// Sends `request` and reads to the answer's last line: the document that
 /// came before it, or why it was refused.
 fn ask(socket: &Path, request: &str) -> Result<Vec<u8>, Text> {
-    let away = |e: io::Error| t!("apps-silent", why = e.to_string());
+    let away = |e: io::Error| t!("uninstall-silent", why = e.to_string());
     let stream = UnixStream::connect(socket).map_err(away)?;
     let mut asked = Deadline::each(&stream, WAIT).map_err(away)?;
     asked.write_all(request.as_bytes()).map_err(away)?;
@@ -107,7 +109,7 @@ fn ask(socket: &Path, request: &str) -> Result<Vec<u8>, Text> {
             _ => {}
         }
     }
-    Err(t!("apps-unread"))
+    Err(t!("uninstall-unread"))
 }
 
 /// What bundled knows of an app.
@@ -120,23 +122,26 @@ pub struct Facts {
     pub permissions: Vec<String>,
     /// Whether a catalog has it, which it can be installed from again.
     pub in_catalog: bool,
+    /// Whether the person runs it now.
+    pub running: bool,
 }
 
-/// What bundled at `socket`, which is [`SOCKET`](crate::apps::SOCKET) but
-/// in tests, knows of `bundle`.
+/// What bundled at `socket`, which is [`SOCKET`] but in tests, knows of
+/// `bundle`.
 ///
 /// # Errors
 ///
 /// Why that is not known.
 pub fn facts(socket: &Path, bundle: &str) -> Result<Facts, Text> {
     let facts = ask(socket, &info_line(bundle))?;
-    let facts: Value = serde_json::from_slice(&facts).map_err(|_| t!("apps-unread"))?;
-    let program = facts["bytes"].as_u64().ok_or_else(|| t!("apps-unread"))?;
+    let facts: Value = serde_json::from_slice(&facts).map_err(|_| t!("uninstall-unread"))?;
+    let program = facts["bytes"].as_u64().ok_or_else(|| t!("uninstall-unread"))?;
     let asked = facts["permissions"].as_array().map_or(&[][..], Vec::as_slice);
     Ok(Facts {
         size: program.saturating_add(facts["data_size"]["bytes"].as_u64().unwrap_or(0)),
         permissions: asked.iter().filter_map(|p| p["lets"].as_str().map(str::to_owned)).collect(),
         in_catalog: facts["trust"]["kind"] == "catalog",
+        running: facts["running"] == true,
     })
 }
 
@@ -162,14 +167,14 @@ pub fn remove_for_everyone(elevate: &Path, bundle: &str) -> Result<(), Text> {
         .args(["bundle", "remove", bundle, "--for-everyone", "--keep-data"])
         .stdin(Stdio::null())
         .output()
-        .map_err(|why| t!("administrator-not-asked", why = why.to_string()))?;
+        .map_err(|why| t!("uninstall-not-asked", why = why.to_string()))?;
     if done.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&done.stderr);
     let why = said.lines().map(str::trim).rfind(|line| !line.is_empty());
     Err(why.map_or_else(
-        || t!("administrator-refused"),
+        || t!("uninstall-refused"),
         |why| Text::from(why.chars().take(WHY_MOST).collect::<String>()),
     ))
 }
@@ -179,10 +184,24 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     use super::*;
-    use crate::text::english;
+
+    fn english(text: &Text) -> String {
+        text.in_english().replace(['\u{2068}', '\u{2069}'], "")
+    }
+
+    /// An empty folder that no other test has.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("uninstall-{name}-{}", std::process::id()));
+        // One left by an earlier run of the same process number.
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
 
     /// bundled's side of the protocol.
     const PROTOCOL: &str = include_str!("../../systools/src/bundles/protocol.rs");
@@ -208,7 +227,8 @@ mod tests {
 
     /// Answers one request with `answer`; gives the request.
     fn served(answer: &str, asked: impl FnOnce(&Path)) -> String {
-        let folder = crate::scratch::folder("uninstall");
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let folder = folder(&format!("socket-{}", CALLS.fetch_add(1, Ordering::Relaxed)));
         let socket = folder.join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
         let answer = answer.to_owned();
@@ -236,13 +256,14 @@ mod tests {
         });
         served("", |socket| assert!(remove(socket, "a.b", Data::Keep).is_err()));
         let known = r#"{"bytes": 1000, "data_size": {"bytes": 5},
-            "permissions": [{"lets": "use the network"}, {}], "trust": {"kind": "catalog"}}"#;
+            "permissions": [{"lets": "use the network"}, {}], "trust": {"kind": "catalog"},
+            "running": true}"#;
         let known = format!("document {}\n{known}ok its facts\n", known.len());
         let request = served(&known, |socket| {
             let permissions = vec!["use the network".to_owned()];
             assert_eq!(
                 facts(socket, "a.b"),
-                Ok(Facts { size: 1005, permissions, in_catalog: true })
+                Ok(Facts { size: 1005, permissions, in_catalog: true, running: true })
             );
         });
         assert_eq!(request, "info\ta.b\tjson\n");
@@ -250,7 +271,7 @@ mod tests {
 
     #[test]
     fn an_app_of_everyones_is_removed_by_an_administrator() {
-        let folder = crate::scratch::folder("elevate");
+        let folder = folder("elevate");
         let elevate = folder.join("elevate");
         let run = |script: &str| {
             fs::write(&elevate, format!("#!/bin/sh\n{script}\n")).unwrap();

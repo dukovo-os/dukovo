@@ -19,7 +19,7 @@ use file_job::files::{Facts, Files, Held, Kind};
 use file_job::start::Asked;
 use file_work::allow::{ITEMS_MAX, PLAN_MAX, Refused};
 use file_work::plan::{
-    self, Act, Item, May, Moment, Plan, Rights, Seen, Step, VERSION, Whom, Word,
+    self, Act, Item, May, Moment, Plan, Rights, Seen, Step, VERSION, Whom, Word, can_lead,
 };
 use file_work::{is_in, is_plain, lines, places, split};
 
@@ -116,8 +116,10 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
         Act::Look if items.len() > 1 => return Err(unclear("it looks into more than a folder")),
         _ => {}
     }
-    if let Act::Rights(rights) = &plan.act {
-        are_rights(rights)?;
+    match &plan.act {
+        Act::Rights(rights) => are_rights(rights)?,
+        Act::Point(to) => leads(to)?,
+        _ => {}
     }
     for item in items {
         is_item(&plan.act, item)?;
@@ -148,7 +150,13 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
     }
     let goes = match act {
         Act::Copy | Act::Move | Act::Rename | Act::Link | Act::PutBack => true,
-        Act::Trash | Act::Delete | Act::Rights(_) | Act::Look | Act::Empty | Act::Undo => false,
+        Act::Trash
+        | Act::Delete
+        | Act::Rights(_)
+        | Act::Point(_)
+        | Act::Look
+        | Act::Empty
+        | Act::Undo => false,
         Act::MakeFile => true,
         Act::MakeFolder if item.path.is_empty() => true,
         Act::MakeFolder => return Err(unclear("a folder is made of nothing")),
@@ -186,6 +194,10 @@ fn are_rights(rights: &Rights) -> Result<(), Refused> {
     Ok(())
 }
 
+fn leads(to: &str) -> Result<(), Refused> {
+    if can_lead(to) { Ok(()) } else { Err(unclear("no link can lead there")) }
+}
+
 /// Whether what `step` brings back is short enough to be told.
 fn is_step(step: &Step) -> Result<(), Refused> {
     match step {
@@ -199,6 +211,7 @@ fn is_step(step: &Step) -> Result<(), Refused> {
             }
             are_rights(&rights_of(step))
         }
+        Step::Pointed { to, .. } => leads(to),
         _ => Ok(()),
     }
 }
@@ -233,6 +246,7 @@ fn undoing(step: &Step) -> (Act, Item) {
         Step::Moved { from, to, .. } => (Act::Move, Item::going(to.as_str(), from.as_str())),
         Step::Found { from, to, .. } => (Act::Copy, Item::going(to.as_str(), from.as_str())),
         Step::Trashed { from, at, .. } => (Act::PutBack, Item::going(at.as_str(), from.as_str())),
+        Step::Pointed { path, to, .. } => (Act::Point(to.clone()), Item::new(path.as_str())),
         Step::Rights { path, .. } => (Act::Rights(rights_of(step)), Item::new(path.as_str())),
     }
 }

@@ -119,6 +119,10 @@ impl Files for System {
         folder.move_new(name, to, new)
     }
 
+    fn replace(&self, folder: &Dir, new: &str, name: &str) -> io::Result<()> {
+        folder.move_to(new, folder, name)
+    }
+
     fn remove(&self, folder: &Dir, name: &str) -> io::Result<()> {
         folder.unlink(name)
     }

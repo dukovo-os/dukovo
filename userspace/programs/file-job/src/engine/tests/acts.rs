@@ -161,6 +161,61 @@ fn a_link_leads_to_the_very_path_and_fat_has_none() {
     assert_eq!(list(&model, HOME), ["/users/dana/a = one"]);
 }
 
+#[test]
+fn a_link_is_pointed_elsewhere_and_back_and_nothing_else_is() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/a", file("one"));
+    computer.put("/users/dana/link", What::Link("a".into()));
+    let model = Model::new(computer);
+    let before = model.now().tree();
+    let items = ["link", "a"].map(|name| Item::new(format!("{HOME}/{name}")));
+    let came = run(&model, &plan(Act::Point("../b".into())), &items, Choice::LeaveOut);
+    assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> ../b"]);
+    assert_eq!(came.left, [Left { path: items[1].path.clone(), to: None, why: Why::Changed }]);
+    assert!(matches!(&came.steps[..], [Step::Pointed { to, .. }] if to == "a"));
+    let back = undo(&model, came.steps);
+    assert_eq!(model.now().tree(), before);
+    undo(&model, back.steps);
+    assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> ../b"]);
+    // It leads there as it is.
+    let calls = model.now().facts_of("/users/dana/link");
+    let came = run(&model, &plan(Act::Point("../b".into())), &items[..1], Choice::LeaveOut);
+    assert_eq!((came.steps, came.left, came.ended.done), (Vec::new(), Vec::new(), 1));
+    assert_eq!(model.now().facts_of("/users/dana/link"), calls);
+}
+
+/// At every call: an error, a power cut, and somebody else's file in the
+/// place of the link.
+#[test]
+fn a_link_that_is_pointed_elsewhere_is_there_at_every_moment() {
+    let new = || {
+        let mut computer = computer(1);
+        computer.put("/users/dana/link", What::Link("a".into()));
+        computer
+    };
+    let plan = plan(Act::Point("b".into()));
+    let items = [Item::new("/users/dana/link")];
+    let twin = Model::new(new());
+    run(&twin, &plan, &items, Choice::LeaveOut);
+    let calls = twin.now().calls;
+    let leads = |computer: &Computer| match computer.what("/users/dana/link") {
+        Some(What::Link(to)) => to == "a" || to == "b",
+        _ => false,
+    };
+    for at in 1..=calls {
+        for trouble in [Trouble::Fails(libc::EIO), Trouble::Fails(libc::ENOSPC), Trouble::Cut] {
+            let mut computer = new();
+            computer.trouble = Some((at, trouble));
+            let model = Model::new(computer);
+            run(&model, &plan, &items, Choice::LeaveOut);
+            assert!(leads(&model.now()), "{at}: {trouble:?}");
+            if let Some(cut) = model.cut.lock().unwrap().take() {
+                assert!(leads(&cut), "{at}: {trouble:?}");
+            }
+        }
+    }
+}
+
 /// A folder or file made from the menu goes again with an undo only while
 /// nothing is in it.
 #[test]

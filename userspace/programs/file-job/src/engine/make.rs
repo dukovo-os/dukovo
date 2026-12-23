@@ -29,20 +29,79 @@ const TEMPLATE_MAX: u64 = 64 << 20;
 type Make<'a, F> =
     dyn Fn(&F, &<F as Files>::Folder, &str, Option<(u32, u32)>) -> io::Result<()> + 'a;
 
+/// Makes a link that leads to `to`, for that owner and group if any.
+fn make_link<F: Files>(
+    files: &F,
+    folder: &F::Folder,
+    name: &str,
+    to: &str,
+    owner: Option<(u32, u32)>,
+) -> io::Result<()> {
+    files.make_link(folder, name, to)?;
+    if owner.is_some()
+        && let Some(facts) = files.facts(folder, name)?
+    {
+        files.dress_link(folder, name, &as_new(facts.mode, owner, &facts))?;
+    }
+    Ok(())
+}
+
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn link_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
         let make: &Make<'_, F> = &|files, folder, new, owner| {
-            let made = files.make_link(folder, new, &item.path);
-            made.map_err(|e| if is_unsupported(&e) { because(Why::NoLinks) } else { e })?;
-            if owner.is_some()
-                && let Some(facts) = files.facts(folder, new)?
-            {
-                files.dress_link(folder, new, &as_new(facts.mode, owner, &facts))?;
-            }
-            Ok(())
+            let made = make_link(files, folder, new, &item.path, owner);
+            made.map_err(|e| if is_unsupported(&e) { because(Why::NoLinks) } else { e })
         };
         self.make((&from, &name, &facts), item, Kind::Link, make)
+    }
+
+    pub(super) fn point_item(&mut self, item: &Item, to: &str) -> Done<()> {
+        let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
+        self.point(&from, &name, &facts, to)
+    }
+
+    /// Has the link `name` lead to `to`. What a link holds cannot be
+    /// changed, so another one takes its place, in one step: there is no
+    /// moment without a link, nor is one lost if the drive has no room.
+    pub(super) fn point(&mut self, from: &At<F>, name: &str, facts: &Facts, to: &str) -> Done<()> {
+        let path = from.path_of(name);
+        if facts.kind != Kind::Link {
+            self.leave(&path, None, Why::Changed);
+            return Ok(());
+        }
+        let old = self.tried(&path, None, |files| files.target(&from.folder, name))?;
+        let Some(old) = old else { return Ok(()) };
+        if old == to {
+            self.count();
+            return Ok(());
+        }
+        self.will_change(from);
+        let new = names::part(name, self.plan.mark, self.files.random());
+        let owner = self.as_root().then_some(facts.owner);
+        let pointed = self.tried(&path, None, |files| {
+            let took = make_link(files, &from.folder, &new, to, owner).and_then(|()| {
+                // Somebody may have put another file there since it was read.
+                match files.facts(&from.folder, name)? {
+                    Some(now) if now.seen == facts.seen => {}
+                    _ => return Err(because(Why::Changed)),
+                }
+                files.replace(&from.folder, &new, name)
+            });
+            if took.is_err() {
+                let _ = files.remove(&from.folder, &new);
+            }
+            took
+        })?;
+        if pointed.is_none() {
+            return Ok(());
+        }
+        self.count();
+        if let Some(seen) = self.seen_at(&path) {
+            self.touched.insert((seen.dev, seen.ino));
+            self.note(Step::Pointed { path, to: old, seen });
+        }
+        Ok(())
     }
 
     pub(super) fn make_folder_item(&mut self, item: &Item) -> Done<()> {
