@@ -50,6 +50,7 @@ aer 112
 aml-off 30
 ansible 121
 app-data 430
+atlas-drives 260
 audio-cd 60
 audio-usb 66
 audio-virtio 64
