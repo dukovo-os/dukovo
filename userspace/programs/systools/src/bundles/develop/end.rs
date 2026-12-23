@@ -34,6 +34,10 @@ const APART: Duration = Duration::from_millis(100);
 /// The most characters of why: some lines of a panic's message.
 const WHY_MOST: usize = 1000;
 
+/// What a run has seen of an app's permissions: how often each thing it was
+/// refused was, in the order it was said, and those it used.
+type Seen = (Vec<u32>, Vec<String>);
+
 /// The signal that ended a program of the exit status `code`, if one did.
 fn signal_of(code: i32) -> Option<i32> {
     code.checked_sub(128).filter(|signal| (1..=64).contains(signal))
@@ -42,12 +46,20 @@ fn signal_of(code: i32) -> Option<i32> {
 /// That the app that was `process` ended with the status `code`, and why, as
 /// far as the system tells: a crash as reportd has it, else the signal. With
 /// a status of its own, none.
-pub fn of(code: i32, process: u64) -> News {
-    let why = signal_of(code).map(|signal| {
-        let crash = CRASHES.contains(&signal).then(|| kept(process, &asks_reportd, APART));
-        crash.flatten().unwrap_or_else(|| by_signal(signal))
-    });
-    News::Ended { code, why, frames: Vec::new(), refused: Vec::new(), used: Vec::new() }
+pub fn of(code: i32, process: u64, seen: Seen) -> News {
+    let crash = signal_of(code)
+        .filter(|signal| CRASHES.contains(signal))
+        .and_then(|_| kept(process, &asks_reportd, APART));
+    by_crash(code, crash, seen)
+}
+
+/// See [`of`]: with `crash`, what reportd keeps of it.
+fn by_crash(code: i32, crash: Option<Crash>, (refused, used): Seen) -> News {
+    let (why, frames) = match crash {
+        Some(crash) => (Some(sheet::shown(&crash.what, WHY_MOST)), crash.frames),
+        None => (signal_of(code).map(by_signal), Vec::new()),
+    };
+    News::Ended { code, why, frames, refused, used }
 }
 
 fn by_signal(signal: i32) -> String {
@@ -65,17 +77,13 @@ fn asks_reportd() -> Option<Vec<Crash>> {
 
 /// What reportd says of the crash of `process`, as `crashes` lists it, asked
 /// again while it is not there.
-fn kept(
-    process: u64,
-    crashes: &impl Fn() -> Option<Vec<Crash>>,
-    apart: Duration,
-) -> Option<String> {
+fn kept(process: u64, crashes: &impl Fn() -> Option<Vec<Crash>>, apart: Duration) -> Option<Crash> {
     // A crash's ID is its time and its process.
     let ends = format!("-{process}");
     for _ in 0..TRIES {
         let of_it = |crash: &Crash| crash.kind == Kind::Signal && crash.id.ends_with(&ends);
         if let Some(crash) = crashes()?.into_iter().find(of_it) {
-            return Some(sheet::shown(&crash.what, WHY_MOST));
+            return Some(crash);
         }
         std::thread::sleep(apart);
     }
@@ -138,7 +146,12 @@ mod tests {
             signature: "3fa2c4d19e0b7a61".into(),
             seen: 1,
             reported: None,
+            frames: vec![0x40, 0x80],
         }
+    }
+
+    fn ended(code: i32) -> News {
+        of(code, 12, Seen::default())
     }
 
     fn why(news: News) -> Option<String> {
@@ -162,26 +175,30 @@ mod tests {
             }
             Some(all)
         };
-        let said = kept(12, &crashes, Duration::ZERO).unwrap();
-        assert!(said.starts_with("SIGSEGV in") && !said.contains('\u{1b}'), "{said}");
+        let found = kept(12, &crashes, Duration::ZERO).unwrap();
+        assert!(found.what.starts_with("SIGSEGV in"), "{found:?}");
         assert_eq!(asked.get(), 3);
         assert_eq!(kept(13, &crashes, Duration::ZERO), None, "it is asked for only so long");
         assert_eq!(kept(12, &|| None, Duration::ZERO), None);
+        let News::Ended { why, frames, .. } = by_crash(139, Some(found), Seen::default()) else {
+            unreachable!()
+        };
+        assert_eq!((why.as_deref(), frames), (Some("SIGSEGV in  draw"), vec![0x40, 0x80]));
     }
 
     #[test]
     fn an_end_with_a_status_of_its_own_has_no_reason_and_a_signal_is_named() {
-        assert_eq!(why(of(0, 12)), None);
-        assert_eq!(why(of(3, 12)), None);
-        assert_eq!(why(of(128 + libc::SIGKILL, 12)).as_deref(), Some("ended by SIGKILL"));
-        assert_eq!(why(of(128 + 40, 12)).as_deref(), Some("ended by signal 40"));
+        assert_eq!(why(ended(0)), None);
+        assert_eq!(why(ended(3)), None);
+        assert_eq!(why(ended(128 + libc::SIGKILL)).as_deref(), Some("ended by SIGKILL"));
+        assert_eq!(why(ended(128 + 40)).as_deref(), Some("ended by signal 40"));
     }
 
     #[test]
     fn a_panics_message_is_why_an_app_ended_badly() {
         let error = "loading\nthread 'main' (7) panicked at src/main.rs:12:5:\nno such note\n  \
                      and more\nnote: run with `RUST_BACKTRACE=1` environment variable\n";
-        let ends = |code, error| why(last(code, of(code, 12), error, false));
+        let ends = |code, error| why(last(code, ended(code), error, false));
         let said = Some("panicked at src/main.rs:12:5: no such note and more".to_string());
         assert_eq!(ends(101, error), said);
         assert_eq!(ends(0, error), None, "a thread of it panicked, and it went on");
@@ -207,7 +224,7 @@ mod tests {
 
     #[test]
     fn an_end_that_was_asked_for_has_no_reason_unless_it_was_killed() {
-        let ends = |signal: i32| why(last(128 + signal, of(128 + signal, 12), "", true));
+        let ends = |signal: i32| why(last(128 + signal, ended(128 + signal), "", true));
         assert_eq!(ends(libc::SIGTERM), None);
         assert_eq!(ends(libc::SIGHUP), None);
         assert!(ends(libc::SIGKILL).unwrap().contains("did not end when it was asked to"));

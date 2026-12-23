@@ -10,6 +10,7 @@ use radix_abi::crash::{
     DOMAIN_MAX, Header, MAGIC, MAPPINGS_MAX, Mapping as Wire, PATH_CUT, PATH_MAX, PATH_UNKNOWN,
     STACK_MAX, VERSION,
 };
+use radix_abi::trace::TraceCaller;
 
 /// A part of a file the process had mapped to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub struct Mapping {
 }
 
 /// A crash record.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Record {
     /// How many crashes the kernel did not keep before this one.
     pub dropped: u32,
@@ -85,23 +86,7 @@ impl Record {
         if stack_at + stack_len != bytes.len() {
             return Err(Malformed("its parts do not add up to its size"));
         }
-        let mappings = (0..count)
-            .map(|i| {
-                let at = Header::SIZE + i * Wire::SIZE;
-                let wire = &bytes[at..at + Wire::SIZE];
-                Mapping {
-                    start: u64_at(wire, Wire::OFFSET_START),
-                    end: u64_at(wire, Wire::OFFSET_END),
-                    offset: u64_at(wire, Wire::OFFSET_OFFSET),
-                    path: path_at(
-                        wire,
-                        Wire::OFFSET_PATH_FLAGS,
-                        Wire::OFFSET_PATH_LEN,
-                        Wire::OFFSET_PATH,
-                    ),
-                }
-            })
-            .collect();
+        let mappings = mappings_of(&bytes[Header::SIZE..stack_at]);
         let ancestors = (0..4)
             .map(|i| u64_at(bytes, Header::OFFSET_ANCESTORS + i * 8))
             .take_while(|&n| n != 0)
@@ -139,6 +124,37 @@ impl Record {
         })
     }
 
+    /// Reads where a refused call was made, as the kernel's trace says it
+    /// (radix-trace(2)'s TraceCaller), for the thread's stack to be read as
+    /// a crashed one's is: the registers, the mappings and the stack, and
+    /// nothing of who it was.
+    ///
+    /// # Errors
+    ///
+    /// [`Malformed`], naming what does not fit.
+    pub fn of_caller(bytes: &[u8]) -> Result<Record, Malformed> {
+        if bytes.len() < TraceCaller::SIZE {
+            return Err(Malformed("shorter than its header"));
+        }
+        let count = u32_at(bytes, TraceCaller::OFFSET_MAPPINGS) as usize;
+        let stack_len = u32_at(bytes, TraceCaller::OFFSET_STACK_LEN) as usize;
+        if count > MAPPINGS_MAX as usize || stack_len > STACK_MAX as usize {
+            return Err(Malformed("larger than a record may be"));
+        }
+        let stack_at = TraceCaller::SIZE + count * Wire::SIZE;
+        if stack_at + stack_len != bytes.len() {
+            return Err(Malformed("its parts do not add up to its size"));
+        }
+        Ok(Record {
+            pc: u64_at(bytes, TraceCaller::OFFSET_PC),
+            sp: u64_at(bytes, TraceCaller::OFFSET_SP),
+            fp: u64_at(bytes, TraceCaller::OFFSET_FP),
+            mappings: mappings_of(&bytes[TraceCaller::SIZE..stack_at]),
+            stack: bytes[stack_at..].to_vec(),
+            ..Record::default()
+        })
+    }
+
     /// The mapping `address` is in, if any.
     pub fn mapping_of(&self, address: u64) -> Option<&Mapping> {
         self.mappings.iter().find(|m| m.start <= address && address < m.end)
@@ -158,6 +174,20 @@ impl Record {
             None => self.thread_name.clone(),
         }
     }
+}
+
+/// The mappings `bytes` holds, one after another and nothing else.
+fn mappings_of(bytes: &[u8]) -> Vec<Mapping> {
+    let (wires, _) = bytes.as_chunks::<{ Wire::SIZE }>();
+    wires
+        .iter()
+        .map(|wire| Mapping {
+            start: u64_at(wire, Wire::OFFSET_START),
+            end: u64_at(wire, Wire::OFFSET_END),
+            offset: u64_at(wire, Wire::OFFSET_OFFSET),
+            path: path_at(wire, Wire::OFFSET_PATH_FLAGS, Wire::OFFSET_PATH_LEN, Wire::OFFSET_PATH),
+        })
+        .collect()
 }
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
@@ -232,6 +262,22 @@ pub fn encode(record: &Record) -> Vec<u8> {
     bytes
 }
 
+/// `record`'s registers, mappings and stack as the kernel's trace lays
+/// them out, for tests of what reads one.
+#[cfg(test)]
+pub fn encode_caller(record: &Record) -> Vec<u8> {
+    let whole = encode(record);
+    let mut bytes = vec![0u8; TraceCaller::SIZE];
+    let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+    put(TraceCaller::OFFSET_PC, &record.pc.to_le_bytes());
+    put(TraceCaller::OFFSET_SP, &record.sp.to_le_bytes());
+    put(TraceCaller::OFFSET_FP, &record.fp.to_le_bytes());
+    put(TraceCaller::OFFSET_MAPPINGS, &(record.mappings.len() as u32).to_le_bytes());
+    put(TraceCaller::OFFSET_STACK_LEN, &(record.stack.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&whole[Header::SIZE..]);
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +339,22 @@ mod tests {
         let mut wrong = bytes;
         wrong[0] = b'X';
         assert_eq!(Record::read(&wrong), Err(Malformed("not a crash record")));
+    }
+
+    #[test]
+    fn the_place_of_a_refused_call_reads_back_and_one_that_does_not_add_up_is_refused() {
+        let record = sample();
+        let bytes = encode_caller(&record);
+        let read = Record::of_caller(&bytes).unwrap();
+        assert_eq!((read.pc, read.sp, read.fp), (record.pc, record.sp, record.fp));
+        assert_eq!((&read.mappings, &read.stack), (&record.mappings, &record.stack));
+        assert_eq!(read.path, None);
+        assert_eq!(Record::of_caller(&bytes[..20]), Err(Malformed("shorter than its header")));
+        let short = &bytes[..bytes.len() - 1];
+        assert_eq!(Record::of_caller(short), Err(Malformed("its parts do not add up to its size")));
+        let mut wrong = bytes;
+        wrong[TraceCaller::OFFSET_MAPPINGS + 3] = 1;
+        assert_eq!(Record::of_caller(&wrong), Err(Malformed("larger than a record may be")));
     }
 
     #[test]

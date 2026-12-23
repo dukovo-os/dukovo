@@ -260,7 +260,8 @@ impl Following<'_> {
     /// Says how it ended with `status`: its exit status as a shell has it.
     fn last_news(&mut self, status: ExitStatus) -> i32 {
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-        let said = self.end.take().unwrap_or_else(|| end::of(code, self.run.id().into()));
+        let of_itself = || end::of(code, self.run.id().into(), Default::default());
+        let said = self.end.take().unwrap_or_else(of_itself);
         let news = end::last(code, said, &self.error, self.stopped);
         self.say(&news);
         code

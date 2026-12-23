@@ -63,6 +63,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::process::{self, Who};
 use sysapi::signal::{self, Caught};
 
+use super::advice::{Developed, Listener};
 use super::data::{self, Asking};
 use super::data_ask::Reach;
 use super::develop::end;
@@ -425,8 +426,9 @@ enum Stage {
 pub(crate) struct Run {
     /// bundled's connection, which proves it.
     proof: UnixStream,
-    /// The link to who asked, if anyone did.
-    link: Option<UnixStream>,
+    /// The link to who asked, if anyone did. Held while something is said
+    /// on it: the app's news come from more than one thread.
+    link: Option<Arc<Mutex<UnixStream>>>,
     stage: Arc<Mutex<Stage>>,
     /// Whether who asked hears what happens to the app.
     news: bool,
@@ -547,10 +549,22 @@ impl Run {
 
     pub(super) fn say(&self, said: &Said) {
         if let Some(link) = &self.link {
-            // Who asked may have ended.
-            let _ = (&*link).write_all(&said.bytes());
+            say_on(link, said);
         }
     }
+
+    /// Who hears the app's news, from any thread: who asked, if they want
+    /// it.
+    fn listener(&self) -> Option<Listener> {
+        let link = Arc::clone(self.link.as_ref().filter(|_| self.news)?);
+        Some(Arc::new(move |news| say_on(&link, &Said::News(news))))
+    }
+}
+
+/// Says `said` on `link`, whole. Who asked may have ended.
+fn say_on(link: &Mutex<UnixStream>, said: &Said) {
+    let mut link = link.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = link.write_all(&said.bytes());
 }
 
 /// Passes on to the app each signal that comes on the link, until who asked
@@ -723,7 +737,7 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     let _ = signal::ignore(libc::SIGPIPE);
     let mut run = Run {
         proof: proof.into(),
-        link: link.map(UnixStream::from),
+        link: link.map(|link| Arc::new(Mutex::new(link.into()))),
         stage: Arc::new(Mutex::new(Stage::Before)),
         news: false,
         last: AtomicU64::new(0),
@@ -748,8 +762,8 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
 fn started(id: &str, run: &mut Run, shows: Option<Shows>) -> Result<i32, Fail> {
     let (order, input) = match &run.link {
         Some(link) => {
-            let link = link.try_clone().map_err(|e| util::failed(&"its link", e))?;
-            let mut input = BufReader::new(link);
+            let link = link.lock().unwrap_or_else(PoisonError::into_inner).try_clone();
+            let mut input = BufReader::new(link.map_err(|e| util::failed(&"its link", e))?);
             let order =
                 Order::read(&mut input).ok_or_else(|| fail("what to run did not come".into()))?;
             (order, Some(input))
@@ -791,18 +805,24 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
     // The person is asked of arguments that reach the app's data once: an
     // app that is started again has some of those they allowed.
     let mut asks_in = Some(folder);
+    let mut developed = None;
     loop {
         let (found, said, proof) = found(id, &run.proof)?;
         ENDS_IN_TIME.store(found.developed.is_some(), Ordering::SeqCst);
         run.news = news && found.developed.is_some();
-        let by = By::authd(env.clone(), shows.clone(), proof, (run, asks_in.take()));
+        if found.developed.is_some() {
+            developed.get_or_insert_with(|| Developed::new(run.listener()));
+        }
+        let by = By::authd(env.clone(), shows.clone(), proof, (run, asks_in.take()))
+            .of_developer(developed.as_ref());
         let given = std::mem::replace(&mut args, options.clone());
         match run::start_here(&found, &said, command.as_deref(), given, by)? {
             Ended::ToStartAgain if run.begin_again()? => {}
             Ended::ToStartAgain => return Ok(START_AGAIN),
             Ended::With(code) => {
-                if run.news {
-                    run.say_news(end::of(code, run.last.load(Ordering::Relaxed)));
+                if let Some(developed) = developed.filter(|_| run.news) {
+                    let last = run.last.load(Ordering::Relaxed);
+                    run.say_news(end::of(code, last, developed.ended()));
                 }
                 return Ok(code);
             }
@@ -898,7 +918,13 @@ mod tests {
     }
 
     fn run_of(proof: UnixStream, link: UnixStream, stage: Arc<Mutex<Stage>>) -> Run {
-        Run { proof, link: Some(link), stage, news: false, last: AtomicU64::new(0) }
+        Run {
+            proof,
+            link: Some(Arc::new(Mutex::new(link))),
+            stage,
+            news: false,
+            last: AtomicU64::new(0),
+        }
     }
 
     #[test]

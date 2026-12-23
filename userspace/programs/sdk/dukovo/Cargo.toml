@@ -21,12 +21,17 @@ dkv = { path = "../../dkv" }
 fluent-syntax = "0.12.0"
 # The random bytes of a key, and the seed a test machine is given.
 getrandom = "0.4.3"
+# The lines of a program's code, from its debug information (Apache-2.0 OR
+# MIT).
+gimli = { version = "0.32", default-features = false, features = ["read", "std"] }
 # The person's own clock, for the times of an app's log and the days of the
 # key. Windows has no time zones of its own to read, so the crate brings them.
 jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # The rules of an ID, and the permissions Dukovo has with the words people
 # read for each.
 manifest = { path = "../../manifest", features = ["bundle"] }
+# The parts of a program's file (Apache-2.0 OR MIT).
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 # SSH to machines (Apache-2.0), with ring's cryptography, as sshd(8) has it.
 # Its `rsa` feature wants a release candidate of `rsa` that systools' 0.10.0
 # rules out, so an RSA key signs only through the developer's agent.

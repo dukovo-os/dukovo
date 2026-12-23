@@ -9,17 +9,17 @@
 //! it is in the news that is no [`News`] of this version, which is passed
 //! over.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::Path;
 
-use dkv::develop::{LINE_MOST, News, Refused};
+use dkv::develop::{LINE_MOST, News};
 use serde_json::json;
 
-use crate::advice::Advice;
+use crate::advice::{Advice, Refusal};
 use crate::machine::Stream;
 use crate::outside::Lines;
-use crate::run::{advice, frames};
+use crate::run::advice;
 use crate::say::{Say, Tone, printable};
 use crate::times;
 
@@ -28,9 +28,6 @@ use crate::times;
 const TEXT_MOST: usize = 4096;
 /// The last lines of a run that a report of a bad end holds.
 const KEPT: usize = 200;
-/// The refusals said as they happen. The advice at the end has its own
-/// bound.
-const REFUSALS_MOST: usize = 64;
 /// The message of a panic is a few lines at most.
 const WHY_MOST: usize = 2000;
 
@@ -84,7 +81,6 @@ pub struct Log<'a> {
     seen: advice::Seen,
     started: bool,
     end: Option<End>,
-    refused: BTreeSet<(String, String)>,
     kept: VecDeque<String>,
 }
 
@@ -102,7 +98,6 @@ impl<'a> Log<'a> {
             seen: advice::Seen::new(app.program.unwrap_or(Path::new("")), before),
             started: false,
             end: None,
-            refused: BTreeSet::new(),
             kept: VecDeque::new(),
         }
     }
@@ -142,13 +137,15 @@ impl<'a> Log<'a> {
 
     fn line_of_news(&mut self, line: &str) {
         let Some(news) = News::read(line) else { return };
-        self.seen.hear(&news);
+        if let Some(refusal) = self.seen.hear(&news).cloned() {
+            self.on_refused(&refusal);
+        }
         match news {
             News::Started { id, .. } => self.on_started(&id),
             News::Shown { after_ms, width, height } => self.on_shown(after_ms, width, height),
             News::Out { text } => self.text(Stream::Out, &text),
             News::Err { text } => self.text(Stream::Err, &text),
-            News::Refused(refused) => self.on_refused(&refused),
+            News::Refused(_) => {}
             News::Ended { code, why, frames, .. } => {
                 let why = why.map(|why| {
                     let lines = why.lines().map(|line| printable(line, TEXT_MOST));
@@ -242,30 +239,18 @@ impl<'a> Log<'a> {
         }
     }
 
-    fn on_refused(&mut self, refused: &Refused) {
-        let Some(permission) = refused.permission.as_deref().filter(|_| !refused.asked) else {
-            return;
-        };
-        let permission = printable(permission, TEXT_MOST);
-        let what = printable(&refused.what, TEXT_MOST);
-        if self.refused.len() == REFUSALS_MOST
-            || !self.refused.insert((permission.clone(), what.clone()))
-        {
-            return;
-        }
-        let place = self
-            .app
-            .program
-            .and_then(|program| frames::own(program, &refused.frames).into_iter().next());
-        let place =
-            place.map_or_else(String::new, |place| format!(", {}:{}", place.file, place.line));
+    /// Says a refusal as it happens: `bundle develop` says each thing once.
+    fn on_refused(&mut self, refusal: &Refusal) {
+        let Refusal { permission, words, place, .. } = refusal;
+        let place = place.as_ref();
+        let place = place.map_or_else(String::new, |at| format!(", {}:{}", at.file, at.line));
         let clock = times::clock(times::now());
-        let text = format!("refused: {permission}, {what}{place}");
+        let text = format!("refused: {permission}, {words}{place}");
         self.keep(format!("{clock}  {text}"));
         let time = self.say.tone(Tone::Faint, &clock);
         self.say.lines(&format!("{time}  {}", self.say.tone(Tone::Notice, &text)));
         self.say.object(&json!({
-            "kind": "refused-now", "time": clock, "permission": permission, "words": what,
+            "kind": "refused-now", "time": clock, "permission": permission, "words": words,
         }));
     }
 
@@ -285,6 +270,8 @@ fn plain_but_tabs(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use dkv::develop::Refused;
+
     use super::*;
     use crate::say::{Form, hold};
 
@@ -344,9 +331,8 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_said_once_and_one_a_person_chose_is_not_said() {
+    fn a_refusal_is_said_as_it_happens_and_one_a_person_chose_is_not() {
         let news = [
-            refused(Some("network.outbound"), false),
             refused(Some("network.outbound"), false),
             refused(Some("network.local"), true),
             refused(None, false),

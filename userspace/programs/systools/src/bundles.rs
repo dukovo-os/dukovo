@@ -40,6 +40,7 @@
 // the dkv crate's, which ob packs the catalog's bundles with too.
 #[allow(unused_imports)]
 pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
+pub(crate) mod advice;
 pub(crate) mod app_data;
 pub(crate) mod as_service;
 pub(crate) mod catalogs;

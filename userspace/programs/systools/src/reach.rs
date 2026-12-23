@@ -387,20 +387,20 @@ fn tie(file: &Node, who: &Who, groups: &Table<Group>) -> String {
 
 /// A folder an app's sandbox attaches: where, whether it may change what
 /// is there, why, and the permission that gives it, if one does.
-struct Attached {
-    path: String,
+pub(crate) struct Attached {
+    pub(crate) path: String,
     write: bool,
     why: String,
-    permission: Option<&'static str>,
+    pub(crate) permission: Option<&'static str>,
 }
 
 /// A person's home, as their apps' views hold it: whose it is, its path,
 /// and the name bundled gives each app's folders (ADR 0930), each by full
 /// ID.
-struct Home<'a> {
-    uid: u32,
-    path: &'a str,
-    names: &'a [(String, String)],
+pub(crate) struct Home<'a> {
+    pub(crate) uid: u32,
+    pub(crate) path: &'a str,
+    pub(crate) names: &'a [(String, String)],
 }
 
 impl Home<'_> {
@@ -427,7 +427,7 @@ impl Home<'_> {
 /// place for place. Its keyring's folder and its ways to the desktop and
 /// to notifyd are left out: each holds a socket, and none of the person's
 /// files.
-fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
+pub(crate) fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
     let at = |path: String, write: bool, why: String, permission: Option<&'static str>| Attached {
         path,
         write,
@@ -483,7 +483,7 @@ fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attac
 
 /// Whether `path` is or is in `folder`; for a serial port's start of a
 /// name, whether it is such a port.
-fn holds(folder: &str, path: &Path) -> bool {
+pub(crate) fn holds(folder: &str, path: &Path) -> bool {
     if let Some(start) = folder.strip_prefix("/devices/tty") {
         let name = path.strip_prefix("/devices").ok().and_then(|p| p.to_str());
         return name.is_some_and(|n| n.starts_with(&format!("tty{start}")) && !n.contains('/'));

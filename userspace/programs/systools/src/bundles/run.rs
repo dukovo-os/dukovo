@@ -62,6 +62,7 @@ use manifest::bundle::{
 };
 use manifest::service::Ports;
 
+use super::advice::Developed;
 use super::app_data::{self, Folders, Wanted};
 use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
@@ -667,7 +668,7 @@ fn chosen(sealed: &Sealed, command: Option<&str>) -> Result<Chosen, String> {
 
 /// What a sandboxed program is given of the permissions its bundle asks
 /// for.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Given {
     /// `network.outbound`: to connect out, on every port, to machines
     /// beyond this one's networks.
@@ -996,6 +997,9 @@ pub(crate) struct By<'a> {
     asks_in: Option<PathBuf>,
     /// Where this program, which starts it itself, says that it runs.
     news: Option<&'a File>,
+    /// That the app runs from its developer's folder, and where news of it
+    /// goes; none for an installed app.
+    developed: Option<&'a Developed>,
 }
 
 impl<'a> By<'a> {
@@ -1024,6 +1028,7 @@ impl<'a> By<'a> {
             run: Some(run),
             asks_in,
             news: None,
+            developed: None,
         }
     }
 
@@ -1046,7 +1051,14 @@ impl<'a> By<'a> {
             run: None,
             asks_in: None,
             news,
+            developed: None,
         }
+    }
+
+    /// The same, for an app that runs from its developer's folder, if
+    /// `developed` is one.
+    pub(super) fn of_developer(self, developed: Option<&'a Developed>) -> By<'a> {
+        By { developed, ..self }
     }
 
     /// Says that the app of `manifest` runs, to whoever hears of it.
@@ -1331,6 +1343,7 @@ fn start_chosen(
         keyring: served.as_ref(),
         shown: shown.as_ref(),
         run: by.run,
+        developed: by.developed,
     };
     let code = sandbox::run(&plan, watching).map_err(|why| fail(format!("{}: {why}", found.id)))?;
     let again = shown.is_some() && code == manifest::bundle::START_AGAIN;
@@ -1473,6 +1486,9 @@ pub struct Plan<'a> {
     pub shown: Option<&'a desktop::Shown>,
     /// The run authd started, for its runner.
     pub run: Option<&'a started::Run>,
+    /// That the app runs from its developer's folder; none for an installed
+    /// one.
+    pub(crate) developed: Option<&'a Developed>,
 }
 
 #[cfg(not(target_os = "radix"))]
@@ -1503,6 +1519,7 @@ pub(crate) mod sandbox {
     use radix_abi::{Status, jit, network, process, startup};
 
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line, tree};
+    use crate::bundles::advice::{self, Following};
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring};
     use crate::notifyd;
@@ -1534,6 +1551,8 @@ pub(crate) mod sandbox {
         scratch: u32,
         child: u32,
         network: u32,
+        /// For the trace of an app under development, which stays.
+        trace: u32,
     }
 
     /// Builds the view, starts the program in it, and waits for it,
@@ -1543,15 +1562,19 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
-        let spares = Spares::new(6).map_err(|e| format!("no slots: {e}"))?;
-        let [base, view, given, scratch, child, network] =
-            [0, 1, 2, 3, 4, 5].map(|i| spares.slot(i));
-        let slots = Slots { base, view, given, scratch, child, network };
+        let following = Following::of(plan);
+        let spares = Spares::new(7).map_err(|e| format!("no slots: {e}"))?;
+        let [base, view, given, scratch, child, network, trace] =
+            [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
+        let slots = Slots { base, view, given, scratch, child, network, trace };
         let number = build_and_start(plan, &slots, &links)?;
-        drop(spares);
+        let trace = spares.into_last();
+        // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
             run.runs(&plan.sealed.manifest);
         }
+        let advice =
+            following.zip(trace).and_then(|(following, trace)| following.start(trace, number));
         // Only now: a connection taken while the spares were held could
         // land in one of their slots, which dropping them empties.
         if let Some(served) = plan.keyring {
@@ -1567,6 +1590,10 @@ pub(crate) mod sandbox {
             run.ended();
         }
         followed.ended();
+        // All that was refused is said before the app's end is.
+        if let Some(advice) = advice {
+            advice.ended();
+        }
         Ok(code)
     }
 
@@ -1812,13 +1839,15 @@ pub(crate) mod sandbox {
         attached.map_err(failed("attaching /tmp".into()))?;
         // Its keyring, which the runner serves, where authd is; its way
         // to the desktop, which the window server listens at; and its way
-        // to notifyd, which takes its notifications and gives it none:
-        // each a folder with a socket, to reach, not to change.
+        // to notifyd, which takes its notifications and gives it none,
+        // for an app under development only if it asks for them: each a
+        // folder with a socket, to reach, not to change.
         let keyring = plan.keyring.map(|served| (served.folder(), keyring::AT));
         let desktop = plan.shown.map(|shown| (shown.folder(), desktop::AT));
         let notices = std::fs::symlink_metadata(notifyd::APPS_FOLDER)
             .is_ok()
-            .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT));
+            .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT))
+            .filter(|_| advice::may_notify(plan.developed, plan.given));
         for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
@@ -1865,6 +1894,14 @@ pub(crate) mod sandbox {
         );
         let program = sys::slot_of(plan.program.as_raw_fd());
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        // From its first call on, so before it starts.
+        if let Some(flags) = advice::followed(plan.developed)
+            && let Err(status) =
+                process::trace_new(&SYS, startup::SLOT_PROCESS, s.child, flags, s.trace)
+        {
+            let why = sys::status_name(status.0);
+            eprintln!("bundle: {}: what it is refused is not said: {why}", plan.path);
+        }
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
         drop(starting);

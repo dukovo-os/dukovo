@@ -16,7 +16,6 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::Path;
 use std::sync::Arc;
 
 use gimli::{
@@ -101,8 +100,7 @@ struct Elf {
 }
 
 impl Elf {
-    fn read(path: &Path) -> Result<Elf, String> {
-        let file = File::open(path).map_err(|err| crate::util::strip_os_error(&err))?;
+    fn read(file: File) -> Result<Elf, String> {
         let len = file.metadata().map_err(|err| crate::util::strip_os_error(&err))?.len();
         if len > FILE_MAX {
             return Err(format!("larger than {} MiB", FILE_MAX >> 20));
@@ -234,12 +232,46 @@ struct Step {
 /// why the files that could not be read were not, each said once.
 #[derive(Default)]
 pub struct Files {
+    /// A program its reader holds open, by the path its mappings are given:
+    /// read once, and never by that path.
+    held: Option<(String, Option<Arc<Elf>>)>,
     kept: HashMap<String, (u64, i64, Option<Arc<Elf>>)>,
     problems: Vec<String>,
     told: std::collections::HashSet<String>,
 }
 
 impl Files {
+    /// None read yet, but `program`, which mappings of `path` are of,
+    /// whatever is at that path here.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be read: a trace then has its frames by its frame
+    /// pointers alone, and no address of it.
+    pub fn holding(path: String, program: File) -> (Files, Result<(), String>) {
+        let (elf, read) = match Elf::read(program) {
+            Ok(elf) => (Some(Arc::new(elf)), Ok(())),
+            Err(why) => (None, Err(why)),
+        };
+        (Files { held: Some((path, elf)), ..Files::default() }, read)
+    }
+
+    /// The address the file at `path` gives what is at `offset` in it: a
+    /// running program's with its load address taken off.
+    pub fn address_of(&mut self, path: &str, offset: u64) -> Option<u64> {
+        self.get(path)?.address_of(offset)
+    }
+
+    /// The addresses of those of `frames` that are in the program at
+    /// `path`, in its file's own terms.
+    pub fn addresses(&mut self, frames: &[Frame], path: Option<&str>) -> Vec<u64> {
+        let places = frames.iter().filter_map(|frame| frame.file.as_ref());
+        places
+            .filter(|place| Some(place.path.as_str()) == path)
+            .filter_map(|place| self.address_of(&place.path, place.offset))
+            .collect()
+    }
+
     /// Why files were not read, since the last time this was asked: each
     /// path once while reportd runs.
     pub fn problems(&mut self) -> Vec<String> {
@@ -255,6 +287,11 @@ impl Files {
     /// The file at `path`, read, if it is an ELF file for this machine.
     fn get(&mut self, path: &str) -> Option<Arc<Elf>> {
         use std::os::unix::fs::MetadataExt;
+        if let Some((held, elf)) = &self.held
+            && held == path
+        {
+            return elf.clone();
+        }
         let meta = match std::fs::metadata(path) {
             Ok(meta) => meta,
             Err(err) => {
@@ -276,7 +313,8 @@ impl Files {
         if self.kept.len() >= FILES_KEPT {
             self.kept.clear();
         }
-        let elf = match Elf::read(Path::new(path)) {
+        let read = File::open(path).map_err(|err| crate::util::strip_os_error(&err));
+        let elf = match read.and_then(Elf::read) {
             Ok(elf) => Some(Arc::new(elf)),
             Err(why) => {
                 self.problem(path, &why);
