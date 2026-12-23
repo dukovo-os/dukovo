@@ -9,20 +9,13 @@ use std::time::Duration;
 use dukui_driver::command::Button;
 use dukui_speed::COUNTER;
 
+use super::start::{self, FIRST_FRAME, REST};
 use super::{Pace, Play, Row, Step, Way, rest};
-use crate::cost;
-use crate::frames::Spread;
 use crate::machine;
 use crate::report::{Amount, Report};
 use crate::stage::{Program, Stage};
 
 const PROGRAM: Program = Program { file: "speed-counter", app_id: COUNTER };
-
-/// How often the app is started when its start is timed.
-const STARTS: usize = 20;
-
-/// How long a new window rests before anything is read of it.
-const REST: Duration = Duration::from_secs(2);
 
 pub(super) const ROWS: &[Row] = &[
     Row {
@@ -45,6 +38,11 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Own { ways: &[Way::Counted], measure: memory },
     },
     Row {
+        name: "memory_japanese",
+        about: "the counter's memory with one label in Japanese, which takes a font more",
+        play: Play::Own { ways: &[Way::Counted], measure: memory_japanese },
+    },
+    Row {
         name: "idle",
         about: "a window open and nothing moving, for a minute",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: idle },
@@ -52,43 +50,7 @@ pub(super) const ROWS: &[Row] = &[
 ];
 
 fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    // The first start reads the program from a disk, which another row is
-    // for.
-    stage.open(PROGRAM, &[])?;
-    if way == Way::Counted { count_start(stage, report) } else { time_starts(stage, report) }
-}
-
-/// All the CPU time of a start and of what it leaves to do.
-fn count_start(stage: &mut Stage, report: &mut Report) -> Result<(), String> {
-    stage.close()?;
-    let before = cost::settled(stage)?;
-    stage.open(PROGRAM, &[])?;
-    let after = cost::settled(stage)?;
-    report.say_cost(&after.since(&before), 1);
-    let size = std::fs::metadata(stage.file(PROGRAM)).map_err(|why| why.to_string())?.len();
-    report.say("program", Amount::Bytes(size));
-    for app in stage.apps() {
-        report.say("read", Amount::Bytes(machine::status(app)?.read));
-    }
-    Ok(())
-}
-
-/// The time from before each start to the commit of its first frame.
-fn time_starts(stage: &mut Stage, report: &mut Report) -> Result<(), String> {
-    let mut times = Vec::with_capacity(STARTS);
-    for _ in 0..STARTS {
-        stage.close()?;
-        std::thread::sleep(REST);
-        let began = sysapi::time::monotonic_ns();
-        stage.open(PROGRAM, &[])?;
-        std::thread::sleep(REST);
-        for listener in stage.frames() {
-            let first = listener.take()?.first().ok_or("the app drew no frame")?.record.commit;
-            times.push(Duration::from_nanos(first.saturating_sub(began)));
-        }
-    }
-    report.say_spread("first_frame", Spread::of(times));
-    Ok(())
+    start::measure(stage, way, report, PROGRAM, &[], &FIRST_FRAME)
 }
 
 fn hover(stage: &mut Stage) -> Result<Step, String> {
@@ -99,7 +61,16 @@ fn hover(stage: &mut Stage) -> Result<Step, String> {
 }
 
 fn memory(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
-    let window = stage.open(PROGRAM, &[])?;
+    memory_of(stage, report, &[])
+}
+
+fn memory_japanese(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+    memory_of(stage, report, &["--japanese"])
+}
+
+/// The counter's memory, started with `args`.
+fn memory_of(stage: &mut Stage, report: &mut Report, args: &[&str]) -> Result<(), String> {
+    let window = stage.open(PROGRAM, args)?;
     std::thread::sleep(REST);
     say_memory(stage, report, "")?;
     std::thread::sleep(Duration::from_mins(1));

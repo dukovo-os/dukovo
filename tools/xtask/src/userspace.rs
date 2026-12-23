@@ -693,6 +693,7 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
     ("dukui", "testing,unstable-widget-api,unstable-dynamic,measure"),
+    ("dukui-speed", "measure"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
 ];
@@ -721,6 +722,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-notes",
     "dukui-platform",
     "dukui-render",
+    "dukui-speed",
     "dukui-test",
     "dukui-text",
     "dukui-tokens",
