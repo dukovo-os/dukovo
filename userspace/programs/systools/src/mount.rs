@@ -30,7 +30,7 @@ use crate::df;
 use crate::proc::{self, Mount};
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail, usage};
-use crate::volumed::KINDS;
+use crate::volumed::{self, KINDS};
 
 /// The program that mounts and serves shares.
 const SMB: &str = "/system/commands/smb";
@@ -109,9 +109,9 @@ fn list(kinds: Option<&str>, labels: bool) -> Result<i32, Fail> {
         if wanted.as_ref().is_some_and(|wanted| !wanted.iter().any(|kind| is_kind(m, kind))) {
             continue;
         }
-        let access = if m.read_only { "ro" } else { "rw" };
+        let at = df::mount_path(m);
         let mut line =
-            format!("{} on {} type {} ({access})", m.source, df::mount_path(m).display(), m.kind);
+            format!("{} on {} type {} ({})", m.source, at.display(), m.kind, m.options());
         if let Some(label) = m.label.as_ref().filter(|_| labels) {
             line = format!("{line} [{label}]");
         }
@@ -153,6 +153,76 @@ fn serve(
     util::failed(&program, err)
 }
 
+/// What `-o` says of a disk.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DiskOptions {
+    /// Compress what is written.
+    compress: bool,
+    /// Only read it, or write it; neither said if none.
+    read_only: Option<bool>,
+    /// The number of the user whose alone all on it is (ADR 1223).
+    owner: Option<u32>,
+}
+
+impl DiskOptions {
+    /// Reads the options, with `number` for the number of a user by name.
+    fn read(options: &[String], number: impl Fn(&str) -> Option<u32>) -> Result<Self, String> {
+        let mut read = DiskOptions::default();
+        for option in options.iter().flat_map(|options| options.split(',')) {
+            match option {
+                "ro" => read.read_only = Some(true),
+                "rw" => read.read_only = Some(false),
+                "compress" | "compress=zstd" => read.compress = true,
+                "defaults" | "" => {}
+                other => match other.strip_prefix("owner=") {
+                    Some(who) => {
+                        let owner = who.parse().ok().or_else(|| number(who));
+                        read.owner = Some(owner.ok_or_else(|| format!("{who}: no such user"))?);
+                    }
+                    None => return Err(format!("{other}: not an option mount knows for a disk")),
+                },
+            }
+        }
+        Ok(read)
+    }
+
+    /// The kinds of filesystem to try, of `kind` if one is named: with an
+    /// owner, those that keep none, and to compress, Btrfs alone, as
+    /// Linux's mount finds the filesystem first and gives it the option.
+    fn kinds(&self, kind: Option<&str>) -> Result<Vec<&'static [u8]>, String> {
+        let kinds = KINDS.iter().map(|(name, _)| *name);
+        let mut kinds: Vec<&[u8]> = match kind {
+            None => kinds.collect(),
+            Some(kind) => kinds.filter(|name| *name == kind.as_bytes()).collect(),
+        };
+        let named = kind.unwrap_or_default();
+        if kinds.is_empty() {
+            return Err(format!("{named}: not a kind of filesystem Dukovo mounts"));
+        }
+        if self.owner.is_some() {
+            kinds.retain(|kind| volumed::keeps_no_owners(kind));
+            if kinds.is_empty() {
+                return Err(format!("owner: {named} keeps the owners of its files itself"));
+            }
+        }
+        if self.compress && kind.is_none() {
+            kinds.retain(|kind| *kind == b"btrfs");
+            if kinds.is_empty() {
+                return Err("only a Btrfs compresses, and it keeps the owners of its files \
+                            itself: give compress or owner"
+                    .into());
+            }
+        }
+        Ok(kinds)
+    }
+}
+
+/// The number of the user `name`.
+fn user_number(name: &str) -> Option<u32> {
+    let users = accounts::users(&std::fs::read_to_string(accounts::PASSWD).ok()?);
+    users.entries().find(|user| user.name == name).map(|user| user.uid)
+}
+
 /// Mounts the disk `source`, a device or its name under /devices, at
 /// `dir`: as the kind `kind` names, or else as whichever it holds.
 fn mount_disk(
@@ -162,32 +232,10 @@ fn mount_disk(
     options: &[String],
     access: Option<&str>,
 ) -> Result<i32, Fail> {
-    let mut flags = MountFlags::NONE;
-    let mut read_only = None;
-    for option in options.iter().flat_map(|options| options.split(',')) {
-        match option {
-            "ro" => read_only = Some(true),
-            "rw" => read_only = Some(false),
-            "compress" | "compress=zstd" => flags = flags.union(MountFlags::COMPRESS),
-            "defaults" | "" => {}
-            other => return Err(usage(format!("{other}: not an option mount knows for a disk"))),
-        }
-    }
-    if let Some(access) = access {
-        read_only = Some(access == "ro");
-    }
-    let kinds: Vec<&[u8]> = match kind {
-        // Only a Btrfs compresses, so only Btrfs is tried, as Linux's
-        // mount finds the filesystem first and gives it the option.
-        None if flags.contains(MountFlags::COMPRESS) => vec![b"btrfs".as_slice()],
-        None => KINDS.iter().map(|(kind, _)| *kind).collect(),
-        Some(kind) => match KINDS.iter().find(|(name, _)| name == &kind.as_bytes()) {
-            Some((kind, _)) => vec![*kind],
-            None => {
-                return Err(util::fail(format!("{kind}: not a kind of filesystem Dukovo mounts")));
-            }
-        },
-    };
+    let options = DiskOptions::read(options, user_number).map_err(usage)?;
+    let kinds = options.kinds(kind).map_err(util::fail)?;
+    let read_only = access.map(|access| access == "ro").or(options.read_only);
+    let mut flags = if options.compress { MountFlags::COMPRESS } else { MountFlags::NONE };
     let device = device_path(source);
     let (file, writable) =
         open(&device, read_only == Some(true)).map_err(|e| util::failed(&device.display(), e))?;
@@ -207,7 +255,7 @@ fn mount_disk(
     let slot = sys::slot_of(file.as_raw_fd());
     let mut last = None;
     for kind in kinds {
-        match mount_as(&path, kind, slot, flags, read_only.is_none()) {
+        match mount_as(&path, kind, slot, flags, options.owner, read_only.is_none()) {
             Ok(mounted) => {
                 if mounted.contains(MountFlags::READ_ONLY) && !flags.contains(MountFlags::READ_ONLY)
                 {
@@ -230,6 +278,9 @@ fn mount_disk(
     }
     let status = last.unwrap_or(FileError::UnknownFilesystem.status(0));
     let why = match FileError::from_status(status) {
+        Some(FileError::UnknownFilesystem) if options.owner.is_some() => {
+            format!("{} holds no FAT, exFAT or NTFS, which owner is for", device.display())
+        }
         Some(FileError::UnknownFilesystem) => {
             format!("{} holds no filesystem Dukovo mounts", device.display())
         }
@@ -262,17 +313,19 @@ fn open(device: &Path, read_only: bool) -> io::Result<(File, bool)> {
     }
 }
 
-/// Mounts the device in `slot` at `path` as `kind`; one that the kernel
-/// writes not, as for an NTFS, is mounted read-only if `may_read_only`,
-/// as Linux's mount does. The flags it was mounted with.
+/// Mounts the device in `slot` at `path` as `kind`, for `owner` if one is
+/// given; one that the kernel writes not, as for an NTFS, is mounted
+/// read-only if `may_read_only`, as Linux's mount does. The flags it was
+/// mounted with.
 fn mount_as(
     path: &[u8],
     kind: &[u8],
     slot: u32,
     flags: MountFlags,
+    owner: Option<u32>,
     may_read_only: bool,
 ) -> Result<MountFlags, Status> {
-    match directory::mount(&SYS, startup::SLOT_ROOT, path, kind, slot, flags) {
+    match sys::mount_disk(startup::SLOT_ROOT, path, kind, slot, flags, owner) {
         Err(status)
             if may_read_only
                 && !flags.contains(MountFlags::READ_ONLY)
@@ -280,7 +333,7 @@ fn mount_as(
                     || Kernel::from_status(status) == Some(Kernel::InvalidArgument)) =>
         {
             let flags = flags.union(MountFlags::READ_ONLY);
-            directory::mount(&SYS, startup::SLOT_ROOT, path, kind, slot, flags).map(|()| flags)
+            sys::mount_disk(startup::SLOT_ROOT, path, kind, slot, flags, owner).map(|()| flags)
         }
         done => done.map(|()| flags),
     }
@@ -357,6 +410,7 @@ mod tests {
             kind: kind.into(),
             read_only: false,
             label: None,
+            owner: None,
         }
     }
 
@@ -386,6 +440,37 @@ mod tests {
         assert!(is_kind(&folder, "nfs") && is_kind(&folder, "nfs4") && is_kind(&folder, "fuse"));
         assert!(!is_kind(&folder, "smb"));
         assert!(!is_kind(&mount("//nas/media", "m", "fuse"), "nfs"));
+    }
+
+    /// The options `text` gives, on a machine with alice alone.
+    fn options(text: &str) -> Result<DiskOptions, String> {
+        DiskOptions::read(&[text.into()], |name| (name == "alice").then_some(1000))
+    }
+
+    #[test]
+    fn an_owner_is_given_by_name_or_number() {
+        let owned = |owner| Ok(DiskOptions { owner: Some(owner), ..DiskOptions::default() });
+        assert_eq!(options("owner=alice"), owned(1000));
+        assert_eq!(options("defaults,owner=1001"), owned(1001));
+        assert_eq!(options("owner=bob"), Err("bob: no such user".into()));
+        assert!(options("owner=").is_err() && options("owner=-1").is_err());
+        assert_eq!(options("uid=5"), Err("uid=5: not an option mount knows for a disk".into()));
+        let all = options("rw,compress,ro").unwrap();
+        assert_eq!(all, DiskOptions { compress: true, read_only: Some(true), owner: None });
+    }
+
+    #[test]
+    fn an_owner_is_for_filesystems_that_keep_none() {
+        let plain = DiskOptions::default();
+        assert_eq!(plain.kinds(None).unwrap().len(), KINDS.len());
+        assert_eq!(plain.kinds(Some("ext4")).unwrap(), [b"ext4"]);
+        assert!(plain.kinds(Some("vfat2")).is_err());
+        let owned = options("owner=alice").unwrap();
+        assert_eq!(owned.kinds(None).unwrap(), [b"fat".as_slice(), b"exfat", b"ntfs"]);
+        assert_eq!(owned.kinds(Some("ntfs")).unwrap(), [b"ntfs"]);
+        assert!(owned.kinds(Some("btrfs")).unwrap_err().contains("btrfs"));
+        assert_eq!(options("compress").unwrap().kinds(None).unwrap(), [b"btrfs"]);
+        assert!(options("compress,owner=alice").unwrap().kinds(None).is_err());
     }
 
     #[test]

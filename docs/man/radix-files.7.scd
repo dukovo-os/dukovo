@@ -227,7 +227,10 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	A file is at most 4 GiB less one byte: as on Linux, a write that
 	would pass that writes what fits, and one at the limit fails with
 	EFBIG. FAT has no symbolic links
-	(*make_link* fails with EPERM). exFAT comes in Phase 10.
+	(*make_link* fails with EPERM). It keeps no owners and no modes, nor
+	do _exfat_ and _ntfs_: every file is root's with mode 0755, or, of one
+	mounted for a user (*mount_owned*, *radix-directory*(2)), that user's
+	and their group's with mode 0700 (ADR 1223).
 
 *proc*
 	The processes and what the kernel holds, as text (*radix-proc*(5)).
@@ -488,7 +491,10 @@ boots the machine and is not one of the user's volumes. Spark mounts the
 disks found at boot, USB sticks plugged in then among them. Those
 plugged in later *volumed*(8) mounts the same way, at _/volumes/_*label*,
 their filesystem's label; it unmounts the volumes of a disk pulled out,
-and *eject*(1) unmounts one before its disk is pulled out.
+and *eject*(1) unmounts one before its disk is pulled out. A FAT, exFAT or
+NTFS on USB it mounts for the person at the graphical sign-in's screen, who
+alone reads and writes it, and one that was in at boot it mounts again for
+the first person who comes there (ADR 1223).
 
 A disk or partition in _/devices_ is read and written raw, at any offset and
 length, with nothing cached between, as Linux's are when opened with

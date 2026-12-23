@@ -45,7 +45,7 @@ memory = "256M"
 # The display's control file, through which it takes the front, lends
 # it and gives it back, and opens each session's holder of the screens;
 # its live folder, where session(1) and the window servers reach it on
-# its sockets; its state, where it keeps which aids of the accessibility
+# its sockets and a file says who is at the screen; its state, where it keeps which aids of the accessibility
 # menu are on and the panel's brightness; and the backlights' device
 # files, through which it sets the brightness (ADR 1135).
 files.read-write = [

@@ -121,6 +121,7 @@ mod alertd;
 mod alerts;
 mod args;
 mod at;
+mod at_screen;
 mod audiocd;
 mod authd;
 mod backup;

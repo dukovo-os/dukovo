@@ -274,6 +274,34 @@ DUKOVOUSB  sda5
 # eject DUKOVOUSB
 ```
 
+A stick, a card or a disk you plug in at a USB port while you are signed in
+at the screen is yours: you read and write it as you do your own folders,
+without `elevate`, and no other account on the machine can read it. That
+goes for FAT, exFAT and NTFS, which keep no owners of their own; a stick
+with Btrfs or ext4 keeps the owners it holds. `findmnt` shows the number of
+the account it belongs to:
+
+```
+$ findmnt -o TARGET,OPTIONS /volumes/PICTURES
+TARGET            OPTIONS
+/volumes/PICTURES rw,owner=1000
+```
+
+It stays yours until you eject it, also when another person signs in or you
+lock the screen. A stick that was in when the machine started, or that went
+in while nobody was signed in or the screen was locked, is everyone's to
+read and only an administrator's to write, and becomes yours when you sign
+in or unlock, unless a program has something on it open. Disks inside the
+machine, and every disk of a machine without the graphical sign-in, are
+always so. To have such a disk as your own, eject it and mount it for
+yourself on a folder of yours (mount(8)):
+
+```sh
+elevate eject sdb1
+mkdir ~/disk
+elevate mount -o owner=ann sdb1 ~/disk
+```
+
 A USB card reader, or a stick that says its medium is removable, is a
 drive: it keeps its name with no card in it, at a size of 0, and
 `lsblk -o NAME,SIZE,RM` shows `1` under `RM` (ADR 0430). The kernel looks

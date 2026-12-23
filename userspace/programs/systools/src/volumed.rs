@@ -34,6 +34,14 @@
 //! moves, volumed unmounts the disc's volumes and ejects it, as eject(1)
 //! does; a volume that cannot be unmounted keeps the disc in, and
 //! volumed says why.
+//!
+//! A drive on USB whose filesystem keeps no owners of its files, FAT,
+//! exFAT or NTFS, is the person's whose session is at the screen when it
+//! is plugged in: mounted as theirs, so that they write it without an
+//! administrator and no other account reads it (ADR 1223). sessiond(8)
+//! says who is there ([`crate::at_screen`]). With nobody there, as at
+//! boot, it is mounted as root's, which all may read, and becomes the
+//! next person's who comes to the screen, unless something has it open.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -47,6 +55,7 @@ use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::{Status, startup};
 
 use crate::args::{Arg, Args};
+use crate::at_screen::{self, AtScreen};
 use crate::device_changes::DeviceChanges;
 use crate::probe::{self, BLOCKS};
 use crate::proc::{self, Mount};
@@ -86,6 +95,12 @@ pub const KINDS: [(&[u8], &str); 7] = [
     (b"udf", "UDF"),
     (b"iso9660", "ISO 9660"),
 ];
+
+/// Whether a filesystem of `kind` keeps no owners of its files, so that
+/// a mount says whose they are.
+pub(crate) fn keeps_no_owners(kind: &[u8]) -> bool {
+    matches!(kind, b"fat" | b"exfat" | b"ntfs")
+}
 
 /// What `/kernel/block` has.
 #[derive(Default)]
@@ -246,33 +261,65 @@ pub(crate) fn mount_base(path: &str) -> (u32, String) {
 }
 
 /// Mounts `device` at `/volumes/<at>` as a filesystem of `kind`, read-only
-/// if it refuses writes or Radix does not write it, as Spark does.
-fn mount_as(at: &str, kind: &[u8], device: &File, flags: MountFlags) -> Result<MountFlags, Status> {
+/// if it refuses writes or Radix does not write it, as Spark does; as
+/// `owner`'s, if one is given and the filesystem keeps none.
+fn mount_as(
+    at: &str,
+    kind: &[u8],
+    device: &File,
+    flags: MountFlags,
+    owner: Option<u32>,
+) -> Result<MountFlags, Status> {
     let (base, path) = mount_base(&format!("/volumes/{at}"));
     let source = sys::slot_of(device.as_raw_fd());
-    match directory::mount(&SYS, base, path.as_bytes(), kind, source, flags) {
+    let owner = owner.filter(|_| keeps_no_owners(kind));
+    match sys::mount_disk(base, path.as_bytes(), kind, source, flags, owner) {
         Err(status)
             if !flags.contains(MountFlags::READ_ONLY)
                 && (FileError::from_status(status) == Some(FileError::ReadOnly)
                     || Kernel::from_status(status) == Some(Kernel::InvalidArgument)) =>
         {
             let flags = MountFlags::READ_ONLY;
-            directory::mount(&SYS, base, path.as_bytes(), kind, source, flags).map(|()| flags)
+            sys::mount_disk(base, path.as_bytes(), kind, source, flags, owner).map(|()| flags)
         }
         done => done.map(|()| flags),
     }
 }
 
-/// Mounts the volume `name`, which just came, or which floppy(1) just
-/// made: a line of what it did. A locked BitLocker volume is left for
-/// unlock(8), whose unlocked device comes next, and is mounted then (ADR
-/// 0240).
-pub(crate) fn mount(name: &str) -> String {
-    mount_volume(name).0
+/// Whose the volume `name` is, if its filesystem keeps no owners: that of
+/// `person`, who is at the screen, for a drive on USB, which a person
+/// carries. A disk inside the machine is nobody's in particular, and so is
+/// one for which no person is there: `None`, and all may read it.
+fn owner_of(name: &str, person: Option<u32>) -> Option<u32> {
+    let transport = |disk| probe::block_text(disk, "transport");
+    person.filter(|_| transport(eject::disk_of(name)).as_deref() == Some("usb"))
 }
 
-/// [`mount`], and the place it mounted the volume at, if it did.
-fn mount_volume(name: &str) -> (String, Option<PathBuf>) {
+/// The account `number` for a line of the log: its name, or its number if
+/// none has it.
+fn account(number: u32) -> String {
+    let passwd = std::fs::read_to_string(accounts::PASSWD).unwrap_or_default();
+    name_in(&passwd, number)
+}
+
+/// The name `passwd` has for `number`, or the number.
+fn name_in(passwd: &str, number: u32) -> String {
+    let users = accounts::users(passwd);
+    let name = users.entries().find(|user| user.uid == number).map(|user| user.name.clone());
+    name.unwrap_or_else(|| format!("user {number}"))
+}
+
+/// Mounts the volume `name`, which floppy(1) just made, as volumed mounts
+/// one that comes: a line of what it did.
+pub(crate) fn mount(name: &str) -> String {
+    mount_volume(name, at_screen::person()).0
+}
+
+/// Mounts the volume `name`, which just came while `person` was at the
+/// screen, if anybody was: a line of what it did, and the place it mounted
+/// it at, if it did. A locked BitLocker volume is left for unlock(8),
+/// whose unlocked device comes next, and is mounted then (ADR 0240).
+fn mount_volume(name: &str, person: Option<u32>) -> (String, Option<PathBuf>) {
     let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
     if found.as_ref().is_some_and(|found| found.kind == "BitLocker") {
         return (format!("{name} is a locked BitLocker volume; `unlock {name}` unlocks it"), None);
@@ -290,12 +337,18 @@ fn mount_volume(name: &str) -> (String, Option<PathBuf>) {
     if let Err(err) = std::fs::create_dir(&place) {
         return (format!("cannot make /volumes/{at}: {}", util::strip_os_error(&err)), None);
     }
+    let owner = owner_of(name, person);
     let mut last = None;
     for (kind, said) in KINDS {
-        match mount_as(&at, kind, &device, flags) {
+        match mount_as(&at, kind, &device, flags, owner) {
             Ok(flags) => {
                 let ro = if flags.contains(MountFlags::READ_ONLY) { ", read-only" } else { "" };
-                let said = format!("mounted the {said} filesystem of {name} at /volumes/{at}{ro}");
+                let whose = match owner.filter(|_| keeps_no_owners(kind)) {
+                    Some(owner) => format!(", for {}", account(owner)),
+                    None => String::new(),
+                };
+                let said =
+                    format!("mounted the {said} filesystem of {name} at /volumes/{at}{ro}{whose}");
                 return (said, Some(place));
             }
             Err(status) if FileError::from_status(status) == Some(FileError::UnknownFilesystem) => {
@@ -342,9 +395,14 @@ pub fn unmount(path: &Path) -> Result<(), String> {
 
 /// Mounts the volume `mount` at `/volumes` again, as `flags` ask (ADR
 /// 0238): unmounted, then mounted from its device with its filesystem; one
-/// that refuses writes is mounted read-only, as at its first mount. A
-/// mount that fails is tried again as it was.
+/// that refuses writes is mounted read-only, as at its first mount. It
+/// stays its owner's. A mount that fails is tried again as it was.
 pub fn remount(mount: &Mount, flags: MountFlags) -> Result<MountFlags, String> {
+    remount_for(mount, flags, mount.owner)
+}
+
+/// [`remount`], as `owner`'s from here on.
+fn remount_for(mount: &Mount, flags: MountFlags, owner: Option<u32>) -> Result<MountFlags, String> {
     let path = df::mount_path(mount);
     let at = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("not a volume")?;
     let (device, device_flags) =
@@ -357,14 +415,49 @@ pub fn remount(mount: &Mount, flags: MountFlags) -> Result<MountFlags, String> {
     unmount(&path)?;
     std::fs::create_dir(&path).map_err(|err| util::strip_os_error(&err))?;
     let kind = mount.kind.as_bytes();
-    match mount_as(&at, kind, &device, flags) {
+    match mount_as(&at, kind, &device, flags, owner) {
         Ok(flags) => Ok(flags),
         Err(status) => {
-            let was = if mount.read_only { MountFlags::READ_ONLY } else { MountFlags::NONE };
-            let _ = mount_as(&at, kind, &device, was);
+            let _ = mount_as(&at, kind, &device, access(mount), mount.owner);
             Err(util::strip_os_error(&sys::io_error(status)))
         }
     }
+}
+
+/// The flags that mount `mount` to be written or only read, as it is.
+fn access(mount: &Mount) -> MountFlags {
+    if mount.read_only { MountFlags::READ_ONLY } else { MountFlags::NONE }
+}
+
+/// Whether `mount` is nobody's, though `person` may have it: its
+/// filesystem keeps no owners, it was given none, and its drive is on USB.
+fn is_free(mount: &Mount, person: u32) -> bool {
+    mount.owner.is_none()
+        && keeps_no_owners(mount.kind.as_bytes())
+        && owner_of(&mount.source, Some(person)).is_some()
+}
+
+/// Gives `person`, who just came to the screen, the volumes that were
+/// plugged in while nobody was there: each is mounted again, in its place,
+/// as theirs. One that something has open stays as it is, for whoever
+/// comes next, as does one that is another person's. A line for each.
+fn give(person: u32) -> Vec<String> {
+    let mounts = volume_mounts().unwrap_or_default();
+    let free: Vec<&Mount> = mounts.iter().filter(|mount| is_free(mount, person)).collect();
+    if free.is_empty() {
+        return Vec::new();
+    }
+    let who = account(person);
+    let line = |mount: &&Mount| {
+        let at = df::mount_path(mount);
+        match remount_for(mount, access(mount), Some(person)) {
+            Ok(_) => format!("mounted {} again, for {who}", at.display()),
+            Err(why) => {
+                format!("cannot mount {} again for {who}: {why}; left as it was", at.display())
+            }
+        }
+    };
+    free.iter().map(line).collect()
 }
 
 /// The mounts of `mounts` whose volumes are gone, as the last look,
@@ -487,12 +580,13 @@ fn disc_note(drive: &str, empty: bool, disc: Option<&str>) -> Option<String> {
     })
 }
 
-/// Watches `/kernel/block` for good.
+/// Watches `/kernel/block`, and who is at the screen, for good.
 fn watch() -> Result<i32, Fail> {
     let mut out = io::stdout().lock();
-    let mut said = None;
-    let mut changes = DeviceChanges::open(|line| said = Some(line.to_string()));
-    if let Some(line) = said {
+    let mut said = Vec::new();
+    let mut changes = DeviceChanges::open(|line| said.push(line.to_string()));
+    let mut at_screen = AtScreen::open(|line| said.push(line.to_string()));
+    for line in said {
         writeln!(out, "{line}")?;
     }
     // Before the first look, so that what changes during it ends the
@@ -504,71 +598,91 @@ fn watch() -> Result<i32, Fail> {
         writeln!(out, "cannot make the links of /devices/disk: {}", util::strip_os_error(&err))?;
     }
     writeln!(out, "watching for volumes; {} disks and partitions now", known.names.len())?;
+    let mut person = None;
     loop {
+        // Who is there at the start, as after volumed was restarted, comes
+        // too: what Spark mounted at boot becomes theirs.
+        let before = person;
+        person = at_screen.read();
+        if let Some(person) = person.filter(|_| person != before) {
+            for line in give(person) {
+                writeln!(out, "{line}")?;
+            }
+        }
         // A volume that was mounted or unmounted is a change too: the
         // look after it is what tells a later one, when a medium has
         // gone, that the volume was of that medium.
-        changes.wait(None, None);
-        changes.settle(SETTLE, SETTLE_AT_MOST);
-        let mut now = present(&mut drives);
-        // What was on a drive whose medium changed is gone, and what is
-        // on it now came, though the names be the same.
-        let swapped = swapped(&known, &now);
-        let on_swapped = |name: &String| swapped.iter().any(|drive| of_disk(drive, name));
-        // Nothing is gone while every disk and partition is still there and
-        // no drive's medium changed: the mounts are not read then.
-        let mounts = if swapped.is_empty() && known.names.is_subset(&now.names) {
-            Vec::new()
-        } else {
-            volume_mounts().unwrap_or_default()
-        };
-        for line in unmount_gone(&gone(&mounts, &known, &now, &swapped)) {
-            writeln!(out, "{line}")?;
+        if changes.wait_or(at_screen.changes()) {
+            changes.settle(SETTLE, SETTLE_AT_MOST);
+            known = look(&mut out, &mut drives, &known, person)?;
         }
-        for drive in &swapped {
-            writeln!(out, "{}", swap_note(drive))?;
-        }
-        let came: Vec<&String> = now
-            .names
-            .iter()
-            .filter(|name| !known.names.contains(*name) || on_swapped(name))
-            .filter(|name| is_volume(name, &now.names))
-            .collect();
-        // A volume that came and is mounted already, as floppy(1) mounts
-        // the disk it formats, is left as it is.
-        let mounts = if came.is_empty() { Vec::new() } else { volume_mounts().unwrap_or_default() };
-        let mut made = Vec::new();
-        for name in came {
-            if let Some(mount) = mounts.iter().find(|mount| mount.source == *name) {
-                writeln!(out, "{name} is mounted at {} already", df::mount_path(mount).display())?;
-                continue;
-            }
-            if !on_swapped(name) && repartitioned(name, &known.names) {
-                let disk = probe::disk_of(name);
-                writeln!(
-                    out,
-                    "{name} is new on {disk}, which was partitioned again; left unmounted"
-                )?;
-                continue;
-            }
-            let (said, at) = mount_volume(name);
-            writeln!(out, "{said}")?;
-            made.extend(at.map(|at| (name.clone(), at)));
-        }
-        // What volumed mounted is of the medium this look's counts say,
-        // or of a later one: the next look that finds the drive's count
-        // moved takes it as gone, as it does what this look listed.
-        now.mounted.extend(made);
-        if now.names != known.names || !swapped.is_empty() {
-            links::refresh_quietly();
-        }
-        // The eject button: the disc's volumes are unmounted and it is
-        // ejected; the next look finds the drive empty.
-        for drive in pressed(&known, &now) {
-            writeln!(out, "{}", eject_pressed(&drive))?;
-        }
-        known = now;
     }
+}
+
+/// Looks at the disks and partitions as they are, and does what those that
+/// came or went since `known` ask for, with `person` at the screen: a line
+/// to `out` for each. What there is, for the look after it.
+fn look(
+    out: &mut impl Write,
+    drives: &mut BTreeMap<String, bool>,
+    known: &Present,
+    person: Option<u32>,
+) -> io::Result<Present> {
+    let mut now = present(drives);
+    // What was on a drive whose medium changed is gone, and what is on it
+    // now came, though the names be the same.
+    let swapped = swapped(known, &now);
+    let on_swapped = |name: &String| swapped.iter().any(|drive| of_disk(drive, name));
+    // Nothing is gone while every disk and partition is still there and no
+    // drive's medium changed: the mounts are not read then.
+    let mounts = if swapped.is_empty() && known.names.is_subset(&now.names) {
+        Vec::new()
+    } else {
+        volume_mounts().unwrap_or_default()
+    };
+    for line in unmount_gone(&gone(&mounts, known, &now, &swapped)) {
+        writeln!(out, "{line}")?;
+    }
+    for drive in &swapped {
+        writeln!(out, "{}", swap_note(drive))?;
+    }
+    let came: Vec<&String> = now
+        .names
+        .iter()
+        .filter(|name| !known.names.contains(*name) || on_swapped(name))
+        .filter(|name| is_volume(name, &now.names))
+        .collect();
+    // A volume that came and is mounted already, as floppy(1) mounts the
+    // disk it formats, is left as it is.
+    let mounts = if came.is_empty() { Vec::new() } else { volume_mounts().unwrap_or_default() };
+    let mut made = Vec::new();
+    for name in came {
+        if let Some(mount) = mounts.iter().find(|mount| mount.source == *name) {
+            writeln!(out, "{name} is mounted at {} already", df::mount_path(mount).display())?;
+            continue;
+        }
+        if !on_swapped(name) && repartitioned(name, &known.names) {
+            let disk = probe::disk_of(name);
+            writeln!(out, "{name} is new on {disk}, which was partitioned again; left unmounted")?;
+            continue;
+        }
+        let (said, at) = mount_volume(name, person);
+        writeln!(out, "{said}")?;
+        made.extend(at.map(|at| (name.clone(), at)));
+    }
+    // What volumed mounted is of the medium this look's counts say, or of
+    // a later one: the next look that finds the drive's count moved takes
+    // it as gone, as it does what this look listed.
+    now.mounted.extend(made);
+    if now.names != known.names || !swapped.is_empty() {
+        links::refresh_quietly();
+    }
+    // The eject button: the disc's volumes are unmounted and it is
+    // ejected; the next look finds the drive empty.
+    for drive in pressed(known, &now) {
+        writeln!(out, "{}", eject_pressed(&drive))?;
+    }
+    Ok(now)
 }
 
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
@@ -586,8 +700,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut out = io::stdout().lock();
     for mount in &mounts {
         let ro = if mount.read_only { " (read-only)" } else { "" };
-        let path = df::mount_path(mount);
-        writeln!(out, "{}  /devices/{}  {}{ro}", path.display(), mount.source, mount.kind)?;
+        let whose = mount.owner.map_or_default(|owner| format!(" ({}'s)", account(owner)));
+        let path = df::mount_path(mount).display().to_string();
+        writeln!(out, "{path}  /devices/{}  {}{ro}{whose}", mount.source, mount.kind)?;
     }
     Ok(0)
 }
@@ -605,6 +720,33 @@ mod tests {
         assert_eq!(place_for(None, "sdb1", free), "sdb1");
         assert_eq!(place_for(Some(".."), "sdb1", free), "sdb1");
         assert_eq!(place_for(Some("DUKOVO"), "sdc", |at| at == "DUKOVO"), "DUKOVO-sdc");
+    }
+
+    #[test]
+    fn a_volume_with_an_owner_or_that_keeps_owners_is_given_to_nobody_else() {
+        let kept = KINDS.iter().filter(|(kind, _)| keeps_no_owners(kind));
+        assert_eq!(kept.map(|(_, said)| *said).collect::<Vec<_>>(), ["FAT", "exFAT", "NTFS"]);
+        let mount = |kind: &str, owner| Mount {
+            source: "sdb1".into(),
+            path: "/volumes/STICK".into(),
+            kind: kind.into(),
+            read_only: false,
+            label: None,
+            owner,
+        };
+        assert!(!is_free(&mount("fat", Some(1000)), 1001));
+        assert!(!is_free(&mount("fat", Some(1000)), 1000));
+        assert!(!is_free(&mount("ext4", None), 1000));
+        // A disk that says not that it is on USB, as those inside the
+        // machine, is nobody's either.
+        assert_eq!(owner_of("no-such-disk", Some(1000)), None);
+    }
+
+    #[test]
+    fn the_log_names_an_owner_or_gives_their_number() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000:Alice:/users/alice:/bin/sh\n";
+        assert_eq!(name_in(passwd, 1000), "alice");
+        assert_eq!(name_in(passwd, 1001), "user 1001");
     }
 
     #[test]
@@ -640,6 +782,7 @@ mod tests {
             kind: "fat".to_string(),
             read_only: false,
             label: None,
+            owner: None,
         };
         let names = |list: &[&str]| list.iter().map(ToString::to_string).collect();
         let known = Present {

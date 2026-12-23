@@ -130,21 +130,55 @@ and partitions come or go.
 Its service file gives it the disks, *files.disks = "read-write"*, which
 are every disk and partition at _/devices_ as they come and go and
 nothing else of it (ADR 0473), _/system/live/disk_, where those links
-are, and _/volumes_, and nothing else of the tree (*service.toml*(5)). Spark hands it _/volumes_ as descriptor 3
+are, _/system/live/sessiond_ to read, and _/volumes_, and nothing else of
+the tree (*service.toml*(5)). Spark hands it _/volumes_ as descriptor 3
 as well, as *files.mount* says and *MOUNT_PLACES* names, since nothing
 is mounted through a service's view; volumed mounts and unmounts through
 it, and through the root when *MOUNT_PLACES* names nothing, as for
 *eject*(1).
 
-Until Dukovo has users, every program reaches _/volumes_ as it reaches
-the rest of the root; once it has them, the user logged in at the
-console is given each volume volumed mounts.
+# WHOSE A DRIVE IS
+
+FAT, exFAT and NTFS keep no owners of their files. On a drive on USB, a
+stick, a card in a USB reader or a disk, everything on them belongs to the
+person at the screen when it is plugged in (ADR 1223): they read and write
+it without an administrator, and no other account reads it, as if every
+file and folder had mode 0700. volumed's line says whose the drive is, and
+*findmnt*(8) shows *owner=* and the account's number:
+
+```
+volumed: mounted the exFAT filesystem of sdc1 at /volumes/PICTURES, for ann
+```
+
+The person at the screen is the one whose session is in front at the
+graphical sign-in, *sessiond*(8)'s, and not locked. When nobody is, the
+drive is root's with mode 0755, which everyone reads and only an
+administrator writes, and so it is with a drive that was in when the
+machine started, which Spark mounts. It becomes the next person's who signs
+in or unlocks at the screen: volumed unmounts it and mounts it again in its
+place, as theirs. One that something has open stays as it is until the next
+time somebody comes:
+
+```
+volumed: mounted /volumes/sdb again, for ann
+volumed: cannot mount /volumes/sdc again for ann: Device or resource busy; left as it was
+```
+
+A drive stays its owner's until it is ejected or taken out, though another
+person takes the screen. volumed gives nobody a disk inside the machine, a
+drive of a machine without a graphical sign-in, or a drive whose filesystem
+keeps owners itself, as Btrfs and ext4 do. A service in a view of its own
+acts for root without passing the modes of files (*service.toml*(5)), so it
+does not read a person's drive.
+
+volumed reads who is at the screen from _/system/live/sessiond/front_, and
+does not wait for sessiond.
 
 # OPTIONS
 
 *--list*
-	Print each volume mounted at _/volumes_, with its device and
-	filesystem, and exit.
+	Print each volume mounted at _/volumes_, with its device, its
+	filesystem and whose it is, and exit.
 
 # EXIT STATUS
 
@@ -153,5 +187,5 @@ service, volumed does not exit.
 
 # SEE ALSO
 
-*eject*(1), *remount*(8), *unlock*(8), *spark*(8), *findmnt*(8), *blkid*(8),
-*rdisk*(8), *radix-files*(7), *systools*(1)
+*eject*(1), *mount*(8), *remount*(8), *unlock*(8), *sessiond*(8), *spark*(8),
+*findmnt*(8), *blkid*(8), *rdisk*(8), *radix-files*(7), *systools*(1)

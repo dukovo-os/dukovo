@@ -30,6 +30,7 @@ mod brightness;
 mod decode;
 mod display;
 mod follow;
+mod front;
 mod idle;
 mod input;
 mod link;
@@ -83,6 +84,7 @@ use crate::battery::Battery;
 use crate::brightness::Backlight;
 use crate::display::Display;
 use crate::follow::Followers;
+use crate::front::Front;
 use crate::idle::{Screens, Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
@@ -336,6 +338,8 @@ struct Sessiond {
     pictures: Pictures,
     /// The services that follow the sessions.
     followers: Followers,
+    /// The file that says who is at the screen.
+    front: Front,
     /// The panel's backlight, on a machine that has one.
     backlight: Option<Backlight>,
     battery: Battery,
@@ -415,6 +419,7 @@ impl Sessiond {
             kept: None,
             pictures: Pictures::new(),
             followers: Followers::default(),
+            front: Front::new(Path::new(front::FILE)),
             backlight: backlight(),
             saving: Saving::open(Path::new(saving::STATE)),
             battery: Battery::open(
@@ -431,6 +436,8 @@ impl Sessiond {
     /// and asks inputd for the devices, at `now`.
     fn start(&mut self, now: u64) {
         self.last_input = now;
+        // Nobody is there yet, whoever was when an earlier sessiond ended.
+        self.say_who_is_there();
         self.arrange();
         let kept = access::read(Path::new(access::FILE));
         for aid in Aid::ALL.into_iter().filter(|aid| kept[aid.index()]) {
@@ -466,6 +473,10 @@ impl Sessiond {
                     eprintln!("sessiond: asked to end");
                     if let Some(backlight) = &mut self.backlight {
                         backlight.save_pending(Path::new(brightness::STATE));
+                    }
+                    // Nothing says who comes to the screen from here on.
+                    if self.front.is_behind(None) {
+                        self.write_front(None, None);
                     }
                     return Ok(());
                 }
@@ -509,8 +520,26 @@ impl Sessiond {
                 link.write();
             }
             self.ready_to_sleep(now);
+            self.say_who_is_there();
             self.speak(now);
             self.draw(now);
+        }
+    }
+
+    /// Writes who is at the screen to its file, when that is somebody else
+    /// than it says.
+    fn say_who_is_there(&mut self) {
+        let session = self.sessions.present();
+        if self.front.is_behind(session) {
+            let account = session.and_then(|number| self.account_of(number));
+            self.write_front(session, account);
+        }
+    }
+
+    /// Writes the file of who is at the screen, or says why it cannot.
+    fn write_front(&mut self, session: Option<Number>, account: Option<u32>) {
+        if let Err(err) = self.front.write(session, account) {
+            eprintln!("sessiond: {}: {err}; no service learns who is there", front::FILE);
         }
     }
 

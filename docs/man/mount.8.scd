@@ -16,8 +16,9 @@ mount - mount a disk or a share at a folder, or list the mounts
 # DESCRIPTION
 
 Without a source and a folder, mount lists the mounts, as Linux's does:
-_source_ on _folder_ type _kind_ (_rw_ or _ro_), with each filesystem's
-label after it with *-l*. *-t* lists only the mounts of the kinds it
+_source_ on _folder_ type _kind_ (_rw_ or _ro_, and *owner=* with the
+number of the account it was mounted for), with each filesystem's label
+after it with *-l*. *-t* lists only the mounts of the kinds it
 names, separated by commas; a share's mount is of kind _fuse_, and is
 listed for _smb_ and _cifs_ too, and an NFS folder's for _nfs_ and
 _nfs4_.
@@ -54,9 +55,13 @@ bundle's, is refused.
 	The filesystem's kind, or for a list, kinds separated by commas.
 
 *-o* _options_, *--options* _options_
-	Comma-separated. For a disk: *ro*, *rw*, *defaults*, and *compress*
+	Comma-separated. For a disk: *ro*, *rw*, *defaults*, *compress*
 	or *compress=zstd* for a Btrfs, the only kind then tried without
-	*-t*. For a share, those *smb*(1) takes;
+	*-t*, and *owner=*_account_, a name or a number, for a FAT, exFAT or
+	NTFS, which keep no owners: every file and folder is that account's
+	and its group's, with mode 0700, so that no other account reads the
+	disk (ADR 1223). Without it they are root's with mode 0755. The other
+	kinds, which keep owners, refuse it. For a share, those *smb*(1) takes;
 	for an NFS folder, those *nfs*(1) takes.
 
 *-r*, *--read-only*
@@ -83,6 +88,7 @@ for an NFS folder, nfs(1)'s.
 # mount -t nfs nas.local:/srv/music /home/ann/music
 # mount -r /devices/nvme0n1p3 /home/ann/windows
 # mount -t btrfs -o compress vdb /home/ann/backups
+# mount -o owner=ann sdb1 /home/ann/stick
 ```
 
 # SEE ALSO

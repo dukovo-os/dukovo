@@ -622,6 +622,17 @@ _/system/live/sessiond/booted_
 	Made by the first start of sessiond after a boot, to tell a later
 	start from it (*THE AUTOMATIC SIGN-IN*).
 
+_/system/live/sessiond/front_
+	Who is at the screen, for the services that act for that person, as
+	*volumed*(8) gives them the drives they plug in (ADR 1223): the number
+	of the account of the session the person works in, on a line, or
+	nothing while there is none or it is locked. A dark screen, the secure
+	screen, a prompt and a text console leave it as it is. sessiond makes
+	the file beside itself, _front.new_, and renames it into place, only
+	when who is there changes; it is empty when sessiond starts and when it
+	is asked to end. Everyone may read it. A service watches the folder
+	(*inotify*(7)) and waits for nothing else.
+
 _/system/settings/session.toml_
 	The machine's settings (*session.toml*(5)).
 

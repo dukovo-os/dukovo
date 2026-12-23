@@ -245,6 +245,16 @@ impl Sessions {
         self.chosen
     }
 
+    /// The session of the person at the screen: the one they work in,
+    /// from its sign-in to its end, and not while it is locked, when
+    /// whoever stands there need not be its person. It stays theirs under
+    /// the secure screen, a prompt or a dark screen, while a text console
+    /// shows and while its window server starts again.
+    pub fn present(&self) -> Option<Number> {
+        let session = self.sessions.get(&self.chosen?)?;
+        (!session.locked && session.phase != Phase::Ending).then_some(session.number)
+    }
+
     /// The session whose prompt sessiond shows, if it shows one.
     pub fn prompting(&self) -> Option<Number> {
         self.prompting
@@ -1092,6 +1102,44 @@ mod tests {
         assert_eq!(done, [Do::Say(40, Said::Locked), Do::Say(40, Said::GiveBack(Why::Switch))]);
         assert!(sessions.get(40).unwrap().locked);
         assert_eq!(sessions.chosen(), Some(41));
+    }
+
+    #[test]
+    fn a_person_is_at_the_screen_from_their_sign_in_until_it_locks_or_ends() {
+        let mut sessions = standing();
+        assert_eq!(sessions.present(), None);
+        sessions.opened(40, "ana", S);
+        assert_eq!(sessions.present(), Some(40), "as the session starts");
+        let mut sessions = ana_in_front();
+        // Under the secure screen, a prompt and dark screens it is hers.
+        sessions.layer(Layer::Raised, 3 * S);
+        assert_eq!(sessions.present(), Some(40));
+        let mut sessions = ana_in_front();
+        sessions.set_dark(true, 3 * S);
+        assert_eq!(sessions.present(), Some(40));
+        sessions.set_dark(false, 4 * S);
+        sessions.lock(40, Locks::Asked, 5 * S);
+        assert_eq!(sessions.present(), None);
+        let generation = sessions.generation(40).unwrap();
+        sessions.unlocked(40, generation, 6 * S);
+        assert_eq!(sessions.present(), Some(40));
+        sessions.end(40, 7 * S);
+        assert_eq!(sessions.present(), None);
+    }
+
+    #[test]
+    fn who_signs_in_after_another_is_the_one_at_the_screen() {
+        let mut sessions = ana_in_front();
+        sessions.opened(41, "ben", 3 * S);
+        assert_eq!(sessions.present(), Some(41));
+        sessions.switch(4 * S);
+        assert_eq!(sessions.present(), None, "the tiles show");
+        // Chosen at the tiles, but the password is not typed yet.
+        sessions.choose(Some(40), 5 * S);
+        assert_eq!(sessions.present(), None);
+        let generation = sessions.generation(40).unwrap();
+        sessions.unlocked(40, generation, 6 * S);
+        assert_eq!(sessions.present(), Some(40));
     }
 
     #[test]
