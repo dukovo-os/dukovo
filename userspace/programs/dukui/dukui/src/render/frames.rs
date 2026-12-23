@@ -146,6 +146,11 @@ impl Rig {
         let shown = self.screen.shown(self.id).unwrap();
         shown.pixels[(y * shown.width + x) as usize]
     }
+
+    /// The shown frame's pixels, row by row from the top.
+    pub(crate) fn shown(&self) -> Vec<u32> {
+        self.screen.shown(self.id).unwrap().pixels.clone()
+    }
 }
 
 #[test]

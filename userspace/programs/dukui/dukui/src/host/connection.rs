@@ -292,6 +292,7 @@ impl WindowHost {
             log::info(format_args!("the window could not fill its screen again: {error}"));
         }
         self.layering = Layering::default();
+        self.base = None;
         self.planner = Planner::default();
         self.resized = true;
         self.spots = (self.id, Spots::default());

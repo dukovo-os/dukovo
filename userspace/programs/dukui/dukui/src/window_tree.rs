@@ -195,13 +195,19 @@ pub(crate) struct Damaged {
 
 impl Damaged {
     /// What changed of the window's own pixels, its surfaces' left out:
-    /// none for all of them.
+    /// none where any may have.
     pub(crate) fn window(&self) -> Option<Vec<Rect>> {
         self.within(|child| child.is_none_or(|child| child < self.first))
     }
 
+    /// Whether all of it is to be drawn again, whatever it looked like: the
+    /// render thread may have nothing of it.
+    pub(crate) fn anew(&self) -> bool {
+        self.all
+    }
+
     /// What changed of the surface drawn from the root's child `layer`:
-    /// none for all of it.
+    /// none where any of it may have.
     pub(crate) fn surface(&self, layer: usize) -> Option<Vec<Rect>> {
         self.within(|child| child == Some(layer))
     }
