@@ -2095,7 +2095,9 @@ dependencies = [
  "libc",
  "radix-abi",
  "radix-hw",
+ "rustix",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

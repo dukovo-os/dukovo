@@ -40,7 +40,7 @@ const LEAD: Duration = Duration::from_millis(2);
 const ROOM: Size = Size { width: 1280, height: 800 };
 
 /// The largest side of a picture in pixels.
-const ROOM_MOST: u32 = 16_384;
+pub(crate) const ROOM_MOST: u32 = 8192;
 
 /// How much of what the app says waits to be heard at most. Whoever shows
 /// the stage takes it at each turn; one that stopped to is told the newest.
@@ -75,6 +75,8 @@ pub(crate) struct Window {
     pub above: bool,
     /// The size of its surface in points, as it was last configured.
     pub size: Size,
+    /// The size the app opened it with.
+    opened: Size,
     /// The corner of its frame in points, or of a popup from its parent's
     /// surface.
     pub at: (i32, i32),
@@ -169,6 +171,8 @@ pub(crate) struct Server {
     /// The windows with a frame, from back to front.
     order: Vec<WindowId>,
     main: Option<WindowId>,
+    /// The size the first window is shown in, if not the app's own.
+    sized: Option<Size>,
     /// The window the person last worked in.
     front: Option<WindowId>,
     next: u32,
@@ -210,6 +214,7 @@ impl Server {
             windows: BTreeMap::new(),
             order: Vec::new(),
             main: None,
+            sized: None,
             front: None,
             next: 1,
             focused: true,
@@ -345,7 +350,8 @@ impl Server {
             () if modal || popup => Shape::Attached,
             () => Shape::Normal,
         };
-        let size = if bare { self.room } else { options.limits.fit(options.size) };
+        let asked = self.sized.filter(|_| first).unwrap_or(options.size);
+        let size = if bare { self.room } else { options.limits.fit(asked) };
         let window = Window {
             role: options.role,
             title: options.title.clone(),
@@ -353,6 +359,7 @@ impl Server {
             limits: options.limits,
             above: options.above,
             size,
+            opened: options.size,
             at: (0, 0),
             shape,
             before: None,
@@ -656,9 +663,12 @@ impl Server {
         match input {
             Input::Room(room) => self.set_room(room),
             Input::Size(size) => {
-                if let Some(main) = self.main {
+                self.sized = size;
+                if let Some((main, own)) =
+                    self.main.and_then(|main| Some((main, self.windows.get(&main)?.opened)))
+                {
                     // The first window is a window of its own.
-                    let _ = self.resize(main, size);
+                    let _ = self.resize(main, size.unwrap_or(own));
                 }
             }
             Input::Pointer { kind, x, y, modifiers } => self.point(kind, (x, y), modifiers),

@@ -29,9 +29,13 @@
 mod desk;
 mod paint;
 mod region;
+pub mod report;
+pub mod serve;
 mod server;
+pub mod shown;
 mod stage;
 mod wallpaper;
+pub mod wire;
 
 pub use desk::{Cursor, Desk, Dress, Field, Input, News, Placed, Room, Side};
 pub use paint::{Painter, Picture};

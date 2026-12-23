@@ -33,6 +33,7 @@ const SENSITIVE_VALUE: &[u8] = b"secret";
 
 /// One kind of what is on the clipboard, with its bytes.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Content {
     /// The kind, as a MIME type: `text/plain;charset=utf-8`.
     pub mime: String,
@@ -43,6 +44,7 @@ pub struct Content {
 /// What a program puts on the clipboard: the same thing in each kind it
 /// can be read as.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Offer {
     /// The kinds, in the order the program prefers them read.
     pub contents: Vec<Content>,

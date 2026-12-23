@@ -13,6 +13,7 @@ use crate::WindowId;
 
 /// A key that names no character.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Named {
     /// Enter, or Return.
     Enter,
@@ -70,6 +71,7 @@ pub enum Named {
 
 /// What a key means, as the person's layout has it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Key {
     /// It types this, as the layout and the modifiers held make it:
     /// "a", "A", "é", "€".
@@ -83,6 +85,7 @@ pub enum Key {
 
 /// The modifiers held, and the locks on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Modifiers {
     /// Shift.
     pub shift: bool,
@@ -103,6 +106,7 @@ pub struct Modifiers {
 /// A key went down, repeated, or went up, for the window with the
 /// keyboard.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeyEvent {
     /// The window.
     pub window: WindowId,

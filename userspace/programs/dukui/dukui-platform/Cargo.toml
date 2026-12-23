@@ -15,6 +15,9 @@ publish.workspace = true
 # a windowd of their own: a developer's computer then needs no libxkbcommon to
 # test and preview an app. On Dukovo the platform is always there.
 wayland = ["dep:wayland-client", "dep:wayland-protocols", "dep:xkbcommon"]
+# What the person does and the look as text, for a recording of an app and for
+# the pipe between a preview and its window.
+serde = ["dep:serde", "window-protocols/serde"]
 
 [dependencies]
 # What a window holds, as DukUI's adapter gives it for the screen reader.
@@ -24,6 +27,7 @@ keymap = { path = "../../keymap" }
 # Version 2 of the screen reader's format, which the tree is written in
 # (dukovo-accessibility(7)).
 reading = { path = "../../reading" }
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"], optional = true }
 sysapi = { path = "../../sysapi" }
 # The protocols of Dukovo's own: the look and the frame clock.
 window-protocols = { path = "../../window-protocols" }

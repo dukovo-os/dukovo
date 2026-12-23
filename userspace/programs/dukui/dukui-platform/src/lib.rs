@@ -72,11 +72,13 @@ pub use window_protocols::look::{Measurement, Temperature};
 /// A window of the app's, by the number its platform gave it, which is
 /// not given again while the platform lasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId(pub u32);
 
 /// A size in points: what a window is laid out in, before the
 /// screen's scale makes pixels of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Size {
     /// How wide.
     pub width: u32,
@@ -96,6 +98,7 @@ impl Size {
 
 /// A rectangle of a window's pixels: what changed of a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
     /// The left edge, from the window's left.
     pub x: u32,
@@ -123,6 +126,7 @@ pub struct Spots {
 
 /// What a window asks of its size and shape beyond its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Limits {
     /// The least size its content can be laid out in, if it has one.
     pub min: Option<Size>,
@@ -330,6 +334,7 @@ pub struct Frame<'a> {
 /// The shape of the pointer over a window, as the person's cursor theme
 /// draws each (`wp_cursor_shape_v1`'s shapes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CursorShape {
     /// The arrow.
     #[default]
@@ -366,6 +371,7 @@ pub enum CursorShape {
 
 /// A button of a pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Button {
     /// The primary button, usually the left.
     Primary,
@@ -383,6 +389,7 @@ pub enum Button {
 
 /// What a pointer did over a window.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PointerKind {
     /// It came onto the window.
     Enter,
@@ -420,6 +427,7 @@ pub enum PointerKind {
 /// stick's, are told as `Update` and, for the second, an `End` that
 /// follows it at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ScrollPhase {
     /// The fingers began to move.
     Begin,
@@ -464,6 +472,7 @@ pub struct FrameTiming {
 
 /// Which of the desktop's schemes shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scheme {
     /// Light things on dark grounds.
     #[default]
@@ -477,6 +486,7 @@ pub enum Scheme {
 /// How an output's pixels are striped, which decides whether text can be
 /// drawn in the colors of the stripes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Subpixel {
     /// Not striped, or not known: text is drawn in gray.
     #[default]
@@ -494,6 +504,7 @@ pub enum Subpixel {
 /// The window color a person chose, which the frames of windows and the
 /// desktop's panels take. No app paints a window of its own with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowColor {
     /// Red, green and blue.
     pub rgb: [u8; 3],
@@ -511,6 +522,7 @@ impl Default for WindowColor {
 /// The person's look, as the window server tells every app
 /// (`dukovo_look_v1`, ADR 1024).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Look {
     /// The theme's tokens for the scheme that shows, in the compact form
     /// `dukui-tokens` reads (dukovo-look(7)); empty until they come.

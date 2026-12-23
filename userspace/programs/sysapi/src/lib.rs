@@ -61,6 +61,7 @@ pub mod memory;
 pub mod net;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod numbered;
+pub mod output;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod pattern;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

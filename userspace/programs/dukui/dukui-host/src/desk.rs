@@ -12,6 +12,7 @@ use dukui_platform::{
     Area, CursorShape, KeyEvent, Limits, Look, Modifiers, Offer, PointerKind, Size, TextInputEvent,
     TextInputState, WindowId,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::server::Server;
 use crate::stage::Copies;
@@ -29,7 +30,7 @@ pub enum Dress {
 }
 
 /// The picture a stage is composed into.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Room {
     /// Its width in pixels.
     pub width: u32,
@@ -42,13 +43,14 @@ pub struct Room {
 
 /// What the person does, or their system says. Places are in the picture's
 /// pixels.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Input {
     /// The picture is this large now.
     Room(Room),
-    /// The app's first window is to be this large, as a preview shown in
-    /// another size is.
-    Size(Size),
+    /// The app's first window is to be this large, now or once it opens, as
+    /// a preview shown in another size is; with none it is as large as the
+    /// app opens it.
+    Size(Option<Size>),
     /// The pointer did something at (`x`, `y`). [`PointerKind::Enter`] and
     /// [`PointerKind::Leave`] are the picture's own edges.
     Pointer {
@@ -90,7 +92,7 @@ pub enum Input {
 }
 
 /// What the pointer looks like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cursor {
     /// As the app or the desktop has it.
     Shape(CursorShape),
@@ -99,7 +101,7 @@ pub enum Cursor {
 }
 
 /// An edge or a corner of a window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Side {
     /// The left or the right edge.
     Across,
@@ -112,7 +114,7 @@ pub enum Side {
 }
 
 /// The field that takes what the person types.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     /// What the app says of it.
     pub state: TextInputState,
@@ -121,7 +123,7 @@ pub struct Field {
 }
 
 /// A window that shows, and where.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
     /// The window.
     pub window: WindowId,
@@ -134,7 +136,7 @@ pub struct Placed {
 }
 
 /// What changed since it was last asked ([`Desk::news`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum News {
     /// The app's first window opened, or is another.
     Main {

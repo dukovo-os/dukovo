@@ -28,6 +28,13 @@ tokio = { version = "1.54.1", default-features = false, features = ["net"], opti
 # The system's random numbers, without unsafe code of this crate's own.
 getrandom = { version = "0.4.3", features = ["std"] }
 
+[target.'cfg(all(unix, not(any(target_os = "linux", target_os = "radix"))))'.dependencies]
+# Standard output on another file (`output`).
+rustix = { version = "1.1", default-features = false, features = ["std", "stdio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
 [features]
 # `watch::AsyncWatch`, a file watch a task of tokio's runtime waits on.
 tokio = ["dep:tokio"]

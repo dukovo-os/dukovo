@@ -10,6 +10,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The units a person measures in as text, for what holds a look.
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"], optional = true }
+
 # What speaks to a window server. The tables alone build elsewhere.
 [target.'cfg(any(target_os = "linux", target_os = "radix"))'.dependencies]
 # The sealed memory a card's file is sent in (dukovo-consent-v1.xml).
