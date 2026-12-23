@@ -1610,6 +1610,11 @@ impl Toolchain {
         self.dir.join("rust")
     }
 
+    /// The library of compiler-rt's helpers that C and C++ programs link.
+    pub fn builtins(&self) -> &Path {
+        &self.builtins
+    }
+
     /// The `[patch]` configurations of the crates the ports patch for
     /// Radix, one per crate, named `<name>-<version>.toml`.
     pub fn crate_patches(&self) -> PathBuf {

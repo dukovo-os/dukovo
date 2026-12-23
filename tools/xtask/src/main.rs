@@ -76,6 +76,7 @@ mod rootfs;
 mod rustc_wrapper;
 mod scaling;
 mod screen;
+mod sdk;
 mod secure_boot;
 mod secure_boot_cloud;
 mod secure_boot_objects;
@@ -119,6 +120,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "wheels",
         "Build Python packages for Dukovo as wheels, from their sources, and check what they link",
     ),
+    ("sdk", "Make the SDK's packages, which `dukovo` builds apps with"),
     ("app", "Build an app's folder for Dukovo, pack its bundle and open it in QEMU (dukui run)"),
     ("image", "Build the bootable USB image, an ISO or an installed system's disk"),
     ("boot", "Record the boot menu's voice with eSpeak NG, or check the recordings"),
@@ -179,6 +181,13 @@ aarch64-unknown-none target (CI checks the AArch64 HAL stubs) and the
 x86_64-unknown-uefi target (the boot manager and the stub), then runs
 `./ob doctor` and `./ob crates`, so that editors find the crates the kernel
 patches."
+        }
+        "sdk" => {
+            "Usage: ./ob sdk
+
+Makes the SDK's packages, which `dukovo` builds apps with where there is no
+source tree, in out/sdk/<number>: Rust's standard library for Dukovo, the C
+library, the crates Dukovo needs changed and DukUI."
         }
         "app" => {
             "Usage: ./ob app <folder> [--no-open] [--released]
@@ -1507,6 +1516,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             .map(|_| ())
         }
         "app" => app::command(&ctx, &mut args),
+        "sdk" => sdk::command(&ctx, &mut args),
         "boot" => speech::command(&ctx, &mut args),
         "wheels" => wheels::run(&ctx, &mut args),
         "image" => {

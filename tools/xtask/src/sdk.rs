@@ -1,0 +1,333 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `ob sdk`: the SDK's packages, from what the tree builds (ADR 1241).
+//!
+//! `dukovo` builds an app with no source tree on the disk, so what a build
+//! takes of the tree goes into a package: Rust's standard library, the C
+//! library and its start files as the ports built them, the crates that are
+//! changed for Dukovo, and DukUI with the crates of the tree it is made of.
+//! [`app_build::kit`] says how the package lies on the disk, and reads it
+//! again on the developer's side.
+//!
+//! DukUI's crates keep the places they have in the tree, below `dukui/`,
+//! since they name each other, their workspace and the interface files of
+//! `abi/` by relative paths. [`BESIDE`] lists what they read outside their
+//! own folders: a build of an app that cannot find a file there wants a
+//! line more in it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use app_build::kit::{self, About, Crate};
+use serde_json::Value;
+
+use crate::process::{self, step};
+use crate::{Args, Context, Ctx, Error, Result, image, patched, ports, userspace};
+
+/// The start files and libraries of the C library in the package. The rest
+/// of what a program links is Rust's.
+const LIBRARIES: [&str; 13] = [
+    "Scrt1.o",
+    "crti.o",
+    "crtn.o",
+    "libc.a",
+    "libdl.a",
+    "libm.a",
+    "libpthread.a",
+    "libresolv.a",
+    "librt.a",
+    "libssp.a",
+    "libssp_nonshared.a",
+    "libunwind.a",
+    "libutil.a",
+];
+
+/// compiler-rt's helpers, by the name the target's description gives them.
+const BUILTINS: &str = "libclang_rt.builtins-x86_64.a";
+
+/// The crate of the tree that an app names.
+const DUKUI: &str = "dukui";
+
+/// The files and folders of the tree that DukUI's crates read outside
+/// their own folders.
+const BESIDE: [&str; 5] = [
+    "Cargo.toml",
+    "kernel/Cargo.toml",
+    "userspace/programs/Cargo.toml",
+    "userspace/programs/dukui/interface",
+    "abi",
+];
+
+/// The folders of a crate that no build of an app reads.
+const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
+
+/// `./ob sdk`.
+///
+/// # Errors
+///
+/// If the ports do not build, or a package cannot be written.
+pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
+    args.finish()?;
+    let folder = rust_package(ctx)?;
+    println!("\nSDK package ready: {}", ctx.display(&folder));
+    Ok(())
+}
+
+/// The number of the SDK of this tree: the release's first two.
+fn number() -> String {
+    crate::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// Writes the package a Rust app is built with, `out/sdk/<number>/rust`,
+/// and gives its folder.
+///
+/// # Errors
+///
+/// If the ports do not build, or the package cannot be written.
+pub fn rust_package(ctx: &Ctx) -> Result<PathBuf> {
+    userspace::install_headers(ctx)?;
+    let ports = ports::build_all(ctx, &[])?;
+    patched::ensure(ctx, &patched::PROGRAMS)?;
+    let number = number();
+    let folder = ctx.out.join("sdk").join(&number).join("rust");
+    step(&format!("Making the SDK {number}'s package for Rust"));
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).context(|| format!("removing {}", folder.display()))?;
+    }
+    process::create_dir(&folder)?;
+    libraries(ctx, &ports.toolchain, &folder)?;
+    write_target(ctx, &folder)?;
+    let changed = changed_crates(&ports.toolchain, &folder)?;
+    let given = dukui(ctx, &folder)?;
+    process::copy(&ctx.root.join(userspace::HOST_LOCK), &folder.join(kit::LOCK))?;
+    let about = About { sdk: number, rust: ports::rust_channel(ctx)?, given, changed };
+    let text = toml::to_string(&about).map_err(|why| Error::new(why.to_string()))?;
+    let path = folder.join(kit::ABOUT);
+    std::fs::write(&path, text).context(|| format!("writing {}", path.display()))?;
+    Ok(folder)
+}
+
+/// Puts what a program is linked from in the package, and the C library's
+/// headers.
+fn libraries(ctx: &Ctx, toolchain: &ports::Toolchain, folder: &Path) -> Result<()> {
+    let to = folder.join(kit::LIBRARIES);
+    let std =
+        toolchain.rust().join("lib/rustlib").join(userspace::STD_TARGET_NAME).join("lib");
+    image::copy_tree(&std, &to)?;
+    let system = ctx.out.join("sysroot/system");
+    for name in LIBRARIES {
+        process::copy(&system.join("libraries").join(name), &to.join(name))?;
+    }
+    process::copy(toolchain.builtins(), &to.join(BUILTINS))?;
+    image::copy_tree(&system.join("include"), &folder.join(kit::HEADERS))
+}
+
+/// Writes the target's description for the package: the tree's, but for
+/// the linker, which is the one that comes with Rust. It is given the
+/// start files and libraries by their names, which rustc finds in the
+/// target's folder.
+fn write_target(ctx: &Ctx, folder: &Path) -> Result<()> {
+    let path = ctx.root.join(userspace::STD_TARGET_SPEC);
+    let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
+    let target = target(&text).map_err(|why| Error::new(format!("{}: {why}", path.display())))?;
+    let path = folder.join(kit::TARGET_FILE);
+    std::fs::write(&path, target).context(|| format!("writing {}", path.display()))
+}
+
+fn target(tree: &str) -> Result<String, serde_json::Error> {
+    const LINKER: &str = "gnu-lld";
+    let mut target: serde_json::Map<String, Value> = serde_json::from_str(tree)?;
+    let program = |files: &[&str]| serde_json::json!({ "static-pic-exe": files });
+    let more = [
+        ("linker", Value::from("rust-lld")),
+        ("linker-flavor", Value::from(LINKER)),
+        ("relro-level", Value::from("full")),
+        (
+            "pre-link-args",
+            // Dukovo's pages are 4 KiB, and a program's file is no larger
+            // than it must be.
+            serde_json::json!({
+                LINKER: ["-z", "max-page-size=4096", "--hash-style=gnu", "--build-id=sha1"]
+            }),
+        ),
+        ("pre-link-objects", program(&["Scrt1.o", "crti.o"])),
+        ("post-link-objects", program(&["libc.a", BUILTINS, "crtn.o"])),
+    ];
+    target.extend(more.map(|(key, value)| (key.to_string(), value)));
+    serde_json::to_string_pretty(&target)
+}
+
+/// Puts the crates the ports change in the package.
+fn changed_crates(toolchain: &ports::Toolchain, folder: &Path) -> Result<Vec<Crate>> {
+    let mut crates = Vec::new();
+    let mut changed = userspace::port_patches(toolchain);
+    changed.sort();
+    for (name, version) in changed {
+        let file = toolchain.crate_patches().join(format!("{name}-{version}.toml"));
+        let text =
+            std::fs::read_to_string(&file).context(|| format!("reading {}", file.display()))?;
+        let from = text
+            .lines()
+            .find_map(|line| line.strip_prefix("path = \"")?.strip_suffix('"'))
+            .ok_or_else(|| Error::new(format!("{} names no path", file.display())))?;
+        let below = format!("crates/{name}-{version}");
+        copy_crate(Path::new(from), &folder.join(&below))?;
+        crates.push(Crate { name, version, folder: below });
+    }
+    Ok(crates)
+}
+
+/// Puts DukUI in the package, with the crates of the tree it is made of and
+/// what they read beside them, and gives those an app's build names: DukUI
+/// itself, and the crates of others that the tree changes for it.
+fn dukui(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
+    let mut cmd = process::cargo(ctx);
+    cmd.args(["metadata", "--format-version", "1", "--manifest-path", userspace::STD_MANIFEST])
+        .arg("--config")
+        .arg(format!("resolver.lockfile-path={:?}", ctx.root.join(userspace::HOST_LOCK)));
+    let metadata = process::output(ctx, &mut cmd)?;
+    let metadata: Value =
+        serde_json::from_slice(&metadata.stdout).map_err(|why| Error::new(why.to_string()))?;
+    let below = Path::new("dukui");
+    let crates = of_the_tree(&metadata, DUKUI)
+        .ok_or_else(|| Error::new("`cargo metadata` of the programs is not what it was"))?;
+    let changed: BTreeSet<String> =
+        patched::crates(ctx, &patched::PROGRAMS)?.into_iter().map(|krate| krate.name).collect();
+    let mut given = Vec::new();
+    for (name, (version, manifest)) in crates {
+        let inside = manifest
+            .parent()
+            .and_then(|dir| dir.strip_prefix(&ctx.root).ok())
+            .ok_or_else(|| Error::new(format!("{} is outside the tree", manifest.display())))?;
+        copy_crate(&ctx.root.join(inside), &folder.join(below).join(inside))?;
+        if name == DUKUI || changed.contains(&name) {
+            let folder = below.join(inside).display().to_string();
+            given.push(Crate { name, version, folder });
+        }
+    }
+    for path in BESIDE {
+        let (from, to) = (ctx.root.join(path), folder.join(below).join(path));
+        if from.is_dir() {
+            image::copy_tree(&from, &to)?;
+        } else {
+            process::copy(&from, &to)?;
+        }
+    }
+    Ok(given)
+}
+
+/// The crates in folders, and not from a registry, that `root` is built
+/// with in what `cargo metadata` wrote, by name: each one's version and
+/// `Cargo.toml`. None if the text is not of the shape it had.
+fn of_the_tree(metadata: &Value, root: &str) -> Option<BTreeMap<String, (String, PathBuf)>> {
+    let mut packages = BTreeMap::new();
+    for package in metadata.get("packages")?.as_array()? {
+        packages.insert(package.get("id")?.as_str()?, package);
+    }
+    let mut needs = BTreeMap::new();
+    for node in metadata.get("resolve")?.get("nodes")?.as_array()? {
+        let mut built_with = Vec::new();
+        for dependency in node.get("deps")?.as_array()? {
+            let kinds = dependency.get("dep_kinds")?.as_array()?;
+            if kinds.iter().any(|kind| kind.get("kind").and_then(Value::as_str) != Some("dev")) {
+                built_with.push(dependency.get("pkg")?.as_str()?);
+            }
+        }
+        needs.insert(node.get("id")?.as_str()?, built_with);
+    }
+    let name = |id: &str| packages.get(id)?.get("name")?.as_str();
+    let mut pending = vec![*packages.keys().find(|id| name(id) == Some(root))?];
+    let (mut seen, mut crates) = (BTreeSet::new(), BTreeMap::new());
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let package = packages.get(id)?;
+        if package.get("source")?.is_null() {
+            let version = package.get("version")?.as_str()?.to_string();
+            let manifest = PathBuf::from(package.get("manifest_path")?.as_str()?);
+            crates.insert(name(id)?.to_string(), (version, manifest));
+        }
+        pending.extend(needs.get(id)?);
+    }
+    Some(crates)
+}
+
+/// Copies a crate's folder without what no build of an app reads.
+fn copy_crate(from: &Path, to: &Path) -> Result<()> {
+    process::create_dir(to)?;
+    for entry in std::fs::read_dir(from).context(|| format!("reading {}", from.display()))? {
+        let entry = entry.context(|| format!("reading {}", from.display()))?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if NOT_BUILT.iter().any(|name| entry.file_name() == *name) {
+            continue;
+        }
+        if source.is_dir() {
+            image::copy_tree(&source, &target)?;
+        } else {
+            process::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_packages_target_is_the_trees_with_rusts_own_linker() {
+        let tree = include_str!("../../../userspace/targets/x86_64-unknown-radix.json");
+        let ours: Value = serde_json::from_str(&target(tree).unwrap()).unwrap();
+        let theirs: Value = serde_json::from_str(tree).unwrap();
+        let changed: Vec<&str> = ours
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, value)| theirs.get(key) != Some(value))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        let expected = [
+            "linker",
+            "linker-flavor",
+            "post-link-objects",
+            "pre-link-args",
+            "pre-link-objects",
+            "relro-level",
+        ];
+        assert_eq!(changed, expected);
+        for file in ours["pre-link-objects"]["static-pic-exe"].as_array().unwrap() {
+            assert!(LIBRARIES.contains(&file.as_str().unwrap()), "{file} is not in the package");
+        }
+    }
+
+    #[test]
+    fn a_crates_own_needs_are_found_and_not_those_of_its_tests() {
+        let package = |name: &str, source: Option<&str>| {
+            serde_json::json!({
+                "id": name, "name": name, "version": "1.0.0", "source": source,
+                "manifest_path": format!("/t/{name}/Cargo.toml"),
+            })
+        };
+        let needs = |name: &str, kind: Option<&str>| {
+            serde_json::json!({ "pkg": name, "dep_kinds": [{ "kind": kind }] })
+        };
+        let metadata = serde_json::json!({
+            "packages": [
+                package("dukui", None), package("words", None), package("probe", None),
+                package("codes", None), package("serde", Some("registry")), package("other", None),
+            ],
+            "resolve": { "nodes": [
+                { "id": "dukui", "deps": [needs("serde", None), needs("probe", Some("dev"))] },
+                { "id": "serde", "deps": [needs("words", None)] },
+                { "id": "words", "deps": [needs("codes", Some("build"))] },
+                { "id": "codes", "deps": [] },
+            ] },
+        });
+        let found = of_the_tree(&metadata, "dukui").unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["codes", "dukui", "words"]);
+        assert_eq!(found["words"].1, Path::new("/t/words/Cargo.toml"));
+        assert!(of_the_tree(&metadata, "none").is_none());
+    }
+}
