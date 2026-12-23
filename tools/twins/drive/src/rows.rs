@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sysapi::time::monotonic_ns;
-use wire_times::{Answers, Input, Passed, SILENCE, Spread, What, answers, first_frame, sizes};
+use wire_times::{
+    Answers, Input, LATE, Passed, SILENCE, Spread, What, answers, first_frame, sizes,
+};
 
 use crate::desk::Desk;
 use crate::hand::{self, Hand};
@@ -38,9 +40,7 @@ const MB: u64 = 1_000_000;
 /// left out for a commit at its edge.
 const MARGIN: Duration = Duration::from_millis(50);
 
-/// How long a step waits for a first frame that answers it, and for the
-/// frames after it to end.
-const NO_ANSWER: Duration = Duration::from_secs(2);
+/// How long a step waits for the frames that answer it to end.
 const NEVER_QUIET: Duration = Duration::from_secs(10);
 
 /// How long an app at rest may take no more CPU time than [`AT_REST`], and
@@ -194,8 +194,7 @@ impl Run<'_> {
         self.say("unanswered", Amount::count(what.unanswered));
         self.say("dropped", Amount::count(what.dropped));
         if what.times.is_empty() {
-            // `wire-times` reads an answer that begins after its silence as none.
-            return Err(format!("no input was answered within {SILENCE:?}"));
+            return Err(format!("no input was answered within {LATE:?}"));
         }
         Ok(())
     }
@@ -258,7 +257,7 @@ impl Run<'_> {
             let now = monotonic_ns();
             let over = match last_frame(&self.log, u64::MAX).filter(|&at| at >= began) {
                 Some(last) => since(last, now) >= SILENCE + MARGIN,
-                None => since(began, now) >= NO_ANSWER,
+                None => since(began, now) >= LATE,
             };
             if over || since(began, now) >= NEVER_QUIET {
                 return self.twin()?.alive();

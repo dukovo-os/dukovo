@@ -247,6 +247,20 @@ fn a_header_that_cannot_be_ends_the_reading_and_says_so_once() {
 }
 
 #[test]
+fn a_pointers_picture_draws_nothing_of_the_app() {
+    let mut app = App::new(9);
+    let cursor = 12;
+    app.sends(&message(COMPOSITOR, 0, &[U(cursor)]));
+    let shows = [message(cursor, 1, &[U(BUFFER), I(0), I(0)]), message(cursor, 6, &[])].concat();
+    app.sends(&message(POINTER, 0, &[U(1), U(cursor), I(4), I(4)]));
+    app.sends(&shows);
+    // No picture at all names no surface.
+    app.sends(&message(POINTER, 0, &[U(2), U(0), I(0), I(0)]));
+    let hidden = What::Commit { surface: 2, pixels: false, acked: None };
+    assert_eq!(app.said(), [hidden]);
+}
+
+#[test]
 fn a_popup_has_the_size_of_its_own_configure() {
     let mut app = App::new(9);
     app.sends(&message(COMPOSITOR, 0, &[U(20)]));

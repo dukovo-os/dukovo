@@ -26,7 +26,7 @@ mod relay;
 mod spread;
 mod wire;
 
-pub use pairing::{Answers, Input, SILENCE, answers, first_frame, sizes};
+pub use pairing::{Answers, Input, LATE, SILENCE, answers, first_frame, sizes};
 pub use relay::Relay;
 pub use spread::Spread;
 
@@ -91,7 +91,8 @@ pub enum What {
     Commit {
         /// The surface.
         surface: u32,
-        /// Whether a buffer was attached or damaged since the last commit.
+        /// Whether a buffer was attached or damaged since the last commit,
+        /// which one of a pointer's picture never says.
         pixels: bool,
         /// The serial of the configure acknowledged since the last commit.
         acked: Option<u32>,

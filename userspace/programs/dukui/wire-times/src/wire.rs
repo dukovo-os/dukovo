@@ -43,6 +43,8 @@ struct Surface {
     number: u32,
     /// A buffer was attached or damaged since the last commit.
     drawn: bool,
+    /// It is a pointer's picture, which says nothing of the app's own.
+    cursor: bool,
     /// The serial acknowledged since the last commit.
     acked: Option<u32>,
     /// The width and height the last `configure` of its toplevel or popup
@@ -290,7 +292,7 @@ impl Parser {
                 let surface = self.surface(object)?;
                 tell(What::Commit {
                     surface: surface.number,
-                    pixels: std::mem::take(&mut surface.drawn),
+                    pixels: std::mem::take(&mut surface.drawn) && !surface.cursor,
                     acked: surface.acked.take(),
                 });
             }
@@ -301,6 +303,11 @@ impl Parser {
             }
             // wl_seat.get_keyboard
             (Object::Seat { .. }, 1) => self.set(arguments.uint()?, Object::Keyboard),
+            // wl_pointer.set_cursor, of a surface and not of none
+            (Object::Pointer { .. }, 0) => {
+                let _serial = arguments.uint()?;
+                self.surface(arguments.uint()?)?.cursor = true;
+            }
             // xdg_wm_base.get_xdg_surface
             (Object::WmBase, 2) => {
                 let number = arguments.uint()?;

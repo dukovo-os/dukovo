@@ -7,6 +7,8 @@
 //! An input says nothing about which frame answers it, so it is read only
 //! between two silences: nothing was drawn for [`SILENCE`] before it, and
 //! its answer is the last frame before nothing is drawn for that long again.
+//! The first frame may be late, up to [`LATE`]: an app that is slow has
+//! answered all the same.
 //! A size needs no silence, since the app acknowledges its serial.
 
 use std::time::Duration;
@@ -17,6 +19,11 @@ use crate::{Passed, Spread, What};
 pub const SILENCE: Duration = Duration::from_millis(300);
 
 const SILENCE_NS: u64 = SILENCE.as_nanos() as u64;
+
+/// How late the first frame of an answer may be.
+pub const LATE: Duration = Duration::from_secs(2);
+
+const LATE_NS: u64 = LATE.as_nanos() as u64;
 
 /// A kind of input whose answers are timed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +58,8 @@ impl Answers {
 /// From each key pressed, motion or wheel to the last commit with pixels
 /// before [`SILENCE`] without one. An input is left out when a commit with
 /// pixels came in the [`SILENCE`] before it, or when another input came
-/// before the silence after it did. One that nothing answered is counted.
+/// before the silence after its answer did. One that nothing answered
+/// within [`LATE`], or before the next input, is counted.
 pub fn answers(passed: &[Passed], input: Input) -> Answers {
     let mut answers = Answers::default();
     for (at, event) in passed.iter().enumerate() {
@@ -89,7 +97,11 @@ struct AnotherInput;
 fn answer(input: &Passed, after: &[Passed]) -> Result<Option<Duration>, AnotherInput> {
     let mut last = None;
     for next in after.iter().filter(|next| next.app == input.app) {
-        if next.at_ns.saturating_sub(last.unwrap_or(input.at_ns)) >= SILENCE_NS {
+        let over = match last {
+            Some(last) => next.at_ns.saturating_sub(last) >= SILENCE_NS,
+            None => next.at_ns.saturating_sub(input.at_ns) >= LATE_NS,
+        };
+        if over {
             break;
         }
         match next.what {
@@ -97,7 +109,13 @@ fn answer(input: &Passed, after: &[Passed]) -> Result<Option<Duration>, AnotherI
             What::Key { pressed: true, .. }
             | What::Button { pressed: true, .. }
             | What::Motion { .. }
-            | What::Wheel => return Err(AnotherInput),
+            | What::Wheel => {
+                // Long after the input, with nothing drawn, it is no part of
+                // what the app might still answer.
+                let since = next.at_ns.saturating_sub(input.at_ns);
+                let ignored = last.is_none() && since >= SILENCE_NS;
+                return if ignored { Ok(None) } else { Err(AnotherInput) };
+            }
             what if drew(what) => last = Some(next.at_ns),
             _ => {}
         }
@@ -218,6 +236,13 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_is_one_unless_another_input_came_first() {
+        assert_eq!(answers(&[key(1000), frame(1850), frame(1900)], Input::Key), times(&[900]));
+        let next = answers(&[key(1000), key(1400), frame(1404)], Input::Key);
+        assert_eq!(next, Answers { unanswered: 1, ..times(&[4]) });
+    }
+
+    #[test]
     fn each_kind_of_input_is_timed_apart() {
         let motion = What::Motion { surface: 1, x: 1.0, y: 2.0 };
         let passed = [at(1000, motion), frame(1003), at(2000, What::Wheel), frame(2007)];
@@ -230,7 +255,7 @@ mod tests {
     fn what_nothing_answered_is_counted() {
         let unanswered = Answers { unanswered: 1, ..Answers::default() };
         assert_eq!(answers(&[key(1000), release(1002)], Input::Key), unanswered);
-        assert_eq!(answers(&[key(1000), frame(1300)], Input::Key), unanswered);
+        assert_eq!(answers(&[key(1000), frame(3000)], Input::Key), unanswered);
         assert_eq!(answers(&[key(1000), at(1010, What::Went)], Input::Key), unanswered);
         // Another app's frames answer nothing.
         let other = Passed { app: 2, ..frame(1004) };
