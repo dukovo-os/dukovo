@@ -19,7 +19,7 @@ use vello_common::paint::{self, ImageSource};
 use vello_common::peniko::{self, Extend, Fill as FillRule, ImageQuality, ImageSampler};
 
 use crate::color::Color;
-use crate::geometry::{Path, Point, Rect, Shape, Transform, Vector};
+use crate::geometry::{Path, Point, Rect, Shape, Size, Transform, Vector};
 use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
@@ -148,6 +148,20 @@ impl<'a> Painter<'a> {
     #[must_use]
     pub fn drawn(&self) -> usize {
         self.scene.drawn()
+    }
+
+    /// The rectangle, in the scene's logical pixels, that holds what was
+    /// drawn since the scene held `start` things, `start` being what
+    /// [`drawn`](Self::drawn) said then.
+    #[must_use]
+    pub fn extent_from(&self, start: usize) -> Rect {
+        let extent = self.scene.extent_from(start);
+        let scale = self.scene.scale();
+        let pixels = |count: i32| f64::from(count) / scale;
+        Rect::new(
+            Point::new(pixels(extent.x0), pixels(extent.y0)),
+            Size::new(pixels(extent.x1 - extent.x0), pixels(extent.y1 - extent.y0)),
+        )
     }
 
     /// The part in view, in logical pixels of the painter's current space.

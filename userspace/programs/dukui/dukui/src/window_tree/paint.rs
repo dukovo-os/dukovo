@@ -92,8 +92,9 @@ impl Scrolls {
     /// a layer. Returns whether it draws into the window's scene for now,
     /// as something is drawn over it.
     pub(crate) fn flat(&self, serial: u64, view: Rect) -> bool {
-        // What only meets the view, to a part of a pixel, does not cover it.
-        self.views.borrow_mut().push((serial, view.inset(0.5), false));
+        // What only meets the view, to a pixel, does not cover it: a line
+        // between two panes may be drawn over the last part of one.
+        self.views.borrow_mut().push((serial, view.inset(1.0), false));
         self.flat.contains(&serial)
     }
 
@@ -108,18 +109,22 @@ impl Scrolls {
     }
 
     /// Paints an element at `place` in the window with `paint`, and counts
-    /// it as drawn over the views before it if it drew anything itself: a
-    /// stack or a spacer over a list hides none of it.
+    /// it as drawn over the views before it, where it drew anything itself:
+    /// a stack or a spacer over a list hides none of it, nor does the grip
+    /// of a split, which is wider than its line.
     fn over(&self, place: Rect, painter: &mut Painter<'_>, paint: impl FnOnce(&mut Painter<'_>)) {
         let before = self.views.borrow().len();
         let start = painter.drawn();
         let beside = self.inside.replace(0);
         paint(painter);
         let all = painter.drawn() - start;
-        if all > self.inside.replace(beside + all) {
-            for (_, view, covered) in self.views.borrow_mut().iter_mut().take(before) {
-                *covered |= place.intersect(view).is_some();
-            }
+        let itself = all > self.inside.replace(beside + all);
+        if !itself || before == 0 {
+            return;
+        }
+        let Some(place) = place.intersect(&painter.extent_from(start)) else { return };
+        for (_, view, covered) in self.views.borrow_mut().iter_mut().take(before) {
+            *covered |= place.intersect(view).is_some();
         }
     }
 

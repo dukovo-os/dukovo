@@ -335,6 +335,15 @@ impl Scene {
         self.items.len()
     }
 
+    /// The pixels the items from `start` on lie in, without the pixel around
+    /// each that its edge may touch.
+    pub(crate) fn extent_from(&self, start: usize) -> Bounds {
+        let all = top_level(&self.items, start, self.items.len())
+            .fold(Bounds::EMPTY, |all, item| all.union(item.bounds()));
+        let inner = all.grown(-1);
+        if inner.is_empty() { Bounds::EMPTY } else { inner }
+    }
+
     /// Empties it for recording again at `scale`, keeping its memory.
     pub fn clear(&mut self, scale: f64) {
         self.scale = scale;

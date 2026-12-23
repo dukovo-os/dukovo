@@ -154,6 +154,14 @@ fn a_scroll_under_a_layout_keeps_its_layer_where_nothing_in_that_is_drawn() {
 }
 
 #[test]
+fn a_scroll_in_a_split_keeps_its_layer_under_the_grip_beside_it() {
+    let page = scroll(rows(100)).into_element();
+    let panes = crate::layout::split([page, probe(50.0, 50.0).into_element()]);
+    let mut window = shown(&panes.into_element());
+    assert_eq!(layers(&mut window).len(), 1, "the grip is over the page, its line is not");
+}
+
+#[test]
 fn a_scroll_beside_what_is_drawn_after_it_keeps_its_layer() {
     let page = scroll(rows(100)).max_height(60.0).into_element();
     let foot = probe(200.0, 20.0).into_element();
