@@ -10,11 +10,13 @@
 //! SPEED idle wakes 0 times
 //! ```
 //!
-//! A line for each thread that ran in a row, which explains its numbers, and
-//! one for a row that could not be measured, with the reason:
+//! A line for each thread of the apps and the window server that ran in a
+//! row, and for each other process, the most first: they explain its
+//! numbers. And one for a row that could not be measured, with the reason:
 //!
 //! ```text
 //! SPEED-THREAD typing 3100200 ns speed-notes
+//! SPEED-OTHER typing 40000 ns logd
 //! SPEED-FAILED typing the window is gone
 //! ```
 
@@ -23,6 +25,9 @@ use std::time::Duration;
 
 use crate::cost::Passed;
 use crate::frames::{Spread, Times};
+
+/// How many of the other processes a row names.
+const OTHERS: usize = 5;
 
 /// A number with its unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +80,12 @@ impl Report {
     pub fn say_cost(&mut self, passed: &Passed, steps: u32) {
         self.say("window", Amount::Time(passed.window / steps));
         self.say("machine", Amount::Time(passed.machine / steps));
-        for (name, cpu) in &passed.threads {
+        let others = passed.others.iter().take(OTHERS);
+        for (kind, (name, cpu)) in
+            passed.threads.iter().map(|ran| ("THREAD", ran)).chain(others.map(|ran| ("OTHER", ran)))
+        {
             let ns = (*cpu / steps).as_nanos();
-            self.lines.push(format!("SPEED-THREAD {} {ns} ns {name}", self.row));
+            self.lines.push(format!("SPEED-{kind} {} {ns} ns {name}", self.row));
         }
     }
 
@@ -122,6 +130,7 @@ mod tests {
             machine: ns(3_000),
             wakes: 9,
             threads: vec![("speed-notes".into(), ns(700)), ("dukui render".into(), ns(300))],
+            others: vec![("logd".into(), ns(90))],
         };
         report.say_cost(&passed, 10);
         assert_eq!(
@@ -131,6 +140,7 @@ mod tests {
                 "SPEED typing machine 300 ns",
                 "SPEED-THREAD typing 70 ns speed-notes",
                 "SPEED-THREAD typing 30 ns dukui render",
+                "SPEED-OTHER typing 9 ns logd",
             ]
         );
     }

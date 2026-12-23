@@ -86,7 +86,7 @@ pub struct Area {
 #[derive(Debug)]
 pub struct Stage {
     driver: Driver,
-    window_server: u32,
+    window_server: Vec<u32>,
     programs: PathBuf,
     timed: bool,
     apps: Vec<App>,
@@ -102,13 +102,15 @@ impl Stage {
     /// When the program was not started by a window server with test input.
     pub fn new(programs: &Path, timed: bool) -> Result<Stage, String> {
         let driver = Driver::connect().map_err(|why| why.to_string())?;
-        let window_server = machine::ancestor(WINDOW_SERVER)?;
+        // It is several processes: the one that was started holds the screen,
+        // and starts those that serve the windows.
+        let window_server = machine::running(&machine::ancestor(WINDOW_SERVER)?)?;
         Ok(Stage { driver, window_server, programs: programs.into(), timed, apps: Vec::new() })
     }
 
-    /// The window server's process.
-    pub fn window_server(&self) -> u32 {
-        self.window_server
+    /// The window server's processes.
+    pub fn window_server(&self) -> &[u32] {
+        &self.window_server
     }
 
     /// The processes of the apps that run, in the order they were opened.

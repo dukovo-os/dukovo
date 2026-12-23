@@ -34,6 +34,15 @@ pub struct Status {
     pub read: u64,
 }
 
+/// A process, as the machine's list has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    /// Its name.
+    pub name: String,
+    /// The CPU time it had.
+    pub cpu: Duration,
+}
+
 /// What `/processes/N/threads` says of one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
@@ -101,18 +110,59 @@ pub fn busy() -> Result<Duration, String> {
     Ok(nanoseconds(&keys, "user_ns")? + nanoseconds(&keys, "system_ns")?)
 }
 
-/// The nearest process above this one that runs a program whose file is
+/// Every process there is, by number. One that ends while the list is made
+/// is left out.
+///
+/// # Errors
+///
+/// When the processes cannot be listed.
+pub fn processes() -> Result<BTreeMap<u32, Process>, String> {
+    Ok(numbers()?
+        .into_iter()
+        .filter_map(|number| {
+            let text = read(number, "status").ok()?;
+            let keys = keys(&text);
+            let name = (*keys.get("name")?).to_owned();
+            Some((number, Process { name, cpu: nanoseconds(&keys, "cpu_ns").ok()? }))
+        })
+        .collect())
+}
+
+/// The processes that run the program whose file is at `program`.
+///
+/// # Errors
+///
+/// When the processes cannot be listed.
+pub fn running(program: &Path) -> Result<Vec<u32>, String> {
+    let runs = |number: &u32| {
+        status(*number).is_ok_and(|status| status.program.as_deref() == Some(program))
+    };
+    Ok(numbers()?.into_iter().filter(runs).collect())
+}
+
+/// The numbers of the processes, the lowest first.
+fn numbers() -> Result<Vec<u32>, String> {
+    let entries = std::fs::read_dir(PROCESSES).map_err(|why| format!("{PROCESSES}: {why}"))?;
+    let mut numbers: Vec<u32> =
+        entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
+    numbers.sort_unstable();
+    Ok(numbers)
+}
+
+/// The program of the nearest process above this one that runs a file
 /// called `name`.
 ///
 /// # Errors
 ///
 /// When there is none.
-pub fn ancestor(name: &str) -> Result<u32, String> {
+pub fn ancestor(name: &str) -> Result<PathBuf, String> {
     let mut above = Some(std::os::unix::process::parent_id());
     while let Some(number) = above.filter(|&number| number > 0) {
         let status = status(number)?;
-        if status.program.as_deref().and_then(Path::file_name).is_some_and(|file| file == name) {
-            return Ok(number);
+        if let Some(program) = status.program
+            && program.file_name().is_some_and(|file| file == name)
+        {
+            return Ok(program);
         }
         above = status.parent;
     }

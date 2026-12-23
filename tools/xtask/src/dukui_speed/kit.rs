@@ -30,18 +30,32 @@ const APPS: [&str; 2] = ["speed-counter", "speed-notes"];
 const SHIPPED: &str = "shipped";
 const MEASURED: &str = "measured";
 
-/// Builds the programs and lays them out anew in `dir`.
+/// The system's services that run beside the desktop: those it takes to show
+/// windows, start apps and hear a person. The others would be counted in the
+/// machine's time of every row, some of them looking for a network the
+/// machine does not have.
+const SERVICES: [&str; 6] =
+    ["authd.toml", "bundled.toml", "consoled.toml", "inputd.toml", "notifyd.toml", "sessiond.toml"];
+
+/// Where the system's services are described, in the tree.
+const SERVICES_FROM: &str = "userspace/defaults/spark/services";
+
+/// The folder of the services in the layout.
+pub const SERVICES_FOLDER: &str = "services";
+
+/// Builds the programs and lays them out anew in `dir`, with the services
+/// that run beside them.
 ///
 /// # Errors
 ///
-/// If one does not build.
+/// If a program does not build, or a file cannot be copied.
 pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     let shipped = build(ctx, SHIPPED_TARGET, &["windowd", PACKAGE], "windowd/test-input")?;
     let measured = build(ctx, MEASURED_TARGET, &[PACKAGE], "dukui-speed/measure")?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
     }
-    for folder in [SHIPPED, MEASURED] {
+    for folder in [SHIPPED, MEASURED, SERVICES_FOLDER] {
         let folder = dir.join(folder);
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
     }
@@ -50,6 +64,10 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     for app in APPS {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
+    }
+    let services = ctx.root.join(SERVICES_FROM);
+    for service in SERVICES {
+        copy(&services.join(service), &dir.join(SERVICES_FOLDER).join(service))?;
     }
     Ok(())
 }

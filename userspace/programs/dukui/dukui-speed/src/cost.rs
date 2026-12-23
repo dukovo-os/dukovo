@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use crate::machine::{self, Thread};
+use crate::machine::{self, Process, Thread};
 use crate::stage::Stage;
 
 /// How long after a row's last step it is read.
@@ -44,6 +44,8 @@ pub struct Reading {
     /// How often their threads went to sleep.
     sleeps: u64,
     threads: BTreeMap<u32, Thread>,
+    /// The machine's other processes.
+    others: BTreeMap<u32, Process>,
 }
 
 /// What passed between two readings.
@@ -58,6 +60,9 @@ pub struct Passed {
     /// The CPU time of each thread of theirs that ran and is still there,
     /// the most first.
     pub threads: Vec<(String, Duration)>,
+    /// The CPU time of each other process that ran, the most first. The
+    /// rest of the machine's time was the kernel's.
+    pub others: Vec<(String, Duration)>,
 }
 
 impl Reading {
@@ -69,12 +74,16 @@ impl Reading {
     /// When one of them has ended.
     pub fn take(stage: &Stage) -> Result<Reading, String> {
         std::thread::sleep(LULL);
+        let itself = std::process::id();
         let mut reading = Reading {
             machine: machine::busy()?,
-            itself: machine::status(std::process::id())?.cpu,
+            itself: machine::status(itself)?.cpu,
+            others: machine::processes()?,
             ..Reading::default()
         };
-        for process in stage.apps().into_iter().chain([stage.window_server()]) {
+        reading.others.remove(&itself);
+        for process in stage.apps().into_iter().chain(stage.window_server().iter().copied()) {
+            reading.others.remove(&process);
             let status = machine::status(process)?;
             reading.window += status.cpu;
             reading.sleeps += status.sleeps;
@@ -86,20 +95,37 @@ impl Reading {
 
     /// What passed since `before`.
     pub fn since(&self, before: &Reading) -> Passed {
-        let ran = self.threads.values().map(|thread| {
-            let had = before.threads.get(&thread.number).map_or(Duration::ZERO, |had| had.cpu);
-            (thread.name.clone(), thread.cpu.saturating_sub(had))
+        let threads = self.threads.iter().map(|(number, thread)| {
+            let had = before.threads.get(number).map(|had| had.cpu);
+            (&thread.name, thread.cpu, had)
         });
-        let mut threads: Vec<_> = ran.filter(|(_, cpu)| !cpu.is_zero()).collect();
-        threads.sort_by(|(name, cpu), (other, less)| less.cmp(cpu).then_with(|| name.cmp(other)));
+        let others = self.others.iter().map(|(number, process)| {
+            let had = before.others.get(number).map(|had| had.cpu);
+            (&process.name, process.cpu, had)
+        });
         let machine = self.machine.saturating_sub(before.machine);
         Passed {
             window: self.window.saturating_sub(before.window),
             machine: machine.saturating_sub(self.itself.saturating_sub(before.itself)),
             wakes: self.sleeps.saturating_sub(before.sleeps),
-            threads,
+            threads: ran(threads),
+            others: ran(others),
         }
     }
+}
+
+/// The name and the CPU time of each of `all` that ran, the most first,
+/// where each comes with its time now and the time it had before, if it was
+/// there.
+fn ran<'a>(
+    all: impl Iterator<Item = (&'a String, Duration, Option<Duration>)>,
+) -> Vec<(String, Duration)> {
+    let mut ran: Vec<(String, Duration)> = all
+        .map(|(name, now, had)| (name.clone(), now.saturating_sub(had.unwrap_or_default())))
+        .filter(|(_, cpu)| !cpu.is_zero())
+        .collect();
+    ran.sort_by(|(name, cpu), (other, less)| less.cmp(cpu).then_with(|| name.cmp(other)));
+    ran
 }
 
 /// Waits until everything a row did is done, and reads the times then.
@@ -173,6 +199,7 @@ mod tests {
             window: ms(window),
             sleeps,
             threads: threads.collect(),
+            others: BTreeMap::new(),
         }
     }
 
@@ -191,6 +218,24 @@ mod tests {
         assert_eq!(
             after.since(&before).threads,
             [("pool".to_owned(), ms(4)), ("speed-notes".to_owned(), ms(2))]
+        );
+    }
+
+    #[test]
+    fn the_other_processes_that_ran_are_named_the_most_first() {
+        let of = |list: &[(u32, &str, u64)]| Reading {
+            others: list
+                .iter()
+                .map(|&(number, name, cpu)| (number, Process { name: name.into(), cpu: ms(cpu) }))
+                .collect(),
+            ..Reading::default()
+        };
+        let before = of(&[(1, "spark", 5), (2, "logd", 5), (3, "timed", 1)]);
+        let after = of(&[(1, "spark", 5), (2, "logd", 7), (3, "timed", 9), (4, "logturn", 3)]);
+        let named = [("timed", 8), ("logturn", 3), ("logd", 2)];
+        assert_eq!(
+            after.since(&before).others,
+            named.map(|(name, cpu)| (name.to_owned(), ms(cpu)))
         );
     }
 

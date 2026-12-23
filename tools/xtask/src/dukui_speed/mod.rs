@@ -35,8 +35,10 @@ use crate::{Args, Context, Ctx, Result, kernel, pin, userspace};
 const ICOUNT: &str = "shift=0,align=off,sleep=off";
 
 /// The kernel's command line, before the rows: programs' memory in the same
-/// places on every run, and the program from the disk.
-const CMDLINE: &str = "norandmaps console-sign-in=off -- --services --posix \
+/// places on every run, and the services and the program from the disk
+/// ([`kit::SERVICES_FOLDER`]).
+const CMDLINE: &str = "norandmaps console-sign-in=off -- \
+                       --service-dir /volumes/vda/services --posix \
                        /volumes/vda/dukui-speed desktop";
 
 /// What the program says when it has measured the last row.
