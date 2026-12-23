@@ -34,3 +34,6 @@ redraw-cool = Cool gradient
 redraw-warm = Warm gradient
 redraw-flip = Change Colors
     .tooltip = Change every pixel of the window
+
+pictures-photo = Photo { $number }
+pictures-waiting = Waiting

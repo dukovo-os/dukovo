@@ -16,6 +16,8 @@ pub mod counter;
 pub mod editor;
 pub mod hung;
 pub mod load;
+pub mod photos;
+pub mod pictures;
 pub mod redraw;
 pub mod window;
 
@@ -27,6 +29,9 @@ pub const CANVAS: &str = "org.dukovo.speed.canvas";
 
 /// The app ID of `speed-editor`.
 pub const EDITOR: &str = "org.dukovo.speed.editor";
+
+/// The app ID of `speed-pictures`.
+pub const PICTURES: &str = "org.dukovo.speed.pictures";
 
 /// The app ID of `speed-redraw`.
 pub const REDRAW: &str = "org.dukovo.speed.redraw";

@@ -15,6 +15,8 @@ mod hung;
 mod many;
 mod motion;
 mod notes;
+mod pictures;
+mod pools;
 mod redraw;
 mod start;
 mod window;
@@ -103,9 +105,9 @@ pub struct Row {
 
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
-    let counted = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS];
-    let motion = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS];
-    counted.into_iter().chain(motion).flatten()
+    let first = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS, pictures::ROWS];
+    let rest = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
+    first.into_iter().chain(rest).flatten()
 }
 
 impl Row {

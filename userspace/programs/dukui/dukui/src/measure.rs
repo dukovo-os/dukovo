@@ -32,17 +32,20 @@ static VIEWS: AtomicU64 = AtomicU64::new(0);
 static ELEMENTS: AtomicU64 = AtomicU64::new(0);
 static NODES: AtomicU64 = AtomicU64::new(0);
 static COPIED: AtomicU64 = AtomicU64::new(0);
+static PICTURES: AtomicU64 = AtomicU64::new(0);
 static LOCK_NS: AtomicU64 = AtomicU64::new(0);
 
-/// The jobs of one pool that run now, and the most that have at once.
+/// The jobs of one pool: those that run now, the most that have at once,
+/// and all that started.
 struct Running {
     now: AtomicU64,
     most: AtomicU64,
+    all: AtomicU64,
 }
 
 impl Running {
     const fn new() -> Running {
-        Running { now: AtomicU64::new(0), most: AtomicU64::new(0) }
+        Running { now: AtomicU64::new(0), most: AtomicU64::new(0), all: AtomicU64::new(0) }
     }
 }
 
@@ -69,6 +72,11 @@ pub(crate) fn laid_out() {
 /// `bytes` were copied from one window buffer into another.
 pub(crate) fn copied(bytes: usize) {
     COPIED.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+/// A picture was decoded that a widget on screen waited for.
+pub(crate) fn pictured() {
+    PICTURES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Takes a pool's queue lock, adding to the count how long the thread
@@ -107,6 +115,7 @@ pub(crate) fn job(role: Role, priority: Priority) -> Job {
     };
     let now = running.now.fetch_add(1, Ordering::Relaxed) + 1;
     running.most.fetch_max(now, Ordering::Relaxed);
+    running.all.fetch_add(1, Ordering::Relaxed);
     Job(running)
 }
 
@@ -131,6 +140,11 @@ pub fn counts() -> Counts {
         patient: load(&PATIENT.most),
         blocking_urgent: load(&BLOCKING_URGENT.most),
         blocking_patient: load(&BLOCKING_PATIENT.most),
+        urgent_jobs: load(&URGENT.all),
+        patient_jobs: load(&PATIENT.all),
+        blocking_urgent_jobs: load(&BLOCKING_URGENT.all),
+        blocking_patient_jobs: load(&BLOCKING_PATIENT.all),
+        pictures: load(&PICTURES),
     }
 }
 

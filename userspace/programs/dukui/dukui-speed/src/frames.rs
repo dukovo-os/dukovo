@@ -147,12 +147,21 @@ pub struct Times {
 impl Times {
     /// The times of `frames`, in the order they were told.
     pub fn of(frames: &[Frame]) -> Times {
+        Times::of_runs(&[frames.to_vec()])
+    }
+
+    /// The times of several runs of frames with rests between them, which
+    /// are no beat.
+    pub fn of_runs(runs: &[Vec<Frame>]) -> Times {
+        let frames: Vec<Frame> = runs.iter().flatten().copied().collect();
         let spread = |time: &dyn Fn(&Frame) -> Option<(u64, u64)>| {
             let times = frames.iter().filter_map(time);
             Spread::of(times.map(|(from, to)| nanoseconds(from, to)).collect())
         };
-        let shown: Vec<u64> = frames.iter().filter_map(|frame| frame.record.presented).collect();
-        let beats = shown.windows(2).map(|pair| nanoseconds(pair[0], pair[1]));
+        let beats = runs.iter().flat_map(|run| {
+            let shown: Vec<u64> = run.iter().filter_map(|frame| frame.record.presented).collect();
+            shown.windows(2).map(|pair| nanoseconds(pair[0], pair[1])).collect::<Vec<_>>()
+        });
         Times {
             frames: frames.len(),
             answers: frames.iter().filter(|frame| frame.record.input.is_some()).count(),
@@ -254,5 +263,8 @@ mod tests {
         assert_eq!(times.draw.map(|spread| spread.median), ns(500));
         assert_eq!(times.beat.map(|spread| spread.worst), ns(2_000));
         assert_eq!(Times::of(&[]), Times::default());
+        // The rest between two runs is no beat.
+        let apart = Times::of_runs(&[vec![first], vec![second]]);
+        assert_eq!((apart.frames, apart.beat), (2, None));
     }
 }

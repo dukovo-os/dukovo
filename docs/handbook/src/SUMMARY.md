@@ -83,6 +83,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   - [Windows, dialogs and menus](dukui-windows.md)
   - [Subscriptions, tasks and energy](dukui-subscriptions.md)
   - [Testing DukUI apps](dukui-testing.md)
+  - [DukUI's speed gate](dukui-speed.md)
   - [The inspector](dukui-inspector.md)
   - [Accessibility](dukui-accessibility.md)
 - [The release train and the security bots](release-train.md)

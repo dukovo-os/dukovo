@@ -154,7 +154,12 @@ fn set_to_scroll(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
 }
 
 fn resize(stage: &mut Stage) -> Result<Step, String> {
-    let window = open(stage, &[])?;
+    set_to_resize(stage, &[])
+}
+
+/// The Notes app, opened with `args`, with its edge ready to be dragged.
+pub(super) fn set_to_resize(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
+    let window = open(stage, args)?;
     drag_edge(stage, window)
 }
 
