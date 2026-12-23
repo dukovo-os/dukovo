@@ -18,8 +18,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use manifest::bundle::launchers::{KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX};
-use rustix::fs::{CWD, RenameFlags, renameat_with};
-use rustix::io::Errno;
 use serde_json::{Map, Value};
 use settings_file::Reading;
 
@@ -303,17 +301,11 @@ pub fn write_new(folder: &Path, own: &Own) -> Result<Own, String> {
     Err(format!("{}: every name for {} is taken", folder.display(), own.name))
 }
 
-/// Gives the file `from` the name `to`, if no file has it.
+/// Gives the file `from` the name `to`, if no file has it: a second name is
+/// never made over one that is there, as a rename is.
 fn rename_to_free(from: &Path, to: &Path) -> io::Result<()> {
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        // A home folder on NFS has no such rename. A second name for the
-        // file is not made over one that is there either.
-        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
-            fs::hard_link(from, to)?;
-            fs::remove_file(from)
-        }
-        done => Ok(done?),
-    }
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)
 }
 
 /// Removes the file `file.json` from `folder`. One that is not there is no
