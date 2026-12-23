@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What one program that asks has open, and which of its requests make
+//! sense.
+
+use std::collections::BTreeMap;
+
+use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
+use file_work::plan::{Act, Item};
+use file_work::{is_plain, split};
+
+/// The number of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Conn(pub u64);
+
+/// How many folders one connection has looked into at once: a drive that
+/// does not answer keeps a thread each.
+const LOOKS_MAX: usize = 8;
+
+/// How many lines in a row that make no sense end a connection.
+const MISTAKES_MAX: u8 = 3;
+
+/// A request that is not answered to its end.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Open {
+    /// Work whose items are not all there yet.
+    Gathers(Box<Work>),
+    /// Work that became this job, whether or not that shows yet.
+    Job(u64),
+    /// The list of jobs.
+    Jobs,
+    /// What undo and redo would do.
+    Back,
+    /// A folder is looked into, or the Trash is listed.
+    Looks,
+}
+
+/// One connection.
+#[derive(Debug)]
+pub struct Desk {
+    /// The number of the process at the other end.
+    pub program: u32,
+    /// Whether it said which words it speaks.
+    pub greeted: bool,
+    mistakes: u8,
+    open: BTreeMap<u32, Open>,
+}
+
+impl Desk {
+    /// The desk of the process `program`.
+    pub fn new(program: u32) -> Desk {
+        Desk { program, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    }
+
+    /// Takes that a line made sense, or none. Whether the connection stays.
+    pub fn made_sense(&mut self, sense: bool) -> bool {
+        self.mistakes = if sense { 0 } else { self.mistakes + 1 };
+        self.mistakes < MISTAKES_MAX
+    }
+
+    /// Opens the request `id`.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be.
+    pub fn open(&mut self, id: u32, open: Open) -> Result<(), Refusal> {
+        if self.open.contains_key(&id) {
+            return Err(Refusal::Words);
+        }
+        let looks = open == Open::Looks && self.all(&open).len() >= LOOKS_MAX;
+        if looks || self.open.len() >= OPEN_MAX {
+            return Err(Refusal::TooMany);
+        }
+        self.open.insert(id, open);
+        Ok(())
+    }
+
+    /// Takes that the request `id` is over, and gives what it was.
+    pub fn close(&mut self, id: u32) -> Option<Open> {
+        self.open.remove(&id)
+    }
+
+    /// What is open under `id`.
+    pub fn opened(&mut self, id: u32) -> Option<&mut Open> {
+        self.open.get_mut(&id)
+    }
+
+    /// The requests that are open as `open`.
+    pub fn all(&self, open: &Open) -> Vec<u32> {
+        self.open.iter().filter(|(_, one)| *one == open).map(|(id, _)| *id).collect()
+    }
+}
+
+/// Whether docd does this work when it is asked for.
+///
+/// # Errors
+///
+/// Why not.
+pub fn check(work: &Work) -> Result<(), Refusal> {
+    let items = &work.items.items;
+    if items.len() > ITEMS_MAX {
+        return Err(Refusal::TooLong);
+    }
+    let sound = !matches!(work.act, Act::Undo | Act::Empty | Act::Look)
+        && items.iter().all(|item| is_sound(&work.act, item))
+        && (!items.is_empty() || work.items.more);
+    if sound { Ok(()) } else { Err(Refusal::Words) }
+}
+
+fn is_sound(act: &Act, item: &Item) -> bool {
+    let is_file = |path: &str| is_plain(path) && path != "/";
+    let from = match act {
+        Act::MakeFolder => item.path.is_empty(),
+        Act::MakeFile => item.path.is_empty() || is_file(&item.path),
+        _ => is_file(&item.path),
+    };
+    let to = item.to.as_deref();
+    from && match act {
+        Act::Rename => {
+            let folder = |path| split(path).map(|(folder, _)| folder);
+            to.is_some_and(|to| is_file(to) && folder(to) == folder(&item.path))
+        }
+        Act::Copy | Act::Move | Act::Link | Act::MakeFolder | Act::MakeFile => {
+            to.is_some_and(is_file)
+        }
+        Act::PutBack => to.is_none_or(is_file),
+        _ => to.is_none(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
+    use file_work::plan::{Act, Item, Rights};
+
+    use super::{Desk, Open, check};
+
+    fn work(act: Act, items: &[Item]) -> Work {
+        Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
+    }
+
+    #[test]
+    fn work_that_makes_no_sense_is_refused() {
+        let (path, to) = (Item::new("/a/b"), Item::going("/a/b", "/c/d"));
+        for (act, item) in [
+            (Act::Copy, &to),
+            (Act::Move, &to),
+            (Act::Link, &to),
+            (Act::Rename, &Item::going("/a/b", "/a/d")),
+            (Act::PutBack, &path),
+            (Act::PutBack, &to),
+            (Act::Trash, &path),
+            (Act::Delete, &path),
+            (Act::Rights(Rights::default()), &path),
+            (Act::MakeFolder, &Item::going("", "/a/new")),
+            (Act::MakeFile, &Item::going("", "/a/new")),
+            (Act::MakeFile, &to),
+        ] {
+            assert_eq!(check(&work(act.clone(), std::slice::from_ref(item))), Ok(()), "{act:?}");
+        }
+        for (act, item) in [
+            (Act::Undo, &path),
+            (Act::Empty, &path),
+            (Act::Look, &path),
+            (Act::Copy, &path),
+            (Act::Rename, &to),
+            (Act::Trash, &to),
+            (Act::MakeFolder, &to),
+            (Act::Trash, &Item::new("/")),
+            (Act::Trash, &Item::new("a/b")),
+            (Act::Trash, &Item::new("/a/../b")),
+            (Act::Copy, &Item::going("/a", "/b/")),
+        ] {
+            let work = work(act.clone(), std::slice::from_ref(item));
+            assert_eq!(check(&work), Err(Refusal::Words), "{act:?} {item:?}");
+        }
+        assert_eq!(check(&work(Act::Trash, &[])), Err(Refusal::Words));
+        let many = vec![path; ITEMS_MAX + 1];
+        assert_eq!(check(&work(Act::Trash, &many)), Err(Refusal::TooLong));
+    }
+
+    #[test]
+    fn a_program_has_so_many_requests_and_mistakes() {
+        let mut desk = Desk::new(1);
+        for id in 0..OPEN_MAX as u32 {
+            assert_eq!(desk.open(id, Open::Jobs), Ok(()));
+        }
+        assert_eq!(desk.open(0, Open::Back), Err(Refusal::Words));
+        assert_eq!(desk.open(1000, Open::Back), Err(Refusal::TooMany));
+        assert_eq!(desk.close(5), Some(Open::Jobs));
+        assert_eq!(desk.open(1000, Open::Back), Ok(()));
+        assert_eq!(desk.all(&Open::Back), [1000]);
+        assert!(desk.made_sense(false) && desk.made_sense(false) && desk.made_sense(true));
+        assert!(desk.made_sense(false) && desk.made_sense(false) && !desk.made_sense(false));
+    }
+}

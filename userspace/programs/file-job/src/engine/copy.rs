@@ -401,7 +401,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// drive that can go it is kept in mind: the drive may come back with
     /// it.
     fn part_name(&mut self, into: &At<F>, name: &str) -> String {
-        let part = names::part(name, self.files.random());
+        let part = names::part(name, self.plan.mark, self.files.random());
         if self.batch.fleeting {
             self.parts.push((into.path.clone(), part.clone()));
         }

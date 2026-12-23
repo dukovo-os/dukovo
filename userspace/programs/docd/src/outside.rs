@@ -1,0 +1,637 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The world around the [`Service`]: the programs that ask, the processes
+//! that do the work, authd(8), and the disk.
+//!
+//! One thread tells the service what comes and does what it wants done; it
+//! waits for nothing else. What may take its time has a thread of its own
+//! and sends what comes of it: each connection two, one that reads and one
+//! that writes, and each job likewise. A drive or a computer that does not
+//! answer holds up only those who asked for it.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{self, BufRead, BufReader, Read};
+use std::net::Shutdown;
+use std::os::fd::AsFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
+
+use file_job::files::{Files, reach};
+use file_job::system::System;
+use file_work::allow::{self, Refused, Running, Told};
+use file_work::ask::{Answer, Answered, Hello, VERSION};
+use file_work::lines::LINE_MAX;
+use file_work::plan::{Moment, Person, Seen, Word};
+use file_work::{join, split};
+use serde::Deserialize;
+use sysapi::poll::{PollFd, poll};
+
+use crate::authd::{AsRoot, Authd, Line};
+use crate::desk::Conn;
+use crate::jobs::Order;
+use crate::outbox::Outbox;
+use crate::process::{Process, Processes, Start, attend, thread};
+use crate::records::{Loaded, Note, Record, Records};
+use crate::report::report;
+use crate::service::{Does, Heard, Now, Service};
+use crate::trash::Trash;
+
+/// How many connections there are at the most.
+const CONNS_MAX: usize = 64;
+/// How many events wait at the most before those who send them do.
+const EVENTS_MAX: usize = 64;
+/// How long the last answers wait for a program that is let go.
+const LAST_WORDS: Duration = Duration::from_secs(10);
+/// How long after the start the Trash is looked through for what is old,
+/// when the person is at work and the clock is set.
+const FIRST_LOOK: Duration = Duration::from_mins(5);
+/// How often it is.
+const LOOKS_EVERY: Duration = Duration::from_hours(24);
+/// How long authd has to come back before it is asked again.
+const ASKS_EVERY: Duration = Duration::from_secs(1);
+/// How much later a file may have been changed that is taken for the same:
+/// FAT counts two seconds for one.
+const SAME_TIME: i64 = 2;
+
+/// What the service is started with.
+pub struct Given {
+    /// Whose files it serves.
+    pub person: Person,
+    /// Its folder for what it keeps.
+    pub state: PathBuf,
+    /// Where the Trash is listed from.
+    pub trash: Trash,
+    /// Where authd answers.
+    pub authd: Authd,
+    /// Starts a process for a job.
+    pub start: Box<Start>,
+    /// Who is at the other end of a connection: the number of the process
+    /// and of its account.
+    pub peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
+}
+
+/// What comes to the one thread.
+enum Event {
+    Heard(Heard),
+    /// The socket to serve from now on.
+    Serves(UnixListener),
+    Connected(UnixStream),
+    /// An administrator was asked, by the prompt of this number.
+    Allowed {
+        job: u64,
+        prompt: u64,
+        allowed: Result<AsRoot, Refused>,
+    },
+}
+
+/// A program's connection.
+struct Program {
+    stream: UnixStream,
+    outbox: Arc<Outbox>,
+    /// When it is over though not all was read.
+    ends: Option<Duration>,
+}
+
+/// What is written down.
+enum Writes {
+    Begin { job: u64, record: Box<Record>, order: Arc<Order> },
+    Add { job: u64, note: Note },
+    Forget { job: u64 },
+    Load { job: u64 },
+}
+
+/// The service, with the world around it.
+pub struct Outside {
+    service: Service,
+    person: Person,
+    trash: Arc<Trash>,
+    authd: Authd,
+    peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
+    events: Receiver<Event>,
+    /// For the threads.
+    to: SyncSender<Event>,
+    /// What the service is still to hear.
+    heard: VecDeque<Heard>,
+    programs: BTreeMap<Conn, Program>,
+    /// The number given last, to a connection or a prompt.
+    last: u64,
+    /// The socket that is served, by the end of a pair that ends the thread
+    /// at it.
+    serves: Option<UnixStream>,
+    processes: Arc<Processes>,
+    /// Where the words of the jobs go that run.
+    words: BTreeMap<u64, Sender<Word>>,
+    /// The prompts that are open, by their jobs: their numbers, and the
+    /// connections that end them.
+    prompts: BTreeMap<u64, (u64, UnixStream)>,
+    writes: Sender<Writes>,
+    writer: JoinHandle<()>,
+    running: Sender<Option<Running>>,
+    /// When the Trash is looked through next.
+    looks: Duration,
+}
+
+/// This moment.
+#[must_use]
+pub fn now() -> Now {
+    // A machine whose clock was never set is at the start of 1970.
+    let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let seconds = i64::try_from(wall.as_secs()).unwrap_or(i64::MAX);
+    Now {
+        tick: Duration::from_nanos(sysapi::time::monotonic_ns()),
+        wall: Moment(seconds, wall.subsec_nanos()),
+    }
+}
+
+impl Outside {
+    /// The service as `given`, with the jobs it finds cut off.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot go on.
+    pub fn new(given: Given) -> io::Result<Outside> {
+        let Given { person, state, trash, authd, start, peer } = given;
+        let (to, events) = mpsc::sync_channel(EVENTS_MAX);
+        let (records, cut_off) = match opened(&state.join("jobs")) {
+            Ok((records, cut_off)) => (Some(records), cut_off),
+            Err(why) => {
+                report(&format!("{}: {why}: no job goes on after a crash", state.display()));
+                (None, Vec::new())
+            }
+        };
+        let (writes, writing) = mpsc::channel();
+        let writer = thread("records", {
+            let to = to.clone();
+            move || write_down(records.as_ref(), &writing, &to)
+        })?;
+        let (running, runs) = mpsc::channel();
+        thread("running", {
+            let authd = authd.clone();
+            move || say_running(&authd, &runs)
+        })?;
+        let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
+        let now = now();
+        Ok(Outside {
+            service: Service::new(person.clone(), cut_off, marks, now),
+            person,
+            trash: Arc::new(trash),
+            authd,
+            peer,
+            events,
+            to,
+            heard: VecDeque::new(),
+            programs: BTreeMap::new(),
+            last: 0,
+            serves: None,
+            processes: Arc::new(Processes::new(start)),
+            words: BTreeMap::new(),
+            prompts: BTreeMap::new(),
+            writes,
+            writer,
+            running,
+            looks: now.tick + FIRST_LOOK,
+        })
+    }
+
+    /// Serves until the person's last session ends.
+    ///
+    /// # Errors
+    ///
+    /// Why authd has no socket for it.
+    pub fn serve(mut self) -> io::Result<()> {
+        let mut authd = self.authd.connect()?;
+        let listener = authd.serve()?;
+        self.listen(listener)?;
+        let (at, to) = (self.authd.clone(), self.to.clone());
+        thread("authd", move || attend_authd(&at, authd, &to))?;
+        let processes = self.processes.clone();
+        thread("spare", move || processes.keep_one())?;
+        while self.turn() {}
+        // Whatever is still to be written down is.
+        let Outside { writes, writer, .. } = self;
+        drop(writes);
+        let _ = writer.join();
+        Ok(())
+    }
+
+    /// Waits until something comes, and takes it in. False once it is over.
+    fn turn(&mut self) -> bool {
+        let ends = self.programs.values().filter_map(|program| program.ends);
+        let next = ends.chain(self.service.next_tick()).fold(self.looks, Duration::min);
+        match self.events.recv_timeout(next.saturating_sub(now().tick)) {
+            Ok(event) => self.take(event),
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+        }
+        let tick = now().tick;
+        for program in self.programs.values().filter(|p| p.ends.is_some_and(|ends| ends <= tick)) {
+            program.end();
+        }
+        if self.looks <= tick {
+            self.looks = tick + LOOKS_EVERY;
+            self.look_for_old();
+        }
+        if self.service.next_tick().is_some_and(|next| next <= tick) {
+            self.heard.push_back(Heard::Ticked);
+        }
+        while let Some(heard) = self.heard.pop_front() {
+            for does in self.service.hears(heard, now()) {
+                if does == Does::End {
+                    return false;
+                }
+                self.act(does);
+            }
+        }
+        true
+    }
+
+    fn take(&mut self, event: Event) {
+        match event {
+            Event::Heard(heard) => {
+                if let Heard::Left { conn } = heard
+                    && let Some(program) = self.programs.remove(&conn)
+                {
+                    program.end();
+                }
+                if let Heard::Over { job } = heard {
+                    self.words.remove(&job);
+                }
+                self.heard.push_back(heard);
+            }
+            Event::Serves(listener) => {
+                if let Err(why) = self.listen(listener) {
+                    report(&format!("the socket cannot be served: {why}"));
+                }
+            }
+            Event::Connected(stream) => {
+                if let Err(why) = self.connected(stream) {
+                    report(&format!("a program cannot connect: {why}"));
+                }
+            }
+            Event::Allowed { job, prompt, allowed } => {
+                // One that was closed meanwhile is nobody's, and so is its
+                // job, which hears nobody and ends.
+                if self.prompts.get(&job).is_none_or(|(current, _)| *current != prompt) {
+                    return;
+                }
+                self.prompts.remove(&job);
+                let allowed = allowed.map(|AsRoot { reports, words }| {
+                    let (words, reports) = (Box::new(words), Box::new(reports));
+                    let (sender, hears) = self.words_to(job);
+                    attend(Process { words, reports, child: None }, sender, hears);
+                });
+                self.heard.push_back(Heard::Allowed { job, allowed });
+            }
+        }
+    }
+
+    /// The words that a job is told from now on, and who hears its reports.
+    fn words_to(
+        &mut self,
+        job: u64,
+    ) -> (Receiver<Word>, impl Fn(Option<file_work::said::Report>) + Clone + Send + 'static) {
+        let (sender, words) = mpsc::channel();
+        self.words.insert(job, sender);
+        let to = self.to.clone();
+        let hears = move |report| {
+            let heard = match report {
+                Some(report) => Heard::Report { job, report },
+                None => Heard::Over { job },
+            };
+            send(&to, heard);
+        };
+        (words, hears)
+    }
+
+    // Programs.
+
+    fn listen(&mut self, listener: UnixListener) -> io::Result<()> {
+        let (here, there) = UnixStream::pair()?;
+        let to = self.to.clone();
+        thread("socket", move || accept(&listener, &there, &to))?;
+        // The thread at the one before ends as its other end closes.
+        self.serves = Some(here);
+        Ok(())
+    }
+
+    fn connected(&mut self, stream: UnixStream) -> io::Result<()> {
+        let (program, account) = (self.peer)(&stream)?;
+        if account != self.person.uid || self.programs.len() >= CONNS_MAX {
+            return Ok(());
+        }
+        self.last += 1;
+        let conn = Conn(self.last);
+        let outbox = Arc::new(Outbox::default());
+        let (from, to) = (stream.try_clone()?, stream.try_clone()?);
+        // It is in the list first, so that whatever its threads say finds
+        // it there.
+        self.programs.insert(conn, Program { stream, outbox: outbox.clone(), ends: None });
+        self.heard.push_back(Heard::Connected { conn, program });
+        let sends = self.to.clone();
+        let threads = thread("answers", move || {
+            outbox.write_to(&to);
+            // Whoever is told no more says no more either.
+            let _ = to.shutdown(Shutdown::Both);
+        })
+        .and_then(|_| thread("program", move || hear(conn, from, &sends)));
+        threads.map(|_| ()).inspect_err(|_| {
+            self.programs.remove(&conn).inspect(Program::end);
+            self.heard.push_back(Heard::Left { conn });
+        })
+    }
+
+    // What the service wants done.
+
+    fn act(&mut self, does: Does) {
+        match does {
+            Does::Greet { conn } => self.put(conn, &Hello { version: VERSION }),
+            Does::Answer { conn, id, answer } => self.put(conn, &Answered { id, answer }),
+            Does::Close { conn } => {
+                if let Some(program) = self.programs.get_mut(&conn) {
+                    program.outbox.finish();
+                    program.ends.get_or_insert(now().tick + LAST_WORDS);
+                }
+            }
+            Does::Real { conn, id, folder } => self.aside(move |to| {
+                let folder = real(&folder);
+                send(to, Heard::Real { conn, id, folder });
+            }),
+            Does::List { conn, id } => {
+                let Some(program) = self.programs.get(&conn) else { return };
+                let (outbox, trash) = (program.outbox.clone(), self.trash.clone());
+                self.aside(move |to| {
+                    trash.list(&System, |rows| {
+                        outbox.put_in_turn(&Answered { id, answer: Answer::Trashed(rows) });
+                    });
+                    send(to, Heard::Listed { conn, id });
+                });
+            }
+            Does::Start { job, order } => {
+                let (words, hears) = self.words_to(job);
+                self.processes.run(order, words, hears);
+            }
+            Does::Allow { job, program, order } => {
+                if let Err(why) = self.allow(job, program, order) {
+                    let allowed = Err(Refused::Failed(why.to_string()));
+                    self.heard.push_back(Heard::Allowed { job, allowed });
+                }
+            }
+            Does::Cancel { job } => {
+                if let Some((_, stream)) = self.prompts.remove(&job) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+            }
+            Does::Tell { job, word } => {
+                // A job that ended hears nothing any more.
+                let _ = self.words.get(&job).map(|words| words.send(word));
+            }
+            Does::Record { job, record, order } => self.write(Writes::Begin { job, record, order }),
+            Does::Note { job, note } => self.write(Writes::Add { job, note }),
+            Does::Forget { job } => self.write(Writes::Forget { job }),
+            Does::Load { job } => self.write(Writes::Load { job }),
+            Does::Renew(files) => self.aside(move |to| {
+                let files = files.into_iter().filter_map(renewed).collect();
+                send(to, Heard::Renewed(files));
+            }),
+            Does::Running(running) => {
+                let _ = self.running.send(running);
+            }
+            // The loop ends with it.
+            Does::End => {}
+        }
+    }
+
+    fn put(&self, conn: Conn, said: &impl serde::Serialize) {
+        if let Some(program) = self.programs.get(&conn)
+            && !program.outbox.put(said)
+        {
+            // Its other thread notices, and says that it left.
+            program.end();
+        }
+    }
+
+    fn write(&self, writes: Writes) {
+        let _ = self.writes.send(writes);
+    }
+
+    /// Does `work` on a thread of its own, which says what comes of it.
+    fn aside(&self, work: impl FnOnce(&SyncSender<Event>) + Send + 'static) {
+        let to = self.to.clone();
+        if let Err(why) = thread("aside", move || work(&to)) {
+            // Whoever waits for it asks again, or closes.
+            report(&format!("there is no thread: {why}"));
+        }
+    }
+
+    fn allow(&mut self, job: u64, program: u32, order: Arc<Order>) -> io::Result<()> {
+        let line = self.authd.connect()?;
+        let to_end = line.to_end()?;
+        self.last += 1;
+        let prompt = self.last;
+        let to = self.to.clone();
+        thread("prompt", move || {
+            let allowed = line.allow(program, &order);
+            let _ = to.send(Event::Allowed { job, prompt, allowed });
+        })?;
+        self.prompts.insert(job, (prompt, to_end));
+        Ok(())
+    }
+
+    fn look_for_old(&self) {
+        let trash = self.trash.clone();
+        self.aside(move |to| match trash.old(&System, now().wall.0) {
+            Ok(old) => send(to, Heard::Old(old)),
+            Err(why) => report(&format!("what is old in the Trash stays there: {why}")),
+        });
+    }
+}
+
+impl Program {
+    fn end(&self) {
+        self.outbox.close();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+fn send(to: &SyncSender<Event>, heard: Heard) {
+    // It is not taken when docd ends, and then nobody waits for it.
+    let _ = to.send(Event::Heard(heard));
+}
+
+/// Takes the connections to `listener`, until `until` closes.
+fn accept(listener: &UnixListener, until: &UnixStream, to: &SyncSender<Event>) {
+    loop {
+        let mut fds =
+            [PollFd::new(listener.as_fd(), libc::POLLIN), PollFd::new(until.as_fd(), libc::POLLIN)];
+        match poll(&mut fds, None) {
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => continue,
+            Err(why) => return report(&format!("nobody can connect any more: {why}")),
+            Ok(_) if fds[1].revents() != 0 => return,
+            Ok(_) => {}
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if to.send(Event::Connected(stream)).is_err() {
+                    return;
+                }
+            }
+            Err(why) => {
+                // As when there are no more descriptors: some are given back
+                // soon.
+                report(&format!("a program cannot connect: {why}"));
+                std::thread::sleep(ASKS_EVERY);
+            }
+        }
+    }
+}
+
+/// The part of a line that says which request it is about, whatever else
+/// is in it.
+#[derive(Deserialize)]
+struct Numbered {
+    id: u32,
+}
+
+/// Passes on what a program says, until it leaves.
+fn hear(conn: Conn, from: UnixStream, to: &SyncSender<Event>) {
+    let mut from = BufReader::new(from);
+    let mut greeted = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = Read::take(&mut from, LINE_MAX as u64).read_until(b'\n', &mut line);
+        if read.is_err() || line.is_empty() {
+            break;
+        }
+        if line.last() != Some(&b'\n') {
+            // Where the next one begins nobody knows.
+            send(to, Heard::Nonsense { conn, id: 0 });
+            break;
+        }
+        let heard = if greeted {
+            serde_json::from_slice(&line).map(|asked| Heard::Said { conn, asked })
+        } else {
+            serde_json::from_slice(&line).map(|hello| Heard::Greeted { conn, hello })
+        };
+        greeted |= heard.is_ok();
+        send(
+            to,
+            heard.unwrap_or_else(|_| {
+                let id = serde_json::from_slice(&line).map_or(0, |Numbered { id }| id);
+                Heard::Nonsense { conn, id }
+            }),
+        );
+    }
+    send(to, Heard::Left { conn });
+}
+
+/// Waits for what authd tells, and asks it for the socket again when it was
+/// started again.
+fn attend_authd(at: &Authd, mut line: Line, to: &SyncSender<Event>) {
+    loop {
+        match line.told() {
+            Some(Told::End) => return send(to, Heard::End),
+            None => line = served_again(at, to),
+        }
+    }
+}
+
+fn served_again(at: &Authd, to: &SyncSender<Event>) -> Line {
+    loop {
+        std::thread::sleep(ASKS_EVERY);
+        let served = at.connect().and_then(|mut line| {
+            let listener = line.serve()?;
+            Ok((line, listener))
+        });
+        if let Ok((line, listener)) = served {
+            let _ = to.send(Event::Serves(listener));
+            return line;
+        }
+    }
+}
+
+/// Tells authd what runs, each time that is something else.
+fn say_running(authd: &Authd, runs: &Receiver<Option<Running>>) {
+    while let Ok(mut running) = runs.recv() {
+        // Only how it is now counts.
+        while let Ok(newer) = runs.try_recv() {
+            running = newer;
+        }
+        let said = authd.connect().and_then(|line| line.say(&allow::Asked::Running(running)));
+        if let Err(why) = said {
+            report(&format!("a sign-out does not know what runs: {why}"));
+        }
+    }
+}
+
+fn opened(folder: &Path) -> io::Result<(Records, Vec<(u64, Record)>)> {
+    let records = Records::open(folder)?;
+    let cut_off = records.all()?;
+    Ok((records, cut_off))
+}
+
+/// Writes down what comes, and reads back what is asked for.
+fn write_down(records: Option<&Records>, writes: &Receiver<Writes>, to: &SyncSender<Event>) {
+    while let Ok(write) = writes.recv() {
+        let Some(records) = records else {
+            if let Writes::Load { job } = write {
+                send(to, Heard::Loaded { job, loaded: None });
+            }
+            continue;
+        };
+        let written = match write {
+            Writes::Begin { job, record, order } => records.begin(job, &record, &order),
+            // One that could not be begun was said already.
+            Writes::Add { job, note } => match records.add(job, &note) {
+                Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
+                added => added,
+            },
+            Writes::Forget { job } => {
+                records.forget(job);
+                Ok(())
+            }
+            Writes::Load { job } => {
+                let loaded: io::Result<Loaded> = records.load(job);
+                let read =
+                    loaded.as_ref().map(|_| ()).map_err(|why| io::Error::other(why.to_string()));
+                send(to, Heard::Loaded { job, loaded: loaded.ok().map(Box::new) });
+                read
+            }
+        };
+        if let Err(why) = written {
+            report(&format!("the record of a job: {why}"));
+        }
+    }
+}
+
+/// The path of `folder` without a link on the way, as far as the person may
+/// look.
+fn real(folder: &str) -> String {
+    let mut beneath: Vec<&str> = Vec::new();
+    let mut at = folder;
+    loop {
+        if let Ok(real) = System.real(at) {
+            return beneath.iter().rev().fold(real, |folder, name| join(&folder, name));
+        }
+        let Some((above, name)) = split(at) else { return folder.to_owned() };
+        beneath.push(name);
+        at = above;
+    }
+}
+
+/// The file at `path` as it is now, if it is `then` in all but its number.
+fn renewed((path, then): (String, Seen)) -> Option<(String, Seen, Seen)> {
+    let (folder, name) = split(&path)?;
+    let folder = reach(&System, folder).ok()?;
+    let now = System.facts(&folder, name).ok()??.seen;
+    let is_near = (now.modified.0 - then.modified.0).abs() <= SAME_TIME;
+    let same = now.folder == then.folder && (now.folder || now.size == then.size && is_near);
+    (same && now != then).then_some((path, then, now))
+}
+
+#[cfg(test)]
+mod tests;

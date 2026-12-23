@@ -348,7 +348,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         bin: &Bin<F>,
     ) -> Done<Result<String, Why>> {
         loop {
-            let copy = names::part(name, self.files.random());
+            let copy = names::part(name, self.plan.mark, self.files.random());
             let e = match self.clone_all((from, name, facts), &bin.files, &copy, 0) {
                 Ok(Ok(())) => return Ok(Ok(copy)),
                 Ok(Err(e)) if e.raw_os_error() == Some(libc::EEXIST) => continue,

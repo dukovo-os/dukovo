@@ -298,7 +298,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
 
     fn work(&mut self, items: &[Item], steps: Vec<Step>) -> Done<()> {
         if self.plan.going_on || self.plan.clearing {
-            self.clear(items)?;
+            self.clear(items, &steps)?;
         }
         match self.plan.act {
             _ if self.plan.clearing => Ok(()),
@@ -541,8 +541,6 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Word::Stop => return Err(Halt::Stopped),
             Word::Pause => {
                 self.wait_for_go()?;
-                self.pace.rested();
-                self.talk.say(Report::Going);
             }
             Word::Check(check) => self.check = *check,
             // Words that came too late or were not asked for.
@@ -559,7 +557,11 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     fn wait_for_go(&mut self) -> Done<()> {
         loop {
             match self.talk.hear(None) {
-                Some(Word::Go) => return Ok(()),
+                Some(Word::Go) => {
+                    self.pace.rested();
+                    self.talk.say(Report::Going);
+                    return Ok(());
+                }
                 Some(Word::Stop) => return Err(Halt::Stopped),
                 Some(Word::Check(check)) => self.check = check,
                 _ => {}

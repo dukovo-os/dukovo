@@ -220,6 +220,11 @@ pub struct Plan {
     /// Whether each copy is read back from the drive and compared.
     #[serde(default)]
     pub check: bool,
+    /// Any number that no other job at work has: what is only half copied
+    /// bears it in its name ([`crate::names::part`]), so that the job finds
+    /// its own again and leaves those of others.
+    #[serde(default)]
+    pub mark: u32,
     /// When the person said yes, for a plan done as root: what was changed
     /// later is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +242,7 @@ impl Plan {
             going_on: false,
             clearing: false,
             check: false,
+            mark: 0,
             as_of: None,
         }
     }
@@ -372,6 +378,21 @@ impl Step {
     }
 
     /// The file it left as it was then, if it left one.
+    #[must_use]
+    pub fn seen(&self) -> Option<&Seen> {
+        match self {
+            Step::Made { seen, .. }
+            | Step::New { seen, .. }
+            | Step::Moved { seen, .. }
+            | Step::Found { seen, .. }
+            | Step::Trashed { seen, .. }
+            | Step::Back { seen, .. }
+            | Step::Rights { seen, .. } => Some(seen),
+            Step::Gone { .. } => None,
+        }
+    }
+
+    /// See [`Step::seen`].
     pub fn seen_mut(&mut self) -> Option<&mut Seen> {
         match self {
             Step::Made { seen, .. }
@@ -421,7 +442,7 @@ mod tests {
         let person = Person { uid: 1000, home: "/users/dana".into() };
         assert_eq!(
             line(&Plan::new(Act::PutBack, person)),
-            r#"{"version":1,"do":"put-back","person":{"uid":1000,"home":"/users/dana"},"going_on":false,"check":false}"#
+            r#"{"version":1,"do":"put-back","person":{"uid":1000,"home":"/users/dana"},"going_on":false,"check":false,"mark":0}"#
         );
         assert_eq!(
             line(&Word::Items(vec![Item::going("/a", "/b"), Item::new("/c")])),
