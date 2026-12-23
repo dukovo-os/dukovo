@@ -5,12 +5,14 @@
 //! handed out are heard on, the inputd that is there is asked, and its
 //! devices take the place of the ones before.
 
-use std::io;
+use std::io::{self, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
-use input::abi::KEY_A;
+use input::abi::{
+    EV_KEY, EV_SYN, InputEvent, KEY_A, KEY_LEFTCTRL, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+};
 use input::kind::Kinds;
 use input::service::{REFUSED_FULL, REFUSED_VERSION, Record};
 use sysapi::net;
@@ -185,4 +187,54 @@ fn an_inputd_that_stays_away_is_asked_ever_more_slowly_and_one_that_refuses_no_m
     assert_eq!(devices.waited_on().count(), 1);
     // Nothing listens: the tries go on, a minute apart at the most.
     drop(listens);
+}
+
+/// The device whose file's other end `device` is says `events`: the kind,
+/// the code and the value of each.
+fn wrote(mut device: &UnixStream, events: &[(u16, u16, i32)]) {
+    for &(kind, code, value) in events {
+        let mut event = [0; InputEvent::SIZE];
+        event[InputEvent::OFFSET_KIND..][..2].copy_from_slice(&kind.to_le_bytes());
+        event[InputEvent::OFFSET_CODE..][..2].copy_from_slice(&code.to_le_bytes());
+        event[InputEvent::OFFSET_VALUE..][..4].copy_from_slice(&value.to_le_bytes());
+        device.write_all(&event).unwrap();
+    }
+}
+
+#[test]
+fn a_key_pressed_as_the_desktop_comes_to_the_front_stays_down_whatever_other_files_say_late() {
+    let listens = Listens::new("front");
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    world.heard(&program, |heard| *heard == Heard::Keyboard(true));
+    let (ours, inputd) = UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let mut devices = Devices::of(ours, &listens.socket());
+    let first = hands(&inputd, 0, Kinds::KEYBOARD);
+    let second = hands(&inputd, 1, Kinds::KEYBOARD);
+    let mouse = hands(&inputd, 2, Kinds::POINTER);
+    says(&inputd, Record::ready(3));
+    takes_in(&mut devices, &mut world, 0);
+    // Shown in the back and brought to the front before the desktop read
+    // any of it, and then a key: the first file has the key already, and
+    // the others still say what came before it. The key held on the second
+    // keyboard is let go, as it went down before that.
+    const END: (u16, u16, i32) = (EV_SYN, SYN_REPORT, 0);
+    let front = [(EV_SYN, SYN_PAUSED, 0), (EV_SYN, SYN_RESUMED, 0)];
+    wrote(&first, &front);
+    wrote(&first, &[(EV_KEY, KEY_LEFTCTRL, 1), END]);
+    wrote(&second, &[(EV_KEY, KEY_A, 1), END]);
+    wrote(&second, &front);
+    wrote(&mouse, &front);
+    devices.devices_wrote([0, 1, 2], &mut world.desktop);
+    let key = |code: u16, pressed| Heard::Key { code: u32::from(code), pressed };
+    let heard = world.heard(&program, move |heard| *heard == key(KEY_LEFTCTRL, true));
+    let keys: Vec<_> = heard.iter().filter(|heard| matches!(heard, Heard::Key { .. })).collect();
+    assert_eq!(keys, [&key(KEY_A, true), &key(KEY_A, false), &key(KEY_LEFTCTRL, true)]);
+    // It goes up as its own keyboard says, and only then.
+    wrote(&first, &[(EV_KEY, KEY_LEFTCTRL, 0), END]);
+    devices.devices_wrote([0], &mut world.desktop);
+    let heard = world.heard(&program, move |heard| *heard == key(KEY_LEFTCTRL, false));
+    assert_eq!(heard.iter().filter(|heard| matches!(heard, Heard::Key { .. })).count(), 1);
 }
