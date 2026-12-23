@@ -44,6 +44,7 @@ use crate::panel::{Panel, Row};
 use crate::picker::Picker;
 use crate::pointer::{self, Shape};
 use crate::scene::{Over, Preview, Shade};
+use crate::screen_picture;
 use crate::session_protocol::Listed;
 use crate::settings::Settings;
 use crate::shell::{Shell, app_of};
@@ -80,6 +81,8 @@ enum Item {
     FullBar,
     /// Whether the window stays above the others.
     Above,
+    /// A picture of the window, with its contents.
+    Picture,
     Close,
 }
 
@@ -103,14 +106,16 @@ fn scroll_key(code: u16) -> Option<isize> {
 /// The window menu's rows: what each does, or `None` for the room
 /// between two groups, and what it says. The row of
 /// [`Item::FullBar`], with the room after it, is in the menu of a
-/// window whose program asks to share the title bar, and of no other.
-const MENU: [(Option<Item>, &str, &str); 10] = [
+/// window whose program asks to share the title bar, and of no other. An
+/// elevated window has no [`Item::Picture`].
+const MENU: [(Option<Item>, &str, &str); 11] = [
     (Some(Item::Restore), "Restore", ""),
     (Some(Item::Move), "Move", ""),
     (Some(Item::Size), "Size", ""),
     (Some(Item::Minimize), "Minimize", ""),
     (Some(Item::Maximize), "Maximize", ""),
     (Some(Item::Above), "Keep Above", ""),
+    (Some(Item::Picture), "Take a picture of this window", ""),
     (None, "", ""),
     (Some(Item::FullBar), "Full title bar for this app", ""),
     (None, "", ""),
@@ -1114,7 +1119,8 @@ impl Manager {
         for (index, (item, words, key)) in MENU.iter().enumerate() {
             let after_bar =
                 index.checked_sub(1).is_some_and(|before| MENU[before].0 == Some(Item::FullBar));
-            if (*item == Some(Item::FullBar) || after_bar) && full.is_none() {
+            let pictured = *item != Some(Item::Picture) || !elevated(&window);
+            if !pictured || (*item == Some(Item::FullBar) || after_bar) && full.is_none() {
                 continue;
             }
             items.push(*item);
@@ -1127,7 +1133,11 @@ impl Manager {
                         Item::Restore => fills == Fills::Nothing,
                         Item::Move | Item::Size => fills != Fills::Nothing,
                         Item::Maximize => matches!(fills, Fills::All | Fills::Screen),
-                        Item::Minimize | Item::FullBar | Item::Above | Item::Close => false,
+                        Item::Minimize
+                        | Item::FullBar
+                        | Item::Above
+                        | Item::Picture
+                        | Item::Close => false,
                     };
                     let ticked = match item {
                         Item::FullBar => full == Some(true),
@@ -1207,6 +1217,9 @@ impl Manager {
                 Some(Item::Maximize) => shell.windows.maximize(&window),
                 Some(Item::Minimize) => shell.minimize(&window),
                 Some(Item::Close) => close(shell, &window),
+                Some(Item::Picture) => {
+                    shell.picture_asked = Some(screen_picture::Asked::Window(window));
+                }
                 Some(Item::Above) => {
                     let above = TitleBar::of(&window).above();
                     shell.keep_above(&window, !above);

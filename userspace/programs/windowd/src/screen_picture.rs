@@ -1,0 +1,276 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Pictures of the screen (ADR 1211).
+//!
+//! windowd takes them itself, when the person presses Print, and at
+//! desktopd's `take_picture` with the serial of a press of the person's.
+//! No program can ask for one, and none is told of one.
+//!
+//! [`marking`] is what the person marks, as plain data, and how it looks.
+//! [`taking`] has the pixels, from the pieces of [`crate::scene`].
+//! [`saving`] writes the file, sends the notification and hears its
+//! buttons, on a thread of its own. This module holds what is under way
+//! ([`Picturing`]), and `desktop/picturing.rs` does each step: which key,
+//! which press, what is refused.
+//!
+//! When Print does nothing, look there first: the session may be locked, a
+//! card may be up, or a marking may be under way. When a picture was taken
+//! and no file is there, `desktop:` lines on the standard error say why.
+//! The boot test is `desktop-picture`.
+
+pub mod marking;
+pub mod saving;
+pub mod taking;
+
+use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
+use smithay::desktop::Window;
+use smithay::utils::{Logical, Point, Rectangle};
+use window_frame::{Rect, Theme, Zoom};
+use window_protocols::shell::Shot;
+
+use self::marking::look::{Drawn, said};
+use self::marking::{Countdown, Marking, Thing};
+use self::taking::Pixels;
+use crate::look::Dress;
+use crate::picture::Picture;
+use crate::scene::{Onto, Over, Piece};
+
+/// How many pictures may wait to be saved. Each holds its pixels until
+/// then, which are 33,177,600 bytes for a screen of 3840 by 2160, and one
+/// takes a good part of a second to be written.
+pub const WAITING_MOST: usize = 3;
+
+/// What a picture is asked for of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asked {
+    /// What a Print key or desktopd names.
+    Shot(Shot),
+    /// This window, from its own menu: with its contents, which the person
+    /// has in front of them, though its program calls them private.
+    Window(Window),
+}
+
+/// A picture that was taken, on its way to be saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// Its pixels.
+    pub pixels: Pixels,
+    /// How many windows are a plate in it.
+    pub left_out: usize,
+    /// The folder it is saved in, as the person's settings name it.
+    pub folder: String,
+}
+
+/// The screens as they stood when a marking began, and the marking.
+///
+/// The still pictures are of all screens at their own pixels: 33,177,600
+/// bytes, about 33 MB, for each screen of 3840 by 2160. They live as long
+/// as this does, which is until the picture is taken or the person leaves.
+#[derive(Debug)]
+pub struct Shown {
+    /// What is marked.
+    pub marking: Marking,
+    /// The picture of each of the marking's screens.
+    pub stills: Vec<Picture>,
+    /// The marking's windows.
+    pub windows: Vec<Window>,
+    /// The frames of the windows that are plates in the stills.
+    pub left_out: Vec<Rectangle<i32, Logical>>,
+    drawn: Drawn,
+}
+
+impl Shown {
+    /// A marking that begins, with its boxes drawn as `dress` has them.
+    pub fn new(
+        dress: &Dress,
+        marking: Marking,
+        stills: Vec<Picture>,
+        windows: Vec<Window>,
+        left_out: Vec<Rectangle<i32, Logical>>,
+    ) -> Shown {
+        let mut shown = Shown { marking, stills, windows, left_out, drawn: Drawn::default() };
+        shown.settle(dress);
+        shown
+    }
+
+    /// Draws the boxes of what is marked, if they are others than were
+    /// drawn last.
+    pub fn settle(&mut self, dress: &Dress) {
+        self.drawn.settle(dress, &self.marking);
+    }
+
+    /// Adds to `pieces` what the screen whose area of the desktop is
+    /// `area` shows while the person marks, from the front to the back.
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in pixels of windowd's own.
+    pub fn pieces(
+        &self,
+        renderer: &mut PixmanRenderer,
+        area: Rectangle<i32, Logical>,
+        looks: (&Theme, Onto),
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let at = self.marking.screens().iter().position(|screen| screen.area == area);
+        let Some((at, still)) = at.and_then(|at| Some((at, self.stills.get(at)?))) else {
+            return Ok(());
+        };
+        self.drawn.pieces(renderer, (&self.marking, at), still, looks, pieces)
+    }
+
+    /// The screen that `window` was whole on, by its place among the
+    /// marking's, if it was on one where its frame `frame` is, and nothing
+    /// covered any of it there.
+    pub fn uncovered(&self, window: &Window, frame: Rectangle<i32, Logical>) -> Option<usize> {
+        let at = self.windows.iter().position(|other| other == window)?;
+        let frames = self.marking.windows();
+        let covered = frames[..at].iter().any(|front| front.frame.overlaps(frame));
+        if covered || frames[at].frame != frame {
+            return None;
+        }
+        self.marking.screens().iter().position(|screen| screen.area.contains_rect(frame))
+    }
+
+    /// The pixels of the part or the screen `thing`, and how many windows
+    /// are a plate in it: none for a window, which is not taken from here.
+    pub fn taken(&self, thing: Thing) -> Option<(Pixels, usize)> {
+        let (at, part) = match thing {
+            Thing::Part(at, part) => (at, part),
+            Thing::Screen(at) => (at, self.marking.screens()[at].whole()),
+            Thing::Window(_) => return None,
+        };
+        let screen = &self.marking.screens()[at];
+        let reaches =
+            |frame: &&Rectangle<i32, Logical>| !screen.pixels_of(**frame).shared(&part).is_empty();
+        let left_out = self.left_out.iter().filter(reaches).count();
+        let Rect { w, h, .. } = part;
+        let pixels = Pixels { size: (w as u32, h as u32), bytes: self.stills[at].part(part) };
+        Some((pixels, left_out))
+    }
+}
+
+/// The count of the seconds until the person marks again, in the corner of
+/// a screen.
+#[derive(Debug)]
+pub struct Counting {
+    countdown: Countdown,
+    /// The seconds it shows.
+    left: u32,
+    /// The corner of the screen it shows on, and that screen's zoom.
+    on: (Point<i32, Logical>, Zoom),
+    picture: Picture,
+}
+
+impl Counting {
+    /// A count that begins at `now_ns` on the screen `area` at `zoom`.
+    pub fn new(
+        dress: &Dress,
+        now_ns: u64,
+        (area, zoom): (Rectangle<i32, Logical>, Zoom),
+    ) -> Counting {
+        let countdown = Countdown::new(now_ns);
+        let left = countdown.left(now_ns);
+        let picture = Counting::draw(dress, zoom, left);
+        Counting { countdown, left, on: (area.loc, zoom), picture }
+    }
+
+    fn draw(dress: &Dress, zoom: Zoom, left: u32) -> Picture {
+        let words = format!("A picture in {left}");
+        said(dress, zoom, &words, |theme, _| (theme.banner.margin, theme.banner.margin))
+    }
+
+    /// Shows the seconds that are left at `now_ns`. Returns whether any
+    /// are.
+    pub fn step(&mut self, dress: &Dress, now_ns: u64) -> bool {
+        let left = self.countdown.left(now_ns);
+        if left != self.left && left > 0 {
+            self.left = left;
+            self.picture = Counting::draw(dress, self.on.1, left);
+        }
+        left > 0
+    }
+
+    /// When it is to be stepped next, on the monotonic clock.
+    pub fn due(&self) -> u64 {
+        self.countdown.due(self.left)
+    }
+
+    /// Its box, and where it lies on the desktop.
+    pub fn over(&self) -> Over<'_> {
+        Over { at: self.on.0, picture: &self.picture }
+    }
+
+    /// The seconds it shows.
+    #[cfg(test)]
+    pub fn left(&self) -> u32 {
+        self.left
+    }
+}
+
+/// What is under way.
+#[derive(Debug)]
+pub enum Stage {
+    /// The person marks: the screens stand still, and every key and press
+    /// is the marking's.
+    Marking(Box<Shown>),
+    /// The desktop is as ever for a few seconds, and then they mark again.
+    Counting(Counting),
+}
+
+/// Pictures as the desktop has them: what is under way, what waits to be
+/// saved, and what the person has set.
+#[derive(Debug)]
+pub struct Picturing {
+    /// What is under way, if anything is.
+    pub stage: Option<Stage>,
+    /// What was taken, until `main` hands it on to be saved.
+    pub taken: Vec<Taken>,
+    /// Where a program held the pointer when the marking began, to put it
+    /// back there.
+    pub held_at: Option<Point<f64, Logical>>,
+    /// Whether the key that is being dealt with is a test's and not the
+    /// person's: such a key takes no picture.
+    pub driven: bool,
+    /// Whether the pointer is in a picture (`picture_pointer`).
+    pub pointer: bool,
+    /// The folder pictures are saved in (`picture_folder`).
+    pub folder: String,
+}
+
+impl Picturing {
+    /// Nothing under way, with the settings as built.
+    pub fn new() -> Picturing {
+        Picturing {
+            stage: None,
+            taken: Vec::new(),
+            held_at: None,
+            driven: false,
+            pointer: false,
+            folder: saving::FOLDER.to_owned(),
+        }
+    }
+
+    /// The marking under way, if one is.
+    pub fn marking(&self) -> Option<&Marking> {
+        match &self.stage {
+            Some(Stage::Marking(shown)) => Some(&shown.marking),
+            _ => None,
+        }
+    }
+
+    /// Whether the person marks, so that every key and press is the
+    /// marking's.
+    pub fn marks(&self) -> bool {
+        self.marking().is_some()
+    }
+
+    /// When something of it is due, on the monotonic clock.
+    pub fn due(&self) -> Option<u64> {
+        match &self.stage {
+            Some(Stage::Counting(counting)) => Some(counting.due()),
+            _ => None,
+        }
+    }
+}

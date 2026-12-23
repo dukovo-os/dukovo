@@ -86,6 +86,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="as the administrator, which asks for a password"/>
     </enum>
 
+    <enum name="shot">
+      <entry name="part" value="0"
+             summary="a part of the screens that the person marks"/>
+      <entry name="window" value="1" summary="the window worked in"/>
+      <entry name="screen" value="2"
+             summary="the screen the pointer is on"/>
+    </enum>
+
     <request name="destroy" type="destructor">
       <description summary="let the manager go">
         The objects made from it stay.
@@ -124,6 +132,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="id" type="new_id" interface="dukovo_shell_keys_v1"/>
     </request>
 
+    <request name="get_area">
+      <description summary="have the notification area">
+        Until it is made, and after it is destroyed, the window server
+        shows notifications and the mark of the AI clients itself. A
+        second one while the first lives is the error `already`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_area_v1"/>
+    </request>
+
     <request name="set_wallpaper">
       <description summary="give the picture behind the windows">
         The picture of one desktop of a screen, by the desktop's number
@@ -157,10 +174,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         the same token, which is the desktop's to choose. Without a
         person's serial an app starts behind the windows, and nothing is
         started as the administrator.
+
+        A program of the system's starts in `folder`, an absolute path of
+        at most 1024 bytes, or where it always does if that is empty. One
+        that the person may not enter is their home folder instead, and
+        an app in its sandbox is not started in a folder.
       </description>
       <arg name="token" type="uint"/>
       <arg name="launcher" type="string"/>
       <arg name="task" type="string"/>
+      <arg name="folder" type="string"/>
       <arg name="how" type="uint" enum="how"/>
       <arg name="serial" type="uint"/>
     </request>
@@ -181,6 +204,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         reader listens.
       </description>
       <arg name="words" type="string"/>
+    </request>
+
+    <request name="take_picture">
+      <description summary="take a picture of the screen">
+        As the person does with Print, Alt+Print or Super+Print. The
+        window server takes it, saves it as the person and says so in a
+        notification: the desktop never has it. Passed over without a
+        person's serial.
+      </description>
+      <arg name="of" type="uint" enum="shot"/>
+      <arg name="serial" type="uint"/>
     </request>
 
     <event name="ping">
@@ -574,6 +608,72 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </event>
   </interface>
 
+  <interface name="dukovo_shell_area_v1" version="1">
+    <description summary="what the notification area shows for the system">
+      While the desktop has this object and answers `ping`, the window
+      server leaves the notifications to it, and the mark of the AI
+      clients as `set_mark` says.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the window server show them again"/>
+    </request>
+
+    <request name="get_notifications">
+      <description summary="ask for the account's notifications">
+        The answer is `notifications` or `no_notifications`. The desktop
+        asks once it starts, and again when the connection it was given
+        has ended.
+      </description>
+    </request>
+
+    <request name="set_mark">
+      <description summary="say where the AI clients' mark shows">
+        The mark that says which AI clients act for the person is on the
+        desktop's shell surfaces of this name, or on none for an empty
+        one. While none of them is to be seen, as under a window that
+        fills the screen, the window server shows a mark of its own, so
+        that a client never acts without one. The name has at most 64
+        bytes.
+      </description>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="show_clients">
+      <description summary="show what the AI clients do">
+        Opens the window server's list of them, as Super+A does. Passed
+        over without a person's serial.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="notifications">
+      <description summary="a connection to the notifications service">
+        A connection to notifyd(8) that speaks for the account and its
+        session, and that nobody else has. Lines of JSON go over it.
+      </description>
+      <arg name="connection" type="fd"/>
+    </event>
+
+    <event name="no_notifications">
+      <description summary="there is no connection for now">
+        The notifications service does not run. The desktop asks again
+        after a while.
+      </description>
+    </event>
+
+    <event name="acting">
+      <description summary="which AI clients act for the person">
+        Their names, one to a line, the one that began last first; empty
+        when none acts. Sent once the object is made and at each change.
+        It has at most 1024 bytes, and names that do not fit are counted
+        in `more`.
+      </description>
+      <arg name="names" type="string"/>
+      <arg name="more" type="uint"/>
+    </event>
+  </interface>
+
   <interface name="dukovo_shell_keys_v1" version="1">
     <description summary="the keys that are the desktop's own"/>
 
@@ -594,6 +694,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="the keyboard to the notification area: Super+B"/>
       <entry name="leave" value="6"
              summary="Alt+F4 while no window has the keyboard"/>
+      <entry name="center" value="7"
+             summary="the center, with quick settings and notifications:
+                      Super+N, and a tap of four fingers"/>
     </enum>
 
     <request name="destroy" type="destructor">

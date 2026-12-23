@@ -138,6 +138,7 @@ close = Close
 # Before everyone's work ends.
 shut-down-asks = Shut down this computer?
 restart-asks = Restart this computer?
+update-restart-asks = Update and restart this computer?
 leave-says = Your apps are asked to save first. Nothing is lost without asking you.
 
 uninstall = Uninstall
@@ -184,3 +185,119 @@ administrator-refused = The administrator did not allow it.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
 pins-full = No more than { $most } apps can be pinned there.
+
+## The quick settings
+
+do-not-disturb = Do not disturb
+night-light = Night light
+night-light-at = At { $time }
+dark-theme = Dark theme
+accessibility = Accessibility
+options = Options
+power-mode = Power mode
+power-saver = Saver
+power-balanced = Balanced
+power-full = Full speed
+power-managed = An administrator chose { $profile }.
+high-contrast = High contrast
+larger-text = Larger text
+sticky-keys = Sticky keys
+magnifier = Magnifier
+color-filters = Color filters
+on = On
+off = Off
+connected = Connected
+not-connected = Not connected
+sound-volume = Volume
+brightness = Brightness
+mute = Mute
+output = Output
+battery-line = { $battery }
+settings = Settings
+network-change = Changes are made in the terminal, with: network
+warmth = Warmth
+warmth-less = Less
+warmth-medium = Medium
+warmth-more = More
+night-hours = From { $from } to { $to }
+night-no-hours = On until you turn it off
+reader-change = The screen reader is turned on with: reader on
+choose-tiles = Choose tiles...
+take-tile-off = Take this tile off
+move-up = Move { $name } up
+move-down = Move { $name } down
+more-of = { $name }: more
+card-up = Connected
+card-down = Not connected
+tunnel-name = WireGuard { $name }
+using-power = Using the most power
+counting = Counting...
+copy-date = Copy the date
+show-week-numbers = Show week numbers
+go-to-today-line = Go to today
+week-column = Week
+week-of-year = Week { $week }
+
+## Volumes
+
+usb = Sticks and cards
+eject = Eject
+volume-room = { $free } free of { $all }
+
+## The AI clients' mark
+
+ai-acting = { $count ->
+    [one] { $name } is acting
+   *[other] { $name } and others are acting, { $count } in all
+}
+output-is = Output: { $name }
+percent = { $percent }%
+go-to-today = { $month }, back to today
+month-before = The month before
+month-after = The month after
+unmute = Unmute
+list-open = Open
+open-volume = Open { $name }
+eject-volume = Eject { $name }
+
+# The banners and the center.
+notifications = Notifications
+keep-asks = Keep these?
+keep = Keep
+quietly = Quietly
+turn-off = Turn off
+from-app = From { $app }
+from-system = From the system
+show-banners = Show banners
+show-quietly = Quietly, in the center only
+remove-note = Remove
+remove-all-of-app = Remove all from this app
+clear-all = Clear all
+no-new = No new notifications
+dismiss = Dismiss
+dismiss-of = Dismiss { $title }
+send = Send
+reply-to = Reply
+and-more = and { $count } more
+quiet-over = { $count ->
+    [one] One notification came while you were not to be disturbed
+   *[other] { $count } notifications came while you were not to be disturbed
+}
+when-now = now
+when-minutes = { $count } min
+when-hours = { $count } h
+when-yesterday = Yesterday
+group-folded = { $app } · { $count }
+progress-of = { $title }: progress
+picture-of = Picture of { $title }
+quiet-on = On
+quiet-hour = For an hour
+quiet-tomorrow = Until tomorrow morning
+quiet-off = Off
+bell = { $count ->
+    [0] Notifications
+    [one] Notifications, one not seen
+   *[other] Notifications, { $count } not seen
+}
+bell-quiet = { $bell }, do not disturb is on
+eject-gone = The drive could not be ejected.

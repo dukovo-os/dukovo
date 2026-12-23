@@ -68,6 +68,25 @@ pub fn small_heading(words: impl Into<Text>) -> Words {
     Words::of(words.into(), style, Ink::Theme(Token::Muted))
 }
 
+/// `words` in the text's own color, for a name on a sheet.
+#[must_use]
+pub fn name(words: impl Into<Text>) -> Words {
+    let style = TextStyle::body().size(12.0).weight(Weight::Semibold);
+    Words::of(words.into(), style, Ink::Theme(Token::Text))
+}
+
+/// [`name`] on the accent color.
+#[must_use]
+pub fn on_accent(words: impl Into<Text>) -> Words {
+    Words { ink: Ink::Theme(Token::OnAccent), ..name(words) }
+}
+
+/// `words` smaller and dimmer than the text, for what stands beside it.
+#[must_use]
+pub fn aside(words: impl Into<Text>) -> Words {
+    Words::of(words.into(), TextStyle::caption().size(11.0), Ink::Theme(Token::Muted))
+}
+
 impl Words {
     fn of(words: Text, style: TextStyle, ink: Ink) -> Words {
         Words { words, style, ink, centered: false }

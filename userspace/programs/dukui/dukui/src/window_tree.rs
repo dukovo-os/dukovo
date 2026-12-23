@@ -1190,6 +1190,31 @@ impl WindowTree {
         self.deliver(&[path], event)
     }
 
+    /// Tells the widgets that overhear ([`AnyWidget::overhears`]) whether
+    /// the keyboard is in them, for a window that has it or not. While what
+    /// the person opened `over` the window has it, it counts as in each.
+    pub(crate) fn tell_focus_within(&mut self, keyboard: bool, over: bool) -> Dispatched {
+        let mut told = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, path| {
+                if node.state.as_ref().is_some_and(|widget| widget.overhears()) {
+                    let within = self.focus().is_some_and(|focus| focus.starts_with(path));
+                    told.push((path.to_vec(), over || keyboard && within));
+                }
+            });
+        }
+        let mut dispatched = Dispatched::default();
+        for (path, within) in told {
+            dispatched.sent.append(&mut self.deliver(&[path], &Event::Focus(within)).sent);
+        }
+        dispatched
+    }
+
+    fn overhears(&self, path: &[usize]) -> bool {
+        self.node(path)
+            .is_some_and(|node| node.state.as_ref().is_some_and(|widget| widget.overhears()))
+    }
+
     /// Has the events delivered next carry `now`, the app's clock.
     pub(crate) fn set_time(&mut self, now: Duration) {
         self.time = now;
@@ -1216,7 +1241,8 @@ impl WindowTree {
     }
 
     /// Sends `event` to the widgets of `chain` in turn, the first first,
-    /// until one handles it: a pointer's event made the widget's own. Each
+    /// until one handles it, and then to those that overhear it
+    /// ([`AnyWidget::overhears`]): a pointer's event made the widget's own. Each
     /// widget after the first learns which of its children the event comes
     /// up from.
     pub(crate) fn deliver(&mut self, chain: &[Vec<usize>], event: &Event) -> Dispatched {
@@ -1235,6 +1261,9 @@ impl WindowTree {
         let mut dispatched = Dispatched::default();
         let target = chain.first().cloned().unwrap_or_default();
         for path in chain {
+            if dispatched.handled && !(event.is_over() && self.overhears(path)) {
+                continue;
+            }
             let event = match event.position().and_then(|point| self.local(path, point)) {
                 Some(local) => event.at(local),
                 None => event.clone(),
@@ -1245,10 +1274,9 @@ impl WindowTree {
             let handled =
                 self.deliver_one(path, (below, part), &event, &mut sent, &mut dispatched.cursor);
             dispatched.sent.extend(sent.into_iter().map(|act| (path.clone(), act)));
-            if handled == Handled::Yes {
+            if handled == Handled::Yes && !dispatched.handled {
                 dispatched.handled = true;
                 dispatched.by = Some(path.clone());
-                break;
             }
         }
         dispatched

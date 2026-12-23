@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use launchers::{Launcher, System, Task};
+use notifications::ROOT;
 use window_protocols::shell::ScreenId;
 
 use super::*;
@@ -38,11 +39,15 @@ fn rules() -> Rules {
     Rules { administrator: true, uninstall: true }
 }
 
-/// The IDs of the lines, a separator as "-", tasks left out.
+/// The IDs of the lines, a separator as "-", a heading as "#" and a choice
+/// that does not hold as "o", tasks left out.
 fn ids(menu: &[Entry]) -> Vec<&str> {
     menu.iter()
         .filter_map(|entry| match entry {
             Entry::Line(line) => (!line.id.starts_with("task:")).then_some(line.id.as_str()),
+            Entry::Choice(true, line) => Some(line.id.as_str()),
+            Entry::Choice(false, _) => Some("o"),
+            Entry::Heading(_) => Some("#"),
             Entry::Separator => Some("-"),
         })
         .collect()
@@ -205,4 +210,52 @@ fn a_windows_menu_shows_it_or_closes_it() {
     assert_eq!(ids(&menu), ["show", "-", "close"]);
     assert_eq!(found(&menu, "show").action, Some(Action::Raise(7)));
     assert_eq!(found(&menu, "close").action, Some(Action::Close(vec![7])));
+}
+
+#[test]
+fn a_notification_s_menu_has_its_own_buttons_the_choice_that_holds_and_the_ways_to_be_done() {
+    let button = |id: &str, label: &str, does| notifications::Action {
+        id: id.into(),
+        label: label.into(),
+        does,
+    };
+    let mosaic = Notification {
+        id: 3,
+        name: "mosaic".into(),
+        actions: vec![button("play", "Play it", None), button("later", "Later", None)],
+        open: Some("play".into()),
+        ..Notification::default()
+    };
+    let menu = notification(&mosaic, "Mine Mosaic", Show::Center, vec![3, 1]);
+    assert_eq!(
+        ids(&menu),
+        ["own:play", "own:later", "-", "#", "o", "quietly", "o", "-", "remove", "remove-all"]
+    );
+    let heading = menu.iter().find_map(|entry| match entry {
+        Entry::Heading(words) => Some(english(words)),
+        _ => None,
+    });
+    assert_eq!(heading.as_deref(), Some("From Mine Mosaic"));
+    let play = found(&menu, "own:play");
+    assert_eq!(play.icon, Some(Icon::Set("folder-open")), "it is what a press on it does");
+    assert_eq!(play.action, Some(Action::Notes(NoteAsk::Press(3, "play".into()))));
+    assert_eq!(found(&menu, "own:later").icon, None);
+    let remove = found(&menu, "remove").action.as_ref().unwrap();
+    assert_eq!((remove, remove.key_here()), (&Action::Notes(NoteAsk::Remove(3)), Some("Delete")));
+    let all = found(&menu, "remove-all").action.as_ref().unwrap();
+    assert_eq!((all, all.key_here()), (&Action::Notes(NoteAsk::Clear(vec![3, 1])), None));
+
+    let eject = button("eject", "Eject again", Some(Does::Eject("HOLIDAY".into())));
+    let usb = Notification {
+        user: Some(ROOT),
+        app: Some("USB".into()),
+        actions: vec![eject],
+        ..Notification::default()
+    };
+    let menu = notification(&usb, "USB", Show::Banner, vec![]);
+    assert_eq!(found(&menu, "own:eject").icon, Some(Icon::Set("media-eject")));
+    // The choice is about all of the system's.
+    let heading =
+        |entry: &Entry| matches!(entry, Entry::Heading(w) if english(w) == "From the system");
+    assert!(menu.iter().any(heading));
 }

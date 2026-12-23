@@ -68,6 +68,10 @@ files.read = [
     "/system/live/authd",
     "/system/live/spark/power",
     "/system/live/tune/state",
+    # The sound's state and audiod's socket, for `volume` (ADR 1209).
+    "/system/live/audio",
+    # volumed's list, for `eject` (ADR 1209).
+    "/system/live/disk",
     "/system/resources",
     "/system/state/pictures",
 ]

@@ -191,7 +191,7 @@ pub(crate) fn tick(canvas: &mut Canvas<'_>, theme: &Theme, room: Rect, colour: C
 /// Draws the icon of a window that has none of its own, its top left
 /// corner at `at`: a small window, its edge a hairline wide and its
 /// title bar two.
-pub(crate) fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
+pub fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
     let [fill, edge, bar] = theme.icon;
     let (side, line) = (theme.icon_side, theme.hairline);
     let around = Rect::new(at.0, at.1 + line, side, side - 2 * line);
@@ -203,7 +203,7 @@ pub(crate) fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
 
 /// Draws the shield of an elevated window, in the icon's place, its
 /// top left corner at `at`.
-pub(crate) fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) {
+pub fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) {
     let marks = &theme.elevated;
     let scale = theme.icon_side as f32 / SHIELD_BOX;
     let point = |(x, y): (f32, f32)| (at.0 as f32 + x * scale, at.1 as f32 + y * scale);

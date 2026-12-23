@@ -13,6 +13,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What notifyd(8) gives.
+notifications = { path = "../notifications" }
 accounts = { path = "../accounts" }
 # Sticky keys, slow keys and accessibility.toml(5), by the rules the
 # desktop shares (ADR 0889).

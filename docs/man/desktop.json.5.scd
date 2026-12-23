@@ -45,6 +45,13 @@ Each is one JSON object, which has no comments:
     "screens": {
       "virtio0/1": {"picture": "/users/ada/Pictures/hills.png", "fit": "fit"}
     }
+  },
+  "center": {
+    "tiles": ["do-not-disturb", "night-light", "dark-theme",
+              "accessibility", "power-mode", "network"]
+  },
+  "clock": {
+    "week_numbers": false
   }
 }
 ```
@@ -125,6 +132,24 @@ The menu that the Super button and the Super key open.
 	An object from a screen to what it has of its own: a *picture*, a
 	*fit* or both, 64 screens at the most. It has none as built. While
 	*wallpaper.span* is *true* it is not looked at.
+
+# QUICK SETTINGS
+
+*center.tiles*
+	The tiles of the quick settings that show, in their order:
+	*"do-not-disturb"*, *"night-light"*, *"dark-theme"*,
+	*"accessibility"*, *"power-mode"* and *"network"*. As built all six.
+	A name that is none of these is passed over. A tile that the
+	computer cannot have does not show and stays in the list. The
+	center's gear and a tile's menu change the list.
+
+# MONTH
+
+*clock.week_numbers*
+	Whether the month says the number of each week: *true* or *false*.
+	*false* as built. Where the week begins on Monday the numbers are
+	those of ISO 8601, and else the week with the first of January is
+	week 1. The month's menu changes it.
 
 # KEYS THE SYSTEM FIXES
 

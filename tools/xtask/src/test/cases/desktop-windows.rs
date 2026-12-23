@@ -35,7 +35,7 @@ use super::screens::Framed;
 /// The id of the machine's graphics card, which the events of its
 /// tablet are sent by, and the size of its screen.
 const CARD: &str = "gpu0";
-const SCREEN: (i32, i32) = (1024, 768);
+pub(super) const SCREEN: (i32, i32) = (1024, 768);
 
 /// The most a tablet says along an axis.
 const ABS_MOST: f64 = 32767.0;
@@ -108,11 +108,19 @@ pub(super) fn click(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
 
 /// Presses the left button at `from`, moves the pointer by `by` in two
 /// goes, as a hand does not jump, and lets the button go there.
-fn drag(vm: &mut Vm, from: (i32, i32), by: (i32, i32)) -> Result<(), String> {
-    point(vm, from)?;
+pub(super) fn drag(vm: &mut Vm, from: (i32, i32), by: (i32, i32)) -> Result<(), String> {
+    let middle = |at: i32| f64::from(at) + 0.5;
+    let to = (middle(from.0 + by.0), middle(from.1 + by.1));
+    drag_within(vm, (middle(from.0), middle(from.1)), to)
+}
+
+/// Presses the left button at `from` and lets it go at `to`, each of which
+/// can be within a pixel, and stops on the way between them.
+pub(super) fn drag_within(vm: &mut Vm, from: (f64, f64), to: (f64, f64)) -> Result<(), String> {
+    point_within(vm, from)?;
     hold(vm, true)?;
-    point(vm, (from.0 + by.0 / 2, from.1 + by.1 / 2))?;
-    point(vm, (from.0 + by.0, from.1 + by.1))?;
+    point_within(vm, (f64::midpoint(from.0, to.0), f64::midpoint(from.1, to.1)))?;
+    point_within(vm, to)?;
     hold(vm, false)
 }
 

@@ -23,7 +23,7 @@ use super::{
 };
 use crate::desk::{Desk, DeskCommand, Open, from_seconds};
 use crate::icons::Side;
-use crate::look::{Face, Ground, Plate, Stroke, arrow, ground, plate, strokes, words};
+use crate::look::{Face, Ground, Plate, Stroke, Way, arrow, ground, plate, strokes, words};
 use crate::menus::{self, Action, Entry, Icon, Line};
 use crate::pictures::Own;
 use crate::preferences::Pins;
@@ -213,7 +213,7 @@ fn place(size: Sizes) -> PanelPlace {
 fn flat(entries: Vec<Entry>) -> Vec<Line> {
     let lines = entries.into_iter().filter_map(|entry| match entry {
         Entry::Line(line) => Some(line),
-        Entry::Separator => None,
+        Entry::Choice(..) | Entry::Heading(_) | Entry::Separator => None,
     });
     lines.filter(|line| line.action.is_some()).collect()
 }
@@ -355,7 +355,7 @@ impl SuperMenu {
             beside(9.0),
             name,
             beside(8.0),
-            arrow(true, Token::Text),
+            arrow(Way::Down, Token::Text),
             beside(8.0),
         ];
         let plate = self
@@ -410,7 +410,7 @@ impl SuperMenu {
         let power = self.menu.model().power.map(|ask| {
             let inside = row![beside(10.0), words(ask.name()), beside(10.0)];
             let power = button(Item::Power, inside.spacing(0.0).align(Align::Center), None);
-            let more = button(Item::PowerMenu, arrow(false, Token::Text), Some(24.0))
+            let more = button(Item::PowerMenu, arrow(Way::On, Token::Text), Some(24.0))
                 .context_menu(self.menu_of(menus::power()));
             row![power, more].spacing(0.0)
         });
@@ -474,7 +474,7 @@ impl SuperMenu {
             Outcome::Close => {}
             Outcome::Open { app, task, how } => {
                 let typed = self.menu.query().to_owned();
-                cx.send(&desk, DeskCommand::Open { app, task, how, typed });
+                cx.send(&desk, DeskCommand::Open { app, task, folder: None, how, typed });
             }
             Outcome::Show(window) => {
                 cx.send(&desk, DeskCommand::Show(window));
@@ -516,7 +516,7 @@ impl SuperMenu {
             // With what was typed, which the next search learns from.
             Action::Start { app, task, how } => {
                 let typed = self.menu.query().to_owned();
-                cx.send(&self.desk, DeskCommand::Open { app, task, how, typed });
+                cx.send(&self.desk, DeskCommand::Open { app, task, folder: None, how, typed });
                 self.close(cx);
             }
             action => {

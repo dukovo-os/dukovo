@@ -117,6 +117,7 @@ use crate::manager::Asked;
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
 use crate::reader::{self, Reader};
+use crate::screen_picture;
 use crate::session_protocol::Sessions;
 use crate::settings::TitleBars;
 use crate::shell_protocol::{self, Desktopd};
@@ -232,6 +233,9 @@ pub struct Shell {
     /// each with whether it may, until the choices are kept in the
     /// person's settings.
     pub chosen: Vec<(String, bool)>,
+    /// The picture desktopd or a window's menu asked for, until the desktop
+    /// next settles: one at a time, as the person asks.
+    pub picture_asked: Option<screen_picture::Asked>,
     /// The programs' objects for the times of input events.
     pub stamps: Stamps,
     /// The files the programs' pixels are in.
@@ -347,6 +351,7 @@ impl Shell {
             pointer: CursorImageStatus::default_named(),
             title_bars: TitleBars::default(),
             chosen: Vec::new(),
+            picture_asked: None,
             changed: Changed::default(),
             lights: None,
         }

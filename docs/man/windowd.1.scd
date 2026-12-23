@@ -710,6 +710,56 @@ In a screen session the key of an app that does not run starts the app
 (*A SCREEN SESSION*). The press waits for the app to propose the command
 again, for 30 seconds at the most, and is told to it then.
 
+# PICTURES OF THE SCREEN
+
+windowd takes the pictures of the screen itself (ADR 1211). The person
+asks for one with a key (*desktop*(1), *KEYS*), in the desktop's shell or
+in a window's menu. No program can ask for one, and none is told of one.
+The keys of the test input (*TEST INPUT*) take none.
+
+*Print* has every screen stand still and dimmed, with a bar on top of the
+one the pointer is on, until the person has marked what they want:
+
+*A part*
+	A drag marks it, with its size in pixels at its corner, and letting
+	go takes it. The arrow keys move a part by 16 pixels, with Ctrl by
+	one, and with Shift they change its size. *Enter* takes it, or the
+	whole screen where none is marked.
+
+*A window*
+	The window under the pointer is lit, or the one the arrow keys are
+	at. A click or *Enter* takes it.
+
+*The whole screen*
+	The screen the pointer is on.
+
+*In 5 seconds*
+	The desktop goes on, with the seconds that are left in a corner, and
+	then stands still again: for a menu that a key would close.
+
+*Tab* goes through these and *Esc* leaves. The programs hear no key and no
+motion of the pointer meanwhile. Locking the session, another console and
+a screen that comes or goes end the marking without a picture.
+
+A picture has the screen's own pixels, without what lies over them for
+the person's eyes alone: the color filter, the tint, the magnifier, the
+box around what the screen reader reads, and the pointer unless
+*picture_pointer* is set (*windowd.json*(5)). A window whose program says
+that its contents are private (*KEPT ABOVE, SHAPE AND HINTS*) and an
+elevated one are a plain plate with an icon in it. A private window's own
+menu takes it with its contents; an elevated window has no such line. No
+picture is taken while the session is locked, at the sign-in screen or
+while a card shows (*CARDS*).
+
+The picture is on the clipboard as *image/png* and in the folder
+*picture_folder* as _2026-12-23 14.05.09.png_, by the time of its taking;
+a second one of that second is _2026-12-23 14.05.09 2.png_. The file is
+the person's alone to read. A notification shows the picture small, and
+says how many windows were left out; its buttons copy the picture again
+and delete the file. A picture that cannot be saved is on the clipboard
+all the same, and the notification says why there is no file. No more
+than three pictures wait to be saved at once.
+
 # CARDS
 
 windowd asks the person on a card (ADR 1048): before an AI client uses an
@@ -806,7 +856,8 @@ program draws, and on a mark at the bottom right of the first screen, in
 front of every window and banner, or at the bottom left where the banners
 have the right corner. While the magnifier enlarges the whole of that
 screen, the mark is in the corner of the part that shows. It takes a third
-of the width at the most. Each stays for 10 seconds after what it shows is
+of the width at the most. Where the desktop's taskbar has the mark, windowd
+draws none in the corner (*THE DESKTOP'S SHELL*). Each stays for 10 seconds after what it shows is
 over, and none shows while the session is locked.
 
 Of several clients the mark in the corner names the first and says how many
@@ -886,6 +937,25 @@ on the screen; where *session.shell* becomes *false*, the windows have the
 whole screen again at once. The pictures of a screen that is pulled out are kept for a
 minute.
 
+*What desktopd shows for the system.* desktopd shows the notifications once
+it was given a connection to *notifyd*(8), and the mark that says which AI
+clients act on its panels of the name it gives, for as long as it has the
+object for the two (*dukovo_shell_area_v1*) and answers. The connection
+speaks for the person's account and session. In a screen session windowd
+asks *sessiond*(8) for it (*notifications*) once it has said that the desktop
+is up, and passes it on without reading it; a desktop that root runs with no session makes its own; any other has
+none. windowd shows the notifications itself before that, when desktopd lets
+the object go, asks for another connection, ends or hangs. It asks desktopd
+whether it runs after each notification that comes, and shows the ones that
+desktopd did not answer for within a second. What windowd has to say itself,
+as of the battery, it always shows.
+
+windowd's own mark shows on each screen where such a panel is there and is
+not all seen, as under a window that fills the screen or while the magnifier
+enlarges a part of it. It shows on the first screen when there is no such
+panel on any: with no desktopd, one that hangs, or a taskbar that is hidden.
+So a screen never has both, and no client acts without a mark.
+
 *What desktopd is told of the windows*: of each that is no dialog and no
 utility window its title and its application ID, both without control
 characters and cut to 1024 and 256 bytes, how and where it is, and which
@@ -902,7 +972,8 @@ one and closing all of an app's each need the serial of a key or button
 event that desktopd was sent within the last second, and a serial serves
 once. A start of an app without one is done, and the app's first window
 opens behind the others; with one it opens in front, unless the person
-pressed something in another program since. No app is started while the
+pressed something in another program since. The list of what AI clients do
+now opens, as with Super+A, for such an event alone. No app is started while the
 session is locked or not in front.
 
 # THE PERSON'S TYPING
@@ -977,7 +1048,9 @@ Coming back under 20 millimeters cancels it.
   minimized, and up again brings them back with the one used last in
   front.
 - Four fingers left go to the next desktop, and right to the previous.
-- Four fingers up and a tap of four fingers do nothing.
+- A tap of four fingers opens the center with the notifications and puts
+  it away, as Super+N does, where *desktopd*(8) takes the desktop's keys,
+  and else does nothing. Four fingers up do nothing.
 
 *Palms.* A touch the pad calls a palm is never a finger. A touch that
 lands in the 6 percent at either edge (10 with *strict*) and does not
@@ -1154,16 +1227,18 @@ notification from then on and none from before, and shows those of its
 own person and of the system as banners (*desktop*(1), *NOTIFICATIONS*,
 ADR 0845). Whose a notification is, is the *user* notifyd puts on its
 line from what the kernel says of the sender: the number of the
-account windowd runs as, or 0. A line without it is not shown. A line
-longer than 64 KiB is not read.
+account windowd runs as, or 0. A line without it is not shown, nor one
+that notifyd says is not to show as a banner. One that notifyd says is gone
+is taken away. A line longer than 32 KiB ends the connection, which is made
+again. While desktopd shows the notifications, windowd shows none of
+notifyd's (*THE DESKTOP'S SHELL*).
 
 The banners are windowd's own pixels over the windows, and belong to
 no program. A press of a button on a banner is the banner's, unless
 another button is held already, as during a drag. Where a banner is,
 the pointer is over no window. Super+Shift+N takes away every
-notification that shows, as a press on each would, and a screen reader
-is told how many went; Super+N is the reader's own key for the
-notifications (*reader*(1)) without its key held.
+notification that windowd shows, as a press on each would, and a screen
+reader is told how many went.
 
 consoled tells windowd, on the connection of the loan, when a password
 or a question waits at the prompt of the console the desktop stands in
@@ -1445,7 +1520,8 @@ that the sign-in's picture stays until there is a desktop to show. It speaks to
   (*terminal*). For *actionsd* it also asks what the account's managers
   allow AI clients (*ai-actions*), for a manager to allow one
   (*ask-manager*), and for the store and the connection the service is
-  started with (*ai-service*).
+  started with (*ai-service*). For *desktopd* it asks for a connection to
+  *notifyd*(8) (*notifications*).
 - If *sessiond* ends, the link hangs up, and the window server goes on
   with what it has. It connects to *sessiond*'s socket
   _/system/live/sessiond/screens_, a second after the hang-up and then ever
@@ -1590,7 +1666,8 @@ The window server waits for no service (ADR 0849):
   hands it anew, and logs *inputd is back*. inputd is given a
   descriptor that names the holder and can do nothing else.
 - When notifyd's connection ends, no notification shows until it is
-  there again.
+  there again. desktopd, which has a connection of its own, asks for
+  another.
 
 consoled and inputd are asked a second after they went, and after
 each try that fails twice as long after as the time before, up to a
@@ -1690,6 +1767,10 @@ _~/.config/windowd-session.json_
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.
+
+_~/pictures/screenshots/_
+	Where the pictures of the screen are saved, unless the person's
+	settings name another folder (*PICTURES OF THE SCREEN*).
 
 # SEE ALSO
 

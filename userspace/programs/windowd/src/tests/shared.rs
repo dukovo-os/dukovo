@@ -49,7 +49,7 @@ fn shared(size: (u32, u32), shape: Shape) -> Layout {
 
 /// The window menu's lines for a window that shares its bar or may,
 /// with the line for the full bar ticked or not.
-fn menu(full: bool) -> [Entry<'static>; 10] {
+fn menu(full: bool) -> [Entry<'static>; 11] {
     let line = |words, key, mark, off| Entry::Line { words, key, mark, off };
     let mark = if full { Mark::Tick } else { Mark::None };
     [
@@ -59,6 +59,7 @@ fn menu(full: bool) -> [Entry<'static>; 10] {
         line("Minimize", "", Mark::None, false),
         line("Maximize", "", Mark::None, false),
         line("Keep Above", "", Mark::None, false),
+        line("Take a picture of this window", "", Mark::None, false),
         Entry::Gap,
         line("Full title bar for this app", "", mark, false),
         Entry::Gap,
@@ -351,7 +352,7 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.tap(KEY_UP);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
+    world.shows_panel(MENU_WIDTH, &menu(false), Some(8), under_bar);
     world.tap(KEY_ENTER);
     world.settle();
     // Chosen, the program is told the bar is windowd's whole, and

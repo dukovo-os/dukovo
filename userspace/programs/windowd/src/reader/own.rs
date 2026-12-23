@@ -141,12 +141,21 @@ impl Own {
         own
     }
 
-    /// And the mark `status` of the clients that act, if one does, of which
-    /// `consents` knows.
-    pub fn with_clients(mut self, consents: &Consents, status: Option<&Status>) -> Own {
-        let Some(status) = status else { return self };
+    /// And the clients that act, of which `consents` knows, unless the
+    /// session is `locked`; and windowd's own mark of them, `status`, where
+    /// one shows.
+    pub fn with_clients(
+        mut self,
+        consents: &Consents,
+        status: Option<&Status>,
+        locked: bool,
+    ) -> Own {
+        if locked {
+            return self;
+        }
         let clients = consents.acting.clients();
         self.acting = clients.map(|client| (client.number, client.name.to_owned())).collect();
+        let Some(status) = status else { return self };
         let names: Vec<&str> = self.acting.iter().map(|(_, name)| name.as_str()).collect();
         let name = format!("{HEADING}: {}", names.join(", "));
         self.on_desktop(Node {
@@ -406,6 +415,7 @@ mod tests {
         let mut banners = Banners::default();
         banners.on(&dress, screen());
         let notice = Notice {
+            id: None,
             from: "backup".to_owned(),
             title: "Backup done".to_owned(),
             body: "12 files\nNo errors".to_owned(),

@@ -194,16 +194,17 @@ impl WindowHost {
         }
     }
 
-    /// Whether the screen reader hears what the window says: it reads the
-    /// window with the keyboard, which a panel may not be.
-    fn is_heard(&self) -> bool {
+    /// Whether the keys that are pressed may go to the window: a panel may
+    /// show without the keyboard, and has it only when it was given it.
+    pub(super) fn may_have_keyboard(&self) -> bool {
         self.panel.is_none() || self.surfaces.has_keyboard()
     }
 
     /// Has the screen reader say `words`, which the app announced in the
     /// window.
     pub(super) fn say_for_app<P: Platform>(&mut self, app: &mut Common<P>, words: String) {
-        if self.is_heard() {
+        // The screen reader reads the window with the keyboard.
+        if self.may_have_keyboard() {
             self.tree.say(words, Politeness::Polite);
             return;
         }

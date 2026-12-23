@@ -78,6 +78,19 @@ impl Part {
 /// their home folder. It watches the file.
 const WINDOWS: &str = ".config/windowd.json";
 
+/// The seconds that the person, or else the system, has windowd(1) show a
+/// banner for, as `files` say, the system's first.
+#[must_use]
+pub fn banner_seconds(files: &[PathBuf]) -> Option<u32> {
+    let set = |file: &PathBuf| {
+        let text = read(file).ok().flatten()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        let seconds = value.get("notifications")?.get("timeout_seconds")?.as_u64()?;
+        u32::try_from(seconds).ok().filter(|seconds| (1..=3600).contains(seconds))
+    };
+    files.iter().rev().find_map(set)
+}
+
 /// Has the window server at the home folder `home` draw in the `dark`
 /// scheme, or in the light one. It waits for a moment if another program
 /// is writing the file.

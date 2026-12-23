@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use super::asks::{self, Ask, Asks, Install, State, What};
 use super::managed::{Allowed, Managed, Rules};
-use super::{Authd, Files, Notices, Pane, Peer, shown};
+use super::{Authd, Files, Notices, Pane, Peer, Prompting, family, shown};
 use crate::notifyd::{self, Urgency};
 use crate::{elevate, util};
 
@@ -188,7 +188,7 @@ pub(crate) struct InstallShown {
 }
 
 /// Seconds since 1970, now.
-fn wall_now() -> i64 {
+pub(super) fn wall_now() -> i64 {
     i64::try_from(util::now_ns() / 1_000_000_000).unwrap_or(i64::MAX)
 }
 
@@ -460,6 +460,15 @@ fn ask_words(what: &What) -> String {
     }
 }
 
+/// What a manager is told beside [`ask_words`]: what a yes gives.
+fn ask_about(what: &What) -> &'static str {
+    match what {
+        What::Install { .. } => "It can then be installed on this computer.",
+        What::Time { .. } => "Today, on this computer.",
+        What::AiActions { .. } => "It can then use apps in their name.",
+    }
+}
+
 /// The end of the more time `minutes` gives from `now`: past the end of
 /// the hours `now` is in, if it is in them.
 fn more_until(rules: &Rules, minutes: u32, now: i64, zone: &TimeZone) -> i64 {
@@ -503,7 +512,7 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     };
     let wall = wall_now();
     asks.tidy(wall);
-    let words = ask_words(&what);
+    let (words, about) = (ask_words(&what), ask_about(&what));
     // Asked again, it is the ask that waits, which its managers were told
     // of: they are not told again.
     let again = asks.waiting_for(user.uid, &what);
@@ -522,11 +531,8 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     let managers = names(files, &rules.managers);
     let text = format!("{name} asks {words}: user answer {id} yes, or no (ask {id})");
     add_notices(&managers, &text);
-    notify(
-        rules.managers.clone(),
-        format!("{name} asks {words}"),
-        format!("Answer with user answer {id} yes, or no."),
-    );
+    let asks = format!("{name} asks {words}");
+    family::send(family::ask_notice(id, rules.managers.clone(), &asks, about));
     Answer::Done(format!("{}{id}", request::ASKED))
 }
 
@@ -839,6 +845,13 @@ impl Authd {
             return refused(format!("ask {id} is of an account that is not managed now"));
         };
         if let Err(answer) = self.manager_password(files, password, ask, peer, now) {
+            // A press on a notification has no program behind it that the
+            // secure screen could name.
+            if peer.process == family::NO_PROCESS
+                && let Some(Prompting::Password { behind, .. }) = &mut self.prompting
+            {
+                behind.app = family::APP.into();
+            }
             return answer;
         }
         let answered = match asks.answer(id, yes, peer.user, wall) {
@@ -879,7 +892,9 @@ impl Authd {
             _ => "",
         };
         add_notices(&asker, &format!("{by} said {word} to your ask {words}{then}."));
-        notify(vec![account], format!("{by} said {word}"), format!("To the ask {words}{then}."));
+        let (title, body) = (format!("{by} said {word}"), format!("To the ask {words}{then}."));
+        family::send(family::notice(vec![account], title, body));
+        self.family.look_again();
         (Answer::Done(format!("said {word} to ask {id}")), now)
     }
 
@@ -898,6 +913,7 @@ impl Authd {
             }
         }
         self.times.changed = true;
+        self.family.look_again();
     }
 
     /// Lapses the waiting asks of `number`, which is no longer managed.
@@ -909,6 +925,7 @@ impl Authd {
             eprintln!("authd: {why}");
         }
         self.times.changed = true;
+        self.family.look_again();
     }
 
     /// Freezes, thaws and tells the managed people with a session whose
@@ -1063,7 +1080,7 @@ fn not_told(rules: Option<&Rules>, changes: bool, peer: Peer) -> Option<&'static
 }
 
 /// Whether `peer` answers an ask of an account whose rules are `rules`.
-fn may_answer(rules: Option<&Rules>, peer: Peer) -> bool {
+pub(super) fn may_answer(rules: Option<&Rules>, peer: Peer) -> bool {
     peer.is_root() || rules.is_some_and(|rules| rules.managers.contains(&peer.user))
 }
 

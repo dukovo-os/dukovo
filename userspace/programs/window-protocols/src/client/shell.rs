@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202): its panels, the list
-//! of the windows, the keys that are the desktop's own, the pictures
-//! behind the windows, and starting apps.
+//! of the windows, the keys that are the desktop's own, the notification
+//! area, the pictures behind the windows, and starting apps.
 //!
 //! What the window server says is kept as it comes, wherever the
 //! connection is read, for the program to take after each read. The
@@ -19,8 +19,9 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 use crate::shell::{
-    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, NAME_MOST, SAID_MOST,
-    ScreenId, TITLE_MOST, WINDOWS_MOST, keys, manager, session, state, surface, window, windows,
+    Backdrop, Belongs, DESTROY, FOLDER_MOST, How, ID_MOST, Key, Keyboard, Layer, MANAGER,
+    NAME_MOST, SAID_MOST, ScreenId, Shot, TITLE_MOST, WINDOWS_MOST, area, keys, manager, session,
+    state, surface, window, windows,
 };
 
 /// An argument of a request.
@@ -233,6 +234,19 @@ impl Shell {
         Ok(Keys { backend: self.backend.clone(), object, heard })
     }
 
+    /// Asks for the notification area. One such object lives at a time.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn area(&self) -> Result<Area, NotSent> {
+        let heard = Arc::new(Heard::default());
+        let args = [Argument::NewId(ObjectId::null())];
+        let makes = Some(Arc::new(AreaData(heard.clone())) as Arc<dyn ObjectData>);
+        let object = request(&self.backend, &self.object, manager::GET_AREA, args, makes, None)?;
+        Ok(Area { backend: self.backend.clone(), object, heard })
+    }
+
     /// Gives the picture behind the windows on `desktop` of the screen
     /// `output`, or on [`EVERY_DESKTOP`](crate::shell::EVERY_DESKTOP) of
     /// it, which comes over `fade_ms` milliseconds.
@@ -260,28 +274,32 @@ impl Shell {
     }
 
     /// Has the launcher `launcher` started, or its task `task`, which is
-    /// empty for none, for the input event of `serial`. The answer in
+    /// empty for none, for the input event of `serial`. A program of the
+    /// system's starts in `folder`, if that is not empty. The answer in
     /// [`Shell::told`] carries `token`.
     ///
     /// # Errors
     ///
-    /// [`NotSent::TooLong`] when an ID is over [`ID_MOST`] bytes, and
-    /// [`NotSent::Gone`] when the connection is gone.
+    /// [`NotSent::TooLong`] when an ID is over [`ID_MOST`] bytes or the
+    /// folder over [`FOLDER_MOST`], and [`NotSent::Gone`] when the
+    /// connection is gone.
     pub fn launch(
         &self,
         token: u32,
         launcher: &str,
         task: &str,
+        folder: &str,
         how: How,
         serial: u32,
     ) -> Result<(), NotSent> {
-        if launcher.len().max(task.len()) > ID_MOST {
+        if launcher.len().max(task.len()) > ID_MOST || folder.len() > FOLDER_MOST {
             return Err(NotSent::TooLong);
         }
         let args = [
             Argument::Uint(token),
             text(launcher),
             text(task),
+            text(folder),
             Argument::Uint(how as u32),
             Argument::Uint(serial),
         ];
@@ -308,6 +326,15 @@ impl Shell {
         let mut words = words.replace(char::is_control, " ");
         words.truncate(words.floor_char_boundary(SAID_MOST));
         self.send(manager::SAY, [text(&words)])
+    }
+
+    /// Has a picture of the screen taken, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn take_picture(&self, of: Shot, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::TAKE_PICTURE, [Argument::Uint(of as u32), Argument::Uint(serial)])
     }
 }
 
@@ -459,6 +486,110 @@ impl SurfaceAcks {
 }
 
 impl Drop for Surface {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = self.send(DESTROY, []);
+    }
+}
+
+/// What the window server told of the notification area.
+#[derive(Debug)]
+pub enum AreaTold {
+    /// A connection to notifyd(8) that speaks for the account.
+    Notifications(OwnedFd),
+    /// There is none for now.
+    NoNotifications,
+    /// These AI clients act for the person, the one that began last first.
+    Acting {
+        /// Their names, as many as the event holds.
+        names: Vec<String>,
+        /// How many more do.
+        more: u32,
+    },
+}
+
+/// What hears an [`Area`]'s events: one of them hands over a descriptor.
+struct AreaData(Arc<Heard<AreaTold>>);
+
+impl ObjectData for AreaData {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let mut args = event.args.into_iter();
+        let told = match (event.opcode, args.next(), args.next()) {
+            (area::NOTIFICATIONS, Some(Argument::Fd(connection)), None) => {
+                AreaTold::Notifications(connection)
+            }
+            (area::NO_NOTIFICATIONS, None, None) => AreaTold::NoNotifications,
+            (area::ACTING, Some(Argument::Str(Some(names))), Some(Argument::Uint(more))) => {
+                AreaTold::Acting { names: string(&names).lines().map(Into::into).collect(), more }
+            }
+            _ => return None,
+        };
+        locked(&self.0.0).push(told);
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// The notification area. Dropping it has the window server show the
+/// notifications and the AI clients' mark again.
+#[derive(Debug)]
+pub struct Area {
+    backend: Backend,
+    object: ObjectId,
+    heard: Arc<Heard<AreaTold>>,
+}
+
+impl Area {
+    /// What the window server told since this was last asked, in its order.
+    pub fn told(&self) -> Vec<AreaTold> {
+        self.heard.take()
+    }
+
+    /// Asks for a connection to notifyd(8), which [`Area::told`] has once it
+    /// comes.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn get_notifications(&self) -> Result<(), NotSent> {
+        self.send(area::GET_NOTIFICATIONS, [])
+    }
+
+    /// Says that the AI clients' mark shows on the shell surfaces of the name
+    /// `name`, or on none when it is empty.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the name is over [`NAME_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn set_mark(&self, name: &str) -> Result<(), NotSent> {
+        if name.len() > NAME_MOST {
+            return Err(NotSent::TooLong);
+        }
+        self.send(area::SET_MARK, [text(name)])
+    }
+
+    /// Opens the list of what the AI clients do, for the input event of
+    /// `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn show_clients(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(area::SHOW_CLIENTS, [Argument::Uint(serial)])
+    }
+
+    fn send<const N: usize>(&self, opcode: u16, args: [Arg; N]) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+}
+
+impl Drop for Area {
     fn drop(&mut self) {
         // A connection that is gone took the object with it.
         let _ = self.send(DESTROY, []);
@@ -979,8 +1110,10 @@ mod tests {
         let object = ObjectId::null();
         let shell = Shell { backend, object: object.clone(), heard: Arc::default() };
         let long = "x".repeat(ID_MOST + 1);
-        assert_eq!(shell.launch(1, &long, "", How::Person, 1), Err(NotSent::TooLong));
-        assert_eq!(shell.launch(1, "help", &long, How::Person, 1), Err(NotSent::TooLong));
+        assert_eq!(shell.launch(1, &long, "", "", How::Person, 1), Err(NotSent::TooLong));
+        assert_eq!(shell.launch(1, "help", &long, "", How::Person, 1), Err(NotSent::TooLong));
+        let deep = "/x".repeat(FOLDER_MOST / 2 + 1);
+        assert_eq!(shell.launch(1, "help", "", &deep, How::Person, 1), Err(NotSent::TooLong));
         let named = shell.surface(&object, &object, Layer::Panel, &"x".repeat(NAME_MOST + 1));
         assert_eq!(named.err(), Some(NotSent::TooLong));
         assert_eq!(shell.pong(1), Err(NotSent::Gone));

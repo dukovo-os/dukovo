@@ -26,6 +26,7 @@ use smithay::backend::renderer::pixman::{PixmanError, PixmanFrame, PixmanRendere
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
+use window_frame::canvas::PIXEL;
 use window_frame::{Canvas, Rect, Zoom};
 
 /// Where what was drawn for the pixels of a screen at one zoom lies on
@@ -110,6 +111,16 @@ impl Picture {
         picture
     }
 
+    /// The picture of a whole screen of `size` pixels at `zoom`: `bytes`
+    /// has each blue, green, red and a last byte that says it covers all.
+    pub fn of_screen(zoom: Zoom, size: (i32, i32), bytes: &[u8]) -> Picture {
+        let rect = Rect::new(0, 0, size.0, size.1);
+        let format = Fourcc::Argb8888;
+        let buffer =
+            MemoryRenderBuffer::from_slice(bytes, format, size, 1, Transform::Normal, None);
+        Picture { rect, zoom, opaque: vec![rect], buffer }
+    }
+
     /// Draws the picture anew: `draw` draws in `rect`, for a screen at
     /// `zoom`. What the picture held is gone.
     pub fn draw(&mut self, zoom: Zoom, rect: Rect, draw: impl FnOnce(&mut Canvas<'_>)) {
@@ -143,6 +154,25 @@ impl Picture {
             let whole = right > left && bottom > top;
             whole.then(|| Rectangle::new((left, top).into(), (right - left, bottom - top).into()))
         })
+    }
+
+    /// The pixels of `part` of the picture, a row after another from the
+    /// top, each blue, green, red and how much it covers: `part` is in the
+    /// pixels the picture was drawn for, and whole in it.
+    pub fn part(&self, part: Rect) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(Canvas::bytes_of(&part));
+        let (from, row) = (part.x - self.rect.x, self.rect.w as usize * PIXEL);
+        // A clone is of the same pixels.
+        let mut buffer = self.buffer.clone();
+        let read = buffer.render().draw(|pixels| {
+            for y in part.y..part.bottom() {
+                let at = (y - self.rect.y) as usize * row + from as usize * PIXEL;
+                bytes.extend_from_slice(&pixels[at..at + part.w as usize * PIXEL]);
+            }
+            Ok::<_, Infallible>(Vec::new())
+        });
+        let Ok(()) = read;
+        bytes
     }
 
     /// Where the pixels lie from the corner of what they are a picture

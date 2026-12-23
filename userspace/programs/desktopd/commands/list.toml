@@ -1,0 +1,6 @@
+format = 1
+prefix = "list"
+uses = ["quick"]
+
+[commands.open]
+description = "Open a terminal."

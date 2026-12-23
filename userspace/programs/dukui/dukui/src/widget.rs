@@ -233,6 +233,13 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// Whether it hears the pointer over it and the keyboard in it also
+    /// where a widget within it takes the event
+    /// (`dukui::widget::Widget::overhears`).
+    fn overhears(&self) -> bool {
+        false
+    }
+
     /// The motions it runs over and over on the render thread, without
     /// the UI thread's help: a busy bar's sweep, a ring's turn, a
     /// placeholder's pulse. Each is drawn at its start in `paint`, which is

@@ -298,6 +298,8 @@ pub enum Act {
     },
     /// The pinching fingers lifted.
     PinchEnd,
+    /// Four fingers tapped.
+    FourTap,
     /// A swipe of `fingers` fingers `toward` a side is at `phase`.
     Swipe {
         /// Three or four.

@@ -554,15 +554,18 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator* _name_ [_task_]
+*screen-program* _N_ *person*|*administrator* _name_ [_task_ [_folder_]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
 	asker names a launcher and never a command. One that runs in a
 	terminal is started in one. As *administrator* the command runs through
-	*elevate*(8), which has the secure screen ask for a password. The
-	answer is *ok* and the process number, with the word *terminal* after
-	the number of a terminal, and the start is in the audit log. Refused
+	*elevate*(8), which has the secure screen ask for a password. It
+	starts in _folder_, an absolute path of at most 1024 bytes, which is
+	entered with the person's own rights, and in their home folder without
+	one or where they may not enter it. The answer is *ok* and the process
+	number, with the word *terminal* after the number of a terminal, and
+	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask.
 
@@ -573,6 +576,14 @@ closes the connection, but for a session (below):
 	the person, and a connection to *bundled*(8) that authd opened for
 	them. authd makes both anew for each start. Refused for a session
 	that is not ready or is ending. Only *sessiond* may ask.
+
+*screen-notifications* _N_
+	A connection to *notifyd*(8) for the desktop of session _N_: the
+	answer *ok* comes with one descriptor, on which authd has said, as
+	root, which account and session it speaks for. The desktop needs no
+	right of its own to show and answer the person's notifications.
+	Refused as *screen-ai-service* is, and while notifyd does not run.
+	Only *sessiond* may ask.
 
 *run-app* _id_ _display_
 	Runs the app _id_ for the person who asks, or the guest, with four
@@ -630,6 +641,11 @@ closes the connection, but for a session (below):
 	(1 to 240), made at the time-up
 	lock of their screen session with their own password, as *ask-time*
 	does from them (ADR 1111). Only *sessiond* may ask.
+	Each ask reaches the managers as a notification from "Family". A
+	press of its *Allow*, which *notifyd*(8) tells authd of, is the
+	manager's own *answer-ask* with *yes*, from the session they pressed
+	in, where the secure screen asks for their password for that ask
+	alone.
 
 *end-screen-session* _N_ *asked*|*forced*
 	Ends session _N_: with *asked* its processes are hung up, with
@@ -1262,8 +1278,9 @@ the guest's sign-in meanwhile (SES-103), telling *sessiond*
   goes on answering;
 . it drops the keyring and the notices for the guest, removes the
   number's sign-in records (the machine's own keep their lines) and its
-  grants file, has *bundled*(8) forget its grants (*forget-person*), and
-  removes the number's shared memory objects in _/devices/shm_;
+  grants file, has *bundled*(8) forget its grants (*forget-person*) and
+  *notifyd*(8) its notifications, and removes the number's shared memory
+  objects in _/devices/shm_;
 . it gives the account the next number of the block and a fresh home,
   or, when the guest is turned off, removes the account; and tells
   *sessiond* *guest-ready*.

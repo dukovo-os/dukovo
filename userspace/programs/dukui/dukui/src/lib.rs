@@ -199,7 +199,9 @@ pub use layout::{Adaptive, Pane, Room, Split, adaptive, col, pane, responsive, r
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
 pub use network::{Connectivity, Network};
-pub use notification::{LockScreen, Notification, NotificationKey, NotifyAt, Recurrence, Urgency};
+pub use notification::{
+    LockScreen, Notification, NotificationEvent, NotificationKey, NotifyAt, Recurrence, Urgency,
+};
 pub use number::{
     Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError,
 };

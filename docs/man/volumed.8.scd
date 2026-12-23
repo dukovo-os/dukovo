@@ -110,6 +110,21 @@ volumed: cd0 has no disc in it now
 volumed: the eject button of cd0 was pressed, but /volumes/HOLIDAY_2026 cannot be unmounted: Device or resource busy; the disc stays in
 ```
 
+For the desktop (ADR 1209) volumed keeps the list of the volumes a person
+can pull out, those on USB disks, memory cards and optical discs, in
+_/system/live/disk/volumes.json_, and tells of them in notifications
+(*notifyd*(8)) that go by the name *USB*. One that comes after volumed
+started is announced as _NAME_ *is ready*, with the room free on it and
+the buttons *Open* and *Eject*. One that cannot be read is announced
+with why. The notification goes when the volume does. Those there at the
+start are not announced.
+
+_NAME_ *was pulled out too soon* says that what was being written may be
+lost. It comes when a disk goes while a program has a file of a volume
+of it open to write. volumed sees the open files of root's programs
+alone, as its view holds no right to pass the owners and modes of files,
+so a disk pulled while a person's program writes to it is not told of.
+
 volumed takes the disks there are when it starts as done: Spark has
 mounted them. It looks at _/kernel/block_ (*radix-sysfs*(5)) every
 second for disks and partitions that come or go, and writes a line of
@@ -127,7 +142,8 @@ partition by its filesystem's UUID and label, and its GPT entry's GUID
 and name (ADR 0303; *radix-files*(7)): at its start, and whenever disks
 and partitions come or go.
 
-Its service file gives it the disks, *files.disks = "read-write"*, which
+Its service file also gives it _/processes_ and _/system/live/notify_,
+for the desktop's list and notifications, and the disks, *files.disks = "read-write"*, which
 are every disk and partition at _/devices_ as they come and go and
 nothing else of it (ADR 0473), _/system/live/disk_, where those links
 are, and _/volumes_, and nothing else of the tree (*service.toml*(5)). Spark hands it _/volumes_ as descriptor 3

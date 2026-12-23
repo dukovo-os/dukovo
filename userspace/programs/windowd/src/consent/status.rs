@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The mark that shows in a corner of the first screen while an AI
-//! client acts for the person, and what its list says (ADR 1049).
+//! The mark that shows in a corner of a screen while an AI client acts for
+//! the person, and what its list says (ADR 1049): of each screen on which
+//! desktopd's own mark is not seen, or of the first while desktopd has none
+//! ([`crate::shell_protocol::area`]).
 //!
 //! It is in front of every window and every banner, a full-screen
 //! window's too, so that no program hides it: only a card is in front of
@@ -47,8 +49,8 @@ pub struct Status {
 impl Status {
     /// The mark that names `name` and says that `more` act beside it, in the
     /// bottom left corner of the area of the desktop `on` has, with its
-    /// zoom, if `left`, and else in its bottom right corner: the first
-    /// screen's, or the part of it the magnifier shows. It takes a third of
+    /// zoom, if `left`, and else in its bottom right corner: a screen's, or
+    /// that of the part of it the magnifier shows. It takes a third of
     /// that width at the most, or what its sign needs.
     pub fn new(dress: &Dress, (name, more): (String, usize), left: bool, on: On) -> Status {
         let (screen, zoom) = on;

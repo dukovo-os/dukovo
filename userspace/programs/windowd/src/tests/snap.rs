@@ -638,6 +638,7 @@ fn the_window_menu_restores_a_snapped_window_and_maximizes_it() {
         line("Minimize", "", false),
         line("Maximize", "", false),
         line("Keep Above", "", false),
+        line("Take a picture of this window", "", false),
         Entry::Gap,
         line("Close", "Alt+F4", false),
     ];

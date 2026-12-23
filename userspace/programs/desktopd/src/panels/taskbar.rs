@@ -9,6 +9,8 @@
 
 mod area;
 
+use area::{NAMED_FOR, SignAct};
+
 use std::iter;
 
 use dukui::prelude::*;
@@ -19,12 +21,16 @@ use dukui::shell::{
 use dukui::{Attributes, Commands};
 
 use super::super_menu::{self, At};
-use super::{BAR, Dragged, acts, app_icon, drags, lines, notice, own_picture, takes};
+use super::{
+    BAR, Dragged, acts, app_icon, banners, center, drags, lines, lists, notice, own_picture, takes,
+};
 use crate::desk::{Desk, DeskCommand, Said};
 use crate::icons::Side;
 use crate::look::{AppFace, Face, Ground, ground, plate};
 use crate::menus::{self, Line};
+use crate::notes::Notes;
 use crate::pictures::Own;
+use crate::quick::{Quick, QuickCommand, mode_name};
 use crate::taskbar::{self, Button, From, Key, Press, SIZE, Who};
 
 /// How wide the Super button's place is.
@@ -61,10 +67,24 @@ pub(super) enum TaskbarCommand {
     Desktop,
     /// The window server told something.
     Told(ShellEvent),
+    /// The clock, the bell or a sign that opens the center was pressed.
+    Center,
     /// The minute changed.
     Minute(DateTime),
     /// The desktop's state changed.
     Look,
+    /// The sign of the volumes was pressed.
+    Volumes,
+    /// The wheel over the sound's sign.
+    Step(i8),
+    /// A line of a sign's menu was chosen.
+    Sign(SignAct),
+    /// A line that only says how something is.
+    Nothing(Text),
+    /// The AI clients' mark was pressed.
+    Clients,
+    /// The newest AI client's name has shown long enough.
+    Named,
 }
 
 impl Commands for TaskbarCommand {
@@ -78,8 +98,15 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Act(_) => "taskbar.act",
             TaskbarCommand::Desktop => "taskbar.desktop",
             TaskbarCommand::Told(_) => "taskbar.told",
+            TaskbarCommand::Center => "taskbar.center",
             TaskbarCommand::Minute(_) => "taskbar.minute",
             TaskbarCommand::Look => "taskbar.look",
+            TaskbarCommand::Volumes => "taskbar.volumes",
+            TaskbarCommand::Step(_) => "taskbar.step",
+            TaskbarCommand::Sign(_) => "taskbar.sign",
+            TaskbarCommand::Nothing(_) => "taskbar.nothing",
+            TaskbarCommand::Clients => "taskbar.clients",
+            TaskbarCommand::Named => "taskbar.named",
         }
     }
 
@@ -94,6 +121,13 @@ impl Commands for TaskbarCommand {
         match self {
             TaskbarCommand::Listed(_, name) => Some(name.clone()),
             TaskbarCommand::Act(line) => lines::message(line),
+            TaskbarCommand::Nothing(said) => Some(said.clone()),
+            TaskbarCommand::Sign(act) => Some(match act {
+                SignAct::Mute => t!("mute"),
+                SignAct::Output(_, label) => Text::data(label),
+                SignAct::Mode(mode) => mode_name(*mode),
+                SignAct::Settings => t!("settings"),
+            }),
             _ => None,
         }
     }
@@ -116,11 +150,39 @@ pub(super) struct Taskbar {
     now: DateTime,
     /// What the notice over it says, while one is there.
     said: Option<Said>,
+    quick: Shared<Quick>,
+    /// The list of the volumes, while it is open.
+    listed: Option<WindowId>,
+    acting: Acting,
+    notes: Shared<Notes>,
+    /// The banners' panel, if this is the main screen's and it opened one.
+    banners: Option<WindowId>,
+}
+
+/// The AI clients that act for the person.
+#[derive(Default)]
+struct Acting {
+    names: Vec<String>,
+    more: u32,
+    /// Whether the newest name still shows.
+    named: bool,
+    /// Until when it does.
+    until: Option<DateTime>,
 }
 
 /// The taskbar on `screen`.
 pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
-    let bar = Taskbar { desk: Shared::of_app(), screen, now: system::now(), said: None };
+    let bar = Taskbar {
+        desk: Shared::of_app(),
+        screen,
+        now: system::now(),
+        said: None,
+        quick: Shared::of_app(),
+        listed: None,
+        acting: Acting::default(),
+        notes: Shared::of_app(),
+        banners: None,
+    };
     Window::new(bar).panel(Panel {
         screen,
         layer: Layer::Panel,
@@ -288,6 +350,7 @@ impl Taskbar {
         }
         match key.kind {
             ShellKeyKind::Menu => self.open_or_close(cx),
+            ShellKeyKind::Center => self.center(cx),
             ShellKeyKind::OrbMenu => {
                 cx.take_keyboard();
                 cx.show_menu(Part::Orb);
@@ -312,6 +375,11 @@ impl Taskbar {
         }
     }
 
+    /// Opens the center on this screen, or closes it.
+    fn center(&self, cx: &mut Cx<Taskbar>) {
+        center::toggle(self.screen, &self.notes, &self.quick, &self.desk, cx);
+    }
+
     /// Shows what the desk has to say, if this is the main screen's.
     fn say(&mut self, cx: &mut Cx<Taskbar>) {
         let (said, main) = {
@@ -324,6 +392,15 @@ impl Taskbar {
         self.said.clone_from(&said);
         if let Some(said) = said {
             notice::open(said, self.screen, &self.desk, cx);
+        }
+    }
+
+    /// Opens the banners, if this is the main screen's and some show.
+    fn show_banners(&mut self, cx: &mut Cx<Taskbar>) {
+        let main = self.desk.get().main_screen() == Some(self.screen);
+        let shows = !self.notes.get().banners().is_empty();
+        if main && shows && !self.banners.is_some_and(system::window_is_open) {
+            self.banners = Some(banners::open(self.screen, &self.notes, &self.desk, cx));
         }
     }
 
@@ -392,14 +469,45 @@ impl Component for Taskbar {
             }
             TaskbarCommand::Desktop => cx.ask_shell(ShellRequest::Clear),
             TaskbarCommand::Told(ShellEvent::Key(key)) => self.told(key, cx),
+            TaskbarCommand::Told(ShellEvent::Acting { names, more }) => {
+                if names.first() != self.acting.names.first() {
+                    self.acting.named = !names.is_empty();
+                    self.acting.until = Some(cx.now().plus(NAMED_FOR));
+                }
+                (self.acting.names, self.acting.more) = (names, more);
+            }
             TaskbarCommand::Told(_) => {}
+            TaskbarCommand::Named => (self.acting.named, self.acting.until) = (false, None),
+            TaskbarCommand::Center => self.center(cx),
+            TaskbarCommand::Volumes => {
+                self.listed = Some(lists::volumes(screen, &self.quick, &self.desk, cx));
+            }
+            TaskbarCommand::Step(by) => {
+                cx.send(&self.quick, QuickCommand::Step(by));
+            }
+            TaskbarCommand::Sign(SignAct::Mute) => {
+                cx.send(&self.quick, QuickCommand::Mute);
+            }
+            TaskbarCommand::Sign(SignAct::Output(name, _)) => {
+                cx.send(&self.quick, QuickCommand::Output(name));
+            }
+            TaskbarCommand::Sign(SignAct::Mode(mode)) => {
+                cx.send(&self.quick, QuickCommand::Mode(mode));
+            }
+            TaskbarCommand::Sign(SignAct::Settings) => self.center(cx),
+            TaskbarCommand::Nothing(_) => {}
+            TaskbarCommand::Clients => cx.ask_shell(ShellRequest::ShowClients),
             TaskbarCommand::Minute(now) => self.now = now,
-            TaskbarCommand::Look => self.say(cx),
+            TaskbarCommand::Look => {
+                self.say(cx);
+                self.show_banners(cx);
+            }
         }
     }
 
     fn start(&self, cx: &mut Cx<Taskbar>) {
         cx.run_next(TaskbarCommand::Look);
+        cx.ask_shell(ShellRequest::Mark(Some("taskbar")));
     }
 
     fn subscriptions(&self) -> Subscriptions<TaskbarCommand> {
@@ -407,6 +515,8 @@ impl Component for Taskbar {
             shell::events(TaskbarCommand::Told),
             every(Duration::from_secs(60), TaskbarCommand::Minute),
             changes(&self.desk, TaskbarCommand::Look),
+            self.acting.until.map(|until| at(until, |_| TaskbarCommand::Named)),
+            changes(&self.notes, TaskbarCommand::Look),
         ]
     }
 }

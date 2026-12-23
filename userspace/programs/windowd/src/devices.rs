@@ -301,6 +301,7 @@ impl Pad {
                 Act::PinchBegin => desktop.pinch_began(time_ns),
                 Act::Zoom { steps } => desktop.zoomed(time_ns, steps),
                 Act::PinchEnd => desktop.pinch_ended(time_ns),
+                Act::FourTap => desktop.four_tapped(time_ns),
                 Act::Swipe { fingers, toward, phase } => {
                     desktop.swiped(time_ns, fingers, toward, phase);
                 }

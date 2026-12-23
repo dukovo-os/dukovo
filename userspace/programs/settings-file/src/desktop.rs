@@ -51,6 +51,17 @@ const SCREEN_MOST: usize = 128;
 /// kernel's limit.
 const PATH_MOST: usize = 4096;
 
+/// The tiles of the quick settings, in the order they have as built.
+pub const TILES: [&str; 6] =
+    ["do-not-disturb", "night-light", "dark-theme", "accessibility", "power-mode", "network"];
+
+/// How many names `center.tiles` holds: those there are, and as many again
+/// and more that a later version's file may have.
+pub const TILES_MOST: usize = 32;
+
+/// How many bytes the name of a tile has at the most: a few words.
+const TILE_MOST: usize = 64;
+
 /// Whose file is laid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whose {
@@ -172,6 +183,21 @@ pub struct Wallpaper {
     pub screens: BTreeMap<String, ScreenWallpaper>,
 }
 
+/// `center`: the panel beside the screen's edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Center {
+    /// The tiles of the quick settings that show, in order, by their
+    /// names. A name that is no tile's stays in the file.
+    pub tiles: Vec<String>,
+}
+
+/// `clock`: the time and the month.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    /// Whether the month says the number of each week.
+    pub week_numbers: bool,
+}
+
 /// What desktop.json sets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Desktop {
@@ -184,6 +210,10 @@ pub struct Desktop {
     pub super_menu: SuperMenu,
     /// What is behind the windows.
     pub wallpaper: Wallpaper,
+    /// The panel beside the screen's edge.
+    pub center: Center,
+    /// The time and the month.
+    pub clock: Clock,
     /// The keys that the person's file does not change, such as
     /// `wallpaper.picture`.
     pub fixed: BTreeSet<String>,
@@ -209,6 +239,8 @@ impl Default for Desktop {
                 match_theme: true,
                 screens: BTreeMap::new(),
             },
+            center: Center { tiles: TILES.map(str::to_owned).to_vec() },
+            clock: Clock::default(),
             fixed: BTreeSet::new(),
         }
     }
@@ -254,6 +286,12 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("wallpaper.screens", |set, file, key, value| {
         file.wallpapers(key, value, &mut set.wallpaper.screens);
+    }),
+    ("center.tiles", |set, file, key, value| {
+        put(&mut set.center.tiles, file.tiles(key, value));
+    }),
+    ("clock.week_numbers", |set, file, key, value| {
+        put(&mut set.clock.week_numbers, file.flag(key, value));
     }),
 ];
 
@@ -335,6 +373,35 @@ impl Reading<'_> {
             pins.push(id.to_owned());
         }
         Some(pins)
+    }
+
+    /// `value`, which is to be a list of tiles' names. One that is in it
+    /// twice shows once.
+    fn tiles(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
+        let Some(list) = value.as_array() else {
+            self.complain(key, format_args!("is {value}, not a list of tiles"));
+            return None;
+        };
+        let plain = |name: &str| {
+            let fits = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
+            !name.is_empty() && name.len() <= TILE_MOST && name.bytes().all(fits)
+        };
+        let mut tiles: Vec<String> = Vec::new();
+        for entry in list {
+            let Some(name) = entry.as_str().filter(|name| plain(name)) else {
+                self.complain(key, format_args!("has {entry}, not a tile such as \"network\""));
+                continue;
+            };
+            if tiles.iter().any(|tile| tile == name) {
+                continue;
+            }
+            if tiles.len() == TILES_MOST {
+                self.complain(key, format_args!("has more than {TILES_MOST} tiles"));
+                break;
+            }
+            tiles.push(name.to_owned());
+        }
+        Some(tiles)
     }
 
     /// `value`, which is to be a screen's key.
@@ -638,6 +705,21 @@ mod tests {
         for wrong in ["", "a b", "a/", "/b", "a/b/c", "a\nb", &"a".repeat(LAUNCHER_MOST + 1)] {
             assert!(!names_a_launcher(wrong), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn the_tiles_keep_names_that_are_not_known_and_the_week_numbers_are_off() {
+        let built = Desktop::default();
+        assert_eq!(built.center.tiles, TILES);
+        assert!(!built.clock.week_numbers);
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"center": {"tiles": ["network", "later-one", "network", "No", 3]},
+                "clock": {"week_numbers": true}}"#,
+        );
+        assert_eq!(desktop.center.tiles, ["network", "later-one"]);
+        assert!(desktop.clock.week_numbers);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
     }
 
     #[test]

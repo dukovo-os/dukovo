@@ -3,7 +3,8 @@
 
 //! The desktop's side of the window server (`dukovo_shell_v1`, ADR 1202),
 //! on the one connection that is offered it: its panels, the screens, the
-//! windows, the keys that are its own, and what it asks for.
+//! windows, the keys that are its own, the notification area, and what it
+//! asks for.
 //!
 //! The screens are told of only here: an app has no use for them yet, and
 //! binds none. Every length is in points.
@@ -20,21 +21,22 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::AsFd;
+use std::path::Path;
 
 use wayland_client::backend::Backend;
 use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
-    Global, NotSent, Shell, ShellKeys, ShellSurface, ShellTold, ShellWindows, SurfaceTold,
-    Wallpaper,
+    Global, NotSent, Shell, ShellArea, ShellAreaTold, ShellKeys, ShellSurface, ShellTold,
+    ShellWindows, SurfaceTold, Wallpaper,
 };
 
 use super::Told;
 use super::access::not_sent;
 use super::window::refused;
 use crate::shell::{
-    Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellKey, ShellRequest, check_place,
+    Handed, Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellKey, ShellRequest, check_place,
 };
 use crate::{Claim, Event, PlatformError, PointerEvent, PointerKind, Size, WindowId, WindowState};
 
@@ -58,6 +60,7 @@ pub(super) struct Desk {
     shell: Shell,
     windows: ShellWindows,
     keys: ShellKeys,
+    area: ShellArea,
     /// How many batches of the windows were taken as events.
     listed: u64,
     did: Did,
@@ -130,16 +133,17 @@ impl Drop for Output {
 }
 
 impl Desk {
-    /// Binds the desktop's object from `global`, and asks for its windows
-    /// and its keys: from then on the keys are the app's to answer.
+    /// Binds the desktop's object from `global`, and asks for its windows,
+    /// its keys and the notification area: from then on the keys and the
+    /// notifications are the app's to answer and to show.
     pub(super) fn bind(
         backend: &Backend,
         registry: &wl_registry::WlRegistry,
         global: Global,
     ) -> Result<Desk, NotSent> {
         let shell = Shell::bind(backend, &registry.id(), global)?;
-        let (windows, keys) = (shell.windows()?, shell.keys()?);
-        Ok(Desk { shell, windows, keys, listed: 0, did: Did::default() })
+        let (windows, keys, area) = (shell.windows()?, shell.keys()?, shell.area()?);
+        Ok(Desk { shell, windows, keys, area, listed: 0, did: Did::default() })
     }
 }
 
@@ -266,7 +270,7 @@ impl Told {
         request: &ShellRequest,
         by_person: bool,
     ) -> Result<(), PlatformError> {
-        let Desk { shell, windows, .. } = self.desk()?;
+        let Desk { shell, windows, area, .. } = self.desk()?;
         request.check(by_person)?;
         let serial = self.person_serial();
         let asked = match request {
@@ -282,11 +286,16 @@ impl Told {
             ShellRequest::ShowDesktop(screen, desktop) => {
                 windows.show_desktop(&self.output(*screen)?.id(), *desktop, serial)
             }
-            ShellRequest::Launch { token, launcher, task, how } => {
+            ShellRequest::Launch { token, launcher, task, folder, how } => {
                 let task = task.as_deref().unwrap_or_default();
-                shell.launch(*token, launcher, task, *how, serial)
+                let folder = folder.as_deref().and_then(Path::to_str).unwrap_or_default();
+                shell.launch(*token, launcher, task, folder, *how, serial)
             }
             ShellRequest::Say(words) => shell.say(words),
+            ShellRequest::Notifications => area.get_notifications(),
+            ShellRequest::Mark(name) => area.set_mark(name.unwrap_or_default()),
+            ShellRequest::ShowClients => area.show_clients(serial),
+            ShellRequest::TakePicture(of) => shell.take_picture(*of, serial),
             ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
                 let wallpaper = Wallpaper {
                     file: picture.file.as_fd(),
@@ -324,6 +333,16 @@ impl Told {
                 ShellTold::NotLaunched { token, why } => {
                     ShellEvent::Launched { token, refused: Some(why) }
                 }
+            };
+            self.events.push_back(Event::Shell(event));
+        }
+        for told in desk.area.told() {
+            let event = match told {
+                ShellAreaTold::Notifications(connection) => {
+                    ShellEvent::Notifications(Some(Handed::new(connection)))
+                }
+                ShellAreaTold::NoNotifications => ShellEvent::Notifications(None),
+                ShellAreaTold::Acting { names, more } => ShellEvent::Acting { names, more },
             };
             self.events.push_back(Event::Shell(event));
         }

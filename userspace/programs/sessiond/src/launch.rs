@@ -15,16 +15,17 @@ use display::screen_link::Launches;
 use crate::sessions::Number;
 
 /// What asks authd for `launcher`, or its task `task`, in session `number`,
-/// to start as `how` says.
+/// to start as `how` says, in `folder` if one was chosen.
 ///
 /// # Errors
 ///
-/// For an app as the administrator, in words for the person: an app has no
-/// rights but its own.
+/// For an app as the administrator or in a folder, in words for the person:
+/// an app has no rights but its own, and its sandbox none of the folders.
 pub fn request(
     number: Number,
     launcher: &str,
     task: Option<String>,
+    folder: Option<String>,
     how: Launches,
 ) -> Result<Request, &'static str> {
     let Some((id, launcher)) = launcher.split_once('/') else {
@@ -33,9 +34,13 @@ pub fn request(
             number,
             name: launcher.to_owned(),
             task,
+            folder,
             administrator,
         });
     };
+    if folder.is_some() {
+        return Err("An app does not start in a folder.");
+    }
     let opens = match how {
         Launches::InFront => Opens::InFront,
         Launches::Behind => Opens::Behind,
@@ -61,18 +66,27 @@ mod tests {
 
     #[test]
     fn a_launcher_of_an_app_s_and_one_of_the_system_s_are_asked_for_by_their_own_requests() {
-        let asked = request(40, "org.dukovo.notes@2/main", Some("today".into()), Launches::Behind);
+        let asked =
+            request(40, "org.dukovo.notes@2/main", Some("today".into()), None, Launches::Behind);
         let launched = Launched { launcher: "main".into(), task: Some("today".into()) };
         let id = "org.dukovo.notes@2".to_owned();
         let app =
             Request::ScreenApp { number: 40, id, opens: Opens::Behind, launched: Some(launched) };
         assert_eq!(asked, Ok(app));
         for (how, administrator) in [(Launches::InFront, false), (Launches::Administrator, true)] {
-            let name = "logs".to_owned();
-            let program = Request::ScreenProgram { number: 40, name, task: None, administrator };
-            assert_eq!(request(40, "logs", None, how), Ok(program));
+            let (name, folder) = ("logs".to_owned(), Some("/volumes/stick".to_owned()));
+            let program = Request::ScreenProgram {
+                number: 40,
+                name,
+                task: None,
+                folder: folder.clone(),
+                administrator,
+            };
+            assert_eq!(request(40, "logs", None, folder, how), Ok(program));
         }
-        assert!(request(40, "org.dukovo.notes/main", None, Launches::Administrator).is_err());
+        let app = "org.dukovo.notes/main";
+        assert!(request(40, app, None, None, Launches::Administrator).is_err());
+        assert!(request(40, app, None, Some("/".to_owned()), Launches::InFront).is_err());
     }
 
     #[test]

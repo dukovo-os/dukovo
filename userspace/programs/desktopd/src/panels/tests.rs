@@ -25,7 +25,10 @@ use crate::person::{Person, Places};
 
 mod dialogs;
 mod keys;
+mod lists;
+mod notes;
 mod notice;
+mod quick;
 mod states;
 mod super_menu;
 mod taskbar;

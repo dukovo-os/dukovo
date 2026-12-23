@@ -225,6 +225,41 @@ fn a_check_item_shows_its_value_and_sends_the_other_one() {
     assert!(app.find(Role::CheckMenuItem, "Pin").is_checked());
 }
 
+/// A list whose rows take Delete, and whose menu says so.
+struct Rows;
+
+impl Component for Rows {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        button(NoteCommand::Share).context_menu(crate::context_menu![
+            menu::heading(Text::verbatim("Shown")),
+            menu::radio_item(true, NoteCommand::Pin(true)),
+            menu::radio_item(false, NoteCommand::Pin(false)),
+            menu::item(NoteCommand::Archive).shows_keys("Delete"),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Rows>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_heading_is_read_and_passed_over_and_keys_shown_do_nothing_by_themselves() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Rows);
+    app.press("Delete");
+    assert!(ran().is_empty(), "the list has the key, not the menu");
+    app.right_click(Role::Button, "Share");
+    app.expect(Role::Label, "Shown");
+    assert_eq!(focused(&mut app).as_deref(), Some("Pin"));
+    app.press("Up");
+    assert_eq!(focused(&mut app).as_deref(), Some("Archive"), "round the end, past the heading");
+    app.press("Up Enter");
+    assert_eq!(ran(), [NoteCommand::Pin(false)]);
+}
+
 /// What the view says of an element after its menu and its badge is about
 /// the element.
 struct Wrapped;

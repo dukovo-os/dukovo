@@ -18,6 +18,7 @@ mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
 mod panels;
+mod picturing;
 
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -32,7 +33,7 @@ use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
 use display::screen_link::{AiRule, Opens, Rest};
 use input::abi::{
-    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N,
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT,
     KEY_RIGHTALT,
 };
 use keymap::Keymap;
@@ -53,7 +54,7 @@ use touchpad::{Phase, Toward};
 use window_frame::{Part, Zoom};
 use window_protocols::accessibility::Spot;
 use window_protocols::power::State;
-use window_protocols::shell::Key;
+use window_protocols::shell::{Key, Shot};
 
 use crate::access::Accessible;
 use crate::banners::Banners;
@@ -79,6 +80,7 @@ use crate::pointer::{Pointers, Shape, Shown};
 use crate::reader::{self, own::Own};
 use crate::scene::{Behind, Mark, MarkParts, Scene};
 use crate::screen_link::{LevelKind, Says};
+use crate::screen_picture::{self, Picturing};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
@@ -143,6 +145,11 @@ enum Kept {
     BesideCard,
     /// Escape while a program drags, which ends the drag.
     Drag,
+    /// A Print key, with what it takes a picture of (ADR 1211).
+    Picture(Shot),
+    /// A key while the person marks a picture, with Shift and Ctrl held or
+    /// not.
+    Marking { shift: bool, ctrl: bool },
 }
 
 /// A thing the magnifier's view is brought to: a rectangle of a
@@ -235,11 +242,12 @@ where
     /// What had the keys as the person sent them to the card, while the
     /// card has them.
     keys_from: Option<KeysFrom>,
-    /// The mark of the AI clients that act, while one does.
-    status: Option<Status>,
+    /// windowd's own marks of the AI clients that act, one for each screen
+    /// that is to have one while one does.
+    status: Vec<Status>,
     /// The card that showed when the desktop last settled.
     looked_card: Option<Id>,
-    /// The buttons whose press was on a banner or on that mark: their
+    /// The buttons whose press was on a banner or on such a mark: their
     /// release reaches nothing either.
     on_banner: Vec<u16>,
     /// What chords asked for, in their order, until `main` takes them.
@@ -318,11 +326,14 @@ where
     ctrl_tap: locator::Tap,
     /// The rings that show where the pointer is, while they show.
     locator: Option<Locator>,
+    /// The picture of the screen that is under way ([`crate::screen_picture`]).
+    picturing: Picturing,
 }
 
 /// A notice of the desktop's own, with the title `title` over `body`.
 fn own_notice(title: &str, body: &str) -> Notice {
     Notice {
+        id: None,
         from: "Desktop".to_owned(),
         title: title.to_owned(),
         body: body.to_owned(),
@@ -409,7 +420,7 @@ where
             almost_empty: None,
             help: None,
             keys_from: None,
-            status: None,
+            status: Vec::new(),
             looked_card: None,
             locked: false,
             on_banner: Vec::new(),
@@ -443,6 +454,7 @@ where
             locate: false,
             ctrl_tap: locator::Tap::default(),
             locator: None,
+            picturing: Picturing::new(),
         };
         desktop.centre();
         Ok(desktop)
@@ -472,6 +484,8 @@ where
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.locate = settings.locate_pointer;
+        self.picturing.pointer = settings.picture_pointer;
+        self.picturing.folder.clone_from(&settings.picture_folder);
         self.shell.appearance.set(settings);
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;
@@ -541,7 +555,7 @@ where
         self.shell.cards.dress_in(&dress);
         self.shell.appearance.dressed(&dress);
         self.help = None;
-        self.status = None;
+        self.status.clear();
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();
@@ -565,6 +579,7 @@ where
         self.shell.sessions.set_locked(locked);
         self.shell.consents.set_locked(locked);
         self.locked = locked;
+        self.drop_marking();
         if !locked {
             self.color();
         }
@@ -698,6 +713,7 @@ where
 
     /// Shows on the screens there are now, as the person has set them.
     fn arrange(&mut self) -> Result<(), Failed> {
+        self.drop_marking();
         let display = self.display.handle();
         let (renderer, shell) = (&mut self.renderer, &mut self.shell);
         let said = self.screens.arrange(renderer, shell, &display, &self.screens_set)?;
@@ -737,7 +753,7 @@ where
     /// banner or the mark of the AI clients is, which are over the windows
     /// and are none themselves.
     fn under_at(&self, at: Point<f64, Logical>) -> Under {
-        let marked = self.status.as_ref().is_some_and(|status| status.holds(at));
+        let marked = self.status.iter().any(|status| status.holds(at));
         let covered = marked || self.shell.cards.holds(at) || self.banners.holds(at);
         if covered { Under::Nothing } else { self.shell.under(at) }
     }
@@ -755,6 +771,15 @@ where
     pub fn notified(&mut self, now_ns: u64, notice: Notice) {
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         if self.banners.notified(&dress, notice, now_ns, screen) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+    }
+
+    /// notifyd's notifications of the numbers `ids` are gone at `now_ns`.
+    pub fn notices_gone(&mut self, now_ns: u64, ids: &[u64]) {
+        let dress = self.shell.windows.dress().clone();
+        if self.banners.gone(&dress, ids, now_ns) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -881,10 +906,7 @@ where
             Aid::Lens => self.turn_lens(),
             Aid::Scale { down } => self.rescale(down),
             Aid::MouseKeys => self.turn_mouse_keys(now_ns),
-            // The screen reader's own key for them, without its key
-            // held: a reader that listens says them.
-            Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
-            Aid::Notices { close: true } => self.close_notices(now_ns),
+            Aid::CloseNotices => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
             Aid::Card => {
                 let dress = self.shell.windows.dress().clone();
@@ -902,7 +924,10 @@ where
     /// Shows the list of what AI clients do now, or puts it away.
     fn list_clients(&mut self) {
         self.shell.end_popups(None);
-        let (mark, at) = (self.status.as_ref().map(Status::area), self.shell.pointer_at());
+        let at = self.shell.pointer_at();
+        // Over the mark the pointer is on, if it is on one.
+        let pointed = self.status.iter().find(|status| status.holds(at));
+        let mark = pointed.or(self.status.first()).map(Status::area);
         self.manager.clients(&mut self.shell, mark, at);
     }
 
@@ -937,12 +962,15 @@ where
     pub fn level_said(&mut self, now_ns: u64, kind: LevelKind, percent: u8) {
         let icon = match kind {
             LevelKind::Brightness => Icon::Brightness,
+            LevelKind::Volume => Icon::Speaker { muted: false },
+            LevelKind::Muted => Icon::Speaker { muted: true },
             LevelKind::Charging => Icon::Battery { charging: true },
             LevelKind::OnBattery => Icon::Battery { charging: false },
         };
         let level = Level { icon, shows: Shows::Percent(percent) };
         let battery = self.manager.battery();
-        let spoken = if kind == LevelKind::Brightness || battery.is_empty() {
+        let of_battery = matches!(kind, LevelKind::Charging | LevelKind::OnBattery);
+        let spoken = if !of_battery || battery.is_empty() {
             level::spoken(&level)
         } else {
             battery.to_owned()
@@ -969,6 +997,7 @@ where
     pub fn battery_low(&mut self, now_ns: u64, percent: u8, seconds: Option<u32>) {
         let warning = supplies::words::warning(percent, seconds.map(u64::from));
         let notice = Notice {
+            id: None,
             from: "System".to_owned(),
             title: warning.title,
             body: warning.body,
@@ -985,6 +1014,7 @@ where
         self.battery_critical_over(now_ns);
         let warning = supplies::words::critical(percent, rest == Rest::Sleep, seconds);
         let notice = Notice {
+            id: None,
             from: "System".to_owned(),
             title: warning.title,
             body: warning.body,
@@ -1000,7 +1030,7 @@ where
     fn battery_critical_over(&mut self, now_ns: u64) {
         let Some(notice) = self.almost_empty.take() else { return };
         let dress = self.shell.windows.dress().clone();
-        if self.banners.take_back(&dress, &notice, now_ns) {
+        if self.banners.take_back(&dress, now_ns, |other| *other == notice) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -1036,6 +1066,8 @@ where
         let went = self.banners.dismiss(&dress, now_ns);
         self.shell.changed.windows |= went > 0;
         let said = match went {
+            // desktopd may show some, which are not windowd's to close.
+            0 if self.banners.is_left() => return,
             0 => "No notifications".to_owned(),
             1 => "1 notification closed".to_owned(),
             went => format!("{went} notifications closed"),
@@ -1281,6 +1313,12 @@ where
             }
         }
         self.manager.check(&mut self.shell);
+        if self.shell.desktopd.take_clients_asked() && !self.locked {
+            self.list_clients();
+        }
+        if let Some(asked) = self.shell.picture_asked.take() {
+            self.take_picture(asked);
+        }
         self.settle_panels();
         self.settle_cards();
         self.settle_acting();
@@ -1289,7 +1327,7 @@ where
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
         if listens || views {
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows)
-                .with_clients(&self.shell.consents, self.status.as_ref())
+                .with_clients(&self.shell.consents, self.status.first(), self.locked)
                 .with_card(self.shell.cards.reads());
             if listens {
                 // The screen reader hears what the desktop is like now.
@@ -1297,7 +1335,7 @@ where
             }
             if views {
                 self.show_spots(&own);
-                // The corner mark stays in the corner of what shows.
+                // The marks stay in the corner of what shows.
                 self.settle_status();
             }
         }
@@ -1479,6 +1517,7 @@ where
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
         let own = match self.shell.clipboard.drag_shape() {
             Some(icon) => Some(Shape::asked(icon.name())),
+            None if self.picturing.marks() => self.marking_shape(),
             None if programs => None,
             None => self.manager.picture(&self.under),
         };
@@ -1508,7 +1547,11 @@ where
     /// surface it is, if it was not before: windows came, went or
     /// changed under a pointer that did not move.
     fn find_under(&mut self) {
-        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        // Nothing under the pointer is a program's while the person marks.
+        let Some(pointer) = self.shell.seat.get_pointer().filter(|_| !self.picturing.marks())
+        else {
+            return;
+        };
         let at = pointer.current_location();
         self.under = self.under_at(at);
         self.manager.stays(&mut self.shell, &self.under);
@@ -1582,10 +1625,11 @@ where
         self.shell.typed.device_key(None);
     }
 
-    /// The mark of the AI clients that act, while it shows.
+    /// windowd's own marks of the AI clients that act, one for each screen
+    /// that shows one.
     #[cfg(test)]
-    pub fn status(&self) -> Option<&Status> {
-        self.status.as_ref()
+    pub fn status(&self) -> &[Status] {
+        &self.status
     }
 
     /// Where each title bar that shows the mark of an AI client has it on
@@ -1877,7 +1921,7 @@ where
         let xkb = (u32::from(code) + 8).into();
         let down = keyboard.pressed_keys();
         let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
-        let locks = self.locks;
+        let (locks, marks) = (self.locks, self.picturing.marks());
         let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
         let dress = self.shell.windows.dress().clone();
         let own = |held: &ModifiersState, code: u16| {
@@ -1910,12 +1954,16 @@ where
                     Kept::Aid(aid)
                 } else if keys::turns_mouse_keys(held, code, left_shift) {
                     Kept::Aid(Aid::MouseKeys)
+                } else if marks && !keys::modifier(code) {
+                    Kept::Marking { shift: held.shift, ctrl: held.ctrl }
                 } else if shell.shortcuts.key(&dress, &mut shell.cards, held, code) {
                     // The card asks for the key the person wants: it is
                     // no program's.
                     Kept::Shortcut
                 } else if code == KEY_ESC && shell.clipboard.drags() {
                     Kept::Drag
+                } else if let Some(of) = keys::picture(held, code) {
+                    Kept::Picture(of)
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if shell.cards.takes_keys() {
@@ -1959,7 +2007,7 @@ where
         let at = at.unwrap_or_default();
         // Super pressed and let go with nothing between shows the Super
         // menu, or the list.
-        let tapped = !pressed && keys::is_super(code) && self.super_alone;
+        let tapped = !pressed && keys::is_super(code) && self.super_alone && !marks;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
         match what {
             Some(Kept::Chord(chord)) => self.asked.push(chord),
@@ -1978,6 +2026,9 @@ where
                 self.shell.changed.windows = true;
             }
             Some(Kept::Drag) => self.shell.end_drag(),
+            Some(Kept::Picture(_) | Kept::Marking { .. }) if self.picturing.driven => {}
+            Some(Kept::Picture(of)) => self.take_picture(screen_picture::Asked::Shot(of)),
+            Some(Kept::Marking { shift, ctrl }) => self.marking_key(time_ns, code, shift, ctrl),
             Some(Kept::Secure | Kept::BesideCard) | None => {}
         }
         if !keyboard.modifier_state().alt {
@@ -2012,7 +2063,7 @@ where
         let now_ns = monotonic_ns();
         let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
         shortcuts.set_session(locked, front);
-        cards.set_away(locked || !front);
+        cards.set_away(locked || !front || self.picturing.marks());
         let mut told = cards.take_told();
         // An answer can have the next card asked for, which shows before
         // the others that wait.
@@ -2046,33 +2097,55 @@ where
         }
     }
 
-    /// Has each window an AI client acts in say so on its title bar, and the
-    /// mark in the corner of the first screen say who acts (ADR 1049). On a
-    /// locked session the mark does not show.
+    /// Has each window an AI client acts in say so on its title bar, tells
+    /// desktopd who acts, and has windowd's own mark say so where desktopd's
+    /// is not seen (ADR 1049). On a locked session no mark shows.
     fn settle_acting(&mut self) {
-        let Shell { windows, consents, changed, .. } = &mut self.shell;
+        let Shell { windows, consents, desktopd, changed, .. } = &mut self.shell;
         consents.acting.settle(monotonic_ns());
         changed.windows |= windows.mark_acting(|surfaces| consents.acting.in_window(surfaces));
+        desktopd.tell_acting(consents);
         self.settle_status();
     }
 
-    /// Has the mark in the corner of the first screen say who acts, or in
-    /// the corner of the part of it the magnifier shows.
+    /// The areas of the screens that windowd's own mark is for: those where
+    /// desktopd's panels with the mark are there and not seen, as under a
+    /// window that fills the screen; and the first one when desktopd has no
+    /// such panel on any.
+    fn unmarked(&self) -> Vec<Rectangle<i32, Logical>> {
+        let Shell { windows, desktopd, .. } = &self.shell;
+        let viewed = self.screens.viewed();
+        let marked = desktopd.mark().map(|name| desktopd.surfaces.named(name, windows, viewed));
+        match marked.filter(|marked| !marked.is_empty()) {
+            Some(marked) => {
+                marked.into_iter().filter(|(_, seen)| !seen).map(|(area, _)| area).collect()
+            }
+            None => self.screens.first().into_iter().collect(),
+        }
+    }
+
+    /// Has windowd's own marks say who acts, each in the corner of a screen
+    /// or in that of the part of it the magnifier shows.
     fn settle_status(&mut self) {
-        let Shell { windows, consents, changed, .. } = &mut self.shell;
-        let screen = self.screens.first().filter(|_| !self.locked);
-        let Some((who, screen)) = consents.status().zip(screen) else {
-            changed.windows |= self.status.take().is_some();
-            return;
-        };
+        let who = self.shell.consents.status().filter(|_| !self.locked);
+        let screens = if who.is_some() { self.unmarked() } else { Vec::new() };
+        let Shell { windows, changed, .. } = &mut self.shell;
+        let who = who.unwrap_or_default();
         // The banners' corner is the banners'.
         let left = self.banners.take_bottom_right();
-        let mut on = windows.on_at(screen.loc.to_f64());
-        if let Some((_, seen)) = self.screens.viewed().filter(|(of, _)| *of == screen) {
-            on.0 = seen.intersection(on.0).unwrap_or(seen);
-        }
-        if self.status.as_ref().is_none_or(|status| !status.is_for(&who, left, on)) {
-            self.status = Some(Status::new(windows.dress(), who, left, on));
+        let viewed = self.screens.viewed();
+        let on = screens.into_iter().map(|screen| {
+            let mut on = windows.on_at(screen.loc.to_f64());
+            if let Some((_, seen)) = viewed.filter(|(of, _)| *of == screen) {
+                on.0 = seen.intersection(on.0).unwrap_or(seen);
+            }
+            on
+        });
+        let on: Vec<On> = on.collect();
+        let mut are = self.status.iter().zip(&on);
+        if self.status.len() != on.len() || !are.all(|(mark, on)| mark.is_for(&who, left, *on)) {
+            let mark = |on| Status::new(windows.dress(), who.clone(), left, on);
+            self.status = on.into_iter().map(mark).collect();
             changed.windows = true;
         }
     }
@@ -2125,7 +2198,7 @@ where
             return false;
         }
         let dress = self.shell.windows.dress().clone();
-        if self.status.as_ref().is_some_and(|status| status.holds(at)) || self.on_title_mark(at) {
+        if self.status.iter().any(|status| status.holds(at)) || self.on_title_mark(at) {
             self.list_clients();
         } else if !self.banners.pressed(&dress, at, time_ns) {
             return false;
@@ -2146,6 +2219,9 @@ where
         let at = pointer.current_location();
         self.super_alone = false;
         self.ctrl_tap.spoil();
+        if self.marking_button(time_ns, at, code, pressed) {
+            return;
+        }
         let dress = self.shell.windows.dress().clone();
         let cards = &mut self.shell.cards;
         let card = if pressed {
@@ -2204,6 +2280,9 @@ where
     /// curve, and what mouse keys move it by (ADR 0893).
     fn carry(&mut self, time_ns: u64, by: Point<f64, Logical>, counts: (f64, f64)) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        if self.picturing.marks() {
+            return self.put(time_ns, pointer.current_location() + by);
+        }
         // The program with the pointer hears the motion as the mouse
         // made it too, if it asked: how far the pointer goes for it,
         // held or not, and the mouse's own counts.
@@ -2245,6 +2324,7 @@ where
     fn steer(&mut self, time_ns: u64, to: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let nearest = match &self.shell.held {
+            _ if self.picturing.marks() => to,
             None => to,
             Some(Held { kind: Kind::Locked { .. }, .. }) => return,
             Some(Held { surface, at, kind: Kind::Confined }) => {
@@ -2278,6 +2358,9 @@ where
     fn put(&mut self, time_ns: u64, at: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
+        if self.marking_moves(time_ns, at) {
+            return;
+        }
         let dress = self.shell.windows.dress().clone();
         self.shell.changed.windows |= self.shell.cards.put_pointer(&dress, at);
         self.manager.motion(&mut self.shell, at);
@@ -2311,6 +2394,9 @@ where
             self.super_alone = false;
             self.enlarge(vertical < 0);
             return self.settle();
+        }
+        if self.picturing.marks() {
+            return;
         }
         // Three rows of text for a notch, where the card has the wheel.
         if self.own_scrolls(f64::from(-vertical) * 3.0 * NOTCH / 120.0) {
@@ -2370,7 +2456,7 @@ where
     /// notches are counted, which would have a program scroll in steps.
     pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
         self.ctrl_tap.spoil();
-        if self.own_scrolls(dy) {
+        if self.picturing.marks() || self.own_scrolls(dy) {
             return;
         }
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
@@ -2422,6 +2508,9 @@ where
     /// down for it unless it is held, so that each step of the pinch is
     /// Ctrl with the wheel ([`Desktop::zoomed`]).
     pub fn pinch_began(&mut self, time_ns: u64) {
+        if self.picturing.marks() {
+            return;
+        }
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         if let Under::Surface { window, .. } | Under::Part { window, .. } =
             self.under_at(pointer.current_location())
@@ -2479,7 +2568,8 @@ where
     /// to the desktop on that side.
     pub fn swiped(&mut self, time_ns: u64, fingers: usize, toward: Toward, phase: Phase) {
         self.ctrl_tap.spoil();
-        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let pointer = self.shell.seat.get_pointer().filter(|_| !self.picturing.marks());
+        let Some(pointer) = pointer else { return };
         let at = pointer.current_location();
         let sideways = matches!(toward, Toward::Left | Toward::Right);
         match (fingers, phase) {
@@ -2571,6 +2661,7 @@ where
     /// again and which keys went down since. Those stay down.
     pub fn let_go(&mut self, time_ns: u64) {
         let time = ms(time_ns);
+        self.drop_marking();
         self.down.retain(|(_, since)| *since > time_ns);
         let since: Vec<u16> = self.down.iter().map(|(code, _)| *code).collect();
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
@@ -2641,7 +2732,8 @@ where
     /// on a window long enough to hint it, or the hours of the screen
     /// tint begin or end, or something of a card is due, or the mark of an
     /// AI client goes, or a key that desktopd did not read is windowd's to
-    /// do, on the monotonic clock, if any is due.
+    /// do, or the notifications and the mark are, on the monotonic clock,
+    /// if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
@@ -2658,6 +2750,8 @@ where
             self.tint_due,
             self.panels_due(),
             self.shell.desktopd.key_due(),
+            self.area_due(),
+            self.picturing.due(),
         ];
         due.into_iter().flatten().min()
     }
@@ -2682,6 +2776,7 @@ where
         }
         self.mouse_keys_step(now_ns);
         self.desktop_step(now_ns);
+        self.picture_step(now_ns);
         if self.tint_due.is_some_and(|due| due <= now_ns) {
             self.color();
         }
@@ -2751,7 +2846,7 @@ where
             panels: &self.shell.desktopd.surfaces,
             wallpapers: &self.shell.desktopd.wallpapers,
             card: self.shell.cards.over(),
-            acting: self.status.as_ref().map(Status::over),
+            acting: &self.status,
             over: self.manager.over(),
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
@@ -2759,6 +2854,8 @@ where
             level: self.level.as_ref().map(OnScreen::over),
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
+            plates: &[],
+            picturing: self.picturing.stage.as_ref(),
         };
         let glazed = glazed.and_then(|_| {
             // As the windows' frames of glass are, and after them: a panel

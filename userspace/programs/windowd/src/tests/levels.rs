@@ -66,3 +66,23 @@ fn the_touchpad_key_and_the_charger_show_their_levels_one_in_place_of_another() 
     let on_battery = Level { icon: Icon::Battery { charging: false }, shows: Shows::Percent(71) };
     assert_eq!(world.desktop.level(), Some(on_battery));
 }
+
+#[test]
+fn a_volume_shows_as_said_and_a_muted_one_under_the_muted_sign() {
+    let mut world = World::one_screen();
+    // A battery's words are not said for the sound.
+    world.desktop.battery("Charging, 72%".to_owned());
+    let now = world.now();
+    world.desktop.level_said(now, LevelKind::Volume, 40);
+    world.settle();
+    shows_level(
+        &mut world,
+        &Level { icon: Icon::Speaker { muted: false }, shows: Shows::Percent(40) },
+    );
+    world.desktop.level_said(now, LevelKind::Muted, 0);
+    world.settle();
+    shows_level(
+        &mut world,
+        &Level { icon: Icon::Speaker { muted: true }, shows: Shows::Percent(0) },
+    );
+}

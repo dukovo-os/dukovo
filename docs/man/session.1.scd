@@ -134,6 +134,10 @@ _/system/live/authd/socket_, which keeps the guest's account.
 	restart of the machine. The command restarts neither. The web
 	console's Accounts and Hardware pages do the same.
 
+The volume, the power mode and the eject of a volume have no command of
+*session*'s, as brightness has none: a program asks them on sessiond's
+socket (*volume*, *power-mode*, *eject*; *sessiond*(8), THE SOCKET).
+
 # EXIT STATUS
 
 0 when *sessiond*, or *authd* for *guest*, answered *ok*, and for

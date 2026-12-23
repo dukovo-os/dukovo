@@ -381,6 +381,13 @@ or for root every one; anyone else, the person who asked too, is refused.
 an app lets its person install it, and a yes to an AI client marks the
 ask. An ask waits seven days, and is kept 30.
 
+Each ask also reaches the managers as a notification from "Family" with
+*Allow* and *Not now*. *Allow* is *user answer* with *yes*: the secure screen
+asks for the manager's password, for that ask alone. *Not now* leaves the
+ask waiting. The notification goes once the ask is answered, wherever that
+was, or lapses, and the answer reaches the person who asked as a
+notification to them alone.
+
 An administrator does not disable, remove or rename the account they
 are signed in with: another administrator does. Nothing disables or
 removes the last administrator whose account is enabled, or makes them

@@ -201,6 +201,16 @@ pub trait Widget<C: Commands>: Send + Sized + 'static {
         false
     }
 
+    /// Whether [`Widget::event`] is told that the pointer is over the
+    /// widget also where one within it takes the event, and that the
+    /// keyboard's focus is in it (`Event::Focus`) wherever in it that is,
+    /// or in a menu or a dialog that is open over the window: what waits
+    /// while the person is in it, as a banner does that would go. What it
+    /// answers to these is not looked at. The default is not.
+    fn overhears(&self) -> bool {
+        false
+    }
+
     /// Writes its node for the screen reader: its role, its name (the
     /// label of its command, `cx.label`), its value and the actions it
     /// takes. There is no default, so a widget without one does not
@@ -288,6 +298,10 @@ impl<C: Commands, W: Widget<C>> AnyWidget for Custom<C, W> {
         self.widget.wants_first(key)
     }
 
+    fn overhears(&self) -> bool {
+        self.widget.overhears()
+    }
+
     fn accessibility(&self, cx: &AccessCx, node: &mut Node) {
         self.widget.accessibility(cx, node);
     }
@@ -301,7 +315,7 @@ mod tests {
     use crate::access::Role;
     use crate::layout::{Point, Size};
     use crate::testing::TestApp;
-    use crate::widget::KeyPhase;
+    use crate::widget::{KeyPhase, PointerPhase};
     use crate::{Attributes, Component, Cx, IntoElement, SetsValue, Text, format, text_field};
     use dukui_platform::{Key, Named};
 
@@ -309,6 +323,7 @@ mod tests {
     enum Pick {
         Typed(String),
         Arrow(KeyPhase),
+        Heard(bool, bool),
     }
 
     impl Commands for Pick {
@@ -316,6 +331,7 @@ mod tests {
             match self {
                 Pick::Typed(_) => "pick.typed",
                 Pick::Arrow(_) => "pick.arrow",
+                Pick::Heard(..) => "pick.heard",
             }
         }
 
@@ -336,6 +352,8 @@ mod tests {
     #[derive(Default)]
     struct ResultsWidget {
         said: String,
+        over: bool,
+        within: bool,
     }
 
     impl Widget<Pick> for ResultsWidget {
@@ -364,14 +382,26 @@ mod tests {
             *key.key() == Key::Named(Named::Down)
         }
 
+        fn overhears(&self) -> bool {
+            true
+        }
+
         fn event(&mut self, cx: &mut EventCx<'_, Pick>, event: &Event) -> Handled {
             match event {
                 Event::Key(key) if self.wants_first(key) => {
                     cx.send(Pick::Arrow(key.phase()));
-                    Handled::Yes
+                    return Handled::Yes;
                 }
-                _ => Handled::No,
+                Event::Pointer(pointer) => match pointer.phase() {
+                    PointerPhase::Enter | PointerPhase::Move => self.over = true,
+                    PointerPhase::Leave => self.over = false,
+                    _ => return Handled::No,
+                },
+                Event::Focus(within) => self.within = *within,
+                _ => return Handled::No,
             }
+            cx.send(Pick::Heard(self.over, self.within));
+            Handled::No
         }
 
         fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
@@ -384,6 +414,7 @@ mod tests {
     struct Page {
         typed: String,
         arrows: Vec<KeyPhase>,
+        heard: (bool, bool),
     }
 
     impl Component for Page {
@@ -396,6 +427,9 @@ mod tests {
             crate::col![
                 ResultsWidget::element_with(Results, [field]),
                 crate::text(format!("{:?}", self.arrows)),
+                crate::text(format!("over and within: {:?}", self.heard)),
+                crate::button(Pick::Typed(String::new()))
+                    .content(crate::text(Text::from("Clear".to_owned()))),
             ]
         }
 
@@ -403,6 +437,7 @@ mod tests {
             match command {
                 Pick::Typed(typed) => self.typed = typed,
                 Pick::Arrow(phase) => self.arrows.push(phase),
+                Pick::Heard(over, within) => self.heard = (over, within),
             }
         }
     }
@@ -419,6 +454,21 @@ mod tests {
         app.type_text("c");
         assert_eq!(app.find(Role::TextField, "Search").value(), "acb");
         app.expect(Role::Label, "[Down, Up]");
+    }
+
+    #[test]
+    fn a_widget_that_overhears_hears_the_pointer_and_the_focus_that_one_in_it_takes() {
+        let mut app = TestApp::showing(Page::default());
+        let heard = |app: &mut TestApp, want| {
+            app.expect(Role::Label, &format!("over and within: {want:?}"));
+        };
+        // The field has the focus from the start.
+        app.hover(Role::TextField, "Search");
+        heard(&mut app, (true, true));
+        app.hover(Role::Label, "[]");
+        heard(&mut app, (false, true));
+        app.press("Tab");
+        heard(&mut app, (false, false));
     }
 
     #[test]

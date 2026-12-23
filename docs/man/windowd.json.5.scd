@@ -23,8 +23,9 @@ neither has is as built. Neither file has to be there. What a file holds
 while the desktop runs holds from the moment it is written (*CHANGING THE
 SETTINGS*).
 
-Each is one JSON object of fifteen groups, and in the person's own file a
-command (*AT SIGN-IN*). It is JSON alone, which has no comments:
+Each is one JSON object of fifteen groups and two keys of their own
+(*PICTURES OF THE SCREEN*), and in the person's own file a command (*AT
+SIGN-IN*). It is JSON alone, which has no comments:
 
 ```
 {
@@ -82,8 +83,7 @@ command (*AT SIGN-IN*). It is JSON alone, which has no comments:
   },
   "notifications": {
     "position": "top-right",
-    "timeout_seconds": 5,
-    "do_not_disturb": false
+    "timeout_seconds": 5
   },
   "reader": {
     "mark": true
@@ -522,8 +522,9 @@ For a person who uses no mouse (*desktop*(1), *MOUSE KEYS*, ADR 0893):
 
 # NOTIFICATIONS
 
-How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
-*NOTIFICATIONS*, ADR 0845):
+How windowd shows the notifications of *notifyd*(8) while the desktop's
+shell does not (*desktop*(1), *NOTIFICATIONS*, ADR 0845). Do not disturb is
+notifyd's to keep (*notifications*(1)):
 
 *notifications.position*
 	The corner of a screen the banners stack from: *"top-right"*,
@@ -534,10 +535,6 @@ How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
 	How many seconds a notification shows whose sender did not say how
 	long, from 1 to 60. 5 as built. A critical one stays until it is
 	pressed on, whatever this says.
-
-*notifications.do_not_disturb*
-	*true* shows only critical notifications. The others are not shown
-	later either; *notifications*(1) lists them. *false* as built.
 
 # SCREEN READER
 
@@ -679,6 +676,26 @@ that *desktop*(1) starts does not use them.
 A value that is not a whole number of seconds from 0 to 86400, or that is
 not *true* or *false*, is said as a mistake (*MISTAKES*) and the key is as
 it was before it.
+
+# PICTURES OF THE SCREEN
+
+Two keys of the object itself, in no group, say how a picture of the
+screen is saved (*windowd*(1), *PICTURES OF THE SCREEN*):
+
+```
+"picture_folder": "~/pictures/screenshots",
+"picture_pointer": false
+```
+
+*picture_folder*
+	The folder a picture is saved in: a path from the root, or one from
+	the person's home folder that begins with *~/*. A folder that is
+	missing is made, for the person alone. As built it is
+	*~/pictures/screenshots*.
+
+*picture_pointer*
+	*true* has the pointer in a picture of a screen or a part, as it was
+	when the picture was asked for. As built it is *false*.
 
 # GLOBAL SHORTCUTS
 

@@ -3,8 +3,8 @@
 
 //! `dukovo_shell_v1`: the desktop, desktopd(8), and the window server
 //! (ADR 1202, `protocols/dukovo-shell-v1.xml`): the desktop's panels, the
-//! windows, the keys that are the desktop's, the pictures behind the
-//! windows, and starting programs. The window server offers the global
+//! windows, the keys that are the desktop's, the notification area, the
+//! pictures behind the windows, and starting programs. The window server offers the global
 //! on the desktop's own connection alone.
 
 use wayland_backend::protocol::ArgumentType::{Fd, Int, NewId, Object, Str, Uint};
@@ -16,6 +16,9 @@ use crate::{WL_OUTPUT, WL_SURFACE, XDG_POPUP};
 /// `identity` names, have at the most.
 pub const ID_MOST: usize = 256;
 
+/// How many bytes the folder a program starts in has at the most.
+pub const FOLDER_MOST: usize = 1024;
+
 /// How many bytes the name of a surface has at the most.
 pub const NAME_MOST: usize = 64;
 
@@ -25,6 +28,9 @@ pub const SAID_MOST: usize = 512;
 
 /// How many bytes a window's title has at the most.
 pub const TITLE_MOST: usize = 1024;
+
+/// How many bytes `acting` names the AI clients in at the most.
+pub const ACTING_MOST: usize = 1024;
 
 /// How many windows desktopd keeps in its list at the most: more than
 /// anyone finds one in, so that a program that opens them without end
@@ -88,15 +94,20 @@ pub static MANAGER: Interface = Interface {
         ),
         about("get_windows", &[NewId], Some(&WINDOWS), &[]),
         about("get_keys", &[NewId], Some(&KEYS), &[]),
+        about("get_area", &[NewId], Some(&AREA), &[]),
         about(
             "set_wallpaper",
             &[Object(AllowNull::No), Uint, Fd, Uint, Uint, Uint, Uint],
             None,
             &[&WL_OUTPUT],
         ),
-        message("launch", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Uint, Uint]),
+        message(
+            "launch",
+            &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No), Uint, Uint],
+        ),
         message("pong", &[Uint]),
         message("say", &[Str(AllowNull::No)]),
+        message("take_picture", &[Uint, Uint]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -175,6 +186,24 @@ pub static WINDOW: Interface = Interface {
     c_ptr: None,
 };
 
+/// `dukovo_shell_area_v1`: what the notification area shows for the system.
+pub static AREA: Interface = Interface {
+    name: "dukovo_shell_area_v1",
+    version: 1,
+    requests: &[
+        DESTROY_MESSAGE,
+        message("get_notifications", &[]),
+        message("set_mark", &[Str(AllowNull::No)]),
+        message("show_clients", &[Uint]),
+    ],
+    events: &[
+        message("notifications", &[Fd]),
+        message("no_notifications", &[]),
+        message("acting", &[Str(AllowNull::No), Uint]),
+    ],
+    c_ptr: None,
+};
+
 /// `dukovo_shell_keys_v1`: the keys that are the desktop's own.
 pub static KEYS: Interface = Interface {
     name: "dukovo_shell_keys_v1",
@@ -192,14 +221,18 @@ pub mod manager {
     pub const GET_WINDOWS: u16 = 2;
     /// The request `get_keys`: id.
     pub const GET_KEYS: u16 = 3;
+    /// The request `get_area`: id.
+    pub const GET_AREA: u16 = 4;
     /// The request `set_wallpaper`: output, desktop, picture, width, height, stride, fade_ms.
-    pub const SET_WALLPAPER: u16 = 4;
-    /// The request `launch`: token, launcher, task, how, serial.
-    pub const LAUNCH: u16 = 5;
+    pub const SET_WALLPAPER: u16 = 5;
+    /// The request `launch`: token, launcher, task, folder, how, serial.
+    pub const LAUNCH: u16 = 6;
     /// The request `pong`: serial.
-    pub const PONG: u16 = 6;
+    pub const PONG: u16 = 7;
     /// The request `say`: words.
-    pub const SAY: u16 = 7;
+    pub const SAY: u16 = 8;
+    /// The request `take_picture`: of, serial.
+    pub const TAKE_PICTURE: u16 = 9;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -306,6 +339,22 @@ pub mod window {
     pub const CLOSED: u16 = 5;
 }
 
+/// The numbers of the requests and the events of the area.
+pub mod area {
+    /// The request `get_notifications`.
+    pub const GET_NOTIFICATIONS: u16 = 1;
+    /// The request `set_mark`: name.
+    pub const SET_MARK: u16 = 2;
+    /// The request `show_clients`: serial.
+    pub const SHOW_CLIENTS: u16 = 3;
+    /// The event `notifications`: connection.
+    pub const NOTIFICATIONS: u16 = 0;
+    /// The event `no_notifications`.
+    pub const NO_NOTIFICATIONS: u16 = 1;
+    /// The event `acting`: names, more.
+    pub const ACTING: u16 = 2;
+}
+
 /// The numbers of the requests, the events and the errors of the keys.
 pub mod keys {
     /// The event `key`: kind, number, serial, output.
@@ -405,6 +454,30 @@ impl How {
     }
 }
 
+/// What a picture of the screen is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Shot {
+    /// A part of the screens that the person marks.
+    Part = 0,
+    /// The window worked in.
+    Window = 1,
+    /// The screen the pointer is on.
+    Screen = 2,
+}
+
+impl Shot {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<Shot> {
+        match number {
+            0 => Some(Shot::Part),
+            1 => Some(Shot::Window),
+            2 => Some(Shot::Screen),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a surface can have the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -486,6 +559,8 @@ pub enum Key {
     Area = 5,
     /// Alt+F4 while no window has the keyboard.
     Leave = 6,
+    /// The center, with quick settings and notifications: Super+N, and a tap of four fingers.
+    Center = 7,
 }
 
 impl Key {
@@ -499,6 +574,7 @@ impl Key {
             4 => Some(Key::Taskbar),
             5 => Some(Key::Area),
             6 => Some(Key::Leave),
+            7 => Some(Key::Center),
             _ => None,
         }
     }
@@ -527,6 +603,9 @@ mod tests {
             ("session.new", session::NEW),
             ("how.person", How::Person as u32),
             ("how.administrator", How::Administrator as u32),
+            ("shot.part", Shot::Part as u32),
+            ("shot.window", Shot::Window as u32),
+            ("shot.screen", Shot::Screen as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
@@ -559,6 +638,7 @@ mod tests {
             ("state.everywhere", state::EVERYWHERE),
             ("state.fixed", state::FIXED),
         ];
+        let area_entries = [];
         let keys_entries = [
             ("kind.menu", Key::Menu as u32),
             ("kind.orb_menu", Key::OrbMenu as u32),
@@ -567,12 +647,14 @@ mod tests {
             ("kind.taskbar", Key::Taskbar as u32),
             ("kind.area", Key::Area as u32),
             ("kind.leave", Key::Leave as u32),
+            ("kind.center", Key::Center as u32),
         ];
         let tables = [
             xml::written(&MANAGER, &manager_entries),
             xml::written(&SURFACE, &surface_entries),
             xml::written(&WINDOWS, &windows_entries),
             xml::written(&WINDOW, &window_entries),
+            xml::written(&AREA, &area_entries),
             xml::written(&KEYS, &keys_entries),
         ];
         assert_eq!(xml::read(XML), tables);
@@ -587,10 +669,12 @@ mod tests {
         );
         assert_eq!(MANAGER.requests[usize::from(manager::GET_WINDOWS)].name, "get_windows");
         assert_eq!(MANAGER.requests[usize::from(manager::GET_KEYS)].name, "get_keys");
+        assert_eq!(MANAGER.requests[usize::from(manager::GET_AREA)].name, "get_area");
         assert_eq!(MANAGER.requests[usize::from(manager::SET_WALLPAPER)].name, "set_wallpaper");
         assert_eq!(MANAGER.requests[usize::from(manager::LAUNCH)].name, "launch");
         assert_eq!(MANAGER.requests[usize::from(manager::PONG)].name, "pong");
         assert_eq!(MANAGER.requests[usize::from(manager::SAY)].name, "say");
+        assert_eq!(MANAGER.requests[usize::from(manager::TAKE_PICTURE)].name, "take_picture");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
@@ -630,6 +714,13 @@ mod tests {
         assert_eq!(WINDOW.events[usize::from(window::PLACE)].name, "place");
         assert_eq!(WINDOW.events[usize::from(window::USED)].name, "used");
         assert_eq!(WINDOW.events[usize::from(window::CLOSED)].name, "closed");
+        assert_eq!(AREA.requests[usize::from(DESTROY)].name, "destroy");
+        assert_eq!(AREA.requests[usize::from(area::GET_NOTIFICATIONS)].name, "get_notifications");
+        assert_eq!(AREA.requests[usize::from(area::SET_MARK)].name, "set_mark");
+        assert_eq!(AREA.requests[usize::from(area::SHOW_CLIENTS)].name, "show_clients");
+        assert_eq!(AREA.events[usize::from(area::NOTIFICATIONS)].name, "notifications");
+        assert_eq!(AREA.events[usize::from(area::NO_NOTIFICATIONS)].name, "no_notifications");
+        assert_eq!(AREA.events[usize::from(area::ACTING)].name, "acting");
         assert_eq!(KEYS.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(KEYS.events[usize::from(keys::KEY)].name, "key");
     }
@@ -645,8 +736,10 @@ mod tests {
         assert_eq!(Keyboard::of(Keyboard::OnDemand as u32), Some(Keyboard::OnDemand));
         assert_eq!(Backdrop::of(Backdrop::Glass as u32), Some(Backdrop::Glass));
         assert_eq!(Belongs::of(Belongs::Launcher as u32), Some(Belongs::Launcher));
-        assert_eq!(Key::of(Key::Leave as u32), Some(Key::Leave));
-        assert_eq!(Key::of(7), None);
+        assert_eq!(Shot::of(Shot::Screen as u32), Some(Shot::Screen));
+        assert_eq!(Shot::of(3), None);
+        assert_eq!(Key::of(Key::Center as u32), Some(Key::Center));
+        assert_eq!(Key::of(8), None);
     }
 
     #[test]
@@ -656,6 +749,7 @@ mod tests {
             format!("it has at most {NAME_MOST} bytes"),
             format!("They have at most {SAID_MOST} bytes"),
             format!("the window's title, of at most {TITLE_MOST} bytes"),
+            format!("It has at most {ACTING_MOST} bytes"),
             format!("one longer than {LENGTH_MOST}"),
             format!("milliseconds, at most {FADE_MOST_MS}"),
             format!("all of them for {EVERY_DESKTOP:#x}"),

@@ -23,7 +23,8 @@ pub(super) fn menu<C: Commands>(
     Menu::untitled(|menu| fill(menu, desk, entries, command))
 }
 
-fn fill<C: Commands>(
+/// Adds `entries` to `menu`, for one that also has lines of its own.
+pub(super) fn fill<C: Commands>(
     menu: &mut Collector<C>,
     desk: &Desk,
     entries: Vec<Entry>,
@@ -32,6 +33,8 @@ fn fill<C: Commands>(
     for entry in entries {
         menu.push(match entry {
             Entry::Separator => separator(),
+            Entry::Heading(words) => heading(words),
+            Entry::Choice(chosen, line) => radio_item(chosen, command(line)),
             Entry::Line(line) if !line.submenu.is_empty() => {
                 menu::submenu_of(line.words, |menu| fill(menu, desk, line.submenu, command))
             }
@@ -43,11 +46,15 @@ fn fill<C: Commands>(
                         Some(Icon::Set(_)) | None => None,
                     };
                     let image = icon.map(|icon| icon.image.clone());
-                    let item = item(command(line));
-                    match image {
-                        Some(image) => item.picture(&image),
-                        None => item,
+                    let key = line.action.as_ref().and_then(Action::key_here);
+                    let mut item = item(command(line));
+                    if let Some(image) = image {
+                        item = item.picture(&image);
                     }
+                    if let Some(key) = key {
+                        item = item.shows_keys(key);
+                    }
+                    item
                 }
             },
         });

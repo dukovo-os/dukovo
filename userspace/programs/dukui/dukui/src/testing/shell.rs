@@ -13,6 +13,8 @@ use dukui_platform::Size;
 use dukui_platform::shell::{Screen, ScreenId};
 #[cfg(any(test, feature = "shell"))]
 use dukui_platform::shell::{ShellEvent, ShellRequest};
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::{Claim, Platform as _};
 
 #[cfg(any(test, feature = "shell"))]
 use super::TestApp;
@@ -77,6 +79,20 @@ impl TestApp {
         let area = engine.host.platform().place(engine.window()).expect("a panel is driven");
         let size = Extent::new(f64::from(area.width), f64::from(area.height));
         Rect::new(Point::new(f64::from(area.x), f64::from(area.y)), size)
+    }
+
+    /// Gives the panel that the test drives the keyboard, as a press on one
+    /// that takes it does.
+    ///
+    /// # Panics
+    ///
+    /// When it takes none.
+    pub fn give_panel_keyboard(&mut self) {
+        self.show();
+        let window = self.engine().window();
+        let given = self.engine_mut().host.platform_mut().activate(window, Claim::Person);
+        given.expect("a panel that takes the keyboard is driven");
+        self.settle_work();
     }
 
     /// Has the person be done with the panel that the test drives, as when

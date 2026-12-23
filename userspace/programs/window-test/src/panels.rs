@@ -17,7 +17,9 @@ use wayland_client::protocol::{wl_buffer, wl_output, wl_subcompositor, wl_subsur
 use wayland_client::{Proxy, delegate_noop};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
-use window_protocols::client::{Accessible, FrameClock, Shell, ShellSurface, Wallpaper, request};
+use window_protocols::client::{
+    Accessible, FrameClock, Shell, ShellArea, ShellSurface, ShellTold, Wallpaper, request,
+};
 use window_protocols::shell::{MANAGER, manager};
 
 pub use window_protocols::client::{Lies, SurfaceTold as PanelTold};
@@ -129,6 +131,35 @@ impl Client {
             };
             let desk = Shell::bind(&self.connection.backend(), &registry.id(), global)?;
             self.desk.desk = Some(desk);
+        }
+        self.caught_up()
+    }
+
+    /// Takes the notification area from the window server, until what this
+    /// returns is dropped.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn take_area(&mut self) -> Outcome<ShellArea> {
+        self.be_the_desktop()?;
+        let area = self.desk()?.area()?;
+        self.caught_up()?;
+        Ok(area)
+    }
+
+    /// Answers each ping that came, as a desktopd that runs does.
+    ///
+    /// # Errors
+    ///
+    /// When the program is not the desktop, or the window server is gone.
+    pub fn answer_pings(&mut self) -> Outcome {
+        self.caught_up()?;
+        let desk = self.desk()?;
+        for told in desk.told() {
+            if let ShellTold::Ping(serial) = told {
+                desk.pong(serial)?;
+            }
         }
         self.caught_up()
     }

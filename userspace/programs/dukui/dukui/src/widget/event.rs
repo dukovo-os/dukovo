@@ -203,6 +203,12 @@ impl Event {
         matches!(self, Event::Pointer(pointer) if pointer.phase() == PointerPhase::Leave)
     }
 
+    /// Whether the pointer came over what the event is for, or moved there.
+    pub(crate) fn is_over(&self) -> bool {
+        let over = |phase| matches!(phase, PointerPhase::Enter | PointerPhase::Move);
+        matches!(self, Event::Pointer(pointer) if over(pointer.phase()))
+    }
+
     /// The same event with its position made `position`.
     pub(crate) fn at(&self, position: Point) -> Event {
         match self {

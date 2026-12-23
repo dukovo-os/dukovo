@@ -19,6 +19,8 @@ publish.workspace = true
 test-input = []
 
 [dependencies]
+# The notifications windowd shows while no desktop does, and sends.
+notifications = { path = "../notifications" }
 # Sticky keys and slow keys by the consoles' rules, and the consoles'
 # accessibility.toml(5) for what a person has not set here (ADR 0889).
 aids = { path = "../aids" }
@@ -35,6 +37,8 @@ keymap = { path = "../keymap" }
 # started (ADR 1203).
 launchers = { path = "../launchers" }
 libc = "0.2.191"
+# The files of the pictures of the screen (ADR 1211).
+png = "0.18.1"
 radix-abi = { path = "../../../kernel/abi" }
 # The values of the settings files (windowd.json(5)).
 serde_json = "1.0.140"

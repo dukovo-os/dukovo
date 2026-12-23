@@ -265,6 +265,18 @@ impl Asks {
         Ok(ask.clone())
     }
 
+    /// The asks that wait for an answer, oldest first.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = &Ask> {
+        self.asks.iter().filter(|ask| ask.state == State::Waiting)
+    }
+
+    /// In how many seconds from `now` the next ask that waits lapses;
+    /// none when none waits.
+    pub(super) fn next_lapse(&self, now: i64) -> Option<u64> {
+        let first = self.waiting().map(|ask| ask.asked.saturating_add(LAPSE)).min()?;
+        Some(u64::try_from(first.saturating_sub(now)).unwrap_or(0).max(1))
+    }
+
     /// The asks of the accounts `shown` picks, oldest first.
     pub(super) fn of(&self, shown: impl Fn(u32) -> bool) -> Vec<&Ask> {
         self.asks.iter().filter(|ask| shown(ask.account)).collect()

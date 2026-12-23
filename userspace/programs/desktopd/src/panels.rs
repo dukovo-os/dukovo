@@ -9,9 +9,12 @@
 //! thing has the same menu wherever it stands.
 
 mod acts;
+mod banners;
+mod center;
 mod dialog;
 mod leave;
 mod lines;
+mod lists;
 mod notice;
 mod remove;
 mod super_menu;
@@ -24,13 +27,19 @@ use dukui::{icon, image};
 
 use crate::desk::Desk;
 use crate::icons::Side;
+use crate::notes::Notes;
 use crate::pictures::Own;
+use crate::quick::Quick;
 
 /// How tall the taskbar is, in the points of the screen.
 const BAR: f64 = 40.0;
 
 /// The room between a panel's frame and what is in it.
 const EDGE: f64 = 8.0;
+
+/// The room between a panel that opens from the notification area and the
+/// taskbar, and the edge of the screen.
+const ABOVE: i32 = 2;
 
 /// The ID of the desktop as an app.
 const ID: &str = "org.dukovo.desktop";
@@ -39,7 +48,17 @@ const ID: &str = "org.dukovo.desktop";
 /// it.
 #[must_use]
 pub fn desktop(desk: Desk) -> App {
-    App::new(ID).model(desk).shell(|screen| taskbar::on(screen.id))
+    let quick = Quick::of_desk(&desk);
+    let windows = vec![
+        "/system/settings/windowd.json".into(),
+        desk.places().home.join(".config/windowd.json"),
+    ];
+    let updates = desk.person().administrator;
+    App::new(ID)
+        .model(desk)
+        .model(quick)
+        .model(Notes::new(windows, updates))
+        .shell(|screen| taskbar::on(screen.id))
 }
 
 /// `length` in the points of a screen, which the person's text size does

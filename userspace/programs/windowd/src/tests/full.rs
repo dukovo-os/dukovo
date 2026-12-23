@@ -170,6 +170,7 @@ fn the_keys_and_the_window_menu_put_a_full_screen_window_back() {
         line("Minimize", "", false),
         line("Maximize", "", true),
         line("Keep Above", "", false),
+        line("Take a picture of this window", "", false),
         Entry::Gap,
         line("Close", "Alt+F4", false),
     ];

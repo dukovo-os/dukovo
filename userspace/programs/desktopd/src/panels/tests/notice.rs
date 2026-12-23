@@ -114,7 +114,7 @@ fn super_b_goes_to_the_notice_first_and_then_to_the_area() {
     assert_eq!(stage.open(), 1);
     stage.app.window(0);
     stage.key(ShellKeyKind::Area, 0);
-    assert!(stage.app.find(Role::Image, "Connected by cable, 192.168.1.20").has_focus());
+    assert!(stage.app.find(Role::Button, "Connected by cable, 192.168.1.20").has_focus());
 }
 
 #[test]

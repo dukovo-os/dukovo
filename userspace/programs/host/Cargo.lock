@@ -402,6 +402,8 @@ name = "audio"
 version = "1.0.0-alpha.1"
 dependencies = [
  "md-5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1002,6 +1004,7 @@ dependencies = [
  "display",
  "keymap",
  "libc",
+ "notifications",
  "radix-abi",
  "radix-display",
  "radix-fbcon",
@@ -1608,11 +1611,13 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
+ "notifications",
  "serde",
  "serde_json",
  "settings-file",
  "supplies",
  "sysapi",
+ "volumes",
  "window-protocols",
 ]
 
@@ -1802,6 +1807,7 @@ dependencies = [
  "jiff",
  "keymap",
  "manifest",
+ "notifications",
  "reading",
  "ropey",
  "screen-colors",
@@ -4232,6 +4238,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "notifications"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6381,6 +6398,7 @@ dependencies = [
  "supplies",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",
+ "volumes",
  "window-frame",
  "window-pointers",
 ]
@@ -7074,6 +7092,7 @@ dependencies = [
  "mdns-sd",
  "miniz_oxide 0.9.1",
  "netproto",
+ "notifications",
  "object",
  "qrcodegen",
  "radix-abi",
@@ -7113,6 +7132,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tuf",
+ "volumes",
  "x509-cert",
  "zstd",
 ]
@@ -7693,6 +7713,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "volumes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "vte"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8022,6 +8050,8 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "notifications",
+ "png",
  "radix-abi",
  "radix-display",
  "reading",

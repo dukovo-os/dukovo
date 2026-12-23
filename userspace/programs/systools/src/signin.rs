@@ -36,7 +36,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
-use radix_abi::directory::{self, OpenFlags};
+use radix_abi::directory::{self, FileKind, FileStatus, OpenFlags, PathFlags};
 use radix_abi::process::LoginKind;
 use radix_abi::{Status, names, network, process, resource_domain, startup};
 
@@ -1098,11 +1098,25 @@ pub const TERMINAL: &str = "/system/commands/terminal";
 /// takes what a system terminal runs itself for the person's own.
 pub const ACTIONS_LOG: &[&str] = &["/system/commands/actions", "log", "--wait"];
 
-/// Starts a program of the system's in `user`'s screen session `number`:
-/// `command`, its path and its arguments. It starts as [`start_screen`]
-/// starts the session's first program: acting for them and the groups
-/// `groups`, joined to that login session, in the domain in slot `domain`
-/// if there is one, with `null` as its 0, 1 and 2. It is started itself,
+/// A program of the system's to start in a screen session.
+#[derive(Clone, Copy, Debug)]
+pub struct InScreen<'a> {
+    /// The login session's number.
+    pub number: u64,
+    /// The null device, its 0, 1 and 2.
+    pub null: BorrowedFd<'a>,
+    /// The slot of the domain it runs in, if there is one.
+    pub domain: Option<u32>,
+    /// Its path and its arguments.
+    pub command: &'a [&'a str],
+    /// The folder it starts in, an absolute path, if one was chosen: the
+    /// person's home folder where they may not enter it.
+    pub folder: Option<&'a str>,
+}
+
+/// Starts the program `runs` in `user`'s screen session. It starts as
+/// [`start_screen`] starts the session's first program: acting for them and
+/// the groups `groups`, joined to that login session. It is started itself,
 /// with no `login` waiting for it: a first program's end signs the session
 /// out, and one that waits for each terminal would stay until then. Returns
 /// the number of its process, a child of authd's, which the session's end
@@ -1111,11 +1125,9 @@ pub fn start_in_screen(
     names: u32,
     user: &User,
     groups: &[u32],
-    number: u64,
-    null: BorrowedFd<'_>,
-    domain: Option<u32>,
-    command: &[&str],
+    runs: &InScreen<'_>,
 ) -> Result<u64, String> {
+    let InScreen { number, null, domain, command, folder } = *runs;
     let (path, arguments) = command.split_first().ok_or("there is no command to start")?;
     // It is run by its file name, as a shell runs a command.
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -1135,7 +1147,8 @@ pub fn start_in_screen(
         divides: true,
         login: Login::Join(number),
     };
-    launch(names, user, groups, &program)
+    let folder = folder.map(str::to_owned);
+    launch_then(names, user, groups, &program, |_| Ok(Late { folder, ..Late::default() }))
 }
 
 /// The runner of apps, bundle(1), which authd starts as the person for
@@ -1353,13 +1366,15 @@ pub fn signal_login(number: u64, signal: u32) -> Result<u32, Status> {
 /// What [`launch_then`] adds to a program once its process is made: more
 /// descriptors, each with the number it has in the program, more of its
 /// environment, more folders of the root for its view, each with its name
-/// there, and the process it starts beside.
+/// there, the process it starts beside, and the folder it starts in rather
+/// than its program's, if its person may enter that.
 #[derive(Default)]
 struct Late {
     descriptors: Vec<(OwnedFd, u32)>,
     env: Vec<String>,
     places: Vec<(String, &'static str)>,
     beside: Option<u64>,
+    folder: Option<String>,
 }
 
 /// A program to start as a person.
@@ -1498,9 +1513,42 @@ fn launch_then(
         process::share(&SYS, child, domain, startup::SLOT_DOMAIN, DIVIDE, 0)
             .map_err(failed("giving it its domain"))?;
     }
-    let block = exec_block_in(program.folder, program.path.as_bytes(), program.args, &env);
+    let folder = late.folder.map(|folder| entered(own_root, [&folder, &user.home]));
+    let folder = folder.as_deref().unwrap_or(program.folder);
+    let block = exec_block_in(folder, program.path.as_bytes(), program.args, &env);
     process::exec(&SYS, child, opened, &block).map_err(failed("starting its program"))?;
     Ok(number)
+}
+
+/// Where a program starts whose root is in slot `root`: the first of
+/// `folders` that its person may enter, or `/`. The root acts for them and
+/// has no right to pass a folder's mode, so a folder closed to them is
+/// passed over like one that is not there, and nothing says which it was.
+fn entered(root: u32, folders: [&str; 2]) -> Vec<u8> {
+    let entered = folders.into_iter().find_map(|folder| enter(root, folder));
+    entered.unwrap_or_else(|| b"/".to_vec())
+}
+
+/// The absolute path of `folder`, with links followed, if it is a folder
+/// that whom the root in slot `root` acts for may search, as chdir(2) asks.
+/// It is not the kernel's `enter`, which would note the folder as authd's
+/// own in /processes.
+fn enter(root: u32, folder: &str) -> Option<Vec<u8>> {
+    let path = match folder.trim_start_matches('/') {
+        "" => ".",
+        path => path,
+    };
+    let path = path.as_bytes();
+    let mut status = [0; FileStatus::SIZE];
+    directory::stat(&SYS, root, path, PathFlags::NONE, &mut status).ok()?;
+    if status[FileStatus::OFFSET_KIND] != FileKind::Directory as u8 {
+        return None;
+    }
+    directory::check_access(&SYS, root, path, PathFlags::NONE, directory::EXECUTE_OK).ok()?;
+    let mut real = vec![0; directory::PATH_MAX as usize];
+    let length = directory::real_path(&SYS, root, path, &mut real).ok()?.len as usize;
+    real.truncate(length);
+    Some(if real == b"." { b"/".to_vec() } else { [b"/", &real[..]].concat() })
 }
 
 /// Gives `child` the jit capability authd holds in SLOT_JIT, into its

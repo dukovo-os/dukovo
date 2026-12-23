@@ -88,11 +88,12 @@ The pointer works a window by its frame:
 A minimized window shows nowhere and is still in the list of windows
 (*KEYS*), which brings it back.
 
-The window's menu has *Restore*, *Move*, *Size*, *Minimize*, *Maximize*
-and *Close*. *Move* and *Size* give the arrow keys the window: each
-press moves it, or its right and bottom edges, 16 pixels, or one pixel
-with Ctrl; *Enter* keeps the change and *Esc* takes it back. A program
-may draw a part of its windows' title bars itself, as a browser does
+The window's menu has *Restore*, *Move*, *Size*, *Minimize*, *Maximize*,
+*Keep Above*, *Take a picture of this window* and *Close*. *Move* and
+*Size* give the arrow keys the window: each press moves it, or its right
+and bottom edges, 16 pixels, or one pixel with Ctrl; *Enter* keeps the
+change and *Esc* takes it back. A program may draw a part of its
+windows' title bars itself, as a browser does
 for its tabs and *terminal*(1) for its own; the menu of such a window
 also has *Full title bar for this app*, which gives its windows the
 desktop's whole bar from then on (*windowd.json*(5)). Under what such
@@ -405,6 +406,10 @@ The desktop shows the notifications *notifyd*(8) passes on, as those of
 icon, the name of the program that sent it, its title in bold and up
 to three lines of its body.
 
+In a graphical session with its taskbar the shell, *desktopd*(8), shows them
+and keeps them in its center, which *Super+N* opens. What follows is how the
+desktop shows them itself while no shell does, or one that hangs.
+
 Banners stack from a corner of the screen the pointer was on when the
 first of them came, the newest nearest the corner: the top right corner
 unless the person's settings name another (*windowd.json*(5)). At most
@@ -416,10 +421,9 @@ A banner goes when its time is over, when it is pressed on with the
 pointer, or with *Super+Shift+N*, which closes all that show. Its time
 is what its sender asked for, and 5 seconds, or what the settings say,
 for one whose sender asked for none. A critical one, and one whose
-sender asked for 0 seconds, stays until it is closed. With the screen
-reader on, *Super+N* has it say the notifications that show.
-With *notifications.do_not_disturb* set, only critical ones show, and
-the others are not kept for later; *notifications*(1) lists them too.
+sender asked for 0 seconds, stays until it is closed. Which show at all, by
+the person's choices and do not disturb, is *notifyd*(8)'s to say;
+*notifications*(1) lists them all.
 
 A banner is not a window. It never has the keyboard, and a press on it
 reaches no program. While one shows over a full-screen window, the
@@ -795,8 +799,8 @@ These keys are the desktop's own and reach no program:
 
 *Super+T*, *Super+B*
 	Gives the keyboard to the taskbar's buttons; to the desktop's own
-	notice, while one shows, and else to the notification area. These, *Super+S*, *Super+X* and the digits are the program's
-	that has the keyboard while no shell takes them.
+	notice, while one shows, and else to the notification area. These, *Super+S*, *Super+X*, *Super+N* and the digits are the
+	program's that has the keyboard while no shell takes them.
 
 *Super+D*
 	Minimizes the windows that show, on every screen. Pressed again,
@@ -812,6 +816,15 @@ These keys are the desktop's own and reach no program:
 *Alt+Space*
 	Shows that window's menu. The arrow keys choose a line, *Enter*
 	takes it, and *Esc* puts the menu away.
+
+*Print*
+	Has the screens stand still for you to mark what a picture is taken
+	of: a part, a window or a whole screen (*windowd*(1), *PICTURES OF THE
+	SCREEN*).
+
+*Alt+Print*, *Super+Print*
+	Takes a picture of the window worked in; of the screen the pointer is
+	on.
 
 *Super+Left*, *Super+Right*
 	Snaps the window worked in to that half of its screen, and a window
@@ -873,10 +886,12 @@ The touchpad key, *Super+Ctrl+F24*
 	Turns the magnifier off.
 
 *Super+N*
-	Has the screen reader say the notifications that show.
+	Opens the center with the notifications, or puts it away. So does a
+	tap of four fingers on the touchpad.
 
 *Super+Shift+N*
-	Closes the notifications that show (*NOTIFICATIONS*).
+	Closes the notifications that the desktop shows itself
+	(*NOTIFICATIONS*).
 
 *Super+A*
 	Sends the keyboard to the card that asks you something, and back

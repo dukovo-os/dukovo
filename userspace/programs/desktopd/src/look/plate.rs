@@ -16,6 +16,7 @@ use dukui::widget::{
 };
 use dukui::{Commands, Element, IntoElement, Text};
 
+use super::held::SWIPE;
 use super::{black, shine, white};
 
 /// The Super button's ball, across.
@@ -57,6 +58,8 @@ pub enum Face {
     Clear,
     /// A tile or a row on a sheet, as an item of a list.
     Item,
+    /// A tile of the quick settings, which is on or not.
+    Tile(bool),
     /// A place or the person's name, in the Super menu.
     Place,
     /// A small button on a panel's frame, such as Lock.
@@ -74,8 +77,10 @@ pub struct Plate<C> {
     press: Option<C>,
     another: Option<C>,
     administrator: Option<C>,
+    swiped: Option<C>,
     role: Role,
     expanded: Option<bool>,
+    checked: Option<bool>,
     chosen: bool,
     focusable: bool,
     at_once: bool,
@@ -99,8 +104,10 @@ pub fn mark<C: Commands>(face: Face, name: Text) -> Plate<C> {
         press: None,
         another: None,
         administrator: None,
+        swiped: None,
         role: Role::Image,
         expanded: None,
+        checked: None,
         chosen: false,
         focusable: true,
         at_once: false,
@@ -122,10 +129,29 @@ impl<C: Commands> Plate<C> {
         Plate { administrator: Some(command), ..self }
     }
 
+    /// Sends `command` for a drag to a side, which is no press then.
+    #[must_use]
+    pub fn swiped(self, command: C) -> Plate<C> {
+        Plate { swiped: Some(command), ..self }
+    }
+
     /// It opens something, which is open or not.
     #[must_use]
     pub fn opens(self, open: bool) -> Plate<C> {
         Plate { expanded: Some(open), role: Role::PopupButton, ..self }
+    }
+
+    /// It turns something on and off, which is `on` or not.
+    #[must_use]
+    pub fn turns(self, on: bool) -> Plate<C> {
+        Plate { checked: Some(on), role: Role::ToggleButton, ..self }
+    }
+
+    /// A part of the plate under it that is pressed like it, which the
+    /// screen reader and the keyboard pass over.
+    #[must_use]
+    pub fn unsaid(self) -> Plate<C> {
+        Plate { role: Role::Group, focusable: false, ..self }
     }
 
     /// Acts as the button goes down, not up, as what opens a menu does.
@@ -172,6 +198,8 @@ struct Pressed<C> {
     hovered: bool,
     /// The button that went down on it and has not come up.
     held: Option<PointerButton>,
+    /// Where that was, across.
+    from: f64,
 }
 
 /// How a plate was pressed.
@@ -228,6 +256,7 @@ impl<C: Commands> Pressed<C> {
             PointerPhase::Down if inside => {
                 self.hovered = true;
                 self.held = Some(button.unwrap_or(PointerButton::Primary));
+                self.from = at.x;
                 if self.plate.at_once {
                     self.press(cx, how);
                 }
@@ -235,7 +264,10 @@ impl<C: Commands> Pressed<C> {
             PointerPhase::Up => {
                 let pressed = self.held.take().is_some();
                 self.hovered = inside;
-                if pressed && inside && !self.plate.at_once {
+                let swiped = (at.x - self.from).abs() > SWIPE;
+                if let Some(command) = self.plate.swiped.clone().filter(|_| pressed && swiped) {
+                    cx.send(command);
+                } else if pressed && inside && !self.plate.at_once {
                     self.press(cx, how);
                 }
             }
@@ -252,7 +284,8 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     type Element = Plate<C>;
 
     fn build(element: &Plate<C>, _cx: &mut BuildCx<'_>) -> Self {
-        Pressed { plate: element.clone(), size: Size::new(0.0, 0.0), hovered: false, held: None }
+        let size = Size::new(0.0, 0.0);
+        Pressed { plate: element.clone(), size, hovered: false, held: None, from: 0.0 }
     }
 
     fn update(&mut self, element: &Plate<C>, cx: &mut UpdateCx<'_>) {
@@ -284,6 +317,10 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        // What is under it shows all of it.
+        if self.plate.role == Role::Group {
+            return;
+        }
         let bounds = cx.bounds();
         let state = Look {
             lit: self.hovered || self.plate.chosen || self.plate.expanded == Some(true),
@@ -303,6 +340,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                 let look = LookState { hovered: state.lit, selected, ..LookState::default() };
                 cx.item(painter, look, bounds);
             }
+            Face::Tile(on) => tile(cx, painter, bounds, state, on),
             Face::Place => place(cx, painter, bounds, state),
             Face::Button => button(cx, painter, bounds, state),
             Face::Close => close(cx, painter, bounds, state),
@@ -314,7 +352,8 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             _ => 1,
         };
         for child in 0..shown {
-            cx.paint_child_of_item(child, face == Face::Item && self.plate.chosen, painter);
+            let selected = face == Face::Item && self.plate.chosen || face == Face::Tile(true);
+            cx.paint_child_of_item(child, selected, painter);
         }
         painter.transform(Transform::scale(point), |painter| {
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);
@@ -369,6 +408,9 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         }
         if let Some(open) = self.plate.expanded {
             node.set_state(if open { State::Expanded } else { State::Collapsed });
+        }
+        if self.plate.checked == Some(true) {
+            node.set_state(State::Checked);
         }
         // The reader hears which app has the keyboard, as the ember shows it.
         let active = matches!(self.plate.face, Face::App(AppFace { active: true, .. }));
@@ -543,6 +585,19 @@ fn place(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     let shape = RoundedRect::new(bounds, 3.0);
     painter.fill(&shape, super::down(&bounds, [(0.0, white(0.35)), (1.0, white(0.1))]));
     painter.stroke(&edge, white(0.45), &StrokeStyle::new(1.0));
+}
+
+fn tile(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look, on: bool) {
+    let shape = RoundedRect::new(bounds, CORNER);
+    if !on {
+        painter.fill(&shape, cx.color(Token::Pane));
+    }
+    let look = LookState { hovered: state.lit, selected: on, ..LookState::default() };
+    cx.item(painter, look, bounds);
+    if !on {
+        let edge = RoundedRect::new(bounds.inset(0.5), CORNER);
+        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+    }
 }
 
 fn close(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {

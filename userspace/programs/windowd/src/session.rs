@@ -68,10 +68,11 @@ use crate::keys::Chord;
 use crate::link::Card;
 use crate::log;
 use crate::look::Places;
-use crate::notices::{Notice, Notices};
+use crate::notices::{News, Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
-use crate::screen_link::{Said, Says, ScreenLink, Step};
+use crate::screen_link::{Said, Says, ScreenLink, Step, VolumeKey};
+use crate::screen_picture::saving::Saver;
 use crate::settings::{Files, Locking, Looks, SignIn};
 use crate::shell_protocol::launch::Start;
 use crate::socket::Listening;
@@ -142,6 +143,8 @@ struct Woke {
     inputd: bool,
     program_came: bool,
     notifyd: bool,
+    /// A picture of the screen is ready for the clipboard.
+    pictured: bool,
     /// The devices that wrote, as places in [`Devices::waited_on`].
     devices: Vec<usize>,
     /// The programs that wrote, as places in [`Desktop::waited_on`].
@@ -184,6 +187,8 @@ pub struct Session {
     pub says_shown: Option<OwnedFd>,
     /// The link to sessiond, for a window server of a screen session.
     pub screen: Option<Screen>,
+    /// What saves the pictures of the screen, once one was taken.
+    pub saver: Option<Saver>,
 }
 
 /// Where the window server of a screen session connects when sessiond
@@ -330,6 +335,7 @@ impl Session {
                 self.devices.light(lights);
             }
             self.keep_choices();
+            self.save_pictures();
             self.read_out();
             for chord in self.desktop.asked() {
                 match chord {
@@ -338,6 +344,7 @@ impl Session {
                     Chord::Lock => self.ask_to_lock(),
                     Chord::Terminal => self.start_terminal(),
                     Chord::Brightness(step) => self.ask_brightness(step),
+                    Chord::Volume(key) => self.ask_volume(key),
                     Chord::Sleep => self.ask_to_sleep(),
                 }
             }
@@ -355,6 +362,7 @@ impl Session {
                 continue;
             }
             self.say_up(now);
+            self.bring_notifications();
             if let Some(service) = &mut self.service {
                 service.look_after();
             }
@@ -420,6 +428,23 @@ impl Session {
         }
     }
 
+    /// Has the pictures of the screen that were taken saved, on a thread
+    /// that is started for the first.
+    fn save_pictures(&mut self) {
+        for taken in self.desktop.take_pictures() {
+            if self.saver.is_none() {
+                let home = std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from);
+                match Saver::start(home, notifications::SOCKET.into(), process::euid() == 0) {
+                    Ok(saver) => self.saver = Some(saver),
+                    Err(why) => eprintln!("desktop: pictures cannot be saved: {why}"),
+                }
+            }
+            if !self.saver.as_mut().is_some_and(|saver| saver.save(taken)) {
+                self.desktop.pictures_wait();
+            }
+        }
+    }
+
     /// Asks consoled and inputd again, whichever is away and due to be
     /// asked at `now_ns`: consoled to let the desktop stand in its
     /// console again, inputd for the keyboards and pointers.
@@ -466,6 +491,7 @@ impl Session {
             // For a person who hears it, and for one who reads it.
             self.borrowed.say(Speech::Say(READER_AGAIN.to_owned()));
             let notice = Notice {
+                id: None,
                 from: "Desktop".to_owned(),
                 title: READER_AGAIN.to_owned(),
                 body: String::new(),
@@ -577,7 +603,7 @@ impl Session {
         let socket = self.listening.listener.local_addr().ok();
         let path = socket.as_ref().and_then(|socket| socket.as_pathname());
         let path = path.ok_or("The desktop's socket has no path.")?;
-        let started = terminal::start_program(&command, path);
+        let started = terminal::start_program(&command, start.folder.as_deref(), path);
         started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
     }
 
@@ -616,6 +642,15 @@ impl Session {
     fn ask_brightness(&mut self, step: Step) {
         if let Some(screen) = &mut self.screen {
             screen.link.say(&Says::Brightness(step));
+        }
+    }
+
+    /// Asks sessiond for the change of the volume of `key`; it answers
+    /// the level to show. In a desktop with no sessiond audiod(8) has the
+    /// keys.
+    fn ask_volume(&mut self, key: VolumeKey) {
+        if let Some(screen) = &mut self.screen {
+            screen.link.say(&Says::Volume(key));
         }
     }
 
@@ -679,6 +714,7 @@ impl Session {
             PollFd::optional(self.clients_waited_on(now_ns), heard),
             PollFd::optional(self.files.waited_on(), heard),
             PollFd::optional(self.app_list.as_ref().and_then(AppList::waited_on), heard),
+            PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -708,6 +744,7 @@ impl Session {
             client_waits: spoke(&fds[7]),
             settings: spoke(&fds[8]),
             app_list: spoke(&fds[9]),
+            pictured: spoke(&fds[10]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
@@ -780,6 +817,11 @@ impl Session {
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
                 Said::WhoAsks { serial, app } => self.desktop.who_asks(serial, &app),
                 Said::AiService { comes } => self.start_service(comes),
+                Said::Notifications { comes } => {
+                    if let Some(screen) = &mut self.screen {
+                        self.desktop.notifications_said(&mut screen.link, comes);
+                    }
+                }
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }
@@ -875,9 +917,17 @@ impl Session {
         }
         if woke.notifyd {
             let now = time::monotonic_ns();
-            for notice in self.notices.read(now) {
-                self.desktop.notified(now, notice);
+            for news in self.notices.read(now) {
+                match news {
+                    News::Came(notice) => self.desktop.notified(now, notice),
+                    News::Gone(ids) => self.desktop.notices_gone(now, &ids),
+                }
             }
+        }
+        if woke.pictured
+            && let Some(png) = self.saver.as_mut().and_then(Saver::copies)
+        {
+            self.desktop.copy_picture(png);
         }
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);

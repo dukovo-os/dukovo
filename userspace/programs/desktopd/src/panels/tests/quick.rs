@@ -1,0 +1,412 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The quick settings, the month, the signs and the list of the volumes,
+//! with files in the person's home folder and a stand-in for sessiond.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use dukui::layout::Vector;
+
+use super::*;
+use crate::quick::{List, QuickCommand, Switch};
+
+const SOUND: &str = r#"{"percent":60,"muted":false,"outputs":[
+    {"name":"hda-0","label":"Speakers","plays":true},{"name":"usb-1","label":"Headset"}]}"#;
+
+const VOLUMES: &str = r#"[{"name":"HOLIDAY","kind":"usb"},{"name":"CAMERA","kind":"card"}]"#;
+
+/// The files of a laptop with two outputs, a backlight and two volumes.
+fn laptop(home: &Path) {
+    crate::first_time::shown(home).unwrap();
+    fs::write(home.join("state.json"), SOUND).unwrap();
+    fs::write(home.join("volumes.json"), VOLUMES).unwrap();
+    for name in ["HOLIDAY", "CAMERA"] {
+        fs::create_dir_all(home.join("volumes").join(name)).unwrap();
+    }
+    let light = home.join("backlight/panel");
+    fs::create_dir_all(&light).unwrap();
+    for (file, value) in
+        [("type", "firmware"), ("max_brightness", "101"), ("actual_brightness", "65")]
+    {
+        fs::write(light.join(file), value).unwrap();
+    }
+}
+
+/// What sessiond was asked.
+pub(super) type Asked = Arc<Mutex<Vec<String>>>;
+
+/// A stand-in for sessiond at the stage's socket, which answers each line
+/// with what `answer` says.
+pub(super) fn sessiond(
+    stage: &Stage,
+    answer: impl Fn(&str) -> &'static str + Send + 'static,
+) -> Asked {
+    serve(&stage.home, answer)
+}
+
+/// The same at the socket below `home`.
+fn serve(home: &Path, answer: impl Fn(&str) -> &'static str + Send + 'static) -> Asked {
+    let listener = UnixListener::bind(home.join("sessiond")).unwrap();
+    let asked = Asked::default();
+    let heard = Arc::clone(&asked);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let line = line.trim_end().to_owned();
+            let said = answer(&line);
+            heard.lock().unwrap().push(line);
+            (&stream).write_all(said.as_bytes()).unwrap();
+        }
+    });
+    asked
+}
+
+pub(super) fn lines(asked: &Asked) -> Vec<String> {
+    asked.lock().unwrap().clone()
+}
+
+fn accepts(line: &str) -> &'static str {
+    match line {
+        "power-mode" => "{\"profile\":\"balanced\",\"may_change\":true}\n",
+        _ => "ok\n",
+    }
+}
+
+/// The desktop of a laptop.
+pub(super) fn stage() -> Stage {
+    let mut stage = Stage::made("{}", laptop);
+    stage.app.set_screen(0, 0, 1280, 800);
+    stage
+}
+
+/// Opens the center with the key that does, for the test to go on in it.
+fn center(stage: &mut Stage) {
+    stage.key(ShellKeyKind::Center, 0);
+    stage.app.settle();
+    stage.app.window(1);
+}
+
+/// The desktop of a laptop whose sessiond accepts everything.
+pub(super) fn accepting() -> (Stage, Asked) {
+    let stage = stage();
+    let asked = sessiond(&stage, accepts);
+    (stage, asked)
+}
+
+/// The same with the center open.
+fn open() -> (Stage, Asked) {
+    let (mut stage, asked) = accepting();
+    center(&mut stage);
+    (stage, asked)
+}
+
+#[test]
+fn a_computer_without_sound_backlight_or_volumes_shows_none_of_them() {
+    let mut stage = Stage::made("{}", |home| {
+        crate::first_time::shown(home).unwrap();
+        fs::write(home.join("state.json"), r#"{"percent":0,"muted":false,"outputs":[]}"#).unwrap();
+        fs::write(home.join("volumes.json"), r#"[{"name":"#).unwrap();
+    });
+    stage.app.settle();
+    stage.app.expect_none(Role::PopupButton, "Sticks and cards");
+    stage.app.expect_none(Role::Button, "Volume 60%");
+    center(&mut stage);
+    stage.app.expect_none(Role::Slider, "Volume");
+    stage.app.expect_none(Role::Slider, "Brightness");
+}
+
+#[test]
+fn a_slider_sends_the_first_value_and_the_last_and_keeps_its_own_meanwhile() {
+    let (mut stage, asked) = open();
+    for value in [61, 62, 63, 90] {
+        stage.app.run(QuickCommand::Volume(value));
+    }
+    stage.app.settle();
+    let sent: Vec<String> =
+        lines(&asked).into_iter().filter(|line| line.starts_with("volume ")).collect();
+    assert_eq!(sent.last().map(String::as_str), Some("volume 90%"), "{sent:?}");
+    assert!(sent.len() <= 4, "{sent:?}");
+}
+
+#[test]
+fn a_refusal_is_shown_in_its_words_and_the_slider_goes_back() {
+    let mut stage = stage();
+    sessiond(&stage, |line| match line {
+        "volume 90%" => "no audiod is not running\n",
+        _ => accepts(line),
+    });
+    center(&mut stage);
+    stage.app.run(QuickCommand::Volume(90));
+    stage.app.settle();
+    stage.app.expect(Role::Label, "Volume: audiod is not running");
+    stage.app.expect(Role::Slider, "Volume");
+}
+
+#[test]
+fn the_tiles_ask_and_write_what_they_say() {
+    let (mut stage, asked) = open();
+    stage.app.run(QuickCommand::NextMode);
+    stage.app.run(QuickCommand::Mute);
+    stage.app.run(QuickCommand::Output("usb-1".into()));
+    stage.app.run(QuickCommand::Brightness(40));
+    stage.app.settle();
+    let lines = lines(&asked);
+    for line in ["power-mode full", "volume mute", "volume output usb-1", "brightness 40%"] {
+        assert!(lines.iter().any(|asked| asked == line), "{line}: {lines:?}");
+    }
+    stage.app.click(Role::ToggleButton, "Night light");
+    stage.app.settle();
+    let text = fs::read(stage.home.join(".config/windowd.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(file["tint"]["on"], true);
+}
+
+#[test]
+fn the_ai_mark_names_who_acts_and_a_press_opens_the_list() {
+    let mut stage = stage();
+    stage.asked();
+    stage.app.tell_shell(ShellEvent::Acting { names: vec!["Editor helper".into()], more: 1 });
+    stage.app.settle();
+    stage.app.click(Role::Button, "Editor helper and others are acting, 2 in all");
+    assert!(matches!(stage.asked()[..], [ShellRequest::ShowClients]));
+}
+
+#[test]
+fn the_month_turns_and_its_title_comes_back_to_today() {
+    let (mut stage, _) = open();
+    stage.app.expect(Role::Label, "Saturday, December 12, 2026");
+    stage.app.click(Role::Button, "The month after");
+    stage.app.expect_none(Role::Label, "Saturday, December 12, 2026");
+    stage.app.click(Role::Button, "January 2027, back to today");
+    stage.app.expect(Role::Label, "Saturday, December 12, 2026");
+}
+
+/// A picture `name` of `stage` as `open` leaves it, dark and light.
+fn both(name: &str, stage: impl Fn() -> Stage, open: impl Fn(&mut Stage)) {
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        let mut stage = stage();
+        stage.look((scheme, 100, Direction::LeftToRight));
+        open(&mut stage);
+        stage.app.settle();
+        stage.app.snapshot_in(name, Variants::one(scheme, 100, Direction::LeftToRight));
+    }
+}
+
+/// The files of a laptop with a cable's card and a tunnel.
+fn networked(home: &Path) {
+    laptop(home);
+    for (name, files) in [
+        ("net0", [("ifindex", "2"), ("link", ""), ("ipv4", "192.168.1.20/24")]),
+        ("wg0", [("ifindex", "3"), ("link", "tunnel"), ("ipv4", "10.8.0.2/24")]),
+    ] {
+        let card = home.join("net").join(name);
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("type"), "1").unwrap();
+        fs::write(card.join("carrier"), "1").unwrap();
+        for (file, value) in files {
+            fs::write(card.join(file), value).unwrap();
+        }
+    }
+}
+
+/// The center open on a laptop with a network and a tunnel.
+fn lists() -> Stage {
+    let mut stage = Stage::made("{}", networked);
+    stage.app.set_screen(0, 0, 1280, 800);
+    sessiond(&stage, accepts);
+    center(&mut stage);
+    stage
+}
+
+#[test]
+fn each_list_unfolds_in_place_of_the_tiles() {
+    for (name, list) in [
+        ("list-outputs", List::Outputs),
+        ("list-aids", List::Aids),
+        ("list-quiet", List::Quiet),
+        ("list-night", List::Night),
+        ("list-power", List::Power),
+        ("list-network", List::Network),
+        ("list-tiles", List::Tiles),
+    ] {
+        both(name, lists, |stage| {
+            stage.app.run(QuickCommand::Unfold(Some(list)));
+            stage.app.settle();
+            if list == List::Power {
+                let used = [("terminal", 41), ("windowd", 22), ("netd", 9)];
+                let used = used.map(|(name, share)| (name.to_owned(), share));
+                stage.app.run(QuickCommand::Uses(used.into()));
+            }
+            stage.app.window(1);
+        });
+    }
+    let mut stage = lists();
+    stage.app.run(QuickCommand::Unfold(Some(List::Network)));
+    stage.app.settle();
+    for said in ["net0", "192.168.1.20", "WireGuard wg0", "10.8.0.2"] {
+        stage.app.expect(Role::Label, said);
+    }
+}
+
+#[test]
+fn the_arrow_after_the_words_opens_the_list_and_the_tile_still_acts() {
+    let (mut stage, asked) = open();
+    stage.app.click(Role::Button, "Power mode");
+    stage.app.settle();
+    assert!(lines(&asked).iter().any(|line| line == "power-mode full"), "{:?}", lines(&asked));
+    stage.app.click(Role::PopupButton, "Power mode: more");
+    stage.app.expect(Role::Label, "Using the most power");
+    stage.app.click(Role::Button, "Back");
+    stage.app.click(Role::PopupButton, "Night light: more");
+    stage.app.expect(Role::Label, "On until you turn it off");
+}
+
+#[test]
+fn arrows_go_between_the_tiles_right_opens_a_list_and_escape_goes_back() {
+    let (mut stage, _) = open();
+    stage.app.run(crate::panels::center::notes::NoteCommand::Focus("dark-theme"));
+    stage.app.settle();
+    let focused = |stage: &mut Stage, role, name| stage.app.find(role, name).has_focus();
+    assert!(focused(&mut stage, Role::ToggleButton, "Dark theme"));
+    stage.app.press("Left");
+    stage.app.settle();
+    assert!(focused(&mut stage, Role::ToggleButton, "Night light"));
+    stage.app.press("Down");
+    stage.app.settle();
+    assert!(focused(&mut stage, Role::Button, "Power mode"));
+    stage.app.press("Right");
+    stage.app.expect(Role::Label, "Using the most power");
+    stage.app.press("Escape");
+    stage.app.expect(Role::ToggleButton, "Night light");
+    stage.app.run(crate::panels::center::notes::NoteCommand::Focus("night-light"));
+    stage.app.press("Right");
+    stage.app.expect(Role::Label, "Warmth");
+    stage.app.press("Left");
+    stage.app.expect(Role::ToggleButton, "Night light");
+}
+
+#[test]
+fn a_tile_is_taken_off_from_its_menu_and_the_gear_chooses_and_orders_them() {
+    let mut stage =
+        Stage::made(r#"{"center": {"tiles": ["night-light", "later-one", "dark-theme"]}}"#, laptop);
+    sessiond(&stage, accepts);
+    center(&mut stage);
+    stage.app.expect_none(Role::ToggleButton, "Do not disturb");
+    stage.app.right_click(Role::ToggleButton, "Dark theme");
+    stage.app.click(Role::MenuItem, "Take this tile off");
+    stage.app.expect_none(Role::ToggleButton, "Dark theme");
+    assert_eq!(
+        stage.settings()["center"]["tiles"],
+        serde_json::json!(["night-light", "later-one"])
+    );
+    stage.app.click(Role::PopupButton, "Choose tiles...");
+    stage.app.click(Role::CheckBox, "Network");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Move Network up");
+    assert_eq!(
+        stage.settings()["center"]["tiles"],
+        serde_json::json!(["network", "later-one", "night-light"])
+    );
+}
+
+#[test]
+fn high_contrast_goes_back_to_the_theme_there_was() {
+    let (mut stage, _) = open();
+    let windows = stage.home.join(".config/windowd.json");
+    fs::write(&windows, r#"{"look": {"theme": "light"}}"#).unwrap();
+    let theme = |stage: &mut Stage| {
+        stage.app.settle();
+        let text = fs::read(stage.home.join(".config/windowd.json")).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&text).unwrap()["look"]["theme"].clone()
+    };
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, true));
+    assert_eq!(theme(&mut stage), "high-contrast");
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, false));
+    assert_eq!(theme(&mut stage), "light");
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, true));
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, false));
+    assert_eq!(theme(&mut stage), "light");
+}
+
+#[test]
+fn the_months_menu_shows_the_weeks_and_copies_the_date() {
+    let (mut stage, _) = open();
+    stage.app.right_click(Role::Label, "Saturday, December 12, 2026");
+    stage.app.click(Role::MenuItem, "Copy the date");
+    stage.app.settle();
+    let copied = stage.app.clipboard().expect("the date is copied");
+    let copied = copied.as_text().unwrap_or_default();
+    assert!(copied.contains("December 12, 2026"), "{copied:?}");
+    stage.app.right_click(Role::Label, "Saturday, December 12, 2026");
+    stage.app.click(Role::CheckMenuItem, "Show week numbers");
+    stage.app.expect(Role::Label, "Week 50");
+    assert_eq!(stage.settings()["clock"]["week_numbers"], true);
+    stage.app.click(Role::Button, "The month after");
+    stage.app.right_click(Role::Button, "January 2027, back to today");
+    stage.app.click(Role::MenuItem, "Go to today");
+    stage.app.expect(Role::Label, "Saturday, December 12, 2026");
+}
+
+#[test]
+fn the_signs_have_their_wheel_middle_press_and_menus_without_the_center() {
+    // sessiond is there when the desktop starts.
+    let mut heard = None;
+    let mut stage = Stage::made("{}", |home| {
+        laptop(home);
+        heard = Some(serve(home, accepts));
+    });
+    stage.app.set_screen(0, 0, 1280, 800);
+    let asked = heard.unwrap();
+    stage.app.settle();
+    stage.app.right_click(Role::Button, "On battery, 82%, about 4 h left");
+    stage.app.expect(Role::CheckMenuItem, "Balanced");
+    stage.app.click(Role::CheckMenuItem, "Saver");
+    stage.app.scroll(Role::Button, "Volume 60%", Vector::new(0.0, -40.0));
+    stage.app.settle();
+    stage.app.middle_click(Role::Button, "Volume 60%");
+    stage.app.settle();
+    stage.app.right_click(Role::Button, "Volume 60%");
+    stage.app.click(Role::CheckMenuItem, "Headset");
+    stage.app.settle();
+    let lines = lines(&asked);
+    for line in ["power-mode saver", "volume 62%", "volume mute", "volume output usb-1"] {
+        assert!(lines.iter().any(|asked| asked == line), "{line}: {lines:?}");
+    }
+    stage.app.right_click(Role::Button, "Connected by cable, 192.168.1.20");
+    stage.app.expect(Role::MenuItem, "Settings");
+}
+
+#[test]
+fn the_area_with_every_sign() {
+    both("area", stage, |stage| {
+        stage.app.tell_shell(ShellEvent::Acting { names: vec!["Editor helper".into()], more: 0 });
+        stage.app.settle();
+    });
+}
+
+#[test]
+fn a_slider_that_is_held_keeps_its_value_while_the_file_changes() {
+    let mut stage = stage();
+    // A sessiond that answers slowly.
+    let asked = sessiond(&stage, |line| {
+        if line.starts_with("volume ") {
+            thread::sleep(Duration::from_millis(300));
+        }
+        accepts(line)
+    });
+    stage.app.run(QuickCommand::Volume(30));
+    let other = SOUND.replace("60", "75");
+    fs::write(stage.home.join("state.json"), other).unwrap();
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    // Once answered for, the file's word holds.
+    assert_eq!(lines(&asked).iter().filter(|line| *line == "volume 30%").count(), 1);
+    stage.app.expect(Role::Button, "Volume 75%");
+}

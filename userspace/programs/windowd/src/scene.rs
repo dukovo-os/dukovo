@@ -47,8 +47,11 @@ use window_frame::{Colour, Shape, Theme};
 use window_protocols::shell::Layer;
 
 use crate::banners::Banners;
+use crate::consent::Status;
 use crate::near;
 use crate::picture::{Fit, Laid, Picture};
+use crate::screen_picture::Stage;
+use crate::screen_picture::taking::Plate;
 use crate::shell_protocol::surfaces::Surfaces;
 use crate::shell_protocol::wallpaper::{self, Wallpapers};
 use crate::windows::zones::Fills;
@@ -391,7 +394,7 @@ impl Mark<'_> {
 
 /// `colour` as the renderer takes one: each of red, green and blue
 /// already times how much the colour covers.
-fn solid(colour: Colour) -> Color32F {
+pub fn solid(colour: Colour) -> Color32F {
     let cover = f32::from(colour.cover) / 255.0;
     let part = |part: u8| f32::from(part) / 255.0 * cover;
     Color32F::new(part(colour.red), part(colour.green), part(colour.blue), cover)
@@ -428,17 +431,23 @@ pub struct Scene<'a> {
     /// The card that asks the person ([`crate::cards`]), over everything
     /// but the reading mark.
     pub card: Option<Over<'a>>,
-    /// The mark of the AI clients that act ([`crate::consent`]), over
+    /// The marks of the AI clients that act ([`crate::consent`]), over
     /// everything but the card.
-    pub acting: Option<Over<'a>>,
+    pub acting: &'a [Status],
     /// The on-screen level ([`crate::osd`]), over everything but the card
-    /// and that mark.
+    /// and those marks.
     pub level: Option<Over<'a>>,
     /// The box around what the screen reader reads, in front of all
     /// but the pointer locator's rings.
     pub mark: Option<Mark<'a>>,
     /// The pointer locator's rings, while they show, in front of all.
     pub locator: Option<Over<'a>>,
+    /// What stands in the place of the windows that a picture of the
+    /// screen leaves out: none in a frame.
+    pub plates: &'a [Plate],
+    /// What the person marks for a picture, which is all a screen shows
+    /// while they do.
+    pub picturing: Option<&'a Stage>,
 }
 
 /// A screen as a frame is drawn for it: where the top left corner of
@@ -509,6 +518,14 @@ impl Scene<'_> {
     ) -> Result<Vec<Piece>, PixmanError> {
         let mut pieces = Vec::new();
         let theme = self.windows.theme();
+        match self.picturing {
+            Some(Stage::Marking(shown)) => {
+                shown.pieces(renderer, screen, (theme, onto), &mut pieces)?;
+                return Ok(pieces);
+            }
+            Some(Stage::Counting(counting)) => pieces.push(onto.own(renderer, counting.over())?),
+            None => {}
+        }
         if let Some(locator) = self.locator {
             pieces.push(onto.own(renderer, locator)?);
         }
@@ -516,8 +533,8 @@ impl Scene<'_> {
             mark.pieces(theme, onto, &mut pieces);
         }
         let own =
-            self.card.into_iter().chain(self.acting).chain(self.level).chain(self.banners.overs());
-        for over in own.chain(self.over) {
+            self.card.into_iter().chain(self.acting.iter().map(Status::over)).chain(self.level);
+        for over in own.chain(self.banners.overs()).chain(self.over) {
             pieces.push(onto.own(renderer, over)?);
         }
         if let Some(output) = self.windows.output_of(screen) {
@@ -573,6 +590,11 @@ impl Scene<'_> {
     ) -> Result<(), PixmanError> {
         let theme = self.windows.theme();
         for framed in among {
+            if let Some(plate) = self.plates.iter().find(|plate| plate.window == framed.window) {
+                let over = Over { at: framed.at(), picture: &plate.picture };
+                pieces.push(onto.own(renderer, over)?);
+                continue;
+            }
             of_window(renderer, theme, framed, (screen, onto), pieces)?;
             if let Some(preview) = self.preview.filter(|preview| *preview.window == framed.window) {
                 preview.pieces(theme, onto, pieces);
@@ -658,12 +680,13 @@ impl Scene<'_> {
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
         if self.over.is_some()
             || self.card.is_some()
-            || self.acting.is_some()
+            || !self.acting.is_empty()
             || self.level.is_some()
             || self.mark.is_some()
             || self.locator.is_some()
             || self.help.is_some()
             || self.preview.is_some()
+            || self.picturing.is_some()
             || !self.banners.is_empty()
             || self.windows.output_of(screen).is_some_and(|output| self.panels.covers(output))
         {

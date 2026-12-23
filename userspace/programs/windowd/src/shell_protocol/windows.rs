@@ -440,7 +440,7 @@ impl Shell {
     /// Whether a person did what led desktopd to ask, with `serial`, to
     /// have `what` done. That it is passed over for want of one is said in
     /// the log, once a minute at the most.
-    fn person_has(&mut self, serial: u32, spent_on: Use, what: &str) -> bool {
+    pub(super) fn person_has(&mut self, serial: u32, spent_on: Use, what: &str) -> bool {
         if self.person_asked(serial, spent_on) {
             return true;
         }

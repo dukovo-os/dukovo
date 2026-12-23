@@ -63,6 +63,9 @@ pub enum For {
     Sessions(Vec<Number>),
     /// A check of an administrator's password, for the power button.
     Check(String),
+    /// The power mode or the eject asked on connection `client` of
+    /// sessiond's socket.
+    Desktop(u64),
     /// A password changed from the secure screen.
     Passwd(String),
     /// What was typed or chosen at prompt `id`.
@@ -80,6 +83,9 @@ pub enum For {
     /// What the service that answers AI clients needs in session `number`:
     /// [`Authd::given`] has the descriptors.
     AiService(Number),
+    /// A connection to notifyd for session `number`'s desktop, which
+    /// [`Authd::given`] has.
+    Notifications(Number),
     /// What the managers of session `number`'s person allow AI clients,
     /// for its window server's request of this number.
     AiActions(Number, u32),
@@ -123,9 +129,17 @@ struct Asking {
     until: u64,
 }
 
-/// How many descriptors come with the answer to [`For::AiService`]: the
-/// service's folder and its connection to bundled.
-const GIVEN: usize = 2;
+impl For {
+    /// How many descriptors come with the answer.
+    fn gives(&self) -> usize {
+        match self {
+            // The service's folder and its connection to bundled.
+            For::AiService(_) => 2,
+            For::Notifications(_) => 1,
+            _ => 0,
+        }
+    }
+}
 
 /// A connection that stays open for authd's lines: the sessions'
 /// events, or the prompts.
@@ -168,8 +182,8 @@ impl Kept {
 pub struct Authd {
     socket: &'static Path,
     asking: Vec<Asking>,
-    /// The descriptors authd gave for these sessions' services.
-    given: Vec<(Number, Vec<OwnedFd>)>,
+    /// The descriptors authd gave, by what they were asked for.
+    given: Vec<(For, Vec<OwnedFd>)>,
     events: Kept,
     prompts: Kept,
 }
@@ -260,8 +274,8 @@ impl Authd {
             match read_answer(&mut self.asking[at], now) {
                 Some(answer) => {
                     let asking = self.asking.swap_remove(at);
-                    if let (For::AiService(number), Answer::Done(_)) = (&asking.asked, &answer) {
-                        self.given.push((*number, asking.given));
+                    if asking.asked.gives() > 0 && matches!(answer, Answer::Done(_)) {
+                        self.given.push((asking.asked.clone(), asking.given));
                     }
                     heard.push(Heard::Answer(asking.asked, answer));
                 }
@@ -285,12 +299,11 @@ impl Authd {
         heard
     }
 
-    /// The descriptors that came with authd's answer to [`For::AiService`]
-    /// of session `number`: the service's folder and its connection to
-    /// bundled, when both came. They are given once.
-    pub fn given(&mut self, number: Number) -> Option<[OwnedFd; GIVEN]> {
-        let at = self.given.iter().position(|(of, _)| *of == number)?;
-        self.given.remove(at).1.try_into().ok()
+    /// The descriptors that came with authd's answer to `asked`, when all
+    /// of them came. They are given once.
+    pub fn given(&mut self, asked: &For) -> Option<Vec<OwnedFd>> {
+        let at = self.given.iter().position(|(of, _)| of == asked)?;
+        Some(self.given.remove(at).1).filter(|given| given.len() == asked.gives())
     }
 
     /// What came on the held connection of `kind` by `now`, which is made
@@ -367,7 +380,7 @@ fn read_answer(asking: &mut Asking, now: u64) -> Option<Answer> {
         if asking.answer.contains(&b'\n') {
             break;
         }
-        let keep = if matches!(asking.asked, For::AiService(_)) { GIVEN } else { 0 };
+        let keep = asking.asked.gives();
         match net::receive_with_fds(&asking.stream, &mut bytes, &mut asking.given, keep) {
             Ok(0) => break,
             Ok(read) if asking.answer.len() + read > LINE_MAX => {
@@ -444,19 +457,26 @@ mod tests {
     }
 
     #[test]
-    fn what_the_ai_service_needs_comes_with_the_answer_and_is_given_once() {
-        let (mut authd, listener) = authd_at("ai-service");
+    fn what_was_asked_for_comes_with_the_answer_whole_and_is_given_once() {
+        let (mut authd, listener) = authd_at("given");
         for number in [40, 41, 42] {
             authd.ask(Request::ScreenAiService { number }, &[], For::AiService(number), 0);
         }
-        let mut asked = [0; 3].map(|_| listener.accept().unwrap().0);
+        authd.ask(Request::ScreenNotifications { number: 40 }, &[], For::Notifications(40), 0);
+        let mut asked = [0; 4].map(|_| listener.accept().unwrap().0);
         let (one, _other) = UnixStream::pair().unwrap();
         net::send_with_fds(&asked[0], b"ok \n", &[one.as_fd(), one.as_fd()]).unwrap();
         net::send_with_fds(&asked[1], b"ok \n", &[one.as_fd()]).unwrap();
         asked[2].write_all(b"no the session is not running\n").unwrap();
-        assert_eq!(authd.heard(1).len(), 3);
-        assert!(authd.given(40).is_some());
-        assert!([40, 41, 42].map(|number| authd.given(number)).iter().all(Option::is_none));
+        net::send_with_fds(&asked[3], b"ok \n", &[one.as_fd()]).unwrap();
+        assert_eq!(authd.heard(1).len(), 4);
+        // Each has its own, though both are for one session.
+        assert_eq!(authd.given(&For::Notifications(40)).unwrap().len(), 1);
+        assert_eq!(authd.given(&For::AiService(40)).unwrap().len(), 2);
+        assert!(authd.given(&For::Notifications(40)).is_none());
+        for number in [40, 41, 42] {
+            assert!(authd.given(&For::AiService(number)).is_none(), "{number}");
+        }
     }
 
     #[test]

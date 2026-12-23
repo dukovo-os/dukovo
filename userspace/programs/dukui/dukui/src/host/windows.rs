@@ -403,6 +403,7 @@ impl<P: Platform> AppHost<P> {
         }
         self.answer_launches();
         self.hear_service();
+        self.hear_notifications();
         if self.charge.turn(woke) {
             self.tell_charge();
         }

@@ -373,6 +373,16 @@ is told. A session behind is not heard. The level is kept two seconds
 after the last change in _/system/state/sessiond/backlight_ and set
 again when sessiond first starts after a boot.
 
+# SOUND, POWER MODE AND EJECT
+
+The person in front changes the volume and the power mode and ejects a
+volume through sessiond (ADR 1209). *audiod*(8) owns the sound: sessiond
+asks each change on audiod's socket and waits for it in its loop, so
+that a slow audiod holds nothing up. While a session is in front sessiond
+holds the volume keys (*keys mine*): a window server says *volume* on the
+link, and sessiond answers with the level to show. The power mode and the
+eject are *authd*(8)'s work, which sessiond asks for.
+
 # THE BATTERY
 
 sessiond reads the batteries and adapters through the library
@@ -421,7 +431,7 @@ From sessiond:
 *lid closed*, *lid open*
 	The lid moved.
 
-*level brightness*|*charging*|*battery* _PERCENT_
+*level brightness*|*volume*|*muted*|*charging*|*battery* _PERCENT_
 	Show the on-screen level: the brightness after a step the window
 	server asked for, or the charger plugged in or pulled.
 
@@ -469,6 +479,11 @@ From sessiond:
 	descriptors: the folder the service of AI clients keeps what it
 	knows of the person in, and its connection to *bundled*(8).
 
+*notifications comes*|*none*
+	The answer to *notifications*. With *comes* the line carries one
+	descriptor, a connection to *notifyd*(8) that speaks for the person
+	in this session.
+
 From the window server:
 
 *up* [*terminal*]
@@ -503,13 +518,15 @@ From the window server:
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
-*launch* _SERIAL_ *shown*|*quiet*|*terminal*|*administrator* _LAUNCHER_ [_TASK_]
+*launch* _SERIAL_ *shown*|*quiet*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>_FOLDER_]
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
 	which it starts with *screen-program*. *terminal* runs an app's program
 	in a terminal's window, and *administrator*, for the system's own
-	alone, runs one through *elevate*(8). The answer is *started* or
+	alone, runs one through *elevate*(8). One of the system's own starts
+	in _FOLDER_, the rest of the line after a tab, if the person may enter
+	it; an app's takes none. The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
 
 *ai-actions* _SERIAL_ [_NAME_]
@@ -530,6 +547,11 @@ From the window server:
 	service: sessiond asks *authd*(8) for what that needs
 	(*screen-ai-service*) and answers with the same word.
 
+*notifications*
+	The desktop's shell is to show the notifications: sessiond asks
+	*authd*(8) for a connection to *notifyd*(8) (*screen-notifications*)
+	and answers with the same word.
+
 *ask-manager* _NAME_
 	The person would have a manager allow the AI client _NAME_:
 	sessiond files the ask with *authd*(8).
@@ -540,6 +562,10 @@ From the window server:
 *brightness up*|*down*|*cycle*|*least*
 	A brightness key was pressed. sessiond steps the level if the
 	session is in front and answers *level brightness* _PERCENT_.
+
+*volume up*|*down*|*mute*
+	A volume key was pressed. sessiond asks *audiod*(8) if the session
+	is in front and answers *level volume* _PERCENT_, or *level muted 0*.
 
 *sign-out ready*, *sign-out held*, *sign-out canceled*
 	The answer to *sign-out*. After *held*, while the sign-out sheet asks
@@ -602,6 +628,22 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	steps it, or sets it to _PERCENT_, from 0 to 100, which the least
 	level bounds. The answer is _PERCENT_ _NAME_ _TYPE_, or *no this
 	machine has no backlight Dukovo can set*.
+
+*volume*, *volume* _N_*%*, *volume up*|*down*, *volume mute*|*unmute*, *volume output* _NAME_
+	Root, or the person in front. Reads the volume, or changes it as
+	*audiod*(8)'s socket does. The answer is _N_*%*, or _N_*% muted*.
+
+*power-mode*, *power-mode saver*|*balanced*|*full*
+	Anyone in a screen session reads it: the answer is a line of JSON,
+	with the mode, the profile and *may_change*. Root or the person in
+	front sets it, where *power-mode* of *session.toml*(5) lets them. A
+	profile an administrator chose that is no mode's stays, and the
+	request is refused in words that name it.
+
+*eject* _NAME_
+	A program in the screen session in front. Unmounts the volume _NAME_
+	of *volumed*(8)'s list. The answer is _NAME_ *can be pulled out.*,
+	or which programs still use it.
 
 *settings*
 	Root. sessiond reads _session.toml_ again: *show-people* and
@@ -682,6 +724,12 @@ _/system/live/tune/state/now.toml_
 _/system/live/consoled/display_
 	Where sessiond asks *consoled* for console 7.
 
+_/system/live/audio/state.json_, _/system/live/audio/socket_
+	What the sound is, and where sessiond asks *audiod*(8) to change it.
+
+_/system/live/disk/volumes.json_
+	The volumes that may be ejected (*volumed*(8)).
+
 _/system/live/authd/socket_
 	Where sessiond asks *authd* to check, open and end sessions.
 
@@ -691,6 +739,6 @@ _/system/state/pictures/_number
 
 # SEE ALSO
 
-*session*(1), *power*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *power*(8), *audiod*(8), *volumed*(8), *eject*(1), *tune*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
 *radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104

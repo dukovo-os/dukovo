@@ -75,6 +75,7 @@ mod power;
 mod reader;
 mod scene;
 mod screen_link;
+mod screen_picture;
 mod screens;
 mod session;
 mod session_protocol;
@@ -404,6 +405,7 @@ fn serve_on(
         says_shown: None,
         up,
         screen,
+        saver: None,
     };
     // The desktop is up: `desktop` starts the person's command in it, and
     // sessiond lends the screens, which it is told once desktopd has drawn

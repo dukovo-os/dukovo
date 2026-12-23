@@ -25,11 +25,16 @@
 use std::fmt;
 
 use radix_abi::input::{
-    KEY_BRIGHTNESS_CYCLE, KEY_BRIGHTNESS_ZERO, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP,
+    KEY_BRIGHTNESS_CYCLE, KEY_BRIGHTNESS_ZERO, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_MUTE,
+    KEY_VOLUMEDOWN, KEY_VOLUMEUP,
 };
 
-/// The longest line, with its newline.
-pub const LINE_MAX: usize = 512;
+/// The longest line, with its newline: a `launch` with the longest folder
+/// and IDs.
+pub const LINE_MAX: usize = 2048;
+
+/// The most bytes of the folder a `launch` names.
+pub const FOLDER_MAX: usize = 1024;
 
 /// The most bytes of the words of an inhibit or a `verify`, so that the
 /// line fits.
@@ -297,6 +302,13 @@ pub enum Said {
         /// Whether authd gave them.
         comes: bool,
     },
+    /// The answer to [`Says::Notifications`]. When it `comes`, one
+    /// descriptor comes with the line: a connection to notifyd(8) that is
+    /// the desktop's of this session.
+    Notifications {
+        /// Whether authd gave it.
+        comes: bool,
+    },
 }
 
 /// What the machine does by itself when its battery is almost empty.
@@ -330,6 +342,10 @@ impl Rest {
 pub enum LevelKind {
     /// The panel's brightness.
     Brightness,
+    /// The sound's volume.
+    Volume,
+    /// The sound is muted: shown as no volume, with the muted sign.
+    Muted,
     /// The charger was plugged in: the battery charges.
     Charging,
     /// The charger was pulled: the machine runs on its battery.
@@ -337,12 +353,20 @@ pub enum LevelKind {
 }
 
 impl LevelKind {
-    const ALL: [LevelKind; 3] = [LevelKind::Brightness, LevelKind::Charging, LevelKind::OnBattery];
+    const ALL: [LevelKind; 5] = [
+        LevelKind::Brightness,
+        LevelKind::Volume,
+        LevelKind::Muted,
+        LevelKind::Charging,
+        LevelKind::OnBattery,
+    ];
 
     /// Its word on the link.
     pub fn word(self) -> &'static str {
         match self {
             LevelKind::Brightness => "brightness",
+            LevelKind::Volume => "volume",
+            LevelKind::Muted => "muted",
             LevelKind::Charging => "charging",
             LevelKind::OnBattery => "battery",
         }
@@ -444,6 +468,9 @@ impl Said {
             ("ai-service", Some(how), None) => {
                 Said::AiService { comes: yes_or_no(how, "comes", "none")? }
             }
+            ("notifications", Some(how), None) => {
+                Said::Notifications { comes: yes_or_no(how, "comes", "none")? }
+            }
             _ => return None,
         };
         Some(said)
@@ -508,6 +535,9 @@ impl fmt::Display for Said {
             Said::WhoAsks { serial, app } => write!(f, "who-asks {serial} {app}"),
             Said::AiService { comes } => {
                 write!(f, "ai-service {}", if *comes { "comes" } else { "none" })
+            }
+            Said::Notifications { comes } => {
+                write!(f, "notifications {}", if *comes { "comes" } else { "none" })
             }
         }
     }
@@ -621,6 +651,9 @@ pub enum Says {
         /// The ID of the task of the launcher's to start, if one was
         /// chosen.
         task: Option<String>,
+        /// The folder a program of the system's starts in, if one was
+        /// chosen: an absolute path of at most [`FOLDER_MAX`] bytes.
+        folder: Option<String>,
         /// How it starts.
         how: Launches,
     },
@@ -644,9 +677,15 @@ pub enum Says {
     /// for a client that waits for it, and asks what the service needs of
     /// the system: [`Said::AiService`] answers.
     AiService,
+    /// The session's desktop asks for a connection to notifyd(8):
+    /// [`Said::Notifications`] answers.
+    Notifications,
     /// The person pressed a brightness key: sessiond, which owns the
     /// backlight, steps it and answers with [`Said::Level`].
     Brightness(Step),
+    /// The person pressed a volume key: sessiond asks audiod(8) and
+    /// answers with [`Said::Level`] (ADR 1209).
+    Volume(VolumeKey),
     /// The person pressed the sleep key.
     Sleep,
 }
@@ -735,6 +774,44 @@ impl Launches {
     }
 }
 
+/// What a volume key asks (ADR 1209).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeKey {
+    /// A step louder (KEY_VOLUMEUP).
+    Up,
+    /// A step quieter (KEY_VOLUMEDOWN).
+    Down,
+    /// Muted, or heard again (KEY_MUTE).
+    Mute,
+}
+
+impl VolumeKey {
+    const ALL: [VolumeKey; 3] = [VolumeKey::Up, VolumeKey::Down, VolumeKey::Mute];
+
+    /// Its word on the link.
+    pub fn word(self) -> &'static str {
+        match self {
+            VolumeKey::Up => "up",
+            VolumeKey::Down => "down",
+            VolumeKey::Mute => "mute",
+        }
+    }
+
+    fn of(word: &str) -> Option<VolumeKey> {
+        VolumeKey::ALL.into_iter().find(|key| key.word() == word)
+    }
+
+    /// What the key of Linux code `code` asks, if it is a volume key.
+    pub fn of_key(code: u16) -> Option<VolumeKey> {
+        match code {
+            KEY_VOLUMEUP => Some(VolumeKey::Up),
+            KEY_VOLUMEDOWN => Some(VolumeKey::Down),
+            KEY_MUTE => Some(VolumeKey::Mute),
+            _ => None,
+        }
+    }
+}
+
 /// What a brightness key asks (ADR 1135).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -815,7 +892,9 @@ impl Says {
             ("actions-log", "") => Says::ActionsLog,
             ("sleep", "") => Says::Sleep,
             ("ai-service", "") => Says::AiService,
+            ("notifications", "") => Says::Notifications,
             ("brightness", step) => Says::Brightness(Step::of(step)?),
+            ("volume", key) => Says::Volume(VolumeKey::of(key)?),
             ("verify", rest) => verify_of(rest)?,
             ("app", rest) => {
                 let (serial, rest) = rest.split_once(' ')?;
@@ -874,11 +953,14 @@ impl fmt::Display for Says {
             Says::ActionsLog => f.write_str("actions-log"),
             Says::Sleep => f.write_str("sleep"),
             Says::AiService => f.write_str("ai-service"),
+            Says::Notifications => f.write_str("notifications"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
+            Says::Volume(key) => write!(f, "volume {}", key.word()),
             Says::App { serial, id, opens } => write!(f, "app {serial} {} {id}", opens.word()),
-            Says::Launch { serial, launcher, task, how } => {
+            Says::Launch { serial, launcher, task, folder, how } => {
                 write!(f, "launch {serial} {} {launcher}", how.word())?;
-                task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))
+                task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))?;
+                folder.as_ref().map_or(Ok(()), |folder| write!(f, "\t{folder}"))
             }
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
@@ -968,8 +1050,18 @@ fn who_asked_of(rest: &str) -> Option<Says> {
     Some(Says::WhoAsked { serial: number_of(serial)?, app, client })
 }
 
-/// The `launch` of `SERIAL HOW LAUNCHER[ TASK]`.
+/// Whether a program can be asked to start in `folder`: an absolute path of
+/// at most [`FOLDER_MAX`] bytes with no control character.
+pub fn is_folder(folder: &str) -> bool {
+    folder.starts_with('/') && folder.len() <= FOLDER_MAX && !folder.contains(char::is_control)
+}
+
+/// The `launch` of `SERIAL HOW LAUNCHER[ TASK][<TAB>FOLDER]`.
 fn launch_of(rest: &str) -> Option<Says> {
+    let (rest, folder) = match rest.split_once('\t') {
+        Some((rest, folder)) => (rest, Some(folder)),
+        None => (rest, None),
+    };
     let mut words = rest.split(' ');
     let (serial, how, launcher) = (words.next()?, words.next()?, words.next()?);
     let task = words.next();
@@ -980,10 +1072,14 @@ fn launch_of(rest: &str) -> Option<Says> {
     if !known || !task.is_none_or(is_id) || words.next().is_some() {
         return None;
     }
+    if !folder.is_none_or(is_folder) {
+        return None;
+    }
     Some(Says::Launch {
         serial: number_of(serial)?,
         launcher: launcher.to_owned(),
         task: task.map(str::to_owned),
+        folder: folder.map(str::to_owned),
         how: Launches::of(how)?,
     })
 }
@@ -1189,6 +1285,8 @@ mod tests {
             Said::WhoAsks { serial: 10, app: "org.dukovo.python@3.13".into() },
             Said::AiService { comes: true },
             Said::AiService { comes: false },
+            Said::Notifications { comes: true },
+            Said::Notifications { comes: false },
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
         said.extend(LevelKind::ALL.map(|kind| Said::Level { kind, percent: 60 }));
@@ -1222,7 +1320,7 @@ mod tests {
             "lid shut",
             "brightness 40",
             "level brightness 101",
-            "level volume 40",
+            "level loudness 40",
             "level brightness",
             "level brightness 40 more",
             "battery-low 10",
@@ -1296,18 +1394,35 @@ mod tests {
                 serial: 6,
                 launcher: "org.dukovo.notes@2/main".into(),
                 task: Some("today".into()),
+                folder: None,
                 how: Launches::Behind,
             },
             Says::Launch {
                 serial: 7,
                 launcher: "org.dukovo.notes/list".into(),
                 task: None,
+                folder: None,
                 how: Launches::InTerminal,
             },
             Says::Launch {
                 serial: 8,
                 launcher: "terminal".into(),
                 task: None,
+                folder: None,
+                how: Launches::Administrator,
+            },
+            Says::Launch {
+                serial: 9,
+                launcher: "terminal".into(),
+                task: None,
+                folder: Some("/volumes/My  stick (2)".into()),
+                how: Launches::InFront,
+            },
+            Says::Launch {
+                serial: u32::MAX,
+                launcher: format!("{0}/{0}", "a".repeat(ID_MAX)),
+                task: Some("b".repeat(ID_MAX)),
+                folder: Some("/f".repeat(FOLDER_MAX / 2)),
                 how: Launches::Administrator,
             },
             Says::AiActions(5, String::new()),
@@ -1324,6 +1439,7 @@ mod tests {
                 }),
             },
             Says::AiService,
+            Says::Notifications,
             Says::Look(look()),
             Says::Look(Look { color: None, intensity: None, ..look() }),
             Says::Look(Look { color: Some("#1a2B3c".into()), ..look() }),
@@ -1342,6 +1458,9 @@ mod tests {
             Says::Terminal,
             Says::ActionsLog,
             Says::Sleep,
+            Says::Volume(VolumeKey::Up),
+            Says::Volume(VolumeKey::Down),
+            Says::Volume(VolumeKey::Mute),
             Says::Brightness(Step::Up),
             Says::Brightness(Step::Down),
             Says::Brightness(Step::Cycle),
@@ -1412,6 +1531,8 @@ mod tests {
             "brightness",
             "brightness 60",
             "brightness up now",
+            "volume",
+            "volume 40%",
             "",
             "up now",
             "console",

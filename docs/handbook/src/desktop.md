@@ -170,7 +170,8 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Plus, Super+Minus, Super+Esc | Turn the magnifier on or make it larger, make it smaller, and turn it off ([Colors and the magnifier](#colors-and-the-magnifier)). Super with the mouse's wheel does the first two. |
 | Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
 | Super+Ctrl+C | Turns the color filter you chose on and off. |
-| Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
+| Super+N | With the taskbar, opens the center with the notifications and puts it away. So does a tap of four fingers on the touchpad. |
+| Super+Shift+N | Closes the notifications that the desktop shows itself ([Notifications](#notifications)). |
 | Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
@@ -776,14 +777,13 @@ Where and for how long they show is yours to set:
 {
   "notifications": {
     "position": "bottom-right",
-    "timeout_seconds": 10,
-    "do_not_disturb": false
+    "timeout_seconds": 10
   }
 }
 ```
 
-With `do_not_disturb` set to `true`, only critical notifications
-show.
+This is for a desktop with no taskbar, and for one whose taskbar has
+stopped: with it, the center has the notifications and their settings.
 
 ## Cards that ask you
 
@@ -821,8 +821,7 @@ desktop is read to you: the window that has the keyboard, the thing in
 it the keyboard is on, what a terminal's programs write, and each
 notification. Nothing is set in the desktop for it; `reader on` is
 enough ([The screen reader](screen-reader.md),
-[Braille displays](braille-displays.md)). Super+N has the reader
-say the notifications that show.
+[Braille displays](braille-displays.md)).
 
 ## Copy and paste
 

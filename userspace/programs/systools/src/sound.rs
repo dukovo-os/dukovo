@@ -16,20 +16,35 @@
 //! settings. It reads the file before each use, as audio(1) changes it
 //! too; SIGHUP (`service audiod reload`) has it give the outputs a file
 //! changed by hand.
+//!
+//! For the desktop (ADR 1209) audiod writes what the sound is now to
+//! [`state::PATH`] at each change, audio(1)'s among them, which it sees
+//! as the file's folder changes. It listens at [`SOCKET`] for root and
+//! sessiond(8)'s account: a line in, `volume N%|up|down`, `mute`,
+//! `unmute`, `mute toggle`, `output NAME` or `keys mine`, and a line out.
+//! While a connection that said `keys mine` lives, the volume keys are
+//! sessiond's, and audiod leaves them alone, so that one press is one
+//! step.
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use accounts::request::Answer;
 use audio::settings::{self, Settings};
+use audio::state::{self, State};
 use audio::{convert, resample, tone, wav};
 use radix_abi::audio::{self as abi, OutputInfo};
 use radix_abi::{Status, file, input};
+use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
+use sysapi::watch::Watch;
 
 use crate::args::Args;
 use crate::device_changes::DeviceChanges;
@@ -60,6 +75,117 @@ const USAGE: &str = "usage: audio [list]
 /// Set by SIGHUP: audiod reads audio.toml again and gives the outputs
 /// what it says, for a file changed by hand.
 static RELOAD: Caught = Caught::new();
+
+/// Set by SIGTERM: audiod takes its state file away and ends.
+static END: Caught = Caught::new();
+
+/// audiod's socket.
+const SOCKET: &str = "/system/live/audio/socket";
+
+/// The most connections at once: sessiond holds one for the keys and
+/// makes one for each request.
+const CLIENTS_MOST: usize = 8;
+
+/// How long a connection has to say its line.
+const LINE_TIME: Duration = Duration::from_secs(2);
+
+/// The longest line, with its newline.
+const LINE_MOST: usize = 128;
+
+/// A change of the sound, as audio(1), the keys and the socket ask it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    /// To this percent; unmutes.
+    To(u8),
+    /// A key's step louder; unmutes.
+    Up,
+    /// A key's step quieter; unmutes.
+    Down,
+    /// Muted or not.
+    Muted(bool),
+    /// Muted if it is not, and the reverse.
+    Toggle,
+}
+
+impl Change {
+    fn apply(self, settings: &mut Settings) {
+        let volume = settings.volume;
+        match self {
+            Change::To(percent) => settings.volume = percent.min(100),
+            Change::Up => settings.volume = volume.saturating_add(VOLUME_STEP).min(100),
+            Change::Down => settings.volume = volume.saturating_sub(VOLUME_STEP),
+            Change::Muted(muted) => settings.muted = muted,
+            Change::Toggle => settings.muted = !settings.muted,
+        }
+        if matches!(self, Change::To(_) | Change::Up | Change::Down) {
+            settings.muted = false;
+        }
+    }
+}
+
+/// What a line on the socket asks.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Change(Change),
+    Output(String),
+    KeysMine,
+}
+
+/// The request in `line`.
+fn asked(line: &str) -> Result<Asked, String> {
+    let change = match line.split_once(' ').unwrap_or((line, "")) {
+        ("volume", "up") => Change::Up,
+        ("volume", "down") => Change::Down,
+        ("volume", percent) => percent
+            .strip_suffix('%')
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok())
+            .filter(|&percent: &u8| percent <= 100)
+            .map(Change::To)
+            .ok_or("volume takes 0% to 100%, up or down")?,
+        ("mute", "") => Change::Muted(true),
+        ("unmute", "") => Change::Muted(false),
+        ("mute", "toggle") => Change::Toggle,
+        ("output", name) if !name.is_empty() => return Ok(Asked::Output(name.to_string())),
+        ("keys", "mine") => return Ok(Asked::KeysMine),
+        _ => return Err("not a request of audiod's".to_string()),
+    };
+    Ok(Asked::Change(change))
+}
+
+/// What a person calls an output of `model`, the kernel's word for it:
+/// for HD Audio the codec's maker, which tells a person nothing, and for
+/// USB the kind of device it is.
+fn label(name: &str, model: &str) -> String {
+    let model: String = model.chars().filter(|c| !c.is_control()).collect();
+    if !name.starts_with("usb") || model.is_empty() { "Speakers".to_string() } else { model }
+}
+
+/// The state of `settings` and the outputs, each its name and model, of
+/// which `current` plays. Outputs of one label are numbered.
+fn state_of(settings: &Settings, outputs: &[(String, String)], current: Option<&str>) -> State {
+    let mut listed: Vec<state::Output> = Vec::new();
+    for (name, model) in outputs.iter().take(state::OUTPUTS_MOST) {
+        let base = label(name, model);
+        let mut label = base.clone();
+        let mut number = 1;
+        while listed.iter().any(|output| output.label == label) {
+            number += 1;
+            label = format!("{base} {number}");
+        }
+        let plays = current == Some(name.as_str());
+        listed.push(state::Output { name: name.clone(), label, plays });
+    }
+    State { percent: settings.volume.min(100), muted: settings.muted, outputs: listed }
+}
+
+/// Writes `state` to [`state::PATH`], a new file renamed into place.
+fn write_state(state: &State) -> io::Result<()> {
+    let new = format!("{}.new", state::PATH);
+    std::fs::write(&new, state.write())?;
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644))?;
+    std::fs::rename(&new, state::PATH)
+}
 
 /// A request with `value` as its buffer, which the kernel reads and
 /// writes.
@@ -299,8 +425,7 @@ fn volume(value: Option<&str>) -> Result<i32, Fail> {
     } else {
         number(value)?
     };
-    settings.volume = new.clamp(0, 100) as u8;
-    settings.muted = false;
+    Change::To(new.clamp(0, 100) as u8).apply(&mut settings);
     change(&settings)?;
     println!("{}%", settings.volume);
     Ok(0)
@@ -319,12 +444,13 @@ fn change(settings: &Settings) -> Result<(), Fail> {
 /// `audio mute [on | off | toggle]`.
 fn mute(how: Option<&str>) -> Result<i32, Fail> {
     let mut settings = load();
-    settings.muted = match how.unwrap_or("toggle") {
-        "on" => true,
-        "off" => false,
-        "toggle" => !settings.muted,
+    let how = match how.unwrap_or("toggle") {
+        "on" => Change::Muted(true),
+        "off" => Change::Muted(false),
+        "toggle" => Change::Toggle,
         other => return Err(usage(format!("mute takes on, off or toggle, not {other}"))),
     };
+    how.apply(&mut settings);
     change(&settings)?;
     println!("{}", if settings.muted { "muted" } else { "unmuted" });
     Ok(0)
@@ -336,15 +462,20 @@ fn output(name: Option<&str>) -> Result<i32, Fail> {
         println!("{}", default_output().unwrap_or_else(|| "none".to_string()));
         return Ok(0);
     };
+    pick(name)?;
+    println!("{name}");
+    Ok(0)
+}
+
+/// Has output `name` play, and keeps it in the settings.
+fn pick(name: &str) -> Result<(), Fail> {
     if !outputs().iter().any(|known| known == name) {
         return Err(fail(format!("no output {name}; `audio list` lists them")));
     }
     make_default(name)?;
     let mut settings = load();
     settings.output = Some(name.to_string());
-    save(&settings).map_err(|e| util::failed(&settings::PATH, e))?;
-    println!("{name}");
-    Ok(0)
+    save(&settings).map_err(|e| util::failed(&settings::PATH, e))
 }
 
 /// A player on an output: its format as the kernel took it. audiocd(1)
@@ -502,6 +633,10 @@ struct Daemon {
     arrived: Vec<String>,
     /// The output `default` was last pointed at.
     current: Option<String>,
+    /// How many connections said that the volume keys are theirs.
+    keys_held: usize,
+    /// The state as it was last written.
+    written: Option<State>,
 }
 
 impl Daemon {
@@ -515,6 +650,49 @@ impl Daemon {
             return Some(name.clone());
         }
         self.arrived.last().cloned().or_else(|| self.known.iter().next().cloned())
+    }
+
+    /// Writes the state if it is not what was written last.
+    fn publish(&mut self) {
+        let outputs: Vec<(String, String)> = outputs()
+            .into_iter()
+            .filter_map(|name| {
+                let info = info(&open(&name).ok()?).ok()?;
+                Some((name, info.model))
+            })
+            .collect();
+        let state = state_of(&load(), &outputs, default_output().as_deref());
+        if self.written.as_ref() == Some(&state) {
+            return;
+        }
+        match write_state(&state) {
+            Ok(()) => self.written = Some(state),
+            Err(err) => println!("cannot write {}: {}", state::PATH, util::strip_os_error(&err)),
+        }
+    }
+
+    /// Does `asked`, a change or an output: the answer to the socket.
+    fn answer(&mut self, asked: &Asked) -> Answer {
+        let done = match asked {
+            Asked::Change(how) => {
+                let mut settings = load();
+                how.apply(&mut settings);
+                change(&settings)
+            }
+            Asked::Output(name) => pick(name),
+            Asked::KeysMine => return Answer::Done(String::new()),
+        };
+        if let Err(err) = done {
+            return Answer::Refused(err.message);
+        }
+        self.settings = load();
+        if let Asked::Output(name) = asked {
+            self.current = Some(name.clone());
+        }
+        self.publish();
+        let muted = if self.settings.muted { " muted" } else { "" };
+        println!("volume {}%{}", self.settings.volume, muted);
+        Answer::Done(format!("{}{muted}", self.settings.volume))
     }
 
     /// One look, after the kernel said its devices changed: new or gone
@@ -590,24 +768,19 @@ fn keys(daemon: &Mutex<Daemon>) {
             if value == input::RELEASED {
                 continue;
             }
-            let Ok(mut daemon) = daemon.lock() else { return };
-            if matches!(code, input::KEY_VOLUMEUP | input::KEY_VOLUMEDOWN | input::KEY_MUTE) {
-                // audio(1) may have changed the file since audiod read it.
-                daemon.settings = load();
-            }
-            let s = &mut daemon.settings;
-            match code {
-                input::KEY_VOLUMEUP => {
-                    s.volume = s.volume.saturating_add(VOLUME_STEP).min(100);
-                    s.muted = false;
-                }
-                input::KEY_VOLUMEDOWN => {
-                    s.volume = s.volume.saturating_sub(VOLUME_STEP);
-                    s.muted = false;
-                }
-                input::KEY_MUTE if value == input::PRESSED => s.muted = !s.muted,
+            let change = match code {
+                input::KEY_VOLUMEUP => Change::Up,
+                input::KEY_VOLUMEDOWN => Change::Down,
+                input::KEY_MUTE if value == input::PRESSED => Change::Toggle,
                 _ => continue,
+            };
+            let Ok(mut daemon) = daemon.lock() else { return };
+            if daemon.keys_held > 0 {
+                continue;
             }
+            // audio(1) may have changed the file since audiod read it.
+            daemon.settings = load();
+            change.apply(&mut daemon.settings);
             let settings = daemon.settings.clone();
             if let Err(err) = save(&settings) {
                 println!("cannot save {}: {}", settings::PATH, util::strip_os_error(&err));
@@ -616,6 +789,134 @@ fn keys(daemon: &Mutex<Daemon>) {
                 println!("could not set the volume of {name}");
             }
             println!("volume {}%{}", settings.volume, if settings.muted { ", muted" } else { "" });
+            daemon.publish();
+        }
+    }
+}
+
+/// A connection to the socket.
+struct Client {
+    stream: UnixStream,
+    line: Vec<u8>,
+    /// When its line is due; none once it holds the keys.
+    until: Option<Instant>,
+}
+
+/// Whether the user `user` may ask of the socket: root and sessiond's
+/// account.
+fn may_ask(user: u32, passwd: &str) -> bool {
+    user == 0
+        || accounts::users(passwd)
+            .entries()
+            .any(|known| known.name == accounts::SESSION && known.uid == user)
+}
+
+/// Listens at [`SOCKET`], for anyone to connect: who may ask is checked
+/// by the kernel's word.
+fn listen() -> io::Result<UnixListener> {
+    let _ = std::fs::remove_file(SOCKET);
+    let listener = UnixListener::bind(SOCKET)?;
+    std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o666))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// What a client wrote: whether it is still there.
+fn hear(daemon: &Mutex<Daemon>, client: &mut Client) -> bool {
+    let mut bytes = [0u8; LINE_MOST];
+    let read = match (&client.stream).read(&mut bytes) {
+        Ok(0) => return false,
+        Ok(read) => read,
+        Err(err) => return err.kind() == io::ErrorKind::WouldBlock,
+    };
+    // Nothing more is asked of one that holds the keys.
+    if client.until.is_none() {
+        return true;
+    }
+    client.line.extend_from_slice(&bytes[..read]);
+    let Some(end) = client.line.iter().position(|&b| b == b'\n') else {
+        return client.line.len() < LINE_MOST;
+    };
+    let line = String::from_utf8_lossy(&client.line[..end]).into_owned();
+    let Ok(mut daemon) = daemon.lock() else { return false };
+    let (answer, stays) = match asked(&line) {
+        Ok(Asked::KeysMine) => {
+            daemon.keys_held += 1;
+            client.until = None;
+            (Answer::Done(String::new()), true)
+        }
+        Ok(asked) => (daemon.answer(&asked), false),
+        Err(why) => (Answer::Refused(why), false),
+    };
+    // One that does not take a line at once has gone.
+    let _ = (&client.stream).write_all(answer.encode().as_bytes());
+    stays
+}
+
+/// The socket's clients, and audio.toml's folder, which audio(1) changes.
+fn serve(daemon: &Mutex<Daemon>, listener: &UnixListener) {
+    let watch = Watch::new().and_then(|watch| {
+        let folder = Path::new(settings::PATH).parent().unwrap_or(Path::new("/"));
+        watch.folder(folder)?;
+        Ok(watch)
+    });
+    let watch = watch
+        .map_err(|err| println!("cannot watch {}: {}", settings::PATH, util::strip_os_error(&err)))
+        .ok();
+    let mut clients: Vec<Client> = Vec::new();
+    loop {
+        let now = Instant::now();
+        let time = clients
+            .iter()
+            .filter_map(|client| client.until)
+            .min()
+            .map(|until| until.saturating_duration_since(now));
+        let mut fds = vec![PollFd::new(listener.as_fd(), libc::POLLIN)];
+        fds.extend(watch.iter().map(|watch| PollFd::new(watch.as_fd(), libc::POLLIN)));
+        fds.extend(clients.iter().map(|client| PollFd::new(client.stream.as_fd(), libc::POLLIN)));
+        if poll::poll(&mut fds, time).is_err() {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let ready: Vec<bool> = fds.iter().map(|fd| fd.revents() != 0).collect();
+        drop(fds);
+        let first = 1 + usize::from(watch.is_some());
+        if let Some(watch) = &watch
+            && ready[1]
+        {
+            let _ = watch.changes();
+            let Ok(mut daemon) = daemon.lock() else { return };
+            daemon.publish();
+        }
+        let now = Instant::now();
+        let mut at = first;
+        clients.retain_mut(|client| {
+            let heard = ready[at];
+            at += 1;
+            let holds = client.until.is_none();
+            let stays = if heard { hear(daemon, client) } else { true }
+                && client.until.is_none_or(|until| until > now);
+            // Its hold on the keys ends with its connection.
+            if !stays
+                && holds
+                && let Ok(mut daemon) = daemon.lock()
+            {
+                daemon.keys_held = daemon.keys_held.saturating_sub(1);
+            }
+            stays
+        });
+        if ready[0]
+            && let Ok((stream, _)) = listener.accept()
+        {
+            let passwd = std::fs::read_to_string(accounts::PASSWD).unwrap_or_default();
+            let may = sysapi::net::peer_user(&stream).is_ok_and(|user| may_ask(user, &passwd));
+            if !may {
+                let answer = Answer::Refused("only root and sessiond may ask".to_string());
+                let _ = (&stream).write_all(answer.encode().as_bytes());
+            } else if clients.len() < CLIENTS_MOST && stream.set_nonblocking(true).is_ok() {
+                let until = Some(Instant::now() + LINE_TIME);
+                clients.push(Client { stream, line: Vec::new(), until });
+            }
         }
     }
 }
@@ -625,11 +926,18 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
-    let wake = Wake::on_each(&[&RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
+    let wake = Wake::on_each(&[&RELOAD, &END]).map_err(|e| util::failed(&"a pipe", e))?;
     let _ = signal::catch(libc::SIGHUP, &RELOAD, 0);
+    let _ = signal::catch(libc::SIGTERM, &END, 0);
     let mut changes = DeviceChanges::open(|line| println!("{line}"));
-    let daemon =
-        Daemon { settings: load(), known: BTreeSet::new(), arrived: Vec::new(), current: None };
+    let daemon = Daemon {
+        settings: load(),
+        known: BTreeSet::new(),
+        arrived: Vec::new(),
+        current: None,
+        keys_held: 0,
+        written: None,
+    };
     let daemon = Arc::new(Mutex::new(daemon));
     {
         // Before the look, so that an output that comes during it ends
@@ -638,6 +946,7 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         let mut d = daemon.lock().map_err(|_| fail("poisoned".to_string()))?;
         // The first look applies everything.
         d.look(true);
+        d.publish();
         if d.known.is_empty() {
             println!("no sound output yet; waiting for one");
         }
@@ -647,12 +956,89 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         .name("keys".to_string())
         .spawn(move || keys(&for_keys))
         .map_err(|e| util::failed(&"thread", e))?;
+    match listen() {
+        Ok(listener) => {
+            let for_socket = daemon.clone();
+            std::thread::Builder::new()
+                .name("socket".to_string())
+                .spawn(move || serve(&for_socket, &listener))
+                .map_err(|e| util::failed(&"thread", e))?;
+        }
+        Err(err) => println!("cannot listen at {SOCKET}: {}", util::strip_os_error(&err)),
+    }
     loop {
         // For an output to come or go, or for SIGHUP: nothing else is
         // audiod's to do.
         changes.wait(Some(&wake), None);
         changes.note();
         let Ok(mut d) = daemon.lock() else { return Err(fail("poisoned".to_string())) };
+        if END.take() {
+            let _ = std::fs::remove_file(state::PATH);
+            let _ = std::fs::remove_file(SOCKET);
+            return Ok(0);
+        }
         d.look(RELOAD.take());
+        d.publish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_of_the_socket_asks_one_thing() {
+        for (line, what) in [
+            ("volume 40%", Asked::Change(Change::To(40))),
+            ("volume up", Asked::Change(Change::Up)),
+            ("volume down", Asked::Change(Change::Down)),
+            ("mute", Asked::Change(Change::Muted(true))),
+            ("unmute", Asked::Change(Change::Muted(false))),
+            ("mute toggle", Asked::Change(Change::Toggle)),
+            ("output usb0", Asked::Output("usb0".into())),
+            ("keys mine", Asked::KeysMine),
+        ] {
+            assert_eq!(asked(line), Ok(what), "{line}");
+        }
+        for line in
+            ["volume", "volume 40", "volume 101%", "volume +5%", "output", "keys", "mute on"]
+        {
+            assert!(asked(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_volume_unmutes_and_stays_within_bounds() {
+        let mut settings = Settings { volume: 98, muted: true, ..Settings::default() };
+        Change::Up.apply(&mut settings);
+        assert_eq!((settings.volume, settings.muted), (100, false));
+        Change::Toggle.apply(&mut settings);
+        assert_eq!((settings.volume, settings.muted), (100, true));
+        Change::To(3).apply(&mut settings);
+        Change::Down.apply(&mut settings);
+        assert_eq!((settings.volume, settings.muted), (0, false));
+    }
+
+    #[test]
+    fn the_state_names_each_output_for_a_person_and_marks_the_one_that_plays() {
+        let outputs = [
+            ("hda0".to_string(), "Realtek".to_string()),
+            ("usb0".to_string(), "USB headset".to_string()),
+            ("usb1".to_string(), "USB headset".to_string()),
+        ];
+        let settings = Settings { volume: 60, ..Settings::default() };
+        let state = state_of(&settings, &outputs, Some("usb0"));
+        let labels: Vec<&str> = state.outputs.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Speakers", "USB headset", "USB headset 2"]);
+        assert_eq!(state.plays().map(|o| o.name.as_str()), Some("usb0"));
+        assert_eq!((state.percent, state.muted), (60, false));
+    }
+
+    #[test]
+    fn only_root_and_sessiond_may_ask() {
+        let passwd =
+            "ana:x:1000:1000::/home/ana:/bin/sh\nsession:x:990:990::/nonexistent:/bin/false\n";
+        assert!(may_ask(0, passwd) && may_ask(990, passwd));
+        assert!(!may_ask(1000, passwd));
     }
 }

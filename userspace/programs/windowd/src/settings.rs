@@ -38,6 +38,7 @@ use window_protocols::look::{Measurement, Temperature};
 use crate::global_shortcuts::{self, Kept};
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
+use crate::screen_picture::saving::FOLDER;
 use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
@@ -153,13 +154,11 @@ pub struct Notifications {
     /// How many seconds a banner shows whose sender did not say how
     /// long.
     pub timeout_seconds: u32,
-    /// Whether only the critical ones show.
-    pub do_not_disturb: bool,
 }
 
 impl Default for Notifications {
     fn default() -> Notifications {
-        Notifications { position: Corner::TopRight, timeout_seconds: 5, do_not_disturb: false }
+        Notifications { position: Corner::TopRight, timeout_seconds: 5 }
     }
 }
 
@@ -576,6 +575,14 @@ fn names_a_theme(name: &str) -> bool {
         && name.chars().all(|letter| plain(letter) || letter == '-')
 }
 
+/// Whether `folder` names a folder in full: from the top, or from the
+/// person's home folder with `~/`. It is no longer than a path may be, and
+/// what is said of it holds no control character.
+fn names_a_folder(folder: &str) -> bool {
+    let whole = folder.starts_with('/') || folder.starts_with("~/");
+    whole && folder.len() < libc::PATH_MAX as usize && !folder.contains(char::is_control)
+}
+
 /// The most seconds a screen may stay unused before it locks: a day.
 const LOCK_AFTER_SECONDS: RangeInclusive<u32> = 0..=86400;
 
@@ -656,6 +663,11 @@ pub struct Settings {
     /// Whether Ctrl pressed and let go alone shows where the pointer is
     /// (ADR 1172).
     pub locate_pointer: bool,
+    /// The folder pictures of the screen are saved in, from `/` or, with
+    /// `~/`, from the person's home folder (ADR 1211).
+    pub picture_folder: String,
+    /// Whether the pointer is in those pictures.
+    pub picture_pointer: bool,
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
@@ -695,6 +707,8 @@ impl Default for Settings {
             pointer: PointerLooks::default(),
             middle_click_paste: false,
             locate_pointer: false,
+            picture_folder: FOLDER.to_owned(),
+            picture_pointer: false,
             reader_mark: true,
             colors: Colors::default(),
             tint: Tint::default(),
@@ -861,6 +875,21 @@ impl Settings {
                     if let Err(why) = at_sign_in::words(value) {
                         reading.note(why);
                     }
+                    continue;
+                }
+                "picture_folder" => {
+                    match value.as_str().filter(|folder| names_a_folder(folder)) {
+                        Some(folder) => folder.clone_into(&mut self.picture_folder),
+                        None => reading.complain(
+                            key,
+                            format_args!("is {value}, not a folder's path from \"/\" or \"~/\""),
+                        ),
+                    }
+                    continue;
+                }
+                "picture_pointer" => {
+                    let shows = reading.flag(key, value);
+                    self.picture_pointer = shows.unwrap_or(self.picture_pointer);
                     continue;
                 }
                 "region" => {
@@ -1124,11 +1153,9 @@ impl Settings {
                         let set = &mut self.notifications.timeout_seconds;
                         *set = seconds.unwrap_or(*set);
                     }
-                    "notifications.do_not_disturb" => {
-                        let only_critical = reading.flag(&key, value);
-                        let set = &mut self.notifications.do_not_disturb;
-                        *set = only_critical.unwrap_or(*set);
-                    }
+                    // notifyd(8) has do not disturb. A file that still
+                    // says it is not wrong.
+                    "notifications.do_not_disturb" => {}
                     "look.name" => match value.as_str().filter(|name| names_a_theme(name)) {
                         Some(name) => name.clone_into(&mut self.look.name),
                         None => reading.complain(
@@ -1571,6 +1598,21 @@ mod tests {
     }
 
     #[test]
+    fn pictures_go_into_the_folder_that_is_set_whole_and_have_the_pointer_if_it_is_asked_for() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.picture_folder, "~/pictures/screenshots");
+        assert!(!settings.picture_pointer);
+        let wrong = settings.lay("a", r#"{"picture_folder": "~/shots", "picture_pointer": true}"#);
+        assert!(wrong.is_empty() && settings.picture_pointer, "{wrong:?}");
+        assert_eq!(settings.picture_folder, "~/shots");
+        for folder in ["shots", "", "~else/shots", "/a\\u0007b"] {
+            let wrong = settings.lay("a", &format!(r#"{{"picture_folder": "{folder}"}}"#));
+            assert_eq!(wrong.len(), 1, "{folder}");
+            assert_eq!(settings.picture_folder, "~/shots");
+        }
+    }
+
+    #[test]
     fn middle_click_paste_is_off_unless_the_person_turns_it_on() {
         let (settings, wrong) = laid(&[]);
         assert!(!settings.middle_click_paste && wrong.is_empty());
@@ -1891,39 +1933,43 @@ mod tests {
     fn notifications_show_top_right_for_five_seconds_unless_the_person_says_otherwise() {
         let (settings, wrong) = laid(&[]);
         assert!(wrong.is_empty());
-        let as_built =
-            Notifications { position: Corner::TopRight, timeout_seconds: 5, do_not_disturb: false };
+        let as_built = Notifications { position: Corner::TopRight, timeout_seconds: 5 };
         assert_eq!(settings.notifications, as_built);
         let system = r#"{ "notifications": { "position": "bottom-left", "timeout_seconds": 10 } }"#;
-        let personal = r#"{ "notifications": { "do_not_disturb": true, "timeout_seconds": 60 } }"#;
+        let personal = r#"{ "notifications": { "timeout_seconds": 60 } }"#;
         let (settings, wrong) = laid(&[system, personal]);
         assert_eq!(wrong, [] as [&str; 0]);
-        let set = Notifications {
-            position: Corner::BottomLeft,
-            timeout_seconds: 60,
-            do_not_disturb: true,
-        };
+        let set = Notifications { position: Corner::BottomLeft, timeout_seconds: 60 };
         assert_eq!(settings.notifications, set);
         assert!(set.position.left() && set.position.bottom());
         assert!(!Corner::TopRight.left() && !Corner::TopRight.bottom());
         assert!(Corner::TopLeft.left() && Corner::BottomRight.bottom());
         // What is wrong is named, and stays as it was.
         let wrong_ones = r#"{ "notifications": {
-            "position": "middle", "timeout_seconds": 0, "do_not_disturb": "yes", "sound": true
+            "position": "middle", "timeout_seconds": 0, "sound": true
         } }"#;
         let (settings, wrong) = laid(&[system, wrong_ones]);
         assert_eq!(
             wrong,
             [
-                "personal: `notifications.do_not_disturb` is \"yes\", not true or false",
                 "personal: `notifications.position` is \"middle\", not \"top-right\", \
                  \"top-left\", \"bottom-right\" or \"bottom-left\"",
                 "personal: `notifications.sound` is not a setting windowd knows",
                 "personal: `notifications.timeout_seconds` is 0, not a whole number from 1 to 60",
             ]
         );
-        let kept = Notifications { position: Corner::BottomLeft, timeout_seconds: 10, ..as_built };
+        let kept = Notifications { position: Corner::BottomLeft, timeout_seconds: 10 };
         assert_eq!(settings.notifications, kept);
+    }
+
+    #[test]
+    fn do_not_disturb_is_notifyd_s_and_a_file_that_has_it_is_not_wrong() {
+        for value in ["true", "false", r#""yes""#] {
+            let file = format!(r#"{{ "notifications": {{ "do_not_disturb": {value} }} }}"#);
+            let (settings, wrong) = laid(&[&file]);
+            assert_eq!(wrong, [] as [&str; 0]);
+            assert_eq!(settings.notifications, Notifications::default());
+        }
     }
 
     #[test]

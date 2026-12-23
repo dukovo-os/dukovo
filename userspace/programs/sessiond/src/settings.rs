@@ -38,6 +38,9 @@ pub struct Settings {
     pub show_people: bool,
     /// Who may shut down and restart at the sign-in.
     pub power_at_sign_in: AtSignIn,
+    /// Whether only an administrator may change the power mode
+    /// (`power-mode = "administrators"`).
+    pub power_mode_for_administrators: bool,
     /// The idle times.
     pub idle: Machine,
     /// What the lid, the power button and an almost empty battery do.
@@ -57,6 +60,7 @@ impl Default for Settings {
         Settings {
             show_people: true,
             power_at_sign_in: AtSignIn::Anyone,
+            power_mode_for_administrators: false,
             idle: Machine::default(),
             power: Policy::default(),
             secure_key_required: false,
@@ -122,6 +126,13 @@ impl Settings {
                     Some("administrators") => self.power_at_sign_in = AtSignIn::Administrators,
                     _ => problems.push(format!(
                         "{SESSION}: power-at-sign-in: not \"anyone\" or \"administrators\""
+                    )),
+                },
+                "power-mode" => match value.as_str() {
+                    Some("anyone") => self.power_mode_for_administrators = false,
+                    Some("administrators") => self.power_mode_for_administrators = true,
+                    _ => problems.push(format!(
+                        "{SESSION}: power-mode: not \"anyone\" or \"administrators\""
                     )),
                 },
                 "lock-after-most" => self.idle.lock_after_most = seconds(key, value, 1, problems),

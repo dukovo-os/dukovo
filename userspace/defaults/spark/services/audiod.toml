@@ -23,7 +23,9 @@ memory = "16M"
 # What it holds beyond what every service reads (service.toml(5)): the
 # sound outputs, to set their volume and the default; the keyboard, for
 # the volume keys; and the folder of audio.toml(5), which it writes when
-# a key changes the volume. Spark makes the folder the first time.
+# a key changes the volume, and its live folder, where it writes what
+# the sound is now and listens for sessiond(8) (ADR 1209), and the
+# accounts, to know sessiond's. Spark makes the folders the first time.
 [permissions]
-files.read = ["/devices/kbd"]
-files.read-write = ["/devices/audio", "/system/state/audio"]
+files.read = ["/devices/kbd", "/system/settings/passwd"]
+files.read-write = ["/devices/audio", "/system/state/audio", "/system/live/audio"]

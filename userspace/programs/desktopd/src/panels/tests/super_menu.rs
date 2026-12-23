@@ -233,6 +233,7 @@ fn a_new_app_is_said_to_be_new_and_a_recent_one_when_it_was_open() {
     stage.app.run(DeskCommand::Open {
         app: "web".into(),
         task: None,
+        folder: None,
         how: How::Person,
         typed: String::new(),
     });

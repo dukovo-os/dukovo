@@ -1051,6 +1051,7 @@ impl WindowHost {
         // A surface a widget shows is laid out in the window to learn its
         // size, then opened.
         if self.sync_surfaces(app) {
+            self.tell_focus_within(app);
             relaid |= self.tree.layout(size);
         }
         self.open_surfaces(app);

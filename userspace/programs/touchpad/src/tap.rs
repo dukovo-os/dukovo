@@ -6,7 +6,8 @@
 //!
 //! A tap is one or more fingers down and up within [`TAP_NS`], none of
 //! them moving more than [`MOVE_MM`]: one finger the left button, two
-//! the right, three the middle. The button goes down as the fingers
+//! the right, three the middle; four are no button, and an act of their
+//! own. The button goes down as the fingers
 //! lift and up once [`TAP_NS`] pass with no new touch, so that a finger
 //! that lands within that time continues the same press: it drags,
 //! holding the button while it moves, and lifting lets go of it. A
@@ -211,15 +212,19 @@ impl Taps {
         };
     }
 
-    /// The fingers of a tap lifted at `time_ns`: its button goes down.
+    /// The fingers of a tap lifted at `time_ns`: its button goes down, if
+    /// it is one.
     fn tapped(&self, time_ns: u64, settings: &Settings, acts: &mut Vec<Act>) -> State {
         let State::Touching { most, .. } = self.state else { return State::Idle };
         let code = match (most, settings.three_finger_tap) {
             (1, _) => BTN_LEFT,
             (2, _) => BTN_RIGHT,
             (3, ThreeFingerTap::Middle) => BTN_MIDDLE,
-            // Three fingers with the middle click off, and four, which
-            // stand for nothing in 22a.
+            (4, _) => {
+                acts.push(Act::FourTap);
+                return State::Idle;
+            }
+            // Three fingers with the middle click off, and a hand.
             _ => return State::Idle,
         };
         acts.push(Act::Button { code, pressed: true });
