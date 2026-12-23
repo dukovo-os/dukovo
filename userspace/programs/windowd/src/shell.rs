@@ -784,9 +784,9 @@ impl Shell {
         } else if self.windows.showing(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
-            // A menu of the desktop's that the person types in keeps the
-            // keyboard, and the window has it after.
-            if self.menu_has_keys() {
+            // A menu of the desktop's that the person types in, or just
+            // opened, keeps the keyboard, and the window has it after.
+            if self.menu_has_keys() || self.menu_is_to_have_keys() {
                 self.work_in(Some(&window));
             } else {
                 self.focus(Some(&window));
