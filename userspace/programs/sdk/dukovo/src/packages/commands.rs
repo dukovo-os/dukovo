@@ -55,7 +55,7 @@ pub const SDK: Command = Command {
         ),
         word(
             "remove",
-            "NUMBER",
+            "NUMBER|--all",
             "take one away, or with --all every one",
             "Projects and your key stay.",
             &[flag("all", None, "every SDK, toolchain and test machine dukovo made")],

@@ -149,6 +149,8 @@ pub mod fake {
         pub files: BTreeMap<String, String>,
         /// What opening `/dev/kvm` gives.
         pub kvm: std::result::Result<(), ErrorKind>,
+        /// Whether its person's name is not in the environment.
+        pub nameless: bool,
         /// The command lines it was told to execute.
         pub executed: RefCell<Vec<String>>,
     }
@@ -162,6 +164,7 @@ pub mod fake {
                 programs: BTreeMap::new(),
                 files: BTreeMap::new(),
                 kvm: Err(ErrorKind::NotFound),
+                nameless: false,
                 executed: RefCell::new(Vec::new()),
             }
         }
@@ -194,7 +197,7 @@ pub mod fake {
 
         fn variable(&self, name: &str) -> Option<String> {
             match name {
-                "USER" => Some("alex".into()),
+                "USER" => (!self.nameless).then(|| "alex".into()),
                 "ProgramFiles" => Some(r"C:\Program Files".into()),
                 _ => None,
             }

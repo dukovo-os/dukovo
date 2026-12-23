@@ -11,6 +11,7 @@ dukovo - write, run, test and pack an app for Dukovo
 
 *dukovo* _command_ [_word_] [_options_] [_operands_]++
 *dukovo* _command_ *--help*++
+*dukovo* *--version*++
 *dukovo*
 
 # DESCRIPTION
@@ -23,8 +24,9 @@ needs one, after saying how large it is and where it goes, and asking once.
 
 An app is a Cargo package with a _bundle.toml_ beside its _Cargo.toml_
 (*bundle.toml*(5)). A command that works on an app takes the one of the
-folder it is typed in, or of the nearest folder above, and in a workspace
-with several apps the one *--package* names.
+folder it is typed in, or of the nearest folder above. Elsewhere in a Cargo
+workspace it takes the workspace's only app, and with several asks for
+*--package*, which names one from any folder of the workspace.
 
 *dukovo* alone lists the commands by step, and in an app's folder says the
 app's name, version and SDK.
@@ -198,7 +200,8 @@ app's name, version and SDK.
 	Lists what this computer needs: Rust, the SDK, QEMU 9 or later with
 	its UEFI firmware, the processor's virtualization, room on the disk, a
 	C compiler for C code inside an app (Clang 20 or later), the developer
-	key and the app at hand. Each line that is not good ends with what to
+	key and the app at hand. Of the SDK it says whether it is the newest,
+	when the network is there. Each line that is not good ends with what to
 	type on this system. *--fix* runs those commands one by one, asking
 	before each; what takes a person, such as turning on Windows' hypervisor
 	as an administrator, it says. With nothing to do the report is a line
@@ -218,7 +221,8 @@ app's name, version and SDK.
 Every command takes these, before or after its words. *--* ends them.
 
 *-p*, *--package* _name_
-	The app, in a workspace that has several.
+	The app, by the name of its Cargo package, in a workspace that has
+	several.
 
 *-y*, *--yes*
 	Ask nothing, and take what would have been asked as agreed.
@@ -231,7 +235,11 @@ Every command takes these, before or after its words. *--* ends them.
 	Write errors only.
 
 *-h*, *--help*
-	Say what the command does and takes.
+	Say what the command does and takes. *dukovo help* _command_ is the
+	same.
+
+*-V*, *--version*
+	Say which *dukovo* this is. It stands alone, after no command.
 
 # ENVIRONMENT
 
@@ -287,11 +295,15 @@ The completion scripts go where each shell reads them, for example:
 dukovo completions bash > ~/.local/share/bash-completion/completions/dukovo
 dukovo completions zsh > ~/.zfunc/_dukovo
 dukovo completions fish > ~/.config/fish/completions/dukovo.fish
-dukovo completions powershell >> $PROFILE
 dukovo completions nukesh > ~/.local/share/nukesh/completions/dukovo
 ```
 
-For zsh, _~/.zfunc_ is named in *fpath* before *compinit* runs.
+For zsh, _~/.zfunc_ is named in *fpath* before *compinit* runs. PowerShell
+reads them by this line in the file *$PROFILE* names:
+
+```
+dukovo completions powershell | Out-String | Invoke-Expression
+```
 
 # EXIT STATUS
 

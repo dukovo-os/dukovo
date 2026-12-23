@@ -66,21 +66,29 @@ pub enum Form {
 #[derive(Clone, Copy, Debug)]
 pub struct Say {
     form: Form,
+    /// Whether standard output shows color.
     color: bool,
+    /// Whether standard error does, which is where errors go.
+    error_color: bool,
     /// What a question is answered with when nobody can: yes, when it was
     /// said beforehand.
     agreed: bool,
 }
 
 impl Say {
-    /// As the options and the environment have it: color on a terminal
-    /// unless `NO_COLOR` is set, and no questions with `--yes` or in a CI
-    /// job.
+    /// As the options and the environment have it: color on a terminal that
+    /// has it unless `NO_COLOR` is set, and no questions with `--yes` or in
+    /// a CI job.
     #[must_use]
     pub fn new(form: Form, yes: bool) -> Say {
         let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-        let color = form == Form::Lines && std::io::stdout().is_terminal() && !set("NO_COLOR");
-        Say { form, color, agreed: yes || (set("CI") && !std::io::stdin().is_terminal()) }
+        let colored = |terminal: bool| terminal && !set("NO_COLOR") && terminal_has_color();
+        Say {
+            form,
+            color: form == Form::Lines && colored(std::io::stdout().is_terminal()),
+            error_color: form != Form::Json && colored(std::io::stderr().is_terminal()),
+            agreed: yes || (set("CI") && !std::io::stdin().is_terminal()),
+        }
     }
 
     /// Says in `form` without color, whatever the test's output is, and
@@ -88,7 +96,24 @@ impl Say {
     #[cfg(test)]
     #[must_use]
     pub fn uncolored(form: Form) -> Say {
-        Say { form, color: false, agreed: true }
+        Say { form, color: false, error_color: false, agreed: true }
+    }
+
+    /// Whether what would be asked is agreed to beforehand.
+    #[must_use]
+    pub fn is_agreed(self) -> bool {
+        self.agreed
+    }
+
+    /// The columns a line may take: the terminal's, or 80 where the lines
+    /// go to a file or a program.
+    #[must_use]
+    pub fn columns(self) -> usize {
+        if self.form == Form::Lines && std::io::stdout().is_terminal() {
+            terminal_columns()
+        } else {
+            USUAL_COLUMNS
+        }
     }
 
     /// Whether a program reads the news.
@@ -100,7 +125,7 @@ impl Say {
     /// `text` in `tone`, where there is color.
     #[must_use]
     pub fn tone(self, tone: Tone, text: &str) -> String {
-        if self.color { format!("\x1b[{}m{text}\x1b[0m", tone.code()) } else { text.to_string() }
+        if self.color { in_tone(tone, text) } else { text.to_string() }
     }
 
     /// News: `state` in `tone`, then `text`. A program reads `fields`
@@ -148,13 +173,18 @@ impl Say {
     pub fn progress(self, text: &str) {
         let mut error = std::io::stderr().lock();
         if self.form == Form::Lines && error.is_terminal() {
+            // A line wider than the terminal would go on below, where the
+            // next call does not write over it.
+            let text = printable(text, terminal_columns().saturating_sub(1));
             // Nobody reads it when standard error is gone.
             let _ = write!(error, "\r{text}\x1b[K");
             let _ = error.flush();
         }
     }
 
-    /// Why the command failed, and what to do about it.
+    /// Why the command failed, and what to do about it. Much of it may be a
+    /// file's or another program's words, so it is shown without what would
+    /// steer the terminal.
     pub fn error(self, error: &Error) {
         if self.form == Form::Json {
             let value = serde_json::json!({
@@ -163,13 +193,9 @@ impl Say {
             Say::write(&value.to_string());
             return;
         }
-        let mut text = format!("{}: {}", self.tone(Tone::Bad, "error"), error.message);
-        for line in error.hint.iter().flat_map(|hint| hint.lines()) {
-            text.push_str("\n  ");
-            text.push_str(line);
-        }
+        let word = if self.error_color { in_tone(Tone::Bad, "error") } else { "error".to_string() };
         // Nobody reads it when standard error is closed.
-        let _ = writeln!(std::io::stderr().lock(), "{text}");
+        let _ = writeln!(std::io::stderr().lock(), "{word}: {}", error_text(error));
     }
 
     /// Whether the person agrees to `question`, which Return does.
@@ -183,7 +209,7 @@ impl Say {
         }
         let input = std::io::stdin();
         if self.form != Form::Lines || !input.is_terminal() {
-            return Err(Error::new(format!("`{question}` was not answered"))
+            return Err(Error::new(format!("a question was not answered: {question}"))
                 .hint("Nobody is there to ask. `--yes` agrees to what is asked."));
         }
         let mut output = std::io::stdout().lock();
@@ -235,6 +261,45 @@ impl Say {
             let _ = writeln!(std::io::stdout().lock(), "{line}");
         }
     }
+}
+
+/// `text` in `tone`, for a terminal.
+fn in_tone(tone: Tone, text: &str) -> String {
+    format!("\x1b[{}m{text}\x1b[0m", tone.code())
+}
+
+/// Whether the terminal reads the codes of color. Windows' own console does
+/// once it is told to, which asking does.
+fn terminal_has_color() -> bool {
+    #[cfg(windows)]
+    let has = crossterm::ansi_support::supports_ansi();
+    #[cfg(not(windows))]
+    let has = std::env::var_os("TERM").is_some_and(|term| term != "dumb");
+    has
+}
+
+/// The columns of a terminal that does not say.
+const USUAL_COLUMNS: usize = 80;
+
+fn terminal_columns() -> usize {
+    match crossterm::terminal::size() {
+        Ok((columns, _)) if columns > 0 => usize::from(columns),
+        _ => USUAL_COLUMNS,
+    }
+}
+
+/// The message of `error`, and what to do about it in lines of their own
+/// below it.
+fn error_text(error: &Error) -> String {
+    let mut lines = error.message.lines().map(|line| printable(line, usize::MAX));
+    let mut text = lines.next().unwrap_or_default();
+    for line in lines {
+        text.push_str(&format!("\n{line}"));
+    }
+    for line in error.hint.iter().flat_map(|hint| hint.lines()) {
+        text.push_str(&format!("\n  {}", printable(line, usize::MAX)));
+    }
+    text
 }
 
 thread_local! {
@@ -337,6 +402,19 @@ mod tests {
     fn text_from_outside_holds_no_control_character_and_is_cut() {
         assert_eq!(printable("a\x1b[31mb\nc", 100), "a [31mb c");
         assert_eq!(printable("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn an_error_keeps_its_lines_and_steers_no_terminal() {
+        let error = Error::new("a\x1b]0;b\x07 is wrong:\n  1 | x").hint("Type\x1b[2J:\ndukovo new");
+        assert_eq!(error_text(&error), "a ]0;b  is wrong:\n  1 | x\n  Type [2J:\n  dukovo new");
+        assert_eq!(error_text(&Error::new("")), "");
+    }
+
+    #[test]
+    fn a_line_is_as_wide_as_a_terminal_or_80_columns() {
+        assert_eq!(Say::new(Form::Json, false).columns(), 80);
+        assert_eq!(Say::new(Form::Quiet, false).columns(), 80);
     }
 
     #[test]

@@ -202,7 +202,7 @@ fn start_repository(say: Say, folder: &Path) {
 
 /// The lines that end `new`: what is where, and what to type next.
 fn said(say: Say, asked: &Asked, folder: &Path, files: &[(String, String)]) {
-    say.lines(&ending(say, &asked.words.name, asked.kind, files));
+    say.lines(&ending(say, asked, files));
     say.object(&json!({
         "kind": "ready",
         "text": format!("{} is ready", asked.words.name),
@@ -214,11 +214,13 @@ fn said(say: Say, asked: &Asked, folder: &Path, files: &[(String, String)]) {
 }
 
 /// The column in which the files' descriptions stand, and the next
-/// commands'.
+/// commands', unless one of them is longer.
 const FILE_COLUMN: usize = 30;
 const NEXT_COLUMN: usize = 25;
 
-fn ending(say: Say, name: &str, kind: Kind, files: &[(String, String)]) -> String {
+fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
+    let (name, kind) = (&asked.words.name, asked.kind);
+    let run_line = templates::run_line(kind, asked.from);
     let main = match kind {
         Kind::App => "the app, and its first test",
         Kind::Command => "the command, and its tests",
@@ -232,25 +234,23 @@ fn ending(say: Say, name: &str, kind: Kind, files: &[(String, String)]) -> Strin
         ("bundle.toml", "its name, icon and permissions"),
     ];
     let mut text = format!("\n{} is ready:\n", say.tone(Tone::Good, name));
-    for (path, what) in told {
-        if files.iter().any(|(known, _)| known == path) {
-            let shown = format!("{name}/{path}");
-            text.push_str(&format!("  {}{what}\n", padded(&shown, FILE_COLUMN)));
-        }
+    let told: Vec<(String, &str)> = told
+        .iter()
+        .filter(|(path, _)| files.iter().any(|(known, _)| known == path))
+        .map(|(path, what)| (format!("{name}/{path}"), *what))
+        .collect();
+    let longest = told.iter().map(|(shown, _)| shown.len() + 2).max().unwrap_or(0);
+    let column = FILE_COLUMN.max(longest);
+    for (shown, what) in &told {
+        text.push_str(&format!("  {shown:column$}{what}\n"));
     }
-    let (line, what) = if kind.has_program() {
-        ("dukovo run", "run it on a Dukovo")
-    } else {
-        ("dukovo pack", "put it in one signed file")
+    let (line, what) = match kind {
+        Kind::Files => ("dukovo pack", "put it in one signed file"),
+        _ => (run_line, "run it on a Dukovo"),
     };
-    text.push_str(&format!("\nNext:  cd {name}\n       {}{what}", padded(line, NEXT_COLUMN)));
+    let column = NEXT_COLUMN.max(line.len() + 2);
+    text.push_str(&format!("\nNext:  cd {name}\n       {line:column$}{what}"));
     text
-}
-
-/// `text` filled with spaces to `column`, or by two where it is longer.
-fn padded(text: &str, column: usize) -> String {
-    let spaces = column.saturating_sub(text.chars().count()).max(2);
-    format!("{text}{}", " ".repeat(spaces))
 }
 
 #[cfg(test)]
@@ -398,18 +398,37 @@ mod tests {
     #[test]
     fn it_ends_with_the_files_and_what_to_type_next() {
         let say = Say::new(Form::Json, false);
-        let asked = asked(&line("new notes"), &sdk_number(None).unwrap()).unwrap();
+        let ends = |text: &str| {
+            let asked = asked(&line(text), &sdk_number(None).unwrap()).unwrap();
+            ending(say, &asked, &files(&asked).unwrap())
+        };
         assert_eq!(
-            ending(say, "notes", Kind::App, &files(&asked).unwrap()),
+            ends("new notes"),
             "\nnotes is ready:\n  \
              notes/src/main.rs             the app, and its first test\n  \
              notes/i18n/en-US/main.ftl     the words it shows\n  \
              notes/bundle.toml             its name, icon and permissions\n\
              \nNext:  cd notes\n       dukovo run               run it on a Dukovo"
         );
-        let fonts = templates::files(Kind::Files, &asked.words).unwrap();
-        let text = ending(say, "fonts", Kind::Files, &fonts);
+        let text = ends("new fonts --kind files");
         assert!(text.contains("dukovo pack") && !text.contains("dukovo run"), "{text}");
+        let text = ends("new greet --kind command");
+        assert!(text.contains("dukovo run -- Ada "), "bare, it says whom to greet: {text}");
+        let text = ends("new count --from wordcount");
+        assert!(text.contains("dukovo run --open README.md  run it"), "{text}");
+    }
+
+    #[test]
+    fn what_a_long_name_s_files_are_still_stands_in_one_column() {
+        let asked = asked(&line("new a-name-of-some-length"), "1.0").unwrap();
+        let text = ending(Say::new(Form::Json, false), &asked, &files(&asked).unwrap());
+        let columns: Vec<Option<usize>> = text
+            .lines()
+            .filter(|line| line.starts_with("  a-name"))
+            .map(|line| line.rfind("  "))
+            .collect();
+        assert_eq!(columns.len(), 3, "{text}");
+        assert!(columns.iter().all(|column| *column == columns[0]), "{text}");
     }
 
     #[test]

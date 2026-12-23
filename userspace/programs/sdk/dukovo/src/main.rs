@@ -43,8 +43,9 @@ use std::process::ExitCode;
 
 use app_build::toolchain::compiler_name;
 use app_build::{Context, Error, cargo};
+use serde_json::json;
 
-use crate::cli::Wrong;
+use crate::cli::{VERSION, Wrong};
 use crate::home::Home;
 use crate::say::{Form, Say};
 
@@ -107,6 +108,13 @@ impl From<Error> for Failed {
 
 /// Does what `line` asks.
 fn typed(line: &[String]) -> Result<(), Failed> {
+    // `dukovo help run` is how some commands are asked for help.
+    if let Some((first, rest)) = line.split_first()
+        && first == "help"
+    {
+        let asked = rest.iter().cloned().chain(["--help".to_string()]);
+        return typed(&asked.collect::<Vec<_>>());
+    }
     let (path, given) = cli::read(commands::COMMANDS, line)?;
     let form = if given.has("json") {
         Form::Json
@@ -116,18 +124,33 @@ fn typed(line: &[String]) -> Result<(), Failed> {
         Form::Lines
     };
     let say = Say::new(form, given.has("yes"));
+    if given.has(VERSION.name) {
+        let version = env!("CARGO_PKG_VERSION");
+        say.lines(&format!("dukovo {version}"));
+        say.object(&json!({ "kind": "version", "version": version }));
+        return Ok(());
+    }
     let run = match path.last() {
         Some(command) if !given.has("help") => command.run,
         _ => None,
     };
     let Some(run) = run else {
-        say.lines(&commands::help(say, &path));
+        let help = commands::help(say, &path);
+        say.lines(&help);
+        say.object(&json!({ "kind": "help", "text": help }));
         return Ok(());
     };
     let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;
     let package = given.value("package").map(ToString::to_string);
     let env = Env { say, home: Home::find()?, here, package };
-    Ok(run(&env, &given)?)
+    run(&env, &given).map_err(|mut error| {
+        if cli::takes_as_many(&path, &given) {
+            return Failed::Work(error);
+        }
+        let usage = || format!("Usage: {}", commands::usage_line(&path));
+        error.hint.get_or_insert_with(usage);
+        Failed::Wrong(error)
+    })
 }
 
 /// What says why a line failed, in the form the line asked for even when

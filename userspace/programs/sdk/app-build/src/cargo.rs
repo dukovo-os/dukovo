@@ -145,12 +145,23 @@ impl Cargo<'_> {
     #[must_use]
     pub fn host(&self, subcommand: &str) -> Command {
         let mut given = self.kit.given();
-        // Before the first build the app has no lock to say which it needs.
-        if let Ok(lock) = std::fs::read_to_string(self.package.workspace.join(kit::LOCK)) {
+        let lock = self.package.workspace.join(kit::LOCK);
+        if !lock.exists() {
+            // An app that is tested before it is built takes the crates the
+            // SDK was tried with too, and not the newest there are. If it
+            // cannot, `subcommand` says why.
+            let _ = self.begin_lock(&lock);
+            let mut settles = self.plain("metadata");
+            settles.args(["--format-version", "1"]).args(patches::configs(&given));
+            let _ = settles.stdin(Stdio::null()).output();
+        }
+        // Cargo warns of each crate it is given that the app does not use.
+        if let Ok(lock) = std::fs::read_to_string(&lock) {
             given = patches::reached(&given, &lock, &self.package.name).unwrap_or(given);
         }
         let mut cmd = self.plain(subcommand);
         cmd.args(patches::configs(&given));
+        cmd.env("CARGO_TARGET_DIR", &self.package.target);
         cmd
     }
 
@@ -526,6 +537,41 @@ mod tests {
         assert!(is_of_the_sdk("/h/sdk/1.1/rust/crates/ring-0.17.14", &maps));
         assert!(!is_of_the_sdk("/h/sdk/1.1/rusty", &maps));
         assert!(!is_of_the_sdk("/h/app", &maps) && !is_of_the_sdk("", &maps));
+    }
+
+    #[test]
+    fn a_first_test_begins_with_the_lock_of_the_sdk_and_a_later_one_keeps_the_apps() {
+        let folder = std::env::temp_dir().join(format!("app-build-host-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("kit")).unwrap();
+        std::fs::write(folder.join("kit").join(kit::LOCK), "version = 4\n").unwrap();
+        let about = kit::About {
+            sdk: "0.0-of-a-test".into(),
+            rust: "nightly".into(),
+            given: Vec::new(),
+            changed: Vec::new(),
+        };
+        let kit = Kit { folder: folder.join("kit"), about };
+        let package = Package {
+            manifest: folder.join("Cargo.toml"),
+            name: "notes".into(),
+            program: "notes".into(),
+            workspace: folder.clone(),
+            target: folder.join("target"),
+        };
+        let cargo = Cargo {
+            kit: &kit,
+            toolchain: &folder,
+            wrapper: Path::new("dukovo"),
+            package: &package,
+        };
+        let lock = || std::fs::read_to_string(folder.join(kit::LOCK)).unwrap();
+        let _ = cargo.host("test");
+        let first = lock();
+        std::fs::write(folder.join(kit::LOCK), "# the app's\n").unwrap();
+        let _ = cargo.host("test");
+        let later = lock();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!((first.as_str(), later.as_str()), ("version = 4\n", "# the app's\n"));
     }
 
     #[test]

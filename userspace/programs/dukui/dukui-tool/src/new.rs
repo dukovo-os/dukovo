@@ -6,9 +6,10 @@
 //! The text of each file has `{id}`, `{name}`, `{title}` and the two
 //! `dukui` dependency lines where the app's name goes. `bundle.toml` is in
 //! `template/`; the others are those `dukovo new` writes, read from
-//! `sdk/dukovo/templates/`, so that there is one of each. Inside a Dukovo tree the dependency is the tree's own `dukui`,
-//! by a path, since the tree's crate is not on crates.io; elsewhere it is
-//! the release the tool was built with.
+//! `sdk/dukovo/templates/`, so that there is one of each. Inside a Dukovo
+//! tree the dependency is the tree's own `dukui`, by a path, since the
+//! tree's crate is not on crates.io; elsewhere it is the release the tool
+//! was built with.
 //!
 //! In a tree the app also gets what `cargo test` needs to build it as the
 //! tree does: `[patch.crates-io]` lines for the crates the tree changes and

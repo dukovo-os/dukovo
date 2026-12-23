@@ -140,6 +140,13 @@ pub fn chosen(env: &Env) -> Result<String> {
     Ok(config::read(env)?.sdk.map_or_else(own_number, |number| number.to_string()))
 }
 
+/// The numbers of the SDKs the index offers, oldest first, or nothing when
+/// it cannot be read, as without a network.
+#[must_use]
+pub fn offered(env: &Env) -> Option<Vec<Number>> {
+    index::open(env, &Outside::here()).ok().map(|index| index.sdks())
+}
+
 /// The number of the SDK of this `dukovo`'s release: its first two.
 fn own_number() -> String {
     env!("CARGO_PKG_VERSION").splitn(3, '.').take(2).collect::<Vec<_>>().join(".")

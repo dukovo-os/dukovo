@@ -15,8 +15,8 @@ name = "dukui"
 path = "src/main.rs"
 
 [dependencies]
-# bundle.toml, the manifest `dukui new` writes and `dukui run` reads.
 app-build = { path = "../../sdk/app-build" }
+# bundle.toml, the manifest `dukui new` writes and `dukui run` reads.
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [lints]
