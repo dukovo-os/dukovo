@@ -128,8 +128,7 @@ impl Row {
     /// Why it could not be measured.
     pub fn play(&self, stage: &mut Stage, way: Way) -> Result<Report, String> {
         let mut report = Report::new(self.name);
-        stage.set_way(way);
-        stage.put_pointer_away()?;
+        stage.begin(way)?;
         let played = match self.play {
             Play::Steps { counted, timed, set } => {
                 let pace = if way == Way::Timed { timed } else { counted };

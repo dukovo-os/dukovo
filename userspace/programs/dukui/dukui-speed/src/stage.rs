@@ -102,7 +102,16 @@ pub struct Stage {
     timed: bool,
     /// How the row that is played is measured.
     way: Way,
+    /// The home folder of the row's apps.
+    home: PathBuf,
     apps: Vec<App>,
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        self.apps.clear();
+        self.forget_home();
+    }
 }
 
 impl Stage {
@@ -121,7 +130,8 @@ impl Stage {
         let programs = programs.into();
         let apps = Vec::new();
         let way = Way::Counted;
-        let mut stage = Stage { driver, window_server, programs, timed, way, apps };
+        let home = std::env::temp_dir().join(format!("dukui-speed-home-{}", std::process::id()));
+        let mut stage = Stage { driver, window_server, programs, timed, way, home, apps };
         stage.send(|input| input.want_trees(false))?;
         Ok(stage)
     }
@@ -142,9 +152,25 @@ impl Stage {
         self.way
     }
 
-    /// Says how the row that is played next is measured.
-    pub fn set_way(&mut self, way: Way) {
+    /// Readies the desktop for a row that is measured in the way `way`. Its
+    /// apps get a new home folder, as an app comes back with what its last
+    /// run kept there, such as how far down a list was.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be made, or the window server is gone.
+    pub fn begin(&mut self, way: Way) -> Result<(), String> {
         self.way = way;
+        self.forget_home();
+        std::fs::create_dir(&self.home).map_err(|why| format!("{}: {why}", self.home.display()))?;
+        self.put_pointer_away()
+    }
+
+    /// Removes the home folder of the last row's apps.
+    fn forget_home(&self) {
+        // There is none before the first row, and one that stays is told by
+        // `begin`.
+        let _ = std::fs::remove_dir_all(&self.home);
     }
 
     /// The window server's processes.
@@ -204,7 +230,8 @@ impl Stage {
     ) -> Result<u32, String> {
         let before = self.windows(program);
         let mut command = Command::new(path);
-        command.args(args).envs(env.iter().copied()).stdin(Stdio::null());
+        command.args(args).env("HOME", &self.home).envs(env.iter().copied());
+        command.stdin(Stdio::null());
         let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
         if let Some(frames) = &frames {
             command.env("DUKUI_MEASURE", frames.path());

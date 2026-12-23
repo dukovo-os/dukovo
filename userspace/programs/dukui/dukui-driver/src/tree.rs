@@ -17,7 +17,7 @@ pub struct Found {
     /// The node's role, as the tree spells it: lower case words joined
     /// with `-` (`button`, `tree-item`).
     pub role: String,
-    /// The node's name.
+    /// The node's name, which is empty where the tree gives none.
     pub name: String,
     /// Where the node is in the window, in logical pixels from the top
     /// left corner of the window's geometry: x, y, width and height.
@@ -114,7 +114,7 @@ fn placed(node: &Value) -> Option<Found> {
     };
     Some(Found {
         role: node.get("role")?.as_str()?.to_owned(),
-        name: as_read(node.get("name")?.as_str()?),
+        name: as_read(node.get("name").and_then(Value::as_str).unwrap_or_default()),
         at: [x, y, width, height],
     })
 }
@@ -144,6 +144,8 @@ mod tests {
         let unplaced = r#"{"root":1,"nodes":[{"id":1,"role":"window","name":"Notes"}]}"#;
         assert_eq!(root(unplaced).unwrap(), None);
         assert!(root(r#"{"nodes":[]}"#).is_err());
+        let untitled = r#"{"root":1,"nodes":[{"id":1,"role":"window","at":[0,0,8,6]}]}"#;
+        assert_eq!(root(untitled).unwrap().unwrap().line(), "window  0 0 8 6");
     }
 
     #[test]
