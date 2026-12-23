@@ -1,0 +1,9 @@
+format = 1
+prefix = "water"
+
+[commands.add]
+description = "Counts one more glass."
+shortcut = ["Ctrl+Up"]
+
+[commands.start-again]
+description = "Sets the count back to none."

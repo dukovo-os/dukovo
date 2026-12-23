@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use crate::cli::{Command, EVERYWHERE, Flag, Group};
+use crate::project::{init, new};
 use crate::say::{Say, Tone};
 use crate::{check, key, pack, work};
 use crate::say::{Say, Tone, printable, shown_path};
@@ -42,6 +43,7 @@ pub const COMMANDS: &[Command] = &[
     completions::COMPLETIONS,
     work::BUILD,
 ];
+pub const COMMANDS: &[Command] = &[new::NEW, init::INIT, work::BUILD];
 
 /// What `--help` prints for the command `path`, or the list of them all.
 #[must_use]

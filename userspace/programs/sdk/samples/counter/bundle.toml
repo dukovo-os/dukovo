@@ -1,0 +1,5 @@
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.example.counter"
+name = "Counter"
+icon = "accessories-calculator"
+sdk = "1.0"

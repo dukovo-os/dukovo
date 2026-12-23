@@ -29,6 +29,7 @@ mod pack;
 mod outside;
 mod packages;
 mod permissions;
+mod project;
 mod say;
 mod words;
 mod work;

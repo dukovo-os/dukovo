@@ -3,9 +3,10 @@
 
 //! `dukui new`: writes section 5's first app, the counter, as a project.
 //!
-//! The text of each file is in `template/`, with `{id}`, `{name}`,
-//! `{title}` and the two `dukui` dependency lines where the app's name
-//! goes. Inside a Dukovo tree the dependency is the tree's own `dukui`,
+//! The text of each file has `{id}`, `{name}`, `{title}` and the two
+//! `dukui` dependency lines where the app's name goes. `bundle.toml` is in
+//! `template/`; the others are those `dukovo new` writes, read from
+//! `sdk/dukovo/templates/`, so that there is one of each. Inside a Dukovo tree the dependency is the tree's own `dukui`,
 //! by a path, since the tree's crate is not on crates.io; elsewhere it is
 //! the release the tool was built with.
 //!
@@ -34,11 +35,11 @@ const TREE_PROGRAMS: &str = "userspace/programs";
 /// The lock of the tree's host builds, below the tree's root.
 const TREE_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
-const GITIGNORE: &str = include_str!("../template/gitignore.in");
-const CARGO_TOML: &str = include_str!("../template/Cargo.toml.in");
+const GITIGNORE: &str = include_str!("../../../sdk/dukovo/templates/common/gitignore.in");
+const CARGO_TOML: &str = include_str!("../../../sdk/dukovo/templates/app/Cargo.toml.in");
 const BUNDLE_TOML: &str = include_str!("../template/bundle.toml.in");
-const MAIN_RS: &str = include_str!("../template/main.rs.in");
-const MAIN_FTL: &str = include_str!("../template/main.ftl.in");
+const MAIN_RS: &str = include_str!("../../../sdk/dukovo/templates/app/main.rs.in");
+const MAIN_FTL: &str = include_str!("../../../sdk/dukovo/templates/app/main.ftl.in");
 
 /// Why `dukui new` wrote nothing.
 #[derive(Debug, PartialEq, Eq)]

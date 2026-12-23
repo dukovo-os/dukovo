@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dukovo new NAME`: writes a project that builds, runs and passes its
+//! test, in a folder of its own.
+//!
+//! Everything that can be wrong with the line is found before anything is
+//! written, and the project is written beside its place and moved there
+//! whole, so that a failure leaves nothing behind.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command as Program;
+
+use app_build::{Context, Error, Result};
+use serde_json::json;
+
+use super::templates::{self, Words};
+use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, id_of, sdk_number};
+use crate::Env;
+use crate::cli::{Command, Given, Group, flag};
+use crate::packages::{self, Part};
+use crate::say::{Say, Tone};
+
+/// `dukovo new`.
+pub const NEW: Command = Command {
+    name: "new",
+    group: Some(Group::Begin),
+    operands: "NAME",
+    brief: "write a project that runs",
+    help: "Writes a project in the folder NAME, which builds, runs and passes its test.\n\
+           With no --kind it is an app with a window. --from begins with a sample:\n\
+           clock, counter, hello-http, notes, pictures, preferences, tasks or wordcount.",
+    flags: &[
+        KIND,
+        flag("from", Some("SAMPLE"), "begin with a copy of a sample"),
+        EDITOR,
+        GITHUB,
+        ID,
+        SDK,
+    ],
+    words: &[],
+    run: Some(run),
+};
+
+/// What a line of `new` asks for, checked.
+#[derive(Debug)]
+struct Asked {
+    words: Words,
+    kind: Kind,
+    /// The sample it begins with.
+    from: Option<&'static templates::Sample>,
+    extras: Extras,
+}
+
+fn asked(given: &Given) -> Result<Asked> {
+    let name = given.only_operand("the project's name")?.to_string();
+    check_name(&name)?;
+    let from = given.value("from").map(templates::sample).transpose()?;
+    let kind = given.value(KIND.name).map(Kind::named).transpose()?;
+    let kind = match (from, kind) {
+        (Some(_), Some(_)) => {
+            return Err(
+                Error::new("a sample has a kind of its own").hint("Leave out --kind, or --from.")
+            );
+        }
+        (Some(sample), None) => sample.kind()?,
+        (None, kind) => kind.unwrap_or_default(),
+    };
+    let id = id_of(&name, given.value(ID.name))?;
+    let sdk = sdk_number(given.value(SDK.name))?;
+    Ok(Asked { words: Words { name, id, sdk }, kind, from, extras: Extras::given(given)? })
+}
+
+/// Every file of the project `asked` for.
+fn files(asked: &Asked) -> Result<Vec<(String, String)>> {
+    let mut files = match asked.from {
+        Some(sample) => {
+            let mut files = sample.files_as(&asked.words)?;
+            let toolchain = templates::toolchain_file(&asked.words.sdk);
+            files.push(("rust-toolchain.toml".to_string(), toolchain));
+            files
+        }
+        None => templates::files(asked.kind, &asked.words)?,
+    };
+    files.extend(asked.extras.files(asked.kind));
+    Ok(files)
+}
+
+fn run(env: &Env, given: &Given) -> Result<()> {
+    let asked = asked(given)?;
+    let name = &asked.words.name;
+    let folder = env.here.join(name);
+    refuse_taken(&env.here, name)?;
+    let files = files(&asked)?;
+    if asked.kind.has_program() {
+        packages::need(env, &asked.words.sdk, &[Part::Rust])?;
+    }
+    let in_repository = in_repository(&env.here);
+    create(&folder, &files)?;
+    if in_repository == Some(false) {
+        start_repository(env.say, &folder);
+    }
+    said(env.say, &asked, &folder, &files);
+    Ok(())
+}
+
+/// Refuses a name whose folder holds something, or is a file.
+fn refuse_taken(here: &Path, name: &str) -> Result<()> {
+    let folder = here.join(name);
+    let what = match fs::symlink_metadata(&folder) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(why) => return Err(why).context(|| format!("reading {}", folder.display())),
+        Ok(found) if !found.is_dir() => format!("{name} exists already and is no folder"),
+        Ok(_) => {
+            let mut entries =
+                fs::read_dir(&folder).context(|| format!("reading {}", folder.display()))?;
+            if entries.next().is_none() {
+                return Ok(());
+            }
+            format!("the folder {name} exists already and is not empty")
+        }
+    };
+    let other = (2..100).map(|n| format!("{name}-{n}")).find(|other| !here.join(other).exists());
+    let hint = other.map_or_else(
+        || "Nothing was written. Choose another name.".to_string(),
+        |other| format!("Nothing was written. Another name, or: dukovo new {other}"),
+    );
+    Err(Error::new(what).hint(hint))
+}
+
+/// Writes `files` into the folder `folder`, which is absent or empty: all of
+/// them, or none. They are written into a folder beside it, which then takes
+/// its name.
+fn create(folder: &Path, files: &[(String, String)]) -> Result<()> {
+    let beside = Beside::make(folder)?;
+    for (path, text) in files {
+        super::write_file(&beside.folder, path, text)?;
+    }
+    // An empty folder of the name goes first, since Windows moves onto none.
+    // Removing one that holds something fails, and so does the move.
+    let _ = fs::remove_dir(folder);
+    fs::rename(&beside.folder, folder)
+        .context(|| format!("moving the project to {}", folder.display()))
+}
+
+/// A folder beside another, removed with what it holds unless it was moved
+/// away.
+struct Beside {
+    folder: PathBuf,
+}
+
+impl Beside {
+    fn make(target: &Path) -> Result<Beside> {
+        let name = target.file_name().map(|name| name.to_string_lossy().into_owned());
+        let folder = target.with_file_name(format!(
+            ".{}.partial-{}",
+            name.unwrap_or_default(),
+            std::process::id()
+        ));
+        fs::create_dir(&folder).context(|| format!("making {}", folder.display()))?;
+        Ok(Beside { folder })
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        // What cannot be removed stays, under a name that says what it was.
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// `git` in `folder`, without what would point it elsewhere.
+fn git(folder: &Path) -> Program {
+    let mut git = Program::new("git");
+    git.arg("-C").arg(folder).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+    git
+}
+
+/// Whether `folder` is in a repository of git's, or `None` when there is no
+/// git to ask.
+fn in_repository(folder: &Path) -> Option<bool> {
+    let said = git(folder).args(["rev-parse", "--is-inside-work-tree"]).output().ok()?;
+    Some(said.status.success())
+}
+
+/// Makes `folder` a repository. A project is whole without one, so a failure
+/// is said and no more.
+fn start_repository(say: Say, folder: &Path) {
+    let why = match git(folder).args(["init", "--quiet"]).output() {
+        Ok(said) if said.status.success() => return,
+        Ok(said) => String::from_utf8_lossy(&said.stderr).trim().to_string(),
+        Err(why) => why.to_string(),
+    };
+    say.news(Tone::Notice, "skipped", &format!("git init: {why}"), &[]);
+}
+
+/// The lines that end `new`: what is where, and what to type next.
+fn said(say: Say, asked: &Asked, folder: &Path, files: &[(String, String)]) {
+    say.lines(&ending(say, &asked.words.name, asked.kind, files));
+    say.object(&json!({
+        "kind": "ready",
+        "text": format!("{} is ready", asked.words.name),
+        "folder": folder.display().to_string(),
+        "id": asked.words.id,
+        "sdk": asked.words.sdk,
+        "project": asked.kind.name(),
+    }));
+}
+
+/// The column in which the files' descriptions stand, and the next
+/// commands'.
+const FILE_COLUMN: usize = 30;
+const NEXT_COLUMN: usize = 25;
+
+fn ending(say: Say, name: &str, kind: Kind, files: &[(String, String)]) -> String {
+    let main = match kind {
+        Kind::App => "the app, and its first test",
+        Kind::Command => "the command, and its tests",
+        Kind::Service => "the service, and its tests",
+        Kind::Files => "",
+    };
+    let told: &[(&str, &str)] = &[
+        ("src/main.rs", main),
+        ("i18n/en-US/main.ftl", "the words it shows"),
+        ("files/wallpaper.svg", "one of the files it carries"),
+        ("bundle.toml", "its name, icon and permissions"),
+    ];
+    let mut text = format!("\n{} is ready:\n", say.tone(Tone::Good, name));
+    for (path, what) in told {
+        if files.iter().any(|(known, _)| known == path) {
+            let shown = format!("{name}/{path}");
+            text.push_str(&format!("  {}{what}\n", padded(&shown, FILE_COLUMN)));
+        }
+    }
+    let (line, what) = if kind.has_program() {
+        ("dukovo run", "run it on a Dukovo")
+    } else {
+        ("dukovo pack", "put it in one signed file")
+    };
+    text.push_str(&format!("\nNext:  cd {name}\n       {}{what}", padded(line, NEXT_COLUMN)));
+    text
+}
+
+/// `text` filled with spaces to `column`, or by two where it is longer.
+fn padded(text: &str, column: usize) -> String {
+    let spaces = column.saturating_sub(text.chars().count()).max(2);
+    format!("{text}{}", " ".repeat(spaces))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli;
+    use crate::project::tests::{listing, scratch};
+    use crate::say::Form;
+
+    fn line(text: &str) -> Given {
+        const TABLE: &[Command] = &[NEW];
+        let words: Vec<String> = text.split_whitespace().map(ToString::to_string).collect();
+        cli::read(TABLE, &words).unwrap().1
+    }
+
+    /// The project `text` asks for, written into `here`.
+    fn written(here: &Path, text: &str) -> PathBuf {
+        let asked = asked(&line(text)).unwrap();
+        let folder = here.join(&asked.words.name);
+        refuse_taken(here, &asked.words.name).unwrap();
+        create(&folder, &files(&asked).unwrap()).unwrap();
+        folder
+    }
+
+    #[test]
+    fn each_kind_of_project_is_written_whole() {
+        let here = scratch("kinds");
+        let folders: Vec<Vec<String>> = ["app", "command", "service", "files"]
+            .iter()
+            .map(|kind| listing(&written(&here, &format!("new {kind}-one --kind {kind}"))))
+            .collect();
+        let left = listing(&here);
+        let _ = fs::remove_dir_all(&here);
+        assert_eq!(
+            folders[0],
+            [
+                ".gitignore",
+                "Cargo.toml",
+                "README.md",
+                "bundle.toml",
+                "commands/",
+                "commands/counter.toml",
+                "i18n/",
+                "i18n/en-US/",
+                "i18n/en-US/main.ftl",
+                "rust-toolchain.toml",
+                "src/",
+                "src/main.rs",
+            ]
+        );
+        for program in &folders[1..3] {
+            for path in ["Cargo.toml", "bundle.toml", "rust-toolchain.toml", "src/main.rs"] {
+                assert!(program.iter().any(|known| known == path), "{program:?} lacks {path}");
+            }
+        }
+        assert_eq!(folders[3], ["README.md", "bundle.toml", "files/", "files/wallpaper.svg"]);
+        assert!(!left.iter().any(|path| path.contains("partial")), "{left:?}");
+    }
+
+    #[test]
+    fn a_sample_is_copied_with_its_toolchain_and_the_extras_asked_for() {
+        let here = scratch("from");
+        let folder = written(&here, "new list --from notes --editor zed --github --sdk 1.4");
+        let files = listing(&folder);
+        let toolchain = fs::read_to_string(folder.join("rust-toolchain.toml")).unwrap();
+        let _ = fs::remove_dir_all(&here);
+        for path in [
+            "src/store.rs",
+            "commands/notes.toml",
+            ".zed/tasks.json",
+            ".github/workflows/dukovo.yml",
+            ".github/dependabot.yml",
+        ] {
+            assert!(files.iter().any(|known| known == path), "{path} is missing: {files:?}");
+        }
+        assert!(toolchain.contains("channel = \"dukovo-1.4\""), "{toolchain}");
+    }
+
+    #[test]
+    fn a_line_that_is_wrong_asks_for_nothing() {
+        for (text, message) in [
+            ("new", "the project's name is missing"),
+            ("new a b", "`b` is one word too many"),
+            ("new Notes", "cannot name a project"),
+            ("new notes --kind gadget", "no kind of project `gadget`"),
+            ("new notes --from gadget", "no sample `gadget`"),
+            ("new notes --from notes --kind app", "a kind of its own"),
+            ("new notes --id notes", "reverse DNS"),
+            ("new notes --sdk one", "no number of an SDK"),
+            ("new notes --editor vi", "no editor `vi`"),
+        ] {
+            let why = asked(&line(text)).unwrap_err();
+            assert!(why.message.contains(message), "{text}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_holds_something_is_left_alone_and_another_name_offered() {
+        let here = scratch("taken");
+        fs::create_dir_all(here.join("notes")).unwrap();
+        fs::write(here.join("notes/mine.txt"), "mine").unwrap();
+        fs::create_dir_all(here.join("notes-2")).unwrap();
+        fs::write(here.join("file"), "mine").unwrap();
+        let why = refuse_taken(&here, "notes").unwrap_err();
+        let file = refuse_taken(&here, "file").unwrap_err();
+        let left = listing(&here);
+        let _ = fs::remove_dir_all(&here);
+        assert_eq!(why.message, "the folder notes exists already and is not empty");
+        assert_eq!(
+            why.hint.as_deref(),
+            Some("Nothing was written. Another name, or: dukovo new notes-3")
+        );
+        assert!(file.message.contains("no folder"), "{file}");
+        assert_eq!(left, ["file", "notes-2/", "notes/", "notes/mine.txt"]);
+    }
+
+    #[test]
+    fn an_empty_folder_of_the_name_is_filled() {
+        let here = scratch("empty");
+        fs::create_dir_all(here.join("notes")).unwrap();
+        let folder = written(&here, "new notes");
+        let holds = folder.join("src").join("main.rs").is_file();
+        let _ = fs::remove_dir_all(&here);
+        assert!(holds);
+    }
+
+    #[test]
+    fn a_failure_half_way_leaves_nothing_behind() {
+        let here = scratch("half");
+        // A file where a folder must be fails the second write.
+        let files = [("a".to_string(), "1".to_string()), ("a/b".to_string(), "2".to_string())];
+        let done = create(&here.join("notes"), &files);
+        let left = listing(&here);
+        let _ = fs::remove_dir_all(&here);
+        assert!(done.is_err());
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn it_ends_with_the_files_and_what_to_type_next() {
+        let say = Say::new(Form::Json, false);
+        let asked = asked(&line("new notes")).unwrap();
+        assert_eq!(
+            ending(say, "notes", Kind::App, &files(&asked).unwrap()),
+            "\nnotes is ready:\n  \
+             notes/src/main.rs             the app, and its first test\n  \
+             notes/i18n/en-US/main.ftl     the words it shows\n  \
+             notes/bundle.toml             its name, icon and permissions\n\
+             \nNext:  cd notes\n       dukovo run               run it on a Dukovo"
+        );
+        let fonts = templates::files(Kind::Files, &asked.words).unwrap();
+        let text = ending(say, "fonts", Kind::Files, &fonts);
+        assert!(text.contains("dukovo pack") && !text.contains("dukovo run"), "{text}");
+    }
+
+    #[test]
+    fn a_folder_in_a_repository_is_seen_to_be() {
+        let here = scratch("git");
+        if in_repository(&here).is_none() {
+            let _ = fs::remove_dir_all(&here);
+            return;
+        }
+        assert_eq!(in_repository(&here), Some(false));
+        start_repository(Say::new(Form::Quiet, false), &here);
+        let folder = here.join("sub");
+        fs::create_dir_all(&folder).unwrap();
+        let inside = in_repository(&folder);
+        let _ = fs::remove_dir_all(&here);
+        assert_eq!(inside, Some(true));
+    }
+}

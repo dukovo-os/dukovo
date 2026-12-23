@@ -1,0 +1,17 @@
+# Runs on each push and pull request (the Action is dukovo-os/setup-dukovo).
+name: dukovo
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dukovo-os/setup-dukovo@v1
+      - run: {run}

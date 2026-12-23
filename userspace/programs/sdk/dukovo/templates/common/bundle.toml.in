@@ -1,0 +1,12 @@
+# What Dukovo shows and asks about the {thing}, read by `dukovo`
+# (bundle.toml(5)).
+
+# The ID is its name for good: a domain you hold, backwards, then its own.
+id = "{id}"
+{short_name}# What people call it.
+name = "{title}"
+# The name of an icon of the system's set, or a file of the project, icon.svg.
+icon = "{icon}"
+# The SDK it is built with: it runs on that release of Dukovo and later ones.
+sdk = "{sdk}"
+{extra}
