@@ -1,0 +1,631 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The service with jobs that are played: no process and no file is there.
+
+mod chance;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use file_work::allow::Refused;
+use file_work::ask::{
+    Answer, Ask, Asked, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
+    VERSION, Work,
+};
+use file_work::plan::{Act, Item, Moment, Person, Seen, Step, Word};
+use file_work::said::{Checked, Ended, Group, How, Left, Limits, Progress, Report, Why};
+
+use super::{Does, Heard, Now, Service};
+use crate::desk::Conn;
+use crate::jobs::Order;
+use crate::records::{Loaded, Note, Record};
+
+/// The service, with what it wants done taken note of.
+struct World {
+    service: Service,
+    tick: Duration,
+    /// Every answer to a connection's request, in turn.
+    answers: BTreeMap<(Conn, u32), Vec<Answer>>,
+    /// What was to be done but for answers, since a test looked.
+    does: Vec<Does>,
+    records: BTreeMap<u64, (Record, Arc<Order>, Vec<Note>)>,
+}
+
+const ONE: Conn = Conn(1);
+const TWO: Conn = Conn(2);
+
+impl World {
+    fn new() -> World {
+        World::with(BTreeMap::new())
+    }
+
+    fn with(records: BTreeMap<u64, (Record, Arc<Order>, Vec<Note>)>) -> World {
+        let person = Person { uid: 1000, home: "/users/dana".into() };
+        let known = records.iter().map(|(job, (record, ..))| (*job, record.clone())).collect();
+        let service = Service::new(person, known, 7, Now::default());
+        let (tick, answers, does) = (Duration::ZERO, BTreeMap::new(), Vec::new());
+        let mut world = World { service, tick, answers, does, records };
+        for conn in [ONE, TWO] {
+            world.hears(Heard::Connected { conn, program: 10 + conn.0 as u32 });
+            world.hears(Heard::Greeted { conn, hello: Hello { version: VERSION } });
+        }
+        world.does.clear();
+        world
+    }
+
+    fn hears(&mut self, heard: Heard) {
+        let now = Now { tick: self.tick, wall: Moment(self.tick.as_secs() as i64, 0) };
+        for does in self.service.hears(heard, now) {
+            match does {
+                Does::Answer { conn, id, answer } => {
+                    self.answers.entry((conn, id)).or_default().push(answer);
+                    continue;
+                }
+                Does::Record { job, ref record, ref order } => {
+                    self.records.insert(job, ((**record).clone(), order.clone(), Vec::new()));
+                }
+                Does::Note { job, ref note } => {
+                    self.records.get_mut(&job).expect("a record").2.push(note.clone());
+                }
+                Does::Forget { job } => {
+                    self.records.remove(&job).expect("a record");
+                }
+                Does::Load { job } => {
+                    let loaded = self.records.get(&job).map(|(_, order, notes)| {
+                        let mut order = (**order).clone();
+                        order.plan.going_on = true;
+                        let did = notes.iter().filter_map(|note| match note {
+                            Note::Did(steps) => Some(steps.clone()),
+                            _ => None,
+                        });
+                        Box::new(Loaded { order, steps: did.flatten().collect() })
+                    });
+                    self.hears(Heard::Loaded { job, loaded });
+                    continue;
+                }
+                _ => {}
+            }
+            self.does.push(does);
+        }
+    }
+
+    /// Has the time pass, with each tick that the service wants.
+    fn pass(&mut self, time: Duration) {
+        let until = self.tick + time;
+        let mut ticks = 0;
+        while let Some(next) = self.service.next_tick().filter(|next| *next <= until) {
+            self.tick = next.max(self.tick);
+            self.hears(Heard::Ticked);
+            ticks += 1;
+            assert!(ticks < 1_000, "it does not come to rest");
+        }
+        self.tick = until;
+        self.hears(Heard::Ticked);
+    }
+
+    fn asks(&mut self, conn: Conn, id: u32, ask: Ask) {
+        self.hears(Heard::Said { conn, asked: Asked { id, ask } });
+    }
+
+    fn does_work(&mut self, id: u32, act: Act, items: Vec<Item>) {
+        let items = Items { items, more: false };
+        self.asks(ONE, id, Ask::Do(Work { act, items, check: false }));
+    }
+
+    /// Copies `/a` to `/b`.
+    fn copies(&mut self, id: u32) {
+        self.does_work(id, Act::Copy, vec![Item::going("/a", "/b")]);
+    }
+
+    fn says(&mut self, job: u64, report: Report) {
+        self.hears(Heard::Report { job, report });
+    }
+
+    fn says_to(&mut self, job: u64, say: Saying) -> Answer {
+        self.asks(TWO, 999, Ask::Say(Say { job, say }));
+        self.answers.remove(&(TWO, 999)).unwrap().remove(0)
+    }
+
+    fn on(&mut self, job: u64, disk: &str) {
+        self.says(job, Report::On(vec![disk.into()]));
+    }
+
+    fn answers(&mut self, conn: Conn, id: u32) -> Vec<Answer> {
+        self.answers.remove(&(conn, id)).unwrap_or_default()
+    }
+
+    fn does(&mut self) -> Vec<Does> {
+        std::mem::take(&mut self.does)
+    }
+
+    /// The jobs that were started.
+    fn started(&mut self) -> Vec<u64> {
+        let started = self.does().into_iter().filter_map(|does| match does {
+            Does::Start { job, .. } => Some(job),
+            _ => None,
+        });
+        started.collect()
+    }
+
+    /// The words that were said to jobs.
+    fn told(&mut self) -> Vec<(u64, Word)> {
+        let told = self.does().into_iter().filter_map(|does| match does {
+            Does::Tell { job, word } => Some((job, word)),
+            _ => None,
+        });
+        told.collect()
+    }
+
+    /// The list of jobs as a program sees it that asks now.
+    fn rows(&mut self) -> Vec<Row> {
+        self.asks(TWO, 998, Ask::Jobs);
+        self.asks(TWO, 998, Ask::Close);
+        let answers = self.answers(TWO, 998);
+        let [Answer::Jobs(Group { rows, more: false })] = &answers[..] else {
+            panic!("{answers:?}")
+        };
+        rows.clone()
+    }
+
+    fn state(&mut self, job: u64) -> Option<State> {
+        self.rows().into_iter().find(|row| row.doing.id == job).map(|row| row.state)
+    }
+
+    fn undo(&mut self, id: u32, act: u64) {
+        self.asks(ONE, id, Ask::Undo { act });
+    }
+}
+
+fn ended(left: u64) -> Ended {
+    Ended {
+        how: How::Done,
+        done: 1,
+        of: 1,
+        bytes: 0,
+        stayed: 0,
+        left,
+        not_kept: Vec::new(),
+        checked: Checked::No,
+    }
+}
+
+fn stopped() -> Ended {
+    Ended { how: How::Stopped, ..ended(0) }
+}
+
+fn made(path: &str) -> Step {
+    let then = Moment(1, 0);
+    let seen = Seen { dev: 1, ino: 2, folder: false, size: 1, modified: then, changed: then };
+    Step::Made { path: path.into(), seen }
+}
+
+fn end(answers: &[Answer]) -> &End {
+    let Some(Answer::Ended(end)) = answers.last() else { panic!("{answers:?}") };
+    end
+}
+
+#[test]
+fn work_that_is_done_at_once_is_in_no_list() {
+    let mut world = World::new();
+    world.asks(TWO, 1, Ask::Jobs);
+    world.asks(TWO, 2, Ask::Back);
+    world.copies(1);
+    assert_eq!(world.started(), [1]);
+    world.on(1, "sda");
+    world.says(1, Report::Steps(vec![made("/b"), made("/b/c")]));
+    world.pass(Duration::from_millis(400));
+    world.says(1, Report::Ended(ended(0)));
+    world.hears(Heard::Over { job: 1 });
+    world.pass(Duration::from_mins(1));
+    let answers = world.answers(ONE, 1);
+    assert_eq!(answers.len(), 1);
+    assert_eq!((end(&answers).act, &end(&answers).made), (Some(1), &vec!["/b".to_owned()]));
+    assert_eq!(world.answers(TWO, 1).len(), 1);
+    let back = world.answers(TWO, 2);
+    let Some(Answer::Back(back)) = back.last() else { panic!("{back:?}") };
+    let doing = Doing {
+        id: 1,
+        act: Act::Copy,
+        count: 1,
+        first: "/a".into(),
+        from: Some("/".into()),
+        to: Some("/".into()),
+    };
+    assert_eq!((&back.undo, &back.redo), (&Some(doing), &None));
+    assert_eq!(world.does(), []);
+}
+
+#[test]
+fn work_that_takes_longer_shows_and_goes_when_it_is_done() {
+    let mut world = World::new();
+    world.asks(TWO, 1, Ask::Jobs);
+    world.copies(1);
+    world.on(1, "sda");
+    world.pass(Duration::from_millis(600));
+    assert_eq!(world.answers(ONE, 1), [Answer::Job(1)]);
+    world.says(1, Report::Progress(Progress { done: 3, of: 9, ..Progress::default() }));
+    world.pass(Duration::from_secs(5));
+    assert!(world.records.contains_key(&1));
+    world.says(1, Report::Ended(ended(0)));
+    assert!(world.records.is_empty());
+    assert_eq!(end(&world.answers(ONE, 1)).act, None);
+    let rows = world.answers(TWO, 1);
+    assert!(
+        matches!(&rows[..], [
+        Answer::Jobs(_), .., Answer::Row(row), Answer::NoRow(1)
+    ] if matches!(row.state, State::Ended(_))),
+        "{rows:?}"
+    );
+    assert_eq!(world.rows(), []);
+}
+
+#[test]
+fn what_is_left_out_stays_until_it_was_seen() {
+    let mut world = World::new();
+    world.copies(1);
+    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied };
+    world.says(1, Report::Left(vec![left.clone()]));
+    world.says(1, Report::Ended(ended(1)));
+    let answers = world.answers(ONE, 1);
+    assert_eq!((&answers[0], &end(&answers).left), (&Answer::Job(1), &vec![left.clone()]));
+    world.asks(TWO, 1, Ask::Left { job: 1 });
+    assert_eq!(world.answers(TWO, 1), [Answer::Left(Group { rows: vec![left], more: false })]);
+
+    // An administrator says no: the row stays. Then one says yes.
+    let again = Saying::Again { administrator: true };
+    world.does();
+    for (id, allowed) in [(2, Err(Refused::Canceled)), (3, Ok(()))] {
+        world.asks(ONE, id, Ask::Say(Say { job: 1, say: again.clone() }));
+        let does = world.does();
+        let [Does::Allow { job, program: 11, order }] = &does[..] else { panic!("{does:?}") };
+        assert_eq!(order.items, [Item::going("/a/x", "/b/x")]);
+        assert!(world.state(1).is_some());
+        world.hears(Heard::Allowed { job: *job, allowed });
+    }
+    assert_eq!(world.answers(ONE, 2), [Answer::Refused(Refusal::NotAllowed(Refused::Canceled))]);
+    assert_eq!(world.state(1), None);
+    world.says(3, Report::Steps(vec![made("/b/x")]));
+    world.says(3, Report::Ended(ended(0)));
+    assert_eq!(end(&world.answers(ONE, 3)).act, Some(3));
+
+    // What an administrator allowed, one undoes too.
+    world.undo(4, 3);
+    assert!(matches!(&world.does()[..], [Does::Allow { job: 4, .. }]));
+    world.hears(Heard::Allowed { job: 4, allowed: Err(Refused::Canceled) });
+    world.undo(5, 3);
+    assert!(matches!(&world.does()[..], [Does::Allow { job: 5, .. }]));
+}
+
+#[test]
+fn a_disk_is_one_jobs_at_a_time() {
+    let mut world = World::new();
+    for id in 1..=3 {
+        world.copies(id);
+    }
+    assert_eq!(world.started(), [1, 2, 3]);
+    world.on(1, "sda");
+    world.on(2, "sda");
+    world.on(3, "sdb");
+    world.pass(Duration::from_millis(900));
+    assert_eq!(world.told(), []);
+    world.pass(Duration::from_millis(200));
+    assert_eq!(world.told(), [(2, Word::Pause)]);
+    assert_eq!(world.state(2), Some(State::Waiting));
+    assert_eq!(world.state(3), Some(State::Running));
+
+    assert_eq!(world.says_to(2, Saying::First), Answer::Ok);
+    world.pass(Duration::ZERO);
+    assert_eq!(world.told(), [(1, Word::Pause), (2, Word::Go)]);
+    // Whoever holds still gives the disk to the next.
+    let why = Report::Held { why: Why::Full, path: "/b".into(), by_itself: false };
+    world.says(2, why);
+    assert_eq!(world.told(), [(1, Word::Go)]);
+    assert_eq!(world.says_to(2, Saying::Go), Answer::Ok);
+    assert_eq!(world.told(), [(2, Word::Go)]);
+    assert!(matches!(world.state(2), Some(State::Held { .. })), "it does not go on yet");
+    world.says(2, Report::Going);
+    world.pass(Duration::from_secs(2));
+    assert_eq!(world.told(), [(2, Word::Pause)]);
+    world.says(1, Report::Ended(ended(0)));
+    assert_eq!(world.told(), [(2, Word::Go)]);
+}
+
+#[test]
+fn a_delete_makes_room_for_who_waits_for_it() {
+    let mut world = World::new();
+    world.copies(1);
+    world.on(1, "sda");
+    world.says(1, Report::Held { why: Why::Full, path: "/b".into(), by_itself: false });
+    assert_eq!(world.answers(ONE, 1), [Answer::Job(1)]);
+    world.asks(ONE, 2, Ask::Empty { drive: None });
+    world.on(2, "sda");
+    world.does();
+    world.says(2, Report::Ended(ended(0)));
+    assert_eq!(world.told(), [(1, Word::Go)]);
+}
+
+#[test]
+fn a_person_pauses_and_answers_a_job() {
+    let mut world = World::new();
+    world.copies(1);
+    world.on(1, "sda");
+    world.pass(Duration::from_secs(1));
+    world.does();
+    assert_eq!(world.says_to(1, Saying::Pause), Answer::Ok);
+    assert_eq!((world.told(), world.state(1)), (vec![(1, Word::Pause)], Some(State::Paused)));
+    assert_eq!(world.says_to(1, Saying::Go), Answer::Ok);
+    assert_eq!(world.told(), [(1, Word::Go)]);
+    let limits = Limits { room: Some((2, 1)), ..Limits::default() };
+    world.says(1, Report::Before(limits.clone()));
+    assert_eq!(world.state(1), Some(State::Before(Box::new(limits))));
+    assert_eq!(world.says_to(1, Saying::Pause), Answer::Refused(Refusal::NoJob));
+    world.says_to(1, Saying::Go);
+    world.says(1, Report::Going);
+    assert_eq!(world.says_to(1, Saying::Check(true)), Answer::Ok);
+    assert_eq!(world.told(), [(1, Word::Go), (1, Word::Check(true))]);
+    assert!(world.rows()[0].check);
+    assert_eq!(world.says_to(1, Saying::Stop), Answer::Ok);
+    assert_eq!(world.state(1), Some(State::Stopping));
+    assert_eq!(world.says_to(1, Saying::Pause), Answer::Refused(Refusal::NoJob));
+    world.says(1, Report::Ended(stopped()));
+    assert_eq!(world.rows(), []);
+}
+
+#[test]
+fn undos_go_one_after_the_other() {
+    let mut world = World::new();
+    for id in 1..=2 {
+        world.copies(id);
+        world.says(u64::from(id), Report::Steps(vec![made(&format!("/b{id}"))]));
+        world.says(u64::from(id), Report::Ended(ended(0)));
+    }
+    world.undo(3, 1);
+    assert_eq!(world.answers(ONE, 3), [Answer::Refused(Refusal::NotLast)]);
+    world.does();
+    world.undo(4, 2);
+    world.undo(5, 1);
+    assert_eq!(world.started(), [3]);
+    world.says(3, Report::Steps(vec![made("/x")]));
+    world.says(3, Report::Ended(ended(0)));
+    // Nothing that the first act left is where something was put back.
+    assert_eq!(world.started(), [4]);
+    world.says(4, Report::Steps(vec![made("/x"), made("/y")]));
+    world.says(4, Report::Ended(ended(0)));
+    // The redo of the second left `/x` too, which has another number now.
+    let does = world.does();
+    let [Does::Renew(files)] = &does[..] else { panic!("{does:?}") };
+    let (path, then) = files[0].clone();
+    assert_eq!(path, "/x");
+    world.asks(ONE, 6, Ask::Redo { act: 1 });
+    assert_eq!(world.started(), [0; 0], "it waits for what is there now");
+    let now = Seen { ino: 77, ..then };
+    world.hears(Heard::Renewed(vec![(path, then, now)]));
+    assert_eq!(world.started(), [5]);
+    world.says(5, Report::Steps(vec![made("/b1")]));
+    world.says(5, Report::Ended(ended(0)));
+    world.asks(ONE, 7, Ask::Redo { act: 2 });
+    let does = world.does();
+    let [Does::Start { job: 6, order }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!(order.steps[0].seen(), Some(&now));
+}
+
+#[test]
+fn a_drive_that_does_not_answer_holds_no_undo_up() {
+    let mut world = World::new();
+    for id in 1..=2 {
+        world.copies(id);
+        world.says(u64::from(id), Report::Steps(vec![made("/b")]));
+        world.says(u64::from(id), Report::Ended(ended(0)));
+    }
+    world.undo(3, 2);
+    world.says(3, Report::Steps(vec![made("/b")]));
+    world.says(3, Report::Ended(ended(0)));
+    world.does();
+    world.undo(4, 1);
+    world.pass(Duration::from_secs(1));
+    assert_eq!(world.started(), [0; 0]);
+    world.pass(Duration::from_secs(2));
+    assert_eq!(world.started(), [4]);
+}
+
+#[test]
+fn an_undo_that_is_stopped_can_be_finished_or_taken_back() {
+    let mut world = World::new();
+    world.copies(1);
+    world.says(1, Report::Steps(vec![made("/b"), made("/c")]));
+    world.says(1, Report::Ended(ended(0)));
+    world.undo(2, 1);
+    world.says(2, Report::Steps(vec![made("/z")]));
+    world.says(2, Report::Rest(vec![made("/b")]));
+    world.says(2, Report::Ended(stopped()));
+    world.does();
+    world.undo(3, 1);
+    let does = world.does();
+    let [Does::Start { job: 3, order }] = &does[..] else { panic!("{does:?}") };
+    assert!(order.plan.going_on);
+    assert_eq!(order.steps, [made("/b")]);
+    world.says(3, Report::Steps(vec![made("/y")]));
+    world.says(3, Report::Ended(ended(0)));
+    world.asks(ONE, 4, Ask::Redo { act: 1 });
+    let does = world.does();
+    let [Does::Start { job: 4, order }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!(order.steps, [made("/z"), made("/y")]);
+}
+
+#[test]
+fn a_job_that_was_cut_off_goes_on_or_is_left() {
+    for goes_on in [true, false] {
+        let mut world = World::new();
+        world.copies(1);
+        world.says(1, Report::Steps(vec![made("/b")]));
+        world.hears(Heard::Over { job: 1 });
+        assert_eq!(world.state(1), Some(State::CutOff));
+        world.does();
+        if goes_on {
+            assert_eq!(world.says_to(1, Saying::Go), Answer::Ok);
+            let does = world.does();
+            let [Does::Start { job: 1, order }] = &does[..] else { panic!("{does:?}") };
+            assert!(order.plan.going_on);
+            world.says(1, Report::Steps(vec![made("/c")]));
+            world.says(1, Report::Ended(ended(0)));
+        } else {
+            assert_eq!(world.says_to(1, Saying::Seen), Answer::Ok);
+            let does = world.does();
+            let [Does::Forget { job: 1 }, Does::Start { job: 2, order }] = &does[..] else {
+                panic!("{does:?}")
+            };
+            assert!(order.plan.clearing);
+            world.says(2, Report::Ended(ended(0)));
+        }
+        assert_eq!((world.rows().len(), world.records.len()), (0, 0));
+        assert_eq!(end(&world.answers(ONE, 1)).act, Some(1));
+        world.undo(9, 1);
+        let does = world.does();
+        let Some(Does::Start { order, .. }) = does.last() else { panic!("{does:?}") };
+        assert_eq!(order.steps.len(), if goes_on { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn a_sign_out_ends_all_and_the_next_docd_offers_to_go_on() {
+    let mut world = World::new();
+    world.copies(1);
+    world.copies(2);
+    world.pass(Duration::from_secs(1));
+    let runs = |does: &Does| matches!(does, Does::Running(Some(running)) if running.more == 1);
+    assert!(world.does().iter().any(runs));
+    world.says_to(2, Saying::Stop);
+    world.hears(Heard::End);
+    assert_eq!(world.told(), [(2, Word::Stop), (1, Word::Stop)]);
+    world.says(2, Report::Ended(stopped()));
+    assert!(!world.does().contains(&Does::End));
+    world.says(1, Report::Ended(stopped()));
+    assert!(world.does().contains(&Does::End));
+
+    let mut world = World::with(world.records);
+    assert_eq!(world.rows().len(), 1);
+    assert_eq!(world.state(1), Some(State::CutOff));
+    world.copies(1);
+    assert_eq!(world.started(), [2], "no number is given twice");
+    world.says_to(1, Saying::Go);
+    assert_eq!(world.started(), [1]);
+}
+
+#[test]
+fn docd_ends_though_a_job_hangs() {
+    let mut world = World::new();
+    world.copies(1);
+    world.hears(Heard::End);
+    world.pass(Duration::from_secs(9));
+    assert!(world.does().contains(&Does::End));
+    assert!(world.records.contains_key(&1));
+}
+
+#[test]
+fn a_folder_is_looked_into_after_one_prompt() {
+    let mut world = World::new();
+    let look = |world: &mut World, conn, id, folder: &str| {
+        world.asks(conn, id, Ask::Look { folder: folder.into() });
+        world.hears(Heard::Real { conn, id, folder: folder.into() });
+    };
+    look(&mut world, ONE, 1, "/users/kim");
+    let does = world.does();
+    assert!(matches!(&does[..], [Does::Real { .. }, Does::Allow { job: 1, .. }]), "{does:?}");
+    look(&mut world, ONE, 2, "/users/kim/a");
+    look(&mut world, ONE, 3, "/users/kim/b");
+    world.asks(ONE, 2, Ask::Close);
+    world.hears(Heard::Allowed { job: 1, allowed: Ok(()) });
+    let words = ["/users/kim/a", "/users/kim/b"].map(|folder| (1, Word::Look(folder.into())));
+    assert_eq!(world.told(), words);
+    let rows = |more| Group { rows: Vec::new(), more };
+    for more in [true, false, false] {
+        world.says(1, Report::Folder { path: "/".into(), rows: rows(more) });
+    }
+    world.says(1, Report::NoFolder { path: "/".into(), why: Why::Missing });
+    assert_eq!(world.answers(ONE, 1), [Answer::Folder(rows(true)), Answer::Folder(rows(false))]);
+    assert_eq!(world.answers(ONE, 2), []);
+    assert_eq!(world.answers(ONE, 3), [Answer::NoFolder(Why::Missing)]);
+    assert_eq!(world.rows(), []);
+
+    // Another connection has a prompt of its own, and so has another
+    // folder.
+    look(&mut world, TWO, 1, "/users/kim/a");
+    look(&mut world, ONE, 4, "/users/kimberly");
+    let asks = |does: &Does| matches!(does, Does::Allow { .. });
+    assert_eq!(world.does().iter().filter(|does| asks(does)).count(), 1, "one at a time");
+    world.hears(Heard::Left { conn: TWO });
+    let does = world.does();
+    assert!(matches!(does[..], [Does::Cancel { job: 2 }, Does::Allow { job: 3, .. }]), "{does:?}");
+    world.hears(Heard::Left { conn: ONE });
+    assert_eq!(world.does(), [Does::Tell { job: 1, word: Word::Stop }, Does::Cancel { job: 3 },]);
+}
+
+#[test]
+fn a_job_goes_on_when_its_window_closes() {
+    let mut world = World::new();
+    world.copies(1);
+    world.hears(Heard::Left { conn: ONE });
+    world.pass(Duration::from_secs(1));
+    assert_eq!(world.state(1), Some(State::Running));
+    world.says(1, Report::Ended(ended(0)));
+    assert!(world.answers.is_empty());
+}
+
+#[test]
+fn whoever_makes_no_sense_is_refused() {
+    let mut world = World::new();
+    let words = Answer::Refused(Refusal::Words);
+    world.does_work(1, Act::Copy, vec![Item::new("/a")]);
+    world.hears(Heard::Nonsense { conn: ONE, id: 2 });
+    assert_eq!((world.answers(ONE, 1), world.answers(ONE, 2)), (vec![words.clone()], vec![words]));
+    world.asks(ONE, 3, Ask::Back);
+    world.asks(ONE, 3, Ask::Back);
+    world.asks(ONE, 3, Ask::Back);
+    assert_eq!(world.does(), []);
+    world.asks(ONE, 3, Ask::Undo { act: 1 });
+    assert_eq!(world.does(), [Does::Close { conn: ONE }]);
+
+    // Nobody starts without a greeting.
+    let three = Conn(3);
+    world.hears(Heard::Connected { conn: three, program: 1 });
+    world.asks(three, 1, Ask::Back);
+    assert_eq!(world.answers(three, 1), [Answer::Refused(Refusal::Words)]);
+    world.hears(Heard::Greeted { conn: three, hello: Hello { version: 2 } });
+    assert_eq!(world.does(), [Does::Greet { conn: three }, Does::Close { conn: three }]);
+
+    for id in 0..=OPEN_MAX as u32 {
+        world.asks(TWO, id, Ask::Back);
+        world.answers(TWO, id - id / OPEN_MAX as u32);
+    }
+    assert_eq!(world.answers(TWO, OPEN_MAX as u32), [Answer::Refused(Refusal::TooMany)]);
+}
+
+#[test]
+fn items_come_in_lines_of_their_own() {
+    let mut world = World::new();
+    let items = |path: &str, more| Items { items: vec![Item::new(path)], more };
+    let work = Work { act: Act::Trash, items: items("/a", true), check: false };
+    world.asks(ONE, 1, Ask::Do(work.clone()));
+    world.asks(ONE, 1, Ask::Items(items("/b", true)));
+    assert_eq!(world.does(), []);
+    world.asks(ONE, 1, Ask::Items(items("/c", false)));
+    let does = world.does();
+    let [Does::Start { job: 1, order }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!(order.items, ["/a", "/b", "/c"].map(Item::new));
+    world.asks(ONE, 2, Ask::Do(work));
+    world.asks(ONE, 2, Ask::Items(items("b", true)));
+    world.asks(ONE, 2, Ask::Items(items("/c", true)));
+    assert_eq!(world.answers(ONE, 2), [Answer::Refused(Refusal::Words)]);
+}
+
+#[test]
+fn what_is_the_systems_is_refused() {
+    let mut world = World::new();
+    world.copies(1);
+    world.says(1, Report::Kept("/b".into()));
+    assert_eq!(world.answers(ONE, 1), [Answer::Refused(Refusal::Kept("/b".into()))]);
+    world.hears(Heard::Over { job: 1 });
+    assert_eq!(world.rows(), []);
+}

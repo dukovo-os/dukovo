@@ -73,7 +73,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
@@ -86,8 +86,8 @@ use accounts::lifecycle::{Day, Expiry, LifecycleChange};
 use accounts::managed::Place as Where;
 use accounts::ntlm::{self, Refusal};
 use accounts::request::{
-    self, Answer, Kind, Mode, Prompt, Prompted, Question, REQUEST_MAX, Relay, Request,
-    SSH_TICKET_LENGTH, SshProof, SshRun,
+    self, Answer, DriveLock, FileWork, Kind, Mode, Prompt, Prompted, Question, REQUEST_MAX, Relay,
+    Request, SSH_TICKET_LENGTH, SshProof, SshRun,
 };
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
@@ -251,6 +251,16 @@ struct Client {
     /// Whether it is sessiond's connection for the screen sessions'
     /// events (ADR 1120).
     screen_events: bool,
+    /// The job with files it asks for as a person's file service, while
+    /// its plan is looked at and its administrator asked (ADR 1222).
+    file_work: Option<file_service::Work>,
+    /// The locked drive it wants opened, while a key for it is asked for
+    /// and tried (ADR 1223).
+    unlocking: Option<drives::Unlocking>,
+    /// The child that does what it asks of a drive, and answers it.
+    doing: Option<i32>,
+    /// The wrong passwords and keys that were typed on its trusted prompt.
+    wrong: yes::Tries,
     done: bool,
 }
 
@@ -281,9 +291,10 @@ impl Asked {
     /// The prompter it is for, and the screen session it is asked in.
     fn on(&self) -> (Prompter, Option<u64>) {
         match self.prompt {
-            Prompt::ScreenAsk { session, .. } | Prompt::ScreenChoose { session, .. } => {
-                (Prompter::Screen, Some(session))
-            }
+            Prompt::ScreenAsk { session, .. }
+            | Prompt::ScreenFiles { session, .. }
+            | Prompt::ScreenDrive { session, .. }
+            | Prompt::ScreenChoose { session, .. } => (Prompter::Screen, Some(session)),
             Prompt::Ask { .. } | Prompt::Choose { .. } | Prompt::Done { .. } => {
                 (Prompter::Console, None)
             }
@@ -301,11 +312,40 @@ enum Asking {
 }
 
 /// What to ask for the request being run: a password, with where, whose
-/// it is, what names the program that asks and what it runs; or one of
-/// bundled's questions about an app's permission (ADR 0224).
+/// it is, what names the program that asks and what it runs; a password
+/// for a job with files, in a screen session, with its words and whether
+/// the one before was wrong (ADR 1222); in the same way the key of a locked
+/// drive, with what it takes, whether it can be kept, its name and a line
+/// about it (ADR 1223); or one of bundled's questions about an app's
+/// permission (ADR 0224).
 enum Prompting {
-    Password { at: Asking, name: String, behind: screens::Behind, shown: String },
-    Choose { at: Asking, name: String, question: Question, text: String },
+    Password {
+        at: Asking,
+        name: String,
+        behind: screens::Behind,
+        shown: String,
+    },
+    Files {
+        session: u64,
+        name: String,
+        again: bool,
+        work: FileWork,
+    },
+    Drive {
+        session: u64,
+        name: String,
+        again: bool,
+        lock: DriveLock,
+        keeps: bool,
+        drive: String,
+        about: String,
+    },
+    Choose {
+        at: Asking,
+        name: String,
+        question: Question,
+        text: String,
+    },
 }
 
 /// A terminal pane, as elevate unlocks it: a session's terminal, by the
@@ -379,6 +419,10 @@ struct Authd {
     screens: screens::Screens,
     /// The guest's erasing and its eraser (ADR 1126).
     guest: guest::Guest,
+    /// The file services of the people with sessions (ADR 1220).
+    file_services: file_service::FileServices,
+    /// What is being done with drives (ADR 1223).
+    drive_jobs: drives::Jobs,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -473,9 +517,12 @@ mod ai_store;
 mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
+mod drives;
+mod file_service;
 mod groups;
 mod guest;
 mod help;
+mod helper;
 mod jobs;
 mod keyring;
 pub(crate) mod lifecycle;
@@ -489,6 +536,7 @@ mod rescue_mode;
 mod run_notes;
 mod runs;
 mod screens;
+mod yes;
 
 /// Whether the first sign-in since authd started was noted.
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
@@ -904,6 +952,8 @@ impl Authd {
             | Request::Rules { password: Some(_), .. }
             | Request::Asks { password: Some(_), .. }
             | Request::AnswerAsk { password: Some(_), .. }
+            | Request::Files { password: Some(_), .. }
+            | Request::Drives { typed: Some(Prompted::Password(_)), .. }
             | Request::KeyringUnlock { .. } => Some((util::user_name(peer.user), peer.source())),
             // A PC's tries are counted for its address, whatever smbd's
             // connection says, and an SSH client's for its own.
@@ -1232,6 +1282,20 @@ impl Authd {
                 Request::AnswerAsk { id, yes, password, ask } => {
                     self.answer_ask(&files, *id, *yes, password.as_deref(), *ask, peer, now)
                 }
+                Request::Files { asked, password } => {
+                    match self.files(i, &files, asked, password.as_deref(), peer, now) {
+                        Some(answer) => answer,
+                        // Its plan is looked at first.
+                        None => return,
+                    }
+                }
+                Request::Drives { asked, typed } => {
+                    match self.drives(i, &files, asked, typed.as_ref(), peer, now) {
+                        Some(answer) => answer,
+                        // The drive is looked at, or a key is tried.
+                        None => return,
+                    }
+                }
                 Request::Prompted { id, typed } => {
                     let from = self
                         .clients
@@ -1256,6 +1320,8 @@ impl Authd {
         };
         // A password or an answer to ask: the request waits for it.
         if let Some(prompting) = self.prompting.take() {
+            // Not with one that was wrong.
+            request.wipe();
             self.ask(i, request, prompting, now);
             return;
         }
@@ -1424,6 +1490,12 @@ impl Authd {
                 let screens::Behind { asker, app, bundle } = behind;
                 Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown }
             }
+            Prompting::Files { session, name, again, work } => {
+                Prompt::ScreenFiles { id, session, name, again, work }
+            }
+            Prompting::Drive { session, name, again, lock, keeps, drive, about } => {
+                Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about }
+            }
             Prompting::Choose { at: Asking::Console(terminal), name, question, text } => {
                 Prompt::Choose { id, terminal, name, question, text }
             }
@@ -1462,16 +1534,35 @@ impl Authd {
                     *password = Some(typed.clone());
                     *ask = false;
                 }
+                match &mut request {
+                    Request::Files { password, .. } => *password = Some(typed.clone()),
+                    Request::Drives { typed: held, .. } => {
+                        *held = Some(Prompted::Password(typed.clone()));
+                    }
+                    _ => {}
+                }
                 client.deadline = now + REQUEST_TIME;
                 self.take(j, request, now);
                 return;
             }
+            (Prompted::DriveKey { key, keep }, false)
+                if matches!(request, Request::Drives { .. }) =>
+            {
+                if let Request::Drives { typed: held, .. } = &mut request {
+                    *held = Some(Prompted::DriveKey { key: key.clone(), keep: *keep });
+                }
+                client.deadline = now + REQUEST_TIME;
+                self.take(j, request, now);
+                return;
+            }
+            (_, false) if let Some(canceled) = canceled(&request) => canceled,
             (Prompted::Cancelled, false) => Answer::Refused("no password was typed".into()),
             (Prompted::Elsewhere, false) => Answer::Done(request::NEEDS_PASSWORD.into()),
             (Prompted::Chose(choice), true) => Answer::Done(choice.word().into()),
             (Prompted::Cancelled, true) => Answer::Done(request::CANCELLED.into()),
             (Prompted::Elsewhere, true) => Answer::Done(request::ELSEWHERE.into()),
-            (Prompted::Password(_), true) | (Prompted::Chose(_), false) => {
+            (Prompted::Password(_) | Prompted::DriveKey { .. }, true)
+            | (Prompted::Chose(_) | Prompted::DriveKey { .. }, false) => {
                 Answer::Refused("the prompt answered another kind of question".into())
             }
         };
@@ -1493,6 +1584,7 @@ impl Authd {
             let Some(asked) = &mut client.asked else { continue };
             let (from, session) = asked.on();
             let choosing = matches!(asked.request, Request::Choose { .. });
+            let canceled = canceled(&asked.request);
             let elsewhere = if choosing { request::ELSEWHERE } else { request::NEEDS_PASSWORD };
             let open = session.is_none_or(|n| self.screens.open_number(n).is_some());
             if client.done {
@@ -1502,7 +1594,9 @@ impl Authd {
                 // Its screen session ended: nobody is left to answer it.
                 gone.push((from, asked.id));
                 client.asked = None;
-                let answer = if choosing {
+                let answer = if let Some(canceled) = canceled {
+                    canceled
+                } else if choosing {
                     Answer::Done(request::CANCELLED.into())
                 } else {
                     Answer::Refused("the session it was asked in ended".into())
@@ -1514,7 +1608,9 @@ impl Authd {
             } else if asked.until <= now {
                 gone.push((from, asked.id));
                 client.asked = None;
-                let answer = if from == Prompter::Screen && !screen {
+                let answer = if let Some(canceled) = canceled {
+                    canceled
+                } else if from == Prompter::Screen && !screen {
                     Answer::Done(elsewhere.into())
                 } else if choosing {
                     Answer::Done(request::CANCELLED.into())
@@ -1689,6 +1785,7 @@ impl Authd {
         }
         // Open before the session's first program runs, which may need it.
         self.open_keyring_at_sign_in(files, user, password);
+        self.open_file_service(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -1785,7 +1882,10 @@ impl Authd {
             if self.help_shell_ended(process, now) || self.eraser_ended(process, ended) {
                 continue;
             }
-            if self.screen_process_ended(process, ended) {
+            if self.screen_process_ended(process, ended)
+                || self.file_service_ended(process, ended, now)
+                || self.drive_job_ended(process, now)
+            {
                 continue;
             }
             run_notes::forget(Path::new(run_notes::FOLDER), u64::from(process.unsigned_abs()));
@@ -2503,6 +2603,7 @@ impl Authd {
             );
             return refused(lifecycle::change_first_words(&user.name));
         }
+        self.open_file_service(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -4166,6 +4267,16 @@ fn add_socket_group(files: Files, name: &str, whose: &str, peer: Peer) -> Answer
     }
 }
 
+/// What a program gets for `request` when the person closed its prompt, or
+/// let it pass: none where words say it.
+fn canceled(request: &Request) -> Option<Answer> {
+    match request {
+        Request::Files { .. } => Some(file_service::canceled()),
+        Request::Drives { .. } => Some(drives::canceled()),
+        _ => None,
+    }
+}
+
 impl Client {
     /// A connection just taken, from `peer`, that has sent nothing yet.
     fn new(stream: UnixStream, peer: Peer, now: Instant) -> Client {
@@ -4185,6 +4296,10 @@ impl Client {
             help: None,
             answer_fds: Vec::new(),
             screen_events: false,
+            file_work: None,
+            unlocking: None,
+            doing: None,
+            wrong: yes::Tries::default(),
             done: false,
         }
     }
@@ -4208,9 +4323,19 @@ impl Client {
         }
     }
 
-    /// Has it get `answer` at `at`, then close.
+    /// The connection to the helper that has yet to say something for it,
+    /// and until when it has to.
+    fn helper(&self) -> Option<(BorrowedFd<'_>, Instant)> {
+        let files = self.file_work.as_ref().and_then(file_service::Work::listens);
+        files.or_else(|| self.unlocking.as_ref().and_then(drives::Unlocking::listens))
+    }
+
+    /// Has it get `answer` at `at`, then close. A job with files that was
+    /// not allowed by then is not done, and a drive not opened stays locked.
     fn answer(&mut self, answer: &Answer, at: Instant, now: Instant) {
         self.waiting = None;
+        self.file_work = None;
+        self.unlocking = None;
         self.answer = Some((answer.encode().into_bytes(), at));
         self.deadline = at.max(now) + REQUEST_TIME;
     }
@@ -4296,11 +4421,13 @@ impl Authd {
             }
             self.hang_up_orphans();
             self.end_orphaned_helps(now);
+            self.tidy_helpers(now);
             self.tidy_prompts(now);
             self.clients.retain(|c| !c.done);
             let time_next = self.keep_time(now);
             let ends_next = self.keep_ends(now);
             let guest_next = self.keep_guest(now);
+            let files_next = self.keep_file_services(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -4323,6 +4450,19 @@ impl Authd {
                 let fd = self.clients[i].relay.as_ref().map(|(fd, _)| fd.as_fd());
                 fds.push(PollFd::optional(fd, libc::POLLIN));
             }
+            // Then the helpers, and the sockets of the file services that
+            // are not started.
+            let helpers: Vec<usize> =
+                (0..self.clients.len()).filter(|&i| self.clients[i].helper().is_some()).collect();
+            for &i in &helpers {
+                let fd = self.clients[i].helper().map(|(fd, _)| fd);
+                fds.push(PollFd::optional(fd, libc::POLLIN));
+            }
+            let waiting = self.file_services.waiting(now);
+            let services: Vec<u32> = waiting.iter().map(|(uid, _)| *uid).collect();
+            for (_, listener) in waiting {
+                fds.push(PollFd::new(listener.as_fd(), libc::POLLIN));
+            }
             let next = self
                 .clients
                 .iter()
@@ -4332,6 +4472,7 @@ impl Authd {
                         c.waiting.as_ref().map(|w| w.1),
                         c.answer.as_ref().map(|a| a.1),
                         c.asked.as_ref().map(|a| a.until),
+                        c.helper().map(|(_, until)| until),
                     ]
                 })
                 .flatten()
@@ -4340,6 +4481,7 @@ impl Authd {
                 .chain(time_next)
                 .chain(ends_next)
                 .chain(guest_next)
+                .chain(files_next)
                 .chain(self.screens.held_until())
                 .chain(self.screens.ending_look())
                 .min();
@@ -4367,14 +4509,50 @@ impl Authd {
                     self.read(i, now);
                 }
             }
-            for (&i, &events) in relays.iter().zip(&revents[2 + count..]) {
+            let mut rest = revents[2 + count..].iter();
+            for (&i, &events) in relays.iter().zip(rest.by_ref()) {
                 if events != 0 {
                     self.relay(i);
+                }
+            }
+            for (&i, &events) in helpers.iter().zip(rest.by_ref()) {
+                if events != 0 {
+                    self.helper_said(i, now);
+                }
+            }
+            for (&uid, &events) in services.iter().zip(rest) {
+                if events != 0 {
+                    self.start_file_service(uid, now);
                 }
             }
             if revents[0] != 0 {
                 self.accept(now);
             }
+        }
+    }
+}
+
+impl Authd {
+    /// Reads what the helper for client `i` said.
+    fn helper_said(&mut self, i: usize, now: Instant) {
+        if self.clients[i].file_work.is_some() {
+            self.file_work_said(i, now);
+        } else {
+            self.drive_said(i, now);
+        }
+    }
+
+    /// Gives up the helpers that take too long.
+    fn tidy_helpers(&mut self, now: Instant) {
+        for client in &mut self.clients {
+            if client.helper().is_none_or(|(_, until)| until > now) {
+                continue;
+            }
+            let answer = match client.file_work {
+                Some(_) => file_service::too_late(),
+                None => drives::too_late(),
+            };
+            client.answer(&answer, now, now);
         }
     }
 }
@@ -4460,6 +4638,16 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     match args.next()? {
         // The child that deletes the guest's last home (ADR 1126).
         Some(Arg::Long(name)) if name == "erase" => return guest::erase(args),
+        // The child that looks at the plan of a job with files and becomes
+        // the job (ADR 1222).
+        Some(Arg::Long(name)) if name == file_service::CHECK_OPTION => {
+            return file_service::check_and_run(args);
+        }
+        // The child that reads a locked drive and tries the keys for it
+        // (ADR 1223).
+        Some(Arg::Long(name)) if name == drives::UNLOCK_OPTION => return drives::unlock(args),
+        // The child that does one thing with a drive.
+        Some(Arg::Long(name)) if name == drives::DO_OPTION => return drives::does(args),
         Some(arg) => return Err(args.unknown(&arg)),
         None => {}
     }
@@ -4491,6 +4679,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(accounts::PICTURES, 0o755)?;
     let dir = Path::new(accounts::SOCKET).parent().unwrap_or(Path::new("/"));
     own_dir(&dir.to_string_lossy(), 0o755)?;
+    own_dir(file_service::FOLDER, 0o755)?;
     record_boot();
     let _ = fs::remove_file(accounts::SOCKET);
     let listener =
@@ -4557,10 +4746,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
         guest: guest::Guest::default(),
+        file_services: file_service::FileServices::default(),
+        drive_jobs: drives::Jobs::default(),
     };
     authd.start_blocking();
     if !rescue::is_rescue() {
         authd.guest_at_start();
+        authd.find_file_services();
     }
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
     let _ = fs::remove_file(accounts::SOCKET);

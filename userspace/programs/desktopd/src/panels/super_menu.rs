@@ -17,6 +17,7 @@ use dukui::prelude::*;
 use dukui::shell::{Panel, PanelPlace, ScreenId, edge};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, icon};
+use uninstall::Facts;
 
 use super::{
     BAR, Dragged, EDGE, acts, beside, drags, lines, over, own_picture, points, portrait, takes,
@@ -32,7 +33,6 @@ use crate::super_menu::{
     Area, Group, Item, Key, MARGIN, Menu, Outcome, PLACES, Size as Sizes, Tile, View, size,
 };
 use crate::taskbar::put;
-use crate::uninstall::{self, Facts};
 
 /// How high the search field's strip is, and the one under the panel.
 const HEAD: f64 = 41.0;

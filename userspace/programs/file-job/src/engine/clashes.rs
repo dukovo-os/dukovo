@@ -77,10 +77,6 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(&from, Some(&goal), Why::Taken);
             return;
         }
-        if self.quick {
-            self.rest.push(Item::going(from, goal));
-            return;
-        }
         self.clashed += 1;
         // Met before a drive went, and what to do is known.
         let known = |met: &Met| met.from == from && met.to == goal;
@@ -141,6 +137,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         let answer = self.wait_for_answer()?;
         self.pace.rested();
+        self.talk.say(Report::Going);
         let rows: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
         let open = self.clashes.iter_mut().filter(|met| met.choice.is_none());
         for ((id, met), told) in open.enumerate().zip(met) {
@@ -158,6 +155,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             match self.talk.hear(None) {
                 Some(Word::Answer(answer)) => return Ok(answer),
                 Some(Word::Stop) => return Err(Halt::Stopped),
+                Some(Word::Check(check)) => self.check = check,
                 _ => {}
             }
         }

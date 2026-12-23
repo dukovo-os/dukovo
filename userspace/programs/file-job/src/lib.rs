@@ -13,7 +13,7 @@
 //! What a job promises, whatever happens at whatever moment:
 //!
 //! - **A name stands for a whole file.** A copy is written beside its place
-//!   as `.NAME.part-XXXX` and gets its name at the end; on a drive that can
+//!   as `.NAME.part-XXXXXXXXXX` and gets its name at the end; on a drive that can
 //!   be taken out, once it is written out.
 //! - **Nothing is replaced unasked.** A name is only ever given where none
 //!   is, in one step of the filesystem's (ADR 1236). What a person chose to
@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bins;
 pub mod engine;
 pub mod files;
 #[cfg(test)]

@@ -11,6 +11,9 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::time::SystemTime;
+#[cfg(target_os = "radix")]
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::checked;
 use crate::fs::Time;
@@ -406,6 +409,34 @@ impl Dir {
         Ok(())
     }
 
+    /// When `name` beneath it was made, itself and not what a link leads
+    /// to; none where its filesystem keeps no such time. stat(2) does not
+    /// say it, so this is a call of its own.
+    ///
+    /// # Errors
+    ///
+    /// ENOENT when there is no such name, EACCES when the folder may not be
+    /// searched.
+    pub fn made_at(&self, name: impl AsRef<OsStr>) -> io::Result<Option<SystemTime>> {
+        let name = c_name(name)?;
+        #[cfg(target_os = "radix")]
+        {
+            use crate::kernel::{SYS, io_error, slot_of};
+            use radix_abi::directory::{FileStatus, PathFlags, stat};
+            const AT: usize = FileStatus::OFFSET_CREATED;
+            let mut status = [0; FileStatus::SIZE];
+            stat(&SYS, slot_of(&self.0), name.to_bytes(), PathFlags::NO_FOLLOW, &mut status)
+                .map_err(io_error)?;
+            let made = status[AT..].first_chunk().map_or(0, |made| u64::from_le_bytes(*made));
+            Ok((made != 0).then(|| UNIX_EPOCH + Duration::from_nanos(made)))
+        }
+        #[cfg(not(target_os = "radix"))]
+        {
+            let status = std::fs::symlink_metadata(self.path_of(&name))?;
+            Ok(status.created().ok())
+        }
+    }
+
     /// The value of the extended attribute `attribute` of `name` beneath
     /// it, itself and not what a link leads to.
     ///
@@ -699,7 +730,13 @@ impl Names {
         Ok(self.read_typed()?.map(|(name, _)| name))
     }
 
-    fn read_typed(&mut self) -> io::Result<Option<(OsString, Option<libc::mode_t>)>> {
+    /// The next name with its type, as [`Dir::typed_entries`] gives them, for
+    /// a caller that shows a large folder while it is read.
+    ///
+    /// # Errors
+    ///
+    /// What [`Names::read`] fails with.
+    pub fn read_typed(&mut self) -> io::Result<Option<(OsString, Option<libc::mode_t>)>> {
         loop {
             // SAFETY: __errno_location gives this thread's errno, which alone
             // tells an error from the end: readdir leaves it as it is there.
@@ -790,6 +827,9 @@ mod tests {
         assert_eq!(bytes, b"held");
         assert!(same(&st, &stat(dir.open_at("renamed", false).unwrap()).unwrap()));
         assert!(dir.read("renamed", 3).is_err(), "more than the most");
+        let made = std::fs::metadata(path.join("renamed")).unwrap().created().ok();
+        assert_eq!(dir.made_at("renamed").unwrap(), made);
+        assert!(dir.made_at("nothing").is_err());
         inner.move_to("deeper", &dir, "moved").unwrap();
         assert!(inner.stat_at("deeper").unwrap().is_none());
         dir.move_to("moved", &inner, "deeper").unwrap();

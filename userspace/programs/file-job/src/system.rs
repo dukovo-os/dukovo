@@ -3,6 +3,7 @@
 
 //! The computer's own files.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -60,12 +61,31 @@ impl Files for System {
         sysapi::dir::stat(fd(held)).as_ref().map(facts).map_err(|e| error(errno(e)))
     }
 
+    fn real(&self, path: &str) -> io::Result<String> {
+        let path = std::fs::canonicalize(path)?.into_os_string();
+        path.into_string().map_err(|_| error(libc::EILSEQ))
+    }
+
     fn drive(&self, path: &str) -> Drive {
+        drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block)
+    }
+
+    fn disks(&self, folders: &[String]) -> BTreeSet<String> {
         let mounts = sysapi::mounts::mounts().unwrap_or_default();
-        drive_of(&mounts, path, &|disk, what| {
-            let text = std::fs::read_to_string(format!("/kernel/block/{disk}/{what}")).ok()?;
-            Some(text.trim_end().to_owned())
-        })
+        let disk =
+            |path: &String| Some(disk_of(&mount_of(&mounts, path)?.source, &block).to_owned());
+        folders.iter().filter_map(disk).collect()
+    }
+
+    fn tops(&self) -> Vec<String> {
+        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let here = |mount: &Mount| {
+            let is_disk = block(disk_of(&mount.source, &block), "size").is_some();
+            let top = mount.path.to_str().filter(|_| is_disk && !mount.read_only)?;
+            Some(top.to_owned())
+        };
+        let tops: BTreeSet<String> = mounts.iter().filter_map(here).collect();
+        tops.into_iter().collect()
     }
 
     fn room(&self, folder: &Dir) -> Option<u64> {
@@ -97,6 +117,10 @@ impl Files for System {
 
     fn rename(&self, folder: &Dir, name: &str, to: &Dir, new: &str) -> io::Result<()> {
         folder.move_new(name, to, new)
+    }
+
+    fn replace(&self, folder: &Dir, new: &str, name: &str) -> io::Result<()> {
+        folder.move_to(new, folder, name)
     }
 
     fn remove(&self, folder: &Dir, name: &str) -> io::Result<()> {
@@ -319,18 +343,31 @@ fn facts(st: &libc::stat) -> Facts {
     }
 }
 
+/// What the kernel says of the block device `disk`.
+fn block(disk: &str, what: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/kernel/block/{disk}/{what}")).ok()?;
+    Some(text.trim_end().to_owned())
+}
+
+/// The mount that `path` is on. The last of those on one folder is the one
+/// that shows.
+fn mount_of<'a>(mounts: &'a [Mount], path: &str) -> Option<&'a Mount> {
+    let here = |mount: &&Mount| mount.path.to_str().is_some_and(|at| file_work::is_in(path, at));
+    mounts.iter().filter(here).max_by_key(|mount| mount.path.len())
+}
+
+/// The disk that `source` is on, by what `block` says of it.
+fn disk_of<'a>(source: &'a str, block: &dyn Fn(&str, &str) -> Option<String>) -> &'a str {
+    let part = source.strip_suffix("-unlocked").unwrap_or(source);
+    if block(part, "partition").is_some() { sysapi::mounts::disk_of(part) } else { part }
+}
+
 /// The drive that `path` is on, by the `mounts` and what `block` says of a
 /// disk.
 fn drive_of(mounts: &[Mount], path: &str, block: &dyn Fn(&str, &str) -> Option<String>) -> Drive {
-    let here = |mount: &&Mount| mount.path.to_str().is_some_and(|at| file_work::is_in(path, at));
-    // The last of those mounted on one folder is the one that shows.
-    let Some(mount) = mounts.iter().filter(here).max_by_key(|mount| mount.path.len()) else {
-        return Drive::default();
-    };
+    let Some(mount) = mount_of(mounts, path) else { return Drive::default() };
     let kind = mount.kind.as_str();
-    let part = mount.source.strip_suffix("-unlocked").unwrap_or(&mount.source);
-    let disk =
-        if block(part, "partition").is_some() { sysapi::mounts::disk_of(part) } else { part };
+    let disk = disk_of(&mount.source, block);
     let says = |what, value: &str| block(disk, what).as_deref() == Some(value);
     Drive {
         source: mount.source.clone(),
@@ -343,3 +380,6 @@ fn drive_of(mounts: &[Mount], path: &str, block: &dyn Fn(&str, &str) -> Option<S
         file_max: (kind == "fat").then_some(FAT_FILE_MAX),
     }
 }
+
+#[cfg(test)]
+mod tests;

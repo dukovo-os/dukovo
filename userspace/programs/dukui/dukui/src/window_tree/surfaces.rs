@@ -192,6 +192,7 @@ impl WindowTree {
             elements: None,
             over: None,
             motion: &self.motion,
+            over_frame: 0.0,
         };
         let to_corner = Transform::translate(Vector::new(-place.origin.x, -place.origin.y));
         // A surface's layer fades the whole surface as it opens.

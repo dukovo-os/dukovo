@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What Atlas, the desktop and Settings share about a person's files. It
+//! opens no window and draws nothing: it holds models that a component
+//! keeps in its state, the words that say what they hold, and menus as
+//! lists of lines.
+//!
+//! - [`list`]: a folder's rows, read on a thread of their own so that a
+//!   drive that does not answer stops no window; [`order`] sorts and groups
+//!   them.
+//! - [`names`], [`kinds`], [`places`] and [`marks`]: how a name, a size, a
+//!   date, a kind of file, a folder and what is special about a file are
+//!   said and drawn.
+//! - [`drives`]: what is attached, and the room it has.
+//! - [`menus`]: every line of every menu and the key of each.
+//! - [`work`]: the client of docd(8), which does the work on files, and the
+//!   words for work that runs, waits, met trouble or ended.
+//! - [`drag`]: what a drop does.
+//! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
+//!   [`lately`]: the folders that were opened last.
+//!
+//! What a window shows wrong is wrong here first, and each part is tested
+//! without a screen. A folder whose rows are not as the disk has them
+//! begins in `list::reader`; work that does not start begins in `work`.
+
+#![forbid(unsafe_code)]
+
+mod bell;
+pub mod drag;
+pub mod drives;
+pub mod kinds;
+pub mod language;
+pub mod lately;
+pub mod list;
+pub mod marks;
+pub mod menus;
+pub mod names;
+pub mod order;
+pub mod places;
+#[cfg(test)]
+mod scratch;
+pub mod settings;
+pub mod views;
+pub mod work;
+
+pub use language::Language;
+
+dukui::library!("file-kit");

@@ -1,0 +1,433 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! docd as programs know it, with an authd(8) that is played, jobs on
+//! threads, and real files.
+
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use accounts::request::{Answer as Said, Request};
+use file_job::system::System;
+use file_work::allow::{Asked as AskedOfAuthd, Refused, Told};
+use file_work::ask::{
+    Answer, Answered, Ask, Asked, End, Hello, Items, Refusal, Say, Saying, Trashed, VERSION, Work,
+};
+use file_work::plan::{Act, Item, Moment, Person, Plan};
+use file_work::said::{Group, How};
+use file_work::{join, lines};
+use sysapi::net;
+
+use super::{CONNS_MAX, Given, Outside};
+use crate::authd::Authd;
+use crate::process::Process;
+use crate::trash::Trash;
+
+/// What the played authd is told to do.
+enum Tell {
+    End,
+    /// To close all it has and listen again, as after a crash.
+    Restart,
+}
+
+/// docd, with a home and an authd of its own.
+struct Computer {
+    folder: PathBuf,
+    docd: Option<JoinHandle<io::Result<()>>>,
+    authd: Sender<Tell>,
+    /// Whether an administrator allows what is asked for next.
+    allows: Sender<bool>,
+}
+
+impl Computer {
+    fn new(name: &str) -> Computer {
+        let folder = std::env::temp_dir().join(format!("docd-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("home")).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        fs::write(folder.join("clock"), "Synchronized: yes, at 10:00\n").unwrap();
+        let (authd, tells) = channel();
+        let (allows, allowed) = channel();
+        let socket = UnixListener::bind(folder.join("authd")).unwrap();
+        let at = folder.clone();
+        thread::spawn(move || play_authd(&at, socket, &tells, &allowed));
+        let mut computer = Computer { folder, docd: None, authd, allows };
+        computer.start();
+        computer
+    }
+
+    fn start(&mut self) {
+        let home = self.home("");
+        let person =
+            Person { uid: sysapi::process::uid(), home: home.trim_end_matches('/').into() };
+        let state = self.folder.join("state");
+        let given = Given {
+            person: person.clone(),
+            trash: Trash {
+                person,
+                known: state.join("trash.json"),
+                settings: (self.folder.join("none"), self.folder.join("none")),
+                clock: self.folder.join("clock"),
+            },
+            state,
+            authd: Authd::at(&self.folder.join("authd")),
+            start: Box::new(job_on_a_thread),
+            peer: |stream| Ok((7, net::peer_user(stream)?)),
+        };
+        self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
+    }
+
+    fn home(&self, name: &str) -> String {
+        join(self.folder.join("home").to_str().unwrap(), name)
+    }
+
+    fn connect(&self) -> Program {
+        let mut program = self.connect_only();
+        program.write(&Hello { version: VERSION });
+        let hello: Hello = lines::read(&mut program.from).unwrap().unwrap();
+        assert_eq!(hello.version, VERSION);
+        program
+    }
+
+    fn connect_only(&self) -> Program {
+        let until = Instant::now() + Duration::from_secs(10);
+        let to = loop {
+            match UnixStream::connect(self.folder.join("files")) {
+                Ok(stream) => break stream,
+                Err(why) if Instant::now() > until => panic!("{why}"),
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        Program { from: BufReader::new(to.try_clone().unwrap()), to, id: 0 }
+    }
+
+    fn ends(&mut self) {
+        // Whoever connects from now on waits for the next docd.
+        fs::remove_file(self.folder.join("files")).unwrap();
+        self.authd.send(Tell::End).unwrap();
+        self.docd.take().unwrap().join().unwrap().unwrap();
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn job_on_a_thread() -> io::Result<Process> {
+    let (plan, words) = io::pipe()?;
+    let (reports, to) = io::pipe()?;
+    thread::spawn(move || {
+        // One that is never given a plan has none to read.
+        let _ = file_job::start::run(&System, Box::new(BufReader::new(plan)), None, to);
+    });
+    Ok(Process { words: Box::new(words), reports: Box::new(reports), child: None })
+}
+
+/// authd as far as docd knows it. An administrator's job runs as the one
+/// who runs the test.
+fn play_authd(
+    folder: &std::path::Path,
+    mut socket: UnixListener,
+    tells: &Receiver<Tell>,
+    allows: &Receiver<bool>,
+) {
+    let mut serves: Option<UnixStream> = None;
+    loop {
+        socket.set_nonblocking(true).unwrap();
+        let Ok((mut stream, _)) = socket.accept() else {
+            match tells.recv_timeout(Duration::from_millis(2)) {
+                Ok(Tell::End) => {
+                    let line = serde_json::to_string(&Told::End).unwrap() + "\n";
+                    serves.take().unwrap().write_all(line.as_bytes()).unwrap();
+                }
+                Ok(Tell::Restart) => {
+                    serves = None;
+                    fs::remove_file(folder.join("authd")).unwrap();
+                    socket = UnixListener::bind(folder.join("authd")).unwrap();
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return,
+            }
+            continue;
+        };
+        let (mut bytes, mut given) = (vec![0; 64 << 10], Vec::new());
+        stream.set_nonblocking(false).unwrap();
+        let len = net::receive_with_fds(&stream, &mut bytes, &mut given, 3).unwrap();
+        let Ok(Request::Files { ref asked, .. }) = Request::decode(&bytes[..len]) else { panic!() };
+        match serde_json::from_str(asked).unwrap() {
+            AskedOfAuthd::Serve => {
+                let _ = fs::remove_file(folder.join("files"));
+                let listener = UnixListener::bind(folder.join("files")).unwrap();
+                net::send_with_fds(&stream, b"ok\n", &[listener.as_fd()]).unwrap();
+                serves = Some(stream);
+            }
+            AskedOfAuthd::Running(_) => stream.write_all(b"ok\n").unwrap(),
+            AskedOfAuthd::Allow { program } => {
+                assert_eq!(program, 7);
+                let [plan, reports, words]: [OwnedFd; 3] = given.try_into().unwrap();
+                if !allows.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    let no = Said::Refused(Refused::NotAdministrator.write()).encode();
+                    stream.write_all(no.as_bytes()).unwrap();
+                    continue;
+                }
+                let mut plan = BufReader::new(File::from(plan));
+                let first: Plan = lines::read(&mut plan).unwrap().unwrap();
+                let mut rest = Vec::new();
+                plan.read_to_end(&mut rest).unwrap();
+                let mut checked = Vec::new();
+                let as_of = Some(Moment(i64::MAX / 2, 0));
+                lines::write(&mut checked, &Plan { as_of, ..first }).unwrap();
+                checked.extend(rest);
+                stream.write_all(b"ok\n").unwrap();
+                thread::spawn(move || {
+                    let words = Box::new(BufReader::new(File::from(words)));
+                    let plan = Box::new(io::Cursor::new(checked));
+                    file_job::start::run(&System, plan, Some(words), File::from(reports)).unwrap();
+                });
+            }
+        }
+    }
+}
+
+/// A program that asks.
+struct Program {
+    to: UnixStream,
+    from: BufReader<UnixStream>,
+    id: u32,
+}
+
+impl Program {
+    fn write(&mut self, said: &impl serde::Serialize) {
+        lines::write(&mut self.to, said).unwrap();
+    }
+
+    fn asks(&mut self, ask: Ask) -> u32 {
+        self.id += 1;
+        self.write(&Asked { id: self.id, ask });
+        self.id
+    }
+
+    fn hears(&mut self) -> Answered {
+        lines::read(&mut self.from).unwrap().expect("docd let the program go")
+    }
+
+    /// The next answer to a request that is over by it.
+    fn end(&mut self, id: u32) -> Answer {
+        loop {
+            match self.hears() {
+                Answered { id: of, answer: answer @ (Answer::Ended(_) | Answer::Refused(_)) }
+                    if of == id =>
+                {
+                    return answer;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn does(&mut self, act: Act, items: Vec<Item>) -> End {
+        let items = Items { items, more: false };
+        self.done(Ask::Do(Work { act, items, check: false }))
+    }
+
+    fn done(&mut self, ask: Ask) -> End {
+        let id = self.asks(ask);
+        match self.end(id) {
+            Answer::Ended(end) => *end,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn trash(&mut self) -> Vec<Trashed> {
+        let id = self.asks(Ask::Trash);
+        let mut all = Vec::new();
+        loop {
+            let Answered { id: of, answer: Answer::Trashed(Group { rows, more }) } = self.hears()
+            else {
+                continue;
+            };
+            assert_eq!(of, id);
+            all.extend(rows);
+            if !more {
+                return all;
+            }
+        }
+    }
+}
+
+#[test]
+fn work_is_done_undone_and_done_again() {
+    let mut computer = Computer::new("work");
+    let (a, b) = (computer.home("a"), computer.home("b"));
+    fs::create_dir(&a).unwrap();
+    fs::write(join(&a, "x"), "text").unwrap();
+    let mut program = computer.connect();
+    let end = program.does(Act::Copy, vec![Item::going(&*a, &*b)]);
+    assert_eq!((end.ended.how, end.ended.left, &end.made), (How::Done, 0, &vec![b.clone()]));
+    assert_eq!(fs::read(join(&b, "x")).unwrap(), b"text");
+
+    // Another window takes it back, and does it again.
+    let mut other = computer.connect();
+    let act = end.act.unwrap();
+    assert_eq!(other.done(Ask::Undo { act }).ended.left, 0);
+    assert!(!fs::exists(&b).unwrap());
+    let trashed = other.trash();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!((trashed[0].from.as_deref(), trashed[0].folder), (Some(&*b), true));
+    assert_eq!(program.done(Ask::Redo { act }).made, vec![b.clone()]);
+    assert!(fs::exists(join(&b, "x")).unwrap());
+
+    // A new folder takes the next free name.
+    let new = Item { free: true, ..Item::going("", &*b) };
+    let end = program.does(Act::MakeFolder, vec![new]);
+    assert_eq!(end.made, [computer.home("b (2)")]);
+
+    // What is in the Trash comes back, or goes for good.
+    program.does(Act::Trash, vec![Item::new(&*a), Item::new(&*b)]);
+    let at = program.trash().into_iter().find(|trashed| trashed.from.as_ref() == Some(&a));
+    program.does(Act::PutBack, vec![Item::new(at.unwrap().at)]);
+    assert!(fs::exists(join(&a, "x")).unwrap());
+    assert_eq!(program.done(Ask::Empty { drive: None }).ended.left, 0);
+    assert_eq!(program.trash(), []);
+    computer.ends();
+}
+
+#[test]
+fn an_administrator_is_asked_through_authd() {
+    let mut computer = Computer::new("allow");
+    let a = computer.home("a");
+    let mut program = computer.connect();
+    // Nobody may delete what is not there, and as good as that is a file in
+    // a folder of somebody else's to one who tests as root.
+    let id = program.asks(Ask::Do(Work {
+        act: Act::Delete,
+        items: Items { items: vec![Item::new(&*a)], more: false },
+        check: false,
+    }));
+    let Answered { answer: Answer::Job(job), .. } = program.hears() else { panic!() };
+    let Answer::Ended(end) = program.end(id) else { panic!() };
+    assert_eq!(end.ended.left, 1);
+    fs::write(&a, "it came").unwrap();
+    let again = Ask::Say(Say { job, say: Saying::Again { administrator: true } });
+    computer.allows.send(false).unwrap();
+    let id = program.asks(again.clone());
+    let refused = Answer::Refused(Refusal::NotAllowed(Refused::NotAdministrator));
+    assert_eq!(program.end(id), refused);
+    assert!(fs::exists(&a).unwrap());
+    computer.allows.send(true).unwrap();
+    assert_eq!(program.done(again).ended.left, 0);
+    assert!(!fs::exists(&a).unwrap());
+    computer.ends();
+}
+
+#[test]
+fn docd_serves_on_when_authd_is_started_again() {
+    let mut computer = Computer::new("again");
+    let mut program = computer.connect();
+    let end = program.does(Act::MakeFile, vec![Item::going("", computer.home("a"))]);
+    fs::remove_file(computer.folder.join("files")).unwrap();
+    computer.authd.send(Tell::Restart).unwrap();
+    // The one that is connected stays so, and the history is the same.
+    let mut other = computer.connect();
+    assert_eq!(other.done(Ask::Undo { act: end.act.unwrap() }).ended.left, 0);
+    program.done(Ask::Redo { act: end.act.unwrap() });
+    computer.ends();
+}
+
+#[test]
+fn a_large_job_is_offered_again_after_a_sign_out() {
+    let mut computer = Computer::new("sign-out");
+    let (a, b) = (computer.home("a"), computer.home("b"));
+    fs::create_dir(&a).unwrap();
+    let large = File::create(join(&a, "large")).unwrap();
+    large.set_len(1 << 30).unwrap();
+    // Not a hole at every place, so that there is something to copy.
+    std::os::unix::fs::FileExt::write_all_at(&large, b"end", (1 << 30) - 3).unwrap();
+    let mut program = computer.connect();
+    let work = Work {
+        act: Act::Copy,
+        items: Items { items: vec![Item::going(&*a, &*b)], more: false },
+        check: true,
+    };
+    let jobs = program.asks(Ask::Jobs);
+    program.asks(Ask::Do(work));
+    computer.ends();
+    assert!(fs::metadata(join(&b, "large")).is_err(), "it was done too soon for this test");
+
+    computer.start();
+    let mut program = computer.connect();
+    assert_eq!(program.asks(Ask::Jobs), jobs);
+    let Answered { answer: Answer::Jobs(Group { rows, .. }), .. } = program.hears() else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let job = rows[0].doing.id;
+    program.asks(Ask::Say(Say { job, say: Saying::Go }));
+    loop {
+        if program.hears().answer == Answer::NoRow(job) {
+            break;
+        }
+    }
+    assert_eq!(fs::metadata(join(&b, "large")).unwrap().len(), 1 << 30);
+    computer.ends();
+}
+
+#[test]
+fn whoever_asks_too_much_harms_nobody_else() {
+    let mut computer = Computer::new("flood");
+    let mut good = computer.connect();
+
+    // A program that says anything is let go, one that says half a line
+    // waits, and one that reads nothing is let go.
+    let mut noise = computer.connect_only();
+    let _ = noise.to.write_all(&b"\xff\0{]\n".repeat(1_000));
+    let _ = noise.to.shutdown(Shutdown::Write);
+    let mut said = Vec::new();
+    let _ = noise.from.read_to_end(&mut said);
+    assert_eq!(said.iter().filter(|byte| **byte == b'\n').count(), 3);
+    let mut half = computer.connect();
+    half.to.write_all(b"{\"id\":").unwrap();
+    let mut deaf = computer.connect();
+    let to = deaf.to.try_clone().unwrap();
+    let floods = thread::spawn(move || {
+        let mut to = io::BufWriter::new(to);
+        let mut asked = 0;
+        // Each has the largest answer that so short a line gives.
+        while lines::write(&mut to, &Asked { id: asked, ask: Ask::Undo { act: 0 } }).is_ok() {
+            asked += 1;
+        }
+        asked
+    });
+
+    // More programs than there are places find them taken.
+    let many: Vec<Program> = (0..CONNS_MAX).map(|_| computer.connect_only()).collect();
+
+    let began = Instant::now();
+    let mut asked = 0;
+    while began.elapsed() < Duration::from_secs(1) {
+        let id = good.asks(Ask::Back);
+        assert!(matches!(good.hears().answer, Answer::Back(_)));
+        good.write(&Asked { id, ask: Ask::Close });
+        asked += 2;
+    }
+    eprintln!("{asked} requests in a second, one after the other, beside a flood");
+    assert!(asked > 1_000, "{asked}");
+    good.does(Act::MakeFolder, vec![Item::going("", computer.home("a"))]);
+
+    drop(many);
+    let asked = floods.join().unwrap();
+    eprintln!("the flood had {asked}");
+    let mut rest = Vec::new();
+    let _ = deaf.from.read_to_end(&mut rest);
+    drop(half);
+    computer.ends();
+}

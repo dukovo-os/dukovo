@@ -9,13 +9,20 @@
 //! first line either way is a [`Hello`]. A mistake is answered with
 //! [`Answer::Refused`] and the connection stays; three in a row end it.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
+use crate::allow::Refused;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
+
+/// How long work may take before it shows: what ends within this time is
+/// never in the list of jobs.
+pub const AT_ONCE: Duration = Duration::from_millis(500);
 
 /// The most requests one connection has open.
 pub const OPEN_MAX: usize = 64;
@@ -44,17 +51,19 @@ pub struct Asked {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ask {
-    /// Work on files. What takes a call for each item is done at once and
-    /// answered with [`Answer::Ended`]; the rest is a job, answered with
-    /// [`Answer::Job`] and, when it ends, [`Answer::Ended`].
+    /// Work on files, answered with [`Answer::Ended`] when it ends. What
+    /// has not ended within [`AT_ONCE`], waits for an answer or left
+    /// something out is a job in the list too: then [`Answer::Job`] comes
+    /// before.
     Do(Work),
     /// More of the items of the work asked for under this number.
     Items(Items),
-    /// Something to a job, answered with [`Answer::Ok`].
+    /// Something to a job, answered with [`Answer::Ok`], or, for
+    /// [`Saying::Again`], as [`Ask::Do`] is.
     Say(Say),
     /// Every job there is, and each change to one from then on: first an
-    /// [`Answer::Jobs`], then an [`Answer::Row`] or [`Answer::NoRow`] at a
-    /// time, at most ten a second for one job.
+    /// [`Answer::Jobs`] in groups, then an [`Answer::Row`] or
+    /// [`Answer::NoRow`] at a time, about ten a second for one job.
     Jobs,
     /// The names that were taken in a job, answered with
     /// [`Answer::Clashes`] groups.
@@ -67,8 +76,7 @@ pub enum Ask {
         /// The job.
         job: u64,
     },
-    /// Takes back what was done last, a job or a quick act: answered as
-    /// [`Ask::Do`] is.
+    /// Takes back what was done last: answered as [`Ask::Do`] is.
     Undo {
         /// The number of the act that is to be undone, as
         /// [`Answer::Back`] gave it: docd refuses if another was done last
@@ -93,9 +101,9 @@ pub enum Ask {
         drive: Option<String>,
     },
     /// What is in a folder the person may not look into, after the trusted
-    /// prompt: [`Answer::Folder`] groups, for this folder and, without
-    /// another prompt, those beneath it that are asked for within five
-    /// minutes.
+    /// prompt: [`Answer::Folder`] groups or [`Answer::NoFolder`], for this
+    /// folder and, without another prompt, those beneath it that are asked
+    /// for on the same connection within five minutes.
     Look {
         /// The folder.
         folder: String,
@@ -107,7 +115,8 @@ pub enum Ask {
 /// Work on files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
-    /// What is done. [`Act::Undo`] is refused: see [`Ask::Undo`].
+    /// What is done. [`Act::Undo`], [`Act::Empty`] and [`Act::Look`] are
+    /// requests of their own.
     #[serde(rename = "do")]
     pub act: Act,
     /// The items, or the first of them.
@@ -159,7 +168,8 @@ pub enum Saying {
         /// Whether as an administrator.
         administrator: bool,
     },
-    /// Its row is no longer needed: it ended, and the person saw how.
+    /// Its row is no longer needed: it ended and the person saw how, or it
+    /// was cut off and they leave it so, and what is half copied goes.
     Seen,
 }
 
@@ -185,7 +195,7 @@ pub enum Answer {
     /// The work ended. The request is over.
     Ended(Box<End>),
     /// The jobs there are, the oldest first.
-    Jobs(Vec<Row>),
+    Jobs(Group<Row>),
     /// A job that is new, or as it is now.
     Row(Box<Row>),
     /// A job that is off the list.
@@ -200,6 +210,8 @@ pub enum Answer {
     Trashed(Group<Trashed>),
     /// What is in a folder.
     Folder(Group<Entry>),
+    /// Why a folder cannot be looked into, though the person may.
+    NoFolder(Why),
 }
 
 /// What undo and redo would do now.
@@ -231,10 +243,9 @@ pub enum Refusal {
     /// It belongs to the system or is an installed app ([`crate::places`]):
     /// this is the first such item.
     Kept(String),
-    /// The administrator said no, or nobody answered.
-    NotAllowed,
-    /// The service that would do it does not answer.
-    NoService,
+    /// An administrator would have to allow it, and that did not come to
+    /// be.
+    NotAllowed(Refused),
 }
 
 /// How a work ended.
@@ -313,6 +324,8 @@ pub enum State {
     Waiting,
     /// It runs.
     Running,
+    /// It was told to stop, and takes away what is not whole.
+    Stopping,
     /// Somebody paused it.
     Paused,
     /// It waits for a yes to what it cannot do.
@@ -331,7 +344,9 @@ pub enum State {
     },
     /// The trusted prompt is open for it.
     Asking,
-    /// It ended.
+    /// It ended. Which things it made and left out is not in the row: ask
+    /// for the latter with [`Ask::Left`]. One that left nothing out goes off
+    /// the list right after this.
     Ended(Box<End>),
     /// A crash or a power cut ended it, in this session or the last one:
     /// [`Saying::Go`] goes on with it, and [`Saying::Seen`] leaves it.

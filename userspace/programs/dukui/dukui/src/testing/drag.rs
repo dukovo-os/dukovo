@@ -163,6 +163,14 @@ impl TestApp {
         self.engine().host.shown().tree().drag_ring()
     }
 
+    /// The middle of what has the keyboard's focus, a part of a row that
+    /// the reader hears as one thing too.
+    #[cfg(test)]
+    pub(crate) fn middle_of_focus(&self) -> Option<(f64, f64)> {
+        let place = self.engine().host.shown().tree().focused_place()?;
+        Some((place.center().x, place.center().y))
+    }
+
     /// Where the drag's preview is and its size, if one shows, in the
     /// window's points, as the reader's places are.
     #[cfg(test)]

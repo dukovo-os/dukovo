@@ -14,16 +14,17 @@ use std::time::Duration;
 
 use file_work::lines::{ROWS_BYTES, grouped};
 use file_work::names::Names;
-use file_work::plan::{Act, Item, Plan, Seen, Step, Word};
-use file_work::said::{Ended, How, Left, Limits, NotKept, Report, Why};
+use file_work::plan::{Act, Item, Moment, Plan, Seen, Step, Word};
+use file_work::said::{Checked, Ended, How, Left, Limits, NotKept, Report, Why};
 use file_work::{is_in, join, split};
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, reach};
 use crate::pace::Pace;
 use crate::talk::Talk;
 use crate::why::{error, why};
 
 mod clashes;
+mod clear;
 mod copy;
 mod look;
 mod make;
@@ -78,6 +79,8 @@ struct Place<F: Files> {
     id: (u64, u64),
     /// Whose what a job as root makes in it is.
     owner: (u32, u32),
+    /// When something in it was changed last, as it was opened.
+    changed: Moment,
     /// Whether this job made it, so that all in it is the job's own.
     fresh: bool,
 }
@@ -85,6 +88,12 @@ struct Place<F: Files> {
 type At<F> = Arc<Place<F>>;
 
 impl<F: Files> Place<F> {
+    /// The open `folder` at `path`, of which these are the `facts`.
+    fn new(folder: F::Folder, path: String, facts: &Facts) -> Place<F> {
+        let (id, owner, changed) = (facts.id(), facts.owner, facts.seen.changed);
+        Place { folder, path, id, owner, changed, fresh: false }
+    }
+
     fn path_of(&self, name: &str) -> String {
         join(&self.path, name)
     }
@@ -98,6 +107,8 @@ struct Tally {
     /// How many more were left out than are named.
     left_more: u64,
     stayed: u64,
+    /// How many copies were read back and compared, and how many not.
+    checked: (u64, u64),
 }
 
 impl Tally {
@@ -106,6 +117,8 @@ impl Tally {
         self.left_more += more.left_more + more.left.len().saturating_sub(room) as u64;
         self.left.extend(more.left.into_iter().take(room));
         self.stayed += more.stayed;
+        self.checked.0 += more.checked.0;
+        self.checked.1 += more.checked.1;
     }
 }
 
@@ -140,7 +153,7 @@ impl Steps {
                 is_in(from, path) && is_in(to, copy)
             }
             Step::Gone { path: from, .. } => is_in(from, path),
-            Step::Trashed { .. } | Step::Rights { .. } => false,
+            Step::Trashed { .. } | Step::Pointed { .. } | Step::Rights { .. } => false,
         };
         let steps: Vec<Step> = self.steps.extract_if(.., is_of).collect();
         self.bytes -= steps.iter().map(Step::size).sum::<usize>();
@@ -153,10 +166,8 @@ pub struct Job<'a, F: Files, T: Talk> {
     files: &'a F,
     talk: &'a mut T,
     plan: &'a Plan,
-    /// Whether it only does what takes a call for each item, as docd does
-    /// itself: what takes longer is given back.
-    quick: bool,
-    rest: Vec<Item>,
+    /// Whether each copy is read back and compared, from here on.
+    check: bool,
     pace: Pace,
     /// The last folders that items were in or went to.
     places: Vec<At<F>>,
@@ -182,6 +193,10 @@ pub struct Job<'a, F: Files, T: Talk> {
     /// The new folders that an undo found something in, which another item
     /// may have put there: they are looked at once more in the end.
     full: Option<Vec<Step>>,
+    /// The steps of an undo that it did not undo, the last one first, and
+    /// how many of them are so for good.
+    rest: Vec<Step>,
+    rest_settled: usize,
     /// The paths this job took something away from, likewise.
     gone: HashSet<u64>,
     /// Drives that can go and were changed since they were written out, by
@@ -231,17 +246,6 @@ pub struct Job<'a, F: Files, T: Talk> {
     touched: HashSet<(u64, u64)>,
 }
 
-/// What [`Job::run_quick`] leaves to do.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Rest {
-    /// The items that take longer, or whose name is taken: for a job in a
-    /// process of its own.
-    pub items: Vec<Item>,
-    /// A folder on each drive that can be taken out and was changed: the
-    /// drive is to be written out, which the person does not wait for.
-    pub write_out: Vec<String>,
-}
-
 impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// The job that `plan` asks for.
     pub fn new(files: &'a F, talk: &'a mut T, plan: &'a Plan) -> Job<'a, F, T> {
@@ -249,8 +253,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             files,
             talk,
             plan,
-            quick: false,
-            rest: Vec::new(),
+            check: plan.check,
             pace: Pace::default(),
             places: Vec::new(),
             drives: HashMap::new(),
@@ -263,6 +266,8 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             joined: HashSet::new(),
             put_back: Vec::new(),
             full: Some(Vec::new()),
+            rest: Vec::new(),
+            rest_settled: 0,
             gone: HashSet::new(),
             unsaved: HashMap::new(),
             parts: Vec::new(),
@@ -295,31 +300,27 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
 
     /// Does the plan with `items`, or undoes `steps`, and says how it ended.
     pub fn run(mut self, items: &[Item], steps: Vec<Step>) {
-        let done = match self.plan.act {
-            Act::Undo => self.undo(steps),
-            Act::Look => self.look(items),
-            _ => self.act(items),
-        };
+        let done = self.work(items, steps);
         self.end(done);
     }
 
-    /// Does of `items` what takes a few calls for each, asking nothing and
-    /// waiting for no drive, and gives what is left to do.
-    #[must_use]
-    pub fn run_quick(mut self, items: &[Item]) -> Rest {
-        self.quick = true;
-        let done = self.act(items);
-        let items = std::mem::take(&mut self.rest);
-        let unsaved = std::mem::take(&mut self.unsaved);
-        let write_out = unsaved.into_values().map(|at| at.path.clone()).collect();
-        self.end(done);
-        Rest { items, write_out }
+    fn work(&mut self, items: &[Item], steps: Vec<Step>) -> Done<()> {
+        if self.plan.going_on || self.plan.clearing {
+            self.clear(items, &steps)?;
+        }
+        match self.plan.act {
+            _ if self.plan.clearing => Ok(()),
+            Act::Undo => self.undo(steps),
+            Act::Look => self.look(items),
+            Act::Empty => self.empty(items),
+            _ => self.act(items),
+        }
     }
 
     fn act(&mut self, items: &[Item]) -> Done<()> {
         let act = &self.plan.act;
         // Nothing is counted before a delete, which would take as long again.
-        if matches!(act, Act::Copy | Act::Move) && !self.quick {
+        if matches!(act, Act::Copy | Act::Move) {
             self.look_over(items)?;
         } else {
             self.pace.of = items.len() as u64;
@@ -329,7 +330,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         if *act == Act::Rename {
             let spare = |path: &str| {
                 let name = split(path).map_or("", |(_, name)| name);
-                file_work::names::part(name, self.files.random())
+                file_work::names::aside(name, self.files.random())
             };
             turn = moves::in_turn(items, spare);
             items = &turn;
@@ -355,9 +356,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         self.settle()?;
         self.resolve()?;
-        if !self.quick {
-            self.save()?;
-        }
+        self.save()?;
         *done = items.len();
         self.keep();
         Ok(())
@@ -369,8 +368,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::Move | Act::Rename => self.move_item(item),
             Act::PutBack => self.put_back(item),
             Act::Link => self.link_item(item),
+            Act::Point(to) => self.point_item(item, to),
             Act::Trash => self.trash_item(item),
-            Act::Delete => self.delete_item(item),
+            Act::Delete | Act::Empty => self.delete_item(item),
             Act::MakeFolder => self.make_folder_item(item),
             Act::MakeFile => self.make_file_item(item),
             Act::Rights(change) => self.rights_item(item, change),
@@ -469,6 +469,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 | Step::Back { path, seen }
                 | Step::Trashed { at: path, seen, .. }
                 | Step::Moved { to: path, seen, .. }
+                | Step::Pointed { path, seen, .. }
                 | Step::Rights { path, seen, .. } => {
                     let now = self.facts_at(path);
                     let stands = now.as_ref().is_some_and(|now| copy::is_like(seen, &now.seen));
@@ -504,7 +505,10 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         self.keep();
         self.say_steps();
-        let Tally { left, left_more, stayed, .. } = std::mem::take(&mut self.settled);
+        for steps in grouped(std::mem::take(&mut self.rest), Step::size) {
+            self.talk.say(Report::Rest(steps));
+        }
+        let Tally { left, left_more, stayed, checked } = std::mem::take(&mut self.settled);
         let left_of = left.len() as u64 + left_more;
         let size = |left: &Left| 100 + left.path.len() + left.to.as_ref().map_or(0, String::len);
         for left in grouped(left, size) {
@@ -520,7 +524,11 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             stayed,
             left: left_of,
             not_kept: self.not_kept,
-            checked: self.plan.check && how == How::Done,
+            checked: match checked {
+                (0, _) => Checked::No,
+                (_, 0) => Checked::All,
+                (some, _) => Checked::Some(some),
+            },
         }));
     }
 
@@ -543,9 +551,8 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Word::Stop => return Err(Halt::Stopped),
             Word::Pause => {
                 self.wait_for_go()?;
-                self.pace.rested();
-                self.talk.say(Report::Going);
             }
+            Word::Check(check) => self.check = *check,
             // Words that came too late or were not asked for.
             Word::Go
             | Word::Begin
@@ -560,8 +567,13 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     fn wait_for_go(&mut self) -> Done<()> {
         loop {
             match self.talk.hear(None) {
-                Some(Word::Go) => return Ok(()),
+                Some(Word::Go) => {
+                    self.pace.rested();
+                    self.talk.say(Report::Going);
+                    return Ok(());
+                }
                 Some(Word::Stop) => return Err(Halt::Stopped),
+                Some(Word::Check(check)) => self.check = check,
                 _ => {}
             }
         }
@@ -583,6 +595,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                     break;
                 }
                 Some(Word::Stop) => return Err(Halt::Stopped),
+                Some(Word::Check(check)) => self.check = check,
                 None if by_itself => {
                     self.tries += 1;
                     break;
@@ -617,25 +630,23 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         if matches!(why, Why::Unreadable | Why::Missing | Why::ReadOnly) && self.lost_a_drive() {
             why = Why::DriveGone;
         }
-        if !self.quick {
-            match why {
-                Why::Full => {
-                    self.hold(&why, path)?;
-                    return Ok(Next::Retry);
-                }
-                Why::ServerGone => {
-                    self.hold(&why, path)?;
-                    return Err(Halt::Again);
-                }
-                Why::DriveGone => {
-                    self.hold(&why, path)?;
-                    while self.lost_a_drive() {
-                        self.hold(&why, path)?;
-                    }
-                    return Err(Halt::Again);
-                }
-                _ => {}
+        match why {
+            Why::Full => {
+                self.hold(&why, path)?;
+                return Ok(Next::Retry);
             }
+            Why::ServerGone => {
+                self.hold(&why, path)?;
+                return Err(Halt::Again);
+            }
+            Why::DriveGone => {
+                self.hold(&why, path)?;
+                while self.lost_a_drive() {
+                    self.hold(&why, path)?;
+                }
+                return Err(Halt::Again);
+            }
+            _ => {}
         }
         self.leave(path, to, why);
         Ok(Next::LeftOut)
@@ -722,13 +733,10 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         if self.drive(at).is_fleeting() && !self.unsaved.contains_key(&at.id.0) {
             self.unsaved.insert(at.id.0, Arc::clone(at));
         }
-        if !self.as_root() || self.touched.contains(&at.id) {
-            return;
-        }
         // The new time that gives the folder is no reason to leave it out
-        // later.
-        let facts = self.files.facts_of(Held::Folder(&at.folder));
-        if facts.is_ok_and(|facts| self.is_trusted(&facts)) {
+        // later. It is not looked at again: the file that is about to go was
+        // looked at just now, and nothing is to come between.
+        if self.plan.as_of.is_some_and(|yes| at.changed <= yes) {
             self.touched.insert(at.id);
         }
     }
@@ -746,21 +754,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             self.places.push(Arc::clone(&place));
             return Ok(place);
         }
-        if !file_work::is_plain(path) {
-            return Err(error(libc::EINVAL));
-        }
-        let mut folder = self.files.top()?;
-        for part in path.split('/').filter(|part| !part.is_empty()) {
-            folder = self.files.enter(&folder, part)?;
-        }
+        let folder = reach(self.files, path)?;
         let facts = self.files.facts_of(Held::Folder(&folder))?;
-        let place = Arc::new(Place {
-            folder,
-            path: path.to_owned(),
-            id: facts.id(),
-            owner: facts.owner,
-            fresh: false,
-        });
+        let place = Arc::new(Place::new(folder, path.to_owned(), &facts));
         if self.places.len() == PLACES {
             self.places.remove(0);
         }
@@ -785,9 +781,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             }
             Ok((folder, facts))
         })?;
-        Ok(entered.map(|(folder, facts)| {
-            (Place { folder, path, id: facts.id(), owner: facts.owner, fresh: false }, facts)
-        }))
+        Ok(entered.map(|(folder, facts)| (Place::new(folder, path, &facts), facts)))
     }
 
     /// The drive that `at` is on.
@@ -938,10 +932,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         match facts.kind {
             Kind::File => {
                 if rules.file_max.is_some_and(|max| facts.seen.size > max) {
-                    limits.too_large_of += 1;
-                    if limits.too_large.len() < Limits::SHOWN {
-                        limits.too_large.push((at.path_of(name), facts.seen.size));
-                    }
+                    limits.add_too_large(at.path_of(name), facts.seen.size);
                 } else {
                     self.pace.bytes_of += facts.seen.size;
                 }
@@ -950,14 +941,10 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 self.listen()?;
                 let Ok(folder) = self.files.enter(&at.folder, name) else { return Ok(()) };
                 let Ok(names) = self.files.names(&folder) else { return Ok(()) };
-                let (path, id) = (at.path_of(name), facts.id());
-                let inner = Arc::new(Place { folder, path, id, owner: facts.owner, fresh: false });
+                let inner = Arc::new(Place::new(folder, at.path_of(name), facts));
                 for name in names {
                     if let Some(instead) = rules.names.instead(&name) {
-                        limits.renamed_of += 1;
-                        if limits.renamed.len() < Limits::SHOWN {
-                            limits.renamed.push((inner.path_of(&name), instead));
-                        }
+                        limits.add_renamed(inner.path_of(&name), instead);
                     }
                     let Ok(Some(facts)) = self.files.facts(&inner.folder, &name) else { continue };
                     self.look_at(&inner, &name, &facts, rules, limits, depth + 1)?;

@@ -239,6 +239,9 @@ Password or recovery key for sdb:
 unlock: sdb is unlocked as /devices/sdb-unlocked
 ```
 
+Without a terminal, open the drive in Atlas: Dukovo asks for the password or the
+recovery key, and no administrator is needed.
+
 A disc image written to a USB stick or kept on a
 disk, ISO 9660 (with Rock Ridge's or Joliet's long names) or UDF (DVDs,
 Blu-ray discs and Windows' installation media), mounts read-only, as a
@@ -300,6 +303,30 @@ yourself on a folder of yours (mount(8)):
 elevate eject sdb1
 mkdir ~/disk
 elevate mount -o owner=ann sdb1 ~/disk
+```
+
+A drive that the whole family uses can be for everyone who has an account
+on this machine: each of them then reads and writes it, whoever is at the
+screen. An administrator puts the number its filesystem was made with,
+which `blkid` prints as its `UUID`, into `drives.everyone` of
+`/system/settings/files.json`, and the drive is everyone's each time it is
+mounted here. `findmnt` shows it with `owner=everyone`:
+
+```
+$ elevate blkid sdb1
+/devices/sdb1: LABEL="FAMILY" UUID="2612-2301" BLOCK_SIZE="512" TYPE="vfat"
+$ cat /system/settings/files.json
+{ "drives": { "everyone": ["2612-2301"] } }
+```
+
+`label` prints what a drive is called, and calls it something else, on the
+drive itself, so that it has that name on every machine:
+
+```
+$ elevate label sdb1
+FAMILY
+$ elevate label FAMILY "SUMMER 26"
+label: mounted the FAT filesystem of sdb1 at /volumes/SUMMER 26, for everyone here
 ```
 
 A USB card reader, or a stick that says its medium is removable, is a

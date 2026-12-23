@@ -376,7 +376,7 @@ pub struct Framed {
     /// The bar itself under the region of a shared title bar,
     /// which shows where the program's pixels there are see-through
     /// (ADR 0862).
-    under: Option<Picture>,
+    under: Vec<Picture>,
     /// What a frame of glass draws around its box, its shadow and the
     /// light around it: they change with the frame's size and with
     /// little else, so they are pictures of their own (ADR 0879).
@@ -429,10 +429,11 @@ impl Framed {
         &self.strips
     }
 
-    /// What lies under the window's surface in the region of a shared
-    /// title bar: the bar itself.
-    pub fn under(&self) -> Option<&Picture> {
-        self.under.as_ref()
+    /// What lies under the window's surface where its program draws over
+    /// the frame, in the region of a shared title bar and in the rows the
+    /// frame goes on under: the frame itself.
+    pub fn under(&self) -> &[Picture] {
+        &self.under
     }
 
     /// What a frame of glass draws around its box, each part where
@@ -694,7 +695,9 @@ impl Framed {
         // The region is kept from the frame's corner, and asked for
         // from the surface's.
         let region = layout.region.map(|region| zoom.rect(region.moved(-surface.x, -surface.y)));
+        let glass = layout.glass.map_or(0, |glass| zoom.pixels(glass.h));
         Layout::of(theme, zoom.size((surface.w, surface.h)), layout.shape, layout.bar, region)
+            .extended(glass)
     }
 
     /// Draws the strips anew if they do not show the frame already as
@@ -783,27 +786,28 @@ impl Framed {
         self.draw_under(&theme, active);
     }
 
-    /// Draws the bar under a shared bar's region from `theme`, the
-    /// theme in the pixels the frame is drawn for, of the window the
-    /// person works in or not, or takes it away with the region.
+    /// Draws the frame under the parts of the surface that lie over it
+    /// ([`Layout::over_frame`]) from `theme`, the theme in the pixels the
+    /// frame is drawn for, of the window the person works in or not.
     fn draw_under(&mut self, theme: &Theme, active: bool) {
         let (zoom, layout) = (self.zoom, self.drawn);
-        let Some(rect) = layout.region else {
-            self.under = None;
-            return;
-        };
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
         let look =
             Look { title: "", acting: None, active, elevated, edited: false, lit, pressed: None };
-        // The region is in the bar, which the first strip holds.
+        // What lies beneath the first strip is known for these too
+        // ([`Framed::bands`]).
         let beneath = self.beneath.first();
-        self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
-            Some(beneath) => {
-                window_frame::draw::under_region_over(theme, &layout, &look, beneath, canvas);
-            }
-            None => window_frame::draw::under_region(theme, &layout, &look, canvas),
-        });
+        let parts: Vec<Rect> = layout.over_frame().collect();
+        self.under.resize_with(parts.len(), Picture::default);
+        for (part, rect) in self.under.iter_mut().zip(parts) {
+            part.draw(zoom, rect, |canvas| match beneath {
+                Some(beneath) => {
+                    window_frame::draw::under_region_over(theme, &layout, &look, beneath, canvas);
+                }
+                None => window_frame::draw::under_region(theme, &layout, &look, canvas),
+            });
+        }
     }
 }
 
@@ -1729,8 +1733,9 @@ impl Windows {
     /// it now.
     fn layout_of(theme: &Theme, window: &Window, shape: Shape) -> Layout {
         let size = window.geometry().size;
-        let (bar, region) = TitleBar::of(window).drawn();
-        Layout::of(theme, (size.w, size.h), shape, bar, region)
+        let drawn = TitleBar::of(window);
+        let (bar, region) = drawn.drawn();
+        Layout::of(theme, (size.w, size.h), shape, bar, region).extended(drawn.glass())
     }
 
     /// Where the corner of a frame `frame` wide and high first goes on
@@ -1824,7 +1829,7 @@ impl Windows {
             zoom: Zoom::ONE,
             drawn: layout,
             strips: Vec::new(),
-            under: None,
+            under: Vec::new(),
             halo: Vec::new(),
             beneath: Vec::new(),
             seen: None,

@@ -220,6 +220,16 @@ Disk in Disk Manager 2 hours ago. This may be its request.* Without an
 answer in time the prompt shows without it, and a prompt that shows does
 not change.
 
+Work with files that needs an administrator is allowed here (ADR 1222). The
+prompt has the words that *authd*(8) made from the plan of the work: what is
+done, with which files, where, and what else it means.
+
+What opens a drive that BitLocker locked is typed here too (ADR 1223): its
+password, or its recovery key of 48 digits, which stands as groups of dots.
+The prompt goes from one to the other when the drive takes both, says which
+group of the recovery key is mistyped before it is sent, and has a box, *Keep
+it in my keyring*, while the person's keyring is open.
+
 # SIGNING OUT
 
 Sign out on the secure screen, or *session sign-out*, sends the window
@@ -231,6 +241,16 @@ sessiond shows the tiles. *session end* _N_ and the end of an account
 send *sign-out forced*, after which the session ends whatever is open.
 A window that holds unsaved work makes the window server show its
 sign-out sheet, say *sign-out held*, and wait for the person (ADR 1129).
+
+While a job of the person's file service still copies, moves or deletes, and
+the session is their last, whose end would stop it, sessiond asks first, over
+the dimmed session and before the window server hears of the sign-out (ADR
+1222). It says what is not finished, *Copying 214 files is not finished*, and
+how long it takes yet, and offers three answers: to stop the work and sign out,
+to stay, or to sign out when the work is done. With the last the person works
+on, or locks the screens and leaves. Shutting down and restarting from a session
+ask the same. *session end* and the end of an account do not ask. When *authd*
+is started again meanwhile, nobody is signed out for work that ended unseen.
 
 # THE POWER BUTTON
 

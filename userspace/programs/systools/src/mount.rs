@@ -24,6 +24,7 @@ use std::process::Command;
 use radix_abi::directory::{self, MountFlags};
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::{Status, startup};
+use sysapi::mounts::EVERYONE;
 
 use crate::args::{Arg, Args};
 use crate::df;
@@ -160,7 +161,8 @@ struct DiskOptions {
     compress: bool,
     /// Only read it, or write it; neither said if none.
     read_only: Option<bool>,
-    /// The number of the user whose alone all on it is (ADR 1223).
+    /// The number of the user whose alone all on it is, or [`EVERYONE`]
+    /// (ADR 1223).
     owner: Option<u32>,
 }
 
@@ -174,6 +176,7 @@ impl DiskOptions {
                 "rw" => read.read_only = Some(false),
                 "compress" | "compress=zstd" => read.compress = true,
                 "defaults" | "" => {}
+                "owner=everyone" => read.owner = Some(EVERYONE),
                 other => match other.strip_prefix("owner=") {
                     Some(who) => {
                         let owner = who.parse().ok().or_else(|| number(who));
@@ -452,6 +455,7 @@ mod tests {
         let owned = |owner| Ok(DiskOptions { owner: Some(owner), ..DiskOptions::default() });
         assert_eq!(options("owner=alice"), owned(1000));
         assert_eq!(options("defaults,owner=1001"), owned(1001));
+        assert_eq!(options("owner=everyone"), owned(EVERYONE));
         assert_eq!(options("owner=bob"), Err("bob: no such user".into()));
         assert!(options("owner=").is_err() && options("owner=-1").is_err());
         assert_eq!(options("uid=5"), Err("uid=5: not an option mount knows for a disk".into()));

@@ -70,6 +70,9 @@ pub enum Act {
     Rename,
     /// Makes a link to it at `to`.
     Link,
+    /// Has it, a link, lead to this path from now on, in the words that
+    /// stand in the link: it need not be there, nor be absolute.
+    Point(String),
     /// Puts it in the Trash.
     Trash,
     /// Takes it, a path in the `files` of a Trash, back to where it was, or
@@ -77,6 +80,9 @@ pub enum Act {
     PutBack,
     /// Deletes it for good.
     Delete,
+    /// Deletes for good what is in the Trash of the drive that is attached
+    /// at the item, or, without items, of each drive of this computer.
+    Empty,
     /// Makes the folder `to`.
     MakeFolder,
     /// Makes the file `to`: a copy of the item, or empty for an item whose
@@ -94,6 +100,13 @@ pub enum Act {
 
 /// How long a job goes on looking into folders.
 pub const LOOK_SECONDS: u64 = 5 * 60;
+
+/// Whether a link can lead to `path`: the kernel keeps it as it is, with no
+/// NUL and in no more than 4,095 bytes.
+#[must_use]
+pub fn can_lead(path: &str) -> bool {
+    !path.is_empty() && path.len() < 4096 && !path.contains('\0')
+}
 
 /// One thing a plan is about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,13 +218,23 @@ pub struct Plan {
     pub act: Act,
     /// For whom.
     pub person: Person,
-    /// Whether an earlier run of it was cut off. What then has its name
-    /// already and holds the same is done and not asked about.
+    /// Whether an earlier run of it was cut off or, for an undo, stopped.
+    /// What then has its name already and holds the same is done and not
+    /// asked about, and what was left half copied goes.
     #[serde(default)]
     pub going_on: bool,
+    /// Whether nothing is done but to take away what an earlier run had only
+    /// half copied when it was cut off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clearing: bool,
     /// Whether each copy is read back from the drive and compared.
     #[serde(default)]
     pub check: bool,
+    /// Any number that no other job at work has: what is only half copied
+    /// bears it in its name ([`crate::names::part`]), so that the job finds
+    /// its own again and leaves those of others.
+    #[serde(default)]
+    pub mark: u32,
     /// When the person said yes, for a plan done as root: what was changed
     /// later is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,7 +245,16 @@ impl Plan {
     /// A plan of these words' version to do `act` for `person`.
     #[must_use]
     pub fn new(act: Act, person: Person) -> Plan {
-        Plan { version: VERSION, act, person, going_on: false, check: false, as_of: None }
+        Plan {
+            version: VERSION,
+            act,
+            person,
+            going_on: false,
+            clearing: false,
+            check: false,
+            mark: 0,
+            as_of: None,
+        }
     }
 }
 
@@ -245,6 +277,8 @@ pub enum Word {
     Stop,
     /// What to do where a name was taken.
     Answer(Answer),
+    /// Read each further copy back and compare it, or do not.
+    Check(bool),
     /// Look into this folder too.
     Look(String),
 }
@@ -316,6 +350,15 @@ pub enum Step {
         /// The file or folder as it was then.
         seen: Seen,
     },
+    /// It had the link `path` lead elsewhere. Undone by having it lead back.
+    Pointed {
+        /// The link.
+        path: String,
+        /// Where it led.
+        to: String,
+        /// The link as it was then.
+        seen: Seen,
+    },
     /// It changed who may use `path`, which had these rights.
     Rights {
         /// The file or folder.
@@ -338,28 +381,71 @@ pub enum Step {
 }
 
 impl Step {
-    /// About how many bytes a line has of it.
+    /// The path of what it left, and the one that has been moved, if one
+    /// has. What it took away is where it was.
     #[must_use]
-    pub fn size(&self) -> usize {
-        let paths = match self {
+    pub fn paths(&self) -> (&str, Option<&str>) {
+        match self {
             Step::Made { path, .. }
             | Step::New { path, .. }
             | Step::Gone { path, .. }
-            | Step::Back { path, .. } => path.len(),
-            Step::Rights { path, access, inherited, .. } => {
-                let list = |list: &Option<Vec<u8>>| list.as_ref().map_or(0, |list| 4 * list.len());
-                path.len() + list(access) + list(inherited)
-            }
-            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => from.len() + to.len(),
-            Step::Trashed { from, at, .. } => from.len() + at.len(),
+            | Step::Back { path, .. }
+            | Step::Pointed { path, .. }
+            | Step::Rights { path, .. } => (path, None),
+            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => (to, Some(from)),
+            Step::Trashed { from, at, .. } => (at, Some(from)),
+        }
+    }
+
+    /// The file it left as it was then, if it left one.
+    #[must_use]
+    pub fn seen(&self) -> Option<&Seen> {
+        match self {
+            Step::Made { seen, .. }
+            | Step::New { seen, .. }
+            | Step::Moved { seen, .. }
+            | Step::Found { seen, .. }
+            | Step::Trashed { seen, .. }
+            | Step::Back { seen, .. }
+            | Step::Pointed { seen, .. }
+            | Step::Rights { seen, .. } => Some(seen),
+            Step::Gone { .. } => None,
+        }
+    }
+
+    /// See [`Step::seen`].
+    pub fn seen_mut(&mut self) -> Option<&mut Seen> {
+        match self {
+            Step::Made { seen, .. }
+            | Step::New { seen, .. }
+            | Step::Moved { seen, .. }
+            | Step::Found { seen, .. }
+            | Step::Trashed { seen, .. }
+            | Step::Back { seen, .. }
+            | Step::Pointed { seen, .. }
+            | Step::Rights { seen, .. } => Some(seen),
+            Step::Gone { .. } => None,
+        }
+    }
+
+    /// About how many bytes a line has of it.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let (path, other) = self.paths();
+        let paths = path.len() + other.map_or(0, str::len);
+        let list = |list: &Option<Vec<u8>>| list.as_ref().map_or(0, |list| 4 * list.len());
+        let lists = match self {
+            Step::Rights { access, inherited, .. } => list(access) + list(inherited),
+            Step::Pointed { to, .. } => to.len(),
+            _ => 0,
         };
-        200 + paths
+        200 + paths + lists
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Act, Item, May, Moment, Person, Plan, Rights, Seen, Step, Whom, Word};
+    use super::{Act, Item, May, Moment, Person, Plan, Rights, Seen, Step, Whom, Word, can_lead};
 
     const SEEN: Seen = Seen {
         dev: 1,
@@ -379,7 +465,7 @@ mod tests {
         let person = Person { uid: 1000, home: "/users/dana".into() };
         assert_eq!(
             line(&Plan::new(Act::PutBack, person)),
-            r#"{"version":1,"do":"put-back","person":{"uid":1000,"home":"/users/dana"},"going_on":false,"check":false}"#
+            r#"{"version":1,"do":"put-back","person":{"uid":1000,"home":"/users/dana"},"going_on":false,"check":false,"mark":0}"#
         );
         assert_eq!(
             line(&Word::Items(vec![Item::going("/a", "/b"), Item::new("/c")])),
@@ -399,6 +485,12 @@ mod tests {
             line(&Act::Rights(rights)),
             r#"{"rights":{"may":[["others","read"],[{"person":1001},"change"]],"inside":true}}"#
         );
+    }
+
+    #[test]
+    fn a_link_leads_to_what_the_kernel_can_keep() {
+        assert!(can_lead("a") && can_lead("../b") && can_lead(&"a".repeat(4095)));
+        assert!(!(can_lead("") || can_lead("a\0b") || can_lead(&"a".repeat(4096))));
     }
 
     #[test]

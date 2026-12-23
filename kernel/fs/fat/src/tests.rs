@@ -916,6 +916,8 @@ fn a_volume_mounted_for_a_user_is_theirs_alone_and_the_disk_says_nothing_of_it()
     let set_user = AccessChange { mode: Some(0o4755), ..AccessChange::default() };
     assert_eq!(file.set_access(&set_user), Err(Error::NotSupported));
     drop((file, dir, root));
+    let all = Volume::mount_for(512, &image, Some(Access::EVERYONE)).unwrap();
+    assert_eq!(all.root().access(), Access { owner: 0, group: 0, mode: 0o777 });
     let theirs = volume.image();
     let plain = Volume::new(&image);
     assert_eq!(plain.fs.owner(), None);

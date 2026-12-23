@@ -758,10 +758,10 @@ fn window(
     );
     let cut = whole.into_iter().filter_map(|surface| Cut::of(surface, parts));
     pieces.extend(cut.map(Piece::Window));
-    // Behind the surface, the bar itself where the program draws a
-    // part of the bar: what the program leaves see-through there shows
-    // the bar (ADR 0862).
-    if let Some(under) = framed.under().filter(|_| line.is_some()) {
+    // Behind the surface, the frame itself where the program draws over
+    // it: what the program leaves see-through there shows the frame
+    // (ADRs 0862 and 1238).
+    for under in framed.under().iter().filter(|_| line.is_some()) {
         pieces.push(Piece::Own(under.laid(renderer, corner, onto.zoom)?));
     }
     if let Some((id, around)) = framed.around() {

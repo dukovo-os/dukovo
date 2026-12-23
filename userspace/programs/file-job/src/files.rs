@@ -9,11 +9,14 @@
 //! time and never through a link, so a folder that is moved away or
 //! replaced by a link while a job runs leads the job nowhere else.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
+
+use crate::why::error;
 
 /// What a name stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,8 +166,15 @@ pub trait Files: Sync {
     fn facts(&self, folder: &Self::Folder, name: &str) -> io::Result<Option<Facts>>;
     /// What is held open.
     fn facts_of(&self, held: Held<'_, Self>) -> io::Result<Facts>;
+    /// The path of the folder at `path` with no link on the way.
+    fn real(&self, path: &str) -> io::Result<String>;
     /// The drive that the folder at `path` is on.
     fn drive(&self, path: &str) -> Drive;
+    /// The disks that the `folders` are on, each by one name for all its
+    /// partitions, and another computer's folder by its own.
+    fn disks(&self, folders: &[String]) -> BTreeSet<String>;
+    /// The folders at which the disks of this computer are attached.
+    fn tops(&self) -> Vec<String>;
     /// How many bytes the drive of `folder` has free; none when it does not
     /// say.
     fn room(&self, folder: &Self::Folder) -> Option<u64>;
@@ -195,6 +205,9 @@ pub trait Files: Sync {
         to: &Self::Folder,
         new: &str,
     ) -> io::Result<()>;
+    /// Gives the file `new` the name `name` in the place of the file that
+    /// has it, in one step.
+    fn replace(&self, folder: &Self::Folder, new: &str, name: &str) -> io::Result<()>;
     /// Removes a file or link.
     fn remove(&self, folder: &Self::Folder, name: &str) -> io::Result<()>;
     /// Removes an empty folder.
@@ -251,4 +264,21 @@ pub trait Files: Sync {
     /// A number nobody can guess, for the name of a file that is not yet
     /// whole.
     fn random(&self) -> u32;
+}
+
+/// The folder at `path`, opened one part at a time from the top.
+///
+/// # Errors
+///
+/// What opening one of them fails with; EINVAL for a path that is not
+/// [plain](file_work::is_plain).
+pub fn reach<F: Files + ?Sized>(files: &F, path: &str) -> io::Result<F::Folder> {
+    if !file_work::is_plain(path) {
+        return Err(error(libc::EINVAL));
+    }
+    let mut folder = files.top()?;
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        folder = files.enter(&folder, part)?;
+    }
+    Ok(folder)
 }

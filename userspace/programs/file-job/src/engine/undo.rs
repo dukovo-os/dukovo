@@ -23,12 +23,21 @@ const AT_ONCE: usize = 64;
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn undo(&mut self, mut steps: Vec<Step>) -> Done<()> {
         self.pace.of = steps.len() as u64;
+        let done = self.undo_all(&mut steps);
+        // Those it was stopped before were taken before the others.
+        self.rest.extend(steps.into_iter().rev());
+        self.rest.reverse();
+        done
+    }
+
+    fn undo_all(&mut self, steps: &mut Vec<Step>) -> Done<()> {
         // What was undone but may come back with a drive that goes.
         let mut undone = Vec::new();
         loop {
-            match self.undo_some(&mut steps, &mut undone) {
+            match self.undo_some(steps, &mut undone) {
                 Err(Halt::Again) => {
                     self.start_over();
+                    self.rest.truncate(self.rest_settled);
                     if let Some(full) = &mut self.full {
                         full.retain(|step| !undone.contains(step));
                     }
@@ -47,9 +56,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn undo_some(&mut self, steps: &mut Vec<Step>, undone: &mut Vec<Step>) -> Done<()> {
         while let Some(step) = steps.last() {
             self.listen()?;
-            if !(self.again && self.is_undone(step)) {
+            if !((self.again || self.plan.going_on) && self.is_undone(step)) {
+                let left = self.open.left.len() as u64 + self.open.left_more;
                 self.undo_one(step)?;
                 self.settle()?;
+                if self.open.left.len() as u64 + self.open.left_more > left {
+                    self.rest.push(step.clone());
+                }
             }
             self.putting_back = false;
             if let Step::Gone { path, .. }
@@ -65,6 +78,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
             if self.is_settled() {
                 undone.clear();
+                self.rest_settled = self.rest.len();
                 self.keep();
             }
         }
@@ -82,8 +96,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             Step::Moved { from, to, .. } | Step::Trashed { from, at: to, .. } => {
                 there(from) && !there(to)
             }
-            // The old rights once more do no harm.
-            Step::Rights { .. } => false,
+            // Once more does no harm.
+            Step::Pointed { .. } | Step::Rights { .. } => false,
         }
     }
 
@@ -112,6 +126,12 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 }
                 self.putting_back = true;
                 self.put_back(&Item::going(at.as_str(), from.as_str()))
+            }
+            Step::Pointed { path, to, seen } => {
+                let Some((at, name, facts)) = self.still_there(path, None, seen)? else {
+                    return Ok(());
+                };
+                self.point(&at, &name, &facts, to)
             }
             Step::Rights { path, seen, owner, group, mode, access, inherited } => {
                 let Some((at, name, facts)) = self.still_there(path, None, seen)? else {
@@ -156,7 +176,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if !is_like(seen, &facts.seen) {
             return false;
         }
-        if facts.seen.dev != seen.dev && facts.seen.ino == seen.ino {
+        // Anyone could make such a file on another drive, for a job as root
+        // to take.
+        if !self.as_root() && facts.seen.dev != seen.dev && facts.seen.ino == seen.ino {
             return true;
         }
         let mut at = Some(path);

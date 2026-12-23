@@ -25,10 +25,12 @@ use window_frame::level::{self, BATTERY_BOX, BatteryColors};
 use window_frame::{Theme, Zoom};
 
 use crate::backdrop::Backdrop;
+use crate::secret::{RECOVERY_KEY_GROUP, RECOVERY_KEY_GROUPS};
 use crate::view::{
-    Aid, Battery, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView,
-    Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page, Panel, People,
-    Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
+    Aid, Battery, Button, ChangePassword, Command, Control, DriveKey, Entry, Field, FieldText,
+    FieldView, Files, Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page,
+    Panel, People, Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE,
+    TILES_SHOWN, Unfinished, View,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -41,6 +43,29 @@ pub const NEW_PASSWORD_HEADING: &str = "Choose a new password";
 /// What a prompt's foot says, for the screen reader; [`draw`] sets the
 /// keys in caps.
 pub const PROMPT_FOOT: &str = "To be sure this is the system asking, press Ctrl+Alt+Delete.";
+
+/// What the tick box for a drive's key says.
+pub const KEEP_WORDS: &str = "Keep it in my keyring";
+
+/// A prompt's card, in points: its width, its width on a low screen, the
+/// room at its right and left edges, and where the column beside the shield
+/// starts.
+const PROMPT_WIDTH: i32 = 560;
+const PROMPT_WIDEST: i32 = 760;
+const PROMPT_PAD: i32 = 26;
+const PROMPT_COLUMN: i32 = 92;
+
+/// How much further in than its first row the others of a file's line start,
+/// in points.
+const FILES_INDENT: i32 = 16;
+
+/// How tall each of the rows under the field for a drive's key is, in
+/// points.
+const KEY_ROW: i32 = 30;
+
+/// The colors of the box in a prompt that shows a command or files.
+const BOX_GROUND: u32 = 0x0b_121d;
+const BOX_INK: u32 = 0xe8_f0fa;
 
 /// What a screen is drawn with.
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +107,7 @@ pub fn button_words(view: &View, button: Button) -> &'static str {
 /// drawn.
 pub fn draw(view: &View, look: &Look<'_>, size: (u32, u32), panel_here: bool) -> Drawn {
     let screen = Rect::new(0, 0, size.0 as i32, size.1 as i32);
-    let prompt = matches!(view.page, Page::Prompt(_));
+    let prompt = view.page.is_over_a_session();
     let behind = look.backdrop.filter(|_| prompt);
     let mut pixels = match behind {
         Some(backdrop) => backdrop.cover(size),
@@ -364,6 +389,7 @@ impl<'a> Scene<'a> {
             Page::PowerCheck(check) => self.power_check(check, top),
             Page::Note(note) => self.note(note, top + self.p(60)),
             Page::Prompt(prompt) => self.prompt(prompt),
+            Page::Unfinished(page) => self.unfinished(page),
         }
     }
 
@@ -544,6 +570,9 @@ impl<'a> Scene<'a> {
                     self.left(end, top, room, face, label, gray);
                 }
             }
+            FieldText::Hidden(count) if view.field == Field::RecoveryKey => {
+                end += self.key_dots(rect, *count, ink);
+            }
             FieldText::Hidden(count) => {
                 let (dot, step) = (self.p(6), self.p(12));
                 let shown = (*count).min((room / step).max(1) as usize) as i32;
@@ -568,6 +597,24 @@ impl<'a> Scene<'a> {
         if !on {
             self.dim(rect);
         }
+    }
+
+    /// A dot for each of the `count` digits of a recovery key that were
+    /// typed into the field `rect`, in its groups, so that one sees which
+    /// is next. All of it fits. How far they go.
+    fn key_dots(&mut self, rect: Rect, count: usize, ink: Colour) -> i32 {
+        let (dot, pad) = (self.p(4), self.p(14));
+        let gap = self.p(6);
+        let digits = (RECOVERY_KEY_GROUP * RECOVERY_KEY_GROUPS) as i32;
+        let room = rect.w - 2 * pad - gap * (RECOVERY_KEY_GROUPS as i32 - 1) - self.p(4);
+        let step = room / digits;
+        let left = |at: i32| at * step + at / RECOVERY_KEY_GROUP as i32 * gap;
+        let count = (count as i32).min(digits);
+        for at in 0..count {
+            let dot = Rect::new(rect.x + pad + left(at), rect.y + (rect.h - dot) / 2, dot, dot);
+            self.canvas.round(dot, all_round(dot.w / 2), |_| ink);
+        }
+        left(count - 1) + step
     }
 
     /// The arrow button at the end of a panel's last field.
@@ -1092,14 +1139,85 @@ impl<'a> Scene<'a> {
         CommandBox { rows, width, height }
     }
 
+    /// The box of the files a prompt is about, in a column `room` wide; the
+    /// lines that `short` says are cut in their middle to one row each.
+    fn files_box(&self, files: &Files, room: i32, short: Short) -> FilesBox {
+        let face = self.fine(145, 400);
+        let room = room - 2 * (self.p(12) + self.hairline()) - self.p(FILES_INDENT);
+        let rows = |lines: &[String], cut: bool| -> Vec<Vec<String>> {
+            let rows = |line: &String| {
+                if cut { vec![self.cut(face, room, line)] } else { self.broken(face, room, line) }
+            };
+            lines.iter().map(rows).collect()
+        };
+        let names = rows(&files.names, short >= Short::Names);
+        let places = rows(&files.places, short >= Short::All);
+        let count: usize = names.iter().chain(&places).map(Vec::len).sum();
+        let height = count as i32 * self.rows(face) + 2 * (self.p(10) + self.hairline());
+        FilesBox { names, places, height }
+    }
+
+    /// `words` in one row at most `room` wide: of longer ones, the beginning
+    /// and the end.
+    fn cut(&self, face: Face, room: i32, words: &str) -> String {
+        if self.width(face, words) <= room {
+            return words.to_owned();
+        }
+        let all: Vec<char> = words.chars().collect();
+        let kept = |most: usize| -> String {
+            let end = most / 2;
+            let start = all[..most - end].iter().copied().chain(self.letters.cut().chars());
+            start.chain(all[all.len() - end..].iter().copied()).collect()
+        };
+        let counts: Vec<usize> = (0..all.len()).collect();
+        let fits = counts.partition_point(|&most| self.width(face, &kept(most)) <= room);
+        kept(fits.saturating_sub(1))
+    }
+
+    /// `prompt` as it lies in a card of `width` pixels, with its lines about
+    /// files as `short` as that says.
+    fn prompt_laid(&self, prompt: &Prompt, width: i32, short: Short) -> PromptLaid {
+        let room = width - self.p(PROMPT_COLUMN) - self.p(PROMPT_PAD);
+        let head = self.fine(210, 600);
+        let heading = self.wrapped(head, room, &prompt.heading);
+        let header_rows = (heading.len() as i32 * self.rows(head)).max(self.p(56));
+        let mut laid = PromptLaid {
+            width,
+            room,
+            heading,
+            header_rows,
+            command: prompt.command.as_ref().map(|command| self.command_box(command, room)),
+            files: prompt.files.as_ref().map(|files| self.files_box(files, room, short)),
+            foot: self.hairline() + 2 * self.p(12) + self.kbd_height(),
+            choices: self.hairline() + self.p(16) + self.p(40) + self.p(16),
+            height: 0,
+        };
+        let body = self.prompt_body_height(prompt, &laid);
+        laid.height = self.header(&laid) + body + laid.choices + laid.foot;
+        laid
+    }
+
+    /// How tall the top of a prompt's card is, with its heading.
+    fn header(&self, laid: &PromptLaid) -> i32 {
+        self.p(22) + laid.header_rows + self.p(14)
+    }
+
     /// How tall the body of a prompt is, under its heading: the
-    /// command, who asked, the words, the field and the lines, with
-    /// the room between them.
-    fn prompt_body_height(&self, prompt: &Prompt, command: Option<&CommandBox>, room: i32) -> i32 {
-        let (body, meta) = (self.fine(155, 400), self.fine(135, 400));
+    /// command, the files, who asked, the words, the field and the lines,
+    /// with the room between them.
+    fn prompt_body_height(&self, prompt: &Prompt, laid: &PromptLaid) -> i32 {
+        let (body, meta, room) = (self.fine(155, 400), self.fine(135, 400), laid.room);
         let mut height = self.p(4);
-        if let Some(command) = command {
+        if let Some(command) = &laid.command {
             height += command.height + self.p(14);
+        }
+        if let (Some(files), Some(shown)) = (&laid.files, &prompt.files) {
+            height += files.height + self.p(12);
+            for words in &shown.warnings {
+                height += self.wrapped(body, room, words).len() as i32 * self.rows(body);
+                height += self.p(4);
+            }
+            height += self.p(6);
         }
         if let Some(asked_by) = &prompt.asked_by {
             height += self.wrapped(meta, room, asked_by).len() as i32 * self.rows(meta);
@@ -1113,65 +1231,77 @@ impl<'a> Scene<'a> {
         if !prompt.lines.is_empty() {
             height += self.p(8) + self.lines_height(&prompt.lines, room);
         }
+        if let Some(key) = &prompt.key {
+            let rows = usize::from(key.keep.is_some()) + usize::from(key.instead.is_some());
+            height += self.p(8) + rows as i32 * self.p(KEY_ROW);
+        }
         height + self.p(20)
     }
 
     /// A prompt of the secure screen in a card, in the middle of the
-    /// screen and a little above it; the row under it.
+    /// screen and a little above it; the row under it. Where the screen is
+    /// too low for one about files, the card is wider, and then the names
+    /// are cut before the places are.
     fn prompt(&mut self, prompt: &Prompt) -> i32 {
-        let (width, pad, column) = (self.p(560), self.p(26), self.p(92));
-        let room = width - column - pad;
-        let head = self.fine(210, 600);
-        let heading = self.wrapped(head, room, &prompt.heading);
-        let heading_height = heading.len() as i32 * self.rows(head);
-        let shield = Rect::new(0, 0, self.p(50), self.p(56));
-        let header_rows = heading_height.max(shield.h);
-        let header = self.p(22) + header_rows + self.p(14);
-        let command = prompt.command.as_ref().map(|command| self.command_box(command, room));
-        let body = self.prompt_body_height(prompt, command.as_ref(), room);
-        let foot = self.hairline() + 2 * self.p(12) + self.kbd_height();
-        let choices = self.hairline() + self.p(16) + self.p(40) + self.p(16);
-        let height = header + body + choices + foot;
+        let usual = self.p(PROMPT_WIDTH);
+        let wide = self.p(PROMPT_WIDEST).min(self.size.0 - 2 * self.p(16)).max(usual);
+        let mut laid = self.prompt_laid(prompt, usual, Short::Nothing);
+        if prompt.files.is_some() {
+            for short in [Short::Nothing, Short::Names, Short::All] {
+                if laid.height + 2 * self.p(8) > self.size.1 {
+                    laid = self.prompt_laid(prompt, wide, short);
+                }
+            }
+        }
         let card = Rect::new(
-            (self.size.0 - width) / 2,
-            self.size.1 / 2 - height * 52 / 100,
-            width,
-            height,
+            (self.size.0 - laid.width) / 2,
+            (self.size.1 / 2 - laid.height * 52 / 100).max(0),
+            laid.width,
+            laid.height,
         );
         self.card(card);
-        let text = self.palette.text;
-        let top = card.y + self.p(22);
-        self.shield(
-            shield.moved(card.x + pad, top + (header_rows - shield.h) / 2),
-            Colour::rgb(0x3f_86d6),
-        );
-        let mut y = top + (header_rows - heading_height) / 2;
-        for row in &heading {
-            self.left(card.x + column, y, room, head, row, text);
+        let head = self.fine(210, 600);
+        let (pad, column, text) = (self.p(PROMPT_PAD), self.p(PROMPT_COLUMN), self.palette.text);
+        let (shield, top) = (Rect::new(0, 0, self.p(50), self.p(56)), card.y + self.p(22));
+        let picture = shield.moved(card.x + pad, top + (laid.header_rows - shield.h) / 2);
+        if prompt.key.is_some() {
+            self.drive(picture);
+        } else {
+            self.shield(picture, Colour::rgb(0x3f_86d6));
+        }
+        let heading_height = laid.heading.len() as i32 * self.rows(head);
+        let mut y = top + (laid.header_rows - heading_height) / 2;
+        for row in &laid.heading {
+            self.left(card.x + column, y, laid.room, head, row, text);
             y += self.rows(head);
         }
-        let on = !prompt.checking;
-        self.prompt_body(prompt, command.as_ref(), (card.x + column, card.y + header), room);
-        let choices_top = card.bottom() - foot - choices;
-        self.prompt_choices(prompt, card, choices_top, on);
-        self.prompt_foot(Rect::new(card.x, card.bottom() - foot, card.w, foot), pad);
+        self.prompt_body(prompt, &laid, (card.x + column, card.y + self.header(&laid)));
+        let choices_top = card.bottom() - laid.foot - laid.choices;
+        self.prompt_choices(&prompt.choices, card, choices_top, !prompt.checking);
+        self.prompt_foot(Rect::new(card.x, card.bottom() - laid.foot, card.w, laid.foot), pad);
         card.bottom()
     }
 
-    /// The command, who asked, the words, the field and the lines of a
-    /// prompt, from the top left corner `at` of its column.
-    fn prompt_body(
-        &mut self,
-        prompt: &Prompt,
-        command: Option<&CommandBox>,
-        at: (i32, i32),
-        room: i32,
-    ) {
-        let (body, meta) = (self.fine(155, 400), self.fine(135, 400));
+    /// The command, the files, who asked, the words, the field and the
+    /// lines of a prompt, from the top left corner `at` of its column.
+    fn prompt_body(&mut self, prompt: &Prompt, laid: &PromptLaid, at: (i32, i32)) {
+        let (body, meta, room) = (self.fine(155, 400), self.fine(135, 400), laid.room);
         let (left, mut y) = (at.0, at.1 + self.p(4));
-        if let (Some(shown), Some(command)) = (&prompt.command, command) {
+        if let (Some(shown), Some(command)) = (&prompt.command, &laid.command) {
             self.prompt_command(shown, command, (left, y));
             y += command.height + self.p(14);
+        }
+        if let (Some(shown), Some(files)) = (&prompt.files, &laid.files) {
+            self.prompt_files(files, Rect::new(left, y, room, files.height));
+            y += files.height + self.p(12);
+            for words in &shown.warnings {
+                for row in self.wrapped(body, room, words) {
+                    self.put((left, y), body, &row, self.palette.warn);
+                    y += self.rows(body);
+                }
+                y += self.p(4);
+            }
+            y += self.p(6);
         }
         if let Some(asked_by) = &prompt.asked_by {
             for row in self.wrapped(meta, room, asked_by) {
@@ -1192,7 +1322,9 @@ impl<'a> Scene<'a> {
         }
         if let Some(field) = &prompt.password {
             y += self.p(10);
-            let (field_width, go_width, height) = (self.p(300), self.p(46), self.p(40));
+            let (go_width, height) = (self.p(46), self.p(40));
+            let whole = field.field == Field::RecoveryKey;
+            let field_width = if whole { room - go_width } else { self.p(300) };
             let (on, rect) = (!prompt.checking, Rect::new(left, y, field_width, height));
             let go = Rect::new(rect.right(), y, go_width, height);
             self.field(rect, field, Some(field.field.label()), true, on);
@@ -1207,6 +1339,61 @@ impl<'a> Scene<'a> {
                 y = self.line(y, line, 0, Some(left), room);
             }
         }
+        if let Some(key) = &prompt.key {
+            self.drive_key(*key, (left, y + self.p(8)), !prompt.checking);
+        }
+    }
+
+    /// The rows under the field for a drive's key, from `at` on: the tick
+    /// box, and what asks for the other key.
+    fn drive_key(&mut self, key: DriveKey, at: (i32, i32), on: bool) {
+        let (face, row) = (self.fine(155, 400), self.p(KEY_ROW));
+        let (left, mut y) = at;
+        if let Some(kept) = key.keep {
+            let side = self.p(18);
+            let (line, fill, ink) = self.colors(if kept { Kind::Primary } else { Kind::Plain });
+            let tick = Rect::new(left, y + (row - side) / 2, side, side);
+            self.boxed(tick, self.p(3), line, fill);
+            if kept {
+                let at = |x: f32, down: f32| {
+                    (tick.x as f32 + x * side as f32, tick.y as f32 + down * side as f32)
+                };
+                let mark = [
+                    Line { from: at(0.24, 0.52), to: at(0.43, 0.71) },
+                    Line { from: at(0.43, 0.71), to: at(0.77, 0.30) },
+                ];
+                self.canvas.stroke(&mark, self.p(2) as f32, ink);
+            }
+            let words = tick.right() + self.p(9);
+            let width = self.width(face, KEEP_WORDS);
+            self.put(
+                (words, middle(self.letters, face, y, row)),
+                face,
+                KEEP_WORDS,
+                self.palette.text,
+            );
+            let rect = Rect::new(left, y, words + width - left, row);
+            if !on {
+                self.dim(rect);
+            }
+            self.register(Control::Keep, rect, self.p(3));
+            y += row;
+        }
+        if let Some(button) = key.instead {
+            let words = button.words();
+            let rect = Rect::new(left, y, self.width(face, words), row);
+            let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
+            let top = middle(self.letters, face, y, row);
+            self.put((left, top), face, words, ink);
+            if self.palette.high {
+                let under = Rect::new(left, top + self.rows(face), rect.w, self.hairline());
+                self.canvas.fill(under, ink);
+            }
+            if !on {
+                self.dim(rect);
+            }
+            self.register(Control::Button(button), rect, self.p(3));
+        }
     }
 
     /// The box of a prompt's command from `at`, and Show all beside it
@@ -1215,8 +1402,8 @@ impl<'a> Scene<'a> {
         let face = self.fine(145, 400);
         let rect = Rect::new(at.0, at.1, laid.width, laid.height);
         let line = self.theme.panel.rule;
-        self.boxed(rect, self.p(4), line, Colour::rgb(0x0b_121d));
-        let ink = Colour::rgb(0xe8_f0fa);
+        self.boxed(rect, self.p(4), line, Colour::rgb(BOX_GROUND));
+        let ink = Colour::rgb(BOX_INK);
         let inside = self.p(12) + self.hairline();
         let mut y = rect.y + self.p(10) + self.hairline();
         for row in &laid.rows {
@@ -1237,27 +1424,34 @@ impl<'a> Scene<'a> {
         self.register(Control::Button(Button::ShowAll), button, self.p(3));
     }
 
+    /// The box `rect` of a prompt's files, and under them, dimmer, from
+    /// where to where. What goes on in a second row stands further in, so
+    /// that no long name passes for two files.
+    fn prompt_files(&mut self, files: &FilesBox, rect: Rect) {
+        let face = self.fine(145, 400);
+        let (ground, ink) = (Colour::rgb(BOX_GROUND), Colour::rgb(BOX_INK));
+        self.boxed(rect, self.p(4), self.theme.panel.rule, ground);
+        let left = rect.x + self.p(12) + self.hairline();
+        let mut y = rect.y + self.p(10) + self.hairline();
+        let dimmer = ink.towards(ground, 90);
+        let names = files.names.iter().map(|rows| (rows, ink));
+        for (rows, ink) in names.chain(files.places.iter().map(|rows| (rows, dimmer))) {
+            for (at, row) in rows.iter().enumerate() {
+                let further = if at == 0 { 0 } else { self.p(FILES_INDENT) };
+                self.put((left + further, y), face, row, ink);
+                y += self.rows(face);
+            }
+        }
+    }
+
     /// The bar of a prompt's choices, from row `top` to the foot: a rule
     /// over it, and the buttons at its right.
-    fn prompt_choices(&mut self, prompt: &Prompt, card: Rect, top: i32, on: bool) {
-        let (pad, hair) = (self.p(26), self.hairline());
+    fn prompt_choices(&mut self, choices: &[Button], card: Rect, top: i32, on: bool) {
+        let (pad, hair) = (self.p(PROMPT_PAD), self.hairline());
         let bar = Rect::new(card.x + hair, top + hair, card.w - 2 * hair, self.p(72));
         self.canvas.fill(bar, Colour::BLACK.covering(46));
         self.canvas.fill(Rect::new(card.x, top, card.w, hair), self.theme.panel.rule);
-        let items: Vec<(Control, Kind, &str)> = prompt
-            .choices
-            .iter()
-            .map(|&choice| {
-                let first = prompt.choices.first() == Some(&choice);
-                let primary = first
-                    && matches!(
-                        choice,
-                        Button::Allow | Button::AllowOnce | Button::Confirm | Button::Yes
-                    );
-                let kind = if primary { Kind::Primary } else { Kind::Plain };
-                (Control::Button(choice), kind, choice.words())
-            })
-            .collect();
+        let items = answers(choices);
         let mut x = card.right() - pad - self.buttons_width(&items);
         for &(control, kind, words) in &items {
             let rect = self.button(control, (x, top + hair + self.p(16)), kind, words);
@@ -1266,6 +1460,115 @@ impl<'a> Scene<'a> {
             }
             x += rect.w + self.p(14);
         }
+    }
+
+    /// The question to one who leaves while work runs, in a card like a
+    /// prompt's, as wide as its answers need; the row under it.
+    fn unfinished(&mut self, page: &Unfinished) -> i32 {
+        let (pad, column) = (self.p(PROMPT_PAD), self.p(PROMPT_COLUMN));
+        let answers = self.buttons_width(&answers(&page.choices()));
+        let width = self.p(PROMPT_WIDTH).max(answers + 2 * pad);
+        let room = width - column - pad;
+        let (head, body) = (self.fine(210, 600), self.fine(155, 400));
+        let heading = self.wrapped(head, room, &page.heading);
+        let words = self.wrapped(body, room, &page.words);
+        let folder = Rect::new(0, 0, self.p(50), self.p(42));
+        let text_height = heading.len() as i32 * self.rows(head)
+            + self.p(6)
+            + words.len() as i32 * self.rows(body);
+        let bar = page.percent.map(|_| self.p(12) + self.p(16));
+        let choices = self.hairline() + self.p(72);
+        let height =
+            self.p(24) + text_height.max(folder.h) + bar.unwrap_or_default() + self.p(24) + choices;
+        let left = (self.size.0 - width) / 2;
+        let card = Rect::new(left, (self.size.1 / 2 - height * 52 / 100).max(0), width, height);
+        self.card(card);
+        let mut y = card.y + self.p(24);
+        self.folder(folder.moved(card.x + pad, y + self.p(2)));
+        let ink = self.palette.text;
+        for row in &heading {
+            self.put((card.x + column, y), head, row, ink);
+            y += self.rows(head);
+        }
+        y += self.p(6);
+        for row in &words {
+            let ink = ink.towards(self.palette.muted, 70);
+            self.put((card.x + column, y), body, row, ink);
+            y += self.rows(body);
+        }
+        if let Some(percent) = page.percent {
+            self.progress(Rect::new(card.x + column, y + self.p(12), room, self.p(16)), percent);
+        }
+        self.prompt_choices(&page.choices(), card, card.bottom() - choices, true);
+        card.bottom()
+    }
+
+    /// A bar in `rect` that is `percent` hundredths full.
+    fn progress(&mut self, rect: Rect, percent: u8) {
+        let line = self.theme.panel.rule;
+        self.boxed(rect, self.p(3), line, Colour::rgb(BOX_GROUND));
+        let inside = rect.grown(-2 * self.hairline());
+        let full = Rect { w: inside.w * i32::from(percent.min(100)) / 100, ..inside };
+        if full.is_empty() {
+            return;
+        }
+        let (top, bottom) = if self.palette.high {
+            (self.palette.good, self.palette.good)
+        } else {
+            (Colour::rgb(0x5f_dc6c), Colour::rgb(0x1f_9a35))
+        };
+        let share = |y: i32| ((y - full.y).max(0) * 255 / full.h.max(1)).min(255) as u8;
+        self.canvas.round(full, all_round(self.p(2)), |y| top.towards(bottom, share(y)));
+    }
+
+    /// A drive as it stands on a desk, in `rect`: its lid, and its front
+    /// with a slot and a light.
+    fn drive(&mut self, rect: Rect) {
+        let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+        let lid = [
+            (x + w * 0.16, y + h * 0.20),
+            (x + w * 0.84, y + h * 0.20),
+            (x + w, y + h * 0.48),
+            (x, y + h * 0.48),
+        ];
+        self.canvas.shape(&lid, Colour::rgb(0xe9_edf2));
+        let front = Rect::new(rect.x, rect.y + rect.h * 46 / 100, rect.w, rect.h * 34 / 100);
+        let (top, bottom) = (Colour::rgb(0xc9_d0d9), Colour::rgb(0x9a_a4b1));
+        let share = |y: i32| ((y - front.y).max(0) * 255 / front.h.max(1)).min(255) as u8;
+        self.canvas.round(front, all_round(self.p(3)), |y| top.towards(bottom, share(y)));
+        let slot = Rect::new(
+            front.x + front.w * 14 / 100,
+            front.y + (front.h - self.p(6)) / 2,
+            front.w * 52 / 100,
+            self.p(6),
+        );
+        self.canvas.round(slot, all_round(self.p(2)), |_| Colour::rgb(0x2a_3240));
+        let light = self.p(5);
+        let at = front.x + front.w * 82 / 100;
+        let light = Rect::new(at, front.y + (front.h - light) / 2, light, light);
+        self.canvas.round(light, all_round(light.w / 2), |_| Colour::rgb(0x3f_c45a));
+    }
+
+    /// A folder with an arrow over it that leads on: work with files.
+    fn folder(&mut self, rect: Rect) {
+        let (back, front) = (Colour::rgb(0xd9_9a2b), Colour::rgb(0xf6_c95c));
+        let corner = self.p(3);
+        let tab = Rect::new(rect.x, rect.y, rect.w * 9 / 20, rect.h / 2);
+        self.canvas.round(tab, all_round(corner), |_| back);
+        let behind = Rect::new(rect.x, rect.y + rect.h / 8, rect.w, rect.h * 7 / 8);
+        self.canvas.round(behind, all_round(corner), |_| back);
+        let before = Rect::new(rect.x, rect.y + rect.h / 4, rect.w, rect.h * 3 / 4);
+        self.canvas.round(before, all_round(corner), |_| front);
+        let (right, row) = (before.right() as f32, (before.y + before.h * 11 / 20) as f32);
+        let point = self.p(1) as f32;
+        let tip = (right - 7.0 * point, row);
+        let arrow = [
+            Line { from: (tip.0 - 19.0 * point, row), to: tip },
+            Line { from: (tip.0 - 8.0 * point, row - 8.0 * point), to: tip },
+            Line { from: (tip.0 - 8.0 * point, row + 8.0 * point), to: tip },
+        ];
+        self.canvas.stroke(&arrow, 7.0 * point, Colour::WHITE);
+        self.canvas.stroke(&arrow, 4.0 * point, Colour::rgb(0x2b_8a3e));
     }
 
     /// How tall a key cap of a prompt's foot is.
@@ -1582,6 +1885,56 @@ struct CommandBox {
     height: i32,
 }
 
+/// The buttons for `choices`, the one that a prompt leads to in the look of
+/// the first.
+fn answers(choices: &[Button]) -> Vec<(Control, Kind, &'static str)> {
+    let answer = |&choice: &Button| {
+        let primary = matches!(
+            choice,
+            Button::Allow
+                | Button::AllowOnce
+                | Button::Confirm
+                | Button::Yes
+                | Button::Unlock
+                | Button::WhenDone(_)
+        );
+        let kind = if primary { Kind::Primary } else { Kind::Plain };
+        (Control::Button(choice), kind, choice.words())
+    };
+    choices.iter().map(answer).collect()
+}
+
+/// Which lines of a prompt's files are cut to one row each, where the screen
+/// is too low for all of them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Short {
+    Nothing,
+    Names,
+    All,
+}
+
+/// How the box of a prompt's files is laid out: the rows of each line, and
+/// its height.
+struct FilesBox {
+    names: Vec<Vec<String>>,
+    places: Vec<Vec<String>>,
+    height: i32,
+}
+
+/// How a prompt is laid out in its card, in pixels.
+struct PromptLaid {
+    width: i32,
+    /// The width of the column that all but the shield stands in.
+    room: i32,
+    heading: Vec<String>,
+    header_rows: i32,
+    command: Option<CommandBox>,
+    files: Option<FilesBox>,
+    choices: i32,
+    foot: i32,
+    height: i32,
+}
+
 /// What a panel takes its password in, for [`Scene::entry`].
 enum PanelEntry<'a> {
     Field(&'a FieldView),
@@ -1614,7 +1967,7 @@ fn initials(shown: &str) -> String {
 mod tests {
     use super::*;
     use crate::backdrop::Backdrop;
-    use crate::view::{Command, Corners, Field, TileView};
+    use crate::view::{Command, Corners, Field, Leaving, TileView};
     use std::sync::Arc;
     use window_frame::letters::Fixed;
     use window_frame::level::{Icon, Level, Shows};
@@ -1671,20 +2024,87 @@ mod tests {
         Prompt {
             heading: "Terminal wants to run a command as administrator".into(),
             command: command.map(|(shown, cut)| Command { shown: shown.into(), cut }),
+            files: None,
             asked_by: Some("Asked by elevate, started in Terminal by ana".into()),
             words: "Type ana's password to allow it.".into(),
             warning: false,
             password: Some(hidden(Field::Password, 11)),
+            key: None,
             lines: Vec::new(),
             choices: choices.to_vec(),
             checking: false,
         }
     }
 
+    /// A prompt for the job `heading` with files.
+    fn files(heading: &str, names: &[&str], places: &[&str], warnings: &[&str]) -> Prompt {
+        let lines = |lines: &[&str]| lines.iter().map(|&line| line.to_owned()).collect();
+        let mut prompt = prompt(None, &[Button::Allow, Button::Cancel]);
+        prompt.heading = heading.into();
+        prompt.asked_by = None;
+        prompt.files =
+            Some(Files { names: lines(names), places: lines(places), warnings: lines(warnings) });
+        prompt
+    }
+
+    /// The prompts for the key of a locked drive: its password, and its
+    /// recovery key with all there is to say.
+    fn drives() -> [Prompt; 2] {
+        let mut password = prompt(None, &[Button::Unlock, Button::Cancel]);
+        password.heading = "Unlock Old laptop".into();
+        password.asked_by = None;
+        password.words = "465 GB, locked with BitLocker.".into();
+        password.password = Some(hidden(Field::DrivePassword, 10));
+        password.key = Some(DriveKey { keep: Some(true), instead: Some(Button::UseRecoveryKey) });
+        let mut key = password.clone();
+        key.heading = "Unlock a-drive-with-as-long-a-name-as-any-gets-1234".into();
+        key.password = Some(hidden(Field::RecoveryKey, 40));
+        key.key = Some(DriveKey { keep: Some(false), instead: Some(Button::UsePassword) });
+        key.lines = vec![Words { mark: Mark::Wrong, words: "Group 3 is not right.".into() }];
+        [password, key]
+    }
+
+    /// The longest prompts for files that authd writes, the password wrong
+    /// before and Caps Lock on.
+    fn long_files() -> [Prompt; 2] {
+        let name = "a-name-of-forty-char…its-end-1234.tar.gz";
+        let renamed = format!("{name} as {name}, 999.9 MB");
+        let place = "/users/somebody/a/path/of/sixt…aracters/with/its/end/12345678";
+        let from = format!("from {place} and 9999 more folders to {place} and 9999 more folders");
+        let rights = "It belongs to somebody. Everyone else may change it. ".repeat(3);
+        let warnings = [
+            "This changes how Dukovo works for everyone here.",
+            "Everyone here may change 9999 of them from then on.",
+            "Some of this is closed to you, and may be open to others where it goes.",
+            "9999 names are in use there. What has them may be replaced.",
+        ];
+        let all = [
+            files(
+                &format!("Copy “{name}” into {name}'s folder “{name}”?"),
+                &[&renamed],
+                &[&from],
+                &[warnings[0], warnings[2], warnings[3]],
+            ),
+            files(
+                "Undo what was done with 10000 items?",
+                &[&renamed, &renamed, &renamed, "and 9997 more"],
+                &[&from, "to undo what was done before", rights.trim_end()],
+                &warnings,
+            ),
+        ];
+        let warning = |words: &str| Words { mark: Mark::Warning, words: words.into() };
+        all.map(|mut prompt| {
+            let wrong = "That password is not right.".into();
+            prompt.lines =
+                vec![Words { mark: Mark::Wrong, words: wrong }, warning("Caps Lock is on")];
+            prompt
+        })
+    }
+
     /// The prompts: a password for a program with its command cut and
     /// shown all, an app's question with a warning, a question of
-    /// `bundle grant`, a check that it is the person, and one that is
-    /// checking.
+    /// `bundle grant`, a check that it is the person, one that is
+    /// checking, and the ones for files.
     fn prompts() -> Vec<Page> {
         let long = "service restart sshd --reason \"the host key changed after the update of the \
                     base image and every client must see the new one\" /var/lib/containers/storage/overlay/0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1722,9 +2142,18 @@ mod tests {
             checking,
             wrong,
             prompt(Some(("service restart sshd", false)), &cancel),
+            files(
+                "Copy 2 files into the system's settings?",
+                &["fonts.conf, 3 KB", "local.conf, 1 KB"],
+                &["from Downloads to /system/settings/fonts"],
+                &["This changes how Dukovo works for everyone here."],
+            ),
         ]
+        .into_iter()
+        .chain(long_files())
+        .chain(drives())
         .map(Page::Prompt)
-        .to_vec()
+        .collect()
     }
 
     /// One view of every kind of page, with the corners' menus open.
@@ -1801,7 +2230,13 @@ mod tests {
             }),
             Page::Note(Note { words: "The desktop is starting.".into(), button: None }),
         ];
-        let pages = pages.into_iter().chain(prompts()).collect::<Vec<_>>();
+        let unfinished = Page::Unfinished(Unfinished {
+            heading: "Copying 214 files is not finished".into(),
+            words: "About 2 minutes left. Dukovo can sign you out when it is done.".into(),
+            percent: Some(64),
+            leaving: Leaving::SignOut,
+        });
+        let pages = pages.into_iter().chain(prompts()).chain([unfinished]).collect::<Vec<_>>();
         pages
             .into_iter()
             .map(|page| {
@@ -2173,6 +2608,41 @@ mod tests {
             assert!(reached(cut), "{name}");
             assert!(!reached(whole), "{name}");
         });
+    }
+
+    #[test]
+    fn the_longest_words_about_files_leave_the_choices_on_the_smallest_screen() {
+        let theme = Source::built_in().theme(Source::built_in().first());
+        let letters = Fixed::new();
+        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: None };
+        let size = (800, 600);
+        let whole = Rect::new(0, 0, 800, 600);
+        for prompt in long_files() {
+            let screen = view(Page::Prompt(prompt));
+            let drawn = draw(&screen, &look, size, true);
+            for (control, rect) in &drawn.controls {
+                assert_eq!(rect.shared(&whole), *rect, "{control:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_cut_in_its_middle_to_the_room_there_is() {
+        let theme = Source::built_in().theme(Source::built_in().first());
+        let letters = Fixed::new();
+        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: None };
+        let mut pixels = vec![0; 40 * 40 * 4];
+        let scene = Scene::new(&view(prompts().remove(0)), &look, (40, 40), &mut pixels);
+        let face = scene.fine(145, 400);
+        let wide = scene.width(face, "0123456789");
+        assert_eq!(scene.cut(face, wide, "0123456789"), "0123456789");
+        let cut = scene.cut(face, wide, "0123456789abcdef");
+        assert!(scene.width(face, &cut) <= wide);
+        assert!(
+            cut.starts_with("012") && cut.contains(letters.cut()) && cut.ends_with("def"),
+            "{cut}"
+        );
+        assert_eq!(scene.cut(face, 0, "0123"), letters.cut());
     }
 
     #[test]

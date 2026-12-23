@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "atlas"
+description = "Dukovo's file manager: folders in tabs and side by side, the Trash, the drives and the work on files (atlas(1))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The window, its lists and menus, and the widget API for what only Atlas
+# draws: its tabs, its round buttons and the steps of its address.
+dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
+# What a folder holds, the menus, the client of docd and files.json.
+file-kit = { path = "../file-kit" }
+# The words between the programs that work on files.
+file-work = { path = "../file-work" }
+settings-file = { path = "../settings-file" }
+sysapi = { path = "../sysapi" }
+
+[dev-dependencies]
+# Windows driven without a window server, with golden pictures.
+dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
+
+[lints]
+workspace = true

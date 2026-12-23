@@ -20,9 +20,12 @@
 
 use std::fmt;
 
-use accounts::request::{Prompt, Prompted, Question};
+use accounts::request::{FileWork, Prompt, Prompted, Question};
 use display::screen_link::Behind;
+use file_work::allow::Running;
+use session_screens::view::Leaving;
 
+use crate::drive_key::Drive;
 use crate::sessions::Number;
 
 /// The most prompts that wait at once: more is a program asking without
@@ -42,6 +45,9 @@ pub enum Key {
     /// An app's confirming of the person, by its session and the window
     /// server's number for it.
     Verify(Number, u32),
+    /// The question about the work that is running in a session, whose
+    /// person leaves it ([`crate::unfinished`]).
+    Unfinished(Number),
 }
 
 impl fmt::Display for Key {
@@ -49,6 +55,7 @@ impl fmt::Display for Key {
         match self {
             Key::Authd(id) => write!(f, "prompt {id}"),
             Key::Verify(_, id) => write!(f, "confirmation {id}"),
+            Key::Unfinished(_) => f.write_str("the question about running work"),
         }
     }
 }
@@ -62,6 +69,14 @@ pub struct Asked {
     pub session: Number,
     /// What it asks.
     pub what: What,
+}
+
+impl Asked {
+    /// Whether an answer lets a program do something, so that the person
+    /// has to know that the system asks.
+    pub fn is_trusted(&self) -> bool {
+        !matches!(self.what, What::Unfinished { .. })
+    }
 }
 
 /// What a prompt asks.
@@ -79,12 +94,20 @@ pub enum What {
         shown: String,
         named: Option<Named>,
     },
+    /// The password of `name`, to have `work` done with files as root (ADR
+    /// 1222); `again` when the one they typed before was wrong.
+    Files { name: String, again: bool, work: FileWork },
+    /// What opens a locked drive (ADR 1223).
+    Drive(Drive),
     /// One of bundled's questions about an app's permission, for `name`.
     Choose { name: String, question: Question, text: String },
     /// `name`'s password, to confirm to the app `app` that the person
     /// is at the screens, for the app's reason `words`; a yes is kept
     /// for `bundle`, if the app is one's.
     Verify { name: String, app: String, words: String, bundle: Option<String>, within_ms: u32 },
+    /// Whether to leave the session, as `leaving` says, while work is
+    /// `running`.
+    Unfinished { running: Running, leaving: Leaving },
 }
 
 /// What a window server said of the app a prompt is of.
@@ -187,6 +210,13 @@ impl Prompts {
                 session,
                 what: What::Password { name, asker, app, bundle, shown, named: None },
             },
+            Prompt::ScreenFiles { id, session, name, again, work } => {
+                Asked { id: Key::Authd(id), session, what: What::Files { name, again, work } }
+            }
+            Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about } => {
+                let drive = Drive { person: name, again, lock, keeps, name: drive, about };
+                Asked { id: Key::Authd(id), session, what: What::Drive(drive) }
+            }
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 Asked { id: Key::Authd(id), session, what: What::Choose { name, question, text } }
             }
@@ -224,6 +254,25 @@ impl Prompts {
         true
     }
 
+    /// The person of session `number` leaves it, as `leaving` says, while
+    /// work is `running`: they are asked about it, once.
+    pub fn unfinished(&mut self, number: Number, running: Running, leaving: Leaving) {
+        self.take(Key::Unfinished(number));
+        let what = What::Unfinished { running, leaving };
+        self.waiting.push(Asked { id: Key::Unfinished(number), session: number, what });
+    }
+
+    /// The work in session `number` stands as `now` says. The question about
+    /// it, if one waits.
+    pub fn runs_on(&mut self, number: Number, now: Running) -> Option<&Asked> {
+        let id = Key::Unfinished(number);
+        let asked = self.waiting.iter_mut().find(|asked| asked.id == id)?;
+        if let What::Unfinished { running, .. } = &mut asked.what {
+            *running = now;
+        }
+        Some(asked)
+    }
+
     /// The confirming that waits for session `number`, if one does.
     pub fn verify_of(&self, number: Number) -> Option<&Asked> {
         self.waiting.iter().find(|asked| matches!(asked.id, Key::Verify(of, _) if of == number))
@@ -240,15 +289,17 @@ impl Prompts {
         Some(self.waiting.remove(at))
     }
 
-    /// The sessions some prompt waits for.
+    /// The sessions that a prompt waits for which the secure key may have to
+    /// bring: each but the question about running work, which gives nothing
+    /// away.
     pub fn sessions(&self) -> impl Iterator<Item = Number> + '_ {
-        self.waiting.iter().map(|asked| asked.session)
+        self.waiting.iter().filter(|asked| asked.is_trusted()).map(|asked| asked.session)
     }
 
     /// Forgets every prompt of authd's: its prompts connection was made
     /// again, and authd tells again those that still wait.
     pub fn clear(&mut self) {
-        self.waiting.retain(|asked| matches!(asked.id, Key::Verify(..)));
+        self.waiting.retain(|asked| !matches!(asked.id, Key::Authd(_)));
     }
 
     /// Forgets the prompts of session `number`, which ended: authd
@@ -363,6 +414,29 @@ mod tests {
         assert!(!naming.answer(40, 2, disks(), 4));
     }
 
+    #[test]
+    fn the_question_about_running_work_is_one_and_keeps_up_with_it() {
+        let mut prompts = Prompts::default();
+        let copying = |count| Running {
+            doing: file_work::allow::Doing::Copying,
+            count,
+            left_s: None,
+            percent: None,
+            more: 0,
+        };
+        assert_eq!(prompts.runs_on(40, copying(3)), None);
+        prompts.unfinished(40, copying(3), Leaving::SignOut);
+        prompts.unfinished(40, copying(3), Leaving::Restart);
+        let what = |count| What::Unfinished { running: copying(count), leaving: Leaving::Restart };
+        assert_eq!(prompts.first_for(40).map(|asked| &asked.what), Some(&what(3)));
+        assert_eq!(prompts.runs_on(40, copying(4)).map(|asked| &asked.what), Some(&what(4)));
+        // It needs no secure key, and stays when authd comes again.
+        assert_eq!(prompts.sessions().count(), 0);
+        prompts.clear();
+        assert!(prompts.take(Key::Unfinished(40)).is_some());
+        assert_eq!(prompts.first_for(40), None);
+    }
+
     fn verify(session: Number, id: u32) -> Asked {
         let what = What::Verify {
             name: "ana".into(),
@@ -390,6 +464,7 @@ mod tests {
         assert!(prompts.verify(verify(40, 2)));
         prompts.ended(40);
         assert_eq!(prompts.verify_of(40), None);
+        assert_eq!(Key::Unfinished(41).to_string(), "the question about running work");
         assert_eq!(Key::Verify(41, 1).to_string(), "confirmation 1");
         assert_eq!(Key::Authd(8).to_string(), "prompt 8");
     }

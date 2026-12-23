@@ -12,11 +12,12 @@ use file_work::plan::{Act, Item, Person, Plan, Step, Word};
 use file_work::said::{Answer, Choice, Ended, How, Left, Report, Why};
 
 use super::Job;
-use crate::model::{Computer, DiskKind, Model, Rng, Trouble, What};
+use crate::model::{Computer, DiskKind, ELSEWHERE, Model, Rng, Trouble, What};
 use crate::talk::Talk;
 
 mod acts;
 mod chance;
+mod root;
 
 const HOME: &str = "/users/dana";
 const STICK: &str = "/volumes/STICK";
@@ -67,17 +68,24 @@ struct Starter<'a> {
     /// What it says once this many calls were made.
     says: Option<(u64, Word)>,
     answer: Answer,
+    /// Where the job said that folders are copied to, before the power cut.
+    named: Vec<(String, String)>,
 }
 
 impl<'a> Starter<'a> {
     fn new(model: &'a Model, others: Choice) -> Starter<'a> {
         let answer = Answer { rows: Vec::new(), others, leave_same: false };
-        Starter { model, said: Vec::new(), answered: 0, says: None, answer }
+        Starter { model, said: Vec::new(), answered: 0, says: None, answer, named: Vec::new() }
     }
 }
 
 impl Talk for Starter<'_> {
     fn say(&mut self, report: Report) {
+        if let Report::Named { path, to } = &report
+            && self.model.cut.lock().unwrap().is_none()
+        {
+            self.named.push((path.clone(), to.clone()));
+        }
         self.said.push(report);
     }
 
@@ -113,6 +121,7 @@ impl Talk for Starter<'_> {
 #[derive(Debug)]
 struct Came {
     steps: Vec<Step>,
+    rest: Vec<Step>,
     left: Vec<Left>,
     ended: Ended,
     said: Vec<Report>,
@@ -120,16 +129,17 @@ struct Came {
 
 impl Came {
     fn of(said: Vec<Report>) -> Came {
-        let (mut steps, mut left) = (Vec::new(), Vec::new());
+        let (mut steps, mut rest, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for report in &said {
             match report {
                 Report::Steps(more) => steps.extend(more.iter().cloned()),
+                Report::Rest(more) => rest.extend(more.iter().cloned()),
                 Report::Left(more) => left.extend(more.iter().cloned()),
                 _ => {}
             }
         }
         let Some(Report::Ended(ended)) = said.last() else { panic!("no end: {said:?}") };
-        Came { steps, left, ended: ended.clone(), said }
+        Came { steps, rest, left, ended: ended.clone(), said }
     }
 
     fn held(&self) -> Vec<Why> {

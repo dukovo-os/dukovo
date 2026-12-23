@@ -3,18 +3,20 @@
 
 //! The Trash: which one a file goes to, how it gets there, and back.
 
+use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
 
 use file_work::names::{self, NAME_MAX};
 use file_work::plan::{Item, Step};
 use file_work::said::Why;
-use file_work::trash::{ENDING, FILES, IN_HOME, INFO, INFO_MAX, Info, on_drive};
+use file_work::trash::{ENDING, FILES, IN_HOME, INFO, Info, on_drive};
 use file_work::{is_in, join, split};
 
 use super::make::{give_file, give_folder};
 use super::moves::{How, Went};
 use super::{At, DEPTH_MAX, Done, Job, Next, Place};
+use crate::bins;
 use crate::files::{Dress, Facts, Files, Held, Kind};
 use crate::talk::Talk;
 use crate::why::{because, error, is_unsupported, why};
@@ -22,6 +24,9 @@ use crate::why::{because, error, is_unsupported, why};
 /// How many names are tried in a Trash. Every one but the last few was used
 /// by something with that name, so this many is a Trash gone wrong.
 const TRIES: usize = 10_000;
+
+/// How many letters of a moment are its day: `2026-12-23`.
+const DAY: usize = 10;
 
 /// A Trash that files can go to.
 pub(super) struct Bin<F: Files> {
@@ -39,14 +44,6 @@ pub(super) struct Bin<F: Files> {
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn trash_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
-        let Some(bin) = self.bin_for(&from)? else {
-            self.leave(&item.path, None, Why::NoTrash);
-            return Ok(());
-        };
-        if self.quick && bin.carries {
-            self.rest.push(item.clone());
-            return Ok(());
-        }
         self.pace.at(&item.path);
         match self.throw_away(&from, &name, &facts)? {
             Ok(_) => self.count(),
@@ -158,8 +155,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             entered => entered?,
         };
         let facts = files.facts_of(Held::Folder(&folder))?;
-        let (path, id) = (at.path_of(name), facts.id());
-        Ok(Arc::new(Place { folder, path, id, owner: facts.owner, fresh: false }))
+        Ok(Arc::new(Place::new(folder, at.path_of(name), &facts)))
     }
 
     /// Puts `name` in `from` in the Trash, and gives its path there, or why
@@ -351,7 +347,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         bin: &Bin<F>,
     ) -> Done<Result<String, Why>> {
         loop {
-            let copy = names::part(name, self.files.random());
+            let copy = names::part(name, self.plan.mark, self.files.random());
             let e = match self.clone_all((from, name, facts), &bin.files, &copy, 0) {
                 Ok(Ok(())) => return Ok(Ok(copy)),
                 Ok(Err(e)) if e.raw_os_error() == Some(libc::EEXIST) => continue,
@@ -418,11 +414,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let names = files.names(&folder)?;
             files.make_folder(&into.folder, new, 0o700)?;
             let made = files.enter(&into.folder, new)?;
-            let id = files.facts_of(Held::Folder(&made))?.id();
-            let owner = facts.owner;
-            let (path, goal) = (from.path_of(name), into.path_of(new));
-            let source = Place { folder, path, id: facts.id(), owner, fresh: false };
-            let made = Place { folder: made, path: goal, id, owner, fresh: true };
+            let new_facts = files.facts_of(Held::Folder(&made))?;
+            let source = Place::new(folder, from.path_of(name), &there);
+            let made = Place::new(made, into.path_of(new), &new_facts);
+            let made = Place { owner: facts.owner, fresh: true, ..made };
             Ok((Arc::new(source), names, Arc::new(made)))
         })();
         let (source, names, made) = match opened {
@@ -487,7 +482,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     /// Takes a copy away again that did not come to be whole.
-    fn drop_copy(&mut self, at: &At<F>, name: &str) {
+    pub(super) fn drop_copy(&mut self, at: &At<F>, name: &str) {
         fn drop_all<F: Files>(files: &F, folder: &F::Folder, name: &str) -> io::Result<()> {
             let Some(facts) = files.facts(folder, name)? else { return Ok(()) };
             if facts.kind != Kind::Folder {
@@ -502,6 +497,43 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // What stays has a name that says it is not whole, and is found by
         // the record of the job.
         let _ = drop_all(self.files, &at.folder, name);
+    }
+
+    // Emptying it.
+
+    /// Deletes what is in the Trash of the drives attached at the `tops`, or
+    /// of every drive.
+    pub(super) fn empty(&mut self, tops: &[Item]) -> Done<()> {
+        let mut bins = bins::all(self.files, &self.plan.person);
+        bins.retain(|bin| tops.is_empty() || tops.iter().any(|top| top.path == bin.drive));
+        let mut items = Vec::new();
+        let mut alone = Vec::new();
+        for bin in &bins {
+            let names = self.files.names(&bin.files).unwrap_or_default();
+            let info = self.files.names(&bin.info).unwrap_or_default();
+            let known: HashSet<&str> = names.iter().map(String::as_str).collect();
+            let of = |note: &String| Some(note.strip_suffix(ENDING)?.to_owned());
+            alone.push(
+                info.iter()
+                    .filter_map(of)
+                    .filter(|name| !known.contains(&**name))
+                    .collect::<Vec<_>>(),
+            );
+            items.extend(names.iter().map(|name| Item::new(join(&bin.path, name))));
+        }
+        self.act(&items)?;
+        // What says something of a file that is not there. One of today may
+        // be of a file that is right on its way in.
+        let now = self.files.wall_clock();
+        let day = |when: &str| when.get(..DAY).map(str::to_owned);
+        for (bin, alone) in bins.iter().zip(alone) {
+            for name in alone {
+                if bin.info_of(self.files, &name).is_none_or(|info| day(&info.when) < day(&now)) {
+                    let _ = self.files.remove(&bin.info, &format!("{name}{ENDING}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     // Back.
@@ -543,19 +575,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let Some((trash, FILES)) = split(&files.path) else { return Ok(None) };
         let trash = trash.to_owned();
         let info = self.place(&join(&trash, INFO))?;
-        let file = match self.files.open(&info.folder, &format!("{name}{ENDING}")) {
-            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
-            file => file?,
-        };
-        let mut text = vec![0; INFO_MAX as usize];
-        let mut len = 0;
-        while len < text.len() {
-            match self.files.read(&file, len as u64, &mut text[len..])? {
-                0 => break,
-                read => len += read,
-            }
-        }
-        let info = std::str::from_utf8(&text[..len]).ok().and_then(Info::from_text);
+        let info = bins::read_info(self.files, &info.folder, name)?;
         let (top, _) = split(&trash).unwrap_or(("/", ""));
         let in_home = is_in(&trash, &self.plan.person.home);
         let top = if in_home { None } else { Some(top) };

@@ -297,6 +297,8 @@ pub struct Installation<'a> {
     pub previous: Option<&'a str>,
     /// Whether it is held at its version.
     pub held: bool,
+    /// Whether the person who asks runs it now.
+    pub running: bool,
     /// The withdrawal that applies to its version, if one does (ADR 0593).
     pub withdrawn: Option<WithdrawnBy>,
     /// The names of its services that Spark starts at each boot.
@@ -388,6 +390,7 @@ pub struct Details {
     data_size: Option<DataSize>,
     previous: Option<String>,
     held: bool,
+    running: bool,
     withdrawn: Option<Withdrawn>,
     license: String,
     service_list: Vec<ServiceDetails>,
@@ -623,6 +626,7 @@ pub fn details(facts: &Facts<'_>, grants: &[Grant], installation: &Installation<
         data_size: installation.data_size,
         previous: installation.previous.map(String::from),
         held: installation.held,
+        running: installation.running,
         withdrawn: installation.withdrawn.clone().map(Withdrawn::of),
         license: m.license.0.clone(),
         service_list: m
@@ -991,6 +995,7 @@ mod tests {
             }),
             previous: Some("0.0.9"),
             held: true,
+            running: true,
             withdrawn: Some(WithdrawnBy {
                 source: Source::Catalog("dukovo".into()),
                 kind: Kind::Broken,
@@ -1160,6 +1165,7 @@ mod tests {
                 data_size: None,
                 previous: None,
                 held: false,
+                running: false,
                 withdrawn: None,
                 started,
                 used_by: &[],

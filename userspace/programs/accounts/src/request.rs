@@ -85,6 +85,7 @@
 //! screen-sessions\0412,530\0
 //! app-desktop\0
 //! app-again\0
+//! files\0"serve"\0
 //! session-of\0412\0
 //! guest\0on\0
 //! guest\0off\0now\0
@@ -558,6 +559,26 @@ pub enum Request {
     /// `ok`, with one descriptor, a connection to bundled for another run of
     /// that app.
     AppAgain,
+    /// The file service of a person, docd(8), which authd started, asks for
+    /// what it cannot do as them (ADR 1222).
+    Files {
+        /// What it asks, a line of JSON whose words are file-work's
+        /// (`allow::Asked`).
+        asked: String,
+        /// The person's password, once the trusted prompt has it. authd puts
+        /// it here: no request brings one.
+        password: Option<Vec<u8>>,
+    },
+    /// A program of the person at the screen has something done with a drive
+    /// (ADR 1223): `ok` once it is, or `no` and why not, a line of JSON
+    /// whose words are file-work's (`drives::Refused`).
+    Drives {
+        /// What it asks, a line of JSON (`drives::Ask`).
+        asked: String,
+        /// What the person typed, once the trusted prompt has it. authd
+        /// puts it here: no request brings one.
+        typed: Option<Prompted>,
+    },
     /// Unlock elevate in the asker's terminal pane for 15 minutes, or for
     /// 15 more, as `sudo -v` does: after the password, unless it is
     /// unlocked already.
@@ -1827,6 +1848,13 @@ pub const SSH_TICKET_LENGTH: usize = 32;
 pub enum Prompted {
     /// The password typed.
     Password(Vec<u8>),
+    /// What was typed to open a locked drive, at a [`Prompt::ScreenDrive`].
+    DriveKey {
+        /// The drive's password or its recovery key.
+        key: Vec<u8>,
+        /// Whether it is to be kept in the person's keyring.
+        keep: bool,
+    },
     /// What the person chose at a [`Prompt::Choose`].
     Chose(Choice),
     /// The person closed the prompt, with Esc or Ctrl+C.
@@ -1835,11 +1863,22 @@ pub enum Prompted {
     Elsewhere,
 }
 
+impl Prompted {
+    /// Overwrites what was typed.
+    pub fn wipe(&mut self) {
+        match self {
+            Prompted::Password(typed) | Prompted::DriveKey { key: typed, .. } => wipe(typed),
+            Prompted::Chose(_) | Prompted::Cancelled | Prompted::Elsewhere => {}
+        }
+    }
+}
+
 /// Shows what kind of answer it is, and never a password's bytes.
 impl std::fmt::Debug for Prompted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Prompted::Password(_) => write!(f, "Password(..)"),
+            Prompted::DriveKey { keep, .. } => write!(f, "DriveKey {{ keep: {keep} }}"),
             Prompted::Chose(choice) => write!(f, "Chose({})", choice.word()),
             Prompted::Cancelled => write!(f, "Cancelled"),
             Prompted::Elsewhere => write!(f, "Elsewhere"),
@@ -2178,6 +2217,8 @@ impl Request {
             Request::RunData { id } => vec![b"run-data", id.as_bytes()],
             Request::AppDesktop => vec![b"app-desktop"],
             Request::AppAgain => vec![b"app-again"],
+            Request::Files { asked, .. } => vec![b"files", asked.as_bytes()],
+            Request::Drives { asked, .. } => vec![b"drives", asked.as_bytes()],
             Request::Unlock { password, ask } => {
                 let [kind, password] = password_fields(password, *ask);
                 vec![b"unlock", kind, password]
@@ -2189,6 +2230,8 @@ impl Request {
                 id_text = id.to_string();
                 let (kind, password): (&[u8], &[u8]) = match typed {
                     Prompted::Password(password) => (b"password", password),
+                    Prompted::DriveKey { key, keep: true } => (b"drive-key-keep", key),
+                    Prompted::DriveKey { key, keep: false } => (b"drive-key", key),
                     Prompted::Chose(choice) => (choice.word().as_bytes(), b""),
                     Prompted::Cancelled => (b"cancelled", b""),
                     Prompted::Elsewhere => (b"elsewhere", b""),
@@ -2685,6 +2728,8 @@ impl Request {
             }
             [b"app-desktop"] => Ok(Request::AppDesktop),
             [b"app-again"] => Ok(Request::AppAgain),
+            [b"files", asked] => Ok(Request::Files { asked: text(asked)?, password: None }),
+            [b"drives", asked] => Ok(Request::Drives { asked: text(asked)?, typed: None }),
             [b"run-app", id, display] => {
                 Ok(Request::RunApp { id: text(id)?, display: display.to_vec() })
             }
@@ -2700,6 +2745,10 @@ impl Request {
                 let id = text(id)?.parse().map_err(|_| malformed())?;
                 let typed = match (kind, password) {
                     (b"password", password) => Prompted::Password(password.to_vec()),
+                    (b"drive-key-keep", key) => {
+                        Prompted::DriveKey { key: key.to_vec(), keep: true }
+                    }
+                    (b"drive-key", key) => Prompted::DriveKey { key: key.to_vec(), keep: false },
                     (b"cancelled", b"") => Prompted::Cancelled,
                     (b"elsewhere", b"") => Prompted::Elsewhere,
                     (kind, b"") => {
@@ -3094,6 +3143,7 @@ impl Request {
                 wipe(new);
             }
             Request::Elevate { password, .. }
+            | Request::Files { password, .. }
             | Request::Unlock { password, .. }
             | Request::Rules { password, .. }
             | Request::Asks { password, .. }
@@ -3102,7 +3152,8 @@ impl Request {
                     wipe(password);
                 }
             }
-            Request::Prompted { typed: Prompted::Password(password), .. } => wipe(password),
+            Request::Prompted { typed, .. } => typed.wipe(),
+            Request::Drives { typed, .. } => typed.iter_mut().for_each(Prompted::wipe),
             Request::SharePassword { current, new, .. } => {
                 wipe(current);
                 if let Some(new) = new {
@@ -3132,7 +3183,6 @@ impl Request {
             // Its own Drop wipes it.
             | Request::Console(_)
             | Request::Prompts { .. }
-            | Request::Prompted { .. }
             | Request::Choose { .. }
             | Request::Disable { .. }
             | Request::Enable { .. }
@@ -3290,6 +3340,7 @@ impl std::fmt::Debug for Request {
             Request::Prompted { id, typed } => {
                 let typed = match typed {
                     Prompted::Password(_) => "Password",
+                    Prompted::DriveKey { .. } => "DriveKey",
                     Prompted::Chose(choice) => choice.word(),
                     Prompted::Cancelled => "Cancelled",
                     Prompted::Elsewhere => "Elsewhere",
@@ -3414,6 +3465,12 @@ impl std::fmt::Debug for Request {
             ),
             Request::AppDesktop => f.write_str("AppDesktop"),
             Request::AppAgain => f.write_str("AppAgain"),
+            Request::Files { asked, password } => {
+                write!(f, "Files {{ asked: {asked:?}, password: {} }}", password.is_some())
+            }
+            Request::Drives { asked, typed } => {
+                write!(f, "Drives {{ asked: {asked:?}, typed: {typed:?} }}")
+            }
             Request::RunApp { id, display } => {
                 let display = String::from_utf8_lossy(display);
                 write!(f, "RunApp {{ id: {id:?}, display: {display:?} }}")
@@ -3532,8 +3589,124 @@ impl Relay {
 /// The longest command line a [`Prompt::Ask`] shows, in characters.
 pub const PROMPT_SHOWN_MAX: usize = 256;
 
+/// The most characters of [`FileWork::heading`] and of each other text of
+/// a [`FileWork`].
+pub const FILE_WORK_MAX: usize = 160;
+
+/// The most files a [`FileWork`] lists.
+pub const FILE_WORK_FILES: usize = 4;
+
+/// The most lines [`FileWork::places`] and [`FileWork::warnings`] have.
+pub const FILE_WORK_LINES: usize = 4;
+
+/// What an administrator is asked to allow a job to do with files (ADR
+/// 1222), in authd's own words. Only names and places in it are anyone
+/// else's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileWork {
+    /// What it does, as a question.
+    pub heading: String,
+    /// The files, or the first of them and how many more.
+    pub files: Vec<String>,
+    /// Where they are and where they go.
+    pub places: Vec<String>,
+    /// What else it means, to be thought about before the yes.
+    pub warnings: Vec<String>,
+}
+
+impl FileWork {
+    /// Its text in a prompt's line: each of its texts after a mark, with a
+    /// tab between two, which none of them can hold.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        let marked = |mark: char, texts: &[String], most: usize| -> Vec<String> {
+            let cut = |text: &String| text.chars().map(plain).take(FILE_WORK_MAX).collect();
+            let texts = texts.iter().take(most).map(cut);
+            texts.map(|text: String| format!("{mark}{text}")).collect()
+        };
+        let mut texts = marked('?', std::slice::from_ref(&self.heading), 1);
+        texts.extend(marked('-', &self.files, FILE_WORK_FILES));
+        texts.extend(marked('/', &self.places, FILE_WORK_LINES));
+        texts.extend(marked('!', &self.warnings, FILE_WORK_LINES));
+        texts.join("\t")
+    }
+
+    /// The work that [`FileWork::encode`] gave `text`.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<FileWork> {
+        let mut work = FileWork::default();
+        let mut texts = text.split('\t');
+        work.heading = texts.next()?.strip_prefix('?').filter(|text| !text.is_empty())?.into();
+        for text in texts {
+            let mut rest = text.chars();
+            let (list, most) = match rest.next()? {
+                '-' => (&mut work.files, FILE_WORK_FILES),
+                '/' => (&mut work.places, FILE_WORK_LINES),
+                '!' => (&mut work.warnings, FILE_WORK_LINES),
+                _ => return None,
+            };
+            if list.len() == most {
+                return None;
+            }
+            list.push(rest.as_str().to_owned());
+        }
+        Some(work)
+    }
+}
+
+/// What opens a locked drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveLock {
+    /// Its password.
+    Password,
+    /// Its recovery key.
+    RecoveryKey,
+    /// Either.
+    Either,
+}
+
+impl DriveLock {
+    /// Its word in a prompt's line.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            DriveLock::Password => "password",
+            DriveLock::RecoveryKey => "recovery-key",
+            DriveLock::Either => "either",
+        }
+    }
+
+    /// The one whose [`word`](DriveLock::word) is `word`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<DriveLock> {
+        [DriveLock::Password, DriveLock::RecoveryKey, DriveLock::Either]
+            .into_iter()
+            .find(|lock| lock.word() == word)
+    }
+}
+
+/// `c`, or `?` for a control character.
+fn plain(c: char) -> char {
+    if c.is_control() { '?' } else { c }
+}
+
+/// Whether a prompt comes again because what was typed was wrong, as a word
+/// of its line.
+fn again_word(again: bool) -> &'static str {
+    if again { "again" } else { "first" }
+}
+
+fn is_again(word: &str) -> Option<bool> {
+    match word {
+        "first" => Some(false),
+        "again" => Some(true),
+        _ => None,
+    }
+}
+
 /// A line authd writes on a `prompts` connection: [`Prompt::Ask`] and
-/// [`Prompt::Choose`] on consoled's, [`Prompt::ScreenAsk`] and
+/// [`Prompt::Choose`] on consoled's, [`Prompt::ScreenAsk`],
+/// [`Prompt::ScreenFiles`], [`Prompt::ScreenDrive`] and
 /// [`Prompt::ScreenChoose`] on sessiond's, [`Prompt::Done`] on both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
@@ -3589,6 +3762,40 @@ pub enum Prompt {
         /// characters; empty for an unlock.
         shown: String,
     },
+    /// Ask `name` for their password on the secure screen of screen session
+    /// `session`, to have `work` done as root (ADR 1222).
+    ScreenFiles {
+        /// The prompt's number, for the answer.
+        id: u64,
+        /// The screen session's number.
+        session: u64,
+        /// Whose password it is.
+        name: String,
+        /// Whether the one they typed before was wrong.
+        again: bool,
+        /// What is to be done.
+        work: FileWork,
+    },
+    /// Ask `name` for what opens a locked drive on the secure screen of
+    /// screen session `session` (ADR 1223).
+    ScreenDrive {
+        /// The prompt's number, for the answer.
+        id: u64,
+        /// The screen session's number.
+        session: u64,
+        /// Who is asked.
+        name: String,
+        /// Whether what they typed before did not open it.
+        again: bool,
+        /// What opens it.
+        lock: DriveLock,
+        /// Whether it can be kept in their keyring, which is open.
+        keeps: bool,
+        /// What the drive is called.
+        drive: String,
+        /// Its size and what locked it, in authd's words.
+        about: String,
+    },
     /// Ask `name` the question `text` on the secure screen of screen
     /// session `session`, with the answers of `question`.
     ScreenChoose {
@@ -3622,12 +3829,8 @@ impl Prompt {
                 .collect();
             if word.is_empty() { "?".into() } else { word }
         };
-        let line = |text: &str| -> String {
-            text.chars()
-                .map(|c| if c.is_control() { '?' } else { c })
-                .take(PROMPT_SHOWN_MAX)
-                .collect()
-        };
+        let line =
+            |text: &str| -> String { text.chars().map(plain).take(PROMPT_SHOWN_MAX).collect() };
         match self {
             Prompt::Ask { id, terminal, name, shown } => {
                 format!("ask {id} {} {} {}\n", word(terminal), word(name), line(shown))
@@ -3641,6 +3844,18 @@ impl Prompt {
                 let is_one = manifest::bundle::check_full_id(bundle).is_ok();
                 let bundle = if is_one { bundle.as_str() } else { "-" };
                 format!("screen-ask {id} {session} {name} {asker} {app} {bundle} {shown}\n")
+            }
+            Prompt::ScreenFiles { id, session, name, again, work } => {
+                let (name, again) = (word(name), again_word(*again));
+                format!("screen-files {id} {session} {name} {again} {}\n", work.encode())
+            }
+            Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about } => {
+                let (name, again, lock) = (word(name), again_word(*again), lock.word());
+                let keeps = if *keeps { "keeps" } else { "-" };
+                let (drive, about) = (line(drive), line(about));
+                format!(
+                    "screen-drive {id} {session} {name} {again} {lock} {keeps} {drive}\t{about}\n"
+                )
             }
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 let (name, question, text) = (word(name), question.word(), line(text));
@@ -3688,6 +3903,34 @@ impl Prompt {
                 };
                 let shown = fields.next()?.to_string();
                 Some(Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown })
+            }
+            "screen-files" => {
+                let mut fields = rest.splitn(5, ' ');
+                let id = fields.next()?.parse().ok()?;
+                let session = fields.next()?.parse().ok()?;
+                let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let again = is_again(fields.next()?)?;
+                let work = FileWork::decode(fields.next()?)?;
+                Some(Prompt::ScreenFiles { id, session, name, again, work })
+            }
+            "screen-drive" => {
+                let mut fields = rest.splitn(7, ' ');
+                let id = fields.next()?.parse().ok()?;
+                let session = fields.next()?.parse().ok()?;
+                let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let again = is_again(fields.next()?)?;
+                let lock = DriveLock::from_word(fields.next()?)?;
+                let keeps = match fields.next()? {
+                    "keeps" => true,
+                    "-" => false,
+                    _ => return None,
+                };
+                let (drive, about) = fields.next()?.split_once('\t')?;
+                if drive.is_empty() {
+                    return None;
+                }
+                let (drive, about) = (drive.to_string(), about.to_string());
+                Some(Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about })
             }
             "screen-choose" => {
                 let mut fields = rest.splitn(5, ' ');

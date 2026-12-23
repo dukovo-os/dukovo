@@ -14,7 +14,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod allow;
 pub mod ask;
+pub mod drives;
 pub mod lines;
 pub mod names;
 pub mod places;

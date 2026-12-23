@@ -10,9 +10,10 @@
 //! hold a character of a password: a field is read as its label and
 //! its count. The words match what [`crate::draw`] shows.
 
-use crate::draw::{NEW_PASSWORD_HEADING, PROMPT_FOOT, SECURE_KEY_WORDS, button_words};
+use crate::draw::{KEEP_WORDS, NEW_PASSWORD_HEADING, PROMPT_FOOT, SECURE_KEY_WORDS, button_words};
 use crate::view::{
-    Button, Control, Entry, Field, FieldText, FieldView, Line, Mark, Page, Purpose, View,
+    Button, Control, DriveKey, Entry, Field, FieldText, FieldView, Line, Mark, Page, Prompt,
+    Purpose, View,
 };
 
 /// The page whole: what it is, who it is for, each control with its
@@ -68,9 +69,18 @@ pub fn page(view: &View) -> String {
             }
         }
         Page::Note(note) => said.push(note.words.clone()),
+        Page::Unfinished(page) => {
+            said.push(page.heading.clone());
+            said.extend(page.percent.map(|percent| format!("{percent} percent done")));
+            said.push(page.words.clone());
+        }
         Page::Prompt(prompt) => {
             said.push(prompt.heading.clone());
             said.extend(prompt.command.iter().map(|command| command.shown.clone()));
+            if let Some(files) = &prompt.files {
+                said.extend(files.names.iter().chain(&files.places).cloned());
+                said.extend(files.warnings.iter().map(|words| format!("Warning: {words}")));
+            }
             said.extend(prompt.asked_by.iter().cloned());
             said.push(if prompt.warning {
                 format!("Warning: {}", prompt.words)
@@ -112,6 +122,14 @@ pub fn control(view: &View, control: Control) -> String {
             }
             _ => "Sign in, button".to_owned(),
         },
+        Control::Keep => {
+            let kept = matches!(
+                &view.page,
+                Page::Prompt(Prompt { key: Some(DriveKey { keep: Some(true), .. }), .. })
+            );
+            let state = if kept { "ticked" } else { "not ticked" };
+            format!("{KEEP_WORDS}, {state}, tick box")
+        }
         Control::Button(button) => format!("{}, button", button_words(view, button)),
         Control::Aids => "Accessibility, button".to_owned(),
         Control::Aid(aid) => {
@@ -158,7 +176,7 @@ fn field_view(view: &View, field: Field) -> Option<&FieldView> {
         Page::ChangePassword(change) => change.fields.iter().find(found),
         Page::PowerCheck(check) => check.administrator.iter().flatten().find(found),
         Page::Prompt(prompt) => prompt.password.iter().find(found),
-        Page::People(_) | Page::Secure(_) | Page::Note(_) => None,
+        Page::People(_) | Page::Secure(_) | Page::Note(_) | Page::Unfinished(_) => None,
     }
 }
 
@@ -194,7 +212,7 @@ fn lines(page: &Page) -> &[Line] {
         Page::ChangePassword(change) => &change.lines,
         Page::PowerCheck(check) => &check.lines,
         Page::Prompt(prompt) => &prompt.lines,
-        Page::People(_) | Page::Secure(_) | Page::Note(_) => &[],
+        Page::People(_) | Page::Secure(_) | Page::Note(_) | Page::Unfinished(_) => &[],
     }
 }
 
@@ -211,8 +229,8 @@ mod tests {
     use super::*;
     use crate::secret::Secret;
     use crate::view::{
-        Aid, ChangePassword, Command, Corners, NewPassword, Note, Panel, People, Person,
-        PowerCheck, PowerItem, Prompt, Secure, TileView,
+        Aid, ChangePassword, Command, Corners, Files, Leaving, NewPassword, Note, Panel, People,
+        Person, PowerCheck, PowerItem, Secure, TileView, Unfinished,
     };
 
     fn person() -> Person {
@@ -252,10 +270,12 @@ mod tests {
         Prompt {
             heading: "Terminal wants to run a command as administrator".into(),
             command: Some(Command { shown: "service restart sshd \u{2026}".into(), cut: true }),
+            files: None,
             asked_by: Some("Asked by elevate, started in Terminal by ana".into()),
             words: "Type ana's password to allow it.".into(),
             warning: false,
             password: Some(hidden(Field::Password, count)),
+            key: None,
             lines: Vec::new(),
             choices: vec![Button::Allow, Button::Cancel],
             checking: false,
@@ -423,6 +443,52 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_about_files_reads_each_of_them_and_every_warning() {
+        let mut asked = prompt(0);
+        (asked.command, asked.asked_by) = (None, None);
+        asked.heading = "Copy 2 files into the system's settings?".into();
+        asked.files = Some(Files {
+            names: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
+            places: vec!["from Downloads to /system/settings/fonts".into()],
+            warnings: vec!["This changes how Dukovo works for everyone here.".into()],
+        });
+        let said = page(&view(Page::Prompt(asked)));
+        let lines: Vec<&str> = said.lines().take(6).collect();
+        assert_eq!(
+            lines,
+            [
+                "Copy 2 files into the system's settings?",
+                "fonts.conf, 3 KB",
+                "local.conf, 1 KB",
+                "from Downloads to /system/settings/fonts",
+                "Warning: This changes how Dukovo works for everyone here.",
+                "Type ana's password to allow it.",
+            ]
+        );
+    }
+
+    #[test]
+    fn running_work_is_read_with_how_much_is_done_and_each_answer() {
+        let said = page(&view(Page::Unfinished(Unfinished {
+            heading: "Copying 214 files is not finished".into(),
+            words: "Dukovo can restart when it is done.".into(),
+            percent: Some(64),
+            leaving: Leaving::Restart,
+        })));
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                "Copying 214 files is not finished",
+                "64 percent done",
+                "Dukovo can restart when it is done.",
+                "Stop it and restart, button",
+                "Stay, button",
+                "Restart when done, button",
+            ]
+        );
+    }
+
+    #[test]
     fn a_warning_is_read_as_one_and_a_prompt_that_waits_says_so() {
         let mut waiting = prompt(0);
         waiting.warning = true;
@@ -443,5 +509,24 @@ mod tests {
         assert_eq!(control(&screen, Control::Go), "Allow, button");
         assert_eq!(control(&screen, Control::Button(Button::ShowAll)), "Show all, button");
         assert_eq!(control(&screen, Control::Field(Field::Password)), "Password, empty, field");
+    }
+
+    #[test]
+    fn a_locked_drives_prompt_is_read_with_its_tick_box() {
+        let drive = Prompt {
+            heading: "Unlock Old laptop".into(),
+            command: None,
+            asked_by: None,
+            words: "465 GB, locked with BitLocker.".into(),
+            password: Some(hidden(Field::DrivePassword, 2)),
+            key: Some(DriveKey { keep: Some(true), instead: Some(Button::UseRecoveryKey) }),
+            choices: vec![Button::Unlock, Button::Cancel],
+            ..prompt(0)
+        };
+        let said = page(&view(Page::Prompt(drive)));
+        let controls = "Password, 2 characters, field\nUnlock, button\nKeep it in my keyring, \
+                        ticked, tick box\nUse the recovery key instead, button\nUnlock, button\n\
+                        Cancel, button";
+        assert!(said.contains(controls), "{said}");
     }
 }

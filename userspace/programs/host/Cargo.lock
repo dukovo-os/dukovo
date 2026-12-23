@@ -386,6 +386,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "file-kit",
+ "file-work",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1613,6 +1624,7 @@ dependencies = [
  "settings-file",
  "supplies",
  "sysapi",
+ "uninstall",
  "window-protocols",
 ]
 
@@ -1725,6 +1737,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "docd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "file-job",
+ "file-work",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
 ]
 
 [[package]]
@@ -2216,6 +2242,29 @@ dependencies = [
  "libc",
  "serde_json",
  "sysapi",
+]
+
+[[package]]
+name = "file-kit"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "acl",
+ "dukui",
+ "file-job",
+ "file-work",
+ "futures-core",
+ "icu_casemap",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "tokio",
 ]
 
 [[package]]
@@ -6388,6 +6437,7 @@ dependencies = [
  "accounts",
  "aids",
  "display",
+ "file-work",
  "input",
  "keymap",
  "libc",
@@ -7072,6 +7122,8 @@ dependencies = [
  "disk",
  "display",
  "dkv",
+ "file-job",
+ "file-work",
  "getrandom 0.4.3",
  "gimli",
  "http",
@@ -7117,6 +7169,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "smoltcp",
  "socket2",
@@ -7597,6 +7650,15 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "uninstall"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "serde_json",
+ "sysapi",
+]
 
 [[package]]
 name = "universal-hash"

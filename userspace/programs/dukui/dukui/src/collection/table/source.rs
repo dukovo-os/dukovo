@@ -23,6 +23,7 @@ use super::super::moves::Step;
 use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
+use super::super::state::RowLook;
 
 /// A list's source whose rows are the rows of a table.
 pub(super) struct Rows {
@@ -116,6 +117,10 @@ impl ListSource for Rows {
 
     fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
         self.list.activate(snapshot, index)
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        self.list.look(owner, snapshot, item)
     }
 
     fn activations(

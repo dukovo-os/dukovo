@@ -4,15 +4,18 @@
 //! A job in a process of its own: how its plan comes, and from whom it
 //! hears while it runs.
 
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Write};
 
 use file_work::ask::ITEMS_MAX;
-use file_work::lines;
 use file_work::plan::{Act, Item, Plan, Step, VERSION, Word};
+use file_work::said::Report;
+use file_work::{join, lines, places, split};
 
+use crate::bins;
 use crate::engine::Job;
 use crate::files::Files;
-use crate::talk::Lines;
+use crate::talk::{Lines, Talk};
 
 /// All that a job is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,13 +67,73 @@ pub fn run<F: Files>(
     words: Option<Box<dyn BufRead + Send>>,
     to: impl Write,
 ) -> Result<(), String> {
-    let Asked { plan, items, steps } = read(&mut from)?;
-    if plan.as_of.is_some() && words.is_none() {
+    let mut asked = read(&mut from)?;
+    let as_root = asked.plan.as_of.is_some();
+    if as_root && words.is_none() {
         return Err("a plan that an administrator allowed comes from another than its words".into());
     }
     let mut talk = Lines::new(words.unwrap_or(from), to);
+    // authd(8) did the same before it asked the administrator.
+    if !as_root {
+        asked.follow_links(files);
+        if let Some(kept) = asked.kept() {
+            talk.say(Report::Kept(kept.to_owned()));
+            return Ok(());
+        }
+    }
+    talk.say(Report::On(asked.disks(files).into_iter().collect()));
+    let Asked { plan, items, steps } = asked;
     Job::new(files, &mut talk, &plan).run(&items, steps);
     Ok(())
+}
+
+impl Asked {
+    /// Has each path go through no link: a job goes through none. A person
+    /// may have come to a folder by one.
+    fn follow_links<F: Files>(&mut self, files: &F) {
+        let mut known: HashMap<String, Option<String>> = HashMap::new();
+        let mut follow = |path: &mut String| {
+            let Some((folder, name)) = split(path) else { return };
+            if !known.contains_key(folder) {
+                // One that is not there is missed when its item is done.
+                let real = files.real(folder).ok().filter(|real| real != folder);
+                known.insert(folder.to_owned(), real);
+            }
+            if let Some(Some(real)) = known.get(folder) {
+                *path = join(real, name);
+            }
+        };
+        for item in &mut self.items {
+            follow(&mut item.path);
+            item.to.as_mut().map(&mut follow);
+        }
+    }
+
+    /// The first item that nobody changes by hand.
+    fn kept(&self) -> Option<&str> {
+        let Plan { act, person, .. } = &self.plan;
+        let kept = |item: &&Item| places::in_the_way(act, item, &person.home).is_some();
+        let item = self.items.iter().find(kept)?;
+        let away = places::in_the_way(act, &Item { to: None, ..item.clone() }, &person.home);
+        Some(if away.is_some() { &item.path } else { item.to.as_deref().unwrap_or(&item.path) })
+    }
+
+    /// The disks the work is on.
+    fn disks<F: Files>(&self, files: &F) -> BTreeSet<String> {
+        if self.plan.act == Act::Empty {
+            let bins = bins::all(files, &self.plan.person);
+            let paths: Vec<String> = bins.into_iter().map(|bin| bin.path).collect();
+            return files.disks(&paths);
+        }
+        let items = self.items.iter().flat_map(|item| [Some(&*item.path), item.to.as_deref()]);
+        let steps = self.steps.iter().flat_map(|step| {
+            let (path, other) = step.paths();
+            [Some(path), other]
+        });
+        let folders = items.chain(steps).flatten().filter_map(split).map(|(folder, _)| folder);
+        let folders: BTreeSet<&str> = folders.collect();
+        files.disks(&folders.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +199,36 @@ mod tests {
         // Its words ended with the plan, so that nobody hears of it any
         // more: it may stop before the file.
         assert_eq!(ended.done == 1, model.now().look("/home/a").is_none());
+    }
+
+    #[test]
+    fn a_job_says_first_where_it_works_and_leaves_what_is_the_systems() {
+        let mut computer = Computer::new(1);
+        computer.attach("/", "system", DiskKind::default());
+        computer.attach(
+            "/volumes/STICK",
+            "sdb1",
+            DiskKind { removable: true, ..Default::default() },
+        );
+        for folder in ["/users", "/users/dana", "/applications", "/applications/meander"] {
+            computer.put(folder, What::Folder(BTreeMap::new()));
+        }
+        computer.put("/users/dana/a", What::File(b"text".to_vec()));
+        let model = Model::new(computer);
+        let first = |act: Act, item: Item| {
+            let mut said = Vec::new();
+            let from = lines(&Plan::new(act, dana()), &[Word::Items(vec![item]), Word::Begin]);
+            run(&model, Box::new(from), None, &mut said).unwrap();
+            let line = said.split_inclusive(|&byte| byte == b'\n').next().unwrap();
+            serde_json::from_slice::<Report>(line).unwrap()
+        };
+        let going = Item::going("/users/dana/a", "/volumes/STICK/a");
+        assert_eq!(first(Act::Copy, going), Report::On(vec!["sdb1".into(), "system".into()]));
+        let app = Item::new("/applications/meander");
+        assert_eq!(first(Act::Delete, app), Report::Kept("/applications/meander".into()));
+        let into = Item::going("/users/dana/a", "/system/a");
+        assert_eq!(first(Act::Copy, into), Report::Kept("/system/a".into()));
+        assert!(model.now().look("/applications/meander").is_some());
     }
 
     #[test]

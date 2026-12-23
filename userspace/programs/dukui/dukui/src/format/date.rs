@@ -14,7 +14,7 @@
 
 use fluent_bundle::types::FluentType;
 use fluent_bundle::{FluentArgs, FluentValue};
-use icu_datetime::fieldsets::{E, T, YM, YMD, YMDE, YMDET, YMDT};
+use icu_datetime::fieldsets::{E, MD, T, YM, YMD, YMDE, YMDET, YMDT};
 use icu_datetime::input::{Date, DateTime, Time};
 use icu_datetime::options::{Alignment, Length, YearStyle};
 use icu_datetime::preferences::HourCycle as IcuHourCycle;
@@ -105,6 +105,13 @@ pub fn month_year(day: Day) -> Text {
     Text::message("dukui-format-month-year").arg("when", midnight_utc(day))
 }
 
+/// The month and day of `day` without its year, for a day of this year:
+/// `December 9`.
+#[must_use]
+pub fn month_day(day: Day) -> Text {
+    Text::message("dukui-format-month-day").arg("when", midnight_utc(day))
+}
+
 /// What a `DATETIME` call shows of its instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape {
@@ -113,6 +120,7 @@ enum Shape {
     Time(Precision),
     Weekday(Width),
     MonthYear,
+    MonthDay,
 }
 
 /// Whether a time shows seconds.
@@ -179,8 +187,8 @@ fn named<'a>(options: &'a FluentArgs, key: &str) -> Option<&'a str> {
 }
 
 /// The shape the options of a `DATETIME` call ask for: a style of date
-/// and of time, a weekday alone, a year, month and day in digits, or a
-/// month and year.
+/// and of time, a weekday alone, a year, month and day in digits, a month
+/// and year, or a month and day.
 fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let date_style = named(options, "dateStyle").and_then(|style| match style {
         "short" => Some(DateStyle::Short),
@@ -209,6 +217,7 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
     match ["year", "month", "day"].map(|field| named(options, field)) {
         [Some(_), Some("numeric"), Some(_)] => Some(Shape::Date(DateStyle::Digits)),
         [Some(_), Some(_), None] => Some(Shape::MonthYear),
+        [None, Some(_), Some(_)] => Some(Shape::MonthDay),
         _ => None,
     }
 }
@@ -269,6 +278,7 @@ enum Formatter {
     Time(NoCalendarFormatter<T>),
     Weekday(DateTimeFormatter<E>),
     MonthYear(DateTimeFormatter<YM>),
+    MonthDay(DateTimeFormatter<MD>),
 }
 
 /// A formatter, and the order the person writes a date in digits in.
@@ -455,6 +465,9 @@ impl Formatter {
             Shape::MonthYear => {
                 Formatter::MonthYear(DateTimeFormatter::try_new(preferences, YM::long()).ok()?)
             }
+            Shape::MonthDay => {
+                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, MD::long()).ok()?)
+            }
         })
     }
 
@@ -472,6 +485,7 @@ impl Formatter {
             Formatter::Time(formatter) => formatter.format(&time),
             Formatter::Weekday(formatter) => formatter.format(&day),
             Formatter::MonthYear(formatter) => formatter.format(&day),
+            Formatter::MonthDay(formatter) => formatter.format(&day),
         };
         Some((shown.to_string(), asked.then(|| shown.pattern().to_string())))
     }

@@ -270,7 +270,8 @@ impl ListWidget {
 
     /// The keys of the rows a drag of `part`, a row's or a cell's path as
     /// [`ListWidget::dragged_part`] gives it, takes: the selection when
-    /// its item is in it, else that item alone. Asked once, when the drag
+    /// its item is in it, else that item alone, without those that are
+    /// busy; none for a busy one. Asked once, when the drag
     /// starts, by which time the row may have moved from where it was
     /// pressed.
     pub(super) fn dragged_keys(&self, part: &[usize]) -> Option<Rc<dyn Any>> {
@@ -282,6 +283,10 @@ impl ListWidget {
         if indices.binary_search(&item).is_err() {
             indices = vec![item];
         }
+        if self.busy.contains(&item) {
+            return None;
+        }
+        indices.retain(|item| !self.busy.contains(item));
         self.source.keys_of(snapshot, &indices)
     }
 

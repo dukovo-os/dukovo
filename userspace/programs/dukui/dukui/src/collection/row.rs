@@ -7,6 +7,9 @@
 //! heading with its count and whether it is folded. A tree's item is read
 //! as a tree item, with its level and whether it is expanded.
 //!
+//! It draws the row of an item that stands apart fainter, with a chip over
+//! its end that says what is being done to one that is busy (`busy.rs`).
+//!
 //! It leaves room at the start of a row for its check box, which the list
 //! draws (`checks.rs`), and draws the arrow of a header whose section a
 //! press on the rest of it selects, with a line to the end of the row.
@@ -25,7 +28,9 @@ use crate::widget::{
 };
 use crate::window_tree::env::Direction;
 
+use super::busy::EDGE;
 use super::checks::CHECK_ROOM;
+use super::state::Apart;
 use super::tree::{narrowed, paint_arrow};
 
 /// How wide the place of a header's arrow is, at the header's start.
@@ -46,7 +51,8 @@ pub(crate) enum RowKind {
     /// and `expanded` says whether an item that is not a leaf shows its
     /// children. `activates` says whether the list activates the item,
     /// as Enter does, which the reader may then do, and `checks` whether
-    /// the row has a check box.
+    /// the row has a check box. `apart` says how the row stands apart from
+    /// the rest: the chip of a busy one is its second child.
     Item {
         role: Role,
         position: usize,
@@ -56,6 +62,7 @@ pub(crate) enum RowKind {
         expanded: Option<bool>,
         activates: bool,
         checks: bool,
+        apart: Apart,
     },
     /// A section's header: how many items the section holds, whether it is
     /// folded where it folds, and whether a press on it `selects` them.
@@ -67,6 +74,22 @@ impl RowKind {
     /// is, and not cell by cell, as a table's row is.
     pub(crate) fn reads_as_one(self) -> bool {
         !matches!(self, RowKind::Item { role: Role::Row, .. })
+    }
+
+    /// How the row stands apart from the rest.
+    fn apart(self) -> Apart {
+        match self {
+            RowKind::Item { apart, .. } => apart,
+            RowKind::Header { .. } => Apart::No,
+        }
+    }
+
+    /// The row of an item, which stands apart as `apart` says.
+    pub(crate) fn standing(mut self, stands: Apart) -> RowKind {
+        if let RowKind::Item { apart, .. } = &mut self {
+            *apart = stands;
+        }
+        self
     }
 
     /// The room left at the start of the row: for a check box, or the arrow
@@ -111,9 +134,38 @@ fn paint_heading(cx: &PaintCx<'_>, painter: &mut Painter<'_>, folded: bool) {
     }
 }
 
-/// A list's child: its one child is the row the app described.
+/// A list's child: its first child is the row the app described, and the
+/// chip of a busy one its second.
 struct RowWidget {
     kind: RowKind,
+}
+
+impl RowWidget {
+    /// Lays out the row in `room` with a chip over its end. The cells of a
+    /// table keep their places under it, and what else a row shows ends
+    /// before it.
+    fn with_chip(&self, cx: &mut LayoutCx<'_>, room: Constraints, lead: f64) -> Size {
+        let whole = cx.measure(0, narrowed(room, lead));
+        let size = room.fit(Size::new(lead + whole.width, whole.height));
+        let most = Size::new((size.width - lead - 2.0 * EDGE).max(0.0), size.height);
+        let chip = cx.measure(1, Constraints::loose(most));
+        let start = size.width - chip.width - EDGE;
+        let row = if self.kind.reads_as_one() {
+            let left = start - EDGE - lead;
+            cx.measure(
+                0,
+                Constraints {
+                    min: Size::new(0.0, whole.height),
+                    max: Size::new(left.max(0.0), whole.height),
+                },
+            )
+        } else {
+            whole
+        };
+        cx.place(0, Point::new(lead, 0.0), row);
+        cx.place(1, Point::new(start, ((size.height - chip.height) / 2.0).round()), chip);
+        size
+    }
 }
 
 impl AnyWidget for RowWidget {
@@ -136,6 +188,9 @@ impl AnyWidget for RowWidget {
             return room.min;
         }
         let lead = self.kind.lead();
+        if cx.len() > 1 {
+            return self.with_chip(cx, room, lead);
+        }
         if lead == 0.0 {
             let size = cx.measure(0, room);
             cx.place(0, Point::new(0.0, 0.0), size);
@@ -155,7 +210,15 @@ impl AnyWidget for RowWidget {
         if let RowKind::Header { folded: Some(folded), selects: true, .. } = self.kind {
             paint_heading(cx, painter, folded);
         }
-        cx.paint_children(painter);
+        let apart = self.kind.apart();
+        if apart == Apart::No || cx.len() == 0 {
+            cx.paint_children(painter);
+            return;
+        }
+        painter.opacity(apart.opacity(), |painter| cx.paint_child(0, painter));
+        if cx.len() > 1 {
+            cx.paint_child(1, painter);
+        }
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -165,7 +228,15 @@ impl AnyWidget for RowWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         match self.kind {
             RowKind::Item {
-                role, position, count, selected, level, expanded, activates, ..
+                role,
+                position,
+                count,
+                selected,
+                level,
+                expanded,
+                activates,
+                apart,
+                ..
             } => {
                 node.set_role(role);
                 node.set_row();
@@ -178,6 +249,9 @@ impl AnyWidget for RowWidget {
                 }
                 if selected {
                     node.set_state(State::Selected);
+                }
+                if apart == Apart::Busy {
+                    node.set_state(State::Busy);
                 }
                 if let Some(level) = level {
                     node.set_level(level);

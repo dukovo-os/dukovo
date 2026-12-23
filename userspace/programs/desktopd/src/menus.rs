@@ -12,13 +12,13 @@
 
 use dukui::{Text, t};
 use settings_file::desktop::Desktop;
+use uninstall::bundle_of;
 use window_protocols::shell::How;
 
 use crate::apps::{App, Apps};
 use crate::preferences::{Part, Pins};
 use crate::session::Ask;
 use crate::taskbar::Button;
-use crate::uninstall::bundle_of;
 
 /// The icon of a line for which an administrator is asked.
 const SHIELD: &str = "shield";

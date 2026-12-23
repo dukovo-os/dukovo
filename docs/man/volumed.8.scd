@@ -165,7 +165,11 @@ volumed: cannot mount /volumes/sdc again for ann: Device or resource busy; left 
 ```
 
 A drive stays its owner's until it is ejected or taken out, though another
-person takes the screen. volumed gives nobody a disk inside the machine, a
+person takes the screen. An administrator can make a drive everyone's, in
+its properties in Atlas: the drive's number, which *blkid*(8) shows as its
+UUID, is then in *drives.everyone* of _/system/settings/files.json_, and
+volumed mounts it with *owner=everyone* whoever plugs it in, so that every
+account reads and writes it. volumed gives nobody a disk inside the machine, a
 drive of a machine without a graphical sign-in, or a drive whose filesystem
 keeps owners itself, as Btrfs and ext4 do. A service in a view of its own
 acts for root without passing the modes of files (*service.toml*(5)), so it
@@ -187,5 +191,5 @@ service, volumed does not exit.
 
 # SEE ALSO
 
-*eject*(1), *mount*(8), *remount*(8), *unlock*(8), *sessiond*(8), *spark*(8),
-*findmnt*(8), *blkid*(8), *rdisk*(8), *radix-files*(7), *systools*(1)
+*eject*(1), *label*(1), *mount*(8), *remount*(8), *unlock*(8), *sessiond*(8),
+*spark*(8), *findmnt*(8), *blkid*(8), *rdisk*(8), *radix-files*(7), *systools*(1)

@@ -60,6 +60,7 @@ use dukui_platform::{
 };
 
 use super::palette::layer;
+use super::title_bar::TITLE;
 use super::windows::nanos;
 use super::{Common, WindowHost};
 use crate::access;
@@ -81,8 +82,9 @@ use crate::widget::{
 use crate::window_tree::{Damaged, Declared, NodeRef, WindowTree, popover_surface};
 
 /// The index of the first surface layer among the root stack's children:
-/// after the app's view and the dock's slot (`layer::framed`).
-pub(super) const FIRST: usize = 3;
+/// after the app's view, the dock, the notice and the title bar's content
+/// (`layer::framed`).
+pub(super) const FIRST: usize = super::title_bar::TITLE + 1;
 
 /// How long after its first frame a window that comes up in front has been
 /// given the keyboard.
@@ -504,8 +506,13 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         let screen = app.platform.screen();
         let count = self.surfaces.layers.len();
-        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), count > 0);
+        let bar = self.shared_bar();
+        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), bar);
         let mut view = self.fill_all(app, &framed, &mut Vec::new(), fresh);
+        if let Some(title) = self.title_node(&view) {
+            let title = self.fill_all(app, &title, &mut vec![TITLE], fresh);
+            layer::put(&mut view, TITLE, title);
+        }
         for index in 0..count {
             let node = match self.surfaces.get_mut(index) {
                 Some(layer) => {
@@ -515,7 +522,7 @@ impl WindowHost {
                 None => Element::<()>::empty().node,
             };
             let filled = self.fill_all(app, &node, &mut vec![FIRST + index], fresh);
-            Rc::make_mut(&mut view).children.push(filled);
+            layer::put(&mut view, FIRST + index, filled);
         }
         view
     }
@@ -1659,7 +1666,7 @@ fn points_of(size: Size, text_size: f64) -> Points {
 }
 
 /// `rect` in logical pixels as an area of points at `text_size`.
-fn area_of(rect: Rect, text_size: f64) -> Area {
+pub(super) fn area_of(rect: Rect, text_size: f64) -> Area {
     Area {
         x: rounded(rect.origin.x * text_size),
         y: rounded(rect.origin.y * text_size),

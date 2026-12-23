@@ -141,36 +141,70 @@ pub fn next(name: &str, folder: bool) -> String {
 #[must_use]
 pub fn next_within(name: &str, folder: bool, max: usize) -> String {
     let (stem, ending) = if folder { (name, "") } else { stem_and_ending(name) };
-    let numbered = stem.strip_suffix(')').and_then(|rest| {
+    let (stem, number) = numbered(stem);
+    fitted(stem, &format!(" ({})", number.saturating_add(1)), ending, max)
+}
+
+/// The stem before the number that [`next`] gave it, and that number: 1
+/// where it has none.
+fn numbered(stem: &str) -> (&str, u32) {
+    let parted = stem.strip_suffix(')').and_then(|rest| {
         let (before, number) = rest.rsplit_once(" (")?;
         let plain = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
         let number: u32 = number.parse().ok().filter(|_| plain)?;
         (number >= 2 && !before.is_empty()).then_some((before, number))
     });
-    let (stem, number) = numbered.unwrap_or((stem, 1));
-    fitted(stem, &format!(" ({})", number.saturating_add(1)), ending, max)
+    parted.unwrap_or((stem, 1))
 }
 
-/// What a file is called while it is not yet whole: `.report.txt.part-k3f9`,
-/// with four letters or digits of `random`.
+/// What a file is called while another gets its name, where two change
+/// theirs with each other: `report (k3f9).txt`, with four letters or digits
+/// of `random`. A person finds it if the power is cut right then.
 #[must_use]
-pub fn part(name: &str, random: u32) -> String {
+pub fn aside(name: &str, random: u32) -> String {
+    let (stem, ending) = stem_and_ending(name);
+    fitted(stem, &format!(" ({})", letters(random)), ending, NAME_MAX)
+}
+
+/// What a file is called while it is not yet whole:
+/// `.report.txt.part-k3f9ab7c2m`, with six letters or digits of the job's
+/// `mark` and four of `random`.
+#[must_use]
+pub fn part(name: &str, mark: u32, random: u32) -> String {
+    let letters = marked(mark) + &letters(random);
+    fitted(&format!(".{name}"), &format!("{PART}{letters}"), "", NAME_MAX)
+}
+
+fn marked(mark: u32) -> String {
+    letters(mark) + &letters(mark >> 20)[..2]
+}
+
+fn letters(random: u32) -> String {
     const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-    let mut end = PART.to_owned();
-    for at in 0..4 {
-        end.push(char::from(LETTERS[(random >> (5 * at)) as usize % LETTERS.len()]));
-    }
-    fitted(&format!(".{name}"), &end, "", NAME_MAX)
+    let letter = |at| char::from(LETTERS[(random >> (5 * at)) as usize % LETTERS.len()]);
+    (0..4).map(letter).collect()
+}
+
+/// The letters at the end of a name that [`part`] gives.
+fn part_letters(name: &str) -> Option<&str> {
+    let (before, letters) = name.rsplit_once(PART)?;
+    let is_part = before.len() > 1
+        && before.starts_with('.')
+        && letters.len() == 10
+        && letters.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    is_part.then_some(letters)
 }
 
 /// Whether `name` is one that [`part`] gives.
 #[must_use]
 pub fn is_part(name: &str) -> bool {
-    let Some((before, letters)) = name.rsplit_once(PART) else { return false };
-    before.len() > 1
-        && before.starts_with('.')
-        && letters.len() == 4
-        && letters.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    part_letters(name).is_some()
+}
+
+/// Whether [`part`] gave `name` to a job with this `mark`.
+#[must_use]
+pub fn is_part_of(name: &str, mark: u32) -> bool {
+    part_letters(name).is_some_and(|letters| letters.starts_with(&marked(mark)))
 }
 
 /// `stem`, `middle` and `ending` as one name of at most [`NAME_MAX`]
@@ -184,7 +218,9 @@ fn fitted(stem: &str, middle: &str, ending: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAME_MAX, Names, Refused, is_part, next, part, stem_and_ending};
+    use super::{
+        NAME_MAX, Names, Refused, aside, is_part, is_part_of, next, part, stem_and_ending,
+    };
 
     #[test]
     fn a_name_is_parted_before_its_ending() {
@@ -222,7 +258,7 @@ mod tests {
         let long = format!("{}.txt", "é".repeat(125));
         let numbered = next(&long, false);
         assert!(numbered.len() <= NAME_MAX && numbered.ends_with("é (2).txt"), "{numbered}");
-        let part = part(&"€".repeat(85), 7);
+        let part = part(&"€".repeat(85), 7, 7);
         assert!(part.len() <= NAME_MAX && is_part(&part), "{part}");
         let all_ending = format!("a.{}", "b".repeat(253));
         assert!(next(&all_ending, false).len() <= NAME_MAX);
@@ -230,12 +266,31 @@ mod tests {
 
     #[test]
     fn a_part_is_told_from_other_names() {
-        assert!(is_part(&part("a", 0)));
-        assert_ne!(part("a", 1), part("a", 2));
-        for other in ["a", ".a.part-", ".a.part-ABCD", "a.part-abcd", "..part-abcde", ".part-abcd"]
-        {
+        assert_eq!(part("a", 0, 0), ".a.part-aaaaaaaaaa");
+        assert!(is_part(&part("a", 0, 0)));
+        assert_ne!(part("a", 0, 1), part("a", 0, 2));
+        for other in [
+            "a",
+            ".a.part-",
+            ".a.part-abcd",
+            ".a.part-ABCDabcdab",
+            "a.part-abcdabcdab",
+            ".part-abcdabcdab",
+        ] {
             assert!(!is_part(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_part_is_one_jobs() {
+        for mark in [0, 1, 1 << 19, 1 << 20, 1 << 29] {
+            let name = part("a.txt", mark, 9);
+            assert!(is_part_of(&name, mark), "{name}");
+            assert!(!is_part_of(&name, mark ^ 1 << 25), "{name}");
+            assert!(!is_part_of(&name, mark ^ 1 << 3), "{name}");
+        }
+        assert!(!is_part_of(".a.part-aaaa", 0));
+        assert_eq!(aside("a.txt", 0), "a (aaaa).txt");
     }
 
     #[test]

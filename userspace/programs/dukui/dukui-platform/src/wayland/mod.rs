@@ -87,9 +87,9 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::shell::{PanelPlace, ShellRequest};
 use crate::{
-    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
-    Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
-    TextInputState, Why, WindowColor, WindowId, WindowOptions,
+    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
+    Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
+    Shortcut, Size, Spots, Subpixel, TextInputState, Why, WindowColor, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -760,6 +760,18 @@ impl Platform for Wayland {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.ask(|link| link.told.hint(window, hints))
+    }
+
+    fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.share_bar(window, share))
+    }
+
+    fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.draw_over_frame(window, over))
+    }
+
+    fn act_on_frame(&mut self, window: WindowId, act: FrameAct) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.act_on_frame(window, act))
     }
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {

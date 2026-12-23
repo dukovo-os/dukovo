@@ -994,7 +994,7 @@ impl WindowHost {
     /// opened before the look came, takes its first size anew.
     pub(super) fn size_again<P: Platform>(&mut self, app: &mut Common<P>) {
         let text_size = self.tree.env().text_size;
-        let limits = self.sizes.limits(text_size);
+        let limits = self.limits_now();
         if limits != Limits::default()
             && let Err(error) = app.platform.set_limits(self.id, limits)
         {

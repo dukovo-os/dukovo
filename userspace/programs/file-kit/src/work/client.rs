@@ -1,0 +1,330 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What is asked of docd, and who is told the answer.
+//!
+//! A request goes into a queue that the thread of [`thread`](super::thread)
+//! empties, and leaves a [`Sink`] there for the answers. No asker waits for
+//! the thread, and the thread for no asker.
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed, Work};
+use file_work::lines;
+use file_work::said::{Clash, Entry, Group, Left, Why};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
+
+use super::thread::Thread;
+use super::{Failure, JobsNews, Step, Told};
+use crate::bell::Bell;
+
+/// What is given to who asked.
+pub(super) enum Sink {
+    Steps(UnboundedSender<Step>),
+    Said(oneshot::Sender<Result<(), Failure>>),
+    Clashes(Gathered<Clash>),
+    Left(Gathered<Left>),
+    Trash(Gathered<Trashed>),
+    Look(Vec<Entry>, oneshot::Sender<Result<Vec<Entry>, NoLook>>),
+    Jobs(Vec<Row>, UnboundedSender<JobsNews>),
+    Back(UnboundedSender<Back>),
+}
+
+/// Rows that come in groups, and where they go once all are there.
+pub(super) type Gathered<T> = (Vec<T>, oneshot::Sender<Result<Vec<T>, Failure>>);
+
+/// Why a folder was not looked into as an administrator.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NoLook {
+    Refused(Failure),
+    Why(Why),
+}
+
+/// One request, from when it is made to its last answer.
+pub(super) struct Request {
+    /// What docd is still to be asked; for what is followed, also after
+    /// it was, for the next connection.
+    pub(super) ask: Option<Ask>,
+    /// More of its items, for lines of their own.
+    pub(super) items: VecDeque<Items>,
+    pub(super) sink: Sink,
+}
+
+/// What the askers and the thread share.
+#[derive(Default)]
+pub(super) struct Queue {
+    /// The number of the next request.
+    next: u32,
+    /// What was asked since the thread looked last.
+    pub(super) new: Vec<(u32, Request)>,
+    /// The requests whose askers went away.
+    pub(super) dropped: Vec<u32>,
+    /// Whether nobody can ask any more.
+    pub(super) over: bool,
+    /// The thread's bell, once it runs.
+    bell: Option<Arc<Bell>>,
+}
+
+/// What the copies of a [`Docd`](super::Docd) share.
+pub(super) struct Client {
+    socket: PathBuf,
+    queue: Arc<Mutex<Queue>>,
+}
+
+impl Client {
+    pub(super) fn new(socket: PathBuf) -> Client {
+        Client { socket, queue: Arc::default() }
+    }
+
+    /// Asks `ask` for work, and gives its steps.
+    pub(super) fn steps(&self, ask: Ask) -> Told<Step> {
+        let (sender, answers) = unbounded_channel();
+        self.request(ask, Sink::Steps(sender));
+        // Work goes on without who asked for it, so nothing is closed.
+        Told { answers, dropped: None }
+    }
+
+    pub(super) async fn said(&self, say: Say) -> Result<(), Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.request(Ask::Say(say), Sink::Said(sender));
+        answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    pub(super) async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.request(Ask::Clashes { job }, Sink::Clashes((Vec::new(), sender)));
+        answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    pub(super) async fn left(&self, job: u64) -> Result<Vec<Left>, Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.request(Ask::Left { job }, Sink::Left((Vec::new(), sender)));
+        answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    pub(super) async fn trash(&self) -> Result<Vec<Trashed>, Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.request(Ask::Trash, Sink::Trash((Vec::new(), sender)));
+        answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    /// What is in `folder`, once an administrator agreed. Letting go of it
+    /// closes the prompt.
+    pub(super) async fn look(&self, folder: String) -> Result<Vec<Entry>, NoLook> {
+        let (sender, answer) = oneshot::channel();
+        let id = self.request(Ask::Look { folder }, Sink::Look(Vec::new(), sender));
+        let _dropped = self.dropped(id);
+        answer.await.unwrap_or(Err(NoLook::Refused(Failure::NoService)))
+    }
+
+    pub(super) fn jobs(&self) -> Told<JobsNews> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Jobs, Sink::Jobs(Vec::new(), sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
+    pub(super) fn back(&self) -> Told<Back> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Back, Sink::Back(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
+    /// Hands a request to the thread, which begins with the first one, and
+    /// gives its number.
+    fn request(&self, ask: Ask, sink: Sink) -> u32 {
+        let (ask, items) = in_lines(ask);
+        let mut queue = locked(&self.queue);
+        let id = queue.next;
+        queue.next = queue.next.wrapping_add(1);
+        queue.new.push((id, Request { ask: Some(ask), items, sink }));
+        if queue.bell.is_none() {
+            match self.start() {
+                Ok(bell) => queue.bell = Some(bell),
+                // Out of threads or descriptors: the next request tries again.
+                Err(_) => {
+                    for (_, request) in queue.new.drain(..) {
+                        request.sink.refuse(Failure::NoService);
+                    }
+                }
+            }
+        }
+        ring(&queue);
+        id
+    }
+
+    fn start(&self) -> io::Result<Arc<Bell>> {
+        let bell = Arc::new(Bell::new()?);
+        let thread = Thread::new(self.socket.clone(), Arc::clone(&self.queue), Arc::clone(&bell));
+        std::thread::Builder::new().name("docd".into()).spawn(move || thread.run())?;
+        Ok(bell)
+    }
+
+    fn dropped(&self, id: u32) -> Dropped {
+        Dropped { id, queue: Arc::clone(&self.queue) }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let mut queue = locked(&self.queue);
+        queue.over = true;
+        ring(&queue);
+    }
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").field("socket", &self.socket).finish_non_exhaustive()
+    }
+}
+
+/// Tells docd that nobody waits for a request any more, once it is let go
+/// of.
+pub(super) struct Dropped {
+    id: u32,
+    queue: Arc<Mutex<Queue>>,
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        let mut queue = locked(&self.queue);
+        queue.dropped.push(self.id);
+        ring(&queue);
+    }
+}
+
+impl std::fmt::Debug for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Dropped").field(&self.id).finish()
+    }
+}
+
+pub(super) fn locked(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
+    // No code panics while it holds the queue, and a queue is whole between
+    // any two of its changes.
+    queue.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn ring(queue: &Queue) {
+    if let Some(bell) = &queue.bell {
+        bell.ring();
+    }
+}
+
+/// `ask` with as many items as a line holds, and the rest in groups of
+/// their own.
+fn in_lines(ask: Ask) -> (Ask, VecDeque<Items>) {
+    let Ask::Do(Work { act, items, check }) = ask else { return (ask, VecDeque::new()) };
+    let size = |item: &file_work::plan::Item| {
+        // What is around the paths: their names, and the numbers of `seen`.
+        300 + item.path.len() + item.to.as_ref().map_or(0, String::len)
+    };
+    let groups = lines::grouped(items.items, size);
+    let last = groups.len().saturating_sub(1);
+    let mut items: VecDeque<Items> = groups
+        .into_iter()
+        .enumerate()
+        .map(|(at, items)| Items { items, more: at < last })
+        .collect();
+    let first = items.pop_front().unwrap_or_default();
+    (Ask::Do(Work { act, items: first, check }), items)
+}
+
+impl Sink {
+    /// Whether it is followed for as long as somebody listens, over the end
+    /// of a connection.
+    pub(super) fn is_followed(&self) -> bool {
+        matches!(self, Sink::Jobs(..) | Sink::Back(_))
+    }
+
+    /// Tells who asked that it is not done, and why.
+    pub(super) fn refuse(self, failure: Failure) {
+        // One who no longer listens has nothing to be told.
+        match self {
+            Sink::Steps(to) => drop(to.send(Step::Refused(failure))),
+            Sink::Said(to) => drop(to.send(Err(failure))),
+            Sink::Clashes((_, to)) => drop(to.send(Err(failure))),
+            Sink::Left((_, to)) => drop(to.send(Err(failure))),
+            Sink::Trash((_, to)) => drop(to.send(Err(failure))),
+            Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(failure)))),
+            Sink::Jobs(..) | Sink::Back(_) => {}
+        }
+    }
+
+    /// Tells who asked that docd ended before it answered.
+    pub(super) fn lose(self) {
+        match self {
+            Sink::Steps(to) => drop(to.send(Step::Lost)),
+            sink => sink.refuse(Failure::NoService),
+        }
+    }
+
+    /// Takes an answer. Gives itself back while more may come.
+    pub(super) fn take(self, answer: Answer) -> Option<Sink> {
+        match (self, answer) {
+            (sink, Answer::Refused(refusal)) => sink.refuse(Failure::Refused(refusal)),
+            (Sink::Steps(to), Answer::Job(job)) => {
+                let _ = to.send(Step::Job(job));
+                return Some(Sink::Steps(to));
+            }
+            (Sink::Steps(to), Answer::Ended(end)) => drop(to.send(Step::Ended(end))),
+            (Sink::Said(to), Answer::Ok) => drop(to.send(Ok(()))),
+            (Sink::Clashes(rows), Answer::Clashes(group)) => {
+                return gather(rows, group).map(Sink::Clashes);
+            }
+            (Sink::Left(rows), Answer::Left(group)) => return gather(rows, group).map(Sink::Left),
+            (Sink::Trash(rows), Answer::Trashed(group)) => {
+                return gather(rows, group).map(Sink::Trash);
+            }
+            (Sink::Look(mut rows, to), Answer::Folder(group)) => {
+                rows.extend(group.rows);
+                if group.more {
+                    return Some(Sink::Look(rows, to));
+                }
+                let _ = to.send(Ok(rows));
+            }
+            (Sink::Look(_, to), Answer::NoFolder(why)) => drop(to.send(Err(NoLook::Why(why)))),
+            (Sink::Jobs(rows, to), answer) => return Some(follow(rows, to, answer)),
+            (Sink::Back(to), Answer::Back(back)) => {
+                let _ = to.send(*back);
+                return Some(Sink::Back(to));
+            }
+            // An answer to something else, which docd has no reason to give.
+            (sink, _) => return Some(sink),
+        }
+        None
+    }
+}
+
+/// Hands on what docd says of its jobs. `rows` are the first ones, which
+/// come in groups.
+fn follow(mut rows: Vec<Row>, to: UnboundedSender<JobsNews>, answer: Answer) -> Sink {
+    let news = match answer {
+        Answer::Jobs(group) => {
+            rows.extend(group.rows);
+            (!group.more).then(|| JobsNews::All(std::mem::take(&mut rows)))
+        }
+        Answer::Row(row) => Some(JobsNews::Row(row)),
+        Answer::NoRow(job) => Some(JobsNews::Off(job)),
+        _ => None,
+    };
+    if let Some(news) = news {
+        let _ = to.send(news);
+    }
+    Sink::Jobs(rows, to)
+}
+
+/// Adds `group` to the rows so far, and gives them to who asked once all
+/// are there.
+fn gather<T>((mut rows, to): Gathered<T>, group: Group<T>) -> Option<Gathered<T>> {
+    rows.extend(group.rows);
+    if group.more {
+        return Some((rows, to));
+    }
+    let _ = to.send(Ok(rows));
+    None
+}

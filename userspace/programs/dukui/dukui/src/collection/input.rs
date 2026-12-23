@@ -281,6 +281,9 @@ impl ListWidget {
     /// Sends `.on_activate`'s command for the item `index`.
     pub(super) fn activate(&mut self, cx: &mut EventCx<'_>, index: usize) -> Handled {
         let Some(snapshot) = &self.snapshot else { return Handled::No };
+        if self.busy.contains(&index) {
+            return Handled::Yes;
+        }
         let made = self.activations.iter().find(|(item, _)| *item == index).map(|(_, act)| act);
         match made.cloned().or_else(|| self.source.activate(snapshot, index)) {
             Some(act) => {

@@ -18,9 +18,13 @@
 //! each is his alone (his number and mode 0700), and findmnt gives the
 //! owner among the options. At console 1 alice, without elevate, is
 //! refused what he wrote and a name that is not there alike, and may make
-//! no file there; sdc she still reads. She ejects the three sticks with
-//! elevate, as before; they are pulled out, and the host reads bob's file
-//! from each, with the checks of dosfstools and exfatprogs passed.
+//! no file there; sdc she still reads. Then she makes a stick with a number
+//! she knows everyone's, in files.json(5): plugged in with bob at the
+//! screen, it is not his but all may write it, as she does without elevate.
+//! label(1) calls it something else, and it comes back at the place of its
+//! new name with its file on it. She ejects the four sticks with elevate, as
+//! before; they are pulled out, and the host reads the file from each, with
+//! the checks of dosfstools and exfatprogs passed.
 //!
 //! Not checked here: a drive that stays its owner's when another person
 //! takes the screen, and one inside the machine, which stays as it is, both
@@ -53,7 +57,7 @@ const DEVICES: &[&str] = &[
 
 pub const CASE: Case = Case {
     name: "atlas-drives",
-    about: "whose a USB drive is (ADR 1223): a FAT stick in from the start is root's until bob, a Standard account, signs in at the graphical sign-in, and is mounted again as his, but one that a program has open is left as it was; a FAT, an exFAT and an NTFS stick plugged in then are his at once; he writes all four without an administrator, alice is refused what is on them and may write nothing there, eject unmounts them as before, and the host reads what he wrote",
+    about: "whose a USB drive is (ADR 1223): a FAT stick in from the start is root's until bob, a Standard account, signs in at the graphical sign-in, and is mounted again as his, but one that a program has open is left as it was; a FAT, an exFAT and an NTFS stick plugged in then are his at once; he writes all four without an administrator, alice is refused what is on them and may write nothing there; a stick whose number files.json names is everyone's, which alice writes too, and label gives it another name with her file on it; eject unmounts them as before, and the host reads what each wrote",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -80,20 +84,36 @@ struct Stick {
     name: &'static str,
     /// Its port of the hub.
     port: &'static str,
+    /// Whose volumed says it is.
+    whose: &'static str,
+    /// Who writes the file to it.
+    by: &'static str,
 }
 
 /// The sticks, in the order they are plugged in.
 const STICKS: &[Stick] = &[
-    Stick { label: "PLUGFAT", said: "FAT", kind: "fat16", name: "sdd", port: "4.1" },
-    Stick { label: "PLUGEXFAT", said: "exFAT", kind: "exfat", name: "sde", port: "4.2" },
-    Stick { label: "PLUGNTFS", said: "NTFS", kind: "ntfs", name: "sdf", port: "4.3" },
+    Stick { label: "PLUGFAT", said: "FAT", kind: "fat16", name: "sdd", port: "4.1", whose: "bob", by: "bob" },
+    Stick { label: "PLUGEXFAT", said: "exFAT", kind: "exfat", name: "sde", port: "4.2", whose: "bob", by: "bob" },
+    Stick { label: "PLUGNTFS", said: "NTFS", kind: "ntfs", name: "sdf", port: "4.3", whose: "bob", by: "bob" },
 ];
+
+/// The stick that is everyone's, by its number.
+const FAMILY: Stick = Stick {
+    label: "FAMILY",
+    said: "FAT",
+    kind: "fat16",
+    name: "sdg",
+    port: "4.4",
+    whose: "everyone here",
+    by: "alice",
+};
+
+/// The number [`FAMILY`] is made with, as mkfs.fat takes it and as blkid
+/// gives it.
+const NUMBER: (&str, &str) = ("26122301", "2612-2301");
 
 /// The size of a stick, in bytes.
 const SIZE: u64 = 32 << 20;
-
-/// What bob writes to each, as its shell line makes it.
-const TEXT: &str = "by bob\n";
 
 impl Stick {
     /// The file with its bytes.
@@ -111,6 +131,9 @@ impl Stick {
             "fat16" => {
                 let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
                 mkfs.args(["-F", "16", "-n", self.label]);
+                if self.label == FAMILY.label {
+                    mkfs.args(["-i", NUMBER.0]);
+                }
                 mkfs
             }
             "exfat" => {
@@ -127,24 +150,24 @@ impl Stick {
         host_tool(make.arg(path)).map(drop)
     }
 
-    /// Plugs it in, and waits until volumed says that it is mounted as
-    /// bob's.
+    /// Plugs it in, and waits until volumed says that it is mounted, and for
+    /// whom.
     fn plug(&self, vm: &mut Vm) -> Result<(), String> {
-        let (path, Stick { label, said, name, port, .. }) = (self.image(vm), self);
+        let (path, Stick { label, said, name, port, whose, .. }) = (self.image(vm), self);
         self.make(&path)?;
         vm.add_disk_file(label, &path)?;
         vm.monitor(&format!(
             "device_add usb-storage,drive={label},bus=xhci.0,port={port},id=stick-{label}"
         ))?;
         vm.expect(&format!(
-            "volumed: mounted the {said} filesystem of {name} at /volumes/{label}, for bob"
+            "volumed: mounted the {said} filesystem of {name} at /volumes/{label}, for {whose}"
         ))
     }
 
-    /// Pulls it out, unmounted, and has the host check it and read what bob
-    /// wrote.
+    /// Pulls it out, unmounted, and has the host check it and read what was
+    /// written to it.
     fn pull(&self, vm: &mut Vm) -> Result<(), String> {
-        let (path, Stick { label, name, .. }) = (self.image(vm), self);
+        let (path, Stick { label, name, by, .. }) = (self.image(vm), self);
         vm.monitor(&format!("device_del stick-{label}"))?;
         vm.expect(&format!("Disk: {name} is gone with its USB device"))?;
         let checker = match self.kind {
@@ -159,9 +182,9 @@ impl Stick {
         }
         let mut fcat = std::process::Command::new("fcat");
         let read = host_tool(fcat.args(["-f", self.kind, "note"]).arg(&path))?;
-        if read != TEXT.as_bytes() {
+        if read != format!("by {by}\n").as_bytes() {
             return Err(format!(
-                "{label}'s note holds {:?}, not what bob wrote",
+                "{label}'s note holds {:?}, not what {by} wrote",
                 String::from_utf8_lossy(&read)
             ));
         }
@@ -187,8 +210,9 @@ fn drives(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     }
     bob_writes(vm)?;
     alice_is_refused(vm)?;
+    everyones(vm)?;
     ejected(vm)?;
-    for stick in STICKS {
+    for stick in STICKS.iter().chain([&FAMILY]) {
         stick.pull(vm)?;
     }
     vm.press_power_button()?;
@@ -269,12 +293,44 @@ fn alice_is_refused(vm: &mut Vm) -> Result<(), String> {
     ])
 }
 
-/// Alice ejects the three sticks, an administrator's to do as before.
-fn ejected(vm: &mut Vm) -> Result<(), String> {
+/// Alice makes the stick with [`NUMBER`] everyone's. It is plugged in, and
+/// she writes it without elevate, though bob is at the screen; then it is
+/// called something else, and still has her file.
+fn everyones(vm: &mut Vm) -> Result<(), String> {
     unlock(vm)?;
-    let eject = "clear; for v in PLUGFAT PLUGEXFAT PLUGNTFS; do \
-                 elevate eject $v; echo \"ejected $v $?\"; done; \
-                 echo \"left $(ls /volumes | grep -c PLUG)\"";
+    let settings = format!(
+        "clear; echo '{{\"drives\": {{\"everyone\": [\"{}\"]}}}}' | \
+         elevate tee /system/settings/files.json > /dev/null; echo \"set $?\"",
+        NUMBER.1
+    );
+    run_within(vm, &settings, 60)?;
+    vm.expect_screen(&["set 0"])?;
+    FAMILY.plug(vm)?;
+    let write = "clear; echo \"by $(whoami)\" > /volumes/FAMILY/note; \
+                 echo \"wrote $? $(stat -c '%u %a' /volumes/FAMILY)\"; \
+                 findmnt -n -o OPTIONS /volumes/FAMILY; \
+                 elevate label FAMILY 'summer 26'; \
+                 echo \"$(cat '/volumes/SUMMER 26/note') in $(elevate label sdg)\"";
+    run_within(vm, write, 60)?;
+    vm.expect_screen(&[
+        "wrote 0 0 777",
+        "rw,owner=everyone",
+        "label: mounted the FAT filesystem of sdg at /volumes/SUMMER 26, for everyone here",
+        "by alice in SUMMER 26",
+    ])
+}
+
+/// Alice ejects the four sticks, an administrator's to do as before.
+fn ejected(vm: &mut Vm) -> Result<(), String> {
+    let eject = "clear; for v in PLUGFAT PLUGEXFAT PLUGNTFS 'SUMMER 26'; do \
+                 elevate eject \"$v\"; echo \"ejected $v $?\"; done; \
+                 echo \"left $(ls /volumes | grep -c 'PLUG\\|SUMMER')\"";
     run_within(vm, eject, 120)?;
-    vm.expect_screen(&["ejected PLUGFAT 0", "ejected PLUGEXFAT 0", "ejected PLUGNTFS 0", "left 0"])
+    vm.expect_screen(&[
+        "ejected PLUGFAT 0",
+        "ejected PLUGEXFAT 0",
+        "ejected PLUGNTFS 0",
+        "ejected SUMMER 26 0",
+        "left 0",
+    ])
 }

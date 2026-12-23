@@ -23,7 +23,7 @@ use std::time::Duration;
 use crate::Text;
 
 pub(crate) use date::DATETIME;
-pub use date::{DateStyle, Width, date, month_year, time, weekday};
+pub use date::{DateStyle, Width, date, month_day, month_year, time, weekday};
 pub(crate) use list::LIST;
 pub use list::list;
 pub(crate) use locale::{locale_of, written_in};

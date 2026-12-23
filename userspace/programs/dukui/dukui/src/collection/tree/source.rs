@@ -35,6 +35,7 @@ use super::super::moves::{Move, Place, Step};
 use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
+use super::super::state::RowLook;
 use super::branches::Branches;
 use super::children::TreeAnswer;
 use super::flatten::{self, Branch, Contents, Node, Shape, branches_at_and_below, end_of_subtree};
@@ -358,6 +359,10 @@ where
 
     fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
         self.inner.activate(&Self::held(snapshot)?.inner, index)
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        self.inner.look(owner, &Self::held(snapshot)?.inner, item)
     }
 
     fn activations(

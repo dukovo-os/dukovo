@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::lines::ROWS_BYTES;
 use crate::plan::{Moment, Step};
 
 /// What stood in a job's way. The program that shows it has the words.
@@ -66,6 +67,14 @@ pub struct Left {
     pub why: Why,
 }
 
+impl Left {
+    /// How many bytes it takes in a line, about.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        100 + self.path.len() + self.to.as_ref().map_or(0, String::len)
+    }
+}
+
 /// How far a job is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
@@ -105,8 +114,32 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// How many names [`Limits::too_large`] and [`Limits::renamed`] hold.
-    pub const SHOWN: usize = 100;
+    /// How many names [`Limits::too_large`] and [`Limits::renamed`] hold at
+    /// most.
+    const SHOWN: usize = 100;
+
+    /// Takes a file that is larger than the drive can hold.
+    pub fn add_too_large(&mut self, path: String, size: u64) {
+        self.too_large_of += 1;
+        if self.too_large.len() < Self::SHOWN && self.has_room(path.len()) {
+            self.too_large.push((path, size));
+        }
+    }
+
+    /// Takes a name that the drive refuses, and the one used instead.
+    pub fn add_renamed(&mut self, path: String, instead: String) {
+        self.renamed_of += 1;
+        if self.renamed.len() < Self::SHOWN && self.has_room(path.len() + instead.len()) {
+            self.renamed.push((path, instead));
+        }
+    }
+
+    /// Whether a name of `more` bytes still fits the line this is on.
+    fn has_room(&self, more: usize) -> bool {
+        let large = self.too_large.iter().map(|(path, _)| path.len());
+        let renamed = self.renamed.iter().map(|(path, instead)| path.len() + instead.len());
+        large.chain(renamed).sum::<usize>() + more <= ROWS_BYTES / 2
+    }
 
     /// Whether there are none.
     #[must_use]
@@ -201,6 +234,19 @@ pub enum How {
     Stopped,
 }
 
+/// Which of the copies were read back from the drive and compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Checked {
+    /// None of them.
+    #[default]
+    No,
+    /// This many files, and others were not.
+    Some(u64),
+    /// Each one.
+    All,
+}
+
 /// The last line of a job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
@@ -219,8 +265,8 @@ pub struct Ended {
     pub left: u64,
     /// What the drive could not keep.
     pub not_kept: Vec<NotKept>,
-    /// Whether each copy was read back and compared.
-    pub checked: bool,
+    /// Which copies were read back and compared.
+    pub checked: Checked,
 }
 
 /// Rows, as many as a line holds.
@@ -252,11 +298,26 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Report {
+    /// The disks it works on, by names that are the same for two jobs on
+    /// one: the first line of a job.
+    On(Vec<String>),
+    /// This item, the first such, belongs to the system or is an installed
+    /// app ([`crate::places`]): nothing was done, and this is the last line.
+    Kept(String),
     /// What it cannot do, before it starts: it waits for
     /// [`Go`](crate::plan::Word::Go) or [`Stop`](crate::plan::Word::Stop).
     Before(Limits),
     /// How far it is.
     Progress(Progress),
+    /// The folder at `path`, which was to get the next free name, is copied
+    /// to `to`. Whoever has the job go on after a power cut has the item go
+    /// there: it would get another name again.
+    Named {
+        /// The item.
+        path: String,
+        /// What its copy is called.
+        to: String,
+    },
     /// Names that were taken, once there is nothing else left to do. After
     /// the last group it waits for an [`Answer`].
     Clashes {
@@ -279,6 +340,10 @@ pub enum Report {
     Going,
     /// What it did, for the undo.
     Steps(Vec<Step>),
+    /// The steps an undo did not undo, in the order they were taken: it was
+    /// stopped before or in them, or left something of them out. A plan that
+    /// is [going on](crate::plan::Plan::going_on) undoes them.
+    Rest(Vec<Step>),
     /// What it left out.
     Left(Vec<Left>),
     /// What is in a folder it was to look into.
@@ -317,6 +382,14 @@ mod tests {
             serde_json::from_str(r#"{"rows":[[3,"replace"]],"others":"leave-out"}"#).unwrap();
         assert_eq!(answer.rows, [(3, Choice::Replace)]);
         assert_eq!((answer.others, answer.leave_same), (Choice::LeaveOut, false));
-        assert!(Limits::default().is_empty());
+        let mut limits = Limits::default();
+        assert!(limits.is_empty());
+        for at in 0..200 {
+            limits.add_renamed(format!("/{at}{}", "\u{1}".repeat(4000)), String::new());
+            limits.add_too_large(format!("/{at}"), 1);
+        }
+        assert_eq!((limits.renamed_of, limits.too_large_of), (200, 200));
+        assert_eq!(limits.too_large.len(), 100);
+        crate::lines::write(&mut Vec::new(), &Report::Before(limits)).unwrap();
     }
 }
