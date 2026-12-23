@@ -23,6 +23,10 @@ use crate::frames::Listener;
 use crate::machine;
 use crate::rows::Way;
 
+/// The folder of the apps of the measuring build, beside that of the apps as
+/// they ship.
+pub const MEASURED: &str = "measured";
+
 /// The window server's program, whose file the machine's processes are
 /// searched for.
 const WINDOW_SERVER: &str = "windowd";
@@ -81,6 +85,12 @@ pub struct Area {
     pub width: f64,
     /// Its height.
     pub height: f64,
+}
+
+/// The keys of Alt+Tab: Alt down, Tab down and up, Alt up.
+fn alt_tab() -> Result<[(u16, bool); 4], String> {
+    let events = chord("Alt+Tab")?.events();
+    events.try_into().map_err(|_| "Alt+Tab is not four keys' events".to_owned())
 }
 
 /// The desktop, and the apps open on it.
@@ -164,10 +174,37 @@ impl Stage {
     ///
     /// When it does not start, or shows no window in time.
     pub fn open(&mut self, program: Program, args: &[&str]) -> Result<u32, String> {
-        let before = self.windows(program);
         let path = self.file(program);
-        let mut command = Command::new(&path);
-        command.args(args).stdin(Stdio::null());
+        self.start(&path, program, args, &[])
+    }
+
+    /// As [`open`](Stage::open), for the app of the measuring build with `env`
+    /// set, also where the rows run the apps as they ship: only that build
+    /// reads what `env` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`](Stage::open).
+    pub fn open_measuring(
+        &mut self,
+        program: Program,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<u32, String> {
+        let path = self.programs.with_file_name(MEASURED).join(program.file);
+        self.start(&path, program, args, env)
+    }
+
+    fn start(
+        &mut self,
+        path: &Path,
+        program: Program,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<u32, String> {
+        let before = self.windows(program);
+        let mut command = Command::new(path);
+        command.args(args).envs(env.iter().copied()).stdin(Stdio::null());
         let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
         if let Some(frames) = &frames {
             command.env("DUKUI_MEASURE", frames.path());
@@ -237,6 +274,78 @@ impl Stage {
         self.driver.wait_for(PATIENCE, active).map_err(|why| why.to_string())?.ok_or_else(|| {
             format!("Alt+Tab gave the window no keyboard in {PATIENCE:?}: {}", self.standing())
         })
+    }
+
+    /// Waits for `window` to have the keyboard, which a window that opens
+    /// takes.
+    ///
+    /// # Errors
+    ///
+    /// When it does not get it in time.
+    pub fn wait_active(&mut self, window: u32) -> Result<(), String> {
+        let active = |said: &WindowsSaid| (said.active == window).then_some(());
+        self.driver.wait_for(PATIENCE, active).map_err(|why| why.to_string())?.ok_or_else(|| {
+            format!("the window got no keyboard in {PATIENCE:?}: {}", self.standing())
+        })
+    }
+
+    /// Minimizes `window` with Super+Down, as a person would, once it has the
+    /// keyboard, and waits until it has it no more.
+    ///
+    /// # Errors
+    ///
+    /// When it keeps the keyboard, or never gets it.
+    pub fn minimize(&mut self, window: u32) -> Result<(), String> {
+        self.wait_active(window)?;
+        self.press("Super+Down")?;
+        let gone = |said: &WindowsSaid| (said.active != window).then_some(());
+        self.driver
+            .wait_for(PATIENCE, gone)
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| format!("Super+Down left the window the keyboard: {}", self.standing()))
+    }
+
+    /// Holds Alt and presses Tab `times` times, which chooses the window that
+    /// far down the window server's list, until [`let_alt_go`](Stage::let_alt_go).
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn hold_alt_tab(&mut self, times: usize) -> Result<(), String> {
+        let [alt, tab, tab_up, _] = alt_tab()?;
+        self.send(|input| {
+            input.key(alt.0.into(), alt.1)?;
+            (0..times).try_for_each(|_| {
+                input.key(tab.0.into(), tab.1)?;
+                input.key(tab_up.0.into(), tab_up.1)
+            })
+        })
+    }
+
+    /// Lets Alt go, which shows the window chosen.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn let_alt_go(&mut self) -> Result<(), String> {
+        let [.., (code, down)] = alt_tab()?;
+        self.send(|input| input.key(code.into(), down))
+    }
+
+    /// The window server's first process, which started its others and
+    /// passes a signal for them on (windowd(1), SIGNALS).
+    ///
+    /// # Errors
+    ///
+    /// When it has ended.
+    pub fn desktop(&self) -> Result<u32, String> {
+        for &process in &self.window_server {
+            let parent = machine::status(process)?.parent;
+            if parent.is_none_or(|parent| !self.window_server.contains(&parent)) {
+                return Ok(process);
+            }
+        }
+        Err("no process of the window server started the others".to_owned())
     }
 
     /// How things stand on the desktop, for the message of a row that does

@@ -24,8 +24,16 @@ const MEASURED_TARGET: &str = "programs-measured";
 const PACKAGE: &str = "dukui-speed";
 
 /// The apps, in both sorts.
-const APPS: [&str; 5] =
-    ["speed-counter", "speed-notes", "speed-editor", "speed-canvas", "speed-window"];
+const APPS: [&str; 8] = [
+    "speed-busy",
+    "speed-canvas",
+    "speed-clock",
+    "speed-counter",
+    "speed-editor",
+    "speed-notes",
+    "speed-redraw",
+    "speed-window",
+];
 
 /// The folders the program finds its apps in.
 const SHIPPED: &str = "shipped";

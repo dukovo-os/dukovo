@@ -78,10 +78,13 @@ mod tests {
     }
 
     #[test]
-    fn the_counter_has_its_buttons_and_a_menu_on_the_count() {
+    fn the_counter_has_its_buttons_in_both_schemes_and_a_menu_on_the_count() {
         let mut app = TestApp::new(app("org.dukovo.speed.counter"));
-        app.expect(Role::Button, "Decrement");
-        app.expect(Role::Button, "Increment");
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            app.set_scheme(scheme);
+            app.expect(Role::Button, "Decrement");
+            app.expect(Role::Button, "Increment");
+        }
         app.expect_none(Role::Label, JAPANESE);
         opens_the_menu(&mut app);
     }

@@ -22,3 +22,15 @@ shown-row = Row { $row } of { $tab }
 shown-picture = Picture { $number }
 shown-tab = Tab
 shown-full-screen = Full Screen
+
+busy-row = Row { $number }
+busy-show = Show Progress
+    .tooltip = Show the work in a dialog
+busy-done = Done
+    .tooltip = Close the dialog
+busy-compute = Compute
+    .tooltip = Compute on the UI thread
+redraw-cool = Cool gradient
+redraw-warm = Warm gradient
+redraw-flip = Change Colors
+    .tooltip = Change every pixel of the window

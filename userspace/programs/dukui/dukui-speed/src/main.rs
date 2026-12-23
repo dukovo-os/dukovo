@@ -128,7 +128,7 @@ fn stage(way: Way) -> Result<Stage, String> {
     let itself = std::env::current_exe().map_err(|why| format!("this program's path: {why}"))?;
     let folder = itself.parent().ok_or("this program is in no folder")?;
     let tells = way != Way::Counted;
-    let apps = folder.join(if tells { "measured" } else { "shipped" });
+    let apps = folder.join(if tells { stage::MEASURED } else { "shipped" });
     Stage::new(&apps, tells)
 }
 
