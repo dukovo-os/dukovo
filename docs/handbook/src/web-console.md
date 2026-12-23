@@ -1612,10 +1612,11 @@ not as any change goes (see "Unlocking the console"):
 | **Run now** | The service has no process and is not stopping | `service NAME start` |
 | **Stop** | The service is running or starting | `service NAME stop` |
 | **Restart** | The service is running or starting | `service NAME restart` |
-| **Starts at boot** | Always, as a switch | Turning it on runs `service NAME enable`, and off `service NAME disable` |
+| **Starts at boot**, or **Started by its timer** for a service with a timer | Always, as a switch | Turning it on runs `service NAME enable`, and off `service NAME disable` |
 
 Turning **Starts at boot** on also starts the service now, and turning it off
-also stops it now, as the commands do. The page says so under the switch, and
+also stops it now, as the commands do. A service with a timer waits for its
+next time in place of starting now. The page says so under the switch, and
 a notice says what was done, **diskhealth no longer starts at boot, and is
 stopped.** While **Show commands** is on, each button has its command under
 it, which opens **Show command** when you press it (see "Showing the
