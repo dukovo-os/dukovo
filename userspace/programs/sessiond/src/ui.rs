@@ -1088,7 +1088,7 @@ impl Ui {
                 }
             }
             What::Verify { name, app, words, .. } => {
-                let mut shown = lines.to_vec();
+                let mut shown = lines.clone();
                 if self.caps_lock {
                     shown.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
                 }

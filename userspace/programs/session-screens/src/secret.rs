@@ -103,14 +103,14 @@ impl Secret {
     /// has: Windows makes each of them 11 times a number of 16 bits, so that
     /// a digit typed wrong shows at once.
     pub fn wrong_group(&self) -> Option<usize> {
-        let groups = self.bytes[..self.len].chunks_exact(RECOVERY_KEY_GROUP);
-        let is_wrong = |group: &[u8]| {
+        let (groups, _) = self.bytes[..self.len].as_chunks::<RECOVERY_KEY_GROUP>();
+        let is_wrong = |group: &[u8; RECOVERY_KEY_GROUP]| {
             let number = group.iter().fold(0u32, |number, &digit| {
                 number.wrapping_mul(10).wrapping_add(u32::from(digit.wrapping_sub(b'0')))
             });
             !number.is_multiple_of(11) || number / 11 > u32::from(u16::MAX)
         };
-        groups.into_iter().position(is_wrong).map(|at| at + 1)
+        groups.iter().position(is_wrong).map(|at| at + 1)
     }
 
     /// Its text: only UTF-8 is ever pushed.
