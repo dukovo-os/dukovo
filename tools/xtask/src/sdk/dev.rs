@@ -80,7 +80,8 @@ pub fn rust_licenses(ctx: &Ctx, ports: &ports::Ports, about: &About, folder: &Pa
     crates(about.given.iter().chain(&about.changed), folder)
 }
 
-fn ours(ctx: &Ctx, folder: &Path) -> Result<()> {
+/// Copies the project's own licenses into a package.
+pub(super) fn ours(ctx: &Ctx, folder: &Path) -> Result<()> {
     for name in OURS {
         process::copy(&ctx.root.join(name), &folder.join(FOLDER).join(name))?;
     }

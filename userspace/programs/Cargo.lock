@@ -7063,6 +7063,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-machine"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "manifest",
+ "radix-abi",
+ "sysapi",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"

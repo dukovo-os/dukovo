@@ -16,13 +16,15 @@
 //! own folders: a build of an app that cannot find a file there wants a
 //! line more in it.
 //!
-//! Beside it goes the `dev` package ([`dev`]), and the test machine's image
-//! when `out/sdk/<number>/machine/` is there. Each folder is packed into a
-//! file beside it, `rust.tar.zst`, the same bytes for the same files, and
-//! [`index`] signs the list of them.
+//! Beside it goes the `dev` package ([`dev`]). The third package is the test
+//! machine's disk ([`machine`]), which takes a whole system to make, so
+//! that `--machine` makes it alone. Each folder is packed into a file beside
+//! it, `rust.tar.zst`, the same bytes for the same files, and [`index`] signs
+//! the list of them.
 
 mod dev;
 mod index;
+pub(crate) mod machine;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -74,14 +76,15 @@ const BESIDE: [&str; 6] = [
 /// The folders of a crate that no build of an app reads.
 const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
 
-/// `./ob sdk [--index --keys DIR [--serial N] | --local FOLDER]
+/// `./ob sdk [--machine | --index --keys DIR [--serial N] | --local FOLDER]
 /// [--channel CHANNEL]`.
 ///
 /// # Errors
 ///
-/// If the ports do not build, a package cannot be written, or the index
-/// cannot be signed.
+/// If the ports or the test machine's system do not build, a package cannot
+/// be written, or the index cannot be signed.
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
+    let machine = args.flag("--machine");
     let signs = args.flag("--index");
     let local = args.value("--local")?;
     let keys = args.value("--keys")?;
@@ -89,19 +92,21 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let channel = index::channel(args.value("--channel")?.as_deref())?;
     args.finish()?;
     let usage = || Error::new("see `./ob help sdk`");
+    let plain = keys.is_none() && serial.is_none() && channel.is_none();
     match (signs, local) {
+        (false, None) if plain && machine => machine::package(ctx),
+        (false, None) if plain => packages(ctx),
+        _ if machine => Err(usage()),
         (true, None) => {
             let keys = keys.ok_or_else(usage)?;
             index::sign(ctx, Path::new(&keys), serial.as_deref(), channel)
         }
         (false, Some(folder)) if keys.is_none() && serial.is_none() => {
-            let packed = ctx.out.join("sdk").join(number()).join(make::archive_name("rust"));
-            if !packed.is_file() {
+            if !archive(ctx, "rust").is_file() {
                 packages(ctx)?;
             }
             index::local(ctx, Path::new(&folder), channel)
         }
-        (false, None) if keys.is_none() && serial.is_none() && channel.is_none() => packages(ctx),
         _ => Err(usage()),
     }
 }
@@ -110,24 +115,39 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
 fn packages(ctx: &Ctx) -> Result<()> {
     userspace::install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
-    let sdk = ctx.out.join("sdk").join(number());
+    let sdk = folder(ctx);
     rust_package(ctx, &ports, &sdk.join("rust"))?;
     dev::package(ctx, &ports, &sdk.join("dev"))?;
-    for part in index::PARTS {
-        let folder = sdk.join(part);
-        if !folder.is_dir() {
-            continue;
-        }
-        let archive = sdk.join(make::archive_name(part));
-        step(&format!("Packing {}", ctx.display(&archive)));
-        make::pack(&folder, &archive).map_err(Error::new)?;
+    for part in ["rust", "dev"] {
+        pack(ctx, part)?;
     }
     println!("\nSDK packages ready: {}", ctx.display(&sdk));
+    if !archive(ctx, machine::PART).is_file() {
+        println!("The test machine is not among them: `./ob sdk --machine` makes it.");
+    }
     Ok(())
 }
 
+/// Packs the folder of `part` into the file beside it.
+fn pack(ctx: &Ctx, part: &str) -> Result<()> {
+    let archive = archive(ctx, part);
+    step(&format!("Packing {}", ctx.display(&archive)));
+    make::pack(&folder(ctx).join(part), &archive).map_err(Error::new)?;
+    Ok(())
+}
+
+/// The folder of this tree's SDK.
+fn folder(ctx: &Ctx) -> PathBuf {
+    ctx.out.join("sdk").join(number())
+}
+
+/// The packed file of `part`.
+fn archive(ctx: &Ctx, part: &str) -> PathBuf {
+    folder(ctx).join(make::archive_name(part))
+}
+
 /// The number of the SDK of this tree: the release's first two.
-fn number() -> String {
+pub(crate) fn number() -> String {
     crate::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
 }
 

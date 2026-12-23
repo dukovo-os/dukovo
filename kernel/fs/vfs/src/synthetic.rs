@@ -486,7 +486,14 @@ pub struct Random {
     pub device: u64,
     /// Fills a buffer with random bytes.
     pub fill: fn(&mut [u8]),
+    /// Mixes what a program wrote into the generator.
+    pub mix: fn(&[u8]),
 }
+
+/// The most bytes one write to [`Random`] mixes in; the rest is for the
+/// program to write again, as at any short write. Sixteen times the
+/// longest seed a program keeps, so that one call cannot hold a CPU.
+const MIXED_MAX: usize = 4096;
 
 impl Node for Random {
     fn stat(&self) -> Stat {
@@ -508,10 +515,22 @@ impl Node for Random {
         Ok(n)
     }
 
+    /// Mixes what is written into the generator, as Linux does with any
+    /// program's writes. They need no privilege: they cannot make its
+    /// numbers easier to guess, and count for nothing.
     fn write(&self, _offset: u64, data: &dyn In) -> Result<usize> {
-        // Writes add nothing to the generator, as on Linux without
-        // privilege: they are accepted and ignored.
-        Ok(data.len())
+        let n = data.len().min(MIXED_MAX);
+        let mut chunk = [0u8; 256];
+        for at in (0..n).step_by(chunk.len()) {
+            let len = (n - at).min(chunk.len());
+            let got = data.get(at, &mut chunk[..len]);
+            if got.is_ok() {
+                (self.mix)(&chunk[..len]);
+            }
+            chunk.fill(0);
+            got?;
+        }
+        Ok(n)
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -4113,8 +4113,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     Ok(())
 }
 
-/// Builds the kernel and the programs for `cases`, and packs the catalog's
-/// bundles if one of them installs them.
+/// Builds the kernel and the programs for `cases`, packs the catalog's
+/// bundles if one of them installs them, and makes the SDK's test machine
+/// if one starts it.
 fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Result<Built> {
     // Before anything is signed or built: the fixtures of the cases that
     // update from an old release trust keys that these builds must use.
@@ -4122,6 +4123,9 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
     let built =
         Built { kernel: kernel::build(ctx, profile)?, programs: userspace::build(ctx, profile)? };
     pack_for(ctx, cases)?;
+    if cases.iter().any(|case| case.name == cases::sdk_machine::CASE.name) {
+        cases::sdk_machine::make(ctx, profile)?;
+    }
     Ok(built)
 }
 

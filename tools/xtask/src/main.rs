@@ -184,14 +184,19 @@ patches."
         }
         "sdk" => {
             "Usage: ./ob sdk
+       ./ob sdk --machine
        ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
        ./ob sdk --local <folder> [--channel stable|beta]
 
 Makes the SDK's packages, which `dukovo` builds apps with where there is no
 source tree, in out/sdk/<number>, and packs each into a .tar.zst file beside
 its folder: rust (Rust's standard library for Dukovo, the C library, the
-crates Dukovo needs changed and DukUI), dev (icons, fonts and manual pages)
-and machine, when out/sdk/<number>/machine is there.
+crates Dukovo needs changed and DukUI) and dev (icons, fonts and manual
+pages).
+
+--machine makes the third package, machine: the disk of the test machine that
+`dukovo machine` starts, an installed system of this tree that signs the
+developer in with no password. It needs qemu-img. Never use it as a release.
 
 --index signs the list of what is packed, and of the programs of dukovo in
 out/sdk/programs, into out/sdk/repository, with the keys in the folder:
