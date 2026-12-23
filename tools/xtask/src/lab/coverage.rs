@@ -63,9 +63,10 @@ const MAN: &str = "docs/man";
 
 /// Commands with a manual page that are in no image, so no lab test can run
 /// them: `dukui`, which runs on a developer's machine until Dukovo builds
-/// apps on itself, and DukUI's widget gallery. The boot tests
-/// `dukui-window` and `dukui-gallery` run them.
-const HOST_COMMANDS: [&str; 2] = ["dukui", "dukui-gallery"];
+/// apps on itself, DukUI's widget gallery, and `dukovo`, the SDK's command,
+/// which a developer installs. The boot tests `dukui-window` and
+/// `dukui-gallery` run the first two, and the crate's own tests `dukovo`.
+const HOST_COMMANDS: [&str; 3] = ["dukovo", "dukui", "dukui-gallery"];
 
 /// What an item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

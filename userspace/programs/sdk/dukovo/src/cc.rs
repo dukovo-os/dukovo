@@ -17,13 +17,13 @@ use app_build::TARGET;
 
 /// The oldest Clang that knows what the SDK's headers and libraries were
 /// built with.
-const OLDEST: u32 = 20;
+pub const OLDEST: u32 = 20;
 
 /// Names Clang goes by, the plainest first.
 const NAMES: [&str; 4] = ["clang", "clang-22", "clang-21", "clang-20"];
 
 /// The variable that names another Clang.
-const OTHER: &str = "DUKOVO_CLANG";
+pub const OTHER: &str = "DUKOVO_CLANG";
 
 /// Compiles as `arguments` say, for Dukovo.
 pub fn run(arguments: &[OsString]) -> ExitCode {
@@ -78,20 +78,7 @@ fn names_a_target(argument: &OsStr) -> bool {
 
 /// The first Clang that is new enough.
 fn find() -> Result<PathBuf, String> {
-    let other = std::env::var_os(OTHER).filter(|name| !name.is_empty());
-    let names: Vec<PathBuf> = match other {
-        Some(name) => vec![name.into()],
-        None => NAMES.iter().map(PathBuf::from).collect(),
-    };
-    let mut old = None;
-    for name in names {
-        match version(&name) {
-            Some(version) if version >= OLDEST => return Ok(name),
-            Some(version) => old = Some(version),
-            None => {}
-        }
-    }
-    Err(match old {
+    search(std::env::var_os(OTHER), &version).map(|(name, _)| name).map_err(|old| match old {
         Some(version) => {
             format!("Clang {version} is too old, and {OLDEST} or later is needed")
         }
@@ -102,8 +89,40 @@ fn find() -> Result<PathBuf, String> {
     })
 }
 
+/// The first Clang that is new enough, with its version: the one
+/// `DUKOVO_CLANG` names as `other`, or else one by its usual names.
+/// `version` gives the version of the Clang of a name.
+///
+/// # Errors
+///
+/// The version of a Clang that is too old, if there is one.
+pub fn search(
+    other: Option<OsString>,
+    version: &dyn Fn(&Path) -> Option<u32>,
+) -> Result<(PathBuf, u32), Option<u32>> {
+    let names: Vec<PathBuf> = match other.filter(|name| !name.is_empty()) {
+        Some(name) => vec![name.into()],
+        None => NAMES.iter().map(PathBuf::from).collect(),
+    };
+    let mut old = None;
+    for name in names {
+        match version(&name) {
+            Some(version) if version >= OLDEST => return Ok((name, version)),
+            Some(version) => old = Some(version),
+            None => {}
+        }
+    }
+    Err(old)
+}
+
 /// The first number of the version of the Clang `name`.
 fn version(name: &Path) -> Option<u32> {
     let said = Command::new(name).arg("-dumpversion").output().ok()?;
-    String::from_utf8_lossy(&said.stdout).trim().split('.').next()?.parse().ok()
+    major(&String::from_utf8_lossy(&said.stdout))
+}
+
+/// The first number of what `clang -dumpversion` writes.
+#[must_use]
+pub fn major(version: &str) -> Option<u32> {
+    version.trim().split('.').next()?.parse().ok()
 }

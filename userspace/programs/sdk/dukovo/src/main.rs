@@ -15,16 +15,22 @@
 //! [`app_build::toolchain::compiler_name`] ([`cc`]).
 #![forbid(unsafe_code)]
 
+mod advice;
 mod cc;
 mod check;
 mod cli;
 mod commands;
+mod completions;
+mod doctor;
 mod home;
 mod key;
 mod machine;
 mod pack;
+mod outside;
 mod packages;
+mod permissions;
 mod say;
+mod words;
 mod work;
 
 use std::path::PathBuf;
@@ -54,7 +60,7 @@ pub struct Env {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().collect();
-    let started_as = arguments.first().map(PathBuf::from).unwrap_or_default();
+    let started_as = arguments.first().map_or_default(PathBuf::from);
     if started_as.file_name().is_some_and(|name| *name == *compiler_name()) {
         return cc::run(&arguments[1..]);
     }
@@ -115,7 +121,7 @@ fn typed(line: &[String]) -> Result<(), Failed> {
         _ => None,
     };
     let Some(run) = run else {
-        say.lines(&commands::help(&say, &path));
+        say.lines(&commands::help(say, &path));
         return Ok(());
     };
     let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;

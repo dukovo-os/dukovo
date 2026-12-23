@@ -1,0 +1,293 @@
+dukovo(1) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+dukovo - write, run, test and pack an app for Dukovo
+
+# SYNOPSIS
+
+*dukovo* _command_ [_word_] [_options_] [_operands_]++
+*dukovo* _command_ *--help*++
+*dukovo*
+
+# DESCRIPTION
+
+*dukovo* is Dukovo's SDK in one command. It writes an app's project, builds
+it for Dukovo, runs it on a Dukovo, tests, checks and packs it, on Linux,
+macOS, Windows and Dukovo. It is not part of the image: a developer installs
+it. Besides Rust it needs an SDK, which it fetches when a command first
+needs one, after saying how large it is and where it goes, and asking once.
+
+An app is a Cargo package with a _bundle.toml_ beside its _Cargo.toml_
+(*bundle.toml*(5)). A command that works on an app takes the one of the
+folder it is typed in, or of the nearest folder above, and in a workspace
+with several apps the one *--package* names.
+
+*dukovo* alone lists the commands by step, and in an app's folder says the
+app's name, version and SDK.
+
+# COMMANDS
+
+*new* _name_ [*--kind* _kind_] [*--from* _sample_] [*--editor* _editor_] [*--github*] [*--id* _id_] [*--sdk* _number_]
+	Writes a project that builds, runs and passes its test, in the new
+	folder _name_. _kind_ is *app* (a window, the default), *command* (a
+	program for the terminal), *service* (a network service) or *files*
+	(fonts, pictures and other files, with no program). *--from* copies a
+	sample instead: *counter*, *notes*, *tasks*, *preferences*, *clock*,
+	*pictures*, *wordcount* or *hello-http*. *--editor* adds tasks to run
+	and test the app for *code* or *zed*, *--github* the files with which
+	GitHub tests and packs it. The app's ID is _org.example.name_ unless
+	*--id* gives one. *--sdk* picks another SDK than the one of this
+	release of *dukovo*.
+
+*init*
+	Makes an app of the project in this folder: writes _bundle.toml_ and
+	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
+	changes no file without a yes.
+
+*run* [_file_.dkv] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_] [*--* _words_]
+	Builds the app and runs it on the test machine, or on the one *--on*
+	names, and prints its log until Ctrl+C. *--here* runs it on this
+	computer, which is what a Dukovo does by itself. *--fresh* begins with
+	no data, *--open* hands it _file_ as Atlas would, and the words after
+	*--* go to the program. With _file_.dkv, it runs a package somebody
+	made.
+
+*test* [*--on* _machine_]
+	Runs the app's tests; those that need a Dukovo on the test machine, or
+	on the one *--on* names.
+
+*check* [*--fix*] [*--sarif* _file_]
+	Looks for what a compiler cannot see, such as a permission the code
+	uses and _bundle.toml_ does not ask for, or a word the app shows that
+	no Fluent file holds. *--fix* corrects what has one right answer.
+	*--sarif* writes the findings as SARIF, which code hosts show beside
+	the code.
+
+*words*
+	Says for each language of the app how many of the messages of
+	_i18n/en-US_ it has, which are missing, and which have an argument too
+	many or too few.
+
+*words add* _language_
+	Writes the Fluent files of _language_, a BCP 47 tag such as *de* or
+	*pt-BR*, one for each English file. Each message stands as a comment
+	with its English above a place for the translation:
+
+	```
+	#     Delete { $name }?
+	# delete-question =
+	```
+
+	The translator writes it after the *=* and removes the *#* and one
+	space from each line. A message without a translation is shown in
+	English. What a file holds already stays, and only what is missing is
+	added.
+
+*permissions*
+	Lists what _bundle.toml_ asks for, each with what people read for it
+	and the app's reason. After runs, it also lists what the app was
+	refused and did not ask for, with the line of the code that tried, and
+	what it asks for and has not used in its last five runs.
+
+*permissions add* _name_ [*--why* _words_]
+	Writes the permission _name_ into _bundle.toml_ with the reason people
+	will read, and keeps the file's comments and order. Without *--why* it
+	asks for the reason, and fails when no terminal is there to type it in.
+	A permission that takes more than a reason, such as
+	*network.listen*'s ports, is written as a table, and *dukovo* says
+	how:
+
+	```
+	"network.listen" = { why = "Lets your phone send a note.", ports = [8080] }
+	```
+
+*permissions remove* _name_
+	Takes the permission _name_ out of _bundle.toml_.
+
+*pack* [*--out* _file_]
+	Builds the app for release and writes the signed _.dkv_, the same
+	bytes on every system.
+
+*key*
+	Shows the developer key, which signs what you pack: its public half,
+	when it was made and whether there is a copy.
+
+*key copy* _file_
+	Writes a copy of the key to _file_, protected by a password. Without
+	the key nobody who has your app gets its updates.
+
+*key use* _file_
+	Takes over the key of _file_, such as a copy from another computer.
+
+*machine list*
+	Lists the test machines and the Dukovo computers kept by name.
+
+*machine add* _user_*@*_host_ [_name_]
+	Keeps a Dukovo computer by a name, over SSH as you use it, and lets it
+	run your apps from their folders.
+
+*machine start* [*--headless*] [*--memory* _mb_] [*--cpus* _n_] [*--name* _name_]
+	Starts a test machine. *--headless* shows no window.
+
+*machine stop*
+	Stops a test machine.
+
+*machine reset*
+	Puts a test machine back as it was made.
+
+*machine screen* [*--png* _file_]
+	Takes a picture of a test machine's screen.
+
+*machine shell*
+	Opens a shell on a machine.
+
+*machine remove* _name_
+	Forgets a machine.
+
+*sdk list*
+	Lists the SDKs here and those there are to fetch.
+
+*sdk install* [_number_]
+	Fetches an SDK.
+
+*sdk use* _number_|*beta*
+	Sets the SDK of the app at hand, or of the apps *new* writes.
+
+*sdk remove* _number_|*--all*
+	Removes an SDK, or everything *dukovo* made, and says how much room that
+	gives. Projects and the developer key stay.
+
+*sdk update*
+	Brings a newer *dukovo* where this one is a file that was downloaded.
+
+*doctor* [*--fix*]
+	Lists what this computer needs: Rust, the SDK, QEMU 9 or later with
+	its UEFI firmware, the processor's virtualization, room on the disk, a
+	C compiler for C code inside an app (Clang 20 or later), the developer
+	key and the app at hand. Each line that is not good ends with what to
+	type on this system. *--fix* runs those commands one by one, asking
+	before each; what takes a person, such as turning on Windows' hypervisor
+	as an administrator, it says. With nothing to do the report is a line
+	each for the computer, the key and the app. With *--json* each row is
+	an object.
+
+*completions* _shell_
+	Prints the script with which _shell_ completes the commands and
+	options: *bash*, *zsh*, *fish*, *powershell* or *nukesh*.
+
+*build* [*--release*]
+	Builds the app for Dukovo and prints where its program is. *run* and
+	*pack* do this by themselves. *--release* builds what *pack* packs.
+
+# OPTIONS
+
+Every command takes these, before or after its words. *--* ends them.
+
+*-p*, *--package* _name_
+	The app, in a workspace that has several.
+
+*-y*, *--yes*
+	Ask nothing, and take what would have been asked as agreed.
+
+*--json*
+	Write each line of news as an object of JSON on standard output, with
+	what happened as *kind*.
+
+*--quiet*
+	Write errors only.
+
+*-h*, *--help*
+	Say what the command does and takes.
+
+# ENVIRONMENT
+
+*DUKOVO_HOME*
+	One folder for everything *dukovo* keeps, on every system.
+
+*DUKOVO_SDK_MIRROR*
+	Where SDKs are fetched from instead of the releases of
+	_dukovo-os/sdk_, for a company or a school.
+
+*DUKOVO_CLANG*
+	The Clang that compiles C code inside an app.
+
+*NO_COLOR*
+	When set, nothing is shown in color.
+
+*CI*
+	When set and no terminal is there to answer, what would be asked is
+	taken as agreed, as with *--yes*.
+
+*CARGO_TARGET_DIR*
+	Cargo's target folder, where a run leaves what *permissions* reads.
+
+*XDG_DATA_HOME*, *XDG_CONFIG_HOME*
+	Move *dukovo*'s folders on Linux and Dukovo.
+
+# FILES
+
+_bundle.toml_
+	What the developer says about the app (*bundle.toml*(5)).
+
+_target/dukovo/_
+	What a build and the runs leave: _advice.json_, which says what the
+	app was refused and which permissions its last runs used.
+
+_~/.local/share/dukovo_
+	SDKs, toolchains and test machines on Linux and Dukovo;
+	_~/Library/Application Support/dukovo_ on macOS,
+	_%LOCALAPPDATA%\\dukovo_ on Windows.
+
+_~/.config/dukovo_
+	The developer key and the choices; _%APPDATA%\\dukovo_ on Windows.
+
+The completion scripts go where each shell reads them, for example:
+
+```
+dukovo completions bash > ~/.local/share/bash-completion/completions/dukovo
+dukovo completions zsh > ~/.zfunc/_dukovo
+dukovo completions fish > ~/.config/fish/completions/dukovo.fish
+dukovo completions powershell >> $PROFILE
+dukovo completions nukesh > ~/.local/share/nukesh/completions/dukovo
+```
+
+For zsh, _~/.zfunc_ is named in *fpath* before *compinit* runs.
+
+# EXIT STATUS
+
+0
+	The work was done, or the help was shown.
+
+1
+	The work failed. The message says why, and on the line below it what
+	to do.
+
+2
+	The command line is wrong: an unknown command or option, or a missing
+	or extra word.
+
+# EXAMPLES
+
+A first app:
+
+```
+dukovo new notes
+cd notes
+dukovo run
+```
+
+A permission and a second language:
+
+```
+dukovo permissions add network.outbound --why "Syncs your notes."
+dukovo words add de
+```
+
+# SEE ALSO
+
+*bundle*(1), *bundle.toml*(5), *dukui*(7), *dukovo-sdk*(7),
+*manifest.json*(5), *nukesh*(1)

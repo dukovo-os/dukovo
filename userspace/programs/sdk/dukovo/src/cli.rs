@@ -173,7 +173,35 @@ pub fn read(
             given.operands.push(word.clone());
         }
     }
+    if let Some(command) = path.last()
+        && command.operands.is_empty()
+        && let Some(word) = given.operands.first()
+    {
+        return Err(no_operand(&path, command, word));
+    }
     Ok((path, given))
+}
+
+/// Why `word` cannot follow the command `path`, which takes no operand: a
+/// word of its own that is misspelled, or one too many.
+fn no_operand(path: &[&'static Command], command: &Command, word: &str) -> Wrong {
+    let line = typed(path);
+    let mut error = if command.words.is_empty() {
+        Error::new(format!("`{word}` is one word too many"))
+    } else {
+        Error::new(format!("there is no command `{line} {word}`"))
+    };
+    let near = nearest(word, command.words.iter().map(|word| word.name));
+    error.hint = Some(match near {
+        Some(near) => format!("Is it `{line} {near}`?"),
+        None => format!("`{line} --help` says what it takes."),
+    });
+    Wrong(error)
+}
+
+/// The command `path` as it is typed.
+fn typed(path: &[&'static Command]) -> String {
+    path.iter().fold("dukovo".to_string(), |line, command| format!("{line} {}", command.name))
 }
 
 /// The option `word` is: `-p` is short for `--package`, `-y` for `--yes`
@@ -202,8 +230,7 @@ fn wrong(message: String) -> Wrong {
 }
 
 fn unknown_option(path: &[&'static Command], word: &str) -> Wrong {
-    let names: Vec<&str> = path.iter().map(|command| command.name).collect();
-    let command = ["dukovo"].iter().chain(&names).copied().collect::<Vec<_>>().join(" ");
+    let command = typed(path);
     Wrong(
         Error::new(format!("`{command}` has no option {word}"))
             .hint(format!("`{command} --help` lists what it takes.")),
@@ -312,6 +339,18 @@ mod tests {
         let why = |text: &str| read(TABLE, &line(text)).err().unwrap().0.message;
         assert_eq!(why("run --on"), "--on needs a value: --on MACHINE");
         assert_eq!(why("run --fresh=1"), "--fresh takes no value");
+    }
+
+    #[test]
+    fn a_word_no_command_takes_is_refused() {
+        for (text, message, hint) in [
+            ("machine ad", "there is no command `dukovo machine ad`", "dukovo machine add`?"),
+            ("machine xyz", "there is no command `dukovo machine xyz`", "dukovo machine --help"),
+        ] {
+            let Wrong(error) = read(TABLE, &line(text)).err().unwrap();
+            assert_eq!(error.message, message);
+            assert!(error.hint.unwrap().contains(hint), "{text}");
+        }
     }
 
     #[test]

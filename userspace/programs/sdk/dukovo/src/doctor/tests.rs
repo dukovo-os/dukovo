@@ -1,0 +1,292 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tests of `doctor` with computers that are not there.
+
+use std::io::ErrorKind;
+
+use super::checks::{self, Manager};
+use super::computer::fake::Fake;
+use super::*;
+use crate::outside::Scratch;
+use crate::say::Form;
+
+const GB: u64 = 1 << 30;
+
+fn plain() -> Say {
+    Say::new(Form::Quiet, false)
+}
+
+/// An Ubuntu with Rust and no QEMU, whose person may not use KVM.
+fn ubuntu() -> Fake {
+    let mut fake = Fake::new(System::Linux)
+        .file("/etc/os-release", "NAME=\"Ubuntu\"\nVERSION_ID=\"26.04\"\nID=ubuntu\n")
+        .file("/proc/meminfo", "MemTotal:       16000000 kB\n")
+        .program("rustup --version", "rustup 1.29.0 (28d1352db 2026-09-01)\n")
+        .program(
+            "rustup toolchain list",
+            "stable-x86_64-unknown-linux-gnu (default)\n\
+             nightly-2026-10-15-x86_64-unknown-linux-gnu\n",
+        );
+    fake.kvm = Err(ErrorKind::PermissionDenied);
+    fake
+}
+
+fn found() -> Found {
+    Found {
+        number: "1.1".into(),
+        sdk: Sdk::Here {
+            folder: "~/.local/share/dukovo/sdk/1.1".into(),
+            rust: "nightly-2026-10-15".into(),
+        },
+        free: Some(212 * GB),
+        sdk_bytes: GB + GB / 10,
+        machine_bytes: 2 * GB + 4 * GB / 10,
+        key: Some(DeveloperKey { shown: "RWS4 kT9e 2Fqa".into(), copied: None }),
+        app: Some(App {
+            folder: "~/notes".into(),
+            asks: Ok(vec!["network.outbound".into()]),
+            has_c: false,
+        }),
+    }
+}
+
+fn whole(computer: &dyn Computer, found: &Found) -> String {
+    report(plain(), computer, found, &sections(computer, found))
+}
+
+/// The row called `name`.
+fn row(computer: &dyn Computer, found: &Found, name: &str) -> Row {
+    let rows = sections(computer, found).into_iter().flat_map(|section| section.rows);
+    rows.into_iter().find(|row| row.name == name).unwrap()
+}
+
+fn shown(row: &Row) -> &str {
+    &row.fix.as_ref().unwrap().shown
+}
+
+#[test]
+fn ubuntu_without_qemu_is_told_what_to_type() {
+    assert_eq!(
+        whole(&ubuntu(), &found()),
+        "This computer  Ubuntu 26.04, 8 processors, 15 GB of memory
+
+  good     Rust              rustup 1.29, nightly-2026-10-15 beside your own
+  good     SDK 1.1           in ~/.local/share/dukovo/sdk/1.1
+  missing  QEMU              needed by `dukovo run`
+                             sudo apt install qemu-system-x86 ovmf
+  slow     Speed-up (KVM)    you may not use /dev/kvm
+                             sudo usermod -aG kvm alex, then sign in again
+  good     Room              212 GB free. The SDK uses 1.1 GB,
+                             the test machine 2.4 GB
+  not used C compiler        only for C code inside an app
+                             sudo apt install clang
+
+Your key
+  no copy  RWS4 kT9e 2Fqa    signs what you publish. Without it nobody
+                             gets your updates.
+                             dukovo key copy FILE
+
+~/notes
+  good     bundle.toml       asks for network.outbound
+
+3 things to do. `dukovo doctor --fix` does them one by one and asks."
+    );
+}
+
+#[test]
+fn with_nothing_wrong_the_report_is_three_lines() {
+    let mut fake = ubuntu()
+        .program("qemu-system-x86_64 --version", "QEMU emulator version 10.1.0 (Debian)\n")
+        .file("/usr/share/OVMF/OVMF_CODE_4M.fd", "");
+    fake.kvm = Ok(());
+    let mut found = found();
+    found.key = Some(DeveloperKey { shown: "RWS4".into(), copied: Some("December 20".into()) });
+    assert_eq!(
+        whole(&fake, &found),
+        "good  This computer, SDK 1.1 and QEMU\n\
+         good  Your key, copied on December 20\n\
+         good  ~/notes"
+    );
+    found.key = None;
+    found.app = None;
+    assert_eq!(whole(&fake, &found), "good  This computer, SDK 1.1 and QEMU");
+}
+
+#[test]
+fn each_distribution_has_its_own_package_names() {
+    for (release, qemu, rustup) in [
+        (
+            "ID=fedora\n",
+            "sudo dnf install qemu-system-x86 qemu-img edk2-ovmf",
+            "sudo dnf install rustup",
+        ),
+        ("ID=arch\n", "sudo pacman -S qemu-desktop edk2-ovmf", "sudo pacman -S rustup"),
+        (
+            "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n",
+            "sudo zypper install qemu-x86 qemu-ovmf-x86_64",
+            "sudo zypper install rustup",
+        ),
+        (
+            "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n",
+            "sudo apt install qemu-system-x86 ovmf",
+            "sudo apt install rustup",
+        ),
+    ] {
+        let fake = Fake::new(System::Linux).file("/etc/os-release", release);
+        assert_eq!(shown(&checks::qemu(&fake)), qemu);
+        assert_eq!(shown(&checks::rust(&fake, None)), rustup);
+    }
+    let unknown = Fake::new(System::Linux).file("/etc/os-release", "ID=other\n");
+    assert_eq!(Manager::of(&unknown), None);
+    assert!(checks::qemu(&unknown).fix.unwrap().run.is_none());
+}
+
+#[test]
+fn an_old_qemu_and_one_without_firmware_are_not_good() {
+    let old =
+        ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 8.2.2 (Debian)\n");
+    let row = checks::qemu(&old);
+    assert_eq!(row.state, State::Old);
+    assert_eq!(row.text, "QEMU 8.2.2, and 9 or later is needed");
+    assert_eq!(shown(&row), "sudo apt install --only-upgrade qemu-system-x86");
+    let bare = ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 9.0.0\n");
+    let row = checks::qemu(&bare);
+    assert_eq!(row.text, "QEMU 9.0.0, without its UEFI firmware");
+    assert_eq!(row.state, State::Missing);
+}
+
+#[test]
+fn a_missing_nightly_and_a_missing_sdk_are_fetched_by_command() {
+    let fake = ubuntu().program("rustup toolchain list", "stable-x86_64-unknown-linux-gnu\n");
+    let row = checks::rust(&fake, Some("nightly-2026-10-15"));
+    assert_eq!(row.state, State::Missing);
+    assert!(shown(&row).starts_with("rustup toolchain install nightly-2026-10-15 --profile"));
+    let row = checks::sdk("1.1", &Sdk::Missing);
+    assert_eq!(shown(&row), "dukovo sdk install 1.1");
+}
+
+#[test]
+fn a_mac_with_an_arm_chip_is_told_why_the_machine_is_slow() {
+    let mut mac = Fake::new(System::MacOs)
+        .program("sw_vers -productVersion", "15.2\n")
+        .program("/opt/homebrew/bin/qemu-system-x86_64 --version", "QEMU emulator version 9.2.0\n")
+        .file("/opt/homebrew/share/qemu/edk2-x86_64-code.fd", "");
+    mac.arm = true;
+    assert_eq!(checks::system_name(&mac), "macOS 15.2");
+    assert_eq!(checks::qemu(&mac).state, State::Good);
+    let row = checks::speed_up(&mac);
+    assert_eq!(
+        row.text,
+        "This Mac has an Arm chip and Dukovo runs on x86-64, so the test machine is about ten \
+         times slower. `preview` is as fast as anywhere."
+    );
+    assert_eq!((row.state, row.fix), (State::Slow, None));
+    assert_eq!(shown(&checks::rust(&mac, None)), "brew install rustup");
+    mac.arm = false;
+    assert_eq!(checks::speed_up(&mac).state, State::Slow);
+    let intel = mac.program("sysctl -n kern.hv_support", "1\n");
+    assert_eq!(checks::speed_up(&intel).state, State::Good);
+}
+
+#[test]
+fn windows_is_asked_for_its_hypervisor_platform_and_uses_winget() {
+    let windows = Fake::new(System::Windows);
+    assert_eq!(shown(&checks::qemu(&windows)), "winget install SoftwareFreedomConservancy.QEMU");
+    assert_eq!(shown(&checks::rust(&windows, None)), "winget install Rustlang.Rustup");
+    let row = checks::speed_up(&windows);
+    assert_eq!(row.state, State::Slow);
+    assert!(shown(&row).contains("HypervisorPlatform"));
+    assert_eq!(row.fix.unwrap().run, None, "it takes an administrator");
+    let on = windows.program(
+        "powershell -NoProfile -Command (Get-CimInstance Win32_OptionalFeature -Filter \
+         \"Name='HypervisorPlatform'\").InstallState",
+        "1\r\n",
+    );
+    assert_eq!(checks::speed_up(&on).state, State::Good);
+}
+
+#[test]
+fn kvm_that_is_not_there_has_no_command() {
+    let fake = Fake::new(System::Linux);
+    let row = checks::speed_up(&fake);
+    assert!(row.text.starts_with("there is no /dev/kvm"));
+    assert_eq!(row.fix, None);
+}
+
+#[test]
+fn a_c_compiler_is_missed_only_by_an_app_with_c_code() {
+    let none = ubuntu();
+    assert_eq!(checks::c_compiler(&none, false).state, State::NotUsed);
+    assert_eq!(checks::c_compiler(&none, true).state, State::Missing);
+    let old = ubuntu().program("clang -dumpversion", "18.1.3\n");
+    assert_eq!(checks::c_compiler(&old, true).state, State::Old);
+    let new = old.program("clang-21 -dumpversion", "21.0.0\n");
+    let mut with_c = found();
+    with_c.app.as_mut().unwrap().has_c = true;
+    assert_eq!(row(&new, &with_c, "C compiler").text, "Clang 21, for C code inside an app");
+}
+
+#[test]
+fn free_room_is_read_from_df_and_little_of_it_is_said() {
+    let fake = ubuntu().program(
+        "df -Pk /data",
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+         /dev/sda 2 1000000 1 3145728 25% /my disk\n",
+    );
+    // A device name with spaces does not move the column.
+    assert_eq!(checks::free_room(&fake, std::path::Path::new("/data")), Some(3 * GB));
+    let row = checks::room(Some(3 * GB), 0, 0);
+    assert_eq!(row.state, State::Low);
+    assert_eq!(row.text, "3.0 GB free. The SDK uses nothing,\nthe test machine nothing");
+    assert_eq!(checks::size(96 << 20), "96 MB");
+}
+
+#[test]
+fn dukovo_needs_no_test_machine() {
+    let dukovo = Fake::new(System::Dukovo);
+    let names: Vec<String> =
+        sections(&dukovo, &found())[0].rows.iter().map(|row| row.name.clone()).collect();
+    assert_eq!(names, ["Rust", "SDK 1.1", "Room", "C compiler"]);
+}
+
+#[test]
+fn fix_runs_each_command_it_can_and_says_which_failed() {
+    let fake = ubuntu();
+    let found = found();
+    let say = Say::new(Form::Quiet, true);
+    fix(say, &fake, &sections(&fake, &found), "/opt/dukovo").unwrap();
+    assert_eq!(
+        *fake.executed.borrow(),
+        ["sudo apt install qemu-system-x86 ovmf", "sudo usermod -aG kvm alex"],
+        "the key is copied by hand and a compiler nothing needs is left alone"
+    );
+    let sections = vec![Section {
+        heading: "This computer".into(),
+        rows: vec![checks::sdk("fails", &Sdk::Missing)],
+    }];
+    let why = fix(say, &fake, &sections, "/opt/dukovo").unwrap_err();
+    assert!(why.hint.unwrap().contains("dukovo sdk install fails"));
+    assert_eq!(fake.executed.borrow().last().unwrap(), "/opt/dukovo sdk install fails");
+}
+
+#[test]
+fn fix_runs_nothing_that_was_not_agreed_to() {
+    let fake = ubuntu();
+    let sections = sections(&fake, &found());
+    assert!(fix(plain(), &fake, &sections, "dukovo").is_err(), "nobody is there to ask");
+    assert!(fake.executed.borrow().is_empty());
+}
+
+#[test]
+fn the_app_s_c_code_and_the_sdk_s_sizes_are_found_in_folders() {
+    let folder = Scratch::new("doctor-folders");
+    folder.write("sdk/1.1/rust/a", "1234");
+    folder.write("sdk/1.1/machine/disk", "123456");
+    folder.write("app/target/x.c", "");
+    assert_eq!(measure(&folder.0.join("sdk"), "machine"), (4, 6));
+    assert!(!has_c(&folder.0.join("app")));
+    folder.write("app/src/x.c", "");
+    assert!(has_c(&folder.0.join("app")));
+    assert_eq!(there(&folder.0.join("sdk/none/deeper")), folder.0.join("sdk"));
+}
