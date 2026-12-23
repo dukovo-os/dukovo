@@ -41,6 +41,26 @@ serde_json = "1.0.140"
 # Changes `Cargo.toml`, `bundle.toml` and `rust-toolchain.toml` with their
 # comments and order kept.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
+# The SDK's packages: files compressed with zstd, read by a decoder written
+# in Rust, so that building `dukovo` takes no C compiler; and their versions.
+ruzstd = "0.9"
+# The index of the packages, a TUF repository (ADR 1240).
+sdk-index = { path = "../sdk-index" }
+semver = "1.0.28"
+serde_json = "1.0.140"
+sha2 = { version = "0.10.9", default-features = false }
+tar = { version = "0.4", default-features = false }
+# `bundle.toml` and the choices file are changed with their comments kept.
+toml_edit = "0.25"
+tuf = { path = "../../tuf" }
+
+# The room left on a disk, which the standard library does not say.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+
+[dev-dependencies]
+# Repositories to fetch from, made and signed as `ob sdk` makes them.
+sdk-index = { path = "../sdk-index", features = ["make"] }
 
 [lints]
 workspace = true

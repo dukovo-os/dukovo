@@ -69,6 +69,18 @@ impl Home {
         Some(Home { data: data.join(OURS), config: config.join(OURS) })
     }
 
+    /// Both folders in `all`, as `DUKOVO_HOME` puts them, for a test.
+    #[cfg(test)]
+    pub(crate) fn in_folder(all: &Path) -> Home {
+        Home { data: all.to_path_buf(), config: all.join("config") }
+    }
+
+    /// The folder of everything that can be fetched or made again.
+    #[must_use]
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
     /// The folder of the SDK `sdk`, with a folder for each of its packages.
     #[must_use]
     pub fn sdk(&self, sdk: &str) -> PathBuf {

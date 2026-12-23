@@ -15,11 +15,20 @@
 //! `abi/` by relative paths. [`BESIDE`] lists what they read outside their
 //! own folders: a build of an app that cannot find a file there wants a
 //! line more in it.
+//!
+//! Beside it goes the `dev` package ([`dev`]), and the test machine's image
+//! when `out/sdk/<number>/machine/` is there. Each folder is packed into a
+//! file beside it, `rust.tar.zst`, the same bytes for the same files, and
+//! [`index`] signs the list of them.
+
+mod dev;
+mod index;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use app_build::kit::{self, About, Crate};
+use sdk_index::make;
 use serde_json::Value;
 
 use crate::process::{self, step};
@@ -65,15 +74,55 @@ const BESIDE: [&str; 6] = [
 /// The folders of a crate that no build of an app reads.
 const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
 
-/// `./ob sdk`.
+/// `./ob sdk [--index --keys DIR [--serial N] | --local FOLDER]
+/// [--channel CHANNEL]`.
 ///
 /// # Errors
 ///
-/// If the ports do not build, or a package cannot be written.
+/// If the ports do not build, a package cannot be written, or the index
+/// cannot be signed.
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
+    let signs = args.flag("--index");
+    let local = args.value("--local")?;
+    let keys = args.value("--keys")?;
+    let serial = args.value("--serial")?;
+    let channel = index::channel(args.value("--channel")?.as_deref())?;
     args.finish()?;
-    let folder = rust_package(ctx)?;
-    println!("\nSDK package ready: {}", ctx.display(&folder));
+    let usage = || Error::new("see `./ob help sdk`");
+    match (signs, local) {
+        (true, None) => {
+            let keys = keys.ok_or_else(usage)?;
+            index::sign(ctx, Path::new(&keys), serial.as_deref(), channel)
+        }
+        (false, Some(folder)) if keys.is_none() && serial.is_none() => {
+            let packed = ctx.out.join("sdk").join(number()).join(make::archive_name("rust"));
+            if !packed.is_file() {
+                packages(ctx)?;
+            }
+            index::local(ctx, Path::new(&folder), channel)
+        }
+        (false, None) if keys.is_none() && serial.is_none() && channel.is_none() => packages(ctx),
+        _ => Err(usage()),
+    }
+}
+
+/// Makes the SDK's packages from the tree, and packs each folder.
+fn packages(ctx: &Ctx) -> Result<()> {
+    userspace::install_headers(ctx)?;
+    let ports = ports::build_all(ctx, &[])?;
+    let sdk = ctx.out.join("sdk").join(number());
+    rust_package(ctx, &ports, &sdk.join("rust"))?;
+    dev::package(ctx, &ports, &sdk.join("dev"))?;
+    for part in index::PARTS {
+        let folder = sdk.join(part);
+        if !folder.is_dir() {
+            continue;
+        }
+        let archive = sdk.join(make::archive_name(part));
+        step(&format!("Packing {}", ctx.display(&archive)));
+        make::pack(&folder, &archive).map_err(Error::new)?;
+    }
+    println!("\nSDK packages ready: {}", ctx.display(&sdk));
     Ok(())
 }
 
@@ -82,41 +131,33 @@ fn number() -> String {
     crate::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
 }
 
-/// Writes the package a Rust app is built with, `out/sdk/<number>/rust`,
-/// and gives its folder.
-///
-/// # Errors
-///
-/// If the ports do not build, or the package cannot be written.
-pub fn rust_package(ctx: &Ctx) -> Result<PathBuf> {
-    userspace::install_headers(ctx)?;
-    let ports = ports::build_all(ctx, &[])?;
+/// Writes the package a Rust app is built with into `folder`, which is made
+/// anew.
+fn rust_package(ctx: &Ctx, ports: &ports::Ports, folder: &Path) -> Result<()> {
     patched::ensure(ctx, &patched::PROGRAMS)?;
     let number = number();
-    let folder = ctx.out.join("sdk").join(&number).join("rust");
     step(&format!("Making the SDK {number}'s package for Rust"));
     if folder.exists() {
-        std::fs::remove_dir_all(&folder).context(|| format!("removing {}", folder.display()))?;
+        std::fs::remove_dir_all(folder).context(|| format!("removing {}", folder.display()))?;
     }
-    process::create_dir(&folder)?;
-    libraries(ctx, &ports.toolchain, &folder)?;
-    write_target(ctx, &folder)?;
-    let changed = changed_crates(&ports.toolchain, &folder)?;
-    let given = dukui(ctx, &folder)?;
+    process::create_dir(folder)?;
+    libraries(ctx, &ports.toolchain, folder)?;
+    write_target(ctx, folder)?;
+    let changed = changed_crates(&ports.toolchain, folder)?;
+    let given = dukui(ctx, folder)?;
     process::copy(&ctx.root.join(userspace::HOST_LOCK), &folder.join(kit::LOCK))?;
     let about = About { sdk: number, rust: ports::rust_channel(ctx)?, given, changed };
+    dev::rust_licenses(ctx, ports, &about, folder)?;
     let text = toml::to_string(&about).map_err(|why| Error::new(why.to_string()))?;
     let path = folder.join(kit::ABOUT);
-    std::fs::write(&path, text).context(|| format!("writing {}", path.display()))?;
-    Ok(folder)
+    std::fs::write(&path, text).context(|| format!("writing {}", path.display()))
 }
 
 /// Puts what a program is linked from in the package, and the C library's
 /// headers.
 fn libraries(ctx: &Ctx, toolchain: &ports::Toolchain, folder: &Path) -> Result<()> {
     let to = folder.join(kit::LIBRARIES);
-    let std =
-        toolchain.rust().join("lib/rustlib").join(userspace::STD_TARGET_NAME).join("lib");
+    let std = toolchain.rust().join("lib/rustlib").join(userspace::STD_TARGET_NAME).join("lib");
     image::copy_tree(&std, &to)?;
     let system = ctx.out.join("sysroot/system");
     for name in LIBRARIES {
@@ -313,9 +354,7 @@ mod tests {
                 "manifest_path": format!("/t/{name}/Cargo.toml"),
             })
         };
-        let needs = |name: &str, kind: Option<&str>| {
-            serde_json::json!({ "pkg": name, "dep_kinds": [{ "kind": kind }] })
-        };
+        let needs = |name: &str, kind: Option<&str>| serde_json::json!({ "pkg": name, "dep_kinds": [{ "kind": kind }] });
         let metadata = serde_json::json!({
             "packages": [
                 package("dukui", None), package("words", None), package("probe", None),

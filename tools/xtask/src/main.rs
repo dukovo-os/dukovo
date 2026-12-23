@@ -184,10 +184,21 @@ patches."
         }
         "sdk" => {
             "Usage: ./ob sdk
+       ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
+       ./ob sdk --local <folder> [--channel stable|beta]
 
 Makes the SDK's packages, which `dukovo` builds apps with where there is no
-source tree, in out/sdk/<number>: Rust's standard library for Dukovo, the C
-library, the crates Dukovo needs changed and DukUI."
+source tree, in out/sdk/<number>, and packs each into a .tar.zst file beside
+its folder: rust (Rust's standard library for Dukovo, the C library, the
+crates Dukovo needs changed and DukUI), dev (icons, fonts and manual pages)
+and machine, when out/sdk/<number>/machine is there.
+
+--index signs the list of what is packed, and of the programs of dukovo in
+out/sdk/programs, into out/sdk/repository, with the keys in the folder:
+root.json, signed by a person, and ROLE.key for each role whose secret is a
+file; --serial adds a YubiKey's release key. --local makes a repository in
+the folder signed with keys made for it, for trying things, and prints the
+variables that have dukovo use it."
         }
         "app" => {
             "Usage: ./ob app <folder> [--no-open] [--released]

@@ -14,6 +14,7 @@ use crate::say::{Say, Tone};
 use crate::{check, key, pack, work};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{completions, doctor, outside, permissions, words, work};
+use crate::{packages, work};
 
 /// The first line of the list.
 const TITLE: &str = "write, see, test and publish apps for Dukovo";
@@ -44,6 +45,7 @@ pub const COMMANDS: &[Command] = &[
     work::BUILD,
 ];
 pub const COMMANDS: &[Command] = &[new::NEW, init::INIT, work::BUILD];
+pub const COMMANDS: &[Command] = &[work::BUILD, packages::SDK];
 
 /// What `--help` prints for the command `path`, or the list of them all.
 #[must_use]

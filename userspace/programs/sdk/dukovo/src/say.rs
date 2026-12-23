@@ -133,6 +133,18 @@ impl Say {
         }
     }
 
+    /// Shows how far a long step is, on one line of the terminal that each
+    /// call writes over, and takes the line away when `text` is empty. A
+    /// program and a file get none of it.
+    pub fn progress(&self, text: &str) {
+        let mut error = std::io::stderr().lock();
+        if self.form == Form::Lines && error.is_terminal() {
+            // Nobody reads it when standard error is gone.
+            let _ = write!(error, "\r{text}\x1b[K");
+            let _ = error.flush();
+        }
+    }
+
     /// Why the command failed, and what to do about it.
     pub fn error(self, error: &Error) {
         if self.form == Form::Json {

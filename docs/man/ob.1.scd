@@ -228,6 +228,24 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
+*sdk* [*--index* *--keys* _folder_ [*--serial* _n_]] [*--local* _folder_] [*--channel* *stable*|*beta*]
+	Make the packages of the SDK of this tree, which *dukovo*(1) builds
+	apps with where there is no source tree (*dukovo-sdk*(7)), in
+	_out/sdk/_<number>: _rust_, _dev_ and, when its folder is there,
+	_machine_, each with a _licenses_ folder and each packed into a
+	_.tar.zst_ file beside it. The same files pack to the same bytes.
+
+	*--index* signs the index of what is packed, and of the programs of
+	*dukovo* in _out/sdk/programs/_, into _out/sdk/repository/_, a folder
+	for each release of _dukovo-os/sdk_. The keys are in _folder_:
+	_root.json_, which a person signed, and _ROLE.key_ for each role whose
+	secret half is a file; *--serial* adds the release key of that YubiKey.
+	What the folder's index lists already stays listed.
+
+	*--local* makes such a repository in _folder_, signed with keys made
+	for it, for trying things, and prints the variables that have *dukovo*
+	take it.
+
 *app* _folder_ [*--no-open*] [*--released*]
 	Build the app in _folder_, one *dukui new* wrote (a Cargo package
 	and a _bundle.toml_ with the app's ID, name and an icon of the

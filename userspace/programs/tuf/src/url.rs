@@ -7,7 +7,9 @@
 //! Location is resolved against the URL it answered.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::updater::escape_path;
 
 /// A URL: `scheme://host[:port]/path[?query]`, without its fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,14 +166,29 @@ impl Url {
         }
     }
 
+    /// The file URL of `path`, which must be absolute: none for a
+    /// relative one, or one that is not text.
+    #[must_use]
+    pub fn from_file_path(path: &Path) -> Option<Url> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let text = path.to_str()?;
+        // Windows' `C:\a` is `/C:/a` in a URL.
+        let text =
+            if cfg!(windows) { format!("/{}", text.replace('\\', "/")) } else { text.to_string() };
+        Url::parse(&format!("file://{}", escape_path(&text))).ok()
+    }
+
     /// The path of a file URL on this computer.
     #[must_use]
     pub fn to_file_path(&self) -> Option<PathBuf> {
         if self.scheme != "file" || !(self.host.is_empty() || self.host == "localhost") {
             return None;
         }
-        let bytes = decode(self.path())?;
-        Some(PathBuf::from(std::ffi::OsString::from(String::from_utf8(bytes).ok()?)))
+        let text = String::from_utf8(decode(self.path())?).ok()?;
+        let drive = cfg!(windows) && text.as_bytes().get(2) == Some(&b':');
+        Some(PathBuf::from(if drive { &text[1..] } else { &text }))
     }
 }
 
