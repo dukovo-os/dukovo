@@ -1,21 +1,20 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The nightly speed report's first rows (DukUI's design, 44.1): resizing a
-# stand-in for Mail's window, a column of rows beside a pane of wrapped
-# text and buttons, through a fixed sequence of sizes, drawn by DukUI's
-# render thread on the machine's own card. It runs at 1920 by 1080 and at
-# 3840 by 2160 at scale 2: the window is 1920 by 1080 points in both, and
-# a screen with no 3840 by 2160 mode keeps its own, so the 4K window is
-# larger than the screen and the report says so. The test reports and
-# never holds a time to a budget; the rows' budgets come with the speed
-# gate. It is meant for the office desktop and the reference laptop, and
-# is skipped where the lab has no dukui-test built for it or the machine no
-# screen. The image holds no test program (ADR 1039): `ob lab` builds
-# dukui-test and the test copies it into the lab account's home.
-# The account's windowd.json is put aside and comes back (speed.sh).
-about = "DukUI's stand-in for Mail's window, resized through a fixed sequence of sizes on the machine's own screen at 1920 by 1080 and at 3840 by 2160 at scale 2, with each step's time from configure to commit, the 99th percentile and the slowest step in the log; a report only, never a failure for being slow"
-time = "15m"
+# DukUI's speed on the machine's own screen, in the mode it shows: every
+# row by the clock, then every row by CPU time (`dukui-speed`, ADR 1050),
+# after what a reader needs to compare the numbers with another machine's:
+# the processor, the memory, the screen's mode and how fast one CPU copies
+# memory. The test reports and never holds a time to a budget; a row the
+# machine cannot run says why. It is meant for the office desktop and the
+# reference laptop, and is skipped where the lab has no dukui-speed built
+# for it or the machine no screen. The image holds no test program
+# (ADR 1039): `ob lab` builds them and the test copies them into the lab
+# account's home, to run at the console.
+about = "Every row of DukUI's speed, by the clock and by CPU time, on the machine's own screen, with the machine's processor, memory, screen mode and copy speed in the log; a report only, never a failure for being slow"
+time = "90m"
+# A row may rest a minute and more with nothing said.
+stall = "off"
 host_needs = ["scp", "ssh"]
 
 [[step]]
@@ -23,11 +22,19 @@ run = "hardware screens --json"
 expect = '"plugged":true'
 or_skip = "needs a machine with a screen plugged in"
 [[step]]
-host = "sh {here}/../services/copy-file.sh {here}/speed.sh {machine} {machine-port:22}"
-expect = "copied: speed.sh"
+run = "rm -rf dukui-speed"
 [[step]]
-host = "sh {here}/../services/copy-program.sh dukui-test {machine} {machine-port:22}"
-expect = "copied: dukui-test"
+host = "sh {here}/../services/copy-program.sh dukui-speed {machine} {machine-port:22}"
+expect = "copied: dukui-speed"
+
+# The machine the numbers are of.
+[[step]]
+run = "hardware show"
+[[step]]
+run = "hardware screens"
+[[step]]
+run = "dukui-speed/dukui-speed copy"
+expect = "copy: "
 
 [[step]]
 screen = "Name:"
@@ -39,21 +46,23 @@ screen = "Password:"
 type = "{password}\n"
 [[step]]
 serial = "authd: lab signed in on pts/"
-# The words after the command are written so that the typed line does not
-# hold what the screen is read for.
+# A row that cannot run does not end the others, so the reports are read
+# below whatever the statuses. The words after the commands are written so
+# that the typed line does not hold what the screen is read for.
 [[step]]
-type = "sh speed.sh; echo \"speed ended\"\": $?\"\n"
+type = "dukui-speed/dukui-speed desktop timed >speed.timed 2>&1; dukui-speed/dukui-speed desktop >speed.counted 2>&1; echo \"speed ended\"\": $?\"\n"
 [[step]]
-screen = "speed ended: 0"
+screen = "speed ended: "
 [[step]]
 type = "exit\n"
 [[step]]
 serial = "authd: lab signed out on pts/"
 
-# The report, as the window said it: the steps of each run and their
-# times, and the summary line of each run that finished.
 [[step]]
-run = "cat speed.report"
-expect = ["speed screen:", "speed report: done"]
+run = "cat speed.timed"
+expect = "SPEED-DONE"
 [[step]]
-run = "sh -c 'rm -f speed.sh dukui-test speed.report speed-1080.said speed-4k.said'"
+run = "cat speed.counted"
+expect = "SPEED-DONE"
+[[step]]
+run = "sh -c 'rm -rf dukui-speed speed.timed speed.counted'"
