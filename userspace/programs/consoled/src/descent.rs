@@ -27,6 +27,8 @@ const STEPS_MOST: usize = 32;
 /// What the rule reads of a process's `status`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Process {
+    /// The account it runs as.
+    user: Option<u32>,
     /// The process that started it, or took it in.
     parent: Option<u64>,
     /// The session it is of: its leader's number.
@@ -40,7 +42,9 @@ impl Process {
     fn parse(status: &str) -> Process {
         let mut process = Process::default();
         for line in status.lines() {
-            if let Some(parent) = line.strip_prefix("parent: ") {
+            if let Some(user) = line.strip_prefix("user: ") {
+                process.user = user.trim().parse().ok();
+            } else if let Some(parent) = line.strip_prefix("parent: ") {
                 process.parent = parent.trim().parse().ok();
             } else if let Some(session) = line.strip_prefix("session: ") {
                 process.session = session.trim().parse().ok();
@@ -68,6 +72,11 @@ fn numbers() -> Vec<u64> {
 /// The session process `number` is of, as _/processes_ has it.
 pub fn session_of(number: u64) -> Option<Pid> {
     Process::parse(&status(number)?).session
+}
+
+/// The account process `number` runs as, as _/processes_ has it.
+pub fn account_of(number: u64) -> Option<u32> {
+    Process::parse(&status(number)?).user
 }
 
 /// Whether the session on `terminal`, named as `pts/N`, was started
@@ -203,13 +212,18 @@ mod tests {
     }
 
     #[test]
-    fn a_status_is_read_for_its_parent_session_and_terminal() {
-        let status = "number: 77\nname: windowd\nparent: 70\ngroup: 77\nsession: 61\n\
+    fn a_status_is_read_for_its_account_parent_session_and_terminal() {
+        let status = "number: 77\nname: windowd\nuser: 1000\nparent: 70\ngroup: 77\nsession: 61\n\
                       terminal: pts/3\nterminal_group: 77\n";
         let process = Process::parse(status);
         assert_eq!(
             process,
-            Process { parent: Some(70), session: Some(61), terminal: Some("pts/3".to_owned()) }
+            Process {
+                user: Some(1000),
+                parent: Some(70),
+                session: Some(61),
+                terminal: Some("pts/3".to_owned())
+            }
         );
         assert_eq!(Process::parse("terminal: none\n").terminal, None);
         assert_eq!(Process::parse("number: 77\nterminal_session: 4\n"), Process::default());

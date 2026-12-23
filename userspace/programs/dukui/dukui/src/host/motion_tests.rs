@@ -265,15 +265,10 @@ impl Component for Moving {
     }
 }
 
-/// Has the screen show the last frame `host` built one refresh sooner than
-/// it was planned for, and the render thread tell so before the UI thread
-/// plans its next frame.
-fn show_a_refresh_sooner(host: &mut AppHost<Headless>) {
-    let window = &mut host.windows[0];
-    window.due = None;
-    let built = window.last_frame.as_ref().expect("a frame was built").1;
-    let planned = Duration::from_nanos(window.drawn_for.expect("a frame was planned"));
-    let refresh = Duration::from_nanos(window.planner.refresh());
+/// Has the screen show the last frame `host` built, at `time`, and waits
+/// until the render thread knows of it.
+fn show(host: &mut AppHost<Headless>, time: u64) {
+    let built = host.windows[0].last_frame.as_ref().expect("a frame was built").1;
     let patience = Instant::now() + Duration::from_secs(10);
     loop {
         let timeline = host.timeline();
@@ -282,7 +277,7 @@ fn show_a_refresh_sooner(host: &mut AppHost<Headless>) {
             return;
         }
         assert!(Instant::now() < patience, "the frame of {built:?} never shows");
-        host.app.platform.tick(planned - refresh);
+        host.app.platform.tick(Duration::from_nanos(time));
         host.wake_render();
         std::thread::sleep(Duration::from_micros(100));
     }
@@ -308,7 +303,11 @@ fn a_motion_is_built_once_for_a_refresh_though_its_frames_show_sooner_than_plann
     host.turn().unwrap();
     let mut shows = Vec::new();
     for _ in 0..30 {
-        show_a_refresh_sooner(&mut host);
+        // The render thread tells of it before the next frame is planned.
+        let window = &mut host.windows[0];
+        window.due = None;
+        let sooner = window.drawn_for.unwrap() - window.planner.refresh();
+        show(&mut host, sooner);
         shows.extend(built_for(&mut host));
         NOW.set(clock() + u64::try_from(host.wake_in().as_nanos()).unwrap());
         shows.extend(built_for(&mut host));

@@ -756,7 +756,7 @@ static void held_alone_or_shared(void) {
 // the process makes one writable and writes it.
 static void held_of_a_program(void) {
 	enum { KIB = 4096 };
-	int fd = open("/system/programs/systools", O_RDONLY | O_CLOEXEC);
+	int fd = open("/system/commands/systools", O_RDONLY | O_CLOEXEC);
 	CHECK(fd >= 0);
 	struct memory before = memory_of(getpid());
 	CHECK(before.program > 0);
