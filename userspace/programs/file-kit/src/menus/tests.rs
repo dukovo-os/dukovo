@@ -355,3 +355,46 @@ fn the_quick_list_has_only_what_there_is() {
     assert_eq!(go("/users/dana/downloads"), "Downloads");
     assert_eq!(go("/shared/x"), "x");
 }
+
+#[test]
+fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
+    // The bar asks for one of the chosen files; this asks for each.
+    let home = "/users/dana";
+    let of_a_home = file_work::places::HOME_FOLDERS;
+    let names = ["a", "users", "dana", "system", "settings", "sshd", "volumes"];
+    let names: Vec<&str> = names.into_iter().chain(of_a_home).collect();
+    let folders = [
+        "/",
+        "/users",
+        home,
+        "/users/dana/documents",
+        "/users/dana/applications",
+        "/users/dana/applications/game",
+        "/users/kim",
+        "/system",
+        "/system/settings",
+        "/system/settings/ssh",
+        "/applications",
+        "/applications/meander",
+        "/volumes",
+        "/volumes/SANDISK",
+        "/shared",
+        "/processes/1",
+    ];
+    for folder in folders {
+        let at = Where::Folder(folder.to_owned());
+        for pair in names.windows(2) {
+            let window = Window::at(at.clone(), pair.iter().map(|name| item(name, What::Folder)));
+            for (does, act) in
+                [(Does::Trash, Act::Move), (Does::Rename, Act::Rename), (Does::Copy, Act::Copy)]
+            {
+                let kept = pair.iter().any(|name| {
+                    let item = file_work::plan::Item::new(file_work::join(folder, name));
+                    file_work::places::in_the_way(&act, &item, home).is_some()
+                });
+                let refusal = window.around().refusal(&does);
+                assert_eq!(refusal.is_some(), kept, "{does:?} of {pair:?} in {folder}");
+            }
+        }
+    }
+}

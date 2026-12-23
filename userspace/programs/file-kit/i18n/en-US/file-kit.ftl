@@ -238,6 +238,11 @@ file-kit-cannot-with-nothing = Nothing is chosen
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
 
+## What new files are called.
+file-kit-name-new-folder = New folder
+file-kit-name-new-file = { $kind }{ $ending }
+file-kit-name-link = Link to { $name }
+
 ## Sizes, whose number is written before the unit.
 file-kit-size-kb = { $value } KB
 file-kit-size-mb = { $value } MB

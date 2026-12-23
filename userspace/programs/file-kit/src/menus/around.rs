@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dukui::{Text, t};
 use file_work::ask::Doing;
-use file_work::places::{Keeper, closed, in_the_way, keeper};
+use file_work::places::{HOME_FOLDERS, Keeper, closed, in_the_way, keeper};
 use file_work::plan::{Act, Item as Planned};
 
 use super::templates::Template;
@@ -194,7 +194,7 @@ impl<'a> Around<'a> {
                 Some(t!("file-kit-cannot-paste"))
             }
             Does::Paste | Does::PasteLink | Does::NewFolder | Does::NewFrom(_) => self.shut_here(),
-            Does::PasteInto => self.paths().find_map(|path| self.shut(&path)),
+            Does::PasteInto => self.paths().next().and_then(|path| self.shut(&path)),
             _ => self.refusal_for_chosen(does),
         }
     }
@@ -228,8 +228,22 @@ impl<'a> Around<'a> {
         if beside && let Some(why) = self.shut_here() {
             return Some(why);
         }
+        self.keeper_of_chosen(&act).map(words::kept)
+    }
+
+    /// Whose place stands in the way of doing `act` with what is chosen.
+    ///
+    /// The command bar asks this for each of its buttons, with a hundred
+    /// thousand files chosen too. What is in one folder is all one keeper's
+    /// or nobody's, but for a home, where only the folders it was made with
+    /// have one: so a single file tells.
+    fn keeper_of_chosen(&self, act: &Act) -> Option<Keeper> {
         let home = self.places.home();
-        self.paths().find_map(|path| in_the_way(&act, &Planned::new(path), home)).map(words::kept)
+        let folder = self.folder()?;
+        let may_have_one =
+            |item: &&Arc<Item>| folder != home || HOME_FOLDERS.contains(&&*item.name);
+        let item = self.chosen.iter().find(may_have_one)?;
+        in_the_way(act, &Planned::new(item.path(folder)), home)
     }
 
     /// Why nothing can be put into the folder shown.

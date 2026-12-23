@@ -100,6 +100,20 @@ pub fn in_row(item: &Item, endings: bool) -> Cow<'_, str> {
     shown(if kinds::is_told_by(stem) { &item.name } else { stem })
 }
 
+/// What a new folder is called at first.
+#[must_use]
+pub fn new_folder() -> Text {
+    t!("file-kit-name-new-folder")
+}
+
+/// What a link to the file `name` is called, for one that is made beside
+/// it. The marks that keep a part of a sentence apart, U+2068 and U+2069,
+/// do not belong into the name on the disk.
+#[must_use]
+pub fn link_to(name: &str) -> Text {
+    t!("file-kit-name-link", name = name.to_owned())
+}
+
 /// How sizes are counted, `units` in files.json(5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Units {

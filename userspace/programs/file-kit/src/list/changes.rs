@@ -56,6 +56,14 @@ impl Folder {
         self.deleting.retain(|_, deleted_by| *deleted_by != Some(job));
     }
 
+    /// The rows `keys` are not being deleted after all: docd did not take
+    /// the work.
+    pub fn end_deleting_of(&mut self, keys: &[Name]) {
+        for key in keys {
+            self.deleting.remove(key);
+        }
+    }
+
     /// Whether the row `key` is being deleted for good: it is dimmed and
     /// says so.
     #[must_use]

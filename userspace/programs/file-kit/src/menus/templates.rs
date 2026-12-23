@@ -53,6 +53,19 @@ impl Template {
         }
     }
 
+    /// What a file made from it is called: "Text document.txt", or for one
+    /// of the person's own as it is called itself. docd numbers it where
+    /// that is taken. As in [`names::link_to`], the marks around the parts
+    /// do not belong into the name.
+    #[must_use]
+    pub fn new_name(&self) -> Text {
+        if !self.is_systems() {
+            return Text::from(self.name.clone());
+        }
+        let (_, ending) = file_work::names::stem_and_ending(&self.name);
+        t!("file-kit-name-new-file", kind = self.words(), ending = ending.to_owned())
+    }
+
     /// Whether the system brought it.
     #[must_use]
     pub fn is_systems(&self) -> bool {
@@ -123,6 +136,10 @@ mod tests {
         assert_eq!(words, ["invoice", "Letter 9", "Letter 10"]);
         assert_eq!(own()[1].name, "Letter 9.odt", "a new one gets its ending");
         assert!(!own()[1].is_systems());
-        assert!(Template::of_the_system().iter().all(Template::is_systems));
+        let systems = Template::of_the_system();
+        assert!(systems.iter().all(Template::is_systems));
+        let names = systems.map(|template| said(&template.new_name()));
+        assert_eq!(names, ["Text document.txt", "Markdown document.md"]);
+        assert_eq!(said(&own()[1].new_name()), "Letter 9.odt");
     }
 }
