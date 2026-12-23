@@ -499,6 +499,11 @@ impl<P: Platform> AppHost<P> {
             // The drop came first, to the window it was on.
             Event::DragEnded { .. } => self.drag_ended(),
             Event::Key(key) if self.app.drag.is_some() => self.key_in_drag(key),
+            Event::Key(key) => {
+                if let Some(index) = self.index_hearing(&key) {
+                    self.handle_at(index, Event::Key(key));
+                }
+            }
             Event::Focus { window, focused } => {
                 if let Some(index) = self.index_showing(window) {
                     let root = self.windows[index].root;
@@ -543,6 +548,17 @@ impl<P: Platform> AppHost<P> {
     /// or as one of its surfaces, by its place.
     fn index_showing(&self, id: WindowId) -> Option<usize> {
         self.windows.iter().position(|window| window.open && window.shows_window(id))
+    }
+
+    /// The open window `key` goes to, by its place. A key that closed the
+    /// popup it was typed in may come up before the window server hears
+    /// that the popup is gone: the window that holds the key down hears
+    /// it, which would else take its next press for one still held.
+    fn index_hearing(&self, key: &dukui_platform::KeyEvent) -> Option<usize> {
+        let holds = |window: &WindowHost| window.open && window.holds_key(key.code);
+        self.index_showing(key.window).or_else(|| {
+            if key.pressed { None } else { self.windows.iter().position(holds) }
+        })
     }
 
     /// The open window the person used last, else the first open: one of
@@ -674,7 +690,7 @@ impl<P: Platform> AppHost<P> {
                 window.drag_modifiers(&mut self.app, held);
             }
         }
-        if let Some(index) = self.index_showing(key.window) {
+        if let Some(index) = self.index_hearing(&key) {
             self.handle_at(index, Event::Key(key));
         }
     }

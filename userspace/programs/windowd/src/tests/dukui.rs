@@ -870,18 +870,21 @@ fn a_press_after_an_app_closed_its_menu_is_where_the_pointer_went_and_the_next_m
     };
     assert_eq!(press(&mut world, 10, 20), (10, 20));
     let menu = open_menu(&mut world, &app, window);
+    world.tap(KEY_ESC);
     ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.window == menu && key.pressed));
         pump.platform.close(menu);
         pump.send();
     });
     world.settle();
     assert_eq!(press(&mut world, 200, 120), (200, 120));
     let menu = open_menu(&mut world, &app, window);
-    world.tap(KEY_A);
-    let told =
-        ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Key(_))));
+    world.tap(KEY_ESC);
+    let told = ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.pressed))
+    });
     let Some(Event::Key(key)) = told.last() else { panic!("{told:?}") };
-    assert_eq!(key.window, menu);
+    assert_eq!((key.window, key.code), (menu, u32::from(KEY_ESC)), "{told:?}");
 }
 
 #[test]

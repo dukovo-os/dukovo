@@ -473,6 +473,11 @@ impl WindowHost {
         self.send(app, &sent);
     }
 
+    /// Whether the key `code` went down in the window and has not come up.
+    pub(super) fn holds_key(&self, code: u32) -> bool {
+        self.keys.down.contains(KeyCode::from_evdev(code))
+    }
+
     /// The widget whose serial is `serial` lost the focus: each key held
     /// that it was sent the press of is canceled to it and the widgets
     /// above it, which act on none of them, and their releases go to no
