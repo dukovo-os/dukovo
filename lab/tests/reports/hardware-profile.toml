@@ -82,7 +82,7 @@ expect = "the machine kept the same bytes"
 [[step]]
 run = "sh /users/lab/profile-lab.sh delete"
 root = true
-expect = "It leaves the totals with the next count."
+expect = "If it was counted, it leaves the totals with the next count."
 [[step]]
 host = "python3 -I {here}/report-server.py show-profile reports"
 exit = 1

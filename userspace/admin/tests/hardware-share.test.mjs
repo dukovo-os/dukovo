@@ -475,7 +475,7 @@ test('the sent profiles show their text on request, and Delete asks first', asyn
   assert.equal(rows[1].querySelector('pre').textContent, '');
 
   await world.press(world.card('profiles').querySelectorAll('li')[1], 'Delete');
-  assert.match(text(world.dialog()), /Delete this profile from reports\.dukovo\.org\? It leaves the totals with the next count\./);
+  assert.match(text(world.dialog()), /Delete this profile from reports\.dukovo\.org\? If it was counted, it leaves the totals with the next count\./);
   assert.equal(world.document.activeElement.textContent, 'Keep');
   await world.press(world.dialog(), 'Keep');
   assert.deepEqual(world.ran('hardware.profile-delete'), []);

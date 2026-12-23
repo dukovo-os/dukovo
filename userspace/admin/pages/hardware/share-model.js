@@ -207,10 +207,10 @@ export function rowsOf(profiles, time) {
 /** What the question before a profile is deleted asks. */
 export const deleteWords = (row, server) => (row.waits
   ? 'Take this profile out of the queue? If it got to the server after all, it is deleted there too.'
-  : `Delete this profile from ${server}? It leaves the totals with the next count.`);
+  : `Delete this profile from ${server}? If it was counted, it leaves the totals with the next count.`);
 
 /** What is said once it is deleted. */
-export const deletedWords = (row) => (row.waits ? 'Deleted.' : 'Deleted. It leaves the totals with the next count.');
+export const deletedWords = (row) => (row.waits ? 'Deleted.' : 'Deleted. If it was counted, it leaves the totals with the next count.');
 
 /** The name a saved profile has: its day, in the zone `zone`. */
 export const fileNameOf = (zone, now = Date.now()) => `hardware-profile-${new Intl.DateTimeFormat('en-CA', {

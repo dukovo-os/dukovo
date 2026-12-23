@@ -453,7 +453,7 @@ fn a_profile_is_listed_and_deleted(vm: &mut Vm, host: &Host, id: &str) -> Result
         vm,
         &format!("hardware share delete {short}"),
         SEND_SECONDS,
-        &["Deleted. It leaves the totals with the next count."],
+        &["Deleted. If it was counted, it leaves the totals with the next count."],
     )?;
     expect_profiles(host, 0)
 }
