@@ -1,0 +1,553 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The drives a person sees, and what is done with one for them (ADR
+//! 1223).
+//!
+//! volumed(8) writes the list ([`Listed`]) and authd(8) does what a person
+//! asks ([`act`]), each as root. Both find the drives in one place, so that
+//! a drive has the same name in the list as in what is asked of it.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use disk::label::{self, Format};
+use file_work::drives::{Ask, Drive, Kind, List, MOST, PATH, Refused, State, User, Whose};
+use settings_file::files::Files;
+use sysapi::mounts::EVERYONE;
+
+use crate::probe::{self, Filesystem};
+use crate::proc::{self, Mount};
+use crate::unlock::Locked;
+use crate::util;
+use crate::{blockdev, df, eject, volumed};
+
+/// The types of partitions that hold nothing for a person, as
+/// `/kernel/block` gives them: Microsoft's reserved one, and the one GRUB
+/// starts from.
+const HIDDEN: [&str; 2] =
+    ["e3c9e316-0b5c-4db8-817d-f92df00215ae", "21686148-6449-6e6f-744e-656564454649"];
+
+/// A disk, a partition or an unlocked volume that can be a drive, and what
+/// the kernel and its first sectors say of it.
+#[derive(Clone, Debug, Default)]
+struct Part {
+    /// Its name in `/devices`.
+    device: String,
+    /// The disk it is on.
+    disk: String,
+    /// How that is attached.
+    transport: Option<String>,
+    /// That is an optical drive.
+    is_disc: bool,
+    /// Its medium comes and goes.
+    is_removable: bool,
+    size: u64,
+    maker: Option<String>,
+    parttype: Option<String>,
+    /// It refuses writes itself.
+    refuses: bool,
+    /// Where it is mounted for people: at `/`, or at `/volumes`.
+    mount: Option<Mount>,
+    /// It is mounted elsewhere, or used in another way.
+    is_used: bool,
+    found: Option<Filesystem>,
+    /// What BitLocker says it is, if it is locked.
+    description: Option<String>,
+    /// Windows' memory is in it.
+    is_asleep: bool,
+}
+
+impl Part {
+    /// The one of the device `name`, with `mounts` as they are.
+    fn read(name: &str, mounts: &[Mount]) -> Part {
+        let disk = eject::disk_of(name).to_owned();
+        let of_disk = |what: &str| probe::block_text(&disk, what);
+        let own: Vec<&Mount> = mounts.iter().filter(|mount| mount.source == name).collect();
+        let is_shown = |mount: &&&Mount| {
+            let path = df::mount_path(mount);
+            path == Path::new("/") || path.parent() == Some(Path::new("/volumes"))
+        };
+        let mount = own.iter().find(is_shown).map(|mount| (*mount).clone());
+        let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
+        let is_locked = found.as_ref().is_some_and(|found| found.kind == "BitLocker");
+        let is_asleep = mount.as_ref().is_some_and(|mount| {
+            mount.kind == "ntfs" && mount.read_only && is_asleep(&df::mount_path(mount))
+        });
+        Part {
+            device: name.to_owned(),
+            transport: of_disk("transport"),
+            is_disc: of_disk("disc").is_some(),
+            is_removable: of_disk("removable").as_deref() == Some("1"),
+            size: probe::block_text(name, "size").and_then(|n| n.parse().ok()).unwrap_or(0) * 512,
+            maker: of_disk("device/model").filter(|maker| !maker.is_empty()),
+            parttype: probe::block_text(name, "parttype"),
+            refuses: probe::block_text(name, "ro").as_deref() == Some("1"),
+            is_used: mount.is_none() && !own.is_empty(),
+            mount,
+            description: is_locked.then(|| Locked::open(name).ok()?.description()).flatten(),
+            is_asleep,
+            found,
+            disk,
+        }
+    }
+
+    /// What it is.
+    fn kind(&self) -> Kind {
+        let at_root = |mount: &Mount| df::mount_path(mount) == Path::new("/");
+        if self.mount.as_ref().is_some_and(at_root) {
+            Kind::System
+        } else if self.is_disc {
+            Kind::Disc
+        } else if self.transport.as_deref() == Some("usb") {
+            Kind::Usb
+        } else if self.disk.starts_with("mmcblk") && self.is_removable {
+            Kind::Card
+        } else {
+            Kind::Inside
+        }
+    }
+
+    /// The drive a person sees, whose name none of `taken` is. None for
+    /// what is nobody's to open: parts that machines start from, and one
+    /// inside the machine that is not mounted for people.
+    fn drive(&self, taken: &BTreeSet<String>) -> Option<Drive> {
+        let kind = self.kind();
+        let found = self.found.as_ref();
+        let is_locked = found.is_some_and(|found| found.kind == "BitLocker");
+        let state = match &self.mount {
+            Some(mount) if !mount.read_only => State::Open,
+            Some(_) if self.is_asleep && !self.refuses => State::Asleep,
+            Some(_) => State::ReadOnly,
+            None if self.is_used || self.size == 0 => return None,
+            None if is_locked => State::Locked,
+            None if kind == Kind::Inside => return None,
+            None if self.parttype.as_deref().is_some_and(|kind| HIDDEN.contains(&kind)) => {
+                return None;
+            }
+            None => State::Unreadable,
+        };
+        let place = self.mount.as_ref().map(df::mount_path);
+        let name = match &place {
+            _ if kind == Kind::System => None,
+            Some(place) => Some(place.file_name()?.to_string_lossy().into_owned()),
+            None => {
+                let label = match &self.description {
+                    Some(said) => Some(named_by_windows(said)),
+                    None => found.and_then(|found| found.label.as_deref()),
+                };
+                Some(volumed::place_for(label, &self.device, |name| taken.contains(name)))
+            }
+        };
+        let format = match &self.mount {
+            Some(mount) => volumed::KINDS.iter().find(|(kind, _)| *kind == mount.kind.as_bytes()),
+            None => None,
+        };
+        Some(Drive {
+            name,
+            place: place.map(|place| place.to_string_lossy().into_owned()),
+            kind,
+            state,
+            format: format.map(|(_, said)| (*said).to_owned()),
+            size: self.size,
+            maker: self.maker.clone(),
+            number: found.and_then(|found| found.uuid.clone()),
+            whose: match self.mount.as_ref().and_then(|mount| mount.owner) {
+                Some(EVERYONE) => Whose::Everyone,
+                Some(owner) => Whose::Person(owner),
+                None => Whose::Files,
+            },
+        })
+    }
+}
+
+/// Whether the Windows on the NTFS volume mounted at `place` is asleep on
+/// it: its memory is in `hiberfil.sys` then, which begins with these
+/// letters, and with others once it has woken.
+fn is_asleep(place: &Path) -> bool {
+    let mut begins = [0; 4];
+    let read = std::fs::File::open(place.join("hiberfil.sys"))
+        .and_then(|mut file| io::Read::read_exact(&mut file, &mut begins));
+    read.is_ok() && begins.eq_ignore_ascii_case(b"hibr")
+}
+
+/// The volume's name in `description`, which Windows writes as `COMPUTER
+/// NAME 3/14/2025` when it encrypts one: that of the computer for a volume
+/// without a name, and all of it if it was written in another way.
+fn named_by_windows(description: &str) -> &str {
+    let is_date = |word: &str| {
+        word.len() >= 6
+            && word.contains(|c: char| c.is_ascii_digit())
+            && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | '.' | '-'))
+    };
+    match description.trim().rsplit_once(' ') {
+        Some((before, date)) if is_date(date) => {
+            let before = before.trim_end();
+            before.split_once(' ').map_or(before, |(_, name)| name.trim_start())
+        }
+        _ => description.trim(),
+    }
+}
+
+/// The drives, each with what it was found by: the system's first, those
+/// inside the machine, and then what is plugged in.
+fn found() -> io::Result<Vec<(Part, Drive)>> {
+    let mounts = proc::mounts()?;
+    let names: BTreeSet<String> = probe::devices()?.into_iter().map(|(name, _)| name).collect();
+    let parts = names.iter().filter(|name| {
+        // An unlocked volume is the drive then, and not the one it is in.
+        volumed::is_volume(name, &names) && !names.contains(&format!("{name}-unlocked"))
+    });
+    Ok(drives_of(parts.map(|name| Part::read(name, &mounts)).collect()))
+}
+
+/// The drives that `parts` are.
+fn drives_of(mut parts: Vec<Part>) -> Vec<(Part, Drive)> {
+    // Those with a place have their name from it, and the others get one
+    // that is left.
+    parts.sort_by_key(|part| part.mount.is_none());
+    let mut taken = BTreeSet::new();
+    let mut drives: Vec<(Part, Drive)> = Vec::new();
+    for part in parts {
+        if let Some(drive) = part.drive(&taken) {
+            taken.extend(drive.name.clone());
+            drives.push((part, drive));
+        }
+    }
+    let order = |kind| match kind {
+        Kind::System => 0,
+        Kind::Inside => 1,
+        Kind::Usb | Kind::Card | Kind::Disc => 2,
+    };
+    drives.sort_by(|(a, one), (b, other)| {
+        (order(one.kind), &a.device).cmp(&(order(other.kind), &b.device))
+    });
+    drives.truncate(MOST);
+    drives
+}
+
+/// The list as volumed last wrote it.
+#[derive(Default)]
+pub(crate) struct Listed(Option<String>);
+
+impl Listed {
+    /// Writes the drives as they are, unless the file has them already.
+    pub(crate) fn write(&mut self) -> io::Result<()> {
+        let drives = found()?.into_iter().map(|(_, drive)| drive).collect();
+        let text = List { drives }.write();
+        if self.0.as_ref() == Some(&text) {
+            return Ok(());
+        }
+        let part = format!("{PATH}.new");
+        std::fs::write(&part, &text)?;
+        std::fs::rename(&part, PATH)?;
+        self.0 = Some(text);
+        Ok(())
+    }
+}
+
+/// Whether an administrator made the drive with the number `number`
+/// everyone's.
+pub(crate) fn is_everyones(number: &str) -> bool {
+    let (files, _) = Files::read(Path::new(settings_file::files::SYSTEM), None);
+    files.drives.everyone.contains(number)
+}
+
+/// The devices that something is being done with.
+static BUSY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// A device's place in [`BUSY`], which goes with it.
+struct Turn(String);
+
+impl Turn {
+    fn take(device: &str) -> Result<Turn, Refused> {
+        let mut busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        if busy.insert(device.to_owned()) {
+            Ok(Turn(device.to_owned()))
+        } else {
+            Err(Refused::Failed("something is being done with it already".into()))
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+/// The drive called `name`, which `person` may have something done with.
+fn drive(name: &str, person: u32) -> Result<(Part, Drive), Refused> {
+    let drives = found().map_err(|error| failed(&error))?;
+    let is_it = |drive: &Drive| drive.name.as_deref() == Some(name);
+    let (part, drive) = drives.into_iter().find(|(_, it)| is_it(it)).ok_or(Refused::Gone)?;
+    match drive.whose {
+        Whose::Person(owner) if owner != person => Err(Refused::NotAllowed),
+        _ => Ok((part, drive)),
+    }
+}
+
+fn failed(error: &io::Error) -> Refused {
+    Refused::Failed(util::strip_os_error(error))
+}
+
+/// The locked drive called `name`, for authd to unlock with what `person`
+/// types on the trusted prompt.
+pub(crate) fn locked(name: &str, person: u32) -> Result<Locked, Refused> {
+    let (part, drive) = drive(name, person)?;
+    if drive.state != State::Locked {
+        return Err(Refused::Gone);
+    }
+    Locked::open(&part.device).map_err(Refused::Failed)
+}
+
+/// Does what `person`, whose session is in front, asks of a drive. authd
+/// had an administrator allow [`Ask::Everyone`] before. `called` gives the
+/// name of the app that a process is of, if it is one's, and whether it has
+/// a window.
+pub(crate) fn act(
+    ask: &Ask,
+    person: u32,
+    called: impl Fn(u64) -> Option<(String, bool)>,
+) -> Result<(), Refused> {
+    match ask {
+        Ask::Rename { name, to } => {
+            let (part, drive) = drive(name, person)?;
+            let mount = part.mount.as_ref().ok_or(Refused::NotAllowed)?;
+            let format = Format::of(mount.kind.as_bytes());
+            let format = format.filter(|_| drive.can_be_ejected()).ok_or(Refused::NotAllowed)?;
+            if mount.read_only {
+                return Err(Refused::ReadOnly);
+            }
+            format.takes(to).map_err(of_label)?;
+            let _turn = Turn::take(&part.device)?;
+            again(mount, called, || {
+                let opened = blockdev::open(OsStr::new(&part.device), true, None);
+                let opened = opened.map_err(|error| Refused::Failed(error.message))?;
+                let device = opened.device().map_err(|error| failed(&error))?;
+                label::set(&device, format, to).map_err(of_label)?;
+                Ok(mount.owner)
+            })
+        }
+        Ask::Everyone { name, everyone } => {
+            let (part, drive) = drive(name, person)?;
+            let mount = part.mount.as_ref().ok_or(Refused::NotAllowed)?;
+            let number = drive.number.ok_or(Refused::NotAllowed)?;
+            if !volumed::keeps_no_owners(mount.kind.as_bytes()) || drive.kind == Kind::System {
+                return Err(Refused::NotAllowed);
+            }
+            let _turn = Turn::take(&part.device)?;
+            again(mount, called, || {
+                set_everyones(&number, *everyone).map_err(Refused::Failed)?;
+                let is_theirs = drive.kind == Kind::Usb;
+                Ok(if *everyone { Some(EVERYONE) } else { is_theirs.then_some(person) })
+            })
+        }
+        Ask::Unlock { .. } | Ask::Eject { .. } | Ask::Show { .. } => Err(Refused::NotAllowed),
+    }
+}
+
+/// Mounts the volume `mount` again after `between`, which says whose it is
+/// to be; it stays as it was if that fails. It has the place of the name it
+/// has then.
+fn again(
+    mount: &Mount,
+    called: impl Fn(u64) -> Option<(String, bool)>,
+    between: impl FnOnce() -> Result<Option<u32>, Refused>,
+) -> Result<(), Refused> {
+    let place = df::mount_path(mount);
+    volumed::take_away(&place).map_err(|error| in_use(&error, &place, called))?;
+    let done = between();
+    let owner = *done.as_ref().unwrap_or(&mount.owner);
+    let (said, at) = volumed::mount_volume(&mount.source, |_| owner);
+    match at {
+        Some(_) => done.map(drop),
+        None => Err(Refused::Failed(said)),
+    }
+}
+
+/// Why the volume at `place` cannot be unmounted, which `error` says.
+fn in_use(
+    error: &io::Error,
+    place: &Path,
+    called: impl Fn(u64) -> Option<(String, bool)>,
+) -> Refused {
+    let users = match error.raw_os_error() {
+        Some(libc::EBUSY) => users(place, called),
+        _ => Vec::new(),
+    };
+    if users.is_empty() { failed(error) } else { Refused::InUse(users) }
+}
+
+/// The programs that have something beneath `place` open, or work in a
+/// folder there. An app is named once, by a process that has a window if
+/// one has.
+fn users(place: &Path, called: impl Fn(u64) -> Option<(String, bool)>) -> Vec<User> {
+    let is_beneath = |path: Option<&PathBuf>| path.is_some_and(|path| path.starts_with(place));
+    let mut users: Vec<User> = Vec::new();
+    for process in proc::processes().unwrap_or_default() {
+        let folder = process.directory.map(PathBuf::from);
+        let holds = || {
+            let held = proc::files(process.number).unwrap_or_default();
+            held.into_iter().any(|held| is_beneath(held.path.map(PathBuf::from).as_ref()))
+        };
+        if !is_beneath(folder.as_ref()) && !holds() {
+            continue;
+        }
+        let (name, window) = called(process.number).unwrap_or((process.name, false));
+        let user = User { name, process: process.number as u32, window };
+        match users.iter_mut().find(|known| known.name == user.name) {
+            Some(known) if window && !known.window => *known = user,
+            Some(_) => {}
+            None => users.push(user),
+        }
+    }
+    users
+}
+
+/// Why a drive did not get its new name.
+fn of_label(refused: label::Refused) -> Refused {
+    match refused {
+        label::Refused::TooLong(fit) => Refused::TooLong(fit),
+        label::Refused::Character(c) => Refused::Character(c),
+        label::Refused::Kept(why) | label::Refused::Failed(why) => Refused::Failed(why),
+    }
+}
+
+/// Puts the drive's number into the system's settings of files, or takes it
+/// out.
+fn set_everyones(number: &str, everyone: bool) -> Result<(), String> {
+    let path = Path::new(settings_file::files::SYSTEM);
+    settings_file::change(path, |text| {
+        // The file has `text`, and keeps it while this runs.
+        let (files, _) = Files::read(path, None);
+        let mut drives = files.drives.everyone;
+        let changes = if everyone { drives.insert(number.into()) } else { drives.remove(number) };
+        if !changes {
+            return Ok(None);
+        }
+        let drives = drives.into_iter().collect::<Vec<_>>().into();
+        settings_file::with(text, &["drives"], "everyone", &drives).map(Some)
+    })
+    .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part of the disk `disk`, attached by `transport`.
+    fn part(device: &str, disk: &str, transport: &str) -> Part {
+        Part {
+            device: device.into(),
+            disk: disk.into(),
+            transport: Some(transport.into()),
+            size: 1 << 34,
+            ..Part::default()
+        }
+    }
+
+    fn mounted(part: Part, at: &str, kind: &str, owner: Option<u32>) -> Part {
+        let mount = Mount {
+            source: part.device.clone(),
+            path: at.into(),
+            kind: kind.into(),
+            read_only: false,
+            label: None,
+            owner,
+        };
+        Part { mount: Some(mount), ..part }
+    }
+
+    fn holding(part: Part, kind: &'static str, label: Option<&str>) -> Part {
+        let label = label.map(Into::into);
+        Part { found: Some(Filesystem { kind, label, ..Filesystem::default() }), ..part }
+    }
+
+    #[test]
+    fn a_person_sees_what_can_be_opened_and_all_that_was_plugged_in() {
+        let parts = vec![
+            // Two sticks with a name in common, one of them unreadable to
+            // Dukovo.
+            holding(part("sdc1", "sdc", "usb"), "hfs", Some("HOLIDAY")),
+            mounted(part("sdb1", "sdb", "usb"), "/volumes/HOLIDAY", "exfat", Some(1000)),
+            // Microsoft's reserved partition on a disk that is plugged in.
+            Part { parttype: Some(HIDDEN[0].into()), ..part("sdb2", "sdb", "usb") },
+            // The system's disk, with room to swap to and Windows beside it.
+            holding(part("sda3", "sda", "sata"), "swap", None),
+            mounted(part("sda2", "sda", "sata"), "/", "btrfs", None),
+            holding(part("sda4", "sda", "sata"), "BitLocker", None),
+            mounted(part("sda5", "sda", "sata"), "/volumes/Data", "ntfs", Some(EVERYONE)),
+            Part { is_used: true, ..part("sdd1", "sdd", "usb") },
+        ];
+        let drives = drives_of(parts);
+        let shown: Vec<_> = drives
+            .iter()
+            .map(|(_, it)| (it.name.as_deref(), it.kind, it.state, it.whose))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (None, Kind::System, State::Open, Whose::Files),
+                (Some("sda4"), Kind::Inside, State::Locked, Whose::Files),
+                (Some("Data"), Kind::Inside, State::Open, Whose::Everyone),
+                (Some("HOLIDAY"), Kind::Usb, State::Open, Whose::Person(1000)),
+                (Some("HOLIDAY-sdc1"), Kind::Usb, State::Unreadable, Whose::Files),
+            ]
+        );
+        assert_eq!(drives[3].1.format.as_deref(), Some("exFAT"));
+        assert_eq!(drives[3].1.place.as_deref(), Some("/volumes/HOLIDAY"));
+    }
+
+    #[test]
+    fn a_drive_that_is_only_read_says_whether_windows_sleeps_on_it() {
+        let state = |change: fn(&mut Part)| {
+            let mut part = mounted(part("sdb1", "sdb", "usb"), "/volumes/A", "ntfs", None);
+            part.mount.as_mut().unwrap().read_only = true;
+            change(&mut part);
+            part.drive(&BTreeSet::new()).unwrap().state
+        };
+        assert_eq!(state(|_| {}), State::ReadOnly);
+        assert_eq!(state(|part| part.is_asleep = true), State::Asleep);
+        // A switch on the drive says so whatever is on it.
+        assert_eq!(state(|part| (part.is_asleep, part.refuses) = (true, true)), State::ReadOnly);
+    }
+
+    #[test]
+    fn a_locked_drive_has_the_name_windows_gave_it() {
+        assert_eq!(named_by_windows("LAPTOP-5F3 Old laptop 3/14/2025"), "Old laptop");
+        assert_eq!(named_by_windows("LAPTOP-5F3 C: 14.03.2025"), "C:");
+        assert_eq!(named_by_windows("LAPTOP-5F3  2025-03-14"), "LAPTOP-5F3");
+        assert_eq!(named_by_windows("LAPTOP-5F3 Backup 2"), "LAPTOP-5F3 Backup 2");
+        let locked = holding(part("sdb1", "sdb", "usb"), "BitLocker", None);
+        let description = Some("PC Work/home 3/14/2025".into());
+        let drives = drives_of(vec![Part { description, ..locked }]);
+        assert_eq!(drives[0].1.name.as_deref(), Some("Work_home"));
+    }
+
+    #[test]
+    fn windows_is_asleep_while_its_memory_is_there() {
+        let place = std::env::temp_dir().join(format!("drives-asleep-{}", std::process::id()));
+        std::fs::create_dir_all(&place).unwrap();
+        assert!(!is_asleep(&place));
+        for (begins, asleep) in
+            [("hibr..", true), ("HIBR..", true), ("wake..", false), ("h", false)]
+        {
+            std::fs::write(place.join("hiberfil.sys"), begins).unwrap();
+            assert_eq!(is_asleep(&place), asleep, "{begins}");
+        }
+        std::fs::remove_dir_all(&place).unwrap();
+    }
+
+    #[test]
+    fn one_thing_at_a_time_is_done_with_a_drive() {
+        let turn = Turn::take("test-one").unwrap();
+        assert!(matches!(Turn::take("test-one"), Err(Refused::Failed(_))));
+        assert!(Turn::take("test-other").is_ok());
+        drop(turn);
+        assert!(Turn::take("test-one").is_ok());
+    }
+}

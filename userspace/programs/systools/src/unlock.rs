@@ -42,32 +42,125 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let Some(what) = what else { return Err(usage("no device given".into())) };
     let name = what.strip_prefix("/devices/").unwrap_or(&what).to_string();
-    let path = format!("/devices/{name}");
-    let device = open(&path, &mut read_only).map_err(|e| util::failed(&path, e))?;
-    let (block, sector) =
-        metadata_block(&device).map_err(|why| util::fail(format!("{name}: {why}")))?;
-    let metadata =
-        Metadata::parse(&block, sector).map_err(|e| util::fail(format!("{name}: {e}")))?;
+    let locked = Locked::open_for(&name, read_only).map_err(util::fail)?;
     let mut out = io::stdout().lock();
-    if let Some(description) = metadata.description() {
-        let description: String = char::decode_utf16(description)
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
+    if let Some(description) = locked.description() {
         writeln!(out, "unlock: {name} is a BitLocker volume: {description}")?;
     }
     drop(out);
-    let key = match keys::unlock_clear(&metadata) {
-        // BitLocker is suspended.
-        Ok(key) => key,
-        Err(_) => ask_and_unwrap(&name, &metadata)?,
-    };
-    let flags = if read_only { block::UNLOCK_READ_ONLY } else { 0 };
-    hand_to_kernel(&device, &key, flags).map_err(|status| {
-        util::fail(format!("{name}: {}", util::strip_os_error(&sys::io_error(status))))
-    })?;
-    let ro = if read_only { ", read-only" } else { "" };
+    if !locked.unlock_clear().map_err(util::fail)? {
+        ask_and_unlock(&locked)?;
+    }
+    let ro = if locked.read_only { ", read-only" } else { "" };
     writeln!(io::stdout(), "unlock: {name} is unlocked as /devices/{name}-unlocked{ro}")?;
     Ok(0)
+}
+
+/// What opens a volume, beside the PC that encrypted it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Takes {
+    /// A password.
+    pub password: bool,
+    /// A recovery key, of 48 digits.
+    pub recovery: bool,
+}
+
+/// Why what a person typed did not unlock a volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wrong {
+    /// It is not its password, and not its recovery key.
+    Secret,
+    /// Another reason, in words.
+    Other(String),
+}
+
+/// A locked volume.
+pub(crate) struct Locked {
+    /// Its name in `/devices`.
+    name: String,
+    device: File,
+    /// It is unlocked to be read alone.
+    read_only: bool,
+    /// BitLocker's metadata of it, which reads, and the size of its sectors.
+    metadata: Vec<u8>,
+    sector: u64,
+}
+
+impl Locked {
+    /// The volume on the device `name`.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be read, in words: also that it is no BitLocker volume.
+    pub(crate) fn open(name: &str) -> Result<Locked, String> {
+        Locked::open_for(name, false)
+    }
+
+    /// [`Locked::open`], to be unlocked to be read alone if `read_only`.
+    fn open_for(name: &str, mut read_only: bool) -> Result<Locked, String> {
+        let path = format!("/devices/{name}");
+        let device = open(&path, &mut read_only)
+            .map_err(|err| format!("{path}: {}", util::strip_os_error(&err)))?;
+        let (metadata, sector) = metadata_block(&device).map_err(|why| format!("{name}: {why}"))?;
+        Ok(Locked { name: name.to_owned(), device, read_only, metadata, sector })
+    }
+
+    fn metadata(&self) -> Result<Metadata<'_>, String> {
+        Metadata::parse(&self.metadata, self.sector).map_err(|err| format!("{}: {err}", self.name))
+    }
+
+    /// What Windows wrote of it when it encrypted it: the computer's name,
+    /// the volume's and the day.
+    pub(crate) fn description(&self) -> Option<String> {
+        let metadata = self.metadata().ok()?;
+        let units = char::decode_utf16(metadata.description()?);
+        Some(units.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
+    }
+
+    /// What opens it. Neither is one that only the PC that encrypted it
+    /// opens.
+    pub(crate) fn takes(&self) -> Takes {
+        let has = |wanted| {
+            self.metadata().is_ok_and(|metadata| metadata.vmks().any(|v| v.protection == wanted))
+        };
+        Takes { password: has(protection::PASSWORD), recovery: has(protection::RECOVERY) }
+    }
+
+    /// Unlocks it if its key is in the clear, as it is while BitLocker is
+    /// suspended: whether it was.
+    ///
+    /// # Errors
+    ///
+    /// Why the kernel did not take the key, in words.
+    pub(crate) fn unlock_clear(&self) -> Result<bool, String> {
+        let metadata = self.metadata()?;
+        match keys::unlock_clear(&metadata) {
+            Ok(key) => self.unlock_with(&key).map(|()| true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Unlocks it with `typed`, its password or its recovery key.
+    ///
+    /// # Errors
+    ///
+    /// [`Wrong`].
+    pub(crate) fn unlock(&self, typed: &[u8]) -> Result<(), Wrong> {
+        let metadata = self.metadata().map_err(Wrong::Other)?;
+        match unwrap_with(&metadata, typed) {
+            Ok(key) => self.unlock_with(&key).map_err(Wrong::Other),
+            Err(format::Error::WrongKey | format::Error::NoProtector) => Err(Wrong::Secret),
+            Err(err) => Err(Wrong::Other(format!("{}: {err}", self.name))),
+        }
+    }
+
+    /// Hands `key`, the volume's, to the kernel.
+    fn unlock_with(&self, key: &Key) -> Result<(), String> {
+        let flags = if self.read_only { block::UNLOCK_READ_ONLY } else { 0 };
+        hand_to_kernel(&self.device, key, flags).map_err(|status| {
+            format!("{}: {}", self.name, util::strip_os_error(&sys::io_error(status)))
+        })
+    }
 }
 
 /// Opens the device at `path` to write, or to read when it refuses writes
@@ -101,16 +194,20 @@ fn metadata_block(device: &File) -> Result<(Vec<u8>, u64), String> {
     Err(format::Error::Damaged.to_string())
 }
 
-/// Asks for the volume's password or recovery key, whichever it takes,
-/// and unwraps its key with what is typed: up to [`TRIES`] times at a
-/// terminal, once from a pipe.
-fn ask_and_unwrap(name: &str, metadata: &Metadata<'_>) -> Result<Key, Fail> {
-    let has = |wanted| metadata.vmks().any(|v| v.protection == wanted);
-    let question = match (has(protection::PASSWORD), has(protection::RECOVERY)) {
-        (true, true) => format!("Password or recovery key for {name}: "),
-        (true, false) => format!("Password for {name}: "),
-        (false, true) => format!("Recovery key for {name} (48 digits): "),
-        (false, false) => {
+/// Asks for the volume's password or recovery key, whichever it takes, and
+/// unlocks it with what is typed: up to [`TRIES`] times at a terminal, once
+/// from a pipe.
+fn ask_and_unlock(locked: &Locked) -> Result<(), Fail> {
+    let name = &locked.name;
+    let question = match locked.takes() {
+        Takes { password: true, recovery: true } => {
+            format!("Password or recovery key for {name}: ")
+        }
+        Takes { password: true, recovery: false } => format!("Password for {name}: "),
+        Takes { password: false, recovery: true } => {
+            format!("Recovery key for {name} (48 digits): ")
+        }
+        Takes { password: false, recovery: false } => {
             return Err(util::fail(format!(
                 "{name} unlocks only with the TPM or a startup key of the PC that \
                  encrypted it; Windows' recovery key unlocks it here once it has one"
@@ -123,17 +220,17 @@ fn ask_and_unwrap(name: &str, metadata: &Metadata<'_>) -> Result<Key, Fail> {
             Answer::Line(line) => line,
             Answer::Stopped => return Err(util::fail(format!("{name} is left locked"))),
         };
-        let unwrapped = unwrap_with(metadata, &line);
+        let unlocked = locked.unlock(&line);
         accounts::wipe(&mut line);
-        match unwrapped {
-            Ok(key) => return Ok(key),
-            Err(format::Error::WrongKey | format::Error::NoProtector) => {
+        match unlocked {
+            Ok(()) => return Ok(()),
+            Err(Wrong::Secret) => {
                 writeln!(
                     io::stderr(),
                     "unlock: {name}: that password or recovery key does not open it"
                 )?;
             }
-            Err(err) => return Err(util::fail(format!("{name}: {err}"))),
+            Err(Wrong::Other(why)) => return Err(util::fail(why)),
         }
     }
     Err(util::fail(format!("{name} is left locked")))

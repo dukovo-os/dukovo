@@ -160,6 +160,7 @@ mod discoverd;
 mod disk_errors;
 mod diskhealth;
 mod dmesg;
+mod drives;
 mod dukofetch;
 mod dumps;
 mod e1000d;

@@ -14,7 +14,7 @@
 //!   the installer and `./ob image` apply with `rdisk --script`.
 //! - [`fat`] makes FAT12, FAT16 and FAT32 filesystems, [`fatck`] checks
 //!   and mends them, and [`exfat`] makes exFAT ones, from Microsoft's
-//!   published specifications.
+//!   published specifications. [`label`] gives a volume another name.
 //! - `btrfs` (feature `btrfs`) makes and checks Btrfs with the kernel's
 //!   own Btrfs crate (ADRs 0304 and 0305), on a `blockfile::BlockFile`
 //!   (feature `kernel`), as which the kernel's filesystems see a device.
@@ -51,6 +51,7 @@ pub mod fatck;
 pub mod gpt;
 pub mod grub;
 pub mod guid;
+pub mod label;
 pub mod layout;
 pub mod mbr;
 #[cfg(feature = "ntfs")]
