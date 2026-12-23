@@ -503,7 +503,10 @@ impl WindowTree {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
-        painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+        // A point past the edges: a window whose size is no whole number of
+        // pixels is shown in the next whole one, whose last pixel is covered.
+        let ground = paint::color(self.env.tokens().color(Token::Background));
+        painter.fill(&window.outset(1.0), ground);
         let ring = match (&self.root, self.focus()) {
             (Some(root), Some(path)) if self.ring_shown() => {
                 focus::node_at(root, path).map(|node| node.serial)

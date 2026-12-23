@@ -8,7 +8,7 @@
 use display_pattern::pattern;
 use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
+    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_RIGHTALT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
@@ -599,6 +599,14 @@ fn alt_let_go_after_a_key_of_windowds_is_told_as_the_keyboard_gone_and_back() {
     // The next Alt alone is one again.
     world.tap(KEY_LEFTALT);
     assert_eq!(keys(&mut world), [alt(true), alt(false)]);
+    // The other Alt, pressed while this one is held, begins nothing anew.
+    world.key(KEY_LEFTALT, true);
+    world.tap(KEY_SPACE);
+    world.tap(KEY_ESC);
+    world.key(KEY_RIGHTALT, true);
+    keys(&mut world);
+    world.key(KEY_RIGHTALT, false);
+    assert_eq!(keys(&mut world), [Heard::Keyboard(false), Heard::Keyboard(true)]);
 }
 
 #[test]

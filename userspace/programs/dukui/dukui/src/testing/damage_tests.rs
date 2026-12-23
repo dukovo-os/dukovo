@@ -117,6 +117,24 @@ fn an_app_s_window_says_that_it_covers_all_under_it() {
 }
 
 #[test]
+fn a_window_that_ends_amid_a_pixel_covers_all_of_that_pixel() {
+    let mut app = TestApp::showing(Sign { name: String::new() });
+    app.settle();
+    // 402.5 pixels by 252.5, which the window shows as 403 by 253.
+    app.resize(322, 202);
+    app.engine_mut().host.shown_mut().keep_frames();
+    app.set_scale(1.25);
+    let mut frames = app.engine_mut().host.shown_mut().kept_frames();
+    let (_, frame) = frames.pop().expect("the frame at the new scale");
+    assert_eq!((frame.size, frames.len()), ((403, 253), 0));
+    let mut rig = Rig::sized(403, 253);
+    rig.window.frame(frame);
+    rig.step(0);
+    assert!(rig.covers());
+    assert!(rig.shown().iter().all(|pixel| pixel >> 24 == 0xff));
+}
+
+#[test]
 fn a_typed_letter_draws_the_places_that_it_changes() {
     let whole = u64::from(SIZE.0) * u64::from(SIZE.1);
     let mut sign = Drawn::new();

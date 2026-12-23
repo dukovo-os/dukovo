@@ -75,11 +75,6 @@ impl RoundedRect {
         Self { rect, radius: radius.clamp(0.0, most.max(0.0)) }
     }
 
-    /// Whether the rectangle has no side of a negative length.
-    fn is_upright(&self) -> bool {
-        self.rect.size.width >= 0.0 && self.rect.size.height >= 0.0
-    }
-
     /// The radius of the corners as drawn.
     #[must_use]
     pub const fn radius(&self) -> f64 {
@@ -332,7 +327,8 @@ impl Shape for RoundedRect {
 
     fn band(&self, style: &StrokeStyle) -> Option<Path> {
         let half = style.solid()? / 2.0;
-        if !self.is_upright() {
+        // A side of no length turns back at its ends, where no join reaches.
+        if !(self.rect.size.width > 0.0 && self.rect.size.height > 0.0) {
             return None;
         }
         let of = |rect: Rect, radius: f64| {
@@ -445,6 +441,8 @@ mod tests {
     fn a_stroke_that_is_no_band_is_left_to_the_stroker() {
         let rect = Rect::new(Point::new(3.0, 5.0), Size::new(40.0, 22.0));
         let line = StrokeStyle::new(1.0);
+        let level = Rect::new(Point::new(3.0, 5.0), Size::new(40.0, 0.0));
+        assert!(level.band(&line.clone().join(Join::Miter)).is_none());
         assert!(rect.band(&line.clone().dashes(&[2.0, 1.0])).is_none());
         assert!(rect.band(&line.clone().join(Join::Bevel)).is_none());
         assert!(rect.band(&line.clone().join(Join::Miter).miter_limit(1.0)).is_none());

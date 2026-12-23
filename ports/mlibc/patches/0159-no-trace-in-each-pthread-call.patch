@@ -1,0 +1,27 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+pthread_mutex_lock, pthread_mutex_unlock and 22 more functions of
+pthread.cpp each asked mlibc's configuration twice whether to write a
+trace of the call, through a function, a box made at first use and a load
+with acquire order. For a free mutex that is more than the lock itself: of
+what windowd ran for one motion of the pointer, 21 of 100 instructions
+were these questions. The trace says nothing of the call but its name and
+line, and is now only in a build with MLIBC_PTHREAD_TRACE defined.
+
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -54,7 +54,13 @@
+ 	const char *_function;
+ };
+ 
++// The trace is built in only for a search in this file: to ask the
++// configuration twice in each call takes longer than to take a free mutex.
++#ifdef MLIBC_PTHREAD_TRACE
+ #define SCOPE_TRACE() ScopeTrace(__FILE__, __LINE__, __FUNCTION__)
++#else
++#define SCOPE_TRACE() static_cast<void>(0)
++#endif
+ 
+ static_assert(sizeof(__mlibc_mutex) == sizeof(pthread_mutex_t));
+ static_assert(alignof(__mlibc_mutex) == sizeof(uintptr_t));
