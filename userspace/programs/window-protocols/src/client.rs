@@ -57,8 +57,9 @@ pub use power::{Power, Told as PowerTold};
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
     Desktops as ShellDesktops, Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper,
-    Pressed as ShellPressed, Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks,
-    SurfaceTold, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+    PictureOf, Pictured, Pressed as ShellPressed, Scene as ShellScene, SceneTold,
+    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
+    Target as SceneTarget, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
 };
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;

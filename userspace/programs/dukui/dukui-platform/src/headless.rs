@@ -52,7 +52,7 @@ use crate::access::{Listener, WHOLE_MOST};
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
     Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
@@ -925,6 +925,14 @@ impl Platform for Headless {
         self.spots.insert(window, *spots);
         self.spots_told += 1;
         Ok(())
+    }
+
+    fn set_pictures(
+        &mut self,
+        window: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        self.put_pictures(window, pictures)
     }
 
     fn propose_shortcut(

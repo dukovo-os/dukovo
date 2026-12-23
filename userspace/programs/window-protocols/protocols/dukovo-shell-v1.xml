@@ -56,6 +56,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="a text is too long or holds a control character"/>
       <entry name="bad_picture" value="4"
              summary="the file does not hold the picture it is said to"/>
+      <entry name="bad_scene" value="5"
+             summary="there is no such kind of scene, or the screen has one"/>
     </enum>
 
     <enum name="layer">
@@ -78,6 +80,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="new" value="4"
              summary="the person signed in, and the window server did not
                       start again in a session that went on"/>
+    </enum>
+
+    <enum name="scene">
+      <description summary="what a scene shows">
+        It says which fingers on a touchpad drive the scene, and what the
+        person's reduced motion does with it.
+      </description>
+      <entry name="spread" value="0"
+             summary="the windows of a desktop side by side"/>
+      <entry name="overview" value="1"
+             summary="the windows of a desktop over the row of desktops"/>
     </enum>
 
     <enum name="how">
@@ -181,6 +194,18 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         reader listens.
       </description>
       <arg name="words" type="string"/>
+    </request>
+
+    <request name="get_scene">
+      <description summary="move the windows of a screen about">
+        A view that shows every window at once, and what each of its
+        windows is there, are the desktop's to choose; the window server
+        draws and moves them. A screen has one scene at a time: a second
+        one while the first lives is the error `bad_scene`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_scene_v1"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="kind" type="uint" enum="scene"/>
     </request>
 
     <event name="ping">
@@ -363,6 +388,48 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="clear_pictures">
+      <description summary="show no pictures of windows">
+        Takes away the pictures that `add_picture` and
+        `add_desktop_picture` put on the surface.
+      </description>
+    </request>
+
+    <request name="add_picture">
+      <description summary="show a small picture of a window">
+        The window server draws the window as it looks now, with its
+        frame, in the box at that place of the surface: whole, no larger
+        than it is, and in the middle of what it does not fill. It lies
+        over what the desktop drew there and under the surface's popups,
+        and follows the window while it shows. Of a window whose contents
+        are not to be shown there is no picture. The desktop is never
+        given what the picture shows.
+
+        The strength is how much of the picture covers what is under it,
+        of 1000. A surface has at most 64 pictures; one more is passed
+        over.
+      </description>
+      <arg name="window" type="object" interface="dukovo_shell_window_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="strength" type="uint"/>
+    </request>
+
+    <request name="add_desktop_picture">
+      <description summary="show a small picture of a desktop">
+        As `add_picture`, of a desktop of the surface's screen by its
+        number: the picture behind its windows, and those that show there.
+      </description>
+      <arg name="desktop" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="strength" type="uint"/>
+    </request>
+
     <event name="configure">
       <description summary="the size it has now">
         Sent after the surface's first commit and whenever its size
@@ -412,9 +479,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <request name="clear">
       <description summary="clear the desk, and back">
-        Has every window that shows minimized, or brings back those that
-        the last one minimized if nothing was opened since. Passed over
-        without a person's serial.
+        Has every window that shows slide off its screen, which leaves an
+        edge of it, or brings back those that are off when none shows.
+        They count as minimized meanwhile. Passed over without a person's
+        serial.
       </description>
       <arg name="serial" type="uint"/>
     </request>
@@ -428,6 +496,60 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="add_desktop">
+      <description summary="have one more desktop">
+        Behind the last one of the screen, which goes on showing the one
+        it shows. Passed over where the screen has as many as it may.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+
+    <request name="close_desktop">
+      <description summary="have one desktop less">
+        Its windows go to the one before it, or after it for the first.
+        The last one of a screen stays.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+    </request>
+
+    <request name="move_desktop">
+      <description summary="put a desktop elsewhere in the row">
+        The one that shows goes on showing.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+      <arg name="to" type="uint"/>
+    </request>
+
+    <request name="arrange">
+      <description summary="lay the windows side by side, or put them back">
+        With 1, the windows that show on the screen go into the places of
+        a layout that suits it, the last used first, and those there is
+        no place for stay beneath. With 0 they get back the places they
+        had, as long as `arranged` says that they can.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="arranged" type="uint"/>
+    </request>
+
+    <request name="show_group">
+      <description summary="show the windows of a group">
+        Those that were laid side by side, together and over the others.
+        Passed over without a person's serial.
+      </description>
+      <arg name="group" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="look_through">
+      <description summary="see the desktop through the windows">
+        With 1 every window of the screen shows as an outline, until 0.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="through" type="uint"/>
+    </request>
+
     <event name="window">
       <description summary="a window opened">
         Followed by every event of the window that has something to say.
@@ -437,11 +559,24 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="desktops">
       <description summary="the desktops of a screen">
-        How many there are, and the number of the one that shows, from 0.
+        The desktops in their order, each by a number of 32 bits in the
+        machine's byte order that stays its own while the session lasts,
+        wherever it goes in the row; and the place in the row of the one
+        that shows, from 0. Everywhere else a desktop is named by its
+        place in the row.
       </description>
       <arg name="output" type="object" interface="wl_output"/>
-      <arg name="count" type="uint"/>
+      <arg name="desktops" type="array"/>
       <arg name="shown" type="uint"/>
+    </event>
+
+    <event name="arranged">
+      <description summary="whether the windows can be put back">
+        With 1 the windows of the screen lie as `arrange` laid them, and
+        it can put them back.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="arranged" type="uint"/>
     </event>
 
     <event name="done">
@@ -466,6 +601,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
                       which proves nothing"/>
       <entry name="launcher" value="1"
              summary="an app, by its launcher's ID"/>
+    </enum>
+
+    <enum name="progress">
+      <entry name="none" value="0" summary="there is nothing to show"/>
+      <entry name="normal" value="1" summary="it goes on"/>
+      <entry name="paused" value="2" summary="it waits"/>
+      <entry name="failed" value="3" summary="it went wrong"/>
+      <entry name="busy" value="4"
+             summary="it goes on, and nobody knows how far it is"/>
     </enum>
 
     <enum name="state" bitfield="true">
@@ -526,6 +670,26 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="everywhere" type="uint"/>
     </request>
 
+    <request name="peek">
+      <description summary="show where the window is">
+        With 1 the window shows in its place, in front, also a minimized
+        one, and the others of its screen are outlines, until 0. It does
+        not get the keyboard.
+      </description>
+      <arg name="peek" type="uint"/>
+    </request>
+
+    <request name="open_menu">
+      <description summary="open the window's menu">
+        The window server's own menu of the window, at that place of the
+        screen. Passed over without a person's serial.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="identity">
       <description summary="who the window belongs to">
         The app is a launcher's ID or an application ID, by the kind, and
@@ -567,9 +731,121 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="order" type="uint"/>
     </event>
 
+    <event name="group">
+      <description summary="which windows lie side by side with it">
+        Windows laid side by side have the same number, and one that is in
+        no group has 0.
+      </description>
+      <arg name="group" type="uint"/>
+    </event>
+
+    <event name="progress">
+      <description summary="how far something of the window's is">
+        As its program says through dukovo_taskbar_v1, of 1000.
+      </description>
+      <arg name="kind" type="uint" enum="progress"/>
+      <arg name="done" type="uint"/>
+    </event>
+
+    <event name="badge">
+      <description summary="how much waits in the window's app">
+        As its program says through dukovo_taskbar_v1, or 0.
+      </description>
+      <arg name="count" type="uint"/>
+    </event>
+
     <event name="closed">
       <description summary="the window is gone">
         The desktop destroys the object.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_scene_v1" version="1">
+    <description summary="where the windows of a screen go for a view">
+      Made with a target for each window that shows in the view, and a
+      `commit`. The window server moves the windows from where they are at
+      that moment to there, over one another as they are otherwise, and a
+      surface of the desktop's in the layer `top` takes the presses. While
+      the scene lives the windows hear neither the pointer nor a touch.
+      Lengths are from the screen's corner. A window without a target does
+      not show.
+
+      What fingers on a touchpad began follows them, and goes back if they
+      do; the durations below are then for the rest of the way.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the windows in their places at once"/>
+    </request>
+
+    <request name="set_target">
+      <description summary="say where a window goes">
+        With the next commit. The window keeps its shape: it is fitted
+        into the box and in the middle of it. The strength is how much of
+        it shows, of 1000.
+      </description>
+      <arg name="window" type="object" interface="dukovo_shell_window_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="strength" type="uint"/>
+    </request>
+
+    <request name="unset_target">
+      <description summary="have a window show no more">
+        With the next commit.
+      </description>
+      <arg name="window" type="object" interface="dukovo_shell_window_v1"/>
+    </request>
+
+    <request name="set_front">
+      <description summary="have a window over the others">
+        With the next commit, as while the person drags it.
+      </description>
+      <arg name="window" type="object" interface="dukovo_shell_window_v1"/>
+    </request>
+
+    <request name="set_ground">
+      <description summary="say how bright what is behind them is">
+        With the next commit: how much of the picture behind the windows
+        shows, of 1000. It is 1000 before the scene and after it.
+      </description>
+      <arg name="strength" type="uint"/>
+    </request>
+
+    <request name="commit">
+      <description summary="move the windows there">
+        Over so many milliseconds, at most 1000, or at once for 0. With
+        the person's reduced motion they fade there instead.
+      </description>
+      <arg name="duration_ms" type="uint"/>
+    </request>
+
+    <request name="leave">
+      <description summary="move the windows back to their places">
+        Answered with `left` once they are there. A commit before then
+        has them turn round.
+      </description>
+      <arg name="duration_ms" type="uint"/>
+    </request>
+
+    <event name="arrived">
+      <description summary="the windows are where the last commit had them"/>
+    </event>
+
+    <event name="left">
+      <description summary="the windows are in their places">
+        After `leave`, or because the fingers went back. The desktop
+        destroys the object.
+      </description>
+    </event>
+
+    <event name="closed">
+      <description summary="the scene is over">
+        Its screen is gone, or the window server had to show the windows
+        themselves. The desktop destroys the object.
       </description>
     </event>
   </interface>
@@ -594,6 +870,39 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="the keyboard to the notification area: Super+B"/>
       <entry name="leave" value="6"
              summary="Alt+F4 while no window has the keyboard"/>
+      <entry name="switch" value="7"
+             summary="the windows in the order they were used: Alt+Tab"/>
+      <entry name="switch_app" value="8"
+             summary="those of the app of the window the person works in:
+                      Alt and the key above Tab"/>
+      <entry name="spread" value="9"
+             summary="every window side by side: Super+W, or three fingers
+                      up"/>
+      <entry name="spread_app" value="10"
+             summary="those of one app: Super+Shift+W"/>
+      <entry name="overview" value="11"
+             summary="the desktops of the screen: Super+Tab, or four
+                      fingers up"/>
+      <entry name="desk" value="12"
+             summary="the keyboard to what lies on the desktop, as Super+D
+                      cleared it"/>
+    </enum>
+
+    <enum name="phase">
+      <description summary="what became of a key">
+        A key that does one thing has the phase `pressed` alone. One that
+        chooses while it is held begins with `held` once it was held for a
+        moment, or pressed again, and ends with `let_go` or `canceled`.
+        Meanwhile every other key goes to the surface that takes the
+        keyboard for the serial of `held`. A shorter press is the window
+        server's to answer, and the desktop does not hear of it.
+      </description>
+      <entry name="pressed" value="0" summary="it was pressed"/>
+      <entry name="held" value="1" summary="it is held to choose"/>
+      <entry name="let_go" value="2"
+             summary="it was let go: what is chosen is to be done"/>
+      <entry name="canceled" value="3"
+             summary="nothing is to come of it"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -602,12 +911,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="key">
       <description summary="a key of the desktop's was pressed">
-        The number is a button's, or 0 for a kind that has none. The
-        screen is the one with the window that has the keyboard, or with
-        the pointer when none has. The serial is a person's.
+        The number is a button's, or for a kind that chooses how many
+        steps on from the present window the first choice is, less than 0
+        for steps back; it is 0 for the other kinds. The screen is the one
+        with the window that has the keyboard, or with the pointer when
+        none has. The serial is a person's.
       </description>
       <arg name="kind" type="uint" enum="kind"/>
-      <arg name="number" type="uint"/>
+      <arg name="phase" type="uint" enum="phase"/>
+      <arg name="number" type="int"/>
       <arg name="serial" type="uint"/>
       <arg name="output" type="object" interface="wl_output"/>
     </event>

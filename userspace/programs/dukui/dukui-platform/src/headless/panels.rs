@@ -14,9 +14,12 @@
 //! the app does not say that it is asked for them, and when what they last
 //! did was asked something for already.
 
+use std::collections::BTreeMap;
+
 use super::{Headless, refused};
 use crate::shell::{
-    Panel, PanelKeyboard, PanelPlace, Screen, ScreenId, ShellEvent, ShellRequest, check_place, edge,
+    PICTURES_MOST, Panel, PanelKeyboard, PanelPlace, PictureOf, Pictured, Screen, ScreenId,
+    ShellEvent, ShellRequest, check_place, edge,
 };
 use crate::{
     Area, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId, WindowState,
@@ -42,6 +45,10 @@ pub(super) struct Desk {
     asked: Vec<(ShellRequest, bool)>,
     /// What the last that the person did was asked for.
     bought: Option<Bought>,
+    /// The windows there are, as the test last told them.
+    windows: Vec<u64>,
+    /// The pictures of windows and desktops on each panel.
+    pictures: BTreeMap<WindowId, Vec<Pictured>>,
 }
 
 impl Desk {
@@ -116,9 +123,39 @@ impl Headless {
 
     /// Notes that the app is told `event`.
     pub(super) fn note_act(&mut self, event: &Event) {
-        if let Some(desk) = self.desk.as_mut().filter(|_| is_an_act(event)) {
+        let Some(desk) = &mut self.desk else { return };
+        if is_an_act(event) {
             desk.bought = None;
         }
+        if let Event::Shell(ShellEvent::Windows(list)) = event {
+            desk.windows = list.windows.iter().map(|window| window.id).collect();
+        }
+    }
+
+    /// Has the panel `window` show `pictures`: as on windowd, no more than
+    /// a surface has, and none of a window that is gone.
+    pub(super) fn put_pictures(
+        &mut self,
+        window: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        if !matches!(self.window_mut(window)?.role, Role::Panel(_)) {
+            return Err(PlatformError::Lacks("pictures on a window"));
+        }
+        let desk = self.desk.as_mut().ok_or(PlatformError::Lacks("dukovo_shell_manager_v1"))?;
+        let there = |pictured: &&Pictured| match pictured.of {
+            PictureOf::Window(id) => desk.windows.contains(&id),
+            PictureOf::Desktop(_) => true,
+        };
+        let kept = pictures.iter().take(PICTURES_MOST).filter(there).copied().collect();
+        desk.pictures.insert(window, kept);
+        Ok(())
+    }
+
+    /// The pictures of windows and desktops that the panel `window` shows.
+    pub fn pictures(&self, window: WindowId) -> &[Pictured] {
+        let of = self.desk.as_ref().and_then(|desk| desk.pictures.get(&window));
+        of.map_or(&[], Vec::as_slice)
     }
 
     /// What the app asked for since this was last taken, in order, and
@@ -313,7 +350,7 @@ fn along(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Backdrop, LENGTH_MOST, Layer, ShellKey, ShellKeyKind};
+    use crate::shell::{Backdrop, LENGTH_MOST, Layer, ShellKey, ShellKeyKind, ShellKeyPhase};
     use crate::{Claim, Edge, Placement, Platform, WindowOptions};
 
     fn screen(number: u32, x: i32, scale: u32) -> Screen {
@@ -511,7 +548,12 @@ mod tests {
     #[test]
     fn one_act_of_the_persons_is_asked_one_thing_or_to_close_windows() {
         let mut platform = Headless::desktop(vec![screen(3, 0, 1)]);
-        let key = ShellKey { kind: ShellKeyKind::App, number: 1, screen: ScreenId(3) };
+        let key = ShellKey {
+            kind: ShellKeyKind::App,
+            phase: ShellKeyPhase::Pressed,
+            number: 1,
+            screen: ScreenId(3),
+        };
         let asks = |platform: &mut Headless, request| platform.ask_shell(&request, true).is_ok();
         for (first, then) in [
             (ShellRequest::Activate(1), [false, false, true]),

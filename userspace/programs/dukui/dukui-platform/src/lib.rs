@@ -1061,6 +1061,21 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Has the panel `window` show `pictures` of windows and desktops in
+    /// place of those it showed, over what it draws there. The window
+    /// server draws them; the app is never given what they show.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open panel of the desktop's.
+    fn set_pictures(
+        &mut self,
+        _window: WindowId,
+        _pictures: &[shell::Pictured],
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("pictures of windows"))
+    }
+
     /// Proposes `key` as the global shortcut of the command `command`,
     /// which `label` names to the person. The answer comes as
     /// [`Event::Shortcut`]. A platform with no global shortcuts tells

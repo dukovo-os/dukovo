@@ -19,8 +19,9 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 use crate::shell::{
-    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, NAME_MOST, SAID_MOST,
-    ScreenId, TITLE_MOST, WINDOWS_MOST, keys, manager, session, state, surface, window, windows,
+    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, MOVE_MOST_MS,
+    NAME_MOST, PICTURES_MOST, Phase, Progress, SAID_MOST, SceneKind, ScreenId, TITLE_MOST, WHOLE,
+    WINDOWS_MOST, keys, manager, scene, session, state, surface, window, windows,
 };
 
 /// An argument of a request.
@@ -288,6 +289,25 @@ impl Shell {
         self.send(manager::LAUNCH, args)
     }
 
+    /// Makes a scene of the kind `kind` on the screen `output`, which has
+    /// one at a time. It moves nothing before its first
+    /// [`Scene::commit`].
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn scene(&self, output: &ObjectId, kind: SceneKind) -> Result<Scene, NotSent> {
+        let heard = Arc::new(Heard::default());
+        let args = [
+            Argument::NewId(ObjectId::null()),
+            Argument::Object(output.clone()),
+            Argument::Uint(kind as u32),
+        ];
+        let makes = Some(heard.clone() as Arc<dyn ObjectData>);
+        let object = request(&self.backend, &self.object, manager::GET_SCENE, args, makes, None)?;
+        Ok(Scene { backend: self.backend.clone(), object, heard })
+    }
+
     /// Answers [`Told::Ping`].
     ///
     /// # Errors
@@ -430,11 +450,63 @@ impl Surface {
         self.send(surface::GET_POPUP, [Argument::Object(popup.clone())])
     }
 
+    /// Shows `pictures` on the surface from its next commit, over what is
+    /// drawn there and in place of those that it showed: the first
+    /// [`PICTURES_MOST`] of them.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone. A window that is gone has no picture.
+    pub fn show(&self, pictures: &[Pictured], windows: &Windows) -> Result<(), NotSent> {
+        self.send(surface::CLEAR_PICTURES, [])?;
+        for pictured in pictures.iter().take(PICTURES_MOST) {
+            let (opcode, of) = match pictured.of {
+                PictureOf::Window(id) => match windows.object(id) {
+                    Some(object) => (surface::ADD_PICTURE, Argument::Object(object)),
+                    None => continue,
+                },
+                PictureOf::Desktop(number) => {
+                    (surface::ADD_DESKTOP_PICTURE, Argument::Uint(number))
+                }
+            };
+            self.send(opcode, [of].into_iter().chain(boxed(pictured.place, pictured.strength)))?;
+        }
+        Ok(())
+    }
+
     /// What answers the surface's configure events, for a thread that draws
     /// it beside the one that has it.
     pub fn acks(&self) -> SurfaceAcks {
         SurfaceAcks { backend: self.backend.clone(), object: self.object.clone() }
     }
+}
+
+/// What a small picture on a surface is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureOf {
+    /// A window, by its number ([`Window::id`]).
+    Window(u64),
+    /// A desktop of the surface's screen, by its place in the row.
+    Desktop(u32),
+}
+
+/// A small picture that the window server draws on a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pictured {
+    /// What it is of.
+    pub of: PictureOf,
+    /// The box it is fitted into, on the surface: x, y, width, height.
+    pub place: (i32, i32, u32, u32),
+    /// How much of it covers what is under it, of [`WHOLE`].
+    pub strength: u32,
+}
+
+/// The box `place` and a `strength`, as the requests that take both have
+/// them.
+fn boxed((x, y, width, height): (i32, i32, u32, u32), strength: u32) -> [Arg; 5] {
+    let uint = Argument::Uint;
+    let strength = strength.min(WHOLE);
+    [Argument::Int(x), Argument::Int(y), uint(width), uint(height), uint(strength)]
 }
 
 /// Answers the configure events of a [`Surface`], and does nothing once it
@@ -465,13 +537,138 @@ impl Drop for Surface {
     }
 }
 
+/// Where a window goes in a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The window's number.
+    pub window: u64,
+    /// The box it is fitted into, on the screen: x, y, width, height.
+    pub place: (i32, i32, u32, u32),
+    /// How much of it shows, of [`WHOLE`].
+    pub strength: u32,
+}
+
+/// What the window server told of a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneTold {
+    /// The windows are where the last commit had them.
+    Arrived,
+    /// The windows are back in their places.
+    Left,
+    /// The scene is over: its screen is gone, or the window server had to
+    /// show the windows themselves.
+    Closed,
+}
+
+impl Hears for SceneTold {
+    fn of(opcode: u16, _args: &[Argument<ObjectId, OwnedFd>]) -> Option<SceneTold> {
+        match opcode {
+            scene::ARRIVED => Some(SceneTold::Arrived),
+            scene::LEFT => Some(SceneTold::Left),
+            scene::CLOSED => Some(SceneTold::Closed),
+            _ => None,
+        }
+    }
+}
+
+/// A view of the windows of a screen. Dropping it has them in their places
+/// at once.
+#[derive(Debug)]
+pub struct Scene {
+    backend: Backend,
+    object: ObjectId,
+    heard: Arc<Heard<SceneTold>>,
+}
+
+impl Scene {
+    fn send(&self, opcode: u16, args: impl IntoIterator<Item = Arg>) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+
+    /// What the window server told since this was last asked, in the
+    /// order it was told.
+    pub fn told(&self) -> Vec<SceneTold> {
+        self.heard.take()
+    }
+
+    /// Has a window go to `target` with the next commit.
+    ///
+    /// # Errors
+    ///
+    /// When the scene or the window is gone.
+    pub fn set_target(&self, target: Target, windows: &Windows) -> Result<(), NotSent> {
+        let object = Argument::Object(windows.object(target.window).ok_or(NotSent::Gone)?);
+        let args = [object].into_iter().chain(boxed(target.place, target.strength));
+        self.send(scene::SET_TARGET, args)
+    }
+
+    /// Has the window `id` show no more from the next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Scene::set_target`].
+    pub fn unset_target(&self, id: u64, windows: &Windows) -> Result<(), NotSent> {
+        let object = windows.object(id).ok_or(NotSent::Gone)?;
+        self.send(scene::UNSET_TARGET, [Argument::Object(object)])
+    }
+
+    /// Has the window `id` over the others from the next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Scene::set_target`].
+    pub fn set_front(&self, id: u64, windows: &Windows) -> Result<(), NotSent> {
+        let object = windows.object(id).ok_or(NotSent::Gone)?;
+        self.send(scene::SET_FRONT, [Argument::Object(object)])
+    }
+
+    /// Has `strength` of [`WHOLE`] show of the picture behind the windows
+    /// from the next commit.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is gone.
+    pub fn set_ground(&self, strength: u32) -> Result<(), NotSent> {
+        self.send(scene::SET_GROUND, [Argument::Uint(strength.min(WHOLE))])
+    }
+
+    /// Moves the windows to their targets in `duration_ms` milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is gone.
+    pub fn commit(&self, duration_ms: u32) -> Result<(), NotSent> {
+        self.send(scene::COMMIT, [Argument::Uint(duration_ms.min(MOVE_MOST_MS))])
+    }
+
+    /// Moves the windows back to their places in `duration_ms`
+    /// milliseconds, which [`SceneTold::Left`] answers.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is gone.
+    pub fn leave(&self, duration_ms: u32) -> Result<(), NotSent> {
+        self.send(scene::LEAVE, [Argument::Uint(duration_ms.min(MOVE_MOST_MS))])
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = self.send(DESTROY, []);
+    }
+}
+
 /// A key of the desktop's that was pressed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pressed {
     /// Which it is.
     pub key: Key,
-    /// The number of the taskbar's button, or 0.
-    pub number: u32,
+    /// What became of it.
+    pub phase: Phase,
+    /// The number of the taskbar's button, for a key that chooses how many
+    /// steps on the first choice is, or 0.
+    pub number: i32,
     /// The press's serial, good for one request.
     pub serial: u32,
     /// The screen the person works on.
@@ -485,12 +682,14 @@ impl Hears for Pressed {
                 keys::KEY,
                 [
                     Argument::Uint(kind),
-                    Argument::Uint(number),
+                    Argument::Uint(phase),
+                    Argument::Int(number),
                     Argument::Uint(serial),
                     Argument::Object(output),
                 ],
-            ) => Key::of(*kind).map(|key| Pressed {
+            ) => Key::of(*kind).zip(Phase::of(*phase)).map(|(key, phase)| Pressed {
                 key,
+                phase,
                 number: *number,
                 serial: *serial,
                 screen: output.into(),
@@ -548,6 +747,12 @@ pub struct Window {
     pub place: (i32, i32, u32, u32),
     /// A number that is larger the later it had the keyboard.
     pub used: u32,
+    /// The number of the windows laid side by side with it, or 0.
+    pub group: u32,
+    /// How far something of the window's is, of [`WHOLE`].
+    pub progress: (Progress, u32),
+    /// How much waits in its app, or 0.
+    pub badge: u32,
 }
 
 impl Window {
@@ -599,20 +804,35 @@ impl Window {
                 self.place = (*x, *y, *width, *height);
             }
             (window::USED, &[Argument::Uint(order)]) => self.used = order,
+            (window::GROUP, &[Argument::Uint(group)]) => self.group = group,
+            (window::PROGRESS, &[Argument::Uint(kind), Argument::Uint(done)]) => {
+                self.progress = (Progress::of(kind).unwrap_or_default(), done.min(WHOLE));
+            }
+            (window::BADGE, &[Argument::Uint(count)]) => self.badge = count,
             _ => {}
         }
     }
 }
 
 /// The desktops of a screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Desktops {
     /// The screen.
     pub screen: ScreenId,
-    /// How many it has.
-    pub count: u32,
-    /// The number of the one that shows, from 0.
+    /// The desktops in their order, each by the number that stays its own.
+    pub row: Vec<u32>,
+    /// The place in the row of the one that shows, from 0.
     pub shown: u32,
+    /// Whether the screen's windows lie as [`Windows::arrange`] laid them.
+    pub arranged: bool,
+}
+
+impl Desktops {
+    /// How many there are.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        u32::try_from(self.row.len()).unwrap_or(u32::MAX)
+    }
 }
 
 /// The windows and the desktops, as of the last `done`.
@@ -645,12 +865,28 @@ impl Saying {
         match (opcode, args) {
             (
                 windows::DESKTOPS,
-                [Argument::Object(output), Argument::Uint(count), Argument::Uint(shown)],
+                [Argument::Object(output), Argument::Array(row), Argument::Uint(shown)],
             ) => {
-                let said = Desktops { screen: output.into(), count: *count, shown: *shown };
-                match self.desktops.iter_mut().find(|known| known.screen == said.screen) {
-                    Some(known) => *known = said,
-                    None => self.desktops.push(said),
+                let (numbers, _) = row.as_chunks::<4>();
+                let row = numbers.iter().map(|number| u32::from_ne_bytes(*number)).collect();
+                let screen = ScreenId::from(output);
+                match self.desktops.iter_mut().find(|known| known.screen == screen) {
+                    Some(known) => (known.row, known.shown) = (row, *shown),
+                    None => {
+                        self.desktops.push(Desktops {
+                            screen,
+                            row,
+                            shown: *shown,
+                            arranged: false,
+                        });
+                    }
+                }
+            }
+            (windows::ARRANGED, [Argument::Object(output), Argument::Uint(arranged)]) => {
+                let screen = ScreenId::from(output);
+                let known = self.desktops.iter_mut().find(|known| known.screen == screen);
+                if let Some(known) = known {
+                    known.arranged = *arranged != 0;
                 }
             }
             (windows::DONE, []) => {
@@ -729,10 +965,14 @@ impl Windows {
         request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
     }
 
-    /// Sends a request of the window `id`: a window that is gone has none.
+    /// The object of the window `id`: a window that is gone has none.
+    fn object(&self, id: u64) -> Option<ObjectId> {
+        locked(&self.kept.0).windows.get(&id).map(|(object, _)| object.clone())
+    }
+
+    /// Sends a request of the window `id`.
     fn of(&self, id: u64, opcode: u16, args: impl IntoIterator<Item = Arg>) -> Result<(), NotSent> {
-        let object = locked(&self.kept.0).windows.get(&id).map(|(object, _)| object.clone());
-        let object = object.ok_or(NotSent::Gone)?;
+        let object = self.object(id).ok_or(NotSent::Gone)?;
         request(&self.backend, &object, opcode, args, None, None).map(|_| ())
     }
 
@@ -800,6 +1040,99 @@ impl Windows {
     /// As [`Windows::activate`].
     pub fn show_everywhere(&self, id: u64, everywhere: bool) -> Result<(), NotSent> {
         self.of(id, window::SHOW_EVERYWHERE, [Argument::Uint(u32::from(everywhere))])
+    }
+
+    /// Has the window `id` show in its place with the others of its screen
+    /// as outlines, or no more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::activate`].
+    pub fn peek(&self, id: u64, on: bool) -> Result<(), NotSent> {
+        self.of(id, window::PEEK, [Argument::Uint(u32::from(on))])
+    }
+
+    /// Opens the menu of the window `id` at the place `at` of the screen
+    /// `output`, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::activate`].
+    pub fn open_menu(
+        &self,
+        id: u64,
+        output: &ObjectId,
+        at: (i32, i32),
+        serial: u32,
+    ) -> Result<(), NotSent> {
+        let args = [
+            Argument::Object(output.clone()),
+            Argument::Int(at.0),
+            Argument::Int(at.1),
+            Argument::Uint(serial),
+        ];
+        self.of(id, window::OPEN_MENU, args)
+    }
+
+    /// Has one more desktop on the screen `output`, behind its last one.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone, as for the requests below.
+    pub fn add_desktop(&self, output: &ObjectId) -> Result<(), NotSent> {
+        self.send(windows::ADD_DESKTOP, [Argument::Object(output.clone())])
+    }
+
+    /// Closes `desktop` of the screen `output`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn close_desktop(&self, output: &ObjectId, desktop: u32) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(desktop)];
+        self.send(windows::CLOSE_DESKTOP, args)
+    }
+
+    /// Puts `desktop` of the screen `output` at the place `to` of the row.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn move_desktop(&self, output: &ObjectId, desktop: u32, to: u32) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(desktop), Argument::Uint(to)];
+        self.send(windows::MOVE_DESKTOP, args)
+    }
+
+    /// Lays the windows of the screen `output` side by side, or puts them
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn arrange(&self, output: &ObjectId, arranged: bool) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(u32::from(arranged))];
+        self.send(windows::ARRANGE, args)
+    }
+
+    /// Shows the windows of `group` ([`Window::group`]) for the input event
+    /// of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn show_group(&self, group: u32, serial: u32) -> Result<(), NotSent> {
+        self.send(windows::SHOW_GROUP, [Argument::Uint(group), Argument::Uint(serial)])
+    }
+
+    /// Has every window of the screen `output` show as an outline, or no
+    /// more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn look_through(&self, output: &ObjectId, through: bool) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(u32::from(through))];
+        self.send(windows::LOOK_THROUGH, args)
     }
 
     /// Clears the desk of windows, or brings back what the last one took,
@@ -916,14 +1249,20 @@ mod tests {
 
     #[test]
     fn a_key_the_desktop_does_not_know_is_passed_over() {
-        let key = |kind: u32| {
-            let mut args = uints(&[kind, 3, 9]);
-            args.push(Argument::Object(ObjectId::null()));
-            Pressed::of(keys::KEY, &args)
-                .map(|pressed| (pressed.key, pressed.number, pressed.serial))
+        let key = |kind: u32, phase: u32, number: i32| {
+            let args = vec![
+                Argument::Uint(kind),
+                Argument::Uint(phase),
+                Argument::Int(number),
+                Argument::Uint(9),
+                Argument::Object(ObjectId::null()),
+            ];
+            let pressed = Pressed::of(keys::KEY, &args)?;
+            Some((pressed.key, pressed.phase, pressed.number, pressed.serial))
         };
-        assert_eq!(key(Key::App as u32), Some((Key::App, 3, 9)));
-        assert_eq!(key(99), None);
+        assert_eq!(key(Key::App as u32, 0, 3), Some((Key::App, Phase::Pressed, 3, 9)));
+        assert_eq!(key(Key::Switch as u32, 1, -1), Some((Key::Switch, Phase::Held, -1, 9)));
+        assert_eq!((key(99, 0, 3), key(Key::App as u32, 99, 3)), (None, None));
     }
 
     #[test]
@@ -971,6 +1310,34 @@ mod tests {
         assert_eq!(done(&kept).windows.len(), WINDOWS_MOST);
         say(&last, window::CLOSED, Vec::new());
         assert_eq!(done(&kept).windows.len(), WINDOWS_MOST - 1);
+    }
+
+    #[test]
+    fn a_window_says_its_group_its_progress_and_what_waits_in_its_app() {
+        let mut one = Window::default();
+        one.hear(window::GROUP, &uints(&[4]));
+        one.hear(window::PROGRESS, &uints(&[Progress::Normal as u32, 420]));
+        one.hear(window::BADGE, &uints(&[12]));
+        assert_eq!((one.group, one.progress, one.badge), (4, (Progress::Normal, 420), 12));
+        one.hear(window::PROGRESS, &uints(&[99, 7000]));
+        assert_eq!(one.progress, (Progress::None, WHOLE));
+    }
+
+    #[test]
+    fn the_desktops_of_a_screen_come_in_their_order_with_the_numbers_they_keep() {
+        let mut saying = Saying::default();
+        let screen = || Argument::Object(ObjectId::null());
+        let row = |numbers: &[u32]| {
+            Argument::Array(Box::new(numbers.iter().flat_map(|n| n.to_ne_bytes()).collect()))
+        };
+        saying.hear(windows::ARRANGED, &[screen(), Argument::Uint(1)]);
+        assert_eq!(saying.desktops, [], "a screen is named by its desktops first");
+        saying.hear(windows::DESKTOPS, &[screen(), row(&[3, 1]), Argument::Uint(1)]);
+        saying.hear(windows::ARRANGED, &[screen(), Argument::Uint(1)]);
+        saying.hear(windows::DESKTOPS, &[screen(), row(&[1, 3, 4]), Argument::Uint(0)]);
+        let [known] = &saying.desktops[..] else { panic!("{:?}", saying.desktops) };
+        assert_eq!((&known.row[..], known.shown, known.arranged), (&[1, 3, 4][..], 0, true));
+        assert_eq!(known.count(), 3);
     }
 
     #[test]
