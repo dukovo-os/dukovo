@@ -159,7 +159,7 @@ fn tile(sign: Element<NoteCommand>, called: Tile, how: Text, press: Press) -> El
     // As wide as the words, so that the arrow comes after them.
     let under = plate(Face::Item, how.clone(), press.command)
         .unsaid()
-        .holds([aside(how).into_element()])
+        .holds([aside(how).unsaid().into_element()])
         .height(Length::Fixed(ARROW));
     let more = t!("more-of", name = called.name());
     let more = plate(Face::Item, more, unfold(Some(list)))

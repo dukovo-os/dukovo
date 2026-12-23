@@ -7,7 +7,8 @@
 //! in: volumed mounts it, lists it in volumes.json and notifies. A program
 //! of hers is refused the eject while her session is behind. In a terminal
 //! that stands in the volume the eject names the terminal; out of it the
-//! stick is ejected, and both are told in notifications.
+//! stick is ejected, and both are told in notifications. Pulled out in the
+//! middle of a copy, she is told that what was written may be lost.
 
 use super::super::*;
 use super::desktop_quick::{answers, power_off, refused_behind};
@@ -24,7 +25,7 @@ const USB_DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-usb",
-    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in volumes.json and notified; the eject is refused while her session is behind, names the terminal while its shell stands in the volume, and else makes it safe to pull out, each told in a notification",
+    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in volumes.json and notified; the eject is refused while her session is behind, names the terminal while its shell stands in the volume, and else makes it safe to pull out, each told in a notification; pulled out in a copy it says that some may be lost",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -47,17 +48,27 @@ fn told(vm: &mut Vm, tag: &str, title: &str) -> Result<(), String> {
     vm.expect(&format!("alice: {tag} told"))
 }
 
+/// Pulls the stick `id` out, which is mounted.
+fn pulled(vm: &mut Vm, id: &str) -> Result<(), String> {
+    vm.monitor(&format!("device_del {id}"))?;
+    vm.expect(" is gone; unmounted /volumes/")
+}
+
+/// Plugs the stick in as `id`.
+fn plugged(vm: &mut Vm, case: &Case, id: &str) -> Result<(), String> {
+    let file = vm.dir().join(format!("{}-disk1.img", case.name));
+    vm.add_disk_file(id, &file)?;
+    vm.monitor(&format!("device_add usb-storage,drive={id},bus=xhci.0,port=2,id={id}"))?;
+    vm.expect(" at /volumes/HOLIDAY")
+}
+
 fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     terminal(vm, alice)?;
 
     // Out and in again, so that it comes after volumed's start.
-    vm.monitor("device_del stick1")?;
-    vm.expect(" is gone; unmounted /volumes/")?;
-    let file = vm.dir().join(format!("{}-disk1.img", case.name));
-    vm.add_disk_file("again", &file)?;
-    vm.monitor("device_add usb-storage,drive=again,bus=xhci.0,port=2,id=again")?;
-    vm.expect(" at /volumes/HOLIDAY")?;
+    pulled(vm, "stick1")?;
+    plugged(vm, case, "again")?;
     told(vm, "ready", "HOLIDAY is ready")?;
     vm.type_text("logger list \"$(cat /system/live/disk/volumes.json)\"\n")?;
     vm.expect("alice: list [{\"name\":\"HOLIDAY\",\"kind\":\"usb\"")?;
@@ -70,5 +81,12 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.type_text("cd\n")?;
     answers(vm, "out", "eject HOLIDAY", "ok HOLIDAY can be pulled out.")?;
     told(vm, "safe", "HOLIDAY can be pulled out")?;
+
+    vm.monitor("device_del again")?;
+    plugged(vm, case, "third")?;
+    vm.type_text("head -c 4000000 /dev/zero > /volumes/HOLIDAY/cut; logger copied\n")?;
+    vm.expect("alice: copied")?;
+    pulled(vm, "third")?;
+    told(vm, "cut", "HOLIDAY was pulled out too soon")?;
     power_off(vm)
 }

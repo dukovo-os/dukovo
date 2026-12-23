@@ -522,3 +522,10 @@ fn a_slider_that_is_held_keeps_its_value_while_the_file_changes() {
     assert_eq!(lines(&asked).iter().filter(|line| *line == "volume 30%").count(), 1);
     stage.app.expect(Role::Button, "Volume 75%");
 }
+
+#[test]
+fn the_reader_hears_how_a_tile_is_once() {
+    let (mut stage, _) = open();
+    stage.app.expect(Role::ToggleButton, "Night light");
+    stage.app.expect_none(Role::Label, "Off");
+}

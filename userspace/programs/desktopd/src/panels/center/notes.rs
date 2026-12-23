@@ -186,7 +186,8 @@ pub(in crate::panels) fn card(
             .height(Length::Fixed(18.0));
     let head = row![
         sign(desk, Notes::icon(note, desk.apps()).as_ref()),
-        aside(Text::data(&from)),
+        // The words below are named with it.
+        aside(Text::data(&from)).unsaid(),
         when(note, now).map(aside),
         spacer().width(Length::Fill),
         close,

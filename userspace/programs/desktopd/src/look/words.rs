@@ -40,6 +40,7 @@ pub struct Words {
     style: TextStyle,
     ink: Ink,
     centered: bool,
+    said: bool,
 }
 
 /// `words` in white.
@@ -89,7 +90,7 @@ pub fn aside(words: impl Into<Text>) -> Words {
 
 impl Words {
     fn of(words: Text, style: TextStyle, ink: Ink) -> Words {
-        Words { words, style, ink, centered: false }
+        Words { words, style, ink, centered: false, said: true }
     }
 
     /// In `style`, whose color is not used.
@@ -102,6 +103,12 @@ impl Words {
     #[must_use]
     pub fn halo(self) -> Words {
         Words { ink: Ink::Halo, ..self }
+    }
+
+    /// Left out by the screen reader, which has them from what they are on.
+    #[must_use]
+    pub fn unsaid(self) -> Words {
+        Words { said: false, ..self }
     }
 
     /// In the middle of their room.
@@ -188,7 +195,9 @@ impl<C: Commands> Widget<C> for Written {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
-        node.set_role(Role::Label);
-        node.set_name(self.words.words.clone());
+        if self.words.said {
+            node.set_role(Role::Label);
+            node.set_name(self.words.words.clone());
+        }
     }
 }
