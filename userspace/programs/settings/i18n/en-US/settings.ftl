@@ -145,6 +145,59 @@ motion = Motion
 motion-full = Full
 motion-reduced = Less
 
+## What is the computer's
+
+computer-silent = The computer did not answer. { $why }
+computer-failed = { $program } did not answer.
+computer-unread = The computer's answer could not be read.
+computer-refused = The computer did not make the change.
+not-changed = This was not changed. { $why }
+asking = A change is being made
+never = Never
+
+## Power and lock
+
+power = Power and lock
+power-words = sleep suspend screen off blank battery lid password
+power-search = turn the screen off sleep lid power button battery
+lock-heading = Lock
+lock-screen = Lock the screen
+lock-on-lid = Lock when I close the lid, and whenever it sleeps
+lock-most = At most { $minutes ->
+    [one] 1 minute
+   *[other] { $minutes } minutes
+} on this computer
+after-minutes = { $minutes ->
+    [one] After 1 minute
+   *[other] After { $minutes } minutes
+}
+after-hours = { $hours ->
+    [one] After 1 hour
+   *[other] After { $hours } hours
+}
+after-seconds = After { $seconds } seconds
+nobody-uses-it = When nobody uses it
+plugged-in = Plugged in
+on-battery = On battery
+turn-screen-off = Turn the screen off
+when-lid-closes = When the lid closes
+screen-off = Turn the screen off, plugged in
+screen-off-on-battery = Turn the screen off, on battery
+sleeps = Sleep, plugged in
+sleeps-on-battery = Sleep, on battery
+lid-closes = When the lid closes, plugged in
+lid-closes-on-battery = When the lid closes, on battery
+sleep-locks = Sleep locks as well
+buttons-and-battery = Buttons and battery
+the-power-button = The power button
+battery-almost-empty = When the battery is almost empty
+when-left = When { NUMBER($percent, style: "percent") } is left
+button-shuts-down = Shuts down
+button-sleeps = Sleeps
+button-nothing = Does nothing
+do-nothing = Do nothing
+shield-note = Rows under a shield are the same for everyone on this computer, so a change asks for an administrator's password.
+
 ## Taskbar
 
 taskbar = Taskbar
@@ -415,3 +468,26 @@ mouse-keys-by = { $keys } turns this on and off.
 mouse-keys-speed = Pointer speed
 mouse-keys-ramp = Time to full speed, ms
 mouse-keys-off = The number pad does not move the pointer
+
+## Date and time
+
+date-and-time = Date and time
+date-words = clock calendar time zone 12 24 hour
+time-zone = Time zone
+time-zone-words = city country region
+find-zone = Find a city, a country or a zone
+date-and-city = { $date } · { $city }
+over-network = Set the clock over the network
+by-hand = Date and time by hand
+by-hand-like = 2026-12-22 21:41
+by-hand-none = Type a date and time first
+set-clock = Set the clock
+how-i-read-it = How I read it
+reading-words = dates week first day format
+hours = Hours
+hours-12 = 12 hours, 9:41 PM
+hours-24 = 24 hours, 21:41
+dates = Dates
+week-starts = The week starts on
+follow-country = These follow the country of your time zone until you change them. Every app uses them.
+seconds-on-taskbar = The date and seconds on the taskbar are on the Taskbar page

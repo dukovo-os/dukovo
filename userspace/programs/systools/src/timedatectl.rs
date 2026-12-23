@@ -77,10 +77,28 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             set_time(&rest.join(" "))?;
             Ok(0)
         }
+        Some("set-ntp") => {
+            let [word] = rest.as_slice() else {
+                return Err(usage("timedatectl: set-ntp takes true or false".into()));
+            };
+            let on = boolean(word)
+                .ok_or_else(|| usage(format!("timedatectl: {word} is not true or false")))?;
+            // timed keeps the clock from the network, now and at each boot.
+            crate::servicefiles::enable("timed", on)
+        }
         Some(other) => Err(usage(format!(
             "timedatectl: no command '{other}': status, timesync-status, list-timezones, \
-             set-timezone or set-time"
+             set-timezone, set-time or set-ntp"
         ))),
+    }
+}
+
+/// Whether `word` says on or off, as systemd's timedatectl reads it.
+fn boolean(word: &str) -> Option<bool> {
+    match word {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -286,6 +304,13 @@ mod tests {
             assert!(!is_zone_in(&dir, zone), "{zone:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn set_ntp_takes_the_words_of_a_boolean_and_no_other() {
+        for (word, on) in [("true", Some(true)), ("off", Some(false)), ("maybe", None)] {
+            assert_eq!(super::boolean(word), on, "{word}");
+        }
     }
 
     #[test]

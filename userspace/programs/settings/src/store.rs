@@ -36,6 +36,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
 use crate::change::{Does, Edit, Write};
+use crate::computer::Computer;
 use crate::key::{File, Files, Held, Key};
 use crate::machine::Machine;
 
@@ -293,7 +294,7 @@ impl Store {
             times: Vec::new(),
             show: None,
             looked: None,
-            machine: Machine::of(&files.inputs),
+            machine: Machine::of(&files.computer.inputs),
             files,
         };
         store.read_again();
@@ -304,6 +305,12 @@ impl Store {
     #[must_use]
     pub fn machine(&self) -> Machine {
         self.machine
+    }
+
+    /// What says and sets the computer's own settings.
+    #[must_use]
+    pub fn computer(&self) -> &Computer {
+        &self.files.computer
     }
 
     /// What `key` is.
@@ -357,12 +364,6 @@ impl Store {
     #[must_use]
     pub fn was_reset(&self) -> bool {
         self.before.is_some()
-    }
-
-    /// Where the machine's commands and files are.
-    #[must_use]
-    pub fn host(&self) -> &crate::host::Paths {
-        &self.files.host
     }
 
     /// Why something was not written, until the person has read it.

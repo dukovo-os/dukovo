@@ -96,6 +96,12 @@ to the row, which is lit for a moment.
 	Dark, light or high contrast, the window color and its strength,
 	transparency, the size of bars and words, and motion.
 
+*power*
+	When the screen locks and, for everyone who uses the computer, when
+	the screens turn off and it sleeps, and what its lid, its power
+	button and an almost empty battery do. A change of those asks for an
+	administrator's password.
+
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
 	at its end.
@@ -136,6 +142,11 @@ to the row, which is lit for a moment.
 	mouse keys. The first four are those of *colors*; putting this page
 	back leaves them. The reader's voice and speed are the computer's:
 	saving them asks for an administrator's password.
+
+*date-and-time*
+	The time zone, and whether the clock is set over the network, which
+	ask for an administrator's password; then the hours of the clock, the
+	order of a date and the day the week starts on.
 
 # FILES
 

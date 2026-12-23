@@ -19,6 +19,7 @@ use launchers::run::Command;
 use serde_json::{Value, json};
 
 use crate::app;
+use crate::computer::tests::program;
 use crate::key::{Files, Key};
 
 /// A folder with the files of a test, which goes with it.
@@ -97,9 +98,8 @@ impl Stage {
     /// pictures, and a screen reader that is off. The window is on `page`.
     fn on_machine(page: &str, desktop: &str) -> Stage {
         let folder = Folder::with(desktop, "");
-        let paths = folder.files().host;
+        let paths = folder.files().computer;
         fs::create_dir_all(&paths.wallpapers).unwrap();
-        fs::create_dir_all(paths.session.parent().unwrap()).unwrap();
         let six = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
         for (at, name) in six.iter().enumerate() {
             let color = format!("#{:02x}3060", 30 + at * 40);
@@ -111,10 +111,10 @@ impl Stage {
         let screens = r#"{"cards":[{"name":"virtio0","screens":[
             {"number":1,"plugged":true,"monitor":"Example 24"},
             {"number":2,"plugged":true,"monitor":null}]}]}"#;
-        script(&paths.hardware, &format!("cat <<'END'\n{screens}\nEND"));
+        program(&paths.hardware, &format!("cat <<'END'\n{screens}\nEND"));
         let state = folder.path().join("reader-on");
         let state = state.display();
-        script(
+        program(
             &paths.session,
             &format!(
                 "case \"$2\" in on) touch '{state}';; off) rm '{state}';; esac\n\
@@ -135,7 +135,9 @@ impl Stage {
     fn with_inputs(pad: bool, stick: bool) -> Stage {
         let folder = Folder::with("", "");
         let account = crate::machine::tests::account(pad, stick);
-        fs::write(folder.files().inputs, account).unwrap();
+        let inputs = folder.files().computer.inputs;
+        fs::create_dir_all(inputs.parent().unwrap()).unwrap();
+        fs::write(inputs, account).unwrap();
         let mut app = TestApp::new(app(folder.files(), false));
         app.resize(1040, 690);
         app.settle();
@@ -150,17 +152,6 @@ impl Stage {
     fn is_on(&mut self, page: &str) -> bool {
         self.app.find_containing(Role::Group, "Settings, ").text().ends_with(page)
     }
-}
-
-/// A program at `path` that does `body`. A shell writes it, as a file that
-/// this process wrote may not run yet (ETXTBSY).
-fn script(path: &Path, body: &str) {
-    let written = process::Command::new("sh")
-        .args(["-c", r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .arg(body)
-        .status();
-    assert!(written.unwrap().success());
 }
 
 #[test]
@@ -249,15 +240,15 @@ fn the_reader_is_turned_on_and_its_voice_is_saved_for_everyone() {
     assert!(stage.app.find(Role::CheckBox, "Read the screen aloud").is_checked());
     assert!(stage.folder.path().join("reader-on").exists());
     assert!(!stage.app.find(Role::Button, "Save voice and speed").is_enabled());
-    let paths = stage.folder.files().host;
+    let paths = stage.folder.files().computer;
     let asked = stage.folder.path().join("elevated");
-    script(&paths.elevate, &format!("echo \"$@\" >> '{}'", asked.display()));
+    program(&paths.elevate, &format!("echo \"$@\" >> '{}'", asked.display()));
     stage.app.click(Role::ComboBox, "Voice");
     stage.app.click(Role::ListItem, "German");
     stage.app.click(Role::Button, "Save voice and speed");
     stage.app.settle();
     let asked = fs::read_to_string(asked).unwrap();
-    assert_eq!(asked, format!("{} voice de\n", paths.reader.display()));
+    assert_eq!(asked, "reader voice de\n");
 }
 
 /// The pictures of the drawings 07 and 11, and what else is in a picture.
@@ -298,13 +289,17 @@ fn a_page_in_other_looks() {
 #[test]
 fn back_and_forward_go_through_the_pages_that_were_looked_at() {
     let mut stage = Stage::new();
-    assert!(!stage.app.find(Role::Button, "Back").is_enabled());
     stage.go("Super menu");
     assert!(stage.is_on("Super menu"));
     stage.app.press("Alt+Left");
     stage.app.settle();
     assert!(stage.is_on("Taskbar"));
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    assert!(stage.is_on("Power and lock"));
     assert!(!stage.app.find(Role::Button, "Back").is_enabled());
+    stage.app.press("Alt+Right");
+    stage.app.settle();
     stage.app.press("Alt+Right");
     stage.app.settle();
     assert!(stage.is_on("Super menu"));
@@ -317,7 +312,7 @@ fn back_and_forward_go_through_the_pages_that_were_looked_at() {
 fn a_search_finds_a_row_and_goes_to_it() {
     let mut stage = Stage::new();
     stage.app.press("Ctrl+F");
-    stage.app.type_text("power");
+    stage.app.type_text("sign out");
     stage.app.settle();
     stage.app.press("Enter");
     stage.app.settle();
@@ -564,6 +559,86 @@ impl Stage {
     }
 }
 
+const SESSION_SAYS: &str = r#"{"screen_off": 600, "screen_off_on_battery": 300, "sleep": 0,
+    "sleep_on_battery": 900, "lid_close": "sleep", "lid_close_on_battery": "sleep",
+    "power_button": "shut-down", "battery_critical": 3, "battery_critical_does": "shut-down",
+    "lock_after_most": null}"#;
+
+/// A laptop in the folder of `stage`, whose programs say what they are
+/// asked to the file `asked`, and whose elevate(8) ends as `elevate` does.
+fn laptop(folder: &Folder, elevate: &str) {
+    let machine = folder.files().computer;
+    let at = folder.path().join("machine");
+    let asked = at.join("asked");
+    fs::create_dir_all(machine.power_supply.join("BAT0")).unwrap();
+    fs::write(machine.power_supply.join("BAT0/type"), "Battery").unwrap();
+    fs::write(&machine.inputs, "1 sw=01 name=Lid Switch\n").unwrap();
+    fs::create_dir_all(&machine.zoneinfo).unwrap();
+    fs::write(machine.zoneinfo.join("iso3166.tab"), "US\tUnited States\n").unwrap();
+    let zones = "US\t+394421-1045903\tAmerica/Denver\tMountain (most areas)\n\
+                 US\t+433649-1161209\tAmerica/Boise\tMountain - ID (south), OR (east)\n";
+    fs::write(machine.zoneinfo.join("zone1970.tab"), zones).unwrap();
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", &machine.localtime).unwrap();
+    program(&machine.session, &format!("cat <<'END'\n{SESSION_SAYS}\nEND"));
+    program(&machine.timedatectl, "echo 'NTP service: active'");
+    program(&machine.elevate, &format!("echo \"$*\" >> {}\n{elevate}", asked.display()));
+}
+
+/// A window on `page` of a laptop.
+fn on_a_laptop(page: &str, elevate: &str) -> Stage {
+    let folder = Folder::with("", "");
+    laptop(&folder, elevate);
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go(page);
+    stage
+}
+
+fn asked(stage: &Stage) -> String {
+    fs::read_to_string(stage.folder.path().join("machine/asked")).unwrap_or_default()
+}
+
+#[test]
+fn the_power_page_as_the_drawing_has_it() {
+    let mut stage = on_a_laptop("Power and lock", "exit 0");
+    stage.app.snapshot("power");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_time_of_the_computer_s_is_set_by_session_as_an_administrator() {
+    let mut stage = on_a_laptop("Power and lock", "exit 0");
+    stage.app.click(Role::ComboBox, "Turn the screen off, plugged in");
+    stage.app.settle();
+    stage.app.click(Role::ListItem, "After 5 minutes");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "session settings --screen-off 300\n");
+}
+
+#[test]
+fn a_closed_prompt_says_nothing_and_a_refusal_is_said() {
+    for (elevate, said) in [
+        ("echo 'elevate: no password was typed' >&2; exit 1", false),
+        ("echo 'elevate: you are not an administrator' >&2; exit 1", true),
+    ] {
+        let mut stage = on_a_laptop("Power and lock", elevate);
+        stage.app.click(Role::ComboBox, "The power button");
+        stage.app.settle();
+        stage.app.click(Role::ListItem, "Sleeps");
+        stage.app.settle();
+        assert_eq!(asked(&stage), "session settings --power-button sleep\n");
+        if said {
+            stage.app.find_containing(Role::Label, "not an administrator");
+        } else {
+            stage.app.snapshot("power-canceled");
+        }
+        let button = stage.app.find(Role::ComboBox, "The power button");
+        assert!(button.is_enabled());
+    }
+}
+
 #[test]
 fn added_by_you_as_the_drawing_has_it_and_with_nothing_added() {
     let mut stage = Stage::new();
@@ -756,4 +831,28 @@ fn a_time_is_set_in_seconds_and_written_in_milliseconds() {
     stage.app.settle();
     let has = stage.folder.has(Key::Windows("keyboard.repeat_delay_ms"));
     assert_eq!(has, Some(json!(600)));
+}
+
+#[test]
+fn the_date_page_finds_a_zone_and_sets_it_as_an_administrator() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    stage.app.click(Role::SearchField, "Time zone");
+    stage.app.type_text("mountain");
+    stage.app.settle();
+    stage.app.snapshot("date-and-time");
+    stage.app.check_accessibility();
+    stage.app.click(Role::Link, "Denver, United States");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "timedatectl set-timezone America/Denver\n");
+}
+
+#[test]
+fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "timedatectl set-ntp false\n");
+    stage.app.click(Role::RadioButton, "24 hours, 21:41");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
 }

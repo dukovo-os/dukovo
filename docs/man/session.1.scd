@@ -33,7 +33,7 @@ session - the graphical session: show its state, lock it, switch people, sign ou
 
 *session settings* [*--json*]
 
-*session settings* [*--show-people* *on*|*off*] [*--power-at-sign-in* *anyone*|*administrators*] [*--auto-sign-in* *off*|_NAME_] [*--lock-after-most* *off*|_SECONDS_] [*--sleep* *off*|_SECONDS_] [*--sleep-on-battery* *off*|_SECONDS_] [*--lid-close* *sleep*|*lock*|*nothing*] [*--lid-close-on-battery* *sleep*|*lock*|*nothing*] [*--power-button* *shut-down*|*sleep*|*nothing*] [*--battery-critical* *off*|_PERCENT_] [*--battery-critical-does* *shut-down*|*sleep*]
+*session settings* [*--show-people* *on*|*off*] [*--power-at-sign-in* *anyone*|*administrators*] [*--auto-sign-in* *off*|_NAME_] [*--lock-after-most* *off*|_SECONDS_] [*--screen-off* *off*|_SECONDS_] [*--screen-off-on-battery* *off*|_SECONDS_] [*--sleep* *off*|_SECONDS_] [*--sleep-on-battery* *off*|_SECONDS_] [*--lid-close* *sleep*|*lock*|*nothing*] [*--lid-close-on-battery* *sleep*|*lock*|*nothing*] [*--power-button* *shut-down*|*sleep*|*nothing*] [*--battery-critical* *off*|_PERCENT_] [*--battery-critical-does* *shut-down*|*sleep*]
 
 # DESCRIPTION
 
@@ -126,7 +126,8 @@ _/system/live/authd/socket_, which keeps the guest's account.
 *session settings* [*--json*]
 	Says what _/system/settings/session.toml_ gives for *show-people*,
 	*power-at-sign-in*, *auto-sign-in* and *lock-after-most*, and for
-	what the machine does with its power: *sleep*, *sleep-on-battery*,
+	what the machine does with its power: *screen-off*,
+	*screen-off-on-battery*, *sleep*, *sleep-on-battery*,
 	*lid-close*, *lid-close-on-battery*, *power-button*,
 	*battery-critical* and *battery-critical-does* (*session.toml*(5));
 	with *--json*, as one JSON object, whose names have a *\_* for each
@@ -142,7 +143,8 @@ _/system/live/authd/socket_, which keeps the guest's account.
 	counts at once, but for *--show-people*, which waits for the next
 	start of *sessiond*, and *--auto-sign-in*, which waits for the next
 	restart of the machine. The command restarts neither. The web
-	console's Accounts and Hardware pages do the same.
+	console's Accounts and Hardware pages and the desktop's Settings do
+	the same.
 
 # EXIT STATUS
 

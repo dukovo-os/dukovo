@@ -11,9 +11,8 @@ reader - turn the screen reader on and off, and set its voice
 
 *reader* [*status*]++
 *reader* *on* | *off*++
-*reader* *voice* [_name_]++
-*reader* *rate* [_words_]++
-*reader* *pitch* [_pitch_]++
+*reader* *voice* | *rate* | *pitch*++
+*reader* [*voice* _name_] [*rate* _words_] [*pitch* _pitch_]++
 *reader* *say* _text_...++
 *reader* *stop*
 
@@ -48,7 +47,7 @@ or *fr*, with a variant after a plus sign if wanted, as *en+f3*.
 *espeak-ng --voices* lists them. *rate* sets the rate, 80 to 450 words a
 minute, 175 by default; the reader's *Page Up* and *Page Down* change it
 too. *pitch* sets the pitch, 0 to 99, 50 by default. Each shows the
-setting when given no value.
+setting when given no value; with values, several are set together.
 
 *say* has readerd say _text_ after what it was saying, and *stop* stops
 what it says and forgets what was to come.

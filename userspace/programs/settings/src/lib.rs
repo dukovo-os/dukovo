@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod change;
+pub mod computer;
 pub mod host;
 pub mod key;
 pub mod last;

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Group, Page};
 use crate::change::Edit;
+use crate::computer::Outcome;
 use crate::host::{self, Voice};
 use crate::key::Key::{self, Windows};
 use crate::rows::{Row, choice, heading, own, slider, ticks, word_ticks};
@@ -299,11 +300,11 @@ enum ReaderCommand {
     Read(Option<bool>, Voice),
     Turn(bool),
     Mark(bool),
-    Turned(Option<bool>, Result<(), String>),
+    Turned(Option<bool>, Result<(), Text>),
     Pick(String),
     Rate(u32),
     Save,
-    Saved(Voice, Result<(), String>),
+    Saved(Voice, Outcome),
 }
 
 impl Commands for ReaderCommand {
@@ -378,7 +379,7 @@ struct Reader {
     saved: Option<Voice>,
     shown: Voice,
     saving: bool,
-    trouble: Option<String>,
+    trouble: Option<Text>,
 }
 
 fn voice_name(voice: &str) -> Text {
@@ -450,16 +451,16 @@ impl Component for Reader {
         let ticks =
             indented(wrap([turn.unwrap_or_else(Element::empty), mark]).spacing(Space::Unrelated));
         let trouble = self.trouble.as_ref().map(|why| {
-            indented(text(t!("reader-failed", why = Text::data(why))).caption().into_element())
+            indented(text(t!("reader-failed", why = why.clone())).caption().into_element())
         });
         let voice = self.saved.is_some().then(|| self.voice_rows());
         col![ticks, voice, trouble].spacing(10.0)
     }
 
     fn start(&self, cx: &mut Cx<Reader>) {
-        let paths = self.store.get().host().clone();
+        let computer = self.store.get().computer().clone();
         cx.spawn_blocking(
-            move || (host::reader_on(&paths), host::voice(&paths)),
+            move || (host::reader_on(&computer), host::voice(&computer)),
             |(on, voice)| ReaderCommand::Read(on, voice),
         );
     }
@@ -482,11 +483,11 @@ impl Component for Reader {
                 (self.on, self.shown, self.saved) = (on, voice.clone(), Some(voice));
             }
             ReaderCommand::Turn(on) => {
-                let paths = self.store.get().host().clone();
+                let computer = self.store.get().computer().clone();
                 cx.spawn_blocking(
                     move || {
-                        let done = host::turn_reader(&paths, on);
-                        (host::reader_on(&paths), done)
+                        let done = host::turn_reader(&computer, on);
+                        (host::reader_on(&computer), done)
                     },
                     |(on, done)| ReaderCommand::Turned(on, done),
                 );
@@ -500,18 +501,21 @@ impl Component for Reader {
             ReaderCommand::Rate(rate) => self.shown.rate = rate,
             ReaderCommand::Save => {
                 let Some(from) = self.saved.clone() else { return };
-                let (to, paths) = (self.shown.clone(), self.store.get().host().clone());
+                let (to, computer) = (self.shown.clone(), self.store.get().computer().clone());
                 self.saving = true;
                 cx.spawn_blocking(
                     move || {
-                        let done = host::set_voice(&paths, &from, &to);
-                        (host::voice(&paths), done)
+                        let done = host::set_voice(&computer, &from, &to);
+                        (host::voice(&computer), done)
                     },
                     |(voice, done)| ReaderCommand::Saved(voice, done),
                 );
             }
             ReaderCommand::Saved(voice, done) => {
-                (self.saving, self.trouble) = (false, done.err());
+                (self.saving, self.trouble) = (false, None);
+                if let Outcome::Failed(why) = done {
+                    self.trouble = Some(why);
+                }
                 (self.shown, self.saved) = (voice.clone(), Some(voice));
             }
         }

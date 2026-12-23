@@ -10,7 +10,7 @@ use serde_json::Value;
 use settings_file::desktop::{self, Desktop, Whose};
 use settings_file::windows::{self, Windows};
 
-use crate::host;
+use crate::computer::Computer;
 
 /// One of the files that Settings changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,10 +92,8 @@ pub struct Files {
     pub bundled: PathBuf,
     /// The person's home folder.
     pub home: PathBuf,
-    /// The kernel's account of the input devices ([`crate::machine`]).
-    pub inputs: PathBuf,
-    /// Where the pages find the machine's commands and files.
-    pub host: host::Paths,
+    /// What says and sets the computer's own settings.
+    pub computer: Computer,
 }
 
 impl Files {
@@ -110,8 +108,7 @@ impl Files {
             times: home.join(TIMES),
             bundled: BUNDLED.into(),
             home: home.into(),
-            inputs: crate::machine::STATE.into(),
-            host: host::Paths::of_the_system(),
+            computer: Computer::of_the_system(),
         }
     }
 
@@ -125,8 +122,7 @@ impl Files {
             times: folder.join(TIMES),
             bundled: folder.join("bundled"),
             home: folder.into(),
-            inputs: folder.join("inputs"),
-            host: host::Paths::below(folder),
+            computer: Computer::below(folder),
         }
     }
 

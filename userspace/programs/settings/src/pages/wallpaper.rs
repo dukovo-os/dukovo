@@ -197,7 +197,7 @@ impl Component for Pictures {
     type Command = PictureCommand;
 
     fn view(&self) -> Element<PictureCommand> {
-        let folder = self.store.get().host().wallpapers.clone();
+        let folder = self.store.get().computer().wallpapers.clone();
         let system = six().map(|(word, name)| {
             let path = folder.join(format!("{word}.svg"));
             self.tile(word, name, &path.to_string_lossy())
@@ -391,8 +391,8 @@ impl Component for Screens {
     }
 
     fn start(&self, cx: &mut Cx<Screens>) {
-        let paths = self.store.get().host().clone();
-        cx.spawn_blocking(move || host::screens(&paths), ScreensCommand::Found);
+        let computer = self.store.get().computer().clone();
+        cx.spawn_blocking(move || host::screens(&computer), ScreensCommand::Found);
     }
 
     fn command_state(&self, command: &ScreensCommand) -> CommandState {

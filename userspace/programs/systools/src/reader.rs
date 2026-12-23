@@ -760,12 +760,40 @@ fn service(command: &str) -> Result<(), Fail> {
     if status.success() { Ok(()) } else { Err(fail(format!("`service readerd {command}` failed"))) }
 }
 
+/// Sets what `words` name, each followed by its value: `voice de rate 200`.
+///
+/// # Errors
+///
+/// Which word is wrong. What stands before it is set in `settings` then,
+/// which is not to be saved.
+fn set(settings: &mut Settings, words: &[&str]) -> Result<(), String> {
+    for pair in words.chunks(2) {
+        match *pair {
+            ["voice", voice] if is_voice(voice) => settings.voice = voice.to_string(),
+            ["voice", voice] => return Err(format!("not a voice's name: {voice}")),
+            ["rate", rate] => {
+                let rate_of = rate.parse().ok().filter(|rate| RATES.contains(rate));
+                settings.rate = rate_of
+                    .ok_or_else(|| format!("the rate is 80 to 450 words a minute, not {rate}"))?;
+            }
+            ["pitch", pitch] => {
+                let pitch_of = pitch.parse().ok().filter(|pitch| PITCHES.contains(pitch));
+                settings.pitch =
+                    pitch_of.ok_or_else(|| format!("the pitch is 0 to 99, not {pitch}"))?;
+            }
+            [what @ ("voice" | "rate" | "pitch")] => return Err(format!("{what} needs a value")),
+            [other, ..] => return Err(format!("unexpected argument '{other}'")),
+            [] => {}
+        }
+    }
+    Ok(())
+}
+
 const USAGE: &str = "\
 Usage: reader [status]
        reader on | off
-       reader voice [NAME]
-       reader rate [WORDS]
-       reader pitch [PITCH]
+       reader voice | rate | pitch
+       reader [voice NAME] [rate WORDS] [pitch PITCH]
        reader say TEXT...
        reader stop
 
@@ -781,9 +809,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         println!("{USAGE}");
         return Ok(0);
     }
-    let first = rest.first().map(String::as_str);
-    if rest.len() > 1 && command.as_deref() != Some("say") {
-        return Err(usage(format!("unexpected argument '{}'", rest[1])));
+    if let Some(word) = rest.first()
+        && !matches!(command.as_deref(), Some("say" | "voice" | "rate" | "pitch"))
+    {
+        return Err(usage(format!("unexpected argument '{word}'")));
     }
     let mut settings = load();
     let saved = |settings: &Settings| -> Result<(), Fail> {
@@ -824,40 +853,16 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             service("stop")?;
             println!("off");
         }
-        Some("voice") => match first {
-            None => println!("{}", settings.voice),
-            Some(voice) if is_voice(voice) => {
-                settings.voice = voice.to_string();
-                saved(&settings)?;
-                println!("{voice}");
-            }
-            Some(voice) => return Err(usage(format!("not a voice's name: {voice}"))),
-        },
-        Some("rate") => match first {
-            None => println!("{}", settings.rate),
-            Some(rate) => {
-                let rate =
-                    rate.parse::<u16>().ok().filter(|r| RATES.contains(r)).ok_or_else(|| {
-                        usage(format!("the rate is 80 to 450 words a minute, not {rate}"))
-                    })?;
-                settings.rate = rate;
-                saved(&settings)?;
-                println!("{rate}");
-            }
-        },
-        Some("pitch") => match first {
-            None => println!("{}", settings.pitch),
-            Some(pitch) => {
-                let pitch = pitch
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|p| PITCHES.contains(p))
-                    .ok_or_else(|| usage(format!("the pitch is 0 to 99, not {pitch}")))?;
-                settings.pitch = pitch;
-                saved(&settings)?;
-                println!("{pitch}");
-            }
-        },
+        Some("voice") if rest.is_empty() => println!("{}", settings.voice),
+        Some("rate") if rest.is_empty() => println!("{}", settings.rate),
+        Some("pitch") if rest.is_empty() => println!("{}", settings.pitch),
+        Some(what @ ("voice" | "rate" | "pitch")) => {
+            let words: Vec<&str> = [what].into_iter().chain(rest.iter().map(String::as_str)).collect();
+            set(&mut settings, &words).map_err(usage)?;
+            saved(&settings)?;
+            let values = words.iter().skip(1).step_by(2);
+            values.for_each(|value| println!("{value}"));
+        }
         Some("say") => {
             let text = clean(&rest.join(" "));
             if text.is_empty() {
@@ -876,6 +881,23 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_voice_a_rate_and_a_pitch_are_set_together_or_not_at_all() {
+        let mut settings = Settings::default();
+        set(&mut settings, &["voice", "de", "rate", "200", "pitch", "40"]).unwrap();
+        assert_eq!((&*settings.voice, settings.rate, settings.pitch), ("de", 200, 40));
+        for wrong in [
+            &["voice", "../x"][..],
+            &["rate", "9"],
+            &["pitch", "100"],
+            &["voice", "de", "rate"],
+            &["voice", "de", "on"],
+            &["voice", "de", "volume", "3"],
+        ] {
+            assert!(set(&mut settings.clone(), wrong).is_err(), "{wrong:?}");
+        }
+    }
 
     #[test]
     fn a_flood_keeps_what_was_said_last_and_every_trusted_line() {
