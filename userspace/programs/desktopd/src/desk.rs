@@ -40,7 +40,12 @@ use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
 use crate::uninstall::{self, Data, ELEVATE, bundle_of};
 use crate::usage::Usage;
+use crate::views::View;
 use crate::wallpaper::{self, Painter, Shown};
+
+mod views;
+
+pub use views::{SpreadInput, SwitcherInput, ViewCommand};
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
@@ -182,6 +187,8 @@ pub enum DeskCommand {
     /// The opening of it with this number closed. Another can be open by
     /// then.
     Closed(u64),
+    /// Something was done in what lies over everything.
+    View(ViewCommand),
 }
 
 impl Commands for DeskCommand {
@@ -215,6 +222,7 @@ impl Commands for DeskCommand {
             DeskCommand::DarkTheme => "desk.dark-theme",
             DeskCommand::Opened(_) => "desk.opened",
             DeskCommand::Closed(_) => "desk.closed",
+            DeskCommand::View(_) => "desk.view",
         }
     }
 
@@ -296,6 +304,10 @@ pub struct Desk {
     super_menu: Result<Open, Option<Instant>>,
     /// How often it opened.
     openings: u64,
+    /// What lies over everything.
+    view: Option<View>,
+    /// How many views opened.
+    views: u64,
 }
 
 /// What the thread that waits on the settings' files waits for.
@@ -368,6 +380,8 @@ impl Desk {
             said,
             super_menu: Err(None),
             openings: 0,
+            view: None,
+            views: 0,
         };
         // The system's own apps are there before bundled answers.
         desk.join(&[]);
@@ -600,6 +614,7 @@ impl Desk {
                 if self.open().is_some_and(|open| self.screen(open.screen).is_none()) {
                     self.super_menu = Err(None);
                 }
+                self.view_screens();
                 self.draw_icons(&[], cx);
                 self.hang(cx);
             }
@@ -613,9 +628,13 @@ impl Desk {
             ShellEvent::Windows(list) => {
                 self.history.windows(&list.windows, self.now);
                 self.list = list;
+                self.view_windows(cx);
             }
-            ShellEvent::Key(key) => self.key(key, cx),
-            ShellEvent::Scene(..) => {}
+            ShellEvent::Key(key) => {
+                self.view_key(key, cx);
+                self.key(key, cx);
+            }
+            ShellEvent::Scene(screen, told) => self.view_scene(screen, told),
             ShellEvent::Launched { token, refused } => {
                 let app = self.launches.remove(&token);
                 if let (Some(app), Some(why)) = (app, refused) {
@@ -1066,6 +1085,7 @@ impl Model for Desk {
                 self.super_menu = Err(Some(self.now));
             }
             DeskCommand::Closed(_) => {}
+            DeskCommand::View(command) => self.view_command(command, cx),
         }
     }
 

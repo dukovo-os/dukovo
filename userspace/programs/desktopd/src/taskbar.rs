@@ -16,6 +16,9 @@ use window_protocols::shell::{How, ScreenId, state};
 
 use crate::apps::Apps;
 
+/// How tall the taskbar is, in the points of the screen.
+pub const HEIGHT: f64 = 40.0;
+
 /// How long a starting app's button fills in at the most.
 pub const STARTING_FOR: Duration = Duration::from_secs(5);
 
@@ -53,7 +56,7 @@ pub struct Key {
 }
 
 impl Key {
-    fn of(window: &Window) -> Key {
+    pub(crate) fn of(window: &Window) -> Key {
         let who = match &window.launcher {
             Some(id) => Who::Launcher(id.clone()),
             None => Who::Program(window.program.clone()),

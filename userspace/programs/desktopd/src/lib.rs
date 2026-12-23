@@ -13,10 +13,11 @@
 //! and take what was pressed: the taskbar's buttons ([`taskbar`]), the
 //! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
 //! asked of the sign-in service ([`session`]), removing an app
-//! ([`uninstall`]) and the notice of the first time ([`first_time`]). None
-//! of these draws a widget or opens a window. Where a file or a socket is,
-//! the caller says: the system's places are constants beside what reads
-//! them.
+//! ([`uninstall`]), the notice of the first time ([`first_time`]) and the
+//! views over the windows ([`views`]): Alt+Tab ([`switcher`]) and Spread
+//! ([`spread`]). None of these draws a widget or opens a window. Where a
+//! file or a socket is, the caller says: the system's places are constants
+//! beside what reads them.
 //!
 //! What is on the screen: one [`desk`] holds the state, the [`panels`] read
 //! it and send it what was pressed, and [`look`] has how they are drawn.
@@ -40,12 +41,15 @@ pub mod pictures;
 pub mod preferences;
 pub mod search;
 pub mod session;
+pub mod spread;
 mod store;
 pub mod super_menu;
+pub mod switcher;
 pub mod taskbar;
 pub mod text;
 pub mod uninstall;
 pub mod usage;
+pub mod views;
 pub mod wallpaper;
 
 #[cfg(test)]

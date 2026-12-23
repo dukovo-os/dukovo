@@ -19,7 +19,7 @@ use dukui::shell::{
 use dukui::{Attributes, Commands};
 
 use super::super_menu::{self, At};
-use super::{BAR, Dragged, acts, app_icon, drags, lines, notice, own_picture, takes};
+use super::{BAR, Dragged, acts, app_icon, drags, lines, notice, own_picture, takes, views};
 use crate::desk::{Desk, DeskCommand, Said};
 use crate::icons::Side;
 use crate::look::{AppFace, Face, Ground, ground, plate};
@@ -309,13 +309,12 @@ impl Taskbar {
             }
             // The desk presses these.
             ShellKeyKind::App | ShellKeyKind::NewWindow => {}
-            // The views of the windows have these, and the icons the last.
             ShellKeyKind::Switch
             | ShellKeyKind::SwitchApp
             | ShellKeyKind::Spread
-            | ShellKeyKind::SpreadApp
-            | ShellKeyKind::Overview
-            | ShellKeyKind::Desk => {}
+            | ShellKeyKind::SpreadApp => views::open(key, &self.desk, cx),
+            // The overview of the desktops and the icons have these.
+            ShellKeyKind::Overview | ShellKeyKind::Desk => {}
         }
     }
 

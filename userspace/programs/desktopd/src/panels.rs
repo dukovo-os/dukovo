@@ -14,8 +14,11 @@ mod leave;
 mod lines;
 mod notice;
 mod remove;
+mod spread;
 mod super_menu;
+mod switcher;
 mod taskbar;
+mod views;
 
 use dukui::drag::{DataKind, DragData};
 use dukui::prelude::*;
@@ -27,7 +30,7 @@ use crate::icons::Side;
 use crate::pictures::Own;
 
 /// How tall the taskbar is, in the points of the screen.
-const BAR: f64 = 40.0;
+const BAR: f64 = crate::taskbar::HEIGHT;
 
 /// The room between a panel's frame and what is in it.
 const EDGE: f64 = 8.0;

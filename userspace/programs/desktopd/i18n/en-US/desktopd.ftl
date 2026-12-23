@@ -170,6 +170,25 @@ not-done = That did not work
 # What the screen reader says after a notice: what gives it the keyboard.
 notice-key = Super+B goes to this notice.
 
+## Alt+Tab and Spread
+
+windows-list = Windows
+# What the screen reader calls a window, with its app.
+window-name = { $title }, { $app }
+window-minimized = { $name }, minimized
+window-stuck = { $name }, not answering
+window-stuck-title = { $title } (not answering)
+# What stands in place of a window's picture.
+minimized = Minimized
+contents-hidden = Contents hidden
+spread-field = Type to find a window
+spread-count = { $found } of { $all }
+spread-found = { $count ->
+    [one] 1 window
+   *[other] { $count } windows
+}
+no-windows = No windows are open
+
 ## Why something was not done
 
 session-refused = { $what }: { $why }
