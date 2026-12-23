@@ -25,9 +25,10 @@
 //! maximize, restore or minimize it; with Shift and the left or the
 //! right arrow to carry it to the next screen; with Ctrl and D, F4 or
 //! an arrow for the screen's desktops; with D alone to clear the desk of
-//! windows, and to bring them back. Super pressed and let go alone
-//! shows the list. Super+L asks for the screen to lock, which only a
-//! screen session's window server acts on.
+//! windows, and to bring them back; and with Z alone to show the
+//! layouts to snap into. Super pressed and let go alone shows the list.
+//! Super+L asks for the screen to lock, which only a screen session's
+//! window server acts on.
 //!
 //! While desktopd takes them ([`crate::shell_protocol::keys`]), some are
 //! its own: Super alone or with S for the Super menu, Super+X for the
@@ -57,7 +58,7 @@ use input::abi::{
     KEY_KPPLUS, KEY_L, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M,
     KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA,
     KEY_RIGHTSHIFT, KEY_S, KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB,
-    KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_X,
+    KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_X, KEY_Z,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -270,6 +271,9 @@ pub enum Ask {
     /// Every window is to go off the screens, or those that this took off
     /// them are to come back.
     Clear,
+    /// The layouts that window can snap to are to show, to choose one by
+    /// the keys.
+    Layouts,
 }
 
 /// What pressing the key of Linux code `code` asks of the window
@@ -289,6 +293,7 @@ pub fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
         KEY_LEFT if super_alone => Some(Ask::Arrow(Arrow::Left)),
         KEY_RIGHT if super_alone => Some(Ask::Arrow(Arrow::Right)),
         KEY_D if super_alone => Some(Ask::Clear),
+        KEY_Z if super_alone => Some(Ask::Layouts),
         KEY_D if super_ctrl && !held.shift => Some(Ask::DeskNew),
         KEY_F4 if super_ctrl && !held.shift => Some(Ask::DeskClose),
         KEY_LEFT if super_ctrl => Some(Ask::DeskStep { back: true, along: held.shift }),
@@ -572,6 +577,15 @@ mod tests {
         assert_eq!(ask(&held(true, false, false), KEY_UP), None);
         let ctrl = ModifiersState { ctrl: true, alt: true, ..Default::default() };
         assert_eq!(ask(&ctrl, KEY_TAB), None);
+    }
+
+    #[test]
+    fn super_and_z_alone_shows_the_layouts() {
+        let held = |ctrl, shift| ModifiersState { logo: true, ctrl, shift, ..Default::default() };
+        assert_eq!(ask(&held(false, false), KEY_Z), Some(Ask::Layouts));
+        assert_eq!(ask(&held(true, false), KEY_Z), None);
+        assert_eq!(ask(&held(false, true), KEY_Z), None);
+        assert_eq!(ask(&ModifiersState::default(), KEY_Z), None);
     }
 
     #[test]

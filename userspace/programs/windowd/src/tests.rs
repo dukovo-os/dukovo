@@ -30,6 +30,7 @@ mod input_method;
 mod inputd;
 mod kept;
 mod laid;
+mod layouts;
 mod levels;
 mod locked;
 mod managed;

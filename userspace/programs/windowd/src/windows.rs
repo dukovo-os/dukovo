@@ -26,10 +26,13 @@
 //! Nothing here reaches the seat: who has the keyboard is the
 //! [`Shell`](crate::shell::Shell)'s to say.
 
+mod arrange;
 pub mod desks;
 mod dialogs;
 pub mod glaze;
+mod groups;
 mod known;
+pub mod layouts;
 mod shape;
 pub use known::Known;
 pub mod resize;
@@ -63,7 +66,7 @@ use desks::{Desk, Desks, Moved, Row};
 use resize::Resize;
 use shape::Lead;
 use work::Reserved;
-use zones::{Fills, Outer, Side, Splits, Zone};
+use zones::{Divider, Fills, Outer, Side, Splits, Zone};
 
 use crate::clients::{self, Kind, Peer};
 use crate::look::Dress;
@@ -161,11 +164,11 @@ pub struct Split {
     /// The screen's name, and which of its desktops.
     screen: String,
     desk: usize,
-    /// Whether the drag moves where the sides meet.
-    across: bool,
+    /// The divider the drag moves across the screen, if any.
+    across: Option<Divider>,
     /// The side whose parts it moves the meeting of, if any.
     down: Option<Side>,
-    /// Where the sides met, and that side's parts, when it began.
+    /// Where that divider was, and that side's parts met, when it began.
     from: Point<i32, Logical>,
 }
 
@@ -173,7 +176,8 @@ impl Split {
     /// Whether a window snapped to `zone` has another area when the
     /// splits move.
     fn moves(&self, zone: Zone) -> bool {
-        self.across || matches!(zone, Zone::Quarter(side, _) if Some(side) == self.down)
+        self.across.is_some_and(|divider| zone.lies_on(divider))
+            || matches!(zone, Zone::Quarter(side, _) if Some(side) == self.down)
     }
 }
 
@@ -243,24 +247,13 @@ fn told(surface: &WlSurface, states: &SurfaceData, screen: &Output) {
 /// Has `states` say which sides of a window lie against its screen's
 /// edges because it is snapped to `zone`, or none for `None`.
 fn tiled(states: &mut ToplevelStateSet, zone: Option<Zone>) {
-    let sides = |zone: Zone| -> [(State, bool); 4] {
-        let (side, level) = match zone {
-            Zone::Half(side) => (side, None),
-            Zone::Quarter(side, level) => (side, Some(level)),
-        };
-        [
-            (State::TiledLeft, side == zones::Side::Left),
-            (State::TiledRight, side == zones::Side::Right),
-            (State::TiledTop, level != Some(zones::Level::Lower)),
-            (State::TiledBottom, level != Some(zones::Level::Upper)),
-        ]
-    };
-    let none = [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom];
-    for (state, lies) in zone.map_or(none.map(|state| (state, false)), sides) {
-        if lies {
-            states.set(state);
+    let against = zone.map_or([false; 4], Zone::against);
+    let edges = [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom];
+    for (edge, against) in edges.into_iter().zip(against) {
+        if against {
+            states.set(edge);
         } else {
-            states.unset(state);
+            states.unset(edge);
         }
     }
 }
@@ -854,6 +847,10 @@ pub struct Windows {
     /// The screen that shows larger than it is, by its name, and the
     /// zoom that what is windowd's own is drawn for on it meanwhile.
     enlarged: Option<(String, Zoom)>,
+    /// Which windows are side by side as one.
+    groups: groups::Groups,
+    /// What was arranged of each screen, by the screen's name.
+    arranged: BTreeMap<String, arrange::Arranged>,
 }
 
 impl Windows {
@@ -1377,7 +1374,10 @@ impl Windows {
         match fills {
             Fills::Screen => self.full_on(index, screen),
             Fills::All => self.maximize_on(index, self.work_of(screen)),
-            Fills::Zone(zone) => self.snap_on(index, screen, zone),
+            Fills::Zone(zone) => {
+                self.snap_on(index, screen, zone);
+                self.enter_group(index);
+            }
             Fills::Nothing => {
                 let window = self.framed[index].window.clone();
                 self.restore(&window);
@@ -1454,29 +1454,6 @@ impl Windows {
         Some((fills, filled))
     }
 
-    /// What is offered after `window` was snapped: the largest zone
-    /// of its screen's desktop that no snapped window has a place in,
-    /// the zone's area, and the windows of that desktop that are not
-    /// snapped, the one that last had the keyboard first. `None` with
-    /// no such zone or no such window.
-    pub fn offered(
-        &self,
-        window: &Window,
-    ) -> Option<(Zone, Rectangle<i32, Logical>, Vec<&Framed>)> {
-        let snapped = self.framed(window)?;
-        let (name, desk) = (&snapped.screen, snapped.desk);
-        let area =
-            self.screens().iter().find(|(other, _)| other == name).map(|on| self.work_of(on))?;
-        let here = |framed: &&Framed| framed.screen == *name && framed.desk == desk;
-        let taken = |framed: &Framed| framed.zone.filter(|_| !framed.minimized && !framed.full);
-        let zones: Vec<Zone> = self.framed.iter().filter(here).filter_map(taken).collect();
-        let zone = zones::free(&zones)?;
-        let mut others = self.by_use();
-        others.retain(|framed| here(framed) && taken(framed).is_none() && !framed.full);
-        let area = self.splits_of(name, desk).area(area, zone);
-        (!others.is_empty()).then_some((zone, area, others))
-    }
-
     /// Where `window` goes when it is restored: where it is, for one
     /// that fills nothing of its screen.
     pub fn restores_to(&self, window: &Window) -> Option<Restore> {
@@ -1522,9 +1499,13 @@ impl Windows {
         let area =
             self.screens().iter().find(|(name, _)| *name == screen).map(|on| self.work_of(on))?;
         let split = Split {
-            across: edge.left() || edge.right(),
-            down: (edge.top() || edge.bottom()).then_some(zone.side()),
-            from: self.splits_of(&screen, desk).meet(area, zone.side()),
+            across: (edge.left() || edge.right()).then(|| zone.divider(edge)),
+            down: zone.side().filter(|_| edge.top() || edge.bottom()),
+            from: self.splits_of(&screen, desk).meet(
+                area,
+                zone.divider(edge),
+                zone.side().unwrap_or(Side::Left),
+            ),
             screen,
             desk,
         };
@@ -1532,7 +1513,8 @@ impl Windows {
             let framed = &mut self.framed[index];
             let Some(zone) = framed.zone else { continue };
             let content = framed.window.geometry().size;
-            framed.resize = Some(Resize::new(zone.inner(), framed.frame(), content));
+            let edge = zone.moved_edge(split.across.unwrap_or(Divider::Sides));
+            framed.resize = Some(Resize::new(edge, framed.frame(), content));
         }
         Some(split)
     }
@@ -1569,25 +1551,29 @@ impl Windows {
         // How near each edge of the work area the splits may come.
         let (mut left, mut top) = (area.loc.x, area.loc.y);
         let (mut right, mut bottom) = (area.loc.x + area.size.w, area.loc.y + area.size.h);
+        let now = self.splits_of(&split.screen, split.desk);
+        let divider = split.across.unwrap_or(Divider::Sides);
         for index in &along {
             let (width, height) = self.least_frame(*index);
-            match self.framed[*index].zone.map(Zone::inner) {
-                Some(inner) if inner.right() => left = left.max(area.loc.x + width),
-                Some(_) => right = right.min(area.loc.x + area.size.w - width),
-                None => {}
-            }
-            match self.framed[*index].zone.map(Zone::inner) {
-                Some(inner) if inner.bottom() => top = top.max(area.loc.y + height),
-                Some(inner) if inner.top() => {
-                    bottom = bottom.min(area.loc.y + area.size.h - height);
+            let Some(zone) = self.framed[*index].zone else { continue };
+            let (edge, has) = (zone.moved_edge(divider), now.area(area, zone));
+            if split.across.is_some_and(|divider| zone.lies_on(divider)) {
+                if edge.right() {
+                    left = left.max(has.loc.x + width);
+                } else {
+                    right = right.min(has.loc.x + has.size.w - width);
                 }
-                _ => {}
+            }
+            if edge.bottom() {
+                top = top.max(area.loc.y + height);
+            } else if edge.top() {
+                bottom = bottom.min(area.loc.y + area.size.h - height);
             }
         }
         let to = split.from + by;
         let mut splits = self.splits_of(&split.screen, split.desk);
-        if split.across {
-            splits.meet_across(area, to.x.min(right).max(left));
+        if let Some(divider) = split.across {
+            splits.move_divider(area, divider, to.x.min(right).max(left));
         }
         if let Some(side) = split.down {
             splits.meet_down(area, side, to.y.min(bottom).max(top));

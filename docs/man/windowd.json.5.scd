@@ -23,7 +23,7 @@ neither has is as built. Neither file has to be there. What a file holds
 while the desktop runs holds from the moment it is written (*CHANGING THE
 SETTINGS*).
 
-Each is one JSON object of fifteen groups, and in the person's own file a
+Each is one JSON object of sixteen groups, and in the person's own file a
 command (*AT SIGN-IN*). It is JSON alone, which has no comments:
 
 ```
@@ -73,6 +73,9 @@ command (*AT SIGN-IN*). It is JSON alone, which has no comments:
     "speed": 0,
     "middle_scroll": true
   },
+  "windows": {
+    "snap_bar": true
+  },
   "keyboard": {
     "repeat_delay_ms": 250,
     "repeat_rate": 30,
@@ -111,7 +114,7 @@ command (*AT SIGN-IN*). It is JSON alone, which has no comments:
 }
 ```
 
-The example names every key of the last eleven groups with the value
+The example names every key of the last twelve groups with the value
 it has as built, but for the one application in *full* and for the
 three keys of *keyboard* that follow the consoles' settings unless
 they are written (*KEYBOARD*). As built no screen has an entry and
@@ -204,6 +207,13 @@ Choosing it puts the application in *title_bars.full* of the person's
 file and takes it out of *title_bars.shared*; choosing it again does
 the reverse. Everything else in the file stays as it was written, in its
 order and with its white space.
+
+# WINDOWS
+
+*windows.snap_bar*
+	Whether a window dragged to the top of a screen brings down the snap
+	bar with the layouts to snap into (*desktop*(1), *SNAPPING*): *true*
+	or *false*. *true* as built.
 
 # LOOK
 

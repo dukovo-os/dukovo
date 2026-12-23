@@ -116,30 +116,52 @@ frames and how strong it is, and a theme of the person's own
 
 # SNAPPING
 
-A window snaps to a side of its screen, the left or the right half, or
-to the upper or the lower part of a side, a quarter (ADR 0727). A
-snapped window keeps its frame and remembers the place and the size it
-had.
+A window snaps into a zone of its screen: a half, a quarter or a third
+(ADR 0727). A snapped window keeps its frame and remembers the place and
+the size it had.
+
+A layout is a set of zones. There are six, in this order: two halves; two
+thirds and one third; three columns; four quarters; one large and two
+stacked beside it; and a quarter, a half and a quarter. Three columns
+show where the work area is at least 1920 points wide, and the last from
+2560. A screen that is taller than it is wide offers halves, quarters and
+one with two stacked.
 
 - *Super* with an arrow snaps the window worked in (*KEYS*).
-- A window dragged by its title bar snaps where it is let go: at the
-  top edge of a screen it is maximized, at the left or the right edge
-  it fills that half, and at one of those within 32 pixels of a corner
-  that quarter. While the pointer is there the desktop shades what the
-  window will fill. An edge another screen lies beyond snaps nothing.
+- *Super+Z* opens the layouts under the maximize button of the window
+  worked in, each with its number. A digit chooses a layout, which then
+  numbers its zones, and a second digit the zone. The arrows and *Enter*,
+  or the pointer, choose too. *Esc* or any other key puts it away.
 - The pointer resting half a second on a window's maximize button is
-  shown three small layouts: two halves, a half beside two quarters,
-  and four quarters. A click on a part of one snaps the window there.
+  shown the same layouts, and a click on a zone snaps the window there.
+- A window dragged by its title bar snaps where it is let go: at the top
+  edge of a screen it is maximized, at the left or the right edge it fills
+  that half, and at one of those within 32 pixels of a corner that
+  quarter. While the pointer is there the desktop shades what the window
+  will fill. An edge another screen lies beyond snaps nothing.
+- A window dragged to within 48 points of the top of the work area, and
+  held there for a moment, brings down the snap bar, with the layouts in
+  one row. The zone under the pointer lights, its place on the screen
+  glows, and a window let go there snaps to it. The bar goes when the
+  pointer leaves it and the strip at the top. *windows.snap_bar* turns it
+  off (*windowd.json*(5)).
 
-After a snap, if a part of the screen is still free, the desktop lists
-the windows that are not snapped in the largest free part. The arrow
-keys and *Enter*, or the pointer, choose one, which fills that part;
-*Esc*, any other key or a click beside the list puts it away.
+After a snap, each free zone of the layout shows the windows that are not
+snapped as tiles, the one used last first, as many as fit. A click on a
+tile, or *Tab*, the arrows and *Enter*, snaps that window into the zone.
+*Esc*, any other key or a press elsewhere ends the offer. A snap with no
+layout chosen, by an arrow key or at an edge, offers the zones of the
+layout that suits the zone.
 
-The edge two snapped windows share moves them both: dragged, it moves
-where the two sides of the screen meet, or the two parts of a side,
-and every window along it is resized. An edge of a snapped window that
-lies along the screen's own resizes that window alone, which is then
+The windows of a desktop that lie side by side in zones are a group. A
+window that snaps joins it and takes the place of one it overlaps. A
+window that is moved out of its zone, maximized, closed or taken to
+another desktop leaves it, and a minimized one stays. A group is kept
+with the places of its windows, and is there again after a sign-in.
+
+The edge two snapped windows share moves them both: dragged, it moves the
+split, and every window along it is resized. An edge of a snapped window
+that lies along the screen's own resizes that window alone, which is then
 snapped no more.
 
 # SCREENS AND DESKTOPS
@@ -354,7 +376,7 @@ the desktop keeps its windows apart from every other program's
   other program's window is given that frame. It keeps its color
   whatever window color the person chose, and is violet while that
   color is itself near amber (*windowd*(1), *LOOKS*). The list of windows and the
-  list after a snap show the shield and the word on its row.
+  tiles after a snap show the shield and the word.
 - What an elevated program copies is offered to elevated programs
   alone (*CLIPBOARD*).
 - The desktop offers no program a way to send another program keys or
@@ -815,7 +837,8 @@ These keys are the desktop's own and reach no program:
 
 *Super+Left*, *Super+Right*
 	Snaps the window worked in to that half of its screen, and a window
-	in a quarter to the same quarter of the other side.
+	in a quarter to the same quarter of the other side. A window in a
+	third goes to the next third that way.
 
 *Super+Up*, *Super+Down*
 	Go through a side's parts: from a half to its upper or lower
@@ -823,7 +846,11 @@ These keys are the desktop's own and reach no program:
 	quarter maximizes the window, and down from a lower one has it as it
 	was before it was snapped. A window that is not snapped is maximized
 	by Up and minimized by Down; a maximized or a full-screen one is as
-	it was at Down.
+	it was at Down. A window in a third is maximized by Up and as it was
+	at Down.
+
+*Super+Z*
+	Shows the layouts to snap the window worked in into (*SNAPPING*).
 
 *Super+Shift+Left*, *Super+Shift+Right*
 	Carries the window worked in to the screen before or after its own.

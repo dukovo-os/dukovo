@@ -23,6 +23,7 @@ use crate::banners::Banners;
 use crate::cards::{Id, Reads, Sheet, What};
 use crate::consent::{Consents, HEADING, Status};
 use crate::manager::{Showing, window_of};
+use crate::offers::Offers;
 use crate::panel::{Panel, Row};
 use crate::windows::{Framed, Windows, elevated};
 
@@ -218,9 +219,7 @@ impl Own {
             Showing::List(panel, listed, first) => {
                 (panel, Role::List, "Windows".to_owned(), listed, first)
             }
-            Showing::Offer(panel, listed, zone) => {
-                (panel, Role::List, format!("Windows for the {}", zone_name(zone)), listed, 0)
-            }
+            Showing::Offer(offers) => return self.offer(offers, windows),
             Showing::SignOut(panel) => (panel, Role::Dialog, SIGN_OUT.to_owned(), &[], 0),
             Showing::Clients(panel) => (panel, Role::Dialog, HEADING.to_owned(), &[], 0),
         };
@@ -276,6 +275,35 @@ impl Own {
         self.nodes.push(Node { at: at(panel.area()), ..node(PANEL, role, &name, children) });
     }
 
+    /// Adds the windows that are offered for the zone the keys are in,
+    /// with the keys on the chosen one.
+    fn offer(&mut self, offers: &Offers, windows: &Windows) {
+        let Some((zone, offered)) = offers.read() else { return };
+        let mut children = Vec::new();
+        self.focus = PANEL;
+        for (id, (window, title, area, chosen)) in (ROWS..).zip(offered) {
+            let mut states = Vec::new();
+            if windows.framed(window).is_some_and(Framed::minimized) {
+                states.push(State::Minimized);
+            }
+            if elevated(window) {
+                states.push(State::Elevated);
+            }
+            self.nodes.push(Node {
+                states,
+                at: at(area),
+                ..node(id, Role::Item, title, Vec::new())
+            });
+            children.push(id);
+            if chosen {
+                self.focus = id;
+            }
+        }
+        let name = format!("Windows for the {}", zone_name(zone));
+        let list = node(PANEL, Role::List, &name, children);
+        self.nodes.push(Node { at: at(offers.over_area()), ..list });
+    }
+
     /// Whether a thing of windowd's own has the keys.
     pub fn has_keys(&self) -> bool {
         self.focus != 0
@@ -325,7 +353,6 @@ mod tests {
     use super::*;
     use crate::look::Dress;
     use crate::notices::Notice;
-    use crate::windows::zones::{Side, Zone};
 
     fn screen() -> (Rectangle<i32, Logical>, Zoom) {
         (Rectangle::new((0, 0).into(), (1024, 768).into()), Zoom::ONE)
@@ -384,20 +411,6 @@ mod tests {
         let area = panel.area();
         let close = tree.node(ROWS + 5).unwrap().at.unwrap();
         assert!(close[0] >= area.loc.x && close[1] > area.loc.y);
-    }
-
-    #[test]
-    fn the_windows_offered_for_a_zone_are_a_list_named_for_it() {
-        let rows = vec![Row::Line { words: String::new(), key: "", mark: Mark::Icon, off: false }];
-        let panel = Panel::in_the_middle(&Dress::default(), 480, rows, Some(0), screen());
-        let zone = Zone::Half(Side::Left);
-        let showing = Showing::Offer(&panel, &[], zone);
-        let own = Own::of(Some(showing), &Banners::default(), &Windows::default());
-        let update = own.update();
-        let list = update.nodes.iter().find(|node| node.id == PANEL).unwrap();
-        assert_eq!((list.role, list.name.as_str()), (Role::List, "Windows for the left half"));
-        // A window with no title is the list's "Window".
-        assert_eq!(said(&own), "Window, 1 of 1");
     }
 
     #[test]

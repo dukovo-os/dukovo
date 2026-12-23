@@ -669,6 +669,9 @@ pub struct Settings {
     pub keys: Keys,
     /// What is set of when the screen locks.
     pub session: Locking,
+    /// Whether the layouts come down at the top of a screen while a
+    /// window is dragged there ([`crate::snap_bar`]).
+    pub snap_bar: bool,
     /// Whether the desktop has its shell: the program that shows the
     /// taskbar, the Super menu and the wallpaper.
     pub shell: bool,
@@ -701,6 +704,7 @@ impl Default for Settings {
             magnifier: Magnifying::default(),
             keys: Keys::default(),
             session: Locking::default(),
+            snap_bar: true,
             shell: true,
             pads: Pads::default(),
             global_shortcuts: Kept::new(),
@@ -874,6 +878,10 @@ impl Settings {
             for (within, value) in group {
                 let key = name(within);
                 match key.as_str() {
+                    "windows.snap_bar" => {
+                        let shows = reading.flag(&key, value);
+                        self.snap_bar = shows.unwrap_or(self.snap_bar);
+                    }
                     "title_bars.apps" => match value.as_str() {
                         Some("decide") => self.title_bars.all_full = false,
                         Some("full") => self.title_bars.all_full = true,
@@ -1924,6 +1932,16 @@ mod tests {
         );
         let kept = Notifications { position: Corner::BottomLeft, timeout_seconds: 10, ..as_built };
         assert_eq!(settings.notifications, kept);
+    }
+
+    #[test]
+    fn the_snap_bar_is_on_until_it_is_turned_off() {
+        let (settings, _) = laid(&["{}"]);
+        assert!(settings.snap_bar);
+        let (settings, wrong) =
+            laid(&[r#"{"windows": {"snap_bar": false}}"#, r#"{"windows": {"snap_bar": 1}}"#]);
+        assert!(!settings.snap_bar);
+        assert_eq!(wrong, ["personal: `windows.snap_bar` is 1, not true or false"]);
     }
 
     #[test]

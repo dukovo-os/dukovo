@@ -480,9 +480,10 @@ keeps the design's highlights and shades in the new color and the
 title readable on its bar (ADR 0872). The high contrast scheme takes no
 window color. The frame of an elevated program's window never takes
 it, and has other colors of its own while the window color is near
-its usual ones (ADR 0875); in the list of windows and in the list
-after a snap such a window has the shield in its icon's place and the
-word ADMINISTRATOR at its row's end.
+its usual ones (ADR 0875); in the list of windows such a
+window has the shield in its icon's place and the word ADMINISTRATOR at
+its row's end, and its tile after a snap has the shield and the word
+under the picture's place.
 
 A person may have all of it larger (*look.size*, ADR 0888): windowd
 takes every length of the theme and the size of every text in it a
@@ -1124,7 +1125,7 @@ a time.
 
 windowd keeps where each named window was: its screen, the place and
 the size of its frame, and whether it was maximized or snapped and to
-what. A window that shows with a name windowd knows is asked for that
+what, and its group (*desktop*(1), *SNAPPING*). A window that shows with a name windowd knows is asked for that
 size in its first configure and shows there, on the desktop that
 shows, and never minimized. If its screen is not there it shows on the
 screen the pointer is on, and goes to its own when that is back.
@@ -1137,7 +1138,8 @@ The file also holds what a window server needs that is started again
 in its desktop (ADR 0848): for each named window its desktop, whether
 it was minimized and whether it was open; for each screen how many
 desktops its row has and which showed; and for each desktop where its
-snapped windows' zones meet. Such a window server has the rows and
+snapped windows' zones meet, the columns of a
+layout of thirds among them. Such a window server has the rows and
 the zones as they were, and for 30 seconds from its start it awaits
 the windows that were open. One of them that shows within that time
 is put back on its desktop, minimized if it was; it is given the

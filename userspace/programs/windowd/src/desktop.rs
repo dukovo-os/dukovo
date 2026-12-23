@@ -457,6 +457,7 @@ where
         self.stick_curve.set_speed(settings.pads.stick.speed);
         let double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
         self.manager.double_click_ns = double_click_ns;
+        self.manager.snap_bar = settings.snap_bar;
         self.shell.cards.set_double_click(double_click_ns);
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             // The ranges a setting is held to fit both.
@@ -668,6 +669,7 @@ where
     pub fn keep_places(&mut self, file: PathBuf, again_at: Option<u64>) {
         let (places, wrong) = Places::read(file, again_at);
         self.shell.windows.set_desks(places.desks().clone());
+        self.shell.windows.number_groups_after(places.highest_group());
         self.shell.places = places;
         self.said.extend(wrong.map(|wrong| format!("the windows' places: {wrong}")));
     }
@@ -1355,6 +1357,19 @@ where
         }
         self.help = Some(Help::new(self.shell.windows.dress(), words, on));
         self.shell.changed.windows = true;
+    }
+
+    /// The windows' state, for a test to ask of and to tell what the
+    /// shell's protocol does.
+    #[cfg(test)]
+    pub fn shell_mut(&mut self) -> &mut Shell {
+        &mut self.shell
+    }
+
+    /// Where the offered windows' small pictures go.
+    #[cfg(test)]
+    pub fn picture_places(&self) -> Vec<(smithay::desktop::Window, Rectangle<i32, Logical>)> {
+        self.manager.picture_places()
     }
 
     /// What the help line that shows says, if one does.

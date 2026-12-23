@@ -53,7 +53,7 @@ use window_protocols::session::{MANAGER, NAME_MOST, manager};
 use crate::session_protocol;
 use crate::shell::{Shell, app_of};
 use crate::windows::desks::{self, Desks, Row};
-use crate::windows::zones::{Fills, Level, Side, Splits, Zone};
+use crate::windows::zones::{Fills, Level, Place as Column, Side, Splits, Zone};
 
 /// The file the table is kept in, from the person's home folder.
 pub const FILE: &str = ".config/windowd-session.json";
@@ -104,6 +104,8 @@ pub struct Place {
     pub fills: Fills,
     /// Whether it was minimized.
     pub minimized: bool,
+    /// The number of the group of windows it was in, 0 for none.
+    pub group: u32,
 }
 
 /// The name a program gave a window, kept with the window.
@@ -178,6 +180,12 @@ impl Places {
             }
         }
         (places, wrong)
+    }
+
+    /// The largest number of a group the table has, 0 with none: the
+    /// numbers above it are not used yet.
+    pub fn highest_group(&self) -> u32 {
+        self.table.kept.iter().map(|(_, place)| place.group).max().unwrap_or(0)
     }
 
     /// Where the window of `key` last was.
@@ -299,13 +307,16 @@ impl Places {
 }
 
 /// The names of the zones in the file.
-const ZONES: [(&str, Zone); 6] = [
+const ZONES: [(&str, Zone); 9] = [
     ("left", Zone::Half(Side::Left)),
     ("right", Zone::Half(Side::Right)),
     ("left-upper", Zone::Quarter(Side::Left, Level::Upper)),
     ("left-lower", Zone::Quarter(Side::Left, Level::Lower)),
     ("right-upper", Zone::Quarter(Side::Right, Level::Upper)),
     ("right-lower", Zone::Quarter(Side::Right, Level::Lower)),
+    ("left-third", Zone::Third(Column::Left)),
+    ("middle-third", Zone::Third(Column::Middle)),
+    ("right-third", Zone::Third(Column::Right)),
 ];
 
 /// What a window fills as the file names it. A window that is full
@@ -345,14 +356,17 @@ fn text_of(table: &Table, open: impl Fn(&Key) -> bool) -> String {
             "frame": pair(place.frame),
             "fills": fills_name(place.fills),
             "minimized": place.minimized,
+            "group": place.group,
             "open": open(key),
         })
     };
     let screen = |(name, row): (&String, &Row)| json!({ "name": name, "desktops": row.numbers(), "shown": row.shown() });
     let splits = |((screen, desk), splits): (&(String, usize), &Splits)| {
         let [across, left, right] = splits.shares();
+        let [first, second] = splits.columns();
         json!({
             "screen": screen, "desktop": desk, "across": across, "left": left, "right": right,
+            "first": first, "second": second,
         })
     };
     let root = json!({
@@ -417,7 +431,11 @@ fn row_of(entry: &Value) -> Option<(String, Row)> {
 fn splits_of(entry: &Value) -> Option<((String, usize), Splits)> {
     let screen = entry.get("screen")?.as_str().filter(|name| !name.is_empty())?;
     let share = |name: &str| entry.get(name)?.as_i64();
-    let splits = Splits::of_shares([share("across")?, share("left")?, share("right")?])?;
+    let mut splits = Splits::of_shares([share("across")?, share("left")?, share("right")?])?;
+    // A file of a windowd that had no columns names none.
+    if entry.get("first").is_some() || entry.get("second").is_some() {
+        splits = splits.with_columns([share("first")?, share("second")?])?;
+    }
     Some(((screen.to_owned(), count_of(entry, "desktop")?), splits))
 }
 
@@ -447,6 +465,11 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
         frame: pair("frame")?,
         fills: fills_named(entry.get("fills")?.as_str()?)?,
         minimized: entry.get("minimized")?.as_bool()?,
+        // A windowd that kept no groups wrote none.
+        group: match entry.get("group") {
+            Some(group) => u32::try_from(group.as_u64()?).ok()?,
+            None => 0,
+        },
     };
     let open = match entry.get("open") {
         Some(open) => open.as_bool()?,
@@ -554,7 +577,31 @@ mod tests {
             frame: Some((322, 232)),
             fills,
             minimized: false,
+            group: 0,
         }
+    }
+
+    #[test]
+    fn a_window_s_group_and_the_columns_are_kept_and_an_older_file_has_neither() {
+        let mut desks = Desks::default();
+        let columns = Splits::default().with_columns([16384, 49152]).unwrap();
+        desks.splits.insert(("One".to_owned(), 0), columns);
+        let third = Fills::Zone(Zone::Third(Column::Middle));
+        let grouped = Place { group: 3, ..place((0, 0), third) };
+        let kept = vec![(key("main"), grouped)];
+        let table = Table { kept, desks, ..Table::default() };
+        let read = table_of(&text_of(&table, |_| false)).unwrap();
+        assert_eq!(read.kept, table.kept);
+        assert_eq!(read.desks.splits, table.desks.splits);
+        let older = r#"{"windows": [{"app": "a", "name": "n", "screen": "One",
+            "screen_size": [800, 600], "desktop": 0, "at": null, "frame": null,
+            "fills": "left", "minimized": false}],
+            "splits": [{"screen": "One", "desktop": 0, "across": 20000, "left": 32768,
+            "right": 32768}]}"#;
+        let read = table_of(older).unwrap();
+        assert_eq!(read.kept[0].1.group, 0);
+        let splits = read.desks.splits[&("One".to_owned(), 0)];
+        assert_eq!(splits.columns(), Splits::default().columns());
     }
 
     #[test]

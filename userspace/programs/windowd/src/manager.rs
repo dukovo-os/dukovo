@@ -15,10 +15,12 @@
 //!
 //! A window dragged by its title bar to an edge of the desktop shows a
 //! preview of the side, the part of one or the whole screen it fills
-//! when it is let go there. After a snap, the other windows of the
-//! desktop are offered for the largest zone left, as a list in it.
-//! A pointer that rests on a maximize button is shown the picker of
-//! layouts, to choose a zone for the window from. One that rests on
+//! when it is let go there; near the top, the snap bar comes down with
+//! the layouts ([`crate::snap_bar`]). After a snap, the other windows of
+//! the desktop are offered for the zones of the layout that are free
+//! ([`crate::offers`]). A pointer that rests on a maximize button is
+//! shown the picker of layouts ([`crate::picker`]), to choose a zone for
+//! the window from, and Super+Z opens it for the keys. One that rests on
 //! another button of a frame is shown the button's name in a tip, which
 //! is no hold: the pointer and the keys do what they do without it,
 //! and it goes with the first press or key (ADR 0874).
@@ -40,17 +42,20 @@ use smithay::utils::Rectangle;
 
 use crate::hints::Hints;
 use crate::keys::Ask;
+use crate::offers::Offers;
 use crate::panel::{Panel, Row};
-use crate::picker::Picker;
+use crate::picker::{Picker, Pressed, arrow_of};
 use crate::pointer::{self, Shape};
 use crate::scene::{Over, Preview, Shade};
 use crate::session_protocol::Listed;
 use crate::settings::Settings;
 use crate::shell::{Shell, app_of};
 use crate::sign_out::{self, Choice};
+use crate::snap_bar::SnapBar;
 use crate::tips::{self, Tip};
 use crate::titlebar::TitleBar;
 use crate::windows::desks::Desk;
+use crate::windows::layouts::Layout;
 use crate::windows::zones::{self, Fills, Then, Zone};
 use crate::windows::{Framed, Restore, Split, Under, elevated};
 
@@ -154,6 +159,7 @@ enum Hold {
         grip: Option<Point<f64, Logical>>,
         was: Option<Restore>,
         to: Option<(Fills, Rectangle<i32, Logical>)>,
+        bar: SnapBar,
     },
     /// A window is resized by the pointer, which was at `pressed` when
     /// it began.
@@ -168,14 +174,19 @@ enum Hold {
     /// from the row `first` on; the rows before are the battery's. With
     /// `held`, letting Alt go chooses.
     List { panel: Panel, listed: Vec<Window>, first: usize, held: bool },
-    /// The windows that are not snapped are offered for `zone` of the
-    /// screen the place `at` is on, as a list in it: `listed` is the
-    /// window of each row.
-    Offer { panel: Panel, listed: Vec<Window>, zone: Zone, at: Point<f64, Logical> },
-    /// The picker of layouts shows for `window`, until the pointer
-    /// chooses a zone or leaves `around`, the rectangle around the
-    /// picker and the button it shows under.
-    Picker { window: Window, picker: Picker, around: Rectangle<i32, Logical> },
+    /// The windows that are not snapped are offered for the free zones
+    /// of a layout.
+    Offer(Offers),
+    /// The picker of layouts shows for `window` on the screen named
+    /// `screen`, until a zone is chosen: by the pointer, until it leaves
+    /// `around`, the rectangle around the picker and the button it shows
+    /// under; opened by the keys, which it then has, with no `around`.
+    Picker {
+        window: Window,
+        screen: String,
+        picker: Picker,
+        around: Option<Rectangle<i32, Logical>>,
+    },
     /// The sign-out sheet shows: `choices` is what each row does
     /// ([`crate::sign_out`]).
     SignOut { panel: Panel, choices: Vec<Option<Choice>> },
@@ -225,8 +236,8 @@ pub enum Showing<'a> {
     /// The list of windows, with the window of each row from the row
     /// of the number on.
     List(&'a Panel, &'a [Window], usize),
-    /// The windows offered for a zone, with the window of each row.
-    Offer(&'a Panel, &'a [Window], Zone),
+    /// The windows offered for the free zones.
+    Offer(&'a Offers),
     /// The sign-out sheet.
     SignOut(&'a Panel),
     /// What AI clients do now.
@@ -260,6 +271,9 @@ pub struct Manager {
     /// What the battery is doing, as sessiond says it, for the list's
     /// first line; empty without a battery.
     battery: String,
+    /// Whether the snap bar comes down for a window that is dragged
+    /// (windowd.json(5), `windows.snap_bar`).
+    pub snap_bar: bool,
 }
 
 /// A stay of the pointer on a button of a frame.
@@ -293,6 +307,7 @@ impl Default for Manager {
             tip: None,
             hints: Hints::default(),
             battery: String::new(),
+            snap_bar: Settings::default().snap_bar,
         }
     }
 }
@@ -320,6 +335,7 @@ impl Manager {
                 | Hold::Keys { .. }
                 | Hold::SignOut { .. }
                 | Hold::Clients { .. }
+                | Hold::Picker { around: None, .. }
         );
         keys || self.offers()
     }
@@ -340,7 +356,17 @@ impl Manager {
     /// window manager's own asks what it does at any time then, and the
     /// offer goes for it.
     pub fn offers(&self) -> bool {
-        matches!(self.hold, Hold::Offer { .. })
+        matches!(self.hold, Hold::Offer(_))
+    }
+
+    /// Where the small picture of each window that is offered goes on
+    /// the desktop.
+    #[allow(dead_code, reason = "the small pictures of windows are drawn there")]
+    pub fn picture_places(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        match &self.hold {
+            Hold::Offer(offers) => offers.picture_places(),
+            _ => Vec::new(),
+        }
     }
 
     /// The panel that shows with the keys in it, if one does.
@@ -348,7 +374,7 @@ impl Manager {
         match &self.hold {
             Hold::Menu { panel, .. } => Some(Showing::Menu(panel)),
             Hold::List { panel, listed, first, .. } => Some(Showing::List(panel, listed, *first)),
-            Hold::Offer { panel, listed, zone, .. } => Some(Showing::Offer(panel, listed, *zone)),
+            Hold::Offer(offers) => Some(Showing::Offer(offers)),
             Hold::SignOut { panel, .. } => Some(Showing::SignOut(panel)),
             Hold::Clients { panel, .. } => Some(Showing::Clients(panel)),
             _ => None,
@@ -361,10 +387,11 @@ impl Manager {
         match &self.hold {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
-            | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
             | Hold::Clients { panel, .. } => Some(panel.over()),
+            Hold::Offer(offers) => Some(offers.over()),
             Hold::Picker { picker, .. } => Some(picker.over()),
+            Hold::Move { bar, .. } => bar.over(),
             Hold::None => {
                 self.tip.as_ref().map(|tip| Over { at: tip.area().loc, picture: tip.picture() })
             }
@@ -387,6 +414,9 @@ impl Manager {
     /// on a button of a frame from when it came to it, with nothing
     /// held. A tip goes when the pointer leaves the button it names.
     pub fn rests(&mut self, shell: &mut Shell, under: &Under, time_ns: u64) {
+        if let Hold::Move { bar, .. } = &mut self.hold {
+            bar.stamp(time_ns);
+        }
         let on = self.rested_on(under);
         let stays = self.rest.take().filter(|rest| Some((&rest.window, rest.button)) == on);
         if stays.is_none() {
@@ -419,10 +449,27 @@ impl Manager {
     }
 
     /// When the window manager next has something to do for the time
-    /// that passes: what a rest on a button shows, or a hint to a
-    /// window the list of windows rests on ([`crate::hints`]).
+    /// that passes: what a rest on a button shows, a hint to a window
+    /// the list of windows rests on ([`crate::hints`]), or the snap bar's
+    /// coming.
     pub fn due(&self) -> Option<u64> {
-        [self.rest_due(), self.hints.due()].into_iter().flatten().min()
+        let bar = match &self.hold {
+            Hold::Move { bar, .. } => bar.due(),
+            _ => None,
+        };
+        [self.rest_due(), self.hints.due(), bar].into_iter().flatten().min()
+    }
+
+    /// It is `now_ns`: the snap bar of a drag comes down or slides on.
+    /// Returns whether it shows another thing.
+    fn bar_tick(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
+        let Hold::Move { to, bar, .. } = &mut self.hold else { return false };
+        if !bar.tick(&shell.windows, now_ns) {
+            return false;
+        }
+        *to = would_fill(shell, bar, bar.pointer());
+        shell.changed.windows = true;
+        true
     }
 
     /// It is `now_ns`, and the list of windows may have opened, closed
@@ -439,8 +486,13 @@ impl Manager {
 
     /// It is `now_ns`: under the button the pointer has rested on long
     /// enough shows the picker of layouts, if it is a maximize button,
-    /// or a tip with the button's name. Returns whether either does.
+    /// or a tip with the button's name, and a window dragged near the top
+    /// long enough has the snap bar come down. Returns whether any of
+    /// that changes what shows.
     pub fn rested(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
+        if self.bar_tick(shell, now_ns) {
+            return true;
+        }
         if self.rest_due().is_none_or(|due| due > now_ns) {
             return false;
         }
@@ -455,9 +507,10 @@ impl Manager {
         let name = tips::name(rest.button, framed.layout().shape);
         let dress = shell.windows.dress();
         if rest.button == Button::Maximize {
-            let picker = Picker::new(dress, name, on, screen);
-            let around = on.merge(picker.area());
-            self.hold = Hold::Picker { window: rest.window.clone(), picker, around };
+            let picker = Picker::under(dress, name, on, screen);
+            let around = Some(on.merge(picker.area()));
+            let Some(screen) = shell.windows.screen_name_at(on.loc.to_f64()) else { return false };
+            self.hold = Hold::Picker { window: rest.window.clone(), screen, picker, around };
         } else {
             self.tip = Some(Tip::new(dress, name, on, screen));
         }
@@ -544,6 +597,7 @@ impl Manager {
     /// away a tip whose button is not where it was: its window moved,
     /// changed or went.
     pub fn check(&mut self, shell: &mut Shell) {
+        shell.windows.prune_groups();
         let named = self.rest.as_ref().and_then(|rest| {
             let framed = shell.windows.framed(&rest.window).filter(|framed| !framed.minimized());
             Some(on_desktop(framed?, rest.button))
@@ -564,7 +618,8 @@ impl Manager {
             | Hold::Menu { window, .. }
             | Hold::Picker { window, .. }
             | Hold::Keys { window, .. } => shows(window),
-            Hold::List { listed, .. } | Hold::Offer { listed, .. } => listed.iter().all(there),
+            Hold::List { listed, .. } => listed.iter().all(there),
+            Hold::Offer(offers) => offers.listed().all(there),
         };
         if !holds {
             self.let_go(shell);
@@ -671,12 +726,20 @@ impl Manager {
         self.rest = None;
         self.put_away_tip(shell);
         // A press on a target of the picker waits for the release; any
-        // other puts the picker away, and is what it is without it.
+        // other puts the picker away, and is what it is without it. So
+        // for a tile of an offer, whose other presses are no window's.
         if let Hold::Picker { picker, .. } = &self.hold {
             if picker.zone_at(at).is_some() {
                 return;
             }
             self.let_go(shell);
+        }
+        if let Hold::Offer(offers) = &mut self.hold {
+            match offers.tile_at(at) {
+                Some(tile) => shell.changed.windows |= offers.choose(shell.windows.dress(), tile),
+                None => self.let_go(shell),
+            }
+            return;
         }
         if let Hold::Clients { panel, drag, .. } = &mut self.hold
             && code == BTN_LEFT
@@ -687,7 +750,6 @@ impl Manager {
             Hold::None => {}
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
-            | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
             | Hold::Clients { panel, .. } => {
                 // A press beside the panel puts it away, but for the
@@ -765,27 +827,38 @@ impl Manager {
                     }
                 }
             }
-            Hold::Move { window, code: held, was, to, .. } if *held == code => {
-                let dropped = to.map(|(fills, _)| (window.clone(), fills, *was));
+            Hold::Move { window, code: held, was, to, bar, .. } if *held == code => {
+                let in_bar = bar.zone_at(at);
+                let in_bar = in_bar.map(|(screen, layout, zone)| (screen.to_owned(), layout, zone));
+                let (window, was) = (window.clone(), *was);
+                let dropped = to.map(|(fills, _)| fills);
                 self.let_go(shell);
-                if let Some((window, fills, was)) = dropped {
+                if let Some((screen, layout, zone)) = in_bar {
+                    self.snap_to(shell, &window, &screen, (layout, zone));
+                    if let Some(was) = was {
+                        shell.windows.restores_from(&window, was);
+                    }
+                } else if let Some(fills) = dropped {
                     shell.windows.drop_at(&window, at, fills, was);
-                    self.offer(shell, &window);
+                    self.offer(shell, &window, None);
                 }
             }
             Hold::Resize { code: held, .. } | Hold::Split { code: held, .. } if *held == code => {
                 self.let_go(shell);
             }
-            Hold::Picker { window, picker, .. } if code == BTN_LEFT => {
-                let Some(zone) = picker.zone_at(at) else { return };
-                let window = window.clone();
+            Hold::Picker { window, screen, picker, .. } if code == BTN_LEFT => {
+                let Some(choice) = picker.zone_at(at) else { return };
+                let (window, screen) = (window.clone(), screen.clone());
                 self.let_go(shell);
-                shell.windows.fill(&window, Fills::Zone(zone));
-                self.offer(shell, &window);
+                self.snap_to(shell, &window, &screen, choice);
+            }
+            Hold::Offer(offers) if code == BTN_LEFT => {
+                if let Some(tile) = offers.tile_at(at) {
+                    self.take_offered(shell, tile);
+                }
             }
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
-            | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
             | Hold::Clients { panel, .. }
                 if code == BTN_LEFT =>
@@ -807,7 +880,7 @@ impl Manager {
             return;
         }
         match &mut self.hold {
-            Hold::Move { window, pressed, grip, was, to, .. } => {
+            Hold::Move { window, pressed, grip, was, to, bar, .. } => {
                 let Some(framed) = shell.windows.framed(window) else { return };
                 let frame = framed.frame();
                 if grip.is_none() && apart(*pressed, at) >= SLOP {
@@ -830,7 +903,10 @@ impl Manager {
                 *grip = Some(hold);
                 self.clicked = None;
                 shell.windows.move_to(window, (at - hold).to_i32_round());
-                *to = shell.windows.dropped_at(at);
+                if self.snap_bar {
+                    bar.follow(&shell.windows, at);
+                }
+                *to = would_fill(shell, bar, at);
                 shell.changed.windows = true;
             }
             Hold::Resize { window, pressed, .. } => {
@@ -842,15 +918,19 @@ impl Manager {
                 shell.changed.windows = true;
             }
             Hold::Picker { picker, around, .. } => {
-                if !around.to_f64().contains(at) {
+                if around.is_some_and(|around| !around.to_f64().contains(at)) {
                     self.let_go(shell);
                 } else if picker.point(shell.windows.dress(), at) {
                     shell.changed.windows = true;
                 }
             }
+            Hold::Offer(offers) => {
+                if let Some(tile) = offers.tile_at(at) {
+                    shell.changed.windows |= offers.choose(shell.windows.dress(), tile);
+                }
+            }
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
-            | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
             | Hold::Clients { panel, .. } => {
                 // The pointer chooses the line it comes to, and leaves
@@ -868,7 +948,12 @@ impl Manager {
     /// windowd has the keys, with Ctrl or Shift held or not.
     pub fn key(&mut self, shell: &mut Shell, code: u16, ctrl: bool, shift: bool) {
         let dress = shell.windows.dress().clone();
-        let offers = self.offers();
+        if self.offers() {
+            return self.offer_key(shell, code, shift);
+        }
+        if matches!(self.hold, Hold::Picker { .. }) {
+            return self.picker_key(shell, code);
+        }
         let sheet = matches!(self.hold, Hold::SignOut { .. });
         if let Hold::Clients { panel, .. } = &mut self.hold
             && panel.scrolls()
@@ -880,7 +965,6 @@ impl Manager {
         match &mut self.hold {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
-            | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
             | Hold::Clients { panel, .. } => {
                 let back = match code {
@@ -899,8 +983,6 @@ impl Manager {
                     (KEY_ENTER | KEY_KPENTER | KEY_SPACE, Some(row)) => self.choose(shell, row),
                     (KEY_ESC, _) if sheet => self.cancel_sheet(shell, None),
                     (KEY_ESC, _) => self.let_go(shell),
-                    // Any other key puts an offer away.
-                    _ if offers => self.let_go(shell),
                     _ => {}
                 }
             }
@@ -978,6 +1060,12 @@ impl Manager {
             }
             (Ask::List, Hold::List { .. }) => self.let_go(shell),
             (Ask::List, Hold::None) => self.list(shell, at, None),
+            (Ask::Layouts, Hold::None | Hold::Picker { around: Some(_), .. }) => {
+                self.open_picker(shell);
+            }
+            // What a key asks while the keys are in the picker closes
+            // it, as any other key does.
+            (_, Hold::Picker { around: None, .. }) => self.let_go(shell),
             (Ask::DeskNew, Hold::None) => shell.desk(Desk::New, false),
             (Ask::DeskClose, Hold::None) => shell.desk(Desk::Close, false),
             (Ask::DeskStep { back, along }, Hold::None) => shell.desk(Desk::Step { back }, along),
@@ -999,7 +1087,7 @@ impl Manager {
                         Then::Fill(fills) => {
                             shell.windows.fill(&window, fills);
                             if matches!(fills, Fills::Zone(_)) {
-                                self.offer(shell, &window);
+                                self.offer(shell, &window, None);
                             }
                         }
                         Then::Minimize => shell.minimize(&window),
@@ -1047,21 +1135,91 @@ impl Manager {
         }
     }
 
-    /// Offers the windows that are not snapped for the largest zone
-    /// that is free beside `window`, which was snapped just now: a list
-    /// of them in the zone, if there is such a zone and such a window.
-    fn offer(&mut self, shell: &mut Shell, window: &Window) {
-        let Some((zone, area, others)) = shell.windows.offered(window) else { return };
-        let listed: Vec<Window> = others.iter().map(|framed| framed.window.clone()).collect();
-        let rows: Vec<Row> = others.iter().map(|framed| row_of(framed)).collect();
-        let dress = shell.windows.dress();
-        let sizes = &dress.theme.panel;
-        let width = sizes.list_width.min(area.size.w - 2 * sizes.padding);
-        let at = area.loc.to_f64() + area.size.to_f64().downscale(2.0).to_point();
-        let (_, zoom) = shell.windows.on_at(at);
-        let panel = Panel::in_the_middle(dress, width, rows, Some(0), (area, zoom));
-        self.hold = Hold::Offer { panel, listed, zone, at };
+    /// Offers the windows that are not snapped for the free zones of the
+    /// layout of the zones `layout`, or of the one the zone suggests
+    /// that `window` was snapped to just now, if there is such a zone and
+    /// such a window.
+    fn offer(&mut self, shell: &mut Shell, window: &Window, layout: Option<&[Zone]>) {
+        let Some(offered) = shell.windows.offered(window, layout) else { return };
+        let Some((_, area)) = offered.free.first() else { return };
+        let (_, zoom) = shell.windows.on_at(area.loc.to_f64());
+        let Some(offers) = Offers::new(shell.windows.dress(), &offered, zoom) else { return };
+        self.hold = Hold::Offer(offers);
         shell.changed.windows = true;
+    }
+
+    /// Snaps `window` to the zone of the layout chosen for it on the
+    /// screen named `screen`, and offers the others the rest of that
+    /// layout.
+    fn snap_to(
+        &mut self,
+        shell: &mut Shell,
+        window: &Window,
+        screen: &str,
+        (layout, zone): (Layout, Zone),
+    ) {
+        shell.windows.snap_in(window, screen, layout, zone);
+        self.offer(shell, window, Some(layout.zones()));
+        shell.changed.windows = true;
+    }
+
+    /// The person chose the tile `tile` of the offer: its window snaps to
+    /// the zone of its box, and the rest are offered what is free then.
+    fn take_offered(&mut self, shell: &mut Shell, tile: usize) {
+        let Hold::Offer(offers) = core::mem::replace(&mut self.hold, Hold::None) else { return };
+        shell.changed.windows = true;
+        let Some((window, zone, at)) = offers.choice(tile) else { return };
+        shell.windows.drop_at(window, at, Fills::Zone(zone), None);
+        shell.focus(Some(window));
+        self.offer(shell, window, Some(offers.layout()));
+    }
+
+    /// A key while the windows are offered: Tab and the arrows go among
+    /// the tiles, Enter and Space choose, and any other key ends the
+    /// offer.
+    fn offer_key(&mut self, shell: &mut Shell, code: u16, shift: bool) {
+        let Hold::Offer(offers) = &mut self.hold else { return };
+        let dress = shell.windows.dress();
+        if let Some(arrow) = arrow_of(code) {
+            offers.arrow(dress, arrow);
+        } else if code == KEY_TAB {
+            offers.step(dress, shift);
+        } else if matches!(code, KEY_ENTER | KEY_KPENTER | KEY_SPACE) {
+            let tile = offers.chosen();
+            return self.take_offered(shell, tile);
+        } else {
+            return self.let_go(shell);
+        }
+        shell.changed.windows = true;
+    }
+
+    /// Shows the picker of layouts for the window that has the keyboard,
+    /// to choose from by the keys.
+    fn open_picker(&mut self, shell: &mut Shell) {
+        let Some(active) = shell.active().cloned() else { return };
+        let Some((window, anchor)) = shell.windows.picker_anchor(&active) else { return };
+        let screen_at = anchor.loc.to_f64();
+        let Some(screen) = shell.windows.screen_name_at(screen_at) else { return };
+        let dress = shell.windows.dress();
+        let name = tips::name(Button::Maximize, shell.windows.shape_of_frame(&window));
+        let picker = Picker::under(dress, name, anchor, shell.windows.on_at(screen_at));
+        let picker = picker.keyed(dress);
+        self.hold = Hold::Picker { window, screen, picker, around: None };
+        shell.changed.windows = true;
+    }
+
+    /// A key while the keys are in the picker of layouts.
+    fn picker_key(&mut self, shell: &mut Shell, code: u16) {
+        let Hold::Picker { window, screen, picker, .. } = &mut self.hold else { return };
+        match picker.key(shell.windows.dress(), code) {
+            Pressed::Stays => shell.changed.windows = true,
+            Pressed::Closes => self.let_go(shell),
+            Pressed::Chose(layout, zone) => {
+                let (window, screen) = (window.clone(), screen.clone());
+                self.let_go(shell);
+                self.snap_to(shell, &window, &screen, (layout, zone));
+            }
+        }
     }
 
     /// Shows the sign-out sheet for the windows `listed`, over the
@@ -1186,12 +1344,6 @@ impl Manager {
                 self.hints.closed(shell, window);
                 shell.focus(window);
             }
-            Hold::Offer { listed, zone, at, .. } => {
-                let Some(window) = listed.get(row) else { return };
-                shell.windows.drop_at(window, at, Fills::Zone(zone), None);
-                shell.focus(Some(window));
-                self.offer(shell, window);
-            }
             Hold::SignOut { choices, .. } => {
                 let choice = choices.get(row).cloned().flatten();
                 if let Some(choice) = choice {
@@ -1239,7 +1391,24 @@ impl Manager {
 /// The hold of `window` by its title bar, with the button `code` held
 /// and the pointer at `at`.
 fn moved(window: Window, code: u16, at: Point<f64, Logical>) -> Hold {
-    Hold::Move { window, code, pressed: at, grip: None, was: None, to: None }
+    let bar = SnapBar::default();
+    Hold::Move { window, code, pressed: at, grip: None, was: None, to: None, bar }
+}
+
+/// What a dragged window would fill if it were let go at `at`, and the
+/// area of that: the zone of the snap bar the pointer is on, or what the
+/// edges of the screen say.
+fn would_fill(
+    shell: &Shell,
+    bar: &SnapBar,
+    at: Point<f64, Logical>,
+) -> Option<(Fills, Rectangle<i32, Logical>)> {
+    match bar.zone_at(at) {
+        Some((screen, layout, zone)) => {
+            Some((Fills::Zone(zone), shell.windows.area_in(screen, layout, zone)?))
+        }
+        None => shell.windows.dropped_at(at),
+    }
 }
 
 /// The row of a list for `framed`: its title, after its icon or, for

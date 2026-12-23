@@ -134,14 +134,19 @@ pub(crate) fn cast(
 /// Clears `canvas` and draws the box `around` of a panel or of the
 /// picker: its shadow, the line outside it, its own line and its fill.
 pub(crate) fn boxed(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
-    let (panel, line) = (&theme.panel, theme.hairline);
     canvas.clear();
+    boxed_beside(theme, around, canvas);
+}
+
+/// Draws such a box on a canvas that holds others.
+pub(crate) fn boxed_beside(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
+    let (panel, line) = (&theme.panel, theme.hairline);
     let outside = around.grown(line);
     cast(theme, outside, panel.radius + line, (panel.shadow_rows, panel.shadow), canvas);
     canvas.round(outside, all_round(panel.radius + line), |_| panel.outline);
     canvas.round(around, all_round(panel.radius), |_| panel.line);
     canvas.round(around.grown(-line), all_round(panel.radius - line), |y| {
-        panel.fill.at(y - line, around.h - 2 * line)
+        panel.fill.at(y - around.y - line, around.h - 2 * line)
     });
 }
 
@@ -250,8 +255,7 @@ pub fn draw(
             Mark::Shield => {
                 let under = panel.fill.at(rect.y - hairline, around.h - 2 * hairline);
                 let ground = if lit { panel.chosen } else { under };
-                let word = theme.elevated.word_colour[0];
-                let colour = if reads(word, ground, WORD_READS) { word } else { key_colour };
+                let colour = word_on(theme, ground, key_colour);
                 (ADMINISTRATOR, theme.text.word_face(), colour)
             }
             _ => (key, face, key_colour),
@@ -265,6 +269,22 @@ pub fn draw(
         let row = middle(letters, face, rect.y, rect.h);
         words(canvas, letters, (from, row), room, face, said, colour, None);
     }
+}
+
+/// The colour the word of an elevated window has on `ground`: its own,
+/// or `otherwise` where that would not read there.
+fn word_on(theme: &Theme, ground: Colour, otherwise: Colour) -> Colour {
+    let word = theme.elevated.word_colour[0];
+    if reads(word, ground, WORD_READS) { word } else { otherwise }
+}
+
+/// The colour of that word under a tile's picture, on a tile that is
+/// lit or on the box's own fill.
+pub(crate) fn word_colour(theme: &Theme, lit: bool) -> Colour {
+    let panel = &theme.panel;
+    let (ground, otherwise) =
+        if lit { (panel.chosen, panel.chosen_words) } else { (panel.fill.at(0, 1), panel.words) };
+    word_on(theme, ground, otherwise)
 }
 
 #[cfg(test)]

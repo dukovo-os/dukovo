@@ -27,7 +27,8 @@
 //!   and its list.
 //! - [`banner`] is a notification as windowd shows it, and the notice
 //!   that a password is asked for.
-//! - [`picker`] is the picker of layouts a window snaps to.
+//! - [`picker`] is the pictures of the layouts a window snaps to.
+//! - [`tiles`] is the windows offered for a place that is free.
 //! - [`consent`] is the card that asks the person yes or no: before an
 //!   AI client uses an app, or a program gets a shortcut that works from
 //!   anywhere.
@@ -55,6 +56,7 @@ pub mod panel;
 pub mod picker;
 pub mod pill;
 pub mod theme;
+pub mod tiles;
 pub mod tip;
 pub mod zoom;
 

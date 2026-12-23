@@ -492,6 +492,23 @@ fn with_no_reader_the_reader_key_is_a_key_like_any_other() {
 }
 
 #[test]
+fn the_windows_offered_after_a_snap_are_read_as_a_list_named_for_their_zone() {
+    let mut world = World::one_screen();
+    let (first, second) = (world.program(), world.program());
+    world.show(&first, SIZE, 7);
+    world.show(&second, SIZE, 8);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    let told = world.reader_told(&reader);
+    assert_eq!(says_of_own(&mut own, told), ["left half", "window-test, 1 of 1"]);
+    // The list is the desktop's second node, after the desktop.
+    let list = own.node(2).map(|list| list.name.as_str());
+    assert_eq!(list, Some("Windows for the right half"));
+}
+
+#[test]
 fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     let mut world = World::one_screen();
     let first = world.program();

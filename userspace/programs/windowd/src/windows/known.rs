@@ -145,6 +145,7 @@ impl Windows {
             Fills::Zone(zone) if shape == Shape::Normal => {
                 self.snap_on(index, screen, zone);
                 self.framed[index].restore = before;
+                self.restore_group(index, place.group);
             }
             Fills::Zone(_) | Fills::Nothing | Fills::Screen => {}
         }
@@ -201,6 +202,7 @@ impl Windows {
                 frame: frame.map(Into::into),
                 fills,
                 minimized: framed.minimized,
+                group: self.kept_group(&framed.window),
             };
             placed.push((key, Some(place)));
         }
