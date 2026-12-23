@@ -2001,9 +2001,9 @@ _target/userspace/_).
 	console's test of adding an app, and names its folder,
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
 	skips when the folder is not named, as with *--image*. It also builds
-	the test programs the image does not hold, as *dukui-test*, and names
-	their folder, _out/lab/programs_, in *DUKOVO_LAB_PROGRAMS*, for the
-	tests that copy one onto the machine. It also makes
+	the test programs the image does not hold, those DukUI's speed is
+	measured with, and names their folder, _out/lab/programs_, in
+	*DUKOVO_LAB_PROGRAMS*, for the tests that copy them onto the machine. It also makes
 	the archives of the images the container tests pull, alpine, nginx
 	and postgres, from the boot tests' fixtures, and names their folder,
 	_out/lab/images_, in *DUKOVO_LAB_IMAGES*: a machine on the lab
@@ -2027,6 +2027,12 @@ _target/userspace/_).
 		The lab's password, as *image --lab* takes it.
 
 *bench* [*--gate* [*--defer-close*]] [*--public* _file_] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--display*] [*--desktop*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*]
+
+*bench* *--dukui* [*--gate* [*--main* _file_] | *--bless* [*--why* _text_] | *--runs* _n_ | *--frames*] [*--summary* _file_] [*--debug* | *--release*] [_row_...]
+
+*bench* *--dukui* *--timed* [*--summary* _file_] [*--debug* | *--release*] [_row_...]
+
+*bench* *--dukui* *--since* _tag_ [*--summary* _file_]
 	Measure what system calls, IPC round trips, context switches, fresh
 	pages, TLB shootdowns, memory copies, files, POSIX calls, changes of
 	a screen's picture and a mouse's motions cost on Radix, next to
@@ -2240,6 +2246,35 @@ _target/userspace/_).
 		counts and the host's, goes to _out/bench/display.md_ and
 		*--summary*'s file. It takes *--runs*, *--no-linux*,
 		*--linux-kernel* and *--summary*.
+
+	*--dukui*
+		Count what each step of DukUI's apps costs instead (ADR 1050):
+		a key typed, a list scrolled, an app started. The test image
+		boots on one CPU under QEMU's instruction counting, with a
+		screen of 1280 by 800, and *dukui-speed* runs each row in the
+		window server there. The report goes to _out/bench/dukui.md_
+		and the counts, in the budgets' form, to
+		_out/bench/dukui-counts.toml_. With rows named, only those run.
+		*--gate* fails when a count is over its budget in
+		_userspace/programs/dukui/dukui-speed/budgets.toml_, and with
+		*--main* _file_, the _dukui-counts.toml_ of a run on main,
+		passes what main already is over by itself. *--bless* writes the
+		counts as the budgets, and needs *--why* _text_ to raise one.
+		*--runs* _n_ boots _n_ times and says how far each count spreads.
+		*--frames* lists every frame of the steps, with when each part of
+		it was done, in _out/bench/dukui-frames.txt_. CI runs
+		*ob bench --dukui --gate* for a change to what the rows run.
+
+		*--timed* measures the rows by the clock instead, in a virtual
+		machine under KVM on 4 CPUs, with a screen of 1920 by 1080 and
+		with one of 3840 by 2160 at scale 2. The report,
+		_out/bench/dukui-timed.md_, has the two beside each other, with
+		times in milliseconds. Nothing is gated, and without KVM it
+		refuses to run.
+
+		*--since* _tag_ measures nothing: it says how each budget moved
+		since the release _tag_, which rows came and went, and why
+		budgets were raised, from the budgets file as git has it.
 
 	*--desktop*
 		Measure the desktop's everyday work alone (ADR 0724): a second
