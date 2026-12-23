@@ -17,7 +17,8 @@
 //! - [`work`]: the client of docd(8), which does the work on files, and the
 //!   words for work that runs, waits, met trouble or ended.
 //! - [`drag`]: what a drop does.
-//! - [`settings`]: files.json(5); [`views`]: how each folder is shown.
+//! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
+//!   [`lately`]: the folders that were opened last.
 //!
 //! What a window shows wrong is wrong here first, and each part is tested
 //! without a screen. A folder whose rows are not as the disk has them
@@ -30,6 +31,7 @@ pub mod drag;
 pub mod drives;
 pub mod kinds;
 pub mod language;
+pub mod lately;
 pub mod list;
 pub mod marks;
 pub mod menus;

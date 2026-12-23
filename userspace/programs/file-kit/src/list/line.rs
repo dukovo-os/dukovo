@@ -30,6 +30,7 @@ use super::{Phase, Source, reader};
 use crate::bell::Bell;
 use crate::language::Language;
 use crate::names::Name;
+use crate::order::Order;
 
 /// How long a thread may be silent at work before the window says that it
 /// waits.
@@ -68,6 +69,8 @@ pub(super) struct Wanted {
     pub(super) seen: Arc<[Name]>,
     /// Whether the facts of every row are needed.
     pub(super) all: bool,
+    /// Whether the time when each was made is one of them.
+    pub(super) made: bool,
     /// Whether what folders hold is counted.
     pub(super) sizes: bool,
     /// Whether the folder is to be read once more.
@@ -117,10 +120,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Line {
-    pub(super) fn new(language: Language, all: bool, sizes: bool) -> Line {
+    pub(super) fn new(language: Language, order: Order, sizes: bool) -> Line {
+        let (all, made) = (order.needs_facts(), order.needs_made());
         Line {
             language,
-            wanted: Mutex::new(Wanted { all, sizes, ..Wanted::default() }),
+            wanted: Mutex::new(Wanted { all, made, sizes, ..Wanted::default() }),
             turn: AtomicU64::new(0),
             heard: AtomicU64::new(0),
             post: Mutex::default(),
@@ -132,9 +136,11 @@ impl Line {
         self.ask(|wanted| wanted.seen = names.into());
     }
 
-    /// Asks for the facts of every row, or no longer.
-    pub(super) fn want_all(&self, all: bool) {
-        self.ask(|wanted| wanted.all = all);
+    /// Asks for the facts that `order` needs of every row, or no longer.
+    pub(super) fn want_for(&self, order: Order) {
+        self.ask(|wanted| {
+            (wanted.all, wanted.made) = (order.needs_facts(), order.needs_made());
+        });
     }
 
     /// Asks for what folders hold, or no longer.
@@ -429,6 +435,7 @@ impl Drop for Heard {
 
 #[cfg(test)]
 mod tests {
+    use crate::order::Order;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
@@ -464,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_is_silent_at_work_shows_as_waiting_until_it_speaks() {
-        let line = Arc::new(Line::new(Language::new("en-US"), false, false));
+        let line = Arc::new(Line::new(Language::new("en-US"), Order::default(), false));
         line.heard.store(1, Ordering::Release);
         let ((mut heard, errand), runtime) = (heard(&line), runtime());
         errand.busy().unwrap();
@@ -482,7 +489,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_rests_or_was_given_up_on_is_not_waited_for() {
-        let line = Arc::new(Line::new(Language::new("en-US"), false, false));
+        let line = Arc::new(Line::new(Language::new("en-US"), Order::default(), false));
         line.heard.store(1, Ordering::Release);
         let ((mut heard, errand), runtime) = (heard(&line), runtime());
         let mut hear = || {

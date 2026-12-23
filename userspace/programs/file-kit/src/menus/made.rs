@@ -8,17 +8,19 @@
 use dukui::{Text, t};
 use settings_file::files::Look;
 
-use super::{Around, Does, Menu, Part, Template};
+use super::{Around, Does, Line, Menu, Part, Template};
+use crate::drives::Drive;
 use crate::list::There;
 use crate::order::{Column, Groups};
 use crate::places::Where;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
-const COLUMNS: [Column; 7] = [
+const COLUMNS: [Column; 8] = [
     Column::Name,
     Column::Changed,
     Column::Kind,
     Column::Size,
+    Column::Made,
     Column::Owner,
     Column::Rights,
     Column::Ending,
@@ -30,18 +32,17 @@ const TRASH_COLUMNS: [Column; 6] =
 /// The groups, in the order of the menu.
 const GROUPS: [Groups; 5] = [Groups::No, Groups::Name, Groups::Kind, Groups::Day, Groups::Size];
 
-/// What the menu of a drive goes by.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Driven {
-    /// Whether it can be taken out: the main disk cannot.
-    pub leaves: bool,
-    /// Whether it is locked and has to be opened first.
-    pub locked: bool,
-}
-
 impl Around<'_> {
     fn parts(&self, does: impl IntoIterator<Item = Does>) -> Vec<Part> {
         does.into_iter().map(|does| self.part(does)).collect()
+    }
+
+    /// The lines of something that was pressed beside the rows, in the
+    /// sidebar or the address: what is chosen among the rows has no say in
+    /// them.
+    fn of_pressed(&self, does: impl IntoIterator<Item = Does>) -> Vec<Part> {
+        let lines = does.into_iter().map(|does| Line { refusal: None, ..self.line(does) });
+        lines.map(Part::Line).collect()
     }
 
     /// The menu of what is chosen, or of the empty part when nothing is.
@@ -49,6 +50,8 @@ impl Around<'_> {
     pub fn menu(&self) -> Menu {
         match (self.at, self.chosen) {
             (Where::Trash, [_, ..]) => self.in_trash(),
+            (Where::Computer, _) if self.drive.is_some() => self.drive(),
+            (Where::Computer, _) => self.computer(),
             (_, []) => self.empty_part(),
             (_, [_]) => self.one(),
             _ => self.several(),
@@ -56,7 +59,7 @@ impl Around<'_> {
     }
 
     /// The row of pictures of a file's menu.
-    fn row(&self) -> Vec<super::Line> {
+    fn row(&self) -> Vec<Line> {
         [Does::Cut, Does::Copy, Does::Rename, Does::Trash].map(|does| self.line(does)).into()
     }
 
@@ -224,19 +227,23 @@ impl Around<'_> {
         Part::More { id: "new", words: t!("file-kit-line-new"), icon: Some("list-add"), parts }
     }
 
-    /// The menu of a drive, in Computer and in the sidebar.
+    /// The menu of Computer's empty part.
+    fn computer(&self) -> Menu {
+        let mut parts = self.parts([Does::ReadAgain]);
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Settings));
+        Menu { name: "computer-empty-part", row: Vec::new(), parts }
+    }
+
+    /// The menu of the drive that is chosen, in Computer and in the sidebar.
     #[must_use]
-    pub fn drive(&self, drive: Driven) -> Menu {
-        let mut parts = if drive.locked {
-            self.parts([Does::Unlock])
-        } else {
-            self.parts([Does::Open, Does::OpenInTab, Does::OpenInWindow])
-        };
-        if drive.leaves {
-            parts.push(self.part(Does::Eject));
-        }
-        if !drive.locked {
-            parts.push(self.part(Does::RenameDrive));
+    pub fn drive(&self) -> Menu {
+        let mut parts = self.opens_drive();
+        parts.extend(self.lets_drive_go());
+        if self.drive.is_some_and(|drive| drive.path().is_some()) {
+            if self.drive.is_some_and(Drive::can_be_renamed) {
+                parts.push(self.part(Does::RenameDrive));
+            }
             parts.push(self.part(Does::WhatUsesSpace));
         }
         parts.push(Part::Rule);
@@ -244,16 +251,30 @@ impl Around<'_> {
         Menu { name: "drive", row: Vec::new(), parts }
     }
 
+    /// How the drive is opened: at once, or with its password. One that
+    /// nothing here reads is not.
+    fn opens_drive(&self) -> Vec<Part> {
+        let Some(drive) = self.drive else { return Vec::new() };
+        if drive.is_locked() {
+            return self.parts([Does::Unlock]);
+        }
+        if drive.path().is_none() {
+            return Vec::new();
+        }
+        self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow])
+    }
+
+    /// Eject, for a drive that a person carries.
+    fn lets_drive_go(&self) -> Option<Part> {
+        self.drive.filter(|drive| drive.can_be_ejected()).map(|_| self.part(Does::Eject))
+    }
+
     /// The menu of a tab.
     #[must_use]
     pub fn tab(&self) -> Menu {
-        let mut parts = self.parts([
-            Does::NewTab,
-            Does::PinTab,
-            Does::DuplicateTab,
-            Does::TabToWindow,
-            Does::TabBeside,
-        ]);
+        let beside = if self.two_sides { Does::SidesToTabs } else { Does::TabBeside };
+        let mut parts =
+            self.parts([Does::NewTab, Does::PinTab, Does::DuplicateTab, Does::TabToWindow, beside]);
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::CloseTab, Does::CloseOthers, Does::Reopen]));
         Menu { name: "tab", row: Vec::new(), parts }
@@ -273,13 +294,13 @@ impl Around<'_> {
     #[must_use]
     pub fn step(&self) -> Menu {
         let does = [Does::OpenInTab, Does::OpenInWindow, Does::CopyPath, Does::EditPath];
-        Menu { name: "address-step", row: Vec::new(), parts: self.parts(does) }
+        Menu { name: "address-step", row: Vec::new(), parts: self.of_pressed(does) }
     }
 
     /// The menu of a favorite in the sidebar.
     #[must_use]
     pub fn favorite(&self) -> Menu {
-        let mut parts = self.parts([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::RenameHere, Does::RemoveFavorite]));
         Menu { name: "favorite", row: Vec::new(), parts }
@@ -288,16 +309,17 @@ impl Around<'_> {
     /// The menu of a folder of the home in the sidebar.
     #[must_use]
     pub fn sidebar_folder(&self) -> Menu {
-        let mut parts = self.parts([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::HideFromSidebar, Does::Properties]));
         Menu { name: "sidebar-folder", row: Vec::new(), parts }
     }
 
-    /// The menu of the Trash in the sidebar.
+    /// The menu of the Trash in the sidebar, for an [`Around`] that is at
+    /// the Trash, with as many rows as it holds.
     #[must_use]
     pub fn sidebar_trash(&self) -> Menu {
-        let mut parts = self.parts([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
         parts.push(Part::Rule);
         parts.push(self.part(Does::EmptyTrash));
         Menu { name: "sidebar-trash", row: Vec::new(), parts }
@@ -342,10 +364,13 @@ impl Around<'_> {
                 Does::DeleteForGood,
                 Does::EmptyTrash,
             ])),
-            Where::Computer if has_chosen => {
-                parts.extend(self.parts([Does::Open, Does::Eject, Does::WhatUsesSpace]));
+            Where::Computer => {
+                parts.extend(self.opens_drive().into_iter().next());
+                parts.extend(self.lets_drive_go());
+                if self.drive.is_some_and(|drive| drive.path().is_some()) {
+                    parts.push(self.part(Does::WhatUsesSpace));
+                }
             }
-            Where::Computer => {}
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
                 if self.two_sides {

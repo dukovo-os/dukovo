@@ -61,3 +61,26 @@ impl<'a> Pattern<'a> {
         self.letters[at..].iter().all(|&letter| letter == '*')
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Pattern;
+    use crate::Language;
+
+    #[test]
+    fn a_pattern_fits_the_whole_name_and_a_word_a_part_of_it() {
+        let language = Language::new("en-US");
+        let fits = |typed: &str, name: &str| Pattern::new(typed, &language).fits(name);
+        assert!(fits("*.jpg", "Sea.JPG"));
+        assert!(!fits("*.jpg", "sea.jpg.part"));
+        assert!(fits("page ?.odt", "Page 7.odt"));
+        assert!(!fits("page ?.odt", "Page 12.odt"));
+        assert!(fits("*a*b*", "xxabyyb"), "it goes back to the last star");
+        assert!(!fits("*a*b", "xxabyy"));
+        assert!(fits("resume", "Résumé 2026.pdf"));
+        assert!(!fits("", "a") && !fits("  ", "a"));
+        assert!(fits("*", ""));
+        // A pattern of many stars takes no longer than the name is long.
+        assert!(!fits(&"*a".repeat(200), &"b".repeat(200)));
+    }
+}

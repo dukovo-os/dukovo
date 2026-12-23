@@ -74,8 +74,8 @@ impl Jobs {
         any.then(|| (done / of) as f32)
     }
 
-    /// The job that deletes for good or empties the Trash, if it is the one
-    /// with the number `job`.
+    /// Whether the job with the number `job` deletes files for good, whose
+    /// rows say so until they are gone.
     #[must_use]
     pub fn is_delete(&self, job: u64) -> bool {
         self.get(job).is_some_and(|row| row.doing.act == Act::Delete && !row.back)

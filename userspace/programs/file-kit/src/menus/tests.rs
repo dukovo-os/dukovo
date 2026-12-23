@@ -1,0 +1,400 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The menus: that each line has words, a picture that is there and a key
+//! of its own, and what a line allows where.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use file_work::ask::Doing;
+use file_work::drives::{Drive as Said, Kind, State, Whose};
+use file_work::plan::Act;
+use settings_file::files::Look;
+
+use super::{Around, Does, Goal, Line, Menu, Part, Template};
+use crate::drives::Drive;
+use crate::list::{Item, Leads, There, What};
+use crate::order::{Column, Groups};
+use crate::places::{Places, Where};
+use crate::scratch::{facts, item, said};
+use crate::settings::Favorite;
+use crate::views::{View, first};
+
+/// The pictures of the system's set.
+const PICTURES: &str = include_str!("../../../dukui/dukui-render/icons/index.toml");
+
+/// A window of dana's at a place, for an [`Around`] to borrow from.
+struct Window {
+    places: Places,
+    at: Where,
+    view: View,
+    chosen: Vec<Arc<Item>>,
+}
+
+impl Window {
+    fn at(at: Where, chosen: impl IntoIterator<Item = Item>) -> Window {
+        let places = Places::new("/users/dana");
+        let view = first(&at, &crate::settings::Files::default(), &places);
+        Window { places, at, view, chosen: chosen.into_iter().map(Arc::new).collect() }
+    }
+
+    fn in_folder(path: &str, chosen: impl IntoIterator<Item = Item>) -> Window {
+        Window::at(Where::Folder(path.into()), chosen)
+    }
+
+    fn around(&self) -> Around<'_> {
+        let rows = self.chosen.len() + 3;
+        Around { chosen: &self.chosen, rows, ..Around::new(&self.places, &self.at, &self.view) }
+    }
+}
+
+fn file(name: &str) -> Item {
+    item(name, What::File).with_facts(facts(5, 0))
+}
+
+fn folder(name: &str) -> Item {
+    item(name, What::Folder).with_facts(facts(0, 0))
+}
+
+fn line(menu: &Menu, does: &Does) -> Line {
+    menu.lines().find(|line| line.does == *does).unwrap_or_else(|| panic!("no {does:?}")).clone()
+}
+
+fn has(menu: &Menu, does: &Does) -> bool {
+    menu.lines().any(|line| line.does == *does)
+}
+
+fn drive(name: &str, kind: Kind, state: State) -> Drive {
+    let is_open = !matches!(state, State::Locked | State::Unreadable);
+    let said = Said {
+        name: Some(name.into()),
+        device: "sdb1".into(),
+        place: is_open.then(|| format!("/volumes/{name}")),
+        kind,
+        state,
+        format: None,
+        size: 1,
+        maker: None,
+        number: None,
+        whose: Whose::Files,
+    };
+    Drive { said, room: None, other: None }
+}
+
+#[test]
+fn every_line_has_words_and_a_picture_that_is_in_the_set() {
+    let window = Window::in_folder("/users/dana", [file("a.txt")]);
+    let around = window.around();
+    for does in Does::PLAIN {
+        let line = around.line(does.clone());
+        assert!(!said(&line.words).is_empty(), "{does:?} has no words");
+        if let Some(icon) = line.icon {
+            assert!(PICTURES.contains(&format!("\nname = \"{icon}\"\n")), "{does:?}: {icon}");
+        }
+    }
+}
+
+#[test]
+fn a_key_does_one_thing_and_a_command_has_one_name() {
+    let looks = Look::WORDS.map(|(_, look)| Does::Look(look));
+    let mut keys = HashMap::new();
+    let mut commands = HashSet::new();
+    for does in Does::PLAIN.iter().chain(&looks) {
+        assert!(commands.insert(does.command()), "{} is there twice", does.command());
+        assert!(does.command().starts_with("files."));
+        for key in does.keys() {
+            let other = keys.insert(*key, does);
+            assert!(other.is_none(), "{key} does {does:?} and {other:?}");
+        }
+    }
+    assert_eq!(Does::NewTab.command(), "files.new-tab");
+    assert_eq!(Does::Look(Look::Details).command(), "files.view-details");
+}
+
+#[test]
+fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
+    let own = Template {
+        path: "/users/dana/.local/share/templates/Letter.odt".into(),
+        name: "Letter.odt".into(),
+    };
+    let mut templates = Template::of_the_system().to_vec();
+    templates.push(own.clone());
+    let window = Window::in_folder("/users/dana/documents", []);
+    let around = Around { templates: &templates, ..window.around() };
+    let menu = around.menu();
+    assert_eq!(menu.name, "folder-empty-part");
+    assert_eq!(line(&menu, &Does::NewFolder).refusal, None);
+    assert_eq!(said(&line(&menu, &Does::NewFrom(own.path)).words), "Letter");
+    assert!(line(&menu, &Does::Paste).refusal.is_some(), "the clipboard is empty");
+    let menu = Around { pasting: 2, ..around }.menu();
+    assert_eq!(line(&menu, &Does::Paste).refusal, None);
+    // Nobody puts something into Dukovo's own folders by hand.
+    let window = Window::in_folder("/system/commands", []);
+    let menu = Around { pasting: 2, ..window.around() }.menu();
+    for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
+        assert!(line(&menu, &does).refusal.is_some(), "{does:?}");
+    }
+}
+
+#[test]
+fn undo_says_what_it_undoes() {
+    let window = Window::in_folder("/users/dana", []);
+    let undo = Doing { id: 1, act: Act::Move, count: 3, first: "a".into(), from: None, to: None };
+    let around = window.around();
+    assert!(line(&around.menu(), &Does::Undo).refusal.is_some());
+    let menu = Around { undo: Some(&undo), ..around }.menu();
+    let undo = line(&menu, &Does::Undo);
+    assert_eq!(said(&undo.words), "Undo moving 3 items");
+    assert_eq!(undo.refusal, None);
+    assert_eq!(undo.key(), Some("Ctrl+Z"));
+}
+
+#[test]
+fn a_file_and_a_folder_have_the_lines_that_make_sense_for_them() {
+    let menu = |chosen: Vec<Item>| Window::in_folder("/users/dana", chosen).around().menu();
+    let of_file = menu(vec![file("a.txt")]);
+    let of_folder = menu(vec![folder("work")]);
+    let of_several = menu(vec![file("a.txt"), folder("work")]);
+    assert_eq!(
+        [of_file.name, of_folder.name, of_several.name],
+        ["file", "folder", "several-files"]
+    );
+    for does in [Does::OpenInTab, Does::PasteInto, Does::OpenInTerminal] {
+        assert!(has(&of_folder, &does) && !has(&of_file, &does), "{does:?}");
+    }
+    assert!(has(&of_file, &Does::UseAsTemplate) && !has(&of_folder, &Does::UseAsTemplate));
+    assert!(has(&of_several, &Does::NewFolderWithThese));
+    assert_eq!(said(&line(&of_file, &Does::Rename).words), "Rename");
+    assert_eq!(said(&line(&of_several, &Does::Rename).words), "Rename 2 items…");
+    let row: Vec<_> = of_file.row.iter().map(|line| line.does.clone()).collect();
+    assert_eq!(row, [Does::Cut, Does::Copy, Does::Rename, Does::Trash]);
+}
+
+#[test]
+fn a_program_is_run_and_a_link_shows_where_it_leads() {
+    let mut program = facts(5, 0);
+    program.mode = 0o100_755;
+    let window = Window::in_folder("/users/dana", [item("tool", What::File).with_facts(program)]);
+    let menu = window.around().menu();
+    assert_eq!(menu.name, "program");
+    assert!(has(&menu, &Does::Run) && !has(&menu, &Does::Open));
+    let link = |there| {
+        let mut facts = facts(0, 0);
+        facts.leads = Some(Leads { to: "b".into(), there });
+        let window = Window::in_folder("/users/dana", [item("a", What::Link).with_facts(facts)]);
+        window.around().menu()
+    };
+    assert!(has(&link(There::Is(What::File)), &Does::ShowTarget));
+    assert!(has(&link(There::Is(What::Folder)), &Does::OpenInTab), "it opens as a folder");
+    let broken = link(There::Nothing);
+    assert!(has(&broken, &Does::PointElsewhere) && !has(&broken, &Does::ShowTarget));
+}
+
+#[test]
+fn what_dukovo_or_an_app_keeps_is_copied_but_not_moved() {
+    let window = Window::in_folder("/users/dana", [folder("documents")]);
+    let menu = window.around().menu();
+    for does in [Does::Cut, Does::Trash, Does::DeleteForGood, Does::MoveTo] {
+        assert!(line(&menu, &does).refusal.is_some(), "{does:?}");
+    }
+    assert_eq!(line(&menu, &Does::Copy).refusal, None);
+    assert_eq!(line(&menu, &Does::Rename).refusal, None, "after a question");
+    assert_eq!(line(&menu, &Does::Open).refusal, None);
+    let window = Window::in_folder("/applications", [folder("org.dukovo.notes")]);
+    let menu = window.around().menu();
+    assert_eq!(menu.name, "app-folder");
+    assert!(has(&menu, &Does::Uninstall) && has(&menu, &Does::LookInside));
+}
+
+#[test]
+fn an_administrators_look_changes_nothing() {
+    let at = Where::Administrator("/users/eva".into());
+    let menu = Window::at(at, [file("a.txt")]).around().menu();
+    for does in [Does::Cut, Does::Copy, Does::Rename, Does::Trash, Does::Duplicate] {
+        assert!(line(&menu, &does).refusal.is_some(), "{does:?}");
+    }
+    assert_eq!(line(&menu, &Does::CopyPath).refusal, None);
+}
+
+#[test]
+fn a_favorite_is_offered_once() {
+    let window = Window::in_folder("/users/dana", [folder("work")]);
+    let around = window.around();
+    assert!(has(&around.menu(), &Does::AddFavorite));
+    let favorites = [Favorite { path: "/users/dana/work".into(), name: None }];
+    let menu = Around { favorites: &favorites, ..around }.menu();
+    assert!(has(&menu, &Does::RemoveFavorite) && !has(&menu, &Does::AddFavorite));
+    let full = vec![Favorite { path: "/a".into(), name: None }; crate::settings::PLACES_MOST];
+    let menu = Around { favorites: &full, ..around }.menu();
+    assert!(!has(&menu, &Does::AddFavorite), "the sidebar holds no more");
+}
+
+#[test]
+fn copy_to_offers_the_goals_and_another() {
+    let goals = [Goal { path: "/volumes/SANDISK".into(), words: "SANDISK".to_owned().into() }];
+    let window = Window::in_folder("/users/dana", [file("a.txt")]);
+    let menu = Around { goals: &goals, ..window.around() }.menu();
+    let to = line(&menu, &Does::CopyInto("/volumes/SANDISK".into()));
+    assert_eq!(said(&to.words), "SANDISK");
+    assert!(has(&menu, &Does::CopyTo) && has(&menu, &Does::MoveTo));
+}
+
+#[test]
+fn the_trash_puts_back_and_empties() {
+    let mut item = file("a.txt");
+    item.key = "/users/dana/.local/share/Trash/files/a.txt".into();
+    let window = Window::at(Where::Trash, [item]);
+    let menu = window.around().menu();
+    assert_eq!(menu.name, "trashed");
+    for does in [Does::PutBack, Does::PutBackTo, Does::DeleteForGood] {
+        assert_eq!(line(&menu, &does).refusal, None, "{does:?}");
+    }
+    assert!(!has(&menu, &Does::Trash) && !has(&menu, &Does::Rename));
+    let window = Window::at(Where::Trash, []);
+    assert_eq!(line(&window.around().menu(), &Does::EmptyTrash).refusal, None);
+    let empty = Around { rows: 0, ..window.around() }.menu();
+    assert!(line(&empty, &Does::EmptyTrash).refusal.is_some());
+    let sorts: Vec<_> = empty.lines().map(|line| line.does.clone()).collect();
+    assert!(sorts.contains(&Does::Sort(Column::Deleted)));
+    assert!(!sorts.contains(&Does::Sort(Column::Changed)));
+}
+
+#[test]
+fn a_drives_lines_go_by_how_it_is() {
+    let window = Window::at(Where::Computer, []);
+    let menu = |drive: &Drive| Around { drive: Some(drive), ..window.around() }.menu();
+    let stick = menu(&drive("SANDISK", Kind::Usb, State::Open));
+    assert_eq!(stick.name, "drive");
+    for does in [Does::Open, Does::Eject, Does::RenameDrive, Does::WhatUsesSpace] {
+        assert_eq!(line(&stick, &does).refusal, None, "{does:?}");
+    }
+    let locked = menu(&drive("SANDISK", Kind::Usb, State::Locked));
+    assert!(has(&locked, &Does::Unlock) && has(&locked, &Does::Eject));
+    assert!(!has(&locked, &Does::Open) && !has(&locked, &Does::RenameDrive));
+    let inside = menu(&drive("sdb1", Kind::Inside, State::Open));
+    assert!(!has(&inside, &Does::Eject) && !has(&inside, &Does::RenameDrive));
+    let unreadable = menu(&drive("sdc", Kind::Usb, State::Unreadable));
+    assert!(!has(&unreadable, &Does::Open) && has(&unreadable, &Does::Eject));
+    let disc = menu(&drive("FILM", Kind::Disc, State::ReadOnly));
+    assert!(line(&disc, &Does::RenameDrive).refusal.is_some());
+    // The bar of Computer goes by it too, and has nothing of it before one
+    // is chosen.
+    let stick = drive("SANDISK", Kind::Usb, State::Open);
+    let in_bar = |around: Around<'_>| {
+        let menu = Menu { name: "", row: Vec::new(), parts: around.bar() };
+        [Does::Open, Does::Eject].map(|does| has(&menu, &does))
+    };
+    assert_eq!(in_bar(window.around()), [false; 2]);
+    assert_eq!(in_bar(Around { drive: Some(&stick), ..window.around() }), [true; 2]);
+}
+
+#[test]
+fn a_tab_can_be_pinned_and_the_only_one_closes_no_others() {
+    let window = Window::in_folder("/users/dana", []);
+    let around = window.around();
+    assert_eq!(said(&line(&around.tab(), &Does::PinTab).words), "Pin");
+    let tab = Around { pinned: true, alone: true, ..around.clone() }.tab();
+    assert_eq!(said(&line(&tab, &Does::PinTab).words), "Unpin");
+    assert!(line(&tab, &Does::CloseOthers).refusal.is_some());
+    assert!(line(&tab, &Does::TabBeside).refusal.is_some());
+    assert!(line(&tab, &Does::Reopen).refusal.is_some());
+    let split = Around { two_sides: true, closed_tabs: true, ..around }.tab();
+    assert!(has(&split, &Does::SidesToTabs) && !has(&split, &Does::TabBeside));
+    assert_eq!(line(&split, &Does::Reopen).refusal, None);
+}
+
+#[test]
+fn menus_of_the_sidebar_do_not_go_by_the_rows() {
+    let window = Window::in_folder("/system", []);
+    let around = window.around();
+    for menu in [around.favorite(), around.sidebar_folder(), around.sidebar_trash()] {
+        assert_eq!(line(&menu, &Does::Open).refusal, None, "{}", menu.name);
+    }
+    let step = around.step();
+    assert_eq!(line(&step, &Does::CopyPath).refusal, None);
+    assert_eq!(said(&line(&step, &Does::CopyPath).words), "Copy path");
+}
+
+#[test]
+fn the_view_that_is_shown_has_its_dot() {
+    let window = Window::in_folder("/users/dana/documents", []);
+    let views = window.around().views();
+    let dots = views.lines().filter(|line| line.ticked == Some(super::Ticked::Dot(true)));
+    let on: Vec<_> = dots.map(|line| line.does.clone()).collect();
+    let expected = [
+        Does::Look(window.view.look),
+        Does::Sort(Column::Name),
+        Does::Down(false),
+        Does::Group(Groups::No),
+    ];
+    assert_eq!(on, expected);
+}
+
+#[test]
+fn a_menu_without_the_lines_somebody_took_out_has_no_loose_rules() {
+    let window = Window::in_folder("/users/dana", [file("a.txt")]);
+    let menu = window.around().menu();
+    let few = menu.clone().keep(|name| name == "open" || name == "copy");
+    let does: Vec<_> = few.lines().map(|line| line.does.clone()).collect();
+    assert_eq!(does, [Does::Copy, Does::Open, Does::EditMenu], "the way back stays");
+    let rules = few.parts.iter().filter(|part| **part == Part::Rule).count();
+    assert_eq!(rules, 1);
+    let none = menu.keep(|_| false);
+    assert_eq!(none.parts.len(), 1, "{:?}", none.parts);
+}
+
+#[test]
+fn the_quick_list_has_only_what_there_is() {
+    let window = Window::in_folder("/users/dana", []);
+    let around = window.around();
+    let bare = around.quick_list(&[], &[]);
+    assert!(bare.parts.iter().all(|part| matches!(part, Part::Line(_))));
+    let list = around.quick_list(&["/users/dana/downloads".into()], &["/shared/x".into()]);
+    let go = |path: &str| said(&line(&list, &Does::Go(path.into())).words);
+    assert_eq!(go("/users/dana/downloads"), "Downloads");
+    assert_eq!(go("/shared/x"), "x");
+}
+
+#[test]
+fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
+    // The bar asks for one of the chosen files; this asks for each.
+    let home = "/users/dana";
+    let of_a_home = file_work::places::HOME_FOLDERS;
+    let names = ["a", "users", "dana", "system", "settings", "sshd", "volumes"];
+    let names: Vec<&str> = names.into_iter().chain(of_a_home).collect();
+    let folders = [
+        "/",
+        "/users",
+        home,
+        "/users/dana/documents",
+        "/users/dana/applications",
+        "/users/dana/applications/game",
+        "/users/kim",
+        "/system",
+        "/system/settings",
+        "/system/settings/ssh",
+        "/applications",
+        "/applications/meander",
+        "/volumes",
+        "/volumes/SANDISK",
+        "/shared",
+        "/processes/1",
+    ];
+    for folder in folders {
+        let at = Where::Folder(folder.to_owned());
+        for pair in names.windows(2) {
+            let window = Window::at(at.clone(), pair.iter().map(|name| item(name, What::Folder)));
+            for (does, act) in
+                [(Does::Trash, Act::Move), (Does::Rename, Act::Rename), (Does::Copy, Act::Copy)]
+            {
+                let kept = pair.iter().any(|name| {
+                    let item = file_work::plan::Item::new(file_work::join(folder, name));
+                    file_work::places::in_the_way(&act, &item, home).is_some()
+                });
+                let refusal = window.around().refusal(&does);
+                assert_eq!(refusal.is_some(), kept, "{does:?} of {pair:?} in {folder}");
+            }
+        }
+    }
+}

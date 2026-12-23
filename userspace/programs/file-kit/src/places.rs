@@ -116,6 +116,23 @@ impl Place {
         })
     }
 
+    /// What to know before this folder gets another name, for one of the
+    /// home that apps look for by its name. The person is asked first.
+    #[must_use]
+    pub fn before_renaming(self) -> Option<Text> {
+        Some(match self {
+            Place::Documents => t!("file-kit-rename-documents"),
+            Place::Downloads => t!("file-kit-rename-downloads"),
+            Place::Desktop => t!("file-kit-rename-desktop"),
+            Place::Development => t!("file-kit-rename-development"),
+            Place::Music => t!("file-kit-rename-music"),
+            Place::Pictures => t!("file-kit-rename-pictures"),
+            Place::Videos => t!("file-kit-rename-videos"),
+            Place::OwnApplications => t!("file-kit-rename-applications"),
+            _ => return None,
+        })
+    }
+
     /// Its icon, by its name in the system's set.
     #[must_use]
     pub fn icon(self) -> &'static str {
@@ -298,4 +315,64 @@ pub fn computer() -> Text {
 #[must_use]
 pub fn trash() -> Text {
     t!("file-kit-place-trash")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::said;
+
+    fn steps(path: &str) -> Vec<String> {
+        Places::new("/users/dana").steps(path).iter().map(|step| said(&step.words)).collect()
+    }
+
+    #[test]
+    fn an_address_begins_at_the_nearest_place() {
+        assert_eq!(steps("/users/dana"), ["dana"]);
+        assert_eq!(steps("/users/dana/documents/work"), ["dana", "Documents", "work"]);
+        assert_eq!(steps("/"), ["Main disk"]);
+        assert_eq!(steps("/users/eva/a"), ["Main disk", "Users", "eva", "a"]);
+        assert_eq!(steps("/volumes/SANDISK/a"), ["Computer", "SANDISK", "a"]);
+        assert_eq!(steps("/volumes"), ["Main disk", "Drives"]);
+        let steps = Places::new("/users/dana").steps("/users/dana/documents/work");
+        assert_eq!(steps[1].to, Where::Folder("/users/dana/documents".into()));
+    }
+
+    #[test]
+    fn only_the_folders_everybody_has_get_words() {
+        let places = Places::new("/users/dana");
+        let words = |path| said(&places.words(path));
+        assert_eq!(words("/users/dana/downloads"), "Downloads");
+        assert_eq!(words("/users/dana/work/downloads"), "downloads");
+        assert_eq!(words("/users/eva/downloads"), "downloads");
+        assert_eq!(words("/system"), "System");
+        assert_eq!(words("/users/dana/a\u{202e}b"), "a□b");
+        assert_eq!(places.icon("/users/dana/music"), "folder-music");
+        assert_eq!(places.icon("/users/dana/other"), "folder");
+        assert_eq!(places.place("/users/dana/downloads/"), None, "it is no path of ours");
+    }
+
+    #[test]
+    fn each_folder_a_home_is_made_with_says_who_looks_for_it() {
+        let places = Places::new("/users/dana");
+        for name in file_work::places::HOME_FOLDERS {
+            let place = places.place(&format!("/users/dana/{name}")).unwrap();
+            assert!(place.before_renaming().is_some(), "{name}");
+        }
+        assert_eq!(Place::Home.before_renaming(), None, "it cannot be renamed at all");
+        assert_eq!(Place::Applications.before_renaming(), None);
+    }
+
+    #[test]
+    fn a_folder_is_on_the_drive_it_is_beneath() {
+        let places = Places::new("/users/dana");
+        assert!(places.same_drive("/users/dana/a", "/shared/b"));
+        assert!(places.same_drive("/volumes/A/a", "/volumes/A/b/c"));
+        assert!(!places.same_drive("/volumes/A/a", "/volumes/AB/a"));
+        assert!(!places.same_drive("/volumes/A/a", "/users/dana"));
+        assert_eq!(said(&places.drive_words("/volumes/A/a/b")), "A");
+        assert_eq!(said(&places.drive_words("/users/dana")), "Main disk");
+        assert_eq!(drive_of("/volumes"), None);
+        assert_eq!(drive_of("/volumes/"), None);
+    }
 }

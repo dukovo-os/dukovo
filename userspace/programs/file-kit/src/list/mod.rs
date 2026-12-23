@@ -42,6 +42,8 @@ mod by_docd;
 mod changes;
 mod counting;
 mod fitting;
+#[cfg(test)]
+mod folder_tests;
 mod item;
 mod line;
 mod looking;
@@ -216,7 +218,7 @@ impl Folder {
         Folder {
             source,
             number: OPENED.fetch_add(1, Ordering::Relaxed),
-            line: Arc::new(Line::new(language.clone(), order.needs_facts(), sizes)),
+            line: Arc::new(Line::new(language.clone(), order, sizes)),
             phase: Phase::Reading,
             rows: Rows::new(),
             ranking: Ranking::new(order, language, now),
@@ -353,7 +355,7 @@ impl Folder {
     /// are sorted.
     pub fn set_order<T: Component>(&mut self, order: Order, cx: &mut Cx<T>) {
         self.ranking.order = order;
-        self.line.want_all(order.needs_facts());
+        self.line.want_for(order);
         self.sort(cx);
     }
 

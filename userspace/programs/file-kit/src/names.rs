@@ -19,6 +19,7 @@ use file_work::plan::Moment;
 use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
 use icu_properties::{CodePointMapData, CodePointSetData};
 
+use crate::kinds;
 use crate::list::{Item, What};
 
 /// The name of a file in its folder, shared by the row, the order and the
@@ -88,13 +89,29 @@ fn joins(letters: &[char], at: usize) -> bool {
 
 /// `name` as a row shows it: without its ending where the person has
 /// endings off, and safe to show. A folder's name has no ending, and one
-/// that would be all ending stays as it is.
+/// that would be all ending stays as it is. So does one that would still
+/// have an ending: `invoice.pdf.sh` is a script, and no PDF.
 #[must_use]
 pub fn in_row(item: &Item, endings: bool) -> Cow<'_, str> {
     if endings || item.what != What::File {
         return shown(&item.name);
     }
-    shown(file_work::names::stem_and_ending(&item.name).0)
+    let (stem, _) = file_work::names::stem_and_ending(&item.name);
+    shown(if kinds::is_told_by(stem) { &item.name } else { stem })
+}
+
+/// What a new folder is called at first.
+#[must_use]
+pub fn new_folder() -> Text {
+    t!("file-kit-name-new-folder")
+}
+
+/// What a link to the file `name` is called, for one that is made beside
+/// it. The marks that keep a part of a sentence apart, U+2068 and U+2069,
+/// do not belong into the name on the disk.
+#[must_use]
+pub fn link_to(name: &str) -> Text {
+    t!("file-kit-name-link", name = name.to_owned())
 }
 
 /// How sizes are counted, `units` in files.json(5).
@@ -177,7 +194,7 @@ pub(crate) fn moment(instant: DateTime) -> Moment {
     }
 }
 
-/// When something was, as a row says it: "Today, 4:12 PM", "Yesterday, 9:14
+/// When something was, as a row says it: "Today, 16:12", "Yesterday, 9:14
 /// PM", "December 2", and "December 2, 2025" for another year. The words
 /// hold until [`next_day`].
 #[must_use]
@@ -237,4 +254,107 @@ pub fn read_out(item: &Item, now: DateTime, units: Units) -> Text {
 fn joined(first: Text, rest: Vec<Text>) -> Text {
     rest.into_iter()
         .fold(first, |before, next| t!("file-kit-read-and", before = before, next = next))
+}
+
+#[cfg(test)]
+mod tests {
+    use dukui::time::Date;
+
+    use super::*;
+    use crate::list::{Access, May};
+    use crate::scratch::{facts, item, said};
+
+    #[test]
+    fn a_name_shows_every_character_that_would_deceive() {
+        // Turned around, this reads as a picture.
+        assert_eq!(shown("photo\u{202e}gpj.exe"), "photo□gpj.exe");
+        assert_eq!(shown("two\nlines\tand a tab"), "two□lines□and a tab");
+        assert_eq!(shown("in\u{200b}visible\u{2800}"), "in□visible□");
+        assert_eq!(shown("a\u{200d}b"), "a□b", "there is nothing to join");
+        assert_eq!(shown("\u{feff}a\u{fe0f}"), "□a\u{fe0f}");
+        assert_eq!(shown("\u{e0061}"), "□", "a letter of a flag without the flag");
+    }
+
+    #[test]
+    fn names_in_every_script_stay_as_they_are() {
+        for name in [
+            "plain name (1).txt",
+            "Müller – Straße.odt",
+            "夏の写真.jpg",
+            "ملف عربي.txt",
+            // Persian, with a joiner that keeps two letters apart.
+            "می\u{200c}خواهم.txt",
+            "क्\u{200d}ष.txt",
+            // A family, a keycap and the flag of Scotland.
+            "👨\u{200d}👩\u{200d}👧 1\u{fe0f}\u{20e3}.png",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ] {
+            assert!(matches!(shown(name), Cow::Borrowed(same) if same == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_ending_is_left_off_only_a_file_that_has_a_name_beside_it() {
+        let file = |name| item(name, What::File);
+        assert_eq!(in_row(&file("letter.odt"), false), "letter");
+        assert_eq!(in_row(&file("letter.odt"), true), "letter.odt");
+        assert_eq!(in_row(&file(".profile"), false), ".profile");
+        assert_eq!(in_row(&item("work.old", What::Folder), false), "work.old");
+        assert_eq!(in_row(&file("site.tar.gz"), false), "site");
+        assert_eq!(in_row(&file("report.2026.odt"), false), "report.2026");
+        assert_eq!(in_row(&file("invoice.pdf.sh"), false), "invoice.pdf.sh", "it is no PDF");
+        assert_eq!(in_row(&file("photo.JPG.exe"), false), "photo.JPG.exe");
+    }
+
+    #[test]
+    fn a_size_has_two_or_three_digits() {
+        let thousand = |bytes| said(&size(bytes, Units::Thousand));
+        for (bytes, words) in [
+            (0, "0 KB"),
+            (1, "1 KB"),
+            (48_213, "49 KB"),
+            (999_000, "999 KB"),
+            (999_001, "1 MB"),
+            (8_200_000, "8.2 MB"),
+            (9_960_000, "10 MB"),
+            (999_600_000, "1 GB"),
+            (1_800_000_000, "1.8 GB"),
+            (4_000_000_000_000, "4 TB"),
+            (u64::MAX, "18,447 PB"),
+        ] {
+            assert_eq!(thousand(bytes), words, "{bytes}");
+        }
+        assert_eq!(said(&size(1024 * 1024, Units::Binary)), "1 MiB");
+        assert_eq!(said(&size(1023, Units::Binary)), "1 KiB");
+        assert_eq!(said(&size_and_bytes(48_213, Units::Thousand)), "49 KB (48,213 bytes)");
+    }
+
+    #[test]
+    fn a_date_is_said_from_today() {
+        let at = |day: &str, hour| day.parse::<Date>().unwrap().at(Time::new(hour, 12));
+        let now = at("2026-12-23", 18);
+        let when = |day, hour| said(&when(at(day, hour), now));
+        assert_eq!(when("2026-12-23", 16), "Today, 16:12");
+        assert_eq!(when("2026-12-22", 9), "Yesterday, 09:12");
+        assert_eq!(when("2026-12-02", 9), "December 2");
+        assert_eq!(when("2025-12-02", 9), "December 2, 2025");
+        assert_eq!(when("2026-12-24", 9), "December 24", "a clock was wrong");
+        assert_eq!(next_day(now), "2026-12-24".parse::<Date>().unwrap().at(Time::new(0, 0)));
+        assert_eq!(instant(moment(now)), now);
+        let before = Moment(-5, 0);
+        assert_eq!(moment(instant(before)), before, "before 1970");
+    }
+
+    #[test]
+    fn a_reader_hears_the_row_with_its_marks() {
+        let at = "2026-12-23".parse::<Date>().unwrap().at(Time::new(12, 0));
+        let mut facts = facts(48_000, moment(at).0);
+        let may = May { open: true, change: false };
+        facts.access = Some(Access { may, ..Access::default() });
+        let row = item("budget.ods", What::File).with_facts(facts);
+        let words = said(&read_out(&row, at, Units::Thousand));
+        assert!(words.starts_with("budget.ods, "), "{words}");
+        assert!(words.contains(", 48 KB, changed Today, 12:00"), "{words}");
+        assert!(words.ends_with("You may not change it"), "{words}");
+    }
 }

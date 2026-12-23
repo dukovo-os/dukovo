@@ -53,6 +53,19 @@ impl Template {
         }
     }
 
+    /// What a file made from it is called: "Text document.txt", or for one
+    /// of the person's own as it is called itself. docd numbers it where
+    /// that is taken. As in [`names::link_to`], the marks around the parts
+    /// do not belong into the name.
+    #[must_use]
+    pub fn new_name(&self) -> Text {
+        if !self.is_systems() {
+            return Text::from(self.name.clone());
+        }
+        let (_, ending) = file_work::names::stem_and_ending(&self.name);
+        t!("file-kit-name-new-file", kind = self.words(), ending = ending.to_owned())
+    }
+
     /// Whether the system brought it.
     #[must_use]
     pub fn is_systems(&self) -> bool {
@@ -100,4 +113,33 @@ pub fn own_templates(places: &Places, language: &Language) -> io::Result<Vec<Tem
     names.sort_by_cached_key(|name| language.sort_key(name));
     names.truncate(OWN_MOST);
     Ok(names.iter().map(|name| Template::new(file_work::join(&folder, name))).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::{Scratch, said};
+
+    #[test]
+    fn a_new_file_can_be_made_from_what_the_person_put_there() {
+        let home = Scratch::new();
+        let places = Places::new(home.path(""));
+        let language = Language::new("en-US");
+        let own = || own_templates(&places, &language).unwrap();
+        assert_eq!(own(), [], "most people have no such folder");
+        std::fs::create_dir_all(folder(&places)).unwrap();
+        for name in ["Letter 10.odt", "Letter 9.odt", ".hidden", "invoice"] {
+            home.write(&format!("{OWN}/{name}"), "");
+        }
+        home.folder(&format!("{OWN}/a folder"));
+        let words: Vec<String> = own().iter().map(|template| said(&template.words())).collect();
+        assert_eq!(words, ["invoice", "Letter 9", "Letter 10"]);
+        assert_eq!(own()[1].name, "Letter 9.odt", "a new one gets its ending");
+        assert!(!own()[1].is_systems());
+        let systems = Template::of_the_system();
+        assert!(systems.iter().all(Template::is_systems));
+        let names = systems.map(|template| said(&template.new_name()));
+        assert_eq!(names, ["Text document.txt", "Markdown document.md"]);
+        assert_eq!(said(&own()[1].new_name()), "Letter 9.odt");
+    }
 }

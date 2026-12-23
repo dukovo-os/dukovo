@@ -12,7 +12,7 @@ use file_work::allow::Refused;
 use file_work::ask::{Doing, End, Refusal, Row, State};
 use file_work::places::Keeper;
 use file_work::plan::Act;
-use file_work::said::{Checked, How, Limits, Why};
+use file_work::said::{Checked, How, Limits, NotKept, Why};
 
 use super::Failure;
 use crate::names::{self, Units};
@@ -125,8 +125,8 @@ pub fn done(doing: &Doing, places: &Places) -> Text {
 pub fn time_left(seconds: u64) -> Text {
     match seconds {
         0..=LEAST_LEFT => t!("file-kit-left-few"),
-        6..=57 => t!("file-kit-left-seconds", count = seconds.next_multiple_of(5)),
-        58..=3_570 => t!("file-kit-left-minutes", count = seconds.div_ceil(60)),
+        6..=55 => t!("file-kit-left-seconds", count = seconds.next_multiple_of(5)),
+        56..=3_570 => t!("file-kit-left-minutes", count = seconds.div_ceil(60)),
         _ => t!("file-kit-left-hours", count = (seconds + 1_800) / 3_600),
     }
 }
@@ -167,14 +167,14 @@ fn held(why: &Why, path: &str, by_itself: bool, places: &Places) -> Text {
 }
 
 /// How a job ended: "14 items copied to SANDISK", "212 of 214 copied. 2
-/// could not be read".
+/// could not be read", "12 of 14 copied. 2 were there already".
 #[must_use]
 pub fn ended(doing: &Doing, end: &End, places: &Places) -> Text {
     let how = &end.ended;
     if how.how == How::Stopped {
         return t!("file-kit-ended-stopped", done = how.done, of = how.of);
     }
-    if how.left == 0 {
+    if how.left == 0 && how.stayed == 0 {
         let done = self::done(doing, places);
         return match how.checked {
             Checked::No => done,
@@ -184,8 +184,14 @@ pub fn ended(doing: &Doing, end: &End, places: &Places) -> Text {
             Checked::All => t!("file-kit-ended-checked", done = done),
         };
     }
-    let left = left_out(end);
-    let (done, of) = (how.done, how.of);
+    let there = || t!("file-kit-were-there", count = how.stayed);
+    let left = match (how.left, how.stayed) {
+        (0, _) => there(),
+        (_, 0) => left_out(end),
+        _ => t!("file-kit-left-and-there", left = left_out(end), there = there()),
+    };
+    // What stayed was gone through like the rest, and is not done.
+    let (done, of) = (how.done.saturating_sub(how.stayed), how.of);
     match doing.act {
         Act::Copy => t!("file-kit-ended-some-copied", done = done, of = of, left = left),
         Act::Move => t!("file-kit-ended-some-moved", done = done, of = of, left = left),
@@ -209,6 +215,20 @@ fn left_out(end: &End) -> Text {
         Some(Why::Changed) => t!("file-kit-left-out-changed", count = count),
         Some(Why::InUse) => t!("file-kit-left-out-in-use", count = count),
         _ => t!("file-kit-left-out", count = count),
+    }
+}
+
+/// What the drive of `to` could not keep of the files that were copied to
+/// it, for the details of the job: "SANDISK does not keep who may use a
+/// file".
+#[must_use]
+pub fn not_kept(what: NotKept, to: &str, places: &Places) -> Text {
+    let drive = places.drive_words(to);
+    match what {
+        NotKept::Times => t!("file-kit-not-kept-times", drive = drive),
+        NotKept::Rights => t!("file-kit-not-kept-rights", drive = drive),
+        NotKept::Notes => t!("file-kit-not-kept-notes", drive = drive),
+        NotKept::Names => t!("file-kit-not-kept-names"),
     }
 }
 

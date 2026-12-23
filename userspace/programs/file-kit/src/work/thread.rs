@@ -7,8 +7,9 @@
 //! is said. It connects when something is asked, which starts docd if none
 //! runs. A connection that ends takes with it what was asked on it, and
 //! each asker is told so. The list of jobs and what can be undone are
-//! followed, not asked once: they are asked again on the next connection,
-//! which is tried soon and then ever more seldom.
+//! followed, not asked once: they are asked again on the next connection.
+//! That is tried at once, but where docd is not reached, or ends soon after
+//! it was, ever more seldom, until somebody asks for something.
 //!
 //! docd takes [`OPEN_MAX`] requests at a time; further ones wait here for a
 //! place.
@@ -35,6 +36,9 @@ use crate::work::JobsNews;
 const FIRST_WAIT: Duration = Duration::from_millis(250);
 /// The longest wait between two tries.
 const LONGEST_WAIT: Duration = Duration::from_mins(1);
+/// A docd that was there for so long is no broken one, and the next is
+/// there at once.
+const SOUND_AFTER: Duration = Duration::from_secs(10);
 /// How many times in a row it is tried to reach docd before those who asked
 /// are told that it is not there.
 const TRIES: u32 = 4;
@@ -50,8 +54,8 @@ struct Link {
     /// What docd said, and how much of it was heard.
     said: Vec<u8>,
     heard: usize,
-    /// Whether docd said that it knows these words.
-    greeted: bool,
+    /// Since when docd said that it knows these words.
+    greeted: Option<Instant>,
 }
 
 /// The thread and what only it knows.
@@ -110,6 +114,10 @@ impl Thread {
             (std::mem::take(&mut queue.new), std::mem::take(&mut queue.dropped), queue.over)
         };
         for (id, request) in new {
+            if !request.sink.is_followed() {
+                // A person waits for this one.
+                self.next_try = None;
+            }
             self.requests.insert(id, request);
             self.to_ask.push_back(id);
         }
@@ -147,7 +155,7 @@ impl Thread {
                     taken: 0,
                     said: Vec::new(),
                     heard: 0,
-                    greeted: false,
+                    greeted: None,
                 };
                 link.say(&Hello { version: VERSION });
                 self.link = Some(link);
@@ -165,19 +173,10 @@ impl Thread {
         if self.failures < TRIES {
             return;
         }
-        let once: Vec<u32> = self.asked_once().collect();
-        for id in once {
-            if let Some(request) = self.requests.remove(&id) {
-                request.sink.refuse(Failure::NoService);
-            }
+        for (_, request) in self.requests.extract_if(|_, request| !request.sink.is_followed()) {
+            request.sink.refuse(Failure::NoService);
         }
         self.to_ask.retain(|id| self.requests.contains_key(id));
-    }
-
-    /// The requests that are not followed.
-    fn asked_once(&self) -> impl Iterator<Item = u32> {
-        let once = self.requests.iter().filter(|(_, request)| !request.sink.is_followed());
-        once.map(|(&id, _)| id)
     }
 
     /// Writes further requests down for docd, as long as it takes them.
@@ -235,18 +234,18 @@ impl Thread {
         }
     }
 
-    /// Writes what docd takes, and takes what it said.
+    /// Takes what docd said, and writes what it takes. The last answers of
+    /// a docd that ended are heard before it is noticed that it did.
     ///
     /// # Errors
     ///
     /// When the connection ended, or what came is not docd's.
     fn talk(&mut self) -> io::Result<()> {
         let Some(link) = &mut self.link else { return Ok(()) };
-        link.write()?;
-        let is_open = link.read()?;
+        let is_open = link.read();
         while let Some(line) = link.next_line()? {
             let line = &link.said[line];
-            if link.greeted {
+            if link.greeted.is_some() {
                 let Answered { id, answer } = serde_json::from_slice(line)?;
                 let Some(mut request) = self.requests.remove(&id) else { continue };
                 match request.sink.take(answer) {
@@ -261,27 +260,28 @@ impl Thread {
                 if hello.version != VERSION {
                     return Err(io::ErrorKind::Unsupported.into());
                 }
-                link.greeted = true;
-                (self.failures, self.next_try) = (0, None);
+                link.greeted = Some(Instant::now());
             }
         }
-        if is_open { Ok(()) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
+        if is_open { link.write() } else { Err(io::ErrorKind::UnexpectedEof.into()) }
     }
 
     /// The connection is over: each who asked on it is told, and what is
     /// followed is asked for again.
     fn lost(&mut self) {
-        let was_docd = self.link.take().is_some_and(|link| link.greeted);
+        let since = self.link.take().and_then(|link| link.greeted);
         self.open = 0;
-        let asked = |id: &u32| !self.to_ask.contains(id);
-        let lost: Vec<u32> = self.asked_once().filter(asked).collect();
-        for id in lost {
-            if let Some(request) = self.requests.remove(&id) {
-                request.sink.lose();
-            }
+        // What was asked for once has nothing left to ask, though some of
+        // its items may still wait.
+        let is_lost = |request: &Request| !request.sink.is_followed() && request.ask.is_none();
+        for (_, request) in self.requests.extract_if(|_, request| is_lost(request)) {
+            request.sink.lose();
         }
-        for (&id, request) in &self.requests {
-            if let Sink::Jobs(_, to) = &request.sink {
+        self.to_ask.retain(|id| self.requests.contains_key(id));
+        for (&id, request) in &mut self.requests {
+            if let Sink::Jobs(rows, to) = &mut request.sink {
+                // The next docd begins its list anew.
+                rows.clear();
                 // One who no longer listens has nothing to be told.
                 let _ = to.send(JobsNews::Away);
             }
@@ -289,7 +289,9 @@ impl Thread {
                 self.to_ask.push_back(id);
             }
         }
-        if !was_docd {
+        if since.is_some_and(|since| since.elapsed() >= SOUND_AFTER) {
+            (self.failures, self.next_try) = (0, None);
+        } else {
             self.not_reached();
         }
     }
@@ -321,22 +323,22 @@ impl Link {
         Ok(())
     }
 
-    /// Reads what is there, and says whether the connection is open yet.
-    fn read(&mut self) -> io::Result<bool> {
+    /// Reads what is there, and says whether more can come.
+    fn read(&mut self) -> bool {
         self.said.drain(..self.heard);
         self.heard = 0;
         let mut part = [0; 16 << 10];
         // The rest of a line stays in the socket until this much was heard.
         while self.said.len() <= LINE_MAX {
             match self.stream.read(&mut part) {
-                Ok(0) => return Ok(false),
+                Ok(0) => return false,
                 Ok(count) => self.said.extend_from_slice(&part[..count]),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+                Err(_) => return false,
             }
         }
-        Ok(true)
+        true
     }
 
     /// Where the next whole line is in what was said.

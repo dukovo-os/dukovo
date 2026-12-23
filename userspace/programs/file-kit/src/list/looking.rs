@@ -21,7 +21,7 @@ use super::item::{Access, Facts, Item, Leads, May, There, What};
 use crate::drives::Mounts;
 use crate::kinds;
 use crate::language::Language;
-use crate::names::Name;
+use crate::names::{self, Name};
 
 /// The file with the names a folder hides, a name in each line.
 pub(super) const HIDDEN: &str = ".hidden";
@@ -119,6 +119,7 @@ impl Eye {
             size: if what == What::File { size } else { 0 },
             on_drive: u64::try_from(status.st_blocks).unwrap_or(0) * 512,
             modified,
+            made: None,
             mode: status.st_mode,
             owner: (status.st_uid, status.st_gid),
             owner_name: self.owner(status.st_uid),
@@ -153,6 +154,11 @@ impl Eye {
         };
         Some(Leads { to, there })
     }
+}
+
+/// When the file `name` in `at` was made, if its drive says it.
+pub(super) fn made(at: &At, name: &str) -> Option<Moment> {
+    at.dir.made_at(name).ok()?.map(|made| names::moment(made.into()))
 }
 
 /// What the person may do with the file `name` in `at`, which has the

@@ -137,6 +137,7 @@ fn looked_at(eye: &mut Eye, entry: Entry) -> Item {
         owner_name: eye.owner(entry.owner.0),
         leads: None,
         seen: None,
+        made: None,
         access: None,
     };
     eye.item(Arc::clone(&name), name, what, false).with_facts(facts)
