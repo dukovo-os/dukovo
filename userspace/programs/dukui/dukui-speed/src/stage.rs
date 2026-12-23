@@ -283,15 +283,27 @@ impl Stage {
         read: impl Fn(&TreeSaid) -> Result<Option<T>, String>,
     ) -> Result<T, String> {
         self.send(|input| input.want_trees(true))?;
+        let found = self.read_tree(window, read);
+        self.send(|input| input.want_trees(false))?;
+        found?.ok_or_else(|| missing.to_owned())
+    }
+
+    /// What `read` makes of the tree of `window` within [`PATIENCE`].
+    fn read_tree<T>(
+        &mut self,
+        window: u32,
+        read: impl Fn(&TreeSaid) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
         let until = Instant::now() + PATIENCE;
         loop {
-            let tree = self.driver.tree(window, TREE_PATIENCE).map_err(|why| why.to_string())?;
-            if let Some(found) = tree.as_ref().map(&read).transpose()?.flatten() {
-                self.send(|input| input.want_trees(false))?;
+            let tree = match self.driver.tree(window, TREE_PATIENCE) {
+                // An app that is still busy with its start answers late.
+                Err(Error::Silent) => None,
+                answered => answered.map_err(|why| why.to_string())?,
+            };
+            let found = tree.as_ref().map(&read).transpose()?.flatten();
+            if found.is_some() || Instant::now() >= until {
                 return Ok(found);
-            }
-            if Instant::now() >= until {
-                return Err(missing.to_owned());
             }
             std::thread::sleep(LOOK_AGAIN);
         }
