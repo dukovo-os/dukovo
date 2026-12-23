@@ -63,6 +63,21 @@ system's services, and part of it happens seconds later.
   wait for a CPU under load) is read from frame records under KVM or on the
   lab's machines. A timed budget becomes a gate only by a later decision,
   once releases have met it.
+- **Other toolkits are timed by one instrument.** `ob twins` boots Linux
+  with the same three apps written with GTK 4, Qt 6 Widgets and Electron, as
+  each toolkit's own guide teaches, drawing on the CPU as DukUI does. What
+  answers a step is read by `wire-times`, a relay between an app and its
+  window server that notes when each input went in and when the frame that
+  answers it came out. DukUI's rows are read by the same relay on Dukovo, so
+  no toolkit's own word is taken for its speed, DukUI's included. A timed
+  budget is the lower of the number set for it and the better of GTK's and
+  Qt's on the same machine; one that DukUI misses stays, and its cause is
+  mended or listed in `docs/deferred.md`. Every result is kept, also where
+  another toolkit is faster.
+- **The lab's numbers are kept in the tree**, a file for each class of
+  machine in `docs/dukui/speed`, written anew for each release. `ob bench
+  --dukui --since TAG` compares them with a release's, as it does the
+  budgets.
 - **CI** runs the counted rows in a job of their own for changes that can
   move them, and on main, whose counts it keeps for the changes after.
 
