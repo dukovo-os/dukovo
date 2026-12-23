@@ -78,6 +78,8 @@ pub struct Drive {
     /// name of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Its name in `/devices`, such as `sdb1`.
+    pub device: String,
     /// Where it is mounted, if it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
@@ -240,6 +242,7 @@ mod tests {
     fn drive(name: &str, place: Option<&str>, kind: Kind) -> Drive {
         Drive {
             name: Some(name.into()),
+            device: "sdb1".into(),
             place: place.map(Into::into),
             kind,
             state: if place.is_some() { State::Open } else { State::Locked },

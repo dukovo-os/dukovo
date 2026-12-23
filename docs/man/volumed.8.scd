@@ -191,5 +191,5 @@ service, volumed does not exit.
 
 # SEE ALSO
 
-*eject*(1), *mount*(8), *remount*(8), *unlock*(8), *sessiond*(8), *spark*(8),
-*findmnt*(8), *blkid*(8), *rdisk*(8), *radix-files*(7), *systools*(1)
+*eject*(1), *label*(1), *mount*(8), *remount*(8), *unlock*(8), *sessiond*(8),
+*spark*(8), *findmnt*(8), *blkid*(8), *rdisk*(8), *radix-files*(7), *systools*(1)

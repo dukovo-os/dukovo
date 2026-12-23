@@ -345,7 +345,7 @@ pub(crate) fn mount_volume(
     if found.as_ref().is_some_and(|found| found.kind == "BitLocker") {
         return (format!("{name} is a locked BitLocker volume; `unlock {name}` unlocks it"), None);
     }
-    let (label, number) = found.map(|found| (found.label, found.uuid)).unwrap_or_default();
+    let (label, number) = found.map_or_default(|found| (found.label, found.uuid));
     let at = place_for(label.as_deref(), name, |at| Path::new("/volumes").join(at).exists());
     let (device, flags) = match open_device(name) {
         Ok(opened) => opened,

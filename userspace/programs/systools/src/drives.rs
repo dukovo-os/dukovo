@@ -4,14 +4,13 @@
 //! The drives a person sees, and what is done with one for them (ADR
 //! 1223).
 //!
-//! volumed(8) writes the list ([`Listed`]) and authd(8) does what a person
-//! asks ([`act`]), each as root. Both find the drives in one place, so that
-//! a drive has the same name in the list as in what is asked of it.
+//! volumed(8) looks at the disks and writes the list ([`Listed`]). authd(8)
+//! does what a person asks of a drive in it ([`act`]), as root.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
 use disk::label::{self, Format};
@@ -23,7 +22,7 @@ use crate::probe::{self, Filesystem};
 use crate::proc::{self, Mount};
 use crate::unlock::Locked;
 use crate::util;
-use crate::{blockdev, df, eject, volumed};
+use crate::{df, eject, volumed};
 
 /// The types of partitions that hold nothing for a person, as
 /// `/kernel/block` gives them: Microsoft's reserved one, and the one GRUB
@@ -148,6 +147,7 @@ impl Part {
         };
         Some(Drive {
             name,
+            device: self.device.clone(),
             place: place.map(|place| place.to_string_lossy().into_owned()),
             kind,
             state,
@@ -192,9 +192,9 @@ fn named_by_windows(description: &str) -> &str {
     }
 }
 
-/// The drives, each with what it was found by: the system's first, those
-/// inside the machine, and then what is plugged in.
-fn found() -> io::Result<Vec<(Part, Drive)>> {
+/// The drives: the system's first, those inside the machine, and then what
+/// is plugged in.
+fn found() -> io::Result<Vec<Drive>> {
     let mounts = proc::mounts()?;
     let names: BTreeSet<String> = probe::devices()?.into_iter().map(|(name, _)| name).collect();
     let parts = names.iter().filter(|name| {
@@ -205,16 +205,16 @@ fn found() -> io::Result<Vec<(Part, Drive)>> {
 }
 
 /// The drives that `parts` are.
-fn drives_of(mut parts: Vec<Part>) -> Vec<(Part, Drive)> {
+fn drives_of(mut parts: Vec<Part>) -> Vec<Drive> {
     // Those with a place have their name from it, and the others get one
     // that is left.
     parts.sort_by_key(|part| part.mount.is_none());
     let mut taken = BTreeSet::new();
-    let mut drives: Vec<(Part, Drive)> = Vec::new();
+    let mut drives: Vec<Drive> = Vec::new();
     for part in parts {
         if let Some(drive) = part.drive(&taken) {
             taken.extend(drive.name.clone());
-            drives.push((part, drive));
+            drives.push(drive);
         }
     }
     let order = |kind| match kind {
@@ -222,9 +222,7 @@ fn drives_of(mut parts: Vec<Part>) -> Vec<(Part, Drive)> {
         Kind::Inside => 1,
         Kind::Usb | Kind::Card | Kind::Disc => 2,
     };
-    drives.sort_by(|(a, one), (b, other)| {
-        (order(one.kind), &a.device).cmp(&(order(other.kind), &b.device))
-    });
+    drives.sort_by(|a, b| (order(a.kind), &a.device).cmp(&(order(b.kind), &b.device)));
     drives.truncate(MOST);
     drives
 }
@@ -236,8 +234,7 @@ pub(crate) struct Listed(Option<String>);
 impl Listed {
     /// Writes the drives as they are, unless the file has them already.
     pub(crate) fn write(&mut self) -> io::Result<()> {
-        let drives = found()?.into_iter().map(|(_, drive)| drive).collect();
-        let text = List { drives }.write();
+        let text = List { drives: found()? }.write();
         if self.0.as_ref() == Some(&text) {
             return Ok(());
         }
@@ -279,14 +276,17 @@ impl Drop for Turn {
     }
 }
 
-/// The drive called `name`, which `person` may have something done with.
-fn drive(name: &str, person: u32) -> Result<(Part, Drive), Refused> {
-    let drives = found().map_err(|error| failed(&error))?;
+/// The drive called `name` in volumed's list, which `person` may have
+/// something done with. authd reads no disk itself: what a stranger's holds
+/// was read by volumed, which has the disks and little else.
+fn drive(name: &str, person: u32) -> Result<Drive, Refused> {
+    let text = std::fs::read_to_string(PATH).map_err(|error| failed(&error))?;
+    let list = List::read(&text).map_err(|error| Refused::Failed(format!("{PATH}: {error}")))?;
     let is_it = |drive: &Drive| drive.name.as_deref() == Some(name);
-    let (part, drive) = drives.into_iter().find(|(_, it)| is_it(it)).ok_or(Refused::Gone)?;
+    let drive = list.drives.into_iter().find(is_it).ok_or(Refused::Gone)?;
     match drive.whose {
         Whose::Person(owner) if owner != person => Err(Refused::NotAllowed),
-        _ => Ok((part, drive)),
+        _ => Ok(drive),
     }
 }
 
@@ -294,20 +294,25 @@ fn failed(error: &io::Error) -> Refused {
     Refused::Failed(util::strip_os_error(error))
 }
 
-/// The locked drive called `name`, for authd to unlock with what `person`
-/// types on the trusted prompt.
-pub(crate) fn locked(name: &str, person: u32) -> Result<Locked, Refused> {
-    let (part, drive) = drive(name, person)?;
-    if drive.state != State::Locked {
-        return Err(Refused::Gone);
-    }
-    Locked::open(&part.device).map_err(Refused::Failed)
+/// How the drive is mounted, which only one with a name is asked for: never
+/// the system's.
+fn mount_of(drive: &Drive) -> Result<Mount, Refused> {
+    let mounts = volumed::volume_mounts().map_err(|error| failed(&error))?;
+    let is_it = |mount: &Mount| mount.source == drive.device;
+    mounts.into_iter().find(is_it).ok_or(Refused::Gone)
+}
+
+/// The device of the locked drive called `name`, which `person` may have
+/// unlocked.
+pub(crate) fn locked(name: &str, person: u32) -> Result<String, Refused> {
+    let drive = drive(name, person)?;
+    if drive.state == State::Locked { Ok(drive.device) } else { Err(Refused::Gone) }
 }
 
 /// Does what `person`, whose session is in front, asks of a drive. authd
-/// had an administrator allow [`Ask::Everyone`] before. `called` gives the
-/// name of the app that a process is of, if it is one's, and whether it has
-/// a window.
+/// had an administrator allow [`Ask::Everyone`] before, and does
+/// [`Ask::Unlock`] itself. `called` gives the name of the app that a
+/// process is of, if it is one's, and whether it has a window.
 pub(crate) fn act(
     ask: &Ask,
     person: u32,
@@ -315,32 +320,26 @@ pub(crate) fn act(
 ) -> Result<(), Refused> {
     match ask {
         Ask::Rename { name, to } => {
-            let (part, drive) = drive(name, person)?;
-            let mount = part.mount.as_ref().ok_or(Refused::NotAllowed)?;
+            let drive = drive(name, person)?;
+            let mount = mount_of(&drive)?;
             let format = Format::of(mount.kind.as_bytes());
             let format = format.filter(|_| drive.can_be_ejected()).ok_or(Refused::NotAllowed)?;
             if mount.read_only {
                 return Err(Refused::ReadOnly);
             }
             format.takes(to).map_err(of_label)?;
-            let _turn = Turn::take(&part.device)?;
-            again(mount, called, || {
-                let opened = blockdev::open(OsStr::new(&part.device), true, None);
-                let opened = opened.map_err(|error| Refused::Failed(error.message))?;
-                let device = opened.device().map_err(|error| failed(&error))?;
-                label::set(&device, format, to).map_err(of_label)?;
-                Ok(mount.owner)
-            })
+            let _turn = Turn::take(&drive.device)?;
+            again(&mount, called, || set_label(&drive.device, to).map(|()| mount.owner))
         }
         Ask::Everyone { name, everyone } => {
-            let (part, drive) = drive(name, person)?;
-            let mount = part.mount.as_ref().ok_or(Refused::NotAllowed)?;
+            let drive = drive(name, person)?;
+            let mount = mount_of(&drive)?;
             let number = drive.number.ok_or(Refused::NotAllowed)?;
-            if !volumed::keeps_no_owners(mount.kind.as_bytes()) || drive.kind == Kind::System {
+            if !volumed::keeps_no_owners(mount.kind.as_bytes()) {
                 return Err(Refused::NotAllowed);
             }
-            let _turn = Turn::take(&part.device)?;
-            again(mount, called, || {
+            let _turn = Turn::take(&drive.device)?;
+            again(&mount, called, || {
                 set_everyones(&number, *everyone).map_err(Refused::Failed)?;
                 let is_theirs = drive.kind == Kind::Usb;
                 Ok(if *everyone { Some(EVERYONE) } else { is_theirs.then_some(person) })
@@ -348,6 +347,20 @@ pub(crate) fn act(
         }
         Ask::Unlock { .. } | Ask::Eject { .. } | Ask::Show { .. } => Err(Refused::NotAllowed),
     }
+}
+
+/// Has label(1) call the volume on `device`, which is mounted nowhere,
+/// `label`.
+fn set_label(device: &str, label: &str) -> Result<(), Refused> {
+    let ran = Command::new("/system/commands/label")
+        .args(["--", device, label])
+        .output()
+        .map_err(|error| failed(&error))?;
+    if ran.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&ran.stderr);
+    Err(Refused::Failed(said.lines().next().unwrap_or("label(1) failed").to_owned()))
 }
 
 /// Mounts the volume `mount` again after `between`, which says whose it is
@@ -484,10 +497,8 @@ mod tests {
             Part { is_used: true, ..part("sdd1", "sdd", "usb") },
         ];
         let drives = drives_of(parts);
-        let shown: Vec<_> = drives
-            .iter()
-            .map(|(_, it)| (it.name.as_deref(), it.kind, it.state, it.whose))
-            .collect();
+        let shown: Vec<_> =
+            drives.iter().map(|it| (it.name.as_deref(), it.kind, it.state, it.whose)).collect();
         assert_eq!(
             shown,
             [
@@ -498,8 +509,8 @@ mod tests {
                 (Some("HOLIDAY-sdc1"), Kind::Usb, State::Unreadable, Whose::Files),
             ]
         );
-        assert_eq!(drives[3].1.format.as_deref(), Some("exFAT"));
-        assert_eq!(drives[3].1.place.as_deref(), Some("/volumes/HOLIDAY"));
+        assert_eq!(drives[3].format.as_deref(), Some("exFAT"));
+        assert_eq!(drives[3].place.as_deref(), Some("/volumes/HOLIDAY"));
     }
 
     #[test]
@@ -525,7 +536,7 @@ mod tests {
         let locked = holding(part("sdb1", "sdb", "usb"), "BitLocker", None);
         let description = Some("PC Work/home 3/14/2025".into());
         let drives = drives_of(vec![Part { description, ..locked }]);
-        assert_eq!(drives[0].1.name.as_deref(), Some("Work_home"));
+        assert_eq!(drives[0].name.as_deref(), Some("Work_home"));
     }
 
     #[test]

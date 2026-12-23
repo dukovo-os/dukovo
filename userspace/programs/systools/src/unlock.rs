@@ -117,6 +117,12 @@ impl Locked {
         Some(units.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
     }
 
+    /// The number that Windows gave it when it encrypted it, which no other
+    /// volume has, also one of the same name.
+    pub(crate) fn id(&self) -> Result<[u8; 16], String> {
+        self.metadata().map(|metadata| metadata.id)
+    }
+
     /// What opens it. Neither is one that only the PC that encrypted it
     /// opens.
     pub(crate) fn takes(&self) -> Takes {
