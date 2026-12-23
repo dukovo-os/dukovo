@@ -121,8 +121,11 @@ keyring stays closed until its first unlock with the password.
 
 # THE TIME-UP LOCK
 
-When a managed person's hours end, *authd* freezes their programs and
-tells sessiond (*frozen* _N_ _UNTIL_ on *screen-events*). sessiond locks
+When a managed person's hours end, *authd* tells sessiond that their
+programs pause (*pausing* _N_ on *screen-events*), and sessiond tells the
+programs what it tells them before the machine sleeps, so that they save
+what they hold. Two seconds later *authd* freezes them and says so
+(*frozen* _N_ _UNTIL_). sessiond locks
 the session at once and says *sessiond: session* _N_ *of* _NAME_ *is
 past its hours, locked*. The lock looks like any other until the
 person's right password is typed. Then the panel says *Time is up. Your
@@ -132,8 +135,8 @@ and offers Ask for more time and Switch user. Ask for more time sends
 sessiond keeps only while that page shows and wipes with it, and the
 panel says the time was asked for. When a manager gives more time, or
 the next window starts, *authd* thaws the programs (*thawed* _N_),
-sessiond says *sessiond: session* _N_ *has time again*, and the lock
-screen is the ordinary one.
+sessiond says *sessiond: session* _N_ *has time again*, the programs hear
+that they woke, and the lock screen is the ordinary one.
 
 # LOCKING
 

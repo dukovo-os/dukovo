@@ -321,6 +321,8 @@ struct Sessiond {
     /// The sessions whose people's hours are over, each with the Unix
     /// second their hours start again, 0 for none today (ADR 1111).
     frozen: BTreeMap<Number, u64>,
+    /// The sessions whose programs were told that they pause, and when.
+    pausing: BTreeMap<Number, u64>,
     /// The password typed at a frozen session's lock, kept while its
     /// time-up lock shows, for Ask for more time; wiped when it goes.
     kept: Option<(Number, Password)>,
@@ -405,6 +407,7 @@ impl Sessiond {
             backdrop: None,
             confirmed: BTreeMap::new(),
             frozen: BTreeMap::new(),
+            pausing: BTreeMap::new(),
             kept: None,
             pictures: Pictures::new(),
             followers: Followers::default(),
@@ -975,7 +978,21 @@ impl Sessiond {
                 authd::Heard::Event(ScreenEvent::Frozen { number, until }) => {
                     self.frozen_at(number, until, now);
                 }
+                // To a program its pause is a sleep of the machine's: it saves
+                // what it holds before, and looks at the clock again after.
+                authd::Heard::Event(ScreenEvent::Pausing { number }) => {
+                    self.pausing.insert(number, now);
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.say(&Said::Sleep);
+                    }
+                }
                 authd::Heard::Event(ScreenEvent::Thawed { number }) => {
+                    // One paused before sessiond started again has no time.
+                    let since = self.pausing.remove(&number).unwrap_or(now);
+                    let seconds = u32::try_from((now - since) / SECOND).unwrap_or(u32::MAX);
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.say(&Said::Wake(seconds));
+                    }
                     if self.frozen.remove(&number).is_some() {
                         eprintln!("sessiond: session {number} has time again");
                     }
@@ -1248,6 +1265,7 @@ impl Sessiond {
         self.told_waiting.remove(&number);
         self.backdrop = self.backdrop.take().filter(|(of, _)| *of != number);
         self.frozen.remove(&number);
+        self.pausing.remove(&number);
         self.kept = self.kept.take().filter(|(of, _)| *of != number);
         let done = self.sessions.ended(number, now);
         self.perform(done, now);

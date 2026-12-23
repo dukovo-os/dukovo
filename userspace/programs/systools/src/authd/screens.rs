@@ -1415,6 +1415,14 @@ impl Authd {
         }
     }
 
+    /// Tells sessiond that the programs of person `uid`'s screen session, if
+    /// they have one, pause a moment from now.
+    pub(super) fn tell_pausing(&mut self, uid: u32) {
+        if let Some(number) = self.screens.of(uid).map(|screen| screen.number) {
+            self.tell_screen_events(&ScreenEvent::Pausing { number });
+        }
+    }
+
     /// Tells sessiond that person `uid`'s screen session, if they have
     /// one, has time again.
     pub(super) fn tell_thawed(&mut self, uid: u32) {

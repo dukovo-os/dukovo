@@ -49,6 +49,10 @@ const WARNINGS: [i64; 2] = [10, 2];
 /// them. Those still in a call then stop when it returns.
 const FREEZE_WAIT: Duration = Duration::from_secs(1);
 
+/// How many seconds before a person's programs pause they are told, so that
+/// they can save what they hold, as before the machine's sleep.
+const PAUSE_NOTICE: i64 = 2;
+
 /// The refusal of a request for an account's rules, to read or to change
 /// them, the same on every account.
 const RULES_NOT_TOLD: &str = "only root and an account's managers read and change its rules";
@@ -68,6 +72,9 @@ const SYSTEM_ALONE: &str = "only root and the system's own accounts ask this";
 struct Time {
     /// The end they were told of, and the fewest minutes they were told.
     told: Option<(i64, i64)>,
+    /// When the programs of their screen session were told that they
+    /// pause, in seconds since 1970.
+    pausing: Option<i64>,
     /// Whether their domain is frozen.
     frozen: bool,
     /// While it is, when their hours start again, if a window comes.
@@ -523,7 +530,7 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     if let Err(why) = asks.write() {
         return Answer::Refused(why);
     }
-    if again.is_some() {
+    if again == Some(id) {
         return Answer::Done(format!("{}{id}", request::ASKED));
     }
     let name = &user.name;
@@ -980,8 +987,11 @@ impl Authd {
         let name = util::user_name(number);
         let mut time = self.times.people.get(&number).copied().unwrap_or_default();
         let may = !matches!(allowed, Allowed::NotUntil(_));
+        if may && !time.frozen && time.pausing.take().is_some() {
+            self.tell_thawed(number);
+        }
         if time.frozen && may && self.freeze(number, &name, false) {
-            (time.frozen, time.until) = (false, None);
+            time = Time { told: time.told, ..Time::default() };
             self.tell_thawed(number);
             notify(
                 told.to_vec(),
@@ -1015,6 +1025,16 @@ impl Authd {
                 Some(warning.unwrap_or(end))
             }
             Allowed::NotUntil(start) => {
+                if !time.frozen && self.screens.of(number).is_some() {
+                    let told_at = *time.pausing.get_or_insert_with(|| {
+                        self.tell_pausing(number);
+                        wall
+                    });
+                    if let Some(at) = pauses_later(told_at, wall) {
+                        self.times.people.insert(number, time);
+                        return Some(at);
+                    }
+                }
                 if !time.frozen && self.freeze(number, &name, true) {
                     (time.frozen, time.until) = (true, start);
                     self.tell_frozen(number, start);
@@ -1061,6 +1081,13 @@ impl Authd {
             }
         }
     }
+}
+
+/// When the programs told at `told_at` that they pause do, if that is
+/// later than `wall`. A clock that was set back puts it off no longer.
+fn pauses_later(told_at: i64, wall: i64) -> Option<i64> {
+    let at = told_at + PAUSE_NOTICE;
+    (told_at..at).contains(&wall).then_some(at)
 }
 
 /// Who hears what happens to the managed account `number`: its person and
@@ -1111,6 +1138,14 @@ mod tests {
         assert_eq!(more_until(&hours, 30, noon, &zone), 20 * 3600 + 30 * 60);
         let night = 22 * 3600;
         assert_eq!(more_until(&hours, 30, night, &zone), night + 30 * 60);
+    }
+
+    #[test]
+    fn programs_pause_a_moment_after_they_were_told_whatever_the_clock_does() {
+        assert_eq!(pauses_later(100, 100), Some(102));
+        assert_eq!(pauses_later(100, 101), Some(102));
+        assert_eq!(pauses_later(100, 102), None);
+        assert_eq!(pauses_later(100, 40), None);
     }
 
     fn caller(user: u32) -> Peer {

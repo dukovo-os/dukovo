@@ -659,9 +659,10 @@ closes the connection, but for a session (below):
 	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
 	(its keeper ended, SES-102); *guest-wiping*, as the guest's last
 	session is being erased and the guest cannot sign in;
-	*frozen* _N_ _until_ and *thawed* _N_, as a managed person's programs
-	are paused at the end of their hours, until the Unix time _until_,
-	and run again (ADR 1111); and *guest-ready*, once the guest may
+	*pausing* _N_, *frozen* _N_ _until_ and *thawed* _N_, as a managed
+	person's programs are to be paused at the end of their hours two
+	seconds from then, are paused until the Unix time _until_, and run
+	again (ADR 1111); and *guest-ready*, once the guest may
 	sign in again, or went off or on, when the tiles are to be asked
 	again (GUEST). A guest session ended as authd
 	started is told as *ended* _N_ *forced* on the first such

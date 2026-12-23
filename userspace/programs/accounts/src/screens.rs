@@ -250,6 +250,13 @@ pub enum ScreenEvent {
     /// The guest may sign in, or went off: the tiles are to be asked
     /// again (ADR 1126). `guest-ready`.
     GuestReady,
+    /// The programs of screen session `number` pause a moment from now, as
+    /// its managed person's hours end (ADR 1111), or go on after all, which
+    /// [`ScreenEvent::Thawed`] says: `pausing N`.
+    Pausing {
+        /// The session.
+        number: u64,
+    },
     /// The managed person of screen session `number` is past their hours
     /// (ADR 1111): sessiond locks it with the time-up screen until
     /// `until`, the second of the Unix clock their hours start again, 0
@@ -274,6 +281,7 @@ impl ScreenEvent {
             ScreenEvent::Ended { number, how } => format!("ended {number} {}\n", how.word()),
             ScreenEvent::GuestWiping => "guest-wiping\n".into(),
             ScreenEvent::GuestReady => "guest-ready\n".into(),
+            ScreenEvent::Pausing { number } => format!("pausing {number}\n"),
             ScreenEvent::Frozen { number, until } => format!("frozen {number} {until}\n"),
             ScreenEvent::Thawed { number } => format!("thawed {number}\n"),
         }
@@ -289,6 +297,7 @@ impl ScreenEvent {
             }
             ["guest-wiping"] => Some(ScreenEvent::GuestWiping),
             ["guest-ready"] => Some(ScreenEvent::GuestReady),
+            ["pausing", number] => Some(ScreenEvent::Pausing { number: number.parse().ok()? }),
             ["frozen", number, until] => Some(ScreenEvent::Frozen {
                 number: number.parse().ok()?,
                 until: until.parse().ok()?,
@@ -439,7 +448,9 @@ mod tests {
         assert_eq!(frozen.encode(), "frozen 412 1765000000\n");
         let thawed = ScreenEvent::Thawed { number: 412 };
         assert_eq!(thawed.encode(), "thawed 412\n");
-        for event in [frozen, thawed, ScreenEvent::Frozen { number: 7, until: 0 }] {
+        let pausing = ScreenEvent::Pausing { number: 412 };
+        assert_eq!(pausing.encode(), "pausing 412\n");
+        for event in [pausing, frozen, thawed, ScreenEvent::Frozen { number: 7, until: 0 }] {
             assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
         }
         assert_eq!(ScreenEvent::decode("thawed x\n"), None);

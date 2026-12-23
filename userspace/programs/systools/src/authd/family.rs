@@ -294,9 +294,10 @@ impl Authd {
         if ask.is_none_or(|ask| ask.state != State::Waiting) {
             return Err(format!("Ask {id} waits no more: it was answered or it lapsed."));
         }
-        // Pressed twice, it is asked for once.
+        // Pressed twice, it is asked for once. Another manager is asked
+        // too: the first may yet turn it down.
         let again = self.clients.iter().any(|client| {
-            client.peer.process == NO_PROCESS
+            (client.peer.process, client.peer.user) == (NO_PROCESS, account)
                 && client.asked.as_ref().is_some_and(
                     |asked| matches!(asked.request, Request::AnswerAsk { id: of, .. } if of == id),
                 )
