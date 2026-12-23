@@ -1430,8 +1430,12 @@ fn update(
         if passes_down(&node.modifiers) != passes_down(&element.modifiers) {
             node.children.iter_mut().for_each(mark_all);
         }
+        dirty.merge(if node.modifiers.looks_as(&element.modifiers) {
+            Dirty { layout: false, paint: false, access: true }
+        } else {
+            Dirty::ALL
+        });
         node.modifiers = Rc::clone(&element.modifiers);
-        dirty = Dirty::ALL;
     }
     node.made = element.made;
     if !same_offers(&node.offers, &element.offers) {

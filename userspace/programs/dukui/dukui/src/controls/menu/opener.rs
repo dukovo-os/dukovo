@@ -181,6 +181,12 @@ struct TitleKind {
     marks: Rc<Marks>,
 }
 
+impl TitleKind {
+    fn access_key(&self) -> Option<AccessKey> {
+        self.marks.keys.borrow().get(self.index).cloned().flatten()
+    }
+}
+
 impl ElementKind for TitleKind {
     fn name(&self) -> &'static str {
         "menu_title"
@@ -201,9 +207,14 @@ impl AnyWidget for TitleWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<TitleKind>() {
+            let words = cx.env.text(&kind.title);
+            if words != self.words {
+                self.words = words;
+                cx.relayout();
+            } else if kind.access_key() != self.kind.access_key() {
+                cx.repaint();
+            }
             self.kind = kind.clone();
-            self.words = cx.env.text(&kind.title);
-            cx.relayout();
         }
     }
 
@@ -356,7 +367,11 @@ impl AnyWidget for BarWidget {
         {
             panel.replace(entries, &self.translations);
         }
-        cx.relayout();
+        // The titles say themselves when they look different, and one that
+        // came or went is laid out anyway. An open menu shows its new items.
+        if self.open.is_some() {
+            cx.relayout();
+        }
         cx.accessibility_changed();
     }
 
@@ -764,9 +779,11 @@ impl AnyWidget for ButtonWidget {
             (None, None) => false,
             _ => true,
         };
+        let label = cx.env.text(&kind.label);
+        let changed = changed || label != self.label;
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
-        self.label = cx.env.text(&kind.label);
+        self.label = label;
         if let Some(act) = &kind.split {
             self.shown = Shown::of(cx.env, act);
         }

@@ -22,10 +22,11 @@ use crate::element::{Act, Element, IntoElement, Kind};
 use crate::layout::{
     Children, Constraints, Layout, Length, Point, Rect, Size, Vector, layout, scroll,
 };
+use crate::menu::Entry;
 use crate::style::{Border, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Tracer, probe, reading};
 use crate::widget::{Event, Focus, KeyEvent, KeySet, PointerPhase, pointer, wheel};
-use crate::{Attributes, Commands, Text, col, row};
+use crate::{Attributes, Commands, Text, col, menu, menu_bar, row};
 
 type E = Element<()>;
 
@@ -637,6 +638,26 @@ fn spent_numbers_number_the_widgets_anew_and_the_reader_gets_the_whole_tree() {
     let update = window.access("Notes").expect("every node changed");
     assert!(update.tree.is_some(), "the reader starts over");
     assert_eq!(numbers(&mut window), [2, 3], "numbered anew, in reading order");
+}
+
+#[test]
+fn a_new_title_of_the_window_and_the_same_menus_draw_nothing_again() {
+    let view = |title: &'static str, menu_title: &'static str| -> E {
+        let menu = |title| menu![Text::verbatim(title), None::<Entry<()>>];
+        let bar = menu_bar![menu("File"), menu(menu_title)];
+        col![bar, probe(100.0, 40.0)].window_title(Text::verbatim(title))
+    };
+    let mut window = shown(&view("Milk", "Note"), 200.0, 100.0);
+    drop(window.paint());
+    drop(window.take_damage());
+    window.show(&view("Milk and eggs", "Note").node);
+    assert!(!window.needs_layout());
+    assert_eq!(window.take_damage().window(), Some(Vec::new()));
+
+    window.show(&view("Milk and eggs", "Notes").node);
+    assert!(window.needs_layout(), "a menu's title is longer");
+    window.layout(Size::new(200.0, 100.0));
+    assert_ne!(window.take_damage().window(), Some(Vec::new()));
 }
 
 #[test]

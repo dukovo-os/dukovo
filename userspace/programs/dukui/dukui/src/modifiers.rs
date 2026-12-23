@@ -113,6 +113,20 @@ impl Modifiers {
             || !self.transform.is_identity()
     }
 
+    /// Whether the element looks as it does with `other`: they differ, if at
+    /// all, in what they say about the window, which is drawn nowhere in it.
+    /// A title that follows what is typed changes with every letter.
+    pub(crate) fn looks_as(&self, other: &Modifiers) -> bool {
+        let of_the_window = Modifiers {
+            window_title: other.window_title.clone(),
+            edited: other.edited,
+            full_screen: other.full_screen.clone(),
+            taskbar_progress: other.taskbar_progress,
+            ..self.clone()
+        };
+        of_the_window == *other
+    }
+
     /// The quarter turns taken to 0 to 3.
     pub(crate) fn turns(&self) -> i32 {
         self.quarter_turns.rem_euclid(4)
