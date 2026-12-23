@@ -77,7 +77,7 @@ fn typing(stage: &mut Stage) -> Result<Step, String> {
 }
 
 fn typing_busy(stage: &mut Stage) -> Result<Step, String> {
-    set_to_type(stage, &["busy"])
+    set_to_type(stage, &["--busy"])
 }
 
 /// Two windows, of which the second has a new note's title in hand. The
@@ -101,7 +101,7 @@ fn scroll(stage: &mut Stage) -> Result<Step, String> {
 }
 
 fn scroll_busy(stage: &mut Stage) -> Result<Step, String> {
-    set_to_scroll(stage, &["busy"])
+    set_to_scroll(stage, &["--busy"])
 }
 
 /// The pointer over the list, and the fingers down.

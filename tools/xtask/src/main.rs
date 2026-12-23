@@ -662,6 +662,8 @@ The boot tests are:
             "Usage: ./ob bench [--no-linux] [--gate [--defer-close]] [--linux-kernel <file>]
                 [--runs <n>] [--instructions] [--shell] [--scaling] [--desktop] [--from <file>]
                 [--summary <file>] [--debug | --release]
+       ./ob bench --dukui [--gate [--main <file>] | --bless [--why <text>] | --runs <n>]
+                [--summary <file>] [--debug | --release] [<row>...]
        ./ob bench --affected <commit>
 
 Boots Radix in QEMU on 2 CPUs with selftest=bench, where user programs time
@@ -702,6 +704,16 @@ and take minutes.
   --instructions      Count the instructions each operation takes instead,
                       under QEMU's instruction counting; with --gate, fail
                       if an operation on one CPU goes over its budget
+  --dukui             Count what each step of DukUI's apps costs instead (a
+                      key typed, a list scrolled, an app started), the same
+                      on any machine (out/bench/dukui.md); with rows named,
+                      only those. --gate fails when one is over its budget
+                      in userspace/programs/dukui/dukui-speed/budgets.toml,
+                      and with --main <file>, the dukui-counts.toml of a run
+                      on main, passes what main already is over by itself.
+                      --bless writes the counts as the budgets, and needs
+                      --why <text> to raise one. --runs <n> boots n times
+                      and says how far each count spreads
   --from <file>       Measure nothing: report a real machine's numbers, from
                       the dukovo-bench.txt of the disk check's run.sh
   --affected <commit> Measure nothing: print bench=true if the changes since
