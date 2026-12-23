@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use file_work::lines::{ROWS_BYTES, grouped};
 use file_work::names::Names;
-use file_work::plan::{Act, Item, Plan, Seen, Step, Word};
+use file_work::plan::{Act, Item, Moment, Plan, Seen, Step, Word};
 use file_work::said::{Checked, Ended, How, Left, Limits, NotKept, Report, Why};
 use file_work::{is_in, join, split};
 
@@ -79,6 +79,8 @@ struct Place<F: Files> {
     id: (u64, u64),
     /// Whose what a job as root makes in it is.
     owner: (u32, u32),
+    /// When something in it was changed last, as it was opened.
+    changed: Moment,
     /// Whether this job made it, so that all in it is the job's own.
     fresh: bool,
 }
@@ -86,6 +88,12 @@ struct Place<F: Files> {
 type At<F> = Arc<Place<F>>;
 
 impl<F: Files> Place<F> {
+    /// The open `folder` at `path`, of which these are the `facts`.
+    fn new(folder: F::Folder, path: String, facts: &Facts) -> Place<F> {
+        let (id, owner, changed) = (facts.id(), facts.owner, facts.seen.changed);
+        Place { folder, path, id, owner, changed, fresh: false }
+    }
+
     fn path_of(&self, name: &str) -> String {
         join(&self.path, name)
     }
@@ -723,13 +731,10 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         if self.drive(at).is_fleeting() && !self.unsaved.contains_key(&at.id.0) {
             self.unsaved.insert(at.id.0, Arc::clone(at));
         }
-        if !self.as_root() || self.touched.contains(&at.id) {
-            return;
-        }
         // The new time that gives the folder is no reason to leave it out
-        // later.
-        let facts = self.files.facts_of(Held::Folder(&at.folder));
-        if facts.is_ok_and(|facts| self.is_trusted(&facts)) {
+        // later. It is not looked at again: the file that is about to go was
+        // looked at just now, and nothing is to come between.
+        if self.plan.as_of.is_some_and(|yes| at.changed <= yes) {
             self.touched.insert(at.id);
         }
     }
@@ -749,13 +754,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         let folder = reach(self.files, path)?;
         let facts = self.files.facts_of(Held::Folder(&folder))?;
-        let place = Arc::new(Place {
-            folder,
-            path: path.to_owned(),
-            id: facts.id(),
-            owner: facts.owner,
-            fresh: false,
-        });
+        let place = Arc::new(Place::new(folder, path.to_owned(), &facts));
         if self.places.len() == PLACES {
             self.places.remove(0);
         }
@@ -780,9 +779,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             }
             Ok((folder, facts))
         })?;
-        Ok(entered.map(|(folder, facts)| {
-            (Place { folder, path, id: facts.id(), owner: facts.owner, fresh: false }, facts)
-        }))
+        Ok(entered.map(|(folder, facts)| (Place::new(folder, path, &facts), facts)))
     }
 
     /// The drive that `at` is on.
@@ -942,8 +939,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 self.listen()?;
                 let Ok(folder) = self.files.enter(&at.folder, name) else { return Ok(()) };
                 let Ok(names) = self.files.names(&folder) else { return Ok(()) };
-                let (path, id) = (at.path_of(name), facts.id());
-                let inner = Arc::new(Place { folder, path, id, owner: facts.owner, fresh: false });
+                let inner = Arc::new(Place::new(folder, at.path_of(name), facts));
                 for name in names {
                     if let Some(instead) = rules.names.instead(&name) {
                         limits.add_renamed(inner.path_of(&name), instead);

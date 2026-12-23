@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 
 /// The content of every file, wherever it is.
-fn contents(tree: &BTreeMap<String, What>) -> BTreeSet<Vec<u8>> {
+pub(super) fn contents(tree: &BTreeMap<String, What>) -> BTreeSet<Vec<u8>> {
     let files = tree.iter().filter(|(path, _)| !path.ends_with(".trashinfo"));
     files
         .filter_map(|(_, what)| match what {
@@ -55,16 +55,16 @@ fn grow(computer: &mut Computer, rng: &mut Rng, path: &str, depth: usize, count:
 }
 
 /// How many jobs of each kind are run.
-const COUNT: u64 = 25_000;
+pub(super) const COUNT: u64 = 25_000;
 
-struct Case {
-    computer: Computer,
-    plan: Plan,
-    items: Vec<Item>,
-    choice: Choice,
+pub(super) struct Case {
+    pub computer: Computer,
+    pub plan: Plan,
+    pub items: Vec<Item>,
+    pub choice: Choice,
 }
 
-fn case(seed: u64) -> Case {
+pub(super) fn case(seed: u64) -> Case {
     let mut rng = Rng::new(seed ^ 0xa71a5);
     let mut computer = computer(seed);
     let places = [HOME, HOME, STICK, DISK, NAS, SHARED];
@@ -96,7 +96,7 @@ fn case(seed: u64) -> Case {
 
 /// Whether the person was told that what a file replaces is gone for good,
 /// and chose it.
-fn may_lose(said: &[Report], choice: Choice) -> bool {
+pub(super) fn may_lose(said: &[Report], choice: Choice) -> bool {
     let replaces = matches!(choice, Choice::Replace | Choice::ReplaceOlder);
     replaces
         && said.iter().any(|report| match report {
@@ -193,7 +193,7 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
 }
 
 /// Runs `one` for so many seeds, on every processor.
-fn many(seeds: u64, one: impl Fn(u64) + Sync) {
+pub(super) fn many(seeds: u64, one: impl Fn(u64) + Sync) {
     let threads = std::thread::available_parallelism().map_or(1, usize::from) as u64;
     std::thread::scope(|scope| {
         for first in 0..threads {
@@ -275,7 +275,7 @@ fn a_job_that_was_cut_off_goes_on() {
         }
         if goes_on && !lossy {
             let (now, then) = (model.now().tree(), whole.now().tree());
-            odd.fetch_add(u64::from(!went_on(now, then)), Ordering::Relaxed);
+            odd.fetch_add(u64::from(!went_on(&now, &then)), Ordering::Relaxed);
         }
     });
     // A folder that got a number for a file with its name gets another
@@ -287,7 +287,7 @@ fn a_job_that_was_cut_off_goes_on() {
 /// Whether a job that went on left `now` what one without a cut leaves
 /// `then`, but for what has its name already: that is done and not asked
 /// about, though it was there before.
-fn went_on(now: BTreeMap<String, What>, then: BTreeMap<String, What>) -> bool {
+fn went_on(now: &BTreeMap<String, What>, then: &BTreeMap<String, What>) -> bool {
     let known = |path: &String, what: &What| {
         !now.contains_key(path) && now.values().any(|twin| twin == what)
     };
@@ -325,7 +325,63 @@ fn a_job_that_is_stopped_keeps_what_is_whole() {
     });
 }
 
-/// Deletes what [`case`] would copy.
+/// The folders that a copy or a move goes from and to.
+pub(super) fn folders_of(item: &Item) -> Vec<String> {
+    let paths = [Some(&item.path), item.to.as_ref()].into_iter().flatten();
+    paths.map(|path| file_work::split(path).expect("it is in a folder").0.to_owned()).collect()
+}
+
+/// Whatever somebody else changes while a job is at work, and while it is
+/// undone: what they wrote is there in the end, and what they did not take
+/// away.
+#[test]
+fn what_others_change_meanwhile_is_not_lost() {
+    many(COUNT, |seed| {
+        let (at, mut rng) = some_call(seed);
+        let Case { mut computer, plan, items, choice } = case(seed);
+        computer.others.in_ = folders_of(&items[0]);
+        computer.put(&file_work::join(ELSEWHERE, "kept"), file("elsewhere"));
+        let elsewhere = |computer: &Computer| {
+            let tree = computer.everything().into_iter();
+            tree.filter(|(path, _)| file_work::is_in(path, ELSEWHERE)).collect::<Vec<_>>()
+        };
+        let (all, theirs) = (computer.everything(), elsewhere(&computer));
+        computer.trouble = Some((at, Trouble::Others(rng.next())));
+        let model = Model::new(computer);
+        let check = |when: &str| {
+            let now = model.now();
+            let did = &now.others.did;
+            assert_eq!(elsewhere(&now), theirs, "{seed}: {when}: {did:?}");
+            let kept: BTreeSet<_> = contents(&now.everything());
+            let known: BTreeSet<_> = contents(&all).union(&now.others.wrote).cloned().collect();
+            for text in known.difference(&now.others.took) {
+                let text = String::from_utf8_lossy(text);
+                assert!(kept.contains(text.as_bytes()), "{seed}: {when}: lost {text:?}: {did:?}");
+            }
+            for path in now.everything().keys() {
+                let is_part = path.split('/').any(file_work::names::is_part);
+                assert!(!is_part, "{seed}: {when}: {path} is left: {did:?}");
+            }
+            for text in kept {
+                let text_is = String::from_utf8_lossy(&text);
+                assert!(known.contains(&text), "{seed}: {when}: {text_is:?} is not whole: {did:?}");
+            }
+        };
+        let came = run(&model, &plan, &items, choice);
+        if may_lose(&came.said, choice) {
+            return;
+        }
+        check("after");
+        let calls = Model::new(model.now().clone());
+        undo(&calls, came.steps.clone());
+        let undoing = (calls.now().calls - model.now().calls).max(1);
+        let at = model.now().calls + 1 + rng.next() % undoing;
+        model.now().trouble = Some((at, Trouble::Others(rng.next())));
+        undo(&model, came.steps);
+        check("undo");
+    });
+}
+
 /// What an undo says that it did not undo is all that is left to undo.
 #[test]
 fn an_undo_that_is_stopped_can_be_finished() {
@@ -361,6 +417,7 @@ fn an_undo_that_is_stopped_can_be_finished() {
     });
 }
 
+/// Deletes what [`case`] would copy.
 fn check_delete(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) -> u64 {
     let mut case = case(seed);
     case.computer.trouble = trouble;
