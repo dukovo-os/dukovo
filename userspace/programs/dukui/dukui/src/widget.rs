@@ -214,6 +214,18 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// For the content of a column browser: how many of its first children
+    /// are columns, which Left and Right move the focus between.
+    fn columns(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether it keeps which widget under it had the focus last, as a
+    /// group does of its items: a column of a column browser.
+    fn remembers_focus(&self) -> bool {
+        false
+    }
+
     /// Whether it is the chosen one of the items of its group, which the
     /// group lands the focus on (section 16.1): the checked radio button.
     fn selected(&self) -> bool {

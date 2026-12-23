@@ -13,6 +13,7 @@
 //! [`Selection`], which each click and key changes by a [`SelectionChange`].
 
 mod arranging;
+mod browser;
 mod drag;
 mod entries;
 mod find;
@@ -52,6 +53,7 @@ mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 
+pub use browser::{BrowserColumn, ColumnBrowser, browser_column, column_browser};
 pub(crate) use entries::Entry;
 pub(crate) use find::Found;
 pub use grid::{GridColumns, GridFlow, GridList, grid_list};

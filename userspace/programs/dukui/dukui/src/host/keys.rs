@@ -819,7 +819,14 @@ impl WindowHost {
         if held.control || held.alt || held.logo {
             return;
         }
-        let Some(step) = self.focus_step(key) else { return };
+        let Some(step) = self.focus_step(key) else {
+            if let Key::Named(named @ (Named::Left | Named::Right)) = key.key
+                && !held.shift
+            {
+                self.tree.step_column(named == Named::Right);
+            }
+            return;
+        };
         // An arrow that reaches an item of a radio group chooses it, as a
         // press on it would.
         if let Some(moved) = self.tree.move_focus(step)

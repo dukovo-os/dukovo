@@ -414,7 +414,8 @@ impl WindowTree {
         let Some(root) = &self.root else { return };
         let mut node = root;
         for (depth, &index) in path.iter().enumerate() {
-            if focusable(node).is_group() {
+            let remembers = node.state.as_ref().is_some_and(|widget| widget.remembers_focus());
+            if focusable(node).is_group() || remembers {
                 self.focus.remembered.insert(node.serial, path[depth..].to_vec());
             }
             let Some(child) = node.children.get(index) else { break };

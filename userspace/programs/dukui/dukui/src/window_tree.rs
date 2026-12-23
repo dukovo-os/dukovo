@@ -32,6 +32,7 @@
 
 pub(crate) mod access;
 mod adapter;
+mod columns;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;

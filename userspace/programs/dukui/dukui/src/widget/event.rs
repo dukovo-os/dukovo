@@ -140,6 +140,9 @@ impl Event {
             Platform::Button { button, pressed: true } => (PointerPhase::Down, Some(button)),
             Platform::Button { button, pressed: false } => (PointerPhase::Up, Some(button)),
             Platform::Scroll { x, y, precise, phase } => {
+                // A wheel turns only down, so Shift turns it sideways.
+                let (x, y) =
+                    if !precise && event.modifiers.shift && x == 0.0 { (y, 0.0) } else { (x, y) };
                 let delta = if precise {
                     Vector::new(x / text_size, y / text_size)
                 } else {
