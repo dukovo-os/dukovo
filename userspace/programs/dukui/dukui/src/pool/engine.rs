@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::keeper::Keeper;
+use super::keeper::{Keeper, Refused};
 use super::{Class, Load, Role};
 use crate::Priority;
 use crate::log;
@@ -305,11 +305,14 @@ impl<R: Rules> Engine<R> {
             threads.making += make;
             for _ in 0..make {
                 let engine = Arc::clone(self);
-                let failed = Arc::clone(self);
+                let (refused, again) = (Arc::clone(self), Arc::clone(self));
                 self.keeper.make(
                     format!("dukui {} {}", self.role.name(), class.name()),
                     Box::new(move || engine.work(class)),
-                    Box::new(move || failed.lock().classes[class.index()].making -= 1),
+                    Refused {
+                        now: Box::new(move || refused.lock().classes[class.index()].making -= 1),
+                        again: Box::new(move || again.dispatch(&mut again.lock())),
+                    },
                 );
             }
         }

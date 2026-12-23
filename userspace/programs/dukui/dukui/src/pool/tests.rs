@@ -6,13 +6,16 @@
 //! take their threads; the urgent loop's checkpoint alone runs on the
 //! app's pools, which `run_loop` uses.
 
+use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::cpu::APP_THREADS;
-use super::{BlockingKind, Pools, run_loop};
+use super::cpu::{APP_THREADS, CpuRules};
+use super::engine::Engine;
+use super::keeper::{self, Keeper};
+use super::{BlockingKind, Class, Pools, Role, run_loop};
 use crate::Priority;
 use crate::test_gate::Gate;
 
@@ -103,6 +106,28 @@ fn a_raised_job_leaves_the_queue_it_waited_in() {
     assert!(pools.cpu.raise(raised, Priority::UserInitiated, false));
     ran.recv_timeout(SOON).unwrap();
     gate.open();
+}
+
+#[test]
+fn a_job_whose_thread_the_system_refuses_runs_once_it_gives_one() {
+    let (keeper, orders) = Keeper::channel();
+    let cpu = Engine::new(Role::Cpu, None, false, CpuRules::new(1), keeper);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    keeper::start_with(orders, Arc::clone(&cpu), move |name, body| {
+        if count.fetch_add(1, Ordering::SeqCst) < 3 {
+            return Err(Error::from(ErrorKind::WouldBlock));
+        }
+        std::thread::Builder::new().name(name).spawn(body).map(drop)
+    });
+    // No other job comes that would have the pool look at its queues.
+    let (send, ran) = mpsc::channel();
+    let started = Instant::now();
+    cpu.push(Priority::UserInitiated, (), false, Box::new(move || send.send(()).unwrap()));
+    ran.recv_timeout(SOON).unwrap();
+    assert!(started.elapsed() >= 3 * keeper::AGAIN, "it asked without pause");
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
+    assert_eq!(cpu.alive(Class::Normal), 1);
 }
 
 #[test]
