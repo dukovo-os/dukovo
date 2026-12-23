@@ -44,7 +44,7 @@ use crate::names::Name;
 
 /// How long a folder is read before the names that were found are shown. A
 /// folder that is read by then appears in one piece, with its facts.
-const FIRST: Duration = Duration::from_millis(40);
+const FIRST: Duration = Duration::from_millis(20);
 /// The longest time between two pieces of a large folder.
 const LONGEST: Duration = Duration::from_millis(400);
 /// How long the thread asks for facts before it tells them and looks at
@@ -131,6 +131,8 @@ struct Reader<'a> {
     /// to be asked, and how many there were.
     all: bool,
     rest: Vec<Name>,
+    /// Whether when each was made is one of the facts the order needs.
+    made: bool,
     of: usize,
     /// What the window was told last.
     phase: Option<Phase>,
@@ -156,6 +158,7 @@ impl<'a> Reader<'a> {
             near: Vec::new(),
             all: false,
             rest: Vec::new(),
+            made: false,
             of: 0,
             phase: None,
             about: None,
@@ -322,8 +325,11 @@ impl<'a> Reader<'a> {
             self.ask_near();
             self.counter.see(&self.seen);
         }
-        if wanted.all != self.all {
-            self.all = wanted.all;
+        if (wanted.all, wanted.made) != (self.all, self.made) {
+            if wanted.made {
+                self.ask_made();
+            }
+            (self.all, self.made) = (wanted.all, wanted.made);
             self.ask_rest()?;
         }
         if self.counter.turn(wanted.sizes) {
@@ -557,6 +563,13 @@ impl<'a> Reader<'a> {
         self.near = self.seen.iter().rev().cloned().collect();
     }
 
+    /// Has the rows asked once more that do not say when they were made.
+    fn ask_made(&mut self) {
+        for row in self.rows.values_mut() {
+            row.ask |= row.item.facts.as_ref().is_none_or(|facts| facts.made.is_none());
+        }
+    }
+
     /// Lists the rows whose facts the order waits for.
     fn ask_rest(&mut self) -> Result<(), Over> {
         let wanted = self.rows.iter().filter(|(_, row)| self.all && row.ask);
@@ -598,8 +611,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Asks for the facts of the row `name` if they are not there or may be
-    /// old, and, for one that is or was on the screen, for what the person
-    /// may do with it.
+    /// old, and, for one that is or was on the screen, for when it was made
+    /// and what the person may do with it.
     fn ask_one(&mut self, at: &At, name: &Name, near: bool) -> Option<Change> {
         let row = self.rows.get(name)?;
         let access = row.item.access();
@@ -619,7 +632,11 @@ impl<'a> Reader<'a> {
             // The row stays without them.
             Err(_) => return None,
         };
-        if near || access.is_some() {
+        let was_near = near || access.is_some();
+        if was_near || self.made {
+            facts.made = looking::made(at, name);
+        }
+        if was_near {
             facts.access = Some(looking::access(at, name, what, &facts));
         }
         if row.item.what == what && row.item.facts.as_ref() == Some(&facts) {

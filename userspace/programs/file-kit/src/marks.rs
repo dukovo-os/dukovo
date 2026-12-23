@@ -74,3 +74,30 @@ pub fn of(item: &Item) -> impl Iterator<Item = Mark> + use<> {
     });
     link.into_iter().chain(others.into_iter().flatten().flatten()).take(MOST)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::list::{Access, May};
+    use crate::scratch::{facts, item};
+
+    fn marks(what: What, access: Option<Access>) -> Vec<Mark> {
+        let mut facts = facts(0, 0);
+        facts.access = access;
+        of(&item("a", what).with_facts(facts)).collect()
+    }
+
+    #[test]
+    fn an_icon_has_the_two_marks_that_matter_most() {
+        let may = |open, change| May { open, change };
+        let all = Access { may: may(false, false), shared: true, downloaded: true };
+        assert_eq!(marks(What::Link, Some(all)), [Mark::Link, Mark::Closed]);
+        assert_eq!(marks(What::File, Some(all)), [Mark::Closed, Mark::Downloaded]);
+        let locked = Access { may: may(true, false), shared: true, downloaded: false };
+        assert_eq!(marks(What::File, Some(locked)), [Mark::Locked, Mark::Shared]);
+        let own = Access { may: may(true, true), ..Access::default() };
+        assert_eq!(marks(What::Folder, Some(own)), []);
+        assert_eq!(marks(What::Folder, None), [], "it was not on the screen yet");
+        assert_eq!(marks(What::Link, None), [Mark::Link]);
+    }
+}

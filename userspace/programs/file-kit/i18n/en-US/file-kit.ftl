@@ -104,15 +104,16 @@ file-kit-line-reopen = Reopen
 file-kit-line-next-tab = Next tab
 file-kit-line-tab-before = The tab before
 file-kit-line-pin-tab = Pin
+file-kit-line-unpin-tab = Unpin
 file-kit-line-duplicate-tab = Duplicate
 file-kit-line-tab-to-window = Move to a new window
 file-kit-line-tab-beside = Put beside this one
+file-kit-line-sides-to-tabs = Make the two sides tabs
 file-kit-line-back = Back
 file-kit-line-forward = Forward
 file-kit-line-up = The folder above
 file-kit-line-home = Home
 file-kit-line-edit-path = Edit the path
-file-kit-line-search = Search
 file-kit-line-open = Open
 file-kit-line-open-in-tab = Open in a new tab
 file-kit-line-open-in-window = Open in a new window
@@ -228,6 +229,7 @@ file-kit-groups-size = By size
 file-kit-cannot-undo = There is nothing to undo
 file-kit-cannot-redo = There is nothing to do again
 file-kit-cannot-reopen = No tab was closed
+file-kit-cannot-alone = There is no other tab
 file-kit-cannot-choose = There is nothing here to choose
 file-kit-cannot-empty = The Trash is empty
 file-kit-cannot-paste = No files were cut or copied
@@ -288,6 +290,54 @@ file-kit-place-volumes-line = The drives that are plugged in
 file-kit-place-processes-line = What is running, shown as files
 file-kit-place-devices-line = The parts of this computer, shown as files
 
+## What to know before a folder of the home gets another name.
+file-kit-rename-documents = Apps that write look for your documents here, and will not find them under another name
+file-kit-rename-downloads = Browsers put what you download here, and will not find the folder under another name
+file-kit-rename-desktop = What is on your desktop is in this folder. Under another name, the desktop will be empty
+file-kit-rename-development = Apps for programming look for your projects here, and will not find them under another name
+file-kit-rename-music = Music players look for your music here, and will not find it under another name
+file-kit-rename-pictures = Apps for pictures look for yours here, and will not find them under another name
+file-kit-rename-videos = Video players look for your videos here, and will not find them under another name
+file-kit-rename-applications = The apps you installed for yourself are in this folder, and will not start under another name
+
+## Drives. What each is, the line under its name, and what to know of it.
+file-kit-drive-system = The disk Dukovo is on
+file-kit-drive-inside = Disk in this computer
+file-kit-drive-usb = USB drive
+file-kit-drive-card = Memory card
+file-kit-drive-disc = Disc
+file-kit-drive-room = { $free } free of { $total }
+file-kit-drive-in-use = In use by { $name }
+file-kit-drive-locked = Locked
+file-kit-drive-unreadable = Cannot be read
+file-kit-drive-read-only = { $size }, can only be read
+file-kit-drive-nearly-full = Nearly full
+file-kit-drive-of-other = This drive was plugged in by { $name }. Only { $name } can open it
+file-kit-drive-is-locked = This drive is locked with BitLocker. Unlock it with its password or its recovery key
+file-kit-drive-is-unreadable = Dukovo cannot read this drive. It may be new, or made for another system
+file-kit-drive-is-asleep = Windows left this drive asleep. Start Windows and shut it down fully to change files here
+file-kit-drive-is-disc = Files on a disc can only be read
+file-kit-drive-is-read-only = Files on this drive can only be read. It may have a switch that protects it
+
+# Why a drive was not ejected, unlocked or renamed.
+file-kit-drive-used-by-one = { $program } is using { $drive }
+file-kit-drive-used-by-two = { $one } and { $two } are using { $drive }
+file-kit-drive-used-by-more =
+    { $count ->
+        [one] { $one } and { $count } more program are using { $drive }
+       *[other] { $one } and { $count } more programs are using { $drive }
+    }
+file-kit-drive-gone = { $drive } is not plugged in any more
+file-kit-drive-not-allowed = { $drive } belongs to somebody else, or your session is not the one on the screen
+file-kit-drive-name-too-long =
+    { $count ->
+        [one] A name on this drive can have { $count } character at the most
+       *[other] A name on this drive can have { $count } characters at the most
+    }
+file-kit-drive-name-character = A name on this drive cannot have “{ $character }” in it
+file-kit-drive-failed = That did not work with { $drive }. Try again
+file-kit-drive-failed-why = That did not work with { $drive }: { $why }
+
 ## Marks on an icon.
 file-kit-mark-link = A link
 file-kit-mark-closed = You may not open it
@@ -298,6 +348,7 @@ file-kit-mark-shared = Shared with others
 ## Columns.
 file-kit-column-name = Name
 file-kit-column-changed = Changed
+file-kit-column-made = Made
 file-kit-column-kind = Kind
 file-kit-column-size = Size
 file-kit-column-owner = Owner

@@ -11,6 +11,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use file_work::allow::Refused;
+use file_work::ask::{Answer, Ask, Back, Doing, Refusal, Trashed};
+use file_work::plan::{Act, Moment};
+use file_work::said::{Entry, Group, Why};
 use futures_core::Stream;
 use tokio::runtime::Runtime;
 
@@ -22,7 +26,9 @@ use crate::drives::Room;
 use crate::kinds::Kind;
 use crate::language::Language;
 use crate::names::Name;
+use crate::order::{Column, Order};
 use crate::scratch::Scratch;
+use crate::work::played::Played;
 
 /// How long a test waits for what is to come, however busy the machine is.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -43,15 +49,19 @@ struct Window {
 
 impl Window {
     fn open(path: &str) -> Window {
-        Window::with(path, false, false)
+        Window::with(path, Column::Name, false)
     }
 
-    /// Opens `path`, with the facts of all rows if `all`, and what folders
-    /// hold if `sizes`.
-    fn with(path: &str, all: bool, sizes: bool) -> Window {
-        let line = Arc::new(Line::new(Language::new("en-US"), all, sizes));
+    /// Opens `path`, sorted by `column`, with what folders hold if `sizes`.
+    fn with(path: &str, column: Column, sizes: bool) -> Window {
+        Window::of(Source::Folder(path.to_owned()), column, sizes)
+    }
+
+    fn of(source: Source, column: Column, sizes: bool) -> Window {
+        let order = Order::default().sorted_by(column);
+        let line = Arc::new(Line::new(Language::new("en-US"), order, sizes));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        let news = Box::pin(line::start(&line, Source::Folder(path.to_owned())));
+        let news = Box::pin(line::start(&line, source));
         Window {
             line,
             news,
@@ -87,7 +97,7 @@ impl Window {
                 for change in changes {
                     match change {
                         Change::Here(item) => {
-                            self.rows.insert(item.name.to_string(), Arc::clone(item));
+                            self.rows.insert(item.key.to_string(), Arc::clone(item));
                         }
                         Change::Gone(key) => {
                             self.rows.remove(&**key).expect("a row that goes was there");
@@ -273,7 +283,7 @@ fn a_large_folder_comes_in_pieces_and_the_order_hears_how_far_it_is() {
     let folder = Scratch::new();
     let count = 20_000;
     (0..count).for_each(|number| folder.write(&format!("{number}"), ""));
-    let mut window = Window::with(&folder.path(""), true, false);
+    let mut window = Window::with(&folder.path(""), Column::Changed, false);
     window.until("all facts", |window| {
         window.phases.last() == Some(&Phase::Ready)
             && window.facts.last().is_none_or(|(there, of)| there == of)
@@ -284,12 +294,30 @@ fn a_large_folder_comes_in_pieces_and_the_order_hears_how_far_it_is() {
 }
 
 #[test]
+fn when_files_were_made_is_asked_of_all_only_for_the_order_by_it() {
+    let folder = Scratch::new();
+    folder.write("seen", "");
+    folder.write("unseen", "");
+    // The folder of the temporary files may be on a drive that keeps none.
+    let kept = fs::metadata(folder.path("seen")).unwrap().created().is_ok();
+    let made = |window: &Window, name: &str| window.rows[name].facts.as_ref()?.made;
+    let mut window = Window::with(&folder.path(""), Column::Changed, false);
+    window.until_ready();
+    window.line.want(names(&["seen"]));
+    window.until("the row on the screen", |window| window.rows["seen"].access().is_some());
+    assert_eq!(made(&window, "seen").is_some(), kept);
+    assert_eq!(made(&window, "unseen"), None);
+    window.line.want_for(Order::default().sorted_by(Column::Made));
+    window.until("the other", |window| made(window, "unseen").is_some() == kept);
+}
+
+#[test]
 fn an_order_that_needs_no_facts_any_more_stops_waiting() {
     let folder = Scratch::new();
     folder.write("a", "");
-    let mut window = Window::with(&folder.path(""), true, false);
+    let mut window = Window::with(&folder.path(""), Column::Changed, false);
     window.until_ready();
-    window.line.want_all(false);
+    window.line.want_for(Order::default());
     folder.write("b", "");
     window.until("the next file", |window| window.rows.contains_key("b"));
     assert!(window.facts.last().is_none_or(|(there, of)| there == of));
@@ -385,7 +413,7 @@ fn what_folders_hold_is_counted_once_for_each_file() {
     fs::hard_link(folder.path("full/one"), folder.path("full/deep/again")).unwrap();
     symlink("/", folder.path("full/everything")).unwrap();
     folder.folder("empty");
-    let mut window = Window::with(&folder.path(""), false, true);
+    let mut window = Window::with(&folder.path(""), Column::Name, true);
     window.until("both folders", |window| window.inside.len() == 2);
     let full = Inside { bytes: 8, files: 3, folders: 2, closed: 0, whole: true };
     assert_eq!(window.inside["full"], full);
@@ -413,4 +441,89 @@ fn a_count_for_the_properties_adds_up_and_ends() {
     }
     let all = Inside { bytes: 8, files: 2, folders: 0, closed: 0, whole: true };
     assert_eq!(last, Some(all));
+}
+
+fn trashed(at: &str, from: Option<&str>) -> Trashed {
+    Trashed {
+        at: at.to_owned(),
+        from: from.map(str::to_owned),
+        when: Some("2026-12-23T17:04:09".into()),
+        until: Some(2_000_000_000),
+        folder: false,
+        size: 5,
+        drive: "/".into(),
+    }
+}
+
+#[test]
+fn the_trash_is_what_docd_says_with_the_names_things_had() {
+    let folder = Scratch::new();
+    folder.write("a.txt.2", "12345");
+    let at = folder.path("a.txt.2");
+    let mut played = Played::new();
+    let mut window = Window::of(Source::Trash(played.docd()), Column::Deleted, false);
+    played.accept();
+    let back = played.asked_for(&Ask::Back);
+    let trash = played.asked_for(&Ask::Trash);
+    played.answer(back, Answer::Back(Box::default()));
+    let gone = trashed("/nowhere/files/b", None);
+    let rows = vec![trashed(&at, Some("/users/dana/a.txt")), gone];
+    played.answer(trash, Answer::Trashed(Group { rows, more: false }));
+    window.until_ready();
+    let row = &window.rows[&*at];
+    assert_eq!(&*row.name, "a.txt", "and not the one it has in the Trash");
+    assert_eq!(row.size(), Some(5));
+    let trashed_row = row.trashed.as_ref().unwrap();
+    assert_eq!(trashed_row.from.as_deref(), Some("/users/dana/a.txt"));
+    assert!(trashed_row.deleted.is_some() && trashed_row.goes.is_some());
+    assert_eq!(&*window.rows["/nowhere/files/b"].name, "b", "its folder does not open");
+    // Something was put back: docd says that another act is the last, and
+    // is asked again.
+    let doing =
+        Doing { id: 2, act: Act::PutBack, count: 1, first: "b".into(), from: None, to: None };
+    played.answer(back, Answer::Back(Box::new(Back { undo: Some(doing), redo: None })));
+    let trash = played.asked_for(&Ask::Trash);
+    let rows = vec![trashed(&at, Some("/users/dana/a.txt"))];
+    played.answer(trash, Answer::Trashed(Group { rows, more: false }));
+    window.until("the row that went", |window| window.rows.len() == 1);
+    // Another program takes the last one out.
+    folder.remove("a.txt.2");
+    let trash = played.asked_for(&Ask::Trash);
+    played.answer(trash, Answer::Trashed(Group { rows: Vec::new(), more: false }));
+    window.until("an empty Trash", |window| window.rows.is_empty());
+}
+
+#[test]
+fn an_administrators_folder_is_asked_for_once_and_again_only_on_request() {
+    let folder = Scratch::new();
+    let path = folder.path("");
+    let mut played = Played::new();
+    let source = Source::Administrator(path.clone(), played.docd());
+    let mut window = Window::of(source, Column::Name, false);
+    played.accept();
+    let ask = Ask::Look { folder: path };
+    let look = played.asked_for(&ask);
+    let refusal = Refusal::NotAllowed(Refused::Canceled);
+    played.answer(look, Answer::Refused(refusal));
+    let is_closed =
+        |phase: Option<&Phase>| matches!(phase, Some(Phase::Closed { owner }) if !owner.is_empty());
+    window.until("the no", |window| is_closed(window.phases.last()));
+    window.line.read_again();
+    let look = played.asked_for(&ask);
+    let entry = |name: &str, mode| Entry {
+        name: name.into(),
+        mode,
+        size: 7,
+        modified: Moment(5, 0),
+        owner: (0, 0),
+    };
+    let rows = vec![entry("secret", 0o100_600), entry("deep", 0o040_700)];
+    played.answer(look, Answer::Folder(Group { rows, more: false }));
+    window.until_ready();
+    assert_eq!(window.size("secret"), Some(7));
+    assert_eq!(window.rows["deep"].what, What::Folder);
+    window.line.read_again();
+    let look = played.asked_for(&ask);
+    played.answer(look, Answer::NoFolder(Why::Missing));
+    window.until("the folder that went", |window| window.phases.last() == Some(&Phase::Gone));
 }

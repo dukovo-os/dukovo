@@ -13,6 +13,7 @@ use file_work::plan::{Act, Item as Planned};
 
 use super::templates::Template;
 use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
+use crate::drives::Drive;
 use crate::list::Item;
 use crate::places::{Places, Where};
 use crate::settings::{Favorite, PLACES_MOST};
@@ -40,6 +41,9 @@ pub struct Around<'a> {
     pub view: &'a View,
     /// The rows that are chosen, or the one that was pressed.
     pub chosen: &'a [Arc<Item>],
+    /// The drive that is chosen in Computer, or was pressed there or in the
+    /// sidebar.
+    pub drive: Option<&'a Drive>,
     /// How many rows there are.
     pub rows: usize,
     /// How many files the clipboard holds.
@@ -56,6 +60,10 @@ pub struct Around<'a> {
     pub sidebar: bool,
     /// Whether the pane with details shows.
     pub details: bool,
+    /// Whether the tab the menu is of is pinned.
+    pub pinned: bool,
+    /// Whether that tab is the only one.
+    pub alone: bool,
     /// Whether a tab was closed that can be opened again.
     pub closed_tabs: bool,
     /// The favorites.
@@ -76,6 +84,7 @@ impl<'a> Around<'a> {
             at,
             view,
             chosen: &[],
+            drive: None,
             rows: 0,
             pasting: 0,
             undo: None,
@@ -84,6 +93,8 @@ impl<'a> Around<'a> {
             two_sides: false,
             sidebar: true,
             details: true,
+            pinned: false,
+            alone: false,
             closed_tabs: false,
             favorites: &[],
             goals: &[],
@@ -167,6 +178,12 @@ impl<'a> Around<'a> {
             Does::Undo if self.undo.is_none() => Some(t!("file-kit-cannot-undo")),
             Does::Redo if self.redo.is_none() => Some(t!("file-kit-cannot-redo")),
             Does::Reopen if !self.closed_tabs => Some(t!("file-kit-cannot-reopen")),
+            Does::CloseOthers | Does::TabToWindow | Does::TabBeside if self.alone => {
+                Some(t!("file-kit-cannot-alone"))
+            }
+            Does::RenameDrive if self.drive.is_some_and(Drive::is_read_only) => {
+                self.drive.and_then(Drive::note)
+            }
             Does::SelectAll | Does::SelectOthers | Does::SelectByName if self.rows == 0 => {
                 Some(t!("file-kit-cannot-choose"))
             }
@@ -200,8 +217,7 @@ impl<'a> Around<'a> {
         if self.chosen.is_empty() {
             return Some(t!("file-kit-cannot-with-nothing"));
         }
-        let looks_only = matches!(act, Act::Look);
-        if matches!(self.at, Where::Administrator(_)) && !looks_only {
+        if matches!(self.at, Where::Administrator(_)) && !matches!(act, Act::Look) {
             return Some(t!("file-kit-cannot-looking"));
         }
         // What is in the Trash has a place of docd's own.
@@ -231,10 +247,13 @@ impl<'a> Around<'a> {
 
     /// The words of the line that does `does`.
     fn words(&self, does: &Does) -> Text {
-        let count = self.chosen.len();
+        // A menu of the sidebar is of one thing, whatever is chosen.
+        let count = self.chosen.len().max(1);
         match does {
             Does::Undo => self.undo.map_or_else(|| t!("file-kit-line-undo"), words::undo),
             Does::Redo => self.redo.map_or_else(|| t!("file-kit-line-redo"), words::redo),
+            Does::PinTab if self.pinned => t!("file-kit-line-unpin-tab"),
+            Does::PinTab => t!("file-kit-line-pin-tab"),
             Does::Rename => t!("file-kit-line-rename", count = count),
             Does::CopyPath => t!("file-kit-line-copy-path", count = count),
             Does::CopyInto(path) | Does::MoveInto(path) => self.goal(path),

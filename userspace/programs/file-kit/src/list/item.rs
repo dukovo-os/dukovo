@@ -83,6 +83,9 @@ pub struct Facts {
     pub on_drive: u64,
     /// When its content was changed last.
     pub modified: Moment,
+    /// When it was made, once the row was on the screen or the list is
+    /// sorted by it. Some drives keep no such time.
+    pub made: Option<Moment>,
     /// The type and the rights, as stat(2) gives them.
     pub mode: u32,
     /// The numbers of its owner and its group.

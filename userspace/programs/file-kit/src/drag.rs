@@ -130,3 +130,82 @@ pub fn words(does: Does, target: Target<'_>, places: &Places) -> Text {
         Does::Ask => t!("file-kit-drop-ask", to = to),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::said;
+
+    const CTRL: Held = Held { ctrl: true, shift: false, other_button: false };
+    const SHIFT: Held = Held { ctrl: false, shift: true, other_button: false };
+    const BOTH: Held = Held { ctrl: true, shift: true, other_button: false };
+    const NOTHING: Held = Held { ctrl: false, shift: false, other_button: false };
+
+    fn drop(paths: &[&str], to: Target<'_>, held: Held) -> Result<Does, Option<String>> {
+        let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        let dragged = Dragged { paths, may_leave: true };
+        let places = Places::new("/users/dana");
+        on_drop(&dragged, to, held, &places).map_err(|why| why.map(|why| said(&why)))
+    }
+
+    #[test]
+    fn a_drop_moves_on_one_drive_and_copies_to_another() {
+        let work = Target::Folder("/users/dana/work");
+        let stick = Target::Folder("/volumes/SANDISK/work");
+        assert_eq!(drop(&["/users/dana/a"], work, NOTHING), Ok(Does::Move));
+        assert_eq!(drop(&["/users/dana/a"], stick, NOTHING), Ok(Does::Copy));
+        assert_eq!(drop(&["/volumes/SANDISK/a"], stick, NOTHING), Ok(Does::Move));
+        let mixed = ["/users/dana/a", "/volumes/SANDISK/a"];
+        assert_eq!(drop(&mixed, stick, NOTHING), Ok(Does::Copy));
+        assert_eq!(drop(&["/users/dana/a"], stick, SHIFT), Ok(Does::Move));
+        assert_eq!(drop(&["/users/dana/a"], work, CTRL), Ok(Does::Copy));
+        assert_eq!(drop(&["/users/dana/a"], work, BOTH), Ok(Does::Link));
+        let other = Held { other_button: true, ..NOTHING };
+        assert_eq!(drop(&["/users/dana/a"], work, other), Ok(Does::Ask));
+    }
+
+    #[test]
+    fn a_drop_where_it_came_from_does_nothing_but_a_copy_beside() {
+        let home = Target::Folder("/users/dana");
+        assert_eq!(drop(&["/users/dana/a"], home, NOTHING), Err(None));
+        assert_eq!(drop(&["/users/dana/a"], home, SHIFT), Err(None));
+        assert_eq!(drop(&["/users/dana/a"], home, CTRL), Ok(Does::Copy));
+    }
+
+    #[test]
+    fn a_folder_goes_neither_into_itself_nor_into_what_dukovo_keeps() {
+        let into = |to, held| drop(&["/users/dana/work"], Target::Folder(to), held);
+        for held in [NOTHING, CTRL, SHIFT] {
+            for to in ["/users/dana/work", "/users/dana/work/deep/er"] {
+                assert!(matches!(into(to, held), Err(Some(_))), "{to}");
+            }
+        }
+        assert_eq!(into("/users/dana/workshop", NOTHING), Ok(Does::Move));
+        assert_eq!(into("/users/dana/work", BOTH), Ok(Does::Link));
+        assert!(matches!(into("/system/commands", CTRL), Err(Some(_))));
+    }
+
+    #[test]
+    fn what_must_stay_is_copied_and_never_moved() {
+        let stick = Target::Folder("/volumes/SANDISK");
+        let documents = ["/users/dana/documents"];
+        assert_eq!(drop(&documents, stick, NOTHING), Ok(Does::Copy));
+        assert!(matches!(drop(&documents, stick, SHIFT), Err(Some(_))));
+        assert!(matches!(drop(&documents, Target::Trash, NOTHING), Err(Some(_))));
+        assert_eq!(drop(&["/users/dana/a"], Target::Trash, NOTHING), Ok(Does::Move));
+        // From a folder that is another's, a file is copied too.
+        let dragged = Dragged { paths: vec!["/users/eva/a".into()], may_leave: false };
+        let places = Places::new("/users/dana");
+        let does = on_drop(&dragged, Target::Folder("/users/dana/work"), NOTHING, &places);
+        assert_eq!(does, Ok(Does::Copy));
+    }
+
+    #[test]
+    fn the_pointer_says_what_and_where() {
+        let places = Places::new("/users/dana");
+        let to = Target::Folder("/users/dana/documents");
+        assert_eq!(said(&words(Does::Copy, to, &places)), "Copy to Documents");
+        assert_eq!(said(&words(Does::Move, Target::Trash, &places)), "Move to the Trash");
+        assert_eq!(Does::Ask.operation(), DropOperation::Copy);
+    }
+}

@@ -23,6 +23,10 @@
 
 mod client;
 pub mod jobs;
+#[cfg(test)]
+pub(crate) mod played;
+#[cfg(test)]
+mod tests;
 mod thread;
 pub mod words;
 

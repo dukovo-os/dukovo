@@ -24,6 +24,8 @@
 mod around;
 pub mod made;
 mod templates;
+#[cfg(test)]
+mod tests;
 
 use dukui::{Text, t};
 use settings_file::files::Look;
@@ -76,6 +78,24 @@ macro_rules! does {
                     Does::Group(_) => "group",
                     Does::ShowColumn(_) => "column",
                     Does::Go(_) => "go",
+                }
+            }
+
+            /// The name of its command, by which a person gives it other
+            /// keys, in Atlas and on the desktop at once: `files.new-tab`.
+            /// A view has its own, `files.view-details`.
+            #[must_use]
+            pub fn command(&self) -> &'static str {
+                match self {
+                    $(Does::$does => concat!("files.", $id),)*
+                    Does::CopyInto(_) => "files.copy-to",
+                    Does::MoveInto(_) => "files.move-to",
+                    Does::NewFrom(_) => "files.new-from",
+                    Does::Look(look) => look_command(*look),
+                    Does::Sort(_) | Does::Down(_) => "files.sort",
+                    Does::Group(_) => "files.group",
+                    Does::ShowColumn(_) => "files.column",
+                    Does::Go(_) => "files.go",
                 }
             }
 
@@ -134,6 +154,8 @@ does! {
     TabToWindow, "tab-to-window", None, [];
     /// Shows the tab beside the one in front.
     TabBeside, "tab-beside", None, [];
+    /// Gives each of the two sides a tab of its own.
+    SidesToTabs, "sides-to-tabs", None, [];
 
     /// Goes back to where the tab was before.
     Back, "back", Some("go-previous"), ["Alt+Left", "Backspace"];
@@ -145,8 +167,6 @@ does! {
     Home, "home", Some("go-home"), ["Alt+Home"];
     /// Turns the address into a field with the path.
     EditPath, "edit-path", None, ["Ctrl+L", "F4"];
-    /// Goes to the field for a search.
-    Search, "search", Some("edit-find"), ["Ctrl+F", "F3"];
 
     /// Opens what is chosen.
     Open, "open", Some("document-open"), ["Enter"];
@@ -320,6 +340,21 @@ fn look_keys(look: Look) -> &'static [&'static str] {
     }
 }
 
+/// The name of a view's command.
+fn look_command(look: Look) -> &'static str {
+    match look {
+        Look::ExtraLarge => "files.view-extra-large",
+        Look::Large => "files.view-large",
+        Look::Medium => "files.view-medium",
+        Look::Small => "files.view-small",
+        Look::List => "files.view-list",
+        Look::Details => "files.view-details",
+        Look::Tiles => "files.view-tiles",
+        Look::Content => "files.view-content",
+        Look::Columns => "files.view-columns",
+    }
+}
+
 /// The words of a view: "Large icons".
 #[must_use]
 pub fn look_words(look: Look) -> Text {
@@ -358,16 +393,15 @@ fn plain_words(does: &Does) -> Text {
         Does::Reopen => t!("file-kit-line-reopen"),
         Does::NextTab => t!("file-kit-line-next-tab"),
         Does::TabBefore => t!("file-kit-line-tab-before"),
-        Does::PinTab => t!("file-kit-line-pin-tab"),
         Does::DuplicateTab => t!("file-kit-line-duplicate-tab"),
         Does::TabToWindow => t!("file-kit-line-tab-to-window"),
         Does::TabBeside => t!("file-kit-line-tab-beside"),
+        Does::SidesToTabs => t!("file-kit-line-sides-to-tabs"),
         Does::Back => t!("file-kit-line-back"),
         Does::Forward => t!("file-kit-line-forward"),
         Does::Up => t!("file-kit-line-up"),
         Does::Home => t!("file-kit-line-home"),
         Does::EditPath => t!("file-kit-line-edit-path"),
-        Does::Search => t!("file-kit-line-search"),
         Does::Open => t!("file-kit-line-open"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
@@ -440,6 +474,7 @@ fn plain_words(does: &Does) -> Text {
         // These say what they are about, in `Around::words`.
         Does::Undo
         | Does::Redo
+        | Does::PinTab
         | Does::Rename
         | Does::CopyPath
         | Does::CopyInto(_)

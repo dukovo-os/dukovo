@@ -137,6 +137,10 @@ macro_rules! kinds {
             }
         }
 
+        /// Every kind that endings tell, with those.
+        #[cfg(test)]
+        const TABLE: &[(Kind, &[&str])] = &[$((Kind::$kind, &[$($ending),*])),*];
+
         /// The kind of an ending in lower case.
         fn of_ending(ending: &str) -> Option<Kind> {
             match ending {
@@ -390,5 +394,64 @@ pub fn icon(item: &Item) -> &'static str {
     match of_file(name, false) {
         Kind::File => of_file(&item.name, false).icon(),
         kind => kind.icon(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::list::Leads;
+    use crate::scratch::{facts, item, said};
+
+    const PICTURES: &str = include_str!("../../dukui/dukui-render/icons/index.toml");
+
+    #[test]
+    fn every_kind_has_words_of_its_own_and_a_picture_of_the_set() {
+        let mut words = HashMap::new();
+        for (kind, endings) in TABLE {
+            let icon = kind.icon();
+            assert!(PICTURES.contains(&format!("\nname = \"{icon}\"\n")), "{kind:?}: {icon}");
+            let other = words.insert(said(&kind.words()), *kind);
+            assert!(other.is_none(), "{kind:?} is called as {other:?} is");
+            for ending in *endings {
+                assert_eq!(of_ending(ending), Some(*kind), "{ending} is there twice");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_tells_the_kind_and_the_right_to_run_helps_where_it_does_not() {
+        let file = |name: &str, runs| of_file(name, runs);
+        assert_eq!(file("a.JPG", false), file("b.jpeg", false));
+        assert_eq!(file("site.tar.gz", false), Kind::Tar);
+        assert_ne!(file("log.gz", false), Kind::Tar);
+        assert_ne!(file("tar.gz", false), Kind::Tar, "its name is tar");
+        assert_eq!(file("libz.so.1.3", false), Kind::Library);
+        assert_eq!(file("README", false), Kind::Text);
+        assert_eq!(file("tool", true), Kind::Program);
+        assert_eq!(file("tool", false), Kind::File);
+        assert_eq!(file("tool.2026", true), Kind::Program);
+        assert_ne!(file("picture.png", true), Kind::Program, "as on every stick");
+        assert_eq!(file(".profile", false), Kind::File);
+        assert_eq!(said(&file("a.xyz", false).words()), "XYZ file");
+        assert_eq!(file("a.much too long an ending", false), Kind::File);
+    }
+
+    #[test]
+    fn a_link_is_what_it_leads_to() {
+        let link = |to: &str, there| {
+            let mut facts = facts(0, 0);
+            facts.leads = Some(Leads { to: to.into(), there });
+            item("a", What::Link).with_facts(facts)
+        };
+        assert_eq!(link("b", There::Is(What::Folder)).kind, Kind::LinkToFolder);
+        assert_eq!(icon(&link("b", There::Is(What::Folder))), "folder");
+        assert_eq!(link("b", There::Nothing).kind, Kind::BrokenLink);
+        let picture = link("../sea.jpg", There::Is(What::File));
+        assert_eq!(picture.kind, Kind::Link);
+        assert_eq!(icon(&picture), of_file("sea.jpg", false).icon());
+        assert_eq!(item("a", What::Special).kind, Kind::Special);
     }
 }

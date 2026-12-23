@@ -1,11 +1,70 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A folder of a test, which goes with it.
+//! What tests share: a folder that goes with the test, rows without a disk,
+//! and what a text says in English.
 
 use std::fs;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use dukui::Text;
+use dukui::i18n::{Catalog, Translations};
+use file_work::plan::Moment;
+use futures_core::Stream;
+
+use crate::language::Language;
+use crate::list::{Facts, Item, What};
+
+/// A row called `name` that is a `what`, of which no more is known, in
+/// English.
+pub(crate) fn item(name: &str, what: What) -> Item {
+    Item {
+        key: name.into(),
+        name: name.into(),
+        what,
+        kind: crate::kinds::of(name, what, None),
+        hidden: name.starts_with('.'),
+        facts: None,
+        inside: None,
+        trashed: None,
+        sort_key: Language::new("en-US").sort_key(name).into(),
+    }
+}
+
+/// What is known of a file of `size` bytes that was changed `modified`
+/// seconds after 1970 began.
+pub(crate) fn facts(size: u64, modified: i64) -> Facts {
+    Facts {
+        size,
+        on_drive: size,
+        modified: Moment(modified, 0),
+        made: None,
+        mode: 0o100_644,
+        owner: (1000, 1000),
+        owner_name: "dana".into(),
+        leads: None,
+        seen: None,
+        access: None,
+    }
+}
+
+/// What `text` says in English, without the marks around its parts.
+pub(crate) fn said(text: &Text) -> String {
+    let translations = Translations::new(&["en-US"], &Catalog::new());
+    translations.format(text).replace(['\u{2068}', '\u{2069}'], "")
+}
+
+/// What `stream` tells next. A test that waits for more than 20 seconds
+/// has failed.
+pub(crate) fn next<S: Stream + Unpin>(stream: &mut S) -> S::Item {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let news = std::future::poll_fn(|context| Pin::new(&mut *stream).poll_next(context));
+    let news = async { tokio::time::timeout(Duration::from_secs(20), news).await };
+    runtime.block_on(news).expect("nothing was told").expect("the stream ended")
+}
 
 /// Counts the folders of this process, so that no two tests share one.
 static MADE: AtomicU32 = AtomicU32::new(0);

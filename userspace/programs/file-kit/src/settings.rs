@@ -440,3 +440,109 @@ fn follow(system: &Path, person: &Path, bell: &Bell, to: &UnboundedSender<News>)
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::{Scratch, next};
+
+    fn settings(scratch: &Scratch) -> Settings {
+        Settings::of(scratch.path("system.json").into(), scratch.path("person.json").into())
+    }
+
+    fn text(scratch: &Scratch) -> String {
+        std::fs::read_to_string(scratch.path("person.json")).unwrap()
+    }
+
+    #[test]
+    fn every_change_is_there_at_once_and_reads_back_from_the_file() {
+        let path = || "/shared/work".to_owned();
+        let changes = [
+            Change::OpenAt(OpenAt::Folder(path())),
+            Change::NewIn(NewIn::Window),
+            Change::OnePress(true),
+            Change::TabRow(true),
+            Change::DefaultLook(Look::Tiles),
+            Change::SameView(true),
+            Change::FoldersFirst(false),
+            Change::Hidden(true),
+            Change::Endings(false),
+            Change::CheckBoxes(When::Always),
+            Change::FolderSizes(When::Never),
+            Change::In1024s(true),
+            Change::AskTrash(true),
+            Change::TrashDays(None),
+            Change::Join(false),
+            Change::Favorite { path: path(), before: None },
+            Change::Favorite { path: "/shared".into(), before: Some(path()) },
+            Change::NameFavorite { path: path(), name: Some("Work".into()) },
+            Change::Order(vec![path()]),
+            Change::Hide(path()),
+        ];
+        let scratch = Scratch::new();
+        let mut settings = settings(&scratch);
+        for change in changes {
+            let before = settings.get().clone();
+            settings.change(change.clone()).unwrap().write().unwrap();
+            assert_ne!(*settings.get(), before, "{change:?} does nothing");
+            assert_eq!(super::tests::settings(&scratch).get(), settings.get(), "{change:?}");
+        }
+        let favorites = &settings.get().sidebar.favorites;
+        let favorites: Vec<_> =
+            favorites.iter().map(|its| (&*its.path, its.name.as_deref())).collect();
+        assert_eq!(favorites, [("/shared", None), ("/shared/work", Some("Work"))]);
+        settings.change(Change::NoFavorite(path())).unwrap().write().unwrap();
+        settings.change(Change::Show(path())).unwrap().write().unwrap();
+        let read = super::tests::settings(&scratch);
+        assert_eq!(read.get().sidebar.favorites.len(), 1);
+        assert!(read.get().sidebar.hidden.is_empty());
+    }
+
+    #[test]
+    fn a_change_leaves_the_rest_of_the_file_as_somebody_wrote_it() {
+        let scratch = Scratch::new();
+        scratch.write("person.json", "{\n    \"hidden\": true,\n  \"later\": 1\n}\n");
+        let mut settings = settings(&scratch);
+        // Another program writes a key meanwhile.
+        let written = text(&scratch).replace("true", "false");
+        scratch.write("person.json", &written);
+        settings.change(Change::Endings(false)).unwrap().write().unwrap();
+        let text = text(&scratch);
+        assert!(text.starts_with("{\n    \"hidden\"") && text.contains("\"later\": 1"), "{text}");
+        assert!(
+            text.contains("\"hidden\": false") && text.contains("\"endings\": false"),
+            "{text}"
+        );
+        settings.put_back("endings").write().unwrap();
+        assert!(!super::tests::text(&scratch).contains("endings"));
+    }
+
+    #[test]
+    fn what_an_administrator_fixed_is_not_changed() {
+        let scratch = Scratch::new();
+        scratch.write("system.json", r#"{"hidden": true, "fixed": ["hidden"]}"#);
+        let mut settings = settings(&scratch);
+        assert!(settings.is_fixed(&Change::Hidden(false)));
+        assert!(settings.change(Change::Hidden(false)).is_none());
+        assert!(settings.get().hidden);
+        assert!(!settings.is_fixed(&Change::Endings(false)));
+    }
+
+    #[test]
+    fn a_change_of_the_file_is_told_and_one_that_failed_is_taken_back() {
+        let scratch = Scratch::new();
+        let mut settings = settings(&scratch);
+        let (system, person) = (settings.system.clone(), settings.person.clone());
+        let mut followed = Followed::start(system, person);
+        assert!(!settings.hear(next(&mut followed)), "it is as it was read");
+        scratch.write("person.json", r#"{"hidden": true}"#);
+        assert!(settings.hear(next(&mut followed)));
+        assert!(settings.get().hidden);
+        drop(settings.change(Change::Hidden(false)));
+        assert!(!settings.get().hidden);
+        settings.take_back();
+        assert!(settings.get().hidden, "nothing was written");
+        scratch.write("person.json", "{ no");
+        assert!(!next(&mut followed).wrong.is_empty());
+    }
+}

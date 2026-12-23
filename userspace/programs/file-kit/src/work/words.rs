@@ -125,8 +125,8 @@ pub fn done(doing: &Doing, places: &Places) -> Text {
 pub fn time_left(seconds: u64) -> Text {
     match seconds {
         0..=LEAST_LEFT => t!("file-kit-left-few"),
-        6..=57 => t!("file-kit-left-seconds", count = seconds.next_multiple_of(5)),
-        58..=3_570 => t!("file-kit-left-minutes", count = seconds.div_ceil(60)),
+        6..=55 => t!("file-kit-left-seconds", count = seconds.next_multiple_of(5)),
+        56..=3_570 => t!("file-kit-left-minutes", count = seconds.div_ceil(60)),
         _ => t!("file-kit-left-hours", count = (seconds + 1_800) / 3_600),
     }
 }

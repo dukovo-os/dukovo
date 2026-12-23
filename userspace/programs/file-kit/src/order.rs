@@ -30,6 +30,8 @@ pub enum Column {
     Name,
     /// When its content was changed.
     Changed,
+    /// When it was made.
+    Made,
     /// The kind of file.
     Kind,
     /// The size, of folders what they hold once that was counted.
@@ -55,6 +57,7 @@ impl Column {
         match self {
             Column::Name => t!("file-kit-column-name"),
             Column::Changed => t!("file-kit-column-changed"),
+            Column::Made => t!("file-kit-column-made"),
             Column::Kind => t!("file-kit-column-kind"),
             Column::Size => t!("file-kit-column-size"),
             Column::Owner => t!("file-kit-column-owner"),
@@ -69,12 +72,15 @@ impl Column {
     /// Whether what one looks for in it is at its end: the newest and the
     /// largest.
     fn is_from_the_end(self) -> bool {
-        matches!(self, Column::Changed | Column::Size | Column::Deleted)
+        matches!(self, Column::Changed | Column::Made | Column::Size | Column::Deleted)
     }
 
     /// Whether it says something that takes a call for each file.
     fn needs_facts(self) -> bool {
-        matches!(self, Column::Changed | Column::Size | Column::Owner | Column::Rights)
+        matches!(
+            self,
+            Column::Changed | Column::Made | Column::Size | Column::Owner | Column::Rights
+        )
     }
 }
 
@@ -128,6 +134,11 @@ impl Order {
     #[must_use]
     pub fn needs_facts(&self) -> bool {
         self.by.needs_facts() || matches!(self.groups, Groups::Day | Groups::Size)
+    }
+
+    /// Whether when each file was made is one of those facts.
+    pub(crate) fn needs_made(self) -> bool {
+        self.by == Column::Made
     }
 
     /// The order as a table's header shows it.
@@ -432,7 +443,7 @@ impl Ranking {
 
 /// Whether `column` holds a time.
 fn is_time(column: Column) -> bool {
-    matches!(column, Column::Changed | Column::Deleted | Column::Goes)
+    matches!(column, Column::Changed | Column::Made | Column::Deleted | Column::Goes)
 }
 
 /// The time that `item` has in `column`.
@@ -441,6 +452,7 @@ fn time(item: &Item, column: Column) -> Option<Moment> {
     let trashed = item.trashed.as_ref();
     match column {
         Column::Changed => facts.map(|facts| facts.modified),
+        Column::Made => facts.and_then(|facts| facts.made),
         Column::Deleted => trashed.and_then(|trashed| trashed.deleted),
         Column::Goes => trashed.and_then(|trashed| trashed.goes),
         _ => None,
@@ -467,4 +479,124 @@ fn value(item: &Item, column: Column) -> Value {
         column => time(item, column).map(Value::Time),
     };
     known.unwrap_or(Value::Missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::list::{Inside, What};
+    use crate::scratch::{facts, item, said};
+
+    fn at(day: &str) -> DateTime {
+        day.parse::<Date>().unwrap().at(dukui::time::Time::new(12, 0))
+    }
+
+    /// The names in `items` as `order` has them on December 23, 2026, a
+    /// Wednesday.
+    fn sorted(order: Order, items: &[Item]) -> Vec<&str> {
+        let ranking = Ranking::new(order, Language::new("en-US"), at("2026-12-23"));
+        let mut items: Vec<&Item> = items.iter().collect();
+        items.sort_by_key(|item| ranking.rank(item));
+        items.into_iter().map(|item| &*item.name).collect()
+    }
+
+    fn file(name: &str, size: u64, day: &str) -> Item {
+        item(name, What::File).with_facts(facts(size, names::moment(at(day)).0))
+    }
+
+    #[test]
+    fn a_column_begins_with_what_one_looks_for_in_it() {
+        let by = |column| Order::default().sorted_by(column).down;
+        let down = [Column::Changed, Column::Made, Column::Size, Column::Deleted];
+        assert!(down.into_iter().all(by));
+        assert!(![Column::Name, Column::Kind, Column::Owner, Column::Goes].into_iter().any(by));
+        let order = Order::default().sorted_by(Column::Size);
+        // A press on the same header turns the list around.
+        let turned = order.with_sorts(&Sorts::by(Column::Size));
+        assert!(!turned.down);
+        assert_eq!(order.with_sorts(&order.sorts()), order);
+        assert!(order.with_sorts(&Sorts::by(Column::Changed)).down);
+    }
+
+    #[test]
+    fn folders_come_first_whichever_way_the_list_runs() {
+        let folder = Item {
+            inside: Some(Inside { bytes: 5, whole: true, ..Inside::default() }),
+            ..item("m", What::Folder)
+        };
+        let items = [file("a", 9, "2026-12-01"), folder, file("z", 1, "2026-12-02")];
+        let largest = Order::default().sorted_by(Column::Size);
+        assert_eq!(sorted(largest, &items), ["m", "a", "z"]);
+        assert_eq!(sorted(Order { down: false, ..largest }, &items), ["m", "z", "a"]);
+        let mixed = Order { folders_first: false, ..largest };
+        assert_eq!(
+            sorted(mixed, &items),
+            ["a", "m", "z"],
+            "a folder has the size of what it holds"
+        );
+        let from_z = Order { down: true, ..Order::default() };
+        assert_eq!(sorted(from_z, &items), ["m", "z", "a"]);
+    }
+
+    #[test]
+    fn rows_that_are_the_same_in_a_column_stand_by_name() {
+        let items = ["c", "a", "b"].map(|name| file(name, 5, "2026-12-01"));
+        let largest = Order::default().sorted_by(Column::Size);
+        assert_eq!(sorted(largest, &items), ["a", "b", "c"]);
+        // Two names that the language makes no difference between.
+        let twins = [item("e\u{301}", What::File), item("é", What::File)];
+        assert_eq!(sorted(Order::default(), &twins).len(), 2);
+        let ranking = Ranking::new(Order::default(), Language::new("en-US"), at("2026-12-23"));
+        assert_ne!(ranking.rank(&twins[0]), ranking.rank(&twins[1]), "each has its place");
+    }
+
+    #[test]
+    fn groups_have_headings_and_an_order_of_their_own() {
+        let ranking = |groups, by| {
+            let order = Order { groups, ..Order::default().sorted_by(by) };
+            Ranking::new(order, Language::new("en-US"), at("2026-12-23"))
+        };
+        let heading = |ranking: &Ranking, item: &Item| said(&ranking.rank(item).group.words());
+        let by_day = ranking(Groups::Day, Column::Changed);
+        for (day, words) in [
+            ("2026-12-25", "Later than today"),
+            ("2026-12-23", "Today"),
+            ("2026-12-22", "Yesterday"),
+            ("2026-12-18", "Friday"),
+            ("2026-12-02", "Earlier this month"),
+            ("2026-11-30", "November 2026"),
+            ("2025-12-23", "December 2025"),
+        ] {
+            assert_eq!(heading(&by_day, &file("a", 1, day)), words, "{day}");
+        }
+        let by_size = ranking(Groups::Size, Column::Name);
+        assert_eq!(heading(&by_size, &item("a", What::Folder)), "Folders");
+        assert_eq!(heading(&by_size, &file("a", 0, "2026-12-01")), "Empty");
+        assert_eq!(heading(&by_size, &item("a", What::File)), "Not known");
+        let by_name = ranking(Groups::Name, Column::Name);
+        let names =
+            ["école", "Egg", "7", "_"].map(|name| heading(&by_name, &item(name, What::File)));
+        assert_eq!(names, ["E", "E", "0 to 9", "Other signs"]);
+    }
+
+    #[test]
+    fn groups_run_with_the_column_they_are_of() {
+        let items = [
+            file("new", 1, "2026-12-23"),
+            file("old", 200_000, "2025-01-01"),
+            file("older", 5, "2024-01-01"),
+            item("unknown", What::File),
+        ];
+        let by =
+            |column, groups, down| Order { groups, down, ..Order::default().sorted_by(column) };
+        let newest = by(Column::Changed, Groups::Day, true);
+        assert_eq!(sorted(newest, &items), ["new", "old", "older", "unknown"]);
+        let oldest = by(Column::Changed, Groups::Day, false);
+        assert_eq!(sorted(oldest, &items), ["older", "old", "new", "unknown"]);
+        // Of another column, the newest day and the largest size come first.
+        let by_name = by(Column::Name, Groups::Day, false);
+        assert_eq!(sorted(by_name, &items), ["new", "old", "older", "unknown"]);
+        let by_size = by(Column::Name, Groups::Size, false);
+        assert_eq!(sorted(by_size, &items), ["old", "new", "older", "unknown"]);
+    }
 }

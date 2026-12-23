@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What is attached where: which drive a folder is on, whether that is
-//! another computer, which is not asked anything without need, and how much
-//! room it has.
+//! What is attached where: which drive a folder is on, and whether that is
+//! another computer, which is not asked anything without need.
 //!
 //! The list is the kernel's (`/processes/mounts`), read without a word to
 //! any drive.
@@ -24,39 +23,6 @@ const FAR: [&str; 7] = ["fuse", "nfs", "nfs4", "smb", "smb3", "cifs", "9p"];
 /// The filesystems of drives, by their names on Radix and on Linux.
 const ON_DRIVES: [&str; 11] =
     ["btrfs", "ext2", "ext3", "ext4", "fat", "vfat", "exfat", "ntfs", "ntfs3", "udf", "iso9660"];
-
-/// How much room a drive has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Room {
-    /// The bytes that can still be written to it.
-    pub free: u64,
-    /// The bytes it holds in all.
-    pub total: u64,
-}
-
-impl Room {
-    /// The room that is nearly used up: under 5 percent, and under 5 GB, so
-    /// that a large drive does not warn with a hundred to go.
-    #[must_use]
-    pub fn is_nearly_full(self) -> bool {
-        self.free < 5_000_000_000 && self.free < self.total / 20
-    }
-
-    /// How much of it is used, from 0 to 1, for a bar.
-    #[must_use]
-    pub fn used(self) -> f32 {
-        if self.total == 0 {
-            return 0.0;
-        }
-        self.total.saturating_sub(self.free) as f32 / self.total as f32
-    }
-
-    /// What statvfs(3) says.
-    pub(crate) fn of(stats: &libc::statvfs) -> Room {
-        let bytes = |blocks: u64| blocks.saturating_mul(stats.f_frsize);
-        Room { free: bytes(stats.f_bavail), total: bytes(stats.f_blocks) }
-    }
-}
 
 /// What is attached, as it was at one moment.
 #[derive(Clone, Debug, Default)]
@@ -132,7 +98,7 @@ mod tests {
 
     use sysapi::mounts::parse_mounts;
 
-    use super::{Mounts, Room};
+    use super::Mounts;
 
     fn mounts() -> Mounts {
         Mounts(parse_mounts(
@@ -184,15 +150,5 @@ mod tests {
         assert_eq!(apart("/"), ["/processes", "/users/dana/view", "/volumes/dukovo"]);
         assert_eq!(apart("/users/dana"), ["/users/dana/view"]);
         assert_eq!(apart("/processes"), [""; 0]);
-    }
-
-    #[test]
-    fn a_drive_is_nearly_full_by_its_share_and_by_its_bytes() {
-        let room = |free, total| Room { free, total };
-        assert!(room(4_000_000_000, 500_000_000_000).is_nearly_full());
-        assert!(!room(20_000_000_000, 1_000_000_000_000).is_nearly_full(), "2 percent of 1 TB");
-        assert!(!room(4_000_000_000, 8_000_000_000).is_nearly_full(), "half of a stick");
-        assert!((room(1, 4).used() - 0.75).abs() < f32::EPSILON);
-        assert!(room(0, 0).used().abs() < f32::EPSILON);
     }
 }

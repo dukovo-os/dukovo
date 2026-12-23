@@ -251,9 +251,10 @@ fn name_of(at: &Where) -> &str {
 }
 
 /// The words of the orders and the groups in the file.
-const COLUMN_WORDS: [(&str, Column); 10] = [
+const COLUMN_WORDS: [(&str, Column); 11] = [
     ("name", Column::Name),
     ("changed", Column::Changed),
+    ("made", Column::Made),
     ("kind", Column::Kind),
     ("size", Column::Size),
     ("owner", Column::Owner),
@@ -318,5 +319,107 @@ impl Kept {
             order,
             columns,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    fn at(path: &str) -> Where {
+        Where::Folder(path.to_owned())
+    }
+
+    fn places() -> Places {
+        Places::new("/users/dana")
+    }
+
+    #[test]
+    fn a_folder_has_the_view_its_kind_wants_until_it_gets_its_own() {
+        let mut files = Files::default();
+        let looks = |files: &Files, path| first(&at(path), files, &places()).look;
+        assert_eq!(looks(&files, "/users/dana/pictures"), Look::Large);
+        assert_eq!(looks(&files, "/users/dana/work"), files.view.default);
+        let downloads = first(&at("/users/dana/downloads"), &files, &places());
+        assert_eq!((downloads.order.by, downloads.order.down), (Column::Changed, true));
+        assert_eq!(downloads.order.groups, Groups::Day);
+        files.view.same = true;
+        assert_eq!(looks(&files, "/users/dana/pictures"), files.view.default);
+        let trash = first(&Where::Trash, &files, &places());
+        assert!(trash.columns.contains(&Column::From), "the Trash has columns of its own");
+    }
+
+    #[test]
+    fn a_view_is_kept_written_and_read() {
+        let scratch = Scratch::new();
+        let file = PathBuf::from(scratch.path("state/files/views.json"));
+        let (files, places) = (Files::default(), places());
+        let mut views = Views::of(file.clone());
+        let work = at("/users/dana/work");
+        let mut view = views.view(&work, &files, &places).looking(Look::Details);
+        view.order = Order { groups: Groups::Kind, ..view.order.sorted_by(Column::Made) };
+        view.columns = vec![Column::Size, Column::Name, Column::Made];
+        views.keep(&work, &view).write().unwrap();
+        assert_eq!(views.view(&work, &files, &places), view);
+        // Another window's change is not lost.
+        let mut other = Views::of(file.clone());
+        let large = view.clone().sized(130);
+        other.keep(&Where::Computer, &large).write().unwrap();
+        views.keep(&work, &view).write().unwrap();
+        let read = Views::of(file.clone());
+        assert_eq!(read.view(&work, &files, &places), view);
+        assert_eq!(read.view(&Where::Computer, &files, &places), large);
+        views.forget().write().unwrap();
+        assert_eq!(Views::of(file).view(&work, &files, &places), first(&work, &files, &places));
+    }
+
+    #[test]
+    fn words_of_another_version_leave_the_first_views_in_their_place() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "views.json",
+            r#"{"folders": [{"path": "/a", "look": "carousel", "by": "mood", "groups": "color",
+                "columns": ["name", "mood", "size", "size"], "points": 9000}]}"#,
+        );
+        let (files, places) = (Files::default(), places());
+        let views = Views::of(scratch.path("views.json").into());
+        let (view, first) =
+            (views.view(&at("/a"), &files, &places), first(&at("/a"), &files, &places));
+        assert_eq!((view.look, view.order), (first.look, first.order));
+        assert_eq!(view.columns, [Column::Name, Column::Size]);
+        assert!(POINTS.contains(&view.icon_points()));
+        scratch.write("views.json", "no JSON");
+        let views = Views::of(scratch.path("views.json").into());
+        assert_eq!(views.view(&at("/a"), &files, &places), first);
+    }
+
+    #[test]
+    fn only_the_last_folders_are_kept() {
+        let mut folders = Folders::default();
+        let view = first(&at("/"), &Files::default(), &places());
+        for number in 0..FOLDERS_MOST + 5 {
+            folders.keep(Kept::of(&format!("/{number}"), &view));
+        }
+        assert_eq!(folders.folders.len(), FOLDERS_MOST);
+        assert_eq!(folders.folders[0].path, "/5");
+        // Paths may be long, and the file is read whole at each start.
+        for number in 0..FOLDERS_MOST {
+            folders.keep(Kept::of(&format!("/{number}/{}", "x".repeat(4_000)), &view));
+        }
+        assert!(serde_json::to_string(&folders).unwrap().len() <= BYTES_MOST);
+        assert!(folders.folders.len() > 50);
+    }
+
+    #[test]
+    fn sizes_between_go_from_view_to_view() {
+        let view = first(&at("/"), &Files::default(), &places()).looking(Look::Medium);
+        assert_eq!(view.icon_points(), 48);
+        let larger = view.clone().sized(100);
+        assert_eq!((larger.look, larger.points), (Look::Large, Some(100)));
+        let exact = view.clone().sized(96);
+        assert_eq!((exact.look, exact.points), (Look::Large, None));
+        assert_eq!(view.clone().sized(5_000).look, Look::ExtraLarge);
+        assert_eq!(view.sized(0).icon_points(), 16);
     }
 }

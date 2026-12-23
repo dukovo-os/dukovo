@@ -101,3 +101,28 @@ pub fn own_templates(places: &Places, language: &Language) -> io::Result<Vec<Tem
     names.truncate(OWN_MOST);
     Ok(names.iter().map(|name| Template::new(file_work::join(&folder, name))).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::{Scratch, said};
+
+    #[test]
+    fn a_new_file_can_be_made_from_what_the_person_put_there() {
+        let home = Scratch::new();
+        let places = Places::new(home.path(""));
+        let language = Language::new("en-US");
+        let own = || own_templates(&places, &language).unwrap();
+        assert_eq!(own(), [], "most people have no such folder");
+        std::fs::create_dir_all(folder(&places)).unwrap();
+        for name in ["Letter 10.odt", "Letter 9.odt", ".hidden", "invoice"] {
+            home.write(&format!("{OWN}/{name}"), "");
+        }
+        home.folder(&format!("{OWN}/a folder"));
+        let words: Vec<String> = own().iter().map(|template| said(&template.words())).collect();
+        assert_eq!(words, ["invoice", "Letter 9", "Letter 10"]);
+        assert_eq!(own()[1].name, "Letter 9.odt", "a new one gets its ending");
+        assert!(!own()[1].is_systems());
+        assert!(Template::of_the_system().iter().all(Template::is_systems));
+    }
+}
