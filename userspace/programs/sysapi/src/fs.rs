@@ -54,6 +54,20 @@ unsafe extern "C" {
 /// XATTR_LIST_MAX).
 const XATTR_SIZE_MAX: usize = 65536;
 
+// What names an attribute of a link itself, which the build machine's tests
+// use where Radix has a call beneath a folder's descriptor (`crate::dir`).
+#[cfg(not(target_os = "radix"))]
+unsafe extern "C" {
+    pub(crate) fn lsetxattr(
+        path: *const c_char,
+        name: *const c_char,
+        value: *const c_void,
+        size: usize,
+        flags: c_int,
+    ) -> c_int;
+    pub(crate) fn lremovexattr(path: *const c_char, name: *const c_char) -> c_int;
+}
+
 /// What a call on a path that ends in a symbolic link acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -81,6 +95,20 @@ pub fn xattr(path: &Path, name: impl AsRef<OsStr>, link: Link) -> io::Result<Vec
     filled(|value| unsafe {
         get(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len())
     })
+}
+
+/// The value of the extended attribute `name` of what `fd` holds, as
+/// [`xattr`] gives one by its path.
+///
+/// # Errors
+///
+/// As [`xattr`]'s.
+pub fn xattr_of(fd: impl AsFd, name: impl AsRef<OsStr>) -> io::Result<Vec<u8>> {
+    let fd = fd.as_fd().as_raw_fd();
+    let name = c_string(name.as_ref().as_bytes())?;
+    // SAFETY: an open descriptor and a C string, and the call writes at
+    // most `value.len()` bytes into `value`.
+    filled(|value| unsafe { fgetxattr(fd, name.as_ptr(), value.as_mut_ptr().cast(), value.len()) })
 }
 
 /// The names of `path`'s extended attributes, in the order the
@@ -161,6 +189,39 @@ pub fn copy_xattrs(
         })?;
     }
     Ok(())
+}
+
+/// Gives what `fd` holds, open to write, the extended attribute `name` with
+/// `value`, or takes the attribute away for none, where it has it.
+///
+/// # Errors
+///
+/// As [`set_xattr`]'s.
+pub fn set_xattr_of(
+    fd: impl AsFd,
+    name: impl AsRef<OsStr>,
+    value: Option<&[u8]>,
+) -> io::Result<()> {
+    let fd = fd.as_fd().as_raw_fd();
+    let name = c_string(name.as_ref().as_bytes())?;
+    if let Some(value) = value {
+        // SAFETY: an open descriptor, a C string, and the value's bytes with
+        // their length, which the call only reads.
+        checked(unsafe { fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) })?;
+        return Ok(());
+    }
+    // SAFETY: an open descriptor and a C string, which the call only reads.
+    let removed = checked(unsafe { fremovexattr(fd, name.as_ptr()) });
+    removed.map(|_| ()).or_else(there_was_none)
+}
+
+/// The outcome of taking away an attribute with `error`: none that a file
+/// has not, or that its filesystem keeps none of, is gone already.
+pub(crate) fn there_was_none(error: io::Error) -> io::Result<()> {
+    match error.raw_os_error() {
+        Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(()),
+        _ => Err(error),
+    }
 }
 
 /// The bytes `call` writes into a buffer it is given, growing the buffer
@@ -258,7 +319,7 @@ pub enum Time {
 }
 
 impl Time {
-    fn timespec(self) -> libc::timespec {
+    pub(crate) fn timespec(self) -> libc::timespec {
         match self {
             Time::Keep => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
             Time::Now => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
@@ -285,6 +346,20 @@ pub fn set_times(path: &Path, access: Time, modification: Time, link: Link) -> i
     // SAFETY: the path is a C string, and `times` the array of two the
     // call reads.
     checked(unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) })?;
+    Ok(())
+}
+
+/// Sets the access and modification times of what `fd` holds, as
+/// futimens(3) does.
+///
+/// # Errors
+///
+/// As [`set_times`]'s.
+pub fn set_times_of(fd: impl AsFd, access: Time, modification: Time) -> io::Result<()> {
+    let times = [access.timespec(), modification.timespec()];
+    // SAFETY: futimens takes a descriptor held here and the array of two
+    // it reads.
+    checked(unsafe { libc::futimens(fd.as_fd().as_raw_fd(), times.as_ptr()) })?;
     Ok(())
 }
 
@@ -475,6 +550,31 @@ pub fn clone_data(to: impl AsFd, from: impl AsFd) -> io::Result<()> {
     // integer, and reads no memory of the caller's.
     checked(unsafe { libc::ioctl(to.as_fd().as_raw_fd(), FICLONE, from.as_fd().as_raw_fd()) })?;
     Ok(())
+}
+
+/// Has the next read of `file` come from the drive: what memory holds of
+/// it is written out and let go.
+///
+/// # Errors
+///
+/// As writing it out fails.
+pub fn forget_pages(file: impl AsFd) -> io::Result<()> {
+    #[cfg(target_os = "radix")]
+    {
+        use crate::kernel::{SYS, io_error, slot_of};
+        radix_abi::file::forget(&SYS, slot_of(file)).map_err(io_error)
+    }
+    #[cfg(not(target_os = "radix"))]
+    {
+        let fd = file.as_fd().as_raw_fd();
+        // SAFETY: fsync takes a descriptor held here.
+        checked(unsafe { libc::fsync(fd) })?;
+        // SAFETY: posix_fadvise takes a descriptor held here and numbers.
+        match unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) } {
+            0 => Ok(()),
+            number => Err(io::Error::from_raw_os_error(number)),
+        }
+    }
 }
 
 #[cfg(test)]

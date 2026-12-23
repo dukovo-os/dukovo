@@ -1,0 +1,934 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The work itself: what every act has in common. An act goes through its
+//! items one after the other; what fails is put aside and the rest goes on,
+//! but for trouble that would meet every file, a full drive or one that was
+//! taken out, which holds the job until somebody says how it goes on.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use file_work::lines::{ROWS_BYTES, grouped};
+use file_work::names::Names;
+use file_work::plan::{Act, Item, Plan, Seen, Step, Word};
+use file_work::said::{Ended, How, Left, Limits, NotKept, Report, Why};
+use file_work::{is_in, join, split};
+
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind};
+use crate::pace::Pace;
+use crate::talk::Talk;
+use crate::why::{error, why};
+
+mod clashes;
+mod copy;
+mod make;
+mod moves;
+mod remove;
+mod rights;
+#[cfg(test)]
+mod tests;
+mod trash;
+mod undo;
+
+use clashes::Met;
+use copy::{Batch, To};
+use moves::{Away, Carried};
+use trash::Bin;
+
+/// The deepest a job follows folders in folders.
+const DEPTH_MAX: usize = 128;
+/// How many folders are kept open for the items that follow.
+const PLACES: usize = 8;
+/// How many of the things left out are named; the rest is counted.
+const LEFT_MAX: usize = 10_000;
+/// How often a job tries a computer again that does not answer, and how many
+/// times: for ten minutes.
+const TRY_AGAIN: Duration = Duration::from_secs(10);
+const TRIES: u32 = 60;
+
+/// Why a job does not go on with what it is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Halt {
+    /// It was told to stop.
+    Stopped,
+    /// A drive went and is back: every folder has to be opened anew.
+    Again,
+}
+
+type Done<T> = Result<T, Halt>;
+
+/// What is done about an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// The same again: what was in the way may be gone.
+    Retry,
+    /// The file is left out.
+    LeftOut,
+}
+
+/// A folder that is held open, and what is known of it.
+struct Place<F: Files> {
+    folder: F::Folder,
+    path: String,
+    id: (u64, u64),
+    /// Whose what a job as root makes in it is.
+    owner: (u32, u32),
+    /// Whether this job made it, so that all in it is the job's own.
+    fresh: bool,
+}
+
+type At<F> = Arc<Place<F>>;
+
+impl<F: Files> Place<F> {
+    fn path_of(&self, name: &str) -> String {
+        join(&self.path, name)
+    }
+}
+
+/// What came of the items that are not finished yet. A drive that goes in
+/// the middle of them makes it void, since they are done over.
+#[derive(Default)]
+struct Tally {
+    left: Vec<Left>,
+    /// How many more were left out than are named.
+    left_more: u64,
+    stayed: u64,
+}
+
+impl Tally {
+    fn add(&mut self, more: Tally) {
+        let room = LEFT_MAX.saturating_sub(self.left.len());
+        self.left_more += more.left_more + more.left.len().saturating_sub(room) as u64;
+        self.left.extend(more.left.into_iter().take(room));
+        self.stayed += more.stayed;
+    }
+}
+
+/// The steps that were not said yet: a drive that goes may take back what
+/// was not written out, and then they are not true.
+#[derive(Default)]
+struct Steps {
+    steps: Vec<Step>,
+    bytes: usize,
+}
+
+impl Steps {
+    fn push(&mut self, step: Step) {
+        self.bytes += step.size();
+        self.steps.push(step);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.steps.truncate(len);
+        self.bytes = self.steps.iter().map(Step::size).sum();
+    }
+}
+
+/// A job.
+pub struct Job<'a, F: Files, T: Talk> {
+    files: &'a F,
+    talk: &'a mut T,
+    plan: &'a Plan,
+    /// Whether it only does what takes a call for each item, as docd does
+    /// itself: what takes longer is given back.
+    quick: bool,
+    rest: Vec<Item>,
+    pace: Pace,
+    /// The last folders that items were in or went to.
+    places: Vec<At<F>>,
+    /// The drives by their numbers, each with a folder on it.
+    drives: HashMap<u64, (String, Drive)>,
+    /// The Trash for the files of each filesystem.
+    bins: HashMap<u64, Option<Arc<Bin<F>>>>,
+    batch: Batch<F>,
+    /// The folders being written into, outermost first.
+    chain: Vec<(u64, u64)>,
+    hashes: RandomState,
+    /// The paths this job gave a file, each with where that is from, as
+    /// numbers: what is there is its own.
+    given: HashMap<u64, u64>,
+    /// The paths this job took something away from, likewise.
+    gone: HashSet<u64>,
+    /// Drives that can go and were changed since they were written out, by
+    /// their numbers.
+    unsaved: HashMap<u64, At<F>>,
+    /// Files there that were not whole since then, by folder and name.
+    parts: Vec<(String, String)>,
+    /// Files with several names that were copied, and where to.
+    twins: HashMap<(u64, u64), String>,
+    /// What a move between drives copied, by the old path as a number.
+    carried: HashMap<u64, Carried>,
+    /// Whether what is copied goes from its old place after.
+    carrying: bool,
+    /// The items whose old files can go once all is written out.
+    waiting: Vec<Away>,
+    waiting_bytes: u64,
+    /// Those with names that were taken: they go when that is answered.
+    later: Vec<Away>,
+    /// Folders that a move emptied, but for names that were taken.
+    hollow: Vec<String>,
+    /// The names that were taken, and how many there were in all.
+    clashes: Vec<Met>,
+    clashed: u64,
+    /// Whether those are being done as the person said.
+    resolving: bool,
+    open: Tally,
+    settled: Tally,
+    /// How many files and bytes were done with what is settled.
+    settled_pace: (u64, u64),
+    steps: Steps,
+    not_kept: Vec<NotKept>,
+    /// Whether a drive went, and what stands there may be this job's.
+    again: bool,
+    /// Whether it was told to stop while it took old files away.
+    stopping: bool,
+    held: bool,
+    tries: u32,
+    /// Whether it takes something to the Trash that was copied there.
+    throwing: bool,
+    /// Whether what moves comes out of the Trash.
+    putting_back: bool,
+    /// What the person took out of the Trash, by its path there.
+    thrown: HashSet<String>,
+    /// Where an undo took something back to: it may have a new number.
+    renewed: HashSet<String>,
+    /// Files whose times this job changed itself.
+    touched: HashSet<(u64, u64)>,
+}
+
+/// What [`Job::run_quick`] leaves to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rest {
+    /// The items that take longer, or whose name is taken: for a job in a
+    /// process of its own.
+    pub items: Vec<Item>,
+    /// A folder on each drive that can be taken out and was changed: the
+    /// drive is to be written out, which the person does not wait for.
+    pub write_out: Vec<String>,
+}
+
+impl<'a, F: Files, T: Talk> Job<'a, F, T> {
+    /// The job that `plan` asks for.
+    pub fn new(files: &'a F, talk: &'a mut T, plan: &'a Plan) -> Job<'a, F, T> {
+        Job {
+            files,
+            talk,
+            plan,
+            quick: false,
+            rest: Vec::new(),
+            pace: Pace::default(),
+            places: Vec::new(),
+            drives: HashMap::new(),
+            bins: HashMap::new(),
+            batch: Batch::default(),
+            chain: Vec::new(),
+            hashes: RandomState::new(),
+            given: HashMap::new(),
+            gone: HashSet::new(),
+            unsaved: HashMap::new(),
+            parts: Vec::new(),
+            twins: HashMap::new(),
+            carried: HashMap::new(),
+            carrying: false,
+            waiting: Vec::new(),
+            waiting_bytes: 0,
+            later: Vec::new(),
+            hollow: Vec::new(),
+            clashes: Vec::new(),
+            clashed: 0,
+            resolving: false,
+            open: Tally::default(),
+            settled: Tally::default(),
+            settled_pace: (0, 0),
+            steps: Steps::default(),
+            not_kept: Vec::new(),
+            again: false,
+            stopping: false,
+            held: false,
+            tries: 0,
+            throwing: false,
+            putting_back: plan.act == Act::PutBack,
+            thrown: HashSet::new(),
+            renewed: HashSet::new(),
+            touched: HashSet::new(),
+        }
+    }
+
+    /// Does the plan with `items`, or undoes `steps`, and says how it ended.
+    pub fn run(mut self, items: &[Item], steps: Vec<Step>) {
+        let done = if self.plan.act == Act::Undo { self.undo(steps) } else { self.act(items) };
+        self.end(done);
+    }
+
+    /// Does of `items` what takes a few calls for each, asking nothing and
+    /// waiting for no drive, and gives what is left to do.
+    #[must_use]
+    pub fn run_quick(mut self, items: &[Item]) -> Rest {
+        self.quick = true;
+        let done = self.act(items);
+        let items = std::mem::take(&mut self.rest);
+        let unsaved = std::mem::take(&mut self.unsaved);
+        let write_out = unsaved.into_values().map(|at| at.path.clone()).collect();
+        self.end(done);
+        Rest { items, write_out }
+    }
+
+    fn act(&mut self, items: &[Item]) -> Done<()> {
+        let act = &self.plan.act;
+        // Nothing is counted before a delete, which would take as long again.
+        if matches!(act, Act::Copy | Act::Move) && !self.quick {
+            self.look_over(items)?;
+        } else {
+            self.pace.of = items.len() as u64;
+        }
+        let turn;
+        let mut items = items;
+        if *act == Act::Rename {
+            let spare = |path: &str| {
+                let name = split(path).map_or("", |(_, name)| name);
+                file_work::names::part(name, self.files.random())
+            };
+            turn = moves::in_turn(items, spare);
+            items = &turn;
+        }
+        let mut done = 0;
+        loop {
+            match self.round(items, &mut done) {
+                Err(Halt::Again) => self.start_over(),
+                ended => return ended,
+            }
+        }
+    }
+
+    /// Goes through `items`, of which the first `done` are finished.
+    fn round(&mut self, items: &[Item], done: &mut usize) -> Done<()> {
+        for at in *done..items.len() {
+            self.listen()?;
+            self.item(&items[at])?;
+            if self.is_settled() {
+                *done = at + 1;
+                self.keep();
+            }
+        }
+        self.settle()?;
+        self.resolve()?;
+        if !self.quick {
+            self.save()?;
+        }
+        *done = items.len();
+        self.keep();
+        Ok(())
+    }
+
+    fn item(&mut self, item: &Item) -> Done<()> {
+        match &self.plan.act {
+            Act::Copy => self.copy_item(item),
+            Act::Move | Act::Rename => self.move_item(item),
+            Act::PutBack => self.put_back(item),
+            Act::Link => self.link_item(item),
+            Act::Trash => self.trash_item(item),
+            Act::Delete => self.delete_item(item),
+            Act::MakeFolder => self.make_folder_item(item),
+            Act::MakeFile => self.make_file_item(item),
+            Act::Rights(change) => self.rights_item(item, change),
+            Act::Undo => Ok(()),
+        }
+    }
+
+    /// Whether the items so far are finished for good, but for names that
+    /// were taken: nothing waits, and no drive could take anything back.
+    fn is_settled(&self) -> bool {
+        self.batch.is_empty()
+            && self.waiting.is_empty()
+            && self.later.is_empty()
+            && self.hollow.is_empty()
+            && self.unsaved.is_empty()
+    }
+
+    /// Takes that everything so far is finished, and says the steps of it
+    /// once they fill a line.
+    fn keep(&mut self) {
+        let open = std::mem::take(&mut self.open);
+        self.settled.add(open);
+        self.settled_pace = (self.pace.done, self.pace.bytes);
+        for met in &mut self.clashes {
+            met.kept = true;
+        }
+        if self.steps.bytes >= ROWS_BYTES {
+            self.say_steps();
+        }
+    }
+
+    fn say_steps(&mut self) {
+        for steps in grouped(std::mem::take(&mut self.steps).steps, Step::size) {
+            self.talk.say(Report::Steps(steps));
+        }
+    }
+
+    /// Has the drives that can go written out, so that nothing the job did
+    /// there comes undone when one does.
+    fn save(&mut self) -> Done<()> {
+        for (_, at) in std::mem::take(&mut self.unsaved) {
+            self.tried(&at.path, None, |files| files.write_out(&at.folder))?;
+        }
+        self.parts.clear();
+        Ok(())
+    }
+
+    /// Begins the items that are not finished anew, after a drive went and
+    /// came back. It may have lost what was not written out; what is there
+    /// is found and not done twice.
+    fn start_over(&mut self) {
+        self.places.clear();
+        self.drives.clear();
+        self.bins.clear();
+        self.chain.clear();
+        self.twins.clear();
+        self.carried.clear();
+        self.waiting.clear();
+        self.waiting_bytes = 0;
+        self.later.clear();
+        self.hollow.clear();
+        self.unsaved.clear();
+        self.batch = Batch::default();
+        self.carrying = false;
+        self.throwing = false;
+        self.resolving = false;
+        self.clashes.retain(|met| met.kept || met.choice.is_some());
+        self.open = Tally::default();
+        (self.pace.done, self.pace.bytes) = self.settled_pace;
+        self.again = true;
+        for (folder, name) in std::mem::take(&mut self.parts) {
+            if let Ok(at) = self.place(&folder) {
+                let _ = self.files.remove(&at.folder, &name);
+            }
+        }
+        self.check_steps();
+    }
+
+    /// Drops the steps that a drive took back, and has the others name the
+    /// files by the numbers they have now.
+    fn check_steps(&mut self) {
+        let mut steps = Steps::default();
+        for mut step in std::mem::take(&mut self.steps).steps {
+            let stands = match &mut step {
+                Step::Made { path, seen }
+                | Step::New { path, seen }
+                | Step::Back { path, seen }
+                | Step::Trashed { at: path, seen, .. }
+                | Step::Moved { to: path, seen, .. }
+                | Step::Rights { path, seen, .. } => {
+                    let now = self
+                        .facts_at(path)
+                        .filter(|now| now.kind == Kind::Folder || copy::is_like(seen, &now.seen));
+                    match now {
+                        Some(now) => *seen = now.seen,
+                        None => {
+                            let path = self.hash(path);
+                            self.given.remove(&path);
+                        }
+                    }
+                    now.is_some()
+                }
+                Step::Gone { path, .. } | Step::Found { from: path, .. } => {
+                    self.seen_at(path).is_none()
+                }
+            };
+            if stands {
+                steps.push(step);
+            }
+        }
+        self.steps = steps;
+    }
+
+    fn end(mut self, done: Done<()>) {
+        let how = if done.is_err() { How::Stopped } else { How::Done };
+        self.drop_parts();
+        self.leave_there();
+        for (_, at) in std::mem::take(&mut self.unsaved) {
+            // It was stopped: what a drive that is gone lost is nobody's
+            // concern any more.
+            let _ = self.files.write_out(&at.folder);
+        }
+        self.keep();
+        self.say_steps();
+        let Tally { left, left_more, stayed, .. } = std::mem::take(&mut self.settled);
+        let left_of = left.len() as u64 + left_more;
+        let size = |left: &Left| 100 + left.path.len() + left.to.as_ref().map_or(0, String::len);
+        for left in grouped(left, size) {
+            self.talk.say(Report::Left(left));
+        }
+        self.not_kept.sort_unstable();
+        let progress = self.pace.progress();
+        self.talk.say(Report::Ended(Ended {
+            how,
+            done: progress.done,
+            of: progress.of,
+            bytes: progress.bytes,
+            stayed,
+            left: left_of,
+            not_kept: self.not_kept,
+            checked: self.plan.check && how == How::Done,
+        }));
+    }
+
+    // What the person says meanwhile, and what they are told.
+
+    /// Hears what was said since, and says how far the job is when it is
+    /// time to: called between any two pieces of work.
+    fn listen(&mut self) -> Done<()> {
+        while let Some(word) = self.talk.heard() {
+            self.word(&word)?;
+        }
+        if let Some(progress) = self.pace.due(self.talk.elapsed()) {
+            self.talk.say(Report::Progress(progress));
+        }
+        Ok(())
+    }
+
+    fn word(&mut self, word: &Word) -> Done<()> {
+        match word {
+            Word::Stop => return Err(Halt::Stopped),
+            Word::Pause => {
+                self.wait_for_go()?;
+                self.pace.rested();
+                self.talk.say(Report::Going);
+            }
+            // Words that came too late or were not asked for.
+            Word::Go | Word::Begin | Word::Items(_) | Word::Steps(_) | Word::Answer(_) => {}
+        }
+        Ok(())
+    }
+
+    fn wait_for_go(&mut self) -> Done<()> {
+        loop {
+            match self.talk.hear(None) {
+                Some(Word::Go) => return Ok(()),
+                Some(Word::Stop) => return Err(Halt::Stopped),
+                _ => {}
+            }
+        }
+    }
+
+    /// Holds still for `why` until somebody says that it goes on, or until
+    /// it is time to try a computer again.
+    fn hold(&mut self, why: &Why, path: &str) -> Done<()> {
+        let by_itself = *why == Why::ServerGone && self.tries < TRIES;
+        if !(self.held && by_itself) {
+            let (why, path) = (why.clone(), path.to_owned());
+            self.talk.say(Report::Held { why, path, by_itself });
+        }
+        self.held = true;
+        loop {
+            match self.talk.hear(by_itself.then_some(TRY_AGAIN)) {
+                Some(Word::Go) => {
+                    self.tries = 0;
+                    break;
+                }
+                Some(Word::Stop) => return Err(Halt::Stopped),
+                None if by_itself => {
+                    self.tries += 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        self.pace.rested();
+        Ok(())
+    }
+
+    /// Takes that something was done: whatever held the job is gone.
+    fn went_on(&mut self) {
+        self.tries = 0;
+        if std::mem::take(&mut self.held) {
+            self.talk.say(Report::Going);
+        }
+    }
+
+    /// Counts a file or folder as done.
+    fn count(&mut self) {
+        self.pace.done += 1;
+        self.went_on();
+    }
+
+    // Trouble.
+
+    /// What is done about `error`, which came of the file at `path` on its
+    /// way to `to`.
+    fn failed(&mut self, path: &str, to: Option<&str>, error: &io::Error) -> Done<Next> {
+        let mut why = why(error);
+        if matches!(why, Why::Unreadable | Why::Missing | Why::ReadOnly) && self.lost_a_drive() {
+            why = Why::DriveGone;
+        }
+        if !self.quick {
+            match why {
+                Why::Full => {
+                    self.hold(&why, path)?;
+                    return Ok(Next::Retry);
+                }
+                Why::ServerGone => {
+                    self.hold(&why, path)?;
+                    return Err(Halt::Again);
+                }
+                Why::DriveGone => {
+                    self.hold(&why, path)?;
+                    while self.lost_a_drive() {
+                        self.hold(&why, path)?;
+                    }
+                    return Err(Halt::Again);
+                }
+                _ => {}
+            }
+        }
+        self.leave(path, to, why);
+        Ok(Next::LeftOut)
+    }
+
+    /// Whether a drive that can go is not where it was.
+    fn lost_a_drive(&self) -> bool {
+        let mut fleeting = self.drives.values().filter(|(_, drive)| drive.is_fleeting());
+        fleeting.any(|(path, drive)| self.files.drive(path).top != drive.top)
+    }
+
+    /// Leaves out the file at `path`.
+    fn leave(&mut self, path: &str, to: Option<&str>, why: Why) {
+        if self.open.left.len() < LEFT_MAX {
+            let (path, to) = (path.to_owned(), to.map(str::to_owned));
+            self.open.left.push(Left { path, to, why });
+        } else {
+            self.open.left_more += 1;
+        }
+    }
+
+    /// What `call` gives, tried again as long as it is worth it; none when
+    /// the file at `path` is left out for it.
+    fn tried<V>(
+        &mut self,
+        path: &str,
+        to: Option<&str>,
+        call: impl Fn(&F) -> io::Result<V>,
+    ) -> Done<Option<V>> {
+        loop {
+            match call(self.files) {
+                Ok(value) => return Ok(Some(value)),
+                Err(e) => match self.failed(path, to, &e)? {
+                    Next::Retry => {}
+                    Next::LeftOut => return Ok(None),
+                },
+            }
+        }
+    }
+
+    /// Takes what a drive could not keep.
+    fn not_kept(&mut self, what: Vec<NotKept>) {
+        for what in what {
+            if !self.not_kept.contains(&what) {
+                self.not_kept.push(what);
+            }
+        }
+    }
+
+    // The steps.
+
+    /// Notes a step.
+    fn note(&mut self, step: Step) {
+        self.steps.push(step);
+    }
+
+    // Finding the way.
+
+    /// Whether what has the path `goal` is what this job made there of the
+    /// file at `path`, before a drive went.
+    fn is_own(&self, goal: &str, path: &str) -> bool {
+        self.again && self.given.get(&self.hash(goal)) == Some(&self.hash(path))
+    }
+
+    fn hash(&self, path: &str) -> u64 {
+        self.hashes.hash_one(path)
+    }
+
+    /// Whether this job runs as root for a person.
+    fn as_root(&self) -> bool {
+        self.plan.as_of.is_some()
+    }
+
+    /// Whether the file with these `facts` is as it was when the person
+    /// said yes. Anyone could put another in its place while the prompt is
+    /// open; only the kernel sets the time that tells.
+    fn is_trusted(&self, facts: &Facts) -> bool {
+        self.plan.as_of.is_none_or(|yes| facts.seen.changed <= yes)
+            || self.touched.contains(&facts.id())
+    }
+
+    /// Takes that this job is about to change what is in the folder `at`.
+    fn will_change(&mut self, at: &At<F>) {
+        if self.drive(at).is_fleeting() && !self.unsaved.contains_key(&at.id.0) {
+            self.unsaved.insert(at.id.0, Arc::clone(at));
+        }
+        if !self.as_root() || self.touched.contains(&at.id) {
+            return;
+        }
+        // The new time that gives the folder is no reason to leave it out
+        // later.
+        let facts = self.files.facts_of(Held::Folder(&at.folder));
+        if facts.is_ok_and(|facts| self.is_trusted(&facts)) {
+            self.touched.insert(at.id);
+        }
+    }
+
+    /// Whether it undoes what another job did. That asks nothing: a name
+    /// that is in use again is left alone.
+    fn undoing(&self) -> bool {
+        self.plan.act == Act::Undo
+    }
+
+    /// The folder at `path`, opened one part at a time from the top.
+    fn place(&mut self, path: &str) -> io::Result<At<F>> {
+        if let Some(at) = self.places.iter().position(|place| place.path == path) {
+            let place = self.places.remove(at);
+            self.places.push(Arc::clone(&place));
+            return Ok(place);
+        }
+        if !file_work::is_plain(path) {
+            return Err(error(libc::EINVAL));
+        }
+        let mut folder = self.files.top()?;
+        for part in path.split('/').filter(|part| !part.is_empty()) {
+            folder = self.files.enter(&folder, part)?;
+        }
+        let facts = self.files.facts_of(Held::Folder(&folder))?;
+        let place = Arc::new(Place {
+            folder,
+            path: path.to_owned(),
+            id: facts.id(),
+            owner: facts.owner,
+            fresh: false,
+        });
+        if self.places.len() == PLACES {
+            self.places.remove(0);
+        }
+        self.places.push(Arc::clone(&place));
+        Ok(place)
+    }
+
+    /// The folder `name` in `at`; none when it is left out. With `id`, only
+    /// if it still is the one with these numbers.
+    fn enter(
+        &mut self,
+        at: &At<F>,
+        name: &str,
+        id: Option<(u64, u64)>,
+    ) -> Done<Option<(Place<F>, Facts)>> {
+        let path = at.path_of(name);
+        let entered = self.tried(&path, None, |files| {
+            let folder = files.enter(&at.folder, name)?;
+            let facts = files.facts_of(Held::Folder(&folder))?;
+            if id.is_some_and(|id| id != facts.id()) {
+                return Err(error(libc::ENOTDIR));
+            }
+            Ok((folder, facts))
+        })?;
+        Ok(entered.map(|(folder, facts)| {
+            (Place { folder, path, id: facts.id(), owner: facts.owner, fresh: false }, facts)
+        }))
+    }
+
+    /// The drive that `at` is on.
+    fn drive(&mut self, at: &Place<F>) -> Drive {
+        let known = self.drives.entry(at.id.0);
+        let (_, drive) = known.or_insert_with(|| (at.path.clone(), self.files.drive(&at.path)));
+        drive.clone()
+    }
+
+    /// The folder an item is in, its name there and what it is; none when it
+    /// is left out: it is gone, or not what the person was shown.
+    fn source(&mut self, item: &Item) -> Done<Option<(At<F>, String, Facts)>> {
+        let to = item.to.as_deref();
+        let Some((folder, name)) = split(&item.path) else {
+            self.leave(&item.path, to, Why::Name);
+            return Ok(None);
+        };
+        let Some(at) = self.opened(folder, &item.path, to)? else { return Ok(None) };
+        self.drive(&at);
+        let facts = self.tried(&item.path, to, |files| files.facts(&at.folder, name))?;
+        let facts = match facts {
+            Some(Some(facts)) => facts,
+            Some(None) if self.was_done(item) => {
+                self.count();
+                return Ok(None);
+            }
+            Some(None) => {
+                self.leave(&item.path, to, Why::Missing);
+                return Ok(None);
+            }
+            None => return Ok(None),
+        };
+        if item.seen.is_some_and(|seen| !self.is_the_one(&seen, &facts.seen))
+            || !self.is_trusted(&facts)
+        {
+            self.leave(&item.path, to, Why::Changed);
+            return Ok(None);
+        }
+        Ok(Some((at, name.to_owned(), facts)))
+    }
+
+    /// Whether an item that is gone was taken away by this job, before a
+    /// drive went, or by an earlier run of it.
+    fn was_done(&mut self, item: &Item) -> bool {
+        let before =
+            self.plan.going_on && item.to.as_deref().is_some_and(|to| self.facts_at(to).is_some());
+        before || self.gone.contains(&self.hash(&item.path))
+    }
+
+    /// Whether a file is the one that the person was shown. A drive that was
+    /// taken out and came back has a new number, and FAT gives its files new
+    /// ones too; an administrator's yes is for the very file, though.
+    fn is_the_one(&self, shown: &Seen, now: &Seen) -> bool {
+        let like = (shown.size, shown.modified) == (now.size, now.modified);
+        shown == now || self.again && !self.as_root() && like
+    }
+
+    /// The folder at `path`, for the file at `of`; none when that is left
+    /// out.
+    fn opened(&mut self, path: &str, of: &str, to: Option<&str>) -> Done<Option<At<F>>> {
+        loop {
+            match self.place(path) {
+                Ok(at) => return Ok(Some(at)),
+                Err(e) => match self.failed(of, to, &e)? {
+                    Next::Retry => {}
+                    Next::LeftOut => return Ok(None),
+                },
+            }
+        }
+    }
+
+    /// The folder an item goes to and its name there; none when it is left
+    /// out.
+    fn target(&mut self, item: &Item) -> Done<Option<(At<F>, To)>> {
+        let of = if item.path.is_empty() { item.to.as_deref() } else { Some(item.path.as_str()) };
+        let of = of.unwrap_or_default();
+        let Some((folder, name)) = item.to.as_deref().and_then(split) else {
+            self.leave(of, None, Why::Name);
+            return Ok(None);
+        };
+        let Some(at) = self.opened(folder, of, item.to.as_deref())? else { return Ok(None) };
+        let is_new = self.again && !self.as_root();
+        if item.into.is_some_and(|into| into != at.id) && !is_new {
+            self.leave(of, item.to.as_deref(), Why::Changed);
+            return Ok(None);
+        }
+        let drive = self.drive(&at);
+        let name = drive.names.instead(name).unwrap_or_else(|| name.to_owned());
+        Ok(Some((at, To { free: item.free, ..To::new(name) })))
+    }
+
+    // Before the start.
+
+    /// Counts what there is to do, and says what cannot be done.
+    fn look_over(&mut self, items: &[Item]) -> Done<()> {
+        let mut limits = Limits::default();
+        let mut needs = 0;
+        let mut into = None;
+        for item in items {
+            self.listen()?;
+            let Some((folder, name)) = split(&item.path) else { continue };
+            // What goes wrong here goes wrong again when the item is done,
+            // and is said then.
+            let Ok(at) = self.place(folder) else { continue };
+            let Ok(Some(facts)) = self.files.facts(&at.folder, name) else { continue };
+            let from = self.drive(&at);
+            let mut rules = Rules::default();
+            if let Some((folder, _)) = item.to.as_deref().and_then(split) {
+                let Ok(to) = self.place(folder) else { continue };
+                if self.plan.act == Act::Move && at.id.0 == to.id.0 {
+                    // It only gets another name.
+                    self.pace.of += 1;
+                    continue;
+                }
+                let drive = self.drive(&to);
+                rules = Rules { names: drive.names, file_max: drive.file_max };
+                let shares = drive.clones && drive.source == from.source;
+                let before = self.pace.bytes_of;
+                self.look_at(&at, name, &facts, &rules, &mut limits, 0)?;
+                if !shares {
+                    needs += self.pace.bytes_of - before;
+                    into = Some(to);
+                }
+                continue;
+            }
+            self.look_at(&at, name, &facts, &rules, &mut limits, 0)?;
+        }
+        if let Some(room) = into.and_then(|to| self.files.room(&to.folder)) {
+            limits.room = (needs > room).then_some((needs, room));
+        }
+        if limits.is_empty() {
+            return Ok(());
+        }
+        self.talk.say(Report::Before(limits));
+        self.wait_for_go()
+    }
+
+    fn look_at(
+        &mut self,
+        at: &At<F>,
+        name: &str,
+        facts: &Facts,
+        rules: &Rules,
+        limits: &mut Limits,
+        depth: usize,
+    ) -> Done<()> {
+        self.pace.of += 1;
+        match facts.kind {
+            Kind::File => {
+                if rules.file_max.is_some_and(|max| facts.seen.size > max) {
+                    limits.too_large_of += 1;
+                    if limits.too_large.len() < Limits::SHOWN {
+                        limits.too_large.push((at.path_of(name), facts.seen.size));
+                    }
+                } else {
+                    self.pace.bytes_of += facts.seen.size;
+                }
+            }
+            Kind::Folder if depth < DEPTH_MAX => {
+                self.listen()?;
+                let Ok(folder) = self.files.enter(&at.folder, name) else { return Ok(()) };
+                let Ok(names) = self.files.names(&folder) else { return Ok(()) };
+                let (path, id) = (at.path_of(name), facts.id());
+                let inner = Arc::new(Place { folder, path, id, owner: facts.owner, fresh: false });
+                for name in names {
+                    if let Some(instead) = rules.names.instead(&name) {
+                        limits.renamed_of += 1;
+                        if limits.renamed.len() < Limits::SHOWN {
+                            limits.renamed.push((inner.path_of(&name), instead));
+                        }
+                    }
+                    let Ok(Some(facts)) = self.files.facts(&inner.folder, &name) else { continue };
+                    self.look_at(&inner, &name, &facts, rules, limits, depth + 1)?;
+                }
+            }
+            Kind::Folder | Kind::Link | Kind::Special => {}
+        }
+        Ok(())
+    }
+}
+
+/// What the drive that files go to asks of them.
+#[derive(Default)]
+struct Rules {
+    names: Names,
+    file_max: Option<u64>,
+}
+
+/// Whether the item goes into itself.
+fn goes_into_itself(item: &Item, facts: &Facts) -> bool {
+    facts.kind == Kind::Folder && item.to.as_deref().is_some_and(|to| is_in(to, &item.path))
+}
+
+/// How something new is to be: with the times it has already.
+fn as_new(mode: u32, owner: Option<(u32, u32)>, facts: &Facts) -> Dress {
+    Dress { mode, owner, accessed: facts.accessed, modified: facts.seen.modified }
+}

@@ -12,6 +12,8 @@ use std::os::unix::ffi::OsStringExt;
 
 use radix_abi::process::LoginKind;
 
+pub use sysapi::mounts::{Mount, mounts, parse_mounts, unescape};
+
 /// Where the kernel's `/processes` is.
 pub const PROC: &str = "/processes";
 
@@ -108,29 +110,6 @@ fn pairs(text: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
         let colon = line.windows(2).position(|w| w == b": ")?;
         Some((&line[..colon], &line[colon + 2..]))
     })
-}
-
-/// A value with `/processes`' escapes undone: a backslash and three octal
-/// digits stand for a byte (`\040` a space), as on Linux.
-pub fn unescape(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len());
-    let mut i = 0;
-    while i < value.len() {
-        let digits =
-            value.get(i + 1..i + 4).filter(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)));
-        match digits {
-            Some(d) if value[i] == b'\\' => {
-                let n = d.iter().fold(0u32, |n, &b| n * 8 + u32::from(b - b'0'));
-                out.push(n as u8);
-                i += 4;
-            }
-            _ => {
-                out.push(value[i]);
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 /// A number at the start of a value (`12 KiB` is 12).
@@ -517,57 +496,6 @@ pub fn uptime_ns() -> u64 {
     pairs(&text).find(|(key, _)| *key == b"uptime_ns").map_or(0, |(_, value)| number(value))
 }
 
-/// A mount, as `/processes/mounts` lists it.
-#[derive(Clone, Debug)]
-pub struct Mount {
-    pub source: String,
-    pub path: OsString,
-    pub kind: String,
-    pub read_only: bool,
-    /// The filesystem's label, if it has one.
-    pub label: Option<String>,
-    /// The number of the user it was mounted for, whose alone all on it is
-    /// (ADR 1223).
-    pub owner: Option<u32>,
-}
-
-impl Mount {
-    /// How it is mounted, as mount(8) and findmnt(8) show it: `rw` or
-    /// `ro`, and the owner it was given.
-    pub fn options(&self) -> String {
-        let access = if self.read_only { "ro" } else { "rw" };
-        match self.owner {
-            Some(owner) => format!("{access},owner={owner}"),
-            None => access.into(),
-        }
-    }
-}
-
-/// The mounts.
-pub fn mounts() -> io::Result<Vec<Mount>> {
-    Ok(parse_mounts(&fs::read(format!("{PROC}/mounts"))?))
-}
-
-/// The mounts a `mounts` lists.
-pub fn parse_mounts(text: &[u8]) -> Vec<Mount> {
-    let mut mounts = Vec::new();
-    for line in text.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
-        let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
-        let [source, path, kind, access, rest @ ..] = parts.as_slice() else { continue };
-        let named = |name: &[u8]| rest.iter().find_map(|field| field.strip_prefix(name));
-        let (label, owner) = (named(b"label="), named(b"owner="));
-        mounts.push(Mount {
-            source: String::from_utf8_lossy(&unescape(source)).into_owned(),
-            path: OsString::from_vec(unescape(path)),
-            kind: String::from_utf8_lossy(kind).into_owned(),
-            read_only: *access == b"ro",
-            label: label.map(|label| String::from_utf8_lossy(&unescape(label)).into_owned()),
-            owner: owner.and_then(|owner| std::str::from_utf8(owner).ok()?.parse().ok()),
-        });
-    }
-    mounts
-}
-
 /// The number of the process that runs this program.
 pub fn own_number() -> u64 {
     std::process::id() as u64
@@ -644,26 +572,6 @@ mod tests {
         assert_eq!(f[1].fd, Some(1));
         assert_eq!(f[1].offset, Some(3));
         assert_eq!(f[1].path, Some(OsString::from("/tmp/x y")));
-    }
-
-    #[test]
-    fn a_mount_says_its_label_and_its_owner() {
-        let text = b"sda2 / btrfs rw\n\
-            sdb1 /volumes/A\\040B fat rw label=A\\040owner=5 owner=1000\n\
-            sdc1 /volumes/C ntfs ro owner=1001\n";
-        let mounts = parse_mounts(text);
-        let options: Vec<String> = mounts.iter().map(Mount::options).collect();
-        assert_eq!(options, ["rw", "rw,owner=1000", "ro,owner=1001"]);
-        assert_eq!(mounts[1].path, "/volumes/A B");
-        assert_eq!(mounts[1].label.as_deref(), Some("A owner=5"));
-        assert_eq!((mounts[0].owner, mounts[2].label.as_deref()), (None, None));
-    }
-
-    #[test]
-    fn escapes_are_undone() {
-        assert_eq!(unescape(b"a\\040b\\011c\\012\\134"), b"a b\tc\n\\");
-        // Not an escape: left as it is.
-        assert_eq!(unescape(b"\\9x\\04"), b"\\9x\\04");
     }
 
     #[test]

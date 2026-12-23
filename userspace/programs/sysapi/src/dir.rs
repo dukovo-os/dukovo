@@ -13,6 +13,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::checked;
+use crate::fs::Time;
 
 /// The deepest [`Dir::remove_tree`] goes.
 pub const DEPTH_MAX: usize = 128;
@@ -267,6 +268,22 @@ impl Dir {
         Ok(entries)
     }
 
+    /// What [`Dir::entries`] gives, each with its type where the disk's list
+    /// has it: a file's `S_IFMT` bits of its mode, as [`Dir::stat_at`] has
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// What [`Dir::entries`] fails with.
+    pub fn typed_entries(&self) -> io::Result<Vec<(OsString, Option<libc::mode_t>)>> {
+        let mut names = self.names_iter()?;
+        let mut entries = Vec::new();
+        while let Some(entry) = names.read_typed()? {
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+
     /// The names [`Dir::names`] gives, read through the folder's own
     /// descriptor, which goes with it: for a folder whose descriptor no
     /// copy can be made of, as a resource domain's `/processes` given with
@@ -373,6 +390,134 @@ impl Dir {
         Ok(())
     }
 
+    /// Gives the file or folder `name` beneath it the permissions `mode`,
+    /// and not what a link leads to (fchmodat(2) with AT_SYMLINK_NOFOLLOW):
+    /// for a file that this process may not open to write, as a descriptor
+    /// has to be on Radix (ADR 0213).
+    ///
+    /// # Errors
+    ///
+    /// EPERM when this process does not own it, EOPNOTSUPP for a link.
+    pub fn set_mode_at(&self, name: impl AsRef<OsStr>, mode: libc::mode_t) -> io::Result<()> {
+        let name = c_name(name)?;
+        let flags = libc::AT_SYMLINK_NOFOLLOW;
+        // SAFETY: the name is a C string, which fchmodat only reads.
+        checked(unsafe { libc::fchmodat(self.0.as_raw_fd(), name.as_ptr(), mode, flags) })?;
+        Ok(())
+    }
+
+    /// The value of the extended attribute `attribute` of `name` beneath
+    /// it, itself and not what a link leads to.
+    ///
+    /// # Errors
+    ///
+    /// ENODATA when it has no such attribute, EOPNOTSUPP when its
+    /// filesystem keeps none.
+    pub fn xattr_at(&self, name: impl AsRef<OsStr>, attribute: &str) -> io::Result<Vec<u8>> {
+        let name = c_name(name)?;
+        #[cfg(target_os = "radix")]
+        {
+            use crate::kernel::{SYS, io_error, slot_of};
+            use radix_abi::directory::{ATTRIBUTE_VALUE_MAX, PathFlags, get_attribute};
+            let mut value = vec![0; ATTRIBUTE_VALUE_MAX as usize];
+            let (slot, flags) = (slot_of(&self.0), PathFlags::NO_FOLLOW);
+            let (name, attribute) = (name.to_bytes(), attribute.as_bytes());
+            let got = get_attribute(&SYS, slot, name, flags, attribute, &mut value);
+            value.truncate(got.map_err(io_error)?.len as usize);
+            Ok(value)
+        }
+        #[cfg(not(target_os = "radix"))]
+        {
+            let path = self.path_of(&name);
+            crate::fs::xattr(&path, attribute, crate::fs::Link::Itself)
+        }
+    }
+
+    /// Gives `name` beneath it, itself and not what a link leads to, the
+    /// extended attribute `attribute` with `value`, or takes the attribute
+    /// away for none, where it has it.
+    ///
+    /// # Errors
+    ///
+    /// EOPNOTSUPP when its filesystem keeps none, EPERM or EACCES when this
+    /// process may not set it.
+    pub fn set_xattr_at(
+        &self,
+        name: impl AsRef<OsStr>,
+        attribute: &str,
+        value: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let name = c_name(name)?;
+        #[cfg(target_os = "radix")]
+        let set = {
+            use crate::kernel::{SYS, io_error, slot_of};
+            use radix_abi::directory::{
+                AttributeFlags, PathFlags, remove_attribute, set_attribute,
+            };
+            let (slot, name, attribute) = (slot_of(&self.0), name.to_bytes(), attribute.as_bytes());
+            match value {
+                Some(value) => {
+                    let flags = AttributeFlags::NO_FOLLOW;
+                    set_attribute(&SYS, slot, name, flags, attribute, value)
+                }
+                None => remove_attribute(&SYS, slot, name, PathFlags::NO_FOLLOW, attribute),
+            }
+            .map_err(io_error)
+        };
+        #[cfg(not(target_os = "radix"))]
+        let set = {
+            let path = crate::c_path(&self.path_of(&name))?;
+            let attribute = crate::c_string(attribute.as_bytes())?;
+            // SAFETY: the path and the name are C strings, and the value's
+            // bytes come with their length; the calls only read them.
+            checked(unsafe {
+                match value {
+                    Some(value) => crate::fs::lsetxattr(
+                        path.as_ptr(),
+                        attribute.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                    ),
+                    None => crate::fs::lremovexattr(path.as_ptr(), attribute.as_ptr()),
+                }
+            })
+            .map(|_| ())
+        };
+        if value.is_some() { set } else { set.or_else(crate::fs::there_was_none) }
+    }
+
+    /// A path to `name` beneath it, for a call of the build machine's that
+    /// has no form beneath a descriptor.
+    #[cfg(not(target_os = "radix"))]
+    fn path_of(&self, name: &CStr) -> std::path::PathBuf {
+        let folder = format!("/proc/self/fd/{}", self.0.as_raw_fd());
+        std::path::Path::new(&folder).join(OsStr::from_bytes(name.to_bytes()))
+    }
+
+    /// Sets the access and modification times of `name` beneath it, itself
+    /// and not what a link leads to (utimensat(2)).
+    ///
+    /// # Errors
+    ///
+    /// EPERM or EACCES when this process may not set them.
+    pub fn set_times_at(
+        &self,
+        name: impl AsRef<OsStr>,
+        access: Time,
+        modification: Time,
+    ) -> io::Result<()> {
+        let name = c_name(name)?;
+        let times = [access.timespec(), modification.timespec()];
+        let flags = libc::AT_SYMLINK_NOFOLLOW;
+        // SAFETY: the name is a C string, and `times` the array of two the
+        // call reads.
+        checked(unsafe {
+            libc::utimensat(self.0.as_raw_fd(), name.as_ptr(), times.as_ptr(), flags)
+        })?;
+        Ok(())
+    }
+
     /// Removes the file or link `name`.
     ///
     /// # Errors
@@ -462,6 +607,40 @@ impl Dir {
     pub fn sync(&self) -> io::Result<()> {
         std::fs::File::from(self.0.try_clone()?).sync_all()
     }
+
+    /// Has everything its filesystem holds in memory on the disk, the
+    /// files of other programs too (syncfs(2)).
+    ///
+    /// # Errors
+    ///
+    /// EIO when the disk does not take it.
+    pub fn sync_filesystem(&self) -> io::Result<()> {
+        #[cfg(target_os = "radix")]
+        {
+            use crate::kernel::{SYS, io_error, slot_of};
+            radix_abi::directory::sync(&SYS, slot_of(&self.0)).map_err(io_error)
+        }
+        #[cfg(not(target_os = "radix"))]
+        {
+            // SAFETY: syncfs takes a descriptor held here.
+            checked(unsafe { libc::syncfs(self.0.as_raw_fd()) })?;
+            Ok(())
+        }
+    }
+
+    /// What its filesystem has: its sizes and room, as fstatvfs(3) gives
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// None in practice for an open folder.
+    pub fn statvfs(&self) -> io::Result<libc::statvfs> {
+        // SAFETY: all zeros is a valid statvfs, which is numbers alone.
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the call fills the statvfs it is given.
+        checked(unsafe { libc::fstatvfs(self.0.as_raw_fd(), &raw mut stats) })?;
+        Ok(stats)
+    }
 }
 
 impl AsFd for Dir {
@@ -517,6 +696,10 @@ impl Names {
     ///
     /// EIO when the disk does not give the folder to its end.
     pub fn read(&mut self) -> io::Result<Option<OsString>> {
+        Ok(self.read_typed()?.map(|(name, _)| name))
+    }
+
+    fn read_typed(&mut self) -> io::Result<Option<(OsString, Option<libc::mode_t>)>> {
         loop {
             // SAFETY: __errno_location gives this thread's errno, which alone
             // tells an error from the end: readdir leaves it as it is there.
@@ -524,7 +707,7 @@ impl Names {
             // SAFETY: `dir` is open until `drop`; an entry readdir gives
             // lives until the next call on the stream, and its name is a
             // C string in it, copied out before the next.
-            let name = unsafe {
+            let (name, kind) = unsafe {
                 let entry = libc::readdir(self.dir);
                 if entry.is_null() {
                     return match io::Error::last_os_error() {
@@ -532,10 +715,21 @@ impl Names {
                         e => Err(e),
                     };
                 }
-                CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes().to_vec()
+                let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes().to_vec();
+                (name, (*entry).d_type)
             };
             if name != b"." && name != b".." {
-                return Ok(Some(OsString::from_vec(name)));
+                let kind = match kind {
+                    libc::DT_REG => Some(libc::S_IFREG),
+                    libc::DT_DIR => Some(libc::S_IFDIR),
+                    libc::DT_LNK => Some(libc::S_IFLNK),
+                    libc::DT_FIFO => Some(libc::S_IFIFO),
+                    libc::DT_SOCK => Some(libc::S_IFSOCK),
+                    libc::DT_CHR => Some(libc::S_IFCHR),
+                    libc::DT_BLK => Some(libc::S_IFBLK),
+                    _ => None,
+                };
+                return Ok(Some((OsString::from_vec(name), kind)));
             }
         }
     }
@@ -560,7 +754,7 @@ impl Drop for Names {
 mod tests {
     use std::io::Write;
 
-    use super::{Dir, c_name, same, stat};
+    use super::{Dir, Time, c_name, same, stat};
 
     fn scratch(name: &str) -> (std::path::PathBuf, Dir) {
         let path = std::env::temp_dir().join(format!("sysapi-dir-{}-{name}", std::process::id()));
@@ -633,6 +827,55 @@ mod tests {
         dir.move_new("first", &inner, "here").unwrap();
         assert_eq!(inner.read("here", 16).unwrap().0, b"first");
         assert!(dir.stat_at("first").unwrap().is_none());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn rights_and_attributes_are_set_by_name_and_never_through_a_link() {
+        let (path, dir) = scratch("rights");
+        let file = dir.create_new("file", 0o400).unwrap();
+        dir.symlink("file", "link").unwrap();
+        dir.set_mode_at("file", 0o640).unwrap();
+        assert_eq!(dir.stat_at("file").unwrap().unwrap().st_mode & 0o777, 0o640);
+        assert!(dir.set_mode_at("link", 0o777).is_err(), "a link has no permissions");
+        assert_eq!(stat(&file).unwrap().st_mode & 0o777, 0o640, "what it leads to is as it was");
+        match dir.set_xattr_at("file", "user.note", Some(b"held")) {
+            // The build machine's folder for temporary files may keep none.
+            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => {}
+            set => {
+                set.unwrap();
+                assert_eq!(dir.xattr_at("file", "user.note").unwrap(), b"held");
+                assert_eq!(crate::fs::xattr_of(&file, "user.note").unwrap(), b"held");
+                assert!(dir.xattr_at("link", "user.note").is_err(), "the link has none");
+                dir.set_xattr_at("file", "user.note", None).unwrap();
+                dir.set_xattr_at("file", "user.note", None).unwrap();
+                crate::fs::set_xattr_of(&file, "user.note", Some(b"new")).unwrap();
+                assert_eq!(dir.xattr_at("file", "user.note").unwrap(), b"new");
+                crate::fs::set_xattr_of(&file, "user.note", None).unwrap();
+                crate::fs::set_xattr_of(&file, "user.note", None).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn times_are_set_by_name_and_a_filesystem_is_written_out() {
+        let (path, dir) = scratch("times");
+        drop(dir.create_new("file", 0o600).unwrap());
+        dir.make("inner", 0o700).unwrap();
+        dir.symlink("nowhere", "link").unwrap();
+        let then = Time::At { seconds: 1_000_000_000, nanoseconds: 500 };
+        for name in ["file", "inner", "link"] {
+            dir.set_times_at(name, Time::Keep, then).unwrap();
+            let st = dir.stat_at(name).unwrap().unwrap();
+            assert_eq!((st.st_mtime, st.st_mtime_nsec), (1_000_000_000, 500), "{name}");
+        }
+        let file = dir.open_at("file", false).unwrap();
+        let earlier = Time::At { seconds: 900_000_000, nanoseconds: 0 };
+        crate::fs::set_times_of(&file, Time::Keep, earlier).unwrap();
+        assert_eq!(stat(&file).unwrap().st_mtime, 900_000_000);
+        dir.sync_filesystem().unwrap();
+        assert!(dir.statvfs().unwrap().f_blocks > 0);
         std::fs::remove_dir_all(&path).unwrap();
     }
 

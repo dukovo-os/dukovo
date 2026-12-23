@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Jobs by chance, a hundred thousand of them, each with something that
+//! goes wrong at a call by chance.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::*;
+
+/// The content of every file, wherever it is.
+fn contents(tree: &BTreeMap<String, What>) -> BTreeSet<Vec<u8>> {
+    let files = tree.iter().filter(|(path, _)| !path.ends_with(".trashinfo"));
+    files
+        .filter_map(|(_, what)| match what {
+            What::File(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const NAMES: [&str; 6] = ["a", "A", "b.txt", "c", "d:e", "f.tar.gz"];
+
+/// Puts files by chance into the folder at `path`.
+fn grow(computer: &mut Computer, rng: &mut Rng, path: &str, depth: usize, count: &mut u32) {
+    for _ in 0..rng.below(4) {
+        let path = file_work::join(path, *rng.of(&NAMES));
+        let there = computer.look(&path).is_some();
+        if there || path.starts_with(STICK) && path.contains(':') {
+            continue;
+        }
+        *count += 1;
+        match rng.below(8) {
+            0..3 if depth < 2 => {
+                computer.put(&path, folder());
+                grow(computer, rng, &path, depth + 1, count);
+            }
+            3 if !path.starts_with(STICK) => {
+                computer.put(&path, What::Link(format!("to {count}")));
+            }
+            _ => {
+                // Some hold nothing but zeros here and there, and a few the
+                // same as another.
+                let number = if rng.one_in(6) { 1 } else { *count };
+                let mut text = format!("{number}#").into_bytes();
+                let len = if rng.one_in(3) { rng.below(60) } else { rng.below(12) };
+                if number != 1 {
+                    text.extend((0..len).map(|at| if at / 7 % 2 == 0 { 0 } else { b'x' }));
+                }
+                computer.put(&path, What::File(text));
+            }
+        }
+    }
+}
+
+/// How many jobs of each kind are run.
+const COUNT: u64 = 25_000;
+
+struct Case {
+    computer: Computer,
+    plan: Plan,
+    items: Vec<Item>,
+    choice: Choice,
+}
+
+fn case(seed: u64) -> Case {
+    let mut rng = Rng::new(seed ^ 0xa71a5);
+    let mut computer = computer(seed);
+    let places = [HOME, HOME, STICK, DISK, NAS, SHARED];
+    let (from, to) = (*rng.of(&places), *rng.of(&places));
+    let (from, to) = (format!("{from}/from"), format!("{to}/to"));
+    computer.put(&from, folder());
+    computer.put(&to, folder());
+    let mut count = 1;
+    while computer.tree().keys().all(|path| !path.starts_with(&format!("{from}/"))) {
+        grow(&mut computer, &mut rng, &from, 0, &mut count);
+    }
+    if rng.one_in(2) {
+        grow(&mut computer, &mut rng, &to, 0, &mut count);
+    }
+    let names: Vec<String> = match computer.what(&from) {
+        Some(What::Folder(names)) => names.keys().cloned().collect(),
+        _ => unreachable!("a folder"),
+    };
+    let act = rng.of(&[Act::Copy, Act::Move]).clone();
+    let items = names.iter().map(|name| {
+        let to = file_work::join(&to, name);
+        Item { free: rng.one_in(6), ..Item::going(file_work::join(&from, name), to) }
+    });
+    let items = items.collect();
+    let choices = [Choice::Replace, Choice::KeepBoth, Choice::LeaveOut, Choice::ReplaceOlder];
+    let choice = *rng.of(&choices);
+    Case { computer, plan: plan(act), items, choice }
+}
+
+/// Whether the person was told that what a file replaces is gone for good,
+/// and chose it.
+fn may_lose(said: &[Report], choice: Choice) -> bool {
+    let replaces = matches!(choice, Choice::Replace | Choice::ReplaceOlder);
+    replaces
+        && said.iter().any(|report| match report {
+            Report::Clashes { rows, .. } => rows.iter().any(|row| !row.trash),
+            _ => false,
+        })
+}
+
+fn check_whole(seed: u64, before: &BTreeMap<String, What>, after: &Computer, what: &str) {
+    let known = contents(before);
+    for (path, what_now) in after.everything() {
+        let What::File(text) = what_now else { continue };
+        if path.ends_with(".trashinfo") {
+            continue;
+        }
+        let part = path.split('/').any(file_work::names::is_part);
+        assert!(part || known.contains(&text), "{seed}: {what}: {path} is not whole");
+    }
+}
+
+fn check_kept(seed: u64, before: &BTreeMap<String, What>, after: &Computer, what: &str) {
+    let now = contents(&after.everything());
+    for text in contents(before) {
+        let text_is = String::from_utf8_lossy(&text).into_owned();
+        assert!(now.contains(&text), "{seed}: {what}: lost {text_is:?}");
+    }
+}
+
+fn check_same(seed: u64, now: &BTreeMap<String, What>, then: &BTreeMap<String, What>, what: &str) {
+    let differ = |one: &BTreeMap<String, What>, other: &BTreeMap<String, What>| {
+        let only = one.iter().filter(|(path, what)| other.get(*path) != Some(what));
+        only.map(|(path, _)| path.clone()).collect::<Vec<_>>()
+    };
+    let (more, less) = (differ(now, then), differ(then, now));
+    assert!(more.is_empty() && less.is_empty(), "{seed}: {what}: {more:?} for {less:?}");
+}
+
+/// Runs a case with `trouble`, and checks what has to be true of any.
+fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) -> u64 {
+    let mut case = case(seed);
+    case.computer.trouble = trouble;
+    let model = Model::new(case.computer);
+    let all = model.now().everything();
+    let tree = model.now().tree();
+    let mut starter = Starter::new(&model, case.choice);
+    starter.says = says;
+    Job::new(&model, &mut starter, &case.plan).run(&case.items, Vec::new());
+    let came = Came::of(starter.said);
+    let lossy = may_lose(&came.said, case.choice);
+    let calls = model.now().calls;
+    check_whole(seed, &all, &model.now(), "after");
+    if !lossy {
+        check_kept(seed, &all, &model.now(), "after");
+    }
+    for path in model.now().everything().keys() {
+        let name = path.rsplit('/').next().unwrap();
+        assert!(!file_work::names::is_part(name), "{seed}: {path} is left");
+    }
+    if let Some(cut) = model.cut.lock().unwrap().take() {
+        check_whole(seed, &all, &cut, "power cut");
+        if !lossy {
+            check_kept(seed, &all, &cut, "power cut");
+        }
+    }
+    if lossy {
+        return calls;
+    }
+    let done = model.now().tree();
+    if case.items[0].to.as_deref().is_some_and(|to| to.starts_with(NAS)) {
+        // What a job made where there is no Trash stays.
+        let back = undo(&model, came.steps);
+        let stays = |why| back.left.iter().any(|left| left.why == why);
+        let other = |left: &Left| !matches!(left.why, Why::NoTrash | Why::Changed);
+        assert!(!back.left.iter().any(other), "{seed}: {:?}", back.left);
+        assert!(stays(Why::NoTrash) || !stays(Why::Changed), "{seed}: {:?}", back.left);
+        check_kept(seed, &all, &model.now(), "undo");
+        return calls;
+    }
+    let back = undo(&model, came.steps);
+    assert_eq!(back.left, [], "{seed}: undo leaves nothing");
+    let undone = model.now().tree();
+    check_same(seed, &undone, &tree, "undo");
+    let again = undo(&model, back.steps);
+    assert_eq!(again.left, [], "{seed}: redo leaves nothing");
+    check_same(seed, &model.now().tree(), &done, "redo");
+    calls
+}
+
+/// Runs `one` for so many seeds, on every processor.
+fn many(seeds: u64, one: impl Fn(u64) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from) as u64;
+    std::thread::scope(|scope| {
+        for first in 0..threads {
+            let one = &one;
+            scope.spawn(move || {
+                for seed in (first..seeds).step_by(threads as usize) {
+                    let ran = catch_unwind(AssertUnwindSafe(|| one(seed)));
+                    assert!(ran.is_ok(), "the job of seed {seed}");
+                }
+            });
+        }
+    });
+}
+
+/// A call by chance in the job of `seed`.
+fn some_call(seed: u64) -> (u64, Rng) {
+    let mut rng = Rng::new(seed.wrapping_add(77));
+    let calls = check(seed, None, None);
+    (1 + rng.next() % calls, rng)
+}
+
+#[test]
+fn any_job_can_be_undone_and_done_again() {
+    many(COUNT, |seed| {
+        check(seed, None, None);
+    });
+}
+
+#[test]
+fn no_error_loses_a_file() {
+    many(COUNT, |seed| {
+        let (at, mut rng) = some_call(seed);
+        let error = *rng.of(&[libc::EIO, libc::ENOSPC, libc::EACCES, libc::EROFS]);
+        check(seed, Some((at, Trouble::Fails(error))), None);
+    });
+}
+
+#[test]
+fn no_power_cut_loses_a_file() {
+    many(COUNT, |seed| {
+        let (at, _) = some_call(seed);
+        check(seed, Some((at, Trouble::Cut)), None);
+    });
+}
+
+#[test]
+fn a_job_that_is_stopped_keeps_what_is_whole() {
+    many(COUNT, |seed| {
+        let (at, mut rng) = some_call(seed);
+        let word = if rng.one_in(4) { Word::Pause } else { Word::Stop };
+        check(seed, None, Some((at, word)));
+    });
+}
+
+/// Deletes what [`case`] would copy.
+fn check_delete(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) -> u64 {
+    let mut case = case(seed);
+    case.computer.trouble = trouble;
+    let model = Model::new(case.computer);
+    let before = model.now().tree();
+    let items: Vec<Item> = case.items.iter().map(|item| Item::new(&*item.path)).collect();
+    let is_item = |path: &str| items.iter().any(|item| file_work::is_in(path, &item.path));
+    // What stays is what it was, and nothing else is gone.
+    let check = |after: &BTreeMap<String, What>, when: &str| {
+        for (path, what) in after {
+            assert_eq!(before.get(path), Some(what), "{seed}: {when}: {path}");
+        }
+        for path in before.keys().filter(|path| !after.contains_key(*path)) {
+            assert!(is_item(path), "{seed}: {when}: {path} is gone");
+        }
+    };
+    let mut starter = Starter::new(&model, Choice::LeaveOut);
+    starter.says = says;
+    Job::new(&model, &mut starter, &plan(Act::Delete)).run(&items, Vec::new());
+    let came = Came::of(starter.said);
+    let after = model.now().tree();
+    check(&after, "after");
+    if came.ended.how == How::Done {
+        // Each file that stays has a row, or a folder it is in has one that
+        // could not be read; a folder holds something that has one.
+        for path in after.keys().filter(|path| is_item(path)) {
+            let is_why = |left: &Left| {
+                file_work::is_in(&left.path, path) || file_work::is_in(path, &left.path)
+            };
+            assert!(
+                came.left.iter().any(is_why),
+                "{seed}: {path} stays, and nothing says why: {:?}",
+                came.left
+            );
+        }
+    }
+    if let Some(cut) = model.cut.lock().unwrap().take() {
+        check(&cut.tree(), "power cut");
+    }
+    let calls = model.now().calls;
+    calls
+}
+
+#[test]
+fn a_delete_takes_what_it_was_given_and_says_what_stays() {
+    many(COUNT, |seed| {
+        let calls = check_delete(seed, None, None);
+        let mut rng = Rng::new(seed.wrapping_add(77));
+        let at = 1 + rng.next() % calls;
+        let error = *rng.of(&[libc::EIO, libc::ENOSPC, libc::EACCES, libc::EROFS]);
+        match rng.below(4) {
+            0 => check_delete(seed, None, Some((at, Word::Stop))),
+            1 => check_delete(seed, Some((at, Trouble::Cut)), None),
+            _ => check_delete(seed, Some((at, Trouble::Fails(error))), None),
+        };
+    });
+}
+
+#[test]
+#[ignore = "one job with all it says, by its seed"]
+fn one_job() {
+    let seed = std::env::var("SEED").unwrap().parse().unwrap();
+    let mut case = case(seed);
+    eprintln!("{:?} {:?} {:#?}", case.plan.act, case.choice, case.items);
+    let mut says = None;
+    let with = std::env::var("WITH").unwrap_or_default();
+    let (at, mut rng) = if with.is_empty() { (0, Rng::new(1)) } else { some_call(seed) };
+    match with.as_str() {
+        "error" => {
+            let error = *rng.of(&[libc::EIO, libc::ENOSPC, libc::EACCES, libc::EROFS]);
+            eprintln!("error {error} at {at}");
+            case.computer.trouble = Some((at, Trouble::Fails(error)));
+        }
+        "stop" => says = Some((at, Word::Stop)),
+        _ => {}
+    }
+    let model = Model::new(case.computer);
+    let show = |what: &str| {
+        eprintln!("--- {what}");
+        for (path, what) in model.now().everything() {
+            eprintln!(
+                "  {path} {}",
+                match what {
+                    What::File(text) => String::from_utf8_lossy(&text).replace('\0', "0"),
+                    What::Folder(_) => "/".into(),
+                    What::Link(to) => to,
+                    What::Special => "?".into(),
+                }
+            );
+        }
+    };
+    show("before");
+    let mut starter = Starter::new(&model, case.choice);
+    starter.says = says;
+    Job::new(&model, &mut starter, &case.plan).run(&case.items, Vec::new());
+    let came = Came::of(starter.said);
+    eprintln!("{came:#?}");
+    show("after");
+    let back = undo(&model, came.steps);
+    eprintln!("{back:#?}");
+    show("undone");
+    let again = undo(&model, back.steps);
+    eprintln!("{again:#?}");
+    show("again");
+}

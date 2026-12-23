@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Names that were taken. The job goes on with everything else, and asks
+//! about all of them at once when nothing else is left to do.
+
+use std::collections::HashMap;
+
+use file_work::lines::grouped;
+use file_work::names::Names;
+use file_work::plan::{Act, Item, Word};
+use file_work::said::{Answer, Choice, Clash, Report, Side, Why};
+use file_work::{join, split};
+
+use super::copy::To;
+use super::{At, Done, Halt, Job, Next};
+use crate::files::{Facts, Files, Kind};
+use crate::talk::Talk;
+
+/// What happens to what has a name that something else is to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Over {
+    /// It stays, whatever comes.
+    Nothing,
+    /// It goes to the Trash.
+    Trash,
+    /// It is deleted for good: the person said so of a place without a
+    /// Trash.
+    ForGood,
+}
+
+/// A file that met another with its name.
+#[derive(Clone, Debug)]
+pub(super) struct Met {
+    from: String,
+    to: String,
+    facts: Facts,
+    there: Facts,
+    covered: bool,
+    /// Whether the person was told that what is there goes to the Trash.
+    trash: bool,
+    /// What the person said to do.
+    pub(super) choice: Option<Chosen>,
+    /// Whether the item it is of is finished but for this.
+    pub(super) kept: bool,
+}
+
+/// What the person said to do with one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Chosen {
+    choice: Choice,
+    /// Whether it is left out all the same if both hold the same.
+    unless_same: bool,
+}
+
+impl Met {
+    fn side(path: &str, facts: &Facts) -> Side {
+        Side {
+            path: path.to_owned(),
+            folder: facts.kind == Kind::Folder,
+            size: if facts.kind == Kind::Folder { 0 } else { facts.seen.size },
+            modified: facts.seen.modified,
+        }
+    }
+}
+
+impl<F: Files, T: Talk> Job<'_, F, T> {
+    /// Notes that the file at `from` found `there` where it goes.
+    pub(super) fn clash(
+        &mut self,
+        (from, name, facts): (&At<F>, &str, &Facts),
+        (into, to, there): (&At<F>, &To, &Facts),
+    ) {
+        let (from, goal) = (from.path_of(name), into.path_of(&to.name));
+        // Nothing is asked where the person can only choose another name.
+        if self.undoing() || matches!(self.plan.act, Act::Link | Act::MakeFolder | Act::MakeFile) {
+            self.leave(&from, Some(&goal), Why::Taken);
+            return;
+        }
+        if self.quick {
+            self.rest.push(Item::going(from, goal));
+            return;
+        }
+        self.clashed += 1;
+        // Met before a drive went, and what to do is known.
+        let known = |met: &Met| met.from == from && met.to == goal;
+        if self.again && !self.resolving && self.clashes.iter().any(known) {
+            return;
+        }
+        let (facts, there, covered) = (*facts, *there, to.covered);
+        let met =
+            Met { from, to: goal, facts, there, covered, trash: false, choice: None, kept: false };
+        self.clashes.push(met);
+    }
+
+    /// Asks about the names that were taken, and does what the person says,
+    /// until none is left.
+    pub(super) fn resolve(&mut self) -> Done<()> {
+        while !self.clashes.is_empty() {
+            if self.clashes.iter().any(|met| met.choice.is_none()) {
+                self.ask()?;
+            }
+            self.resolving = true;
+            let known = self.clashes.len();
+            for at in 0..known {
+                let met = self.clashes[at].clone();
+                self.settle_one(&met)?;
+            }
+            self.settle()?;
+            // They are off the list once no drive can take that back. What
+            // was in the way again is behind them.
+            self.save()?;
+            self.clashes.drain(..known);
+            self.resolving = false;
+        }
+        self.take_later()?;
+        self.empty_hollow()
+    }
+
+    /// Says the rows nothing was said about yet, and waits for the answer.
+    fn ask(&mut self) -> Done<()> {
+        let open = |met: &&Met| met.choice.is_none();
+        let mut met: Vec<Met> = self.clashes.iter().filter(open).cloned().collect();
+        let mut rows = Vec::with_capacity(met.len());
+        for (id, met) in met.iter_mut().enumerate() {
+            let (mut trash, mut there) = (false, met.to.clone());
+            if let Some((folder, name)) = split(&met.to)
+                && let Ok(into) = self.place(folder)
+            {
+                trash = self.bin_for(&into)?.is_some();
+                there = into.path_of(&self.known_name(&into, name));
+            }
+            met.trash = trash;
+            let (from, to) = (Met::side(&met.from, &met.facts), Met::side(&there, &met.there));
+            rows.push(Clash { id: id as u32, from, to, trash });
+        }
+        let mut groups = grouped(rows, Clash::size).into_iter().peekable();
+        while let Some(rows) = groups.next() {
+            let more = groups.peek().is_some();
+            self.talk.say(Report::Clashes { rows, more });
+        }
+        let answer = self.wait_for_answer()?;
+        self.pace.rested();
+        let rows: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
+        let open = self.clashes.iter_mut().filter(|met| met.choice.is_none());
+        for ((id, met), told) in open.enumerate().zip(met) {
+            met.trash = told.trash;
+            let single = rows.get(&(id as u32)).copied();
+            let unless_same = answer.leave_same && single.is_none();
+            let choice = single.unwrap_or(answer.others);
+            met.choice = Some(Chosen { choice, unless_same });
+        }
+        Ok(())
+    }
+
+    fn wait_for_answer(&mut self) -> Done<Answer> {
+        loop {
+            match self.talk.hear(None) {
+                Some(Word::Answer(answer)) => return Ok(answer),
+                Some(Word::Stop) => return Err(Halt::Stopped),
+                _ => {}
+            }
+        }
+    }
+
+    fn settle_one(&mut self, met: &Met) -> Done<()> {
+        self.listen()?;
+        let Some((from, name, facts)) = self.source(&Item::going(&*met.from, &*met.to))? else {
+            return Ok(());
+        };
+        let Some((goal, new)) = split(&met.to) else { return Ok(()) };
+        let Some(into) = self.opened(goal, &met.from, Some(&met.to))? else { return Ok(()) };
+        let mut to = To { covered: met.covered, ..To::new(new) };
+        let there = self.tried(&met.from, Some(&met.to), |files| files.facts(&into.folder, new))?;
+        let Some(there) = there else { return Ok(()) };
+        // What it made there itself before a drive went is found when it
+        // gets there.
+        if let Some(there) = there.filter(|_| !self.is_own(&met.to, &met.from)) {
+            // The person saw one certain file: another that came since is
+            // not what they meant.
+            if self.is_ours(&into, new) {
+                to.free = true;
+            } else if !self.is_the_one(&met.there.seen, &there.seen) {
+                self.clash((&from, &name, &facts), (&into, &to, &there));
+                return Ok(());
+            }
+            let Some(Chosen { mut choice, unless_same }) = met.choice else { return Ok(()) };
+            if unless_same && self.holds_same((&from, &name, &facts), (&into, new, &there))? {
+                choice = Choice::LeaveOut;
+            }
+            let is_older = there.seen.modified < facts.seen.modified;
+            match choice {
+                _ if to.free => {}
+                Choice::KeepBoth => to.free = true,
+                Choice::LeaveOut => return self.stays_out(),
+                Choice::ReplaceOlder if !is_older => return self.stays_out(),
+                Choice::Replace | Choice::ReplaceOlder => {
+                    // For good only if that is what the person was told.
+                    let bin = met.trash || self.bin_for(&into)?.is_some();
+                    to.over = if bin { Over::Trash } else { Over::ForGood };
+                }
+            }
+        }
+        match self.plan.act {
+            Act::Copy => self.copy(&from, &name, facts, &into, to),
+            _ => self.move_to(&from, &name, facts, &into, to),
+        }
+    }
+
+    fn stays_out(&mut self) -> Done<()> {
+        self.open.stayed += 1;
+        self.count();
+        Ok(())
+    }
+
+    /// Takes away what has the name `name` in `into`, for something else to
+    /// have it. Gives what is needed to put it back, if it can be.
+    pub(super) fn put_away(
+        &mut self,
+        into: &At<F>,
+        name: &str,
+        over: Over,
+    ) -> Done<Result<Option<PutAway>, Why>> {
+        let path = join(&into.path, name);
+        let there = loop {
+            match self.files.facts(&into.folder, name) {
+                Ok(there) => break there,
+                Err(e) => {
+                    if self.failed(&path, None, &e)? == Next::LeftOut {
+                        return Ok(Ok(None));
+                    }
+                }
+            }
+        };
+        let Some(there) = there else { return Ok(Ok(None)) };
+        if over == Over::ForGood {
+            let (left, done) = (self.open.left.len(), self.pace.done);
+            self.delete(into, name, &there, 0)?;
+            self.pace.done = done;
+            // What could not be deleted has its own row, and still stands
+            // in the way.
+            return Ok(match self.open.left.get(left) {
+                Some(row) => Err(row.why.clone()),
+                None => Ok(None),
+            });
+        }
+        let steps = self.steps.steps.len();
+        let known = self.known_name(into, name);
+        match self.throw_away(into, &known, &there)? {
+            // Some of it is there still, and has rows of its own.
+            Ok(_) if matches!(self.files.facts(&into.folder, &known), Ok(Some(_))) => {
+                Ok(Err(Why::Taken))
+            }
+            Ok(at) => {
+                let given = self.given.remove(&self.hash(&path));
+                Ok(Ok(Some(PutAway { at, name: known, steps, given })))
+            }
+            Err(why) => Ok(Err(why)),
+        }
+    }
+
+    /// The name that what is found as `name` in `into` really has: to FAT
+    /// and its like `A` and `a` are one.
+    pub(super) fn known_name(&mut self, into: &At<F>, name: &str) -> String {
+        if self.drive(into).names == Names::Windows {
+            let names = self.files.names(&into.folder).unwrap_or_default();
+            let like = name.to_lowercase();
+            if !names.iter().any(|known| known == name)
+                && let Some(known) = names.into_iter().find(|known| known.to_lowercase() == like)
+            {
+                return known;
+            }
+        }
+        name.to_owned()
+    }
+
+    /// Puts back what [`Job::put_away`] took, since nothing came of what was
+    /// to have the name.
+    pub(super) fn put_back_again(&mut self, into: &At<F>, name: &str, put_away: &PutAway) {
+        let Some((files, thrown)) = split(&put_away.at) else { return };
+        let Ok(bin) = self.place(files) else { return };
+        let back = self.files.rename(&bin.folder, thrown, &into.folder, &put_away.name);
+        if back.is_ok() {
+            self.forget_thrown(&put_away.at);
+            self.steps.truncate(put_away.steps);
+            if let Some(from) = put_away.given {
+                self.given.insert(self.hash(&into.path_of(name)), from);
+            }
+        }
+    }
+}
+
+/// What was put in the Trash to make way.
+pub(super) struct PutAway {
+    /// Its path there.
+    at: String,
+    /// The name it had.
+    name: String,
+    /// How many steps there were before.
+    steps: usize,
+    /// Where this job had it from, if it made it.
+    given: Option<u64>,
+}

@@ -1,0 +1,254 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The calls a job makes on files, as a trait: [`System`](crate::system::System)
+//! makes them on the computer's files, and the tests on a model that can
+//! fail at any of them.
+//!
+//! Everything is reached from a folder that is held open, by one name at a
+//! time and never through a link, so a folder that is moved away or
+//! replaced by a link while a job runs leads the job nowhere else.
+
+use std::io;
+
+use file_work::names::Names;
+use file_work::plan::{Moment, Seen};
+use file_work::said::NotKept;
+
+/// What a name stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A folder.
+    Folder,
+    /// A symbolic link.
+    Link,
+    /// A socket, a pipe or a device.
+    Special,
+}
+
+/// What a file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Facts {
+    /// Which file it is and as it was then.
+    pub seen: Seen,
+    /// What kind.
+    pub kind: Kind,
+    /// How many names it has.
+    pub links: u64,
+    /// How many bytes the drive holds for it: fewer than its size where it
+    /// has holes.
+    pub held: u64,
+    /// Its permissions, all twelve bits.
+    pub mode: u32,
+    /// Its owner and group.
+    pub owner: (u32, u32),
+    /// When it was read last.
+    pub accessed: Moment,
+}
+
+impl Facts {
+    /// The number of the filesystem it is on and its own there.
+    #[must_use]
+    pub fn id(&self) -> (u64, u64) {
+        (self.seen.dev, self.seen.ino)
+    }
+}
+
+/// What a job has to know of the drive a folder is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drive {
+    /// What it is, so that two folders on one drive are known to be: a disk
+    /// or partition, or the folder of another computer. One Btrfs has
+    /// several filesystem numbers, a subvolume each.
+    pub source: String,
+    /// The folder it is attached at.
+    pub top: String,
+    /// Whether files on it can share their data until one is changed.
+    pub clones: bool,
+    /// Whether it can be taken out.
+    pub removable: bool,
+    /// Whether another computer or a program has it.
+    pub remote: bool,
+    /// Whether it is a disk that turns.
+    pub spins: bool,
+    /// Which names it takes.
+    pub names: Names,
+    /// The size of the largest file it holds, if it has a limit of its own.
+    pub file_max: Option<u64>,
+}
+
+impl Drive {
+    /// Whether what was written to it may be gone in the next moment, so
+    /// that a file gets its name only once it is written out.
+    #[must_use]
+    pub fn is_fleeting(&self) -> bool {
+        self.removable || self.remote
+    }
+}
+
+/// How a copy is to be, beside its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dress {
+    /// Its permissions: the nine bits.
+    pub mode: u32,
+    /// Its owner and group, for a job that runs as root.
+    pub owner: Option<(u32, u32)>,
+    /// When it was read last.
+    pub accessed: Moment,
+    /// When it was changed last.
+    pub modified: Moment,
+}
+
+/// The access lists of a file or folder, as its attributes hold them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lists {
+    /// Who may use it.
+    pub access: Option<Vec<u8>>,
+    /// Who may use what is made in it.
+    pub inherited: Option<Vec<u8>>,
+}
+
+/// Whom a file belongs to and who may use it from now on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewRights {
+    /// Its owner, if another one.
+    pub owner: Option<u32>,
+    /// Its group, if another one.
+    pub group: Option<u32>,
+    /// Its permissions, all twelve bits.
+    pub mode: u32,
+    /// Its access lists: a list that is none is taken away.
+    pub lists: Lists,
+}
+
+/// A file or folder that is held open.
+pub enum Held<'a, F: Files + ?Sized> {
+    /// A file: to change it, one that was opened to be written.
+    File(&'a F::File),
+    /// A folder.
+    Folder(&'a F::Folder),
+}
+
+impl<F: Files + ?Sized> Clone for Held<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: Files + ?Sized> Copy for Held<'_, F> {}
+
+/// The calls.
+///
+/// Each fails with what the system says, by its error's number.
+#[allow(clippy::missing_errors_doc)]
+pub trait Files: Sync {
+    /// A folder that is held open.
+    type Folder: Send + Sync;
+    /// A file that is held open.
+    type File: Send;
+
+    /// The folder at the top, `/`.
+    fn top(&self) -> io::Result<Self::Folder>;
+    /// The folder `name` in `folder`.
+    fn enter(&self, folder: &Self::Folder, name: &str) -> io::Result<Self::Folder>;
+    /// What is in `folder`. Names that are no text are left out, as in
+    /// every list of the system.
+    fn names(&self, folder: &Self::Folder) -> io::Result<Vec<String>>;
+    /// What [`Files::names`] gives, each with its kind where the drive's own
+    /// list says it, which saves a call for each.
+    fn kinds(&self, folder: &Self::Folder) -> io::Result<Vec<(String, Option<Kind>)>>;
+    /// What `name` in `folder` is; none when there is no such name.
+    fn facts(&self, folder: &Self::Folder, name: &str) -> io::Result<Option<Facts>>;
+    /// What is held open.
+    fn facts_of(&self, held: Held<'_, Self>) -> io::Result<Facts>;
+    /// The drive that the folder at `path` is on.
+    fn drive(&self, path: &str) -> Drive;
+    /// How many bytes the drive of `folder` has free; none when it does not
+    /// say.
+    fn room(&self, folder: &Self::Folder) -> Option<u64>;
+    /// Has everything the drive of `folder` was given written out.
+    fn write_out(&self, folder: &Self::Folder) -> io::Result<()>;
+
+    /// Makes a folder with the permissions `mode`, less what the person has
+    /// new files never allow (the umask) or as the access list for new files
+    /// in `folder` says.
+    fn make_folder(&self, folder: &Self::Folder, name: &str, mode: u32) -> io::Result<()>;
+    /// Makes a link that leads to `target`.
+    fn make_link(&self, folder: &Self::Folder, name: &str, target: &str) -> io::Result<()>;
+    /// Where the link `name` leads.
+    fn target(&self, folder: &Self::Folder, name: &str) -> io::Result<String>;
+    /// Gives a file a second name.
+    fn add_name(
+        &self,
+        folder: &Self::Folder,
+        name: &str,
+        to: &Self::Folder,
+        new: &str,
+    ) -> io::Result<()>;
+    /// Renames a file or folder, never over another one.
+    fn rename(
+        &self,
+        folder: &Self::Folder,
+        name: &str,
+        to: &Self::Folder,
+        new: &str,
+    ) -> io::Result<()>;
+    /// Removes a file or link.
+    fn remove(&self, folder: &Self::Folder, name: &str) -> io::Result<()>;
+    /// Removes an empty folder.
+    fn remove_folder(&self, folder: &Self::Folder, name: &str) -> io::Result<()>;
+
+    /// Opens a file to read it.
+    fn open(&self, folder: &Self::Folder, name: &str) -> io::Result<Self::File>;
+    /// Makes a file, its permissions as in [`Files::make_folder`], and opens
+    /// it to write.
+    fn create(&self, folder: &Self::Folder, name: &str, mode: u32) -> io::Result<Self::File>;
+    /// Reads at `at`; 0 at the file's end.
+    fn read(&self, file: &Self::File, at: u64, to: &mut [u8]) -> io::Result<usize>;
+    /// Writes all of `bytes` at `at`.
+    fn write(&self, file: &Self::File, at: u64, bytes: &[u8]) -> io::Result<()>;
+    /// Makes the file this long.
+    fn set_size(&self, file: &Self::File, size: u64) -> io::Result<()>;
+    /// Has the next read of the file come from the drive, not from memory.
+    fn forget(&self, file: &Self::File) -> io::Result<()>;
+    /// Gives `to` the data of `from` without copying it.
+    fn share_data(&self, from: &Self::File, to: &Self::File) -> io::Result<()>;
+
+    /// Has `to` be as `dress` says, with the notes and access lists of
+    /// `from`, and says what of it the drive could not keep.
+    fn dress(
+        &self,
+        from: Option<Held<'_, Self>>,
+        to: Held<'_, Self>,
+        dress: &Dress,
+    ) -> io::Result<Vec<NotKept>>;
+    /// Has the link `name` be as `dress` says, but for its permissions,
+    /// which a link has none of.
+    fn dress_link(
+        &self,
+        folder: &Self::Folder,
+        name: &str,
+        dress: &Dress,
+    ) -> io::Result<Vec<NotKept>>;
+    /// The access lists of `name`.
+    fn lists(&self, folder: &Self::Folder, name: &str) -> io::Result<Lists>;
+    /// Has the file or folder `name`, if it still is the one with the
+    /// numbers `id`, belong to whom `rights` says and be used by whom it
+    /// says.
+    fn set_rights(
+        &self,
+        folder: &Self::Folder,
+        name: &str,
+        id: (u64, u64),
+        rights: &NewRights,
+    ) -> io::Result<()>;
+
+    /// The day and time on the wall, as a Trash writes it:
+    /// `2026-12-23T17:04:09`.
+    fn wall_clock(&self) -> String;
+    /// A number nobody can guess, for the name of a file that is not yet
+    /// whole.
+    fn random(&self) -> u32;
+}

@@ -12,6 +12,8 @@ use std::fmt::Write;
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 
+pub use sysapi::mounts::disk_of;
+
 /// Where the kernel lists the disks and partitions (radix-sysfs(5)).
 pub const BLOCKS: &str = "/kernel/block";
 
@@ -530,16 +532,6 @@ pub fn holding(uuid: &str) -> Vec<String> {
 /// A device's line in `/kernel/block/<name>/<what>`, trimmed.
 pub fn block_text(name: &str, what: &str) -> Option<String> {
     fs::read_to_string(format!("{BLOCKS}/{name}/{what}")).ok().map(|t| t.trim().to_string())
-}
-
-/// The disk a partition is on: `sda` for `sda1`, `nvme0n1` for
-/// `nvme0n1p1`.
-pub fn disk_of(name: &str) -> &str {
-    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    match stem.strip_suffix('p') {
-        Some(disk) if disk.ends_with(|c: char| c.is_ascii_digit()) => disk,
-        _ => stem,
-    }
 }
 
 /// Every disk and partition, each disk followed by its partitions in

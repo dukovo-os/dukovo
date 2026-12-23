@@ -1,0 +1,343 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The computer's own files.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{FileExt, fchown};
+
+use acl::{ACCESS, DEFAULT};
+use file_work::names::Names;
+use file_work::plan::{Moment, Seen};
+use file_work::said::NotKept;
+use sysapi::dir::Dir;
+use sysapi::fs::Time;
+use sysapi::mounts::Mount;
+
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::why::error;
+
+/// The largest file FAT holds: its sizes have 32 bits.
+const FAT_FILE_MAX: u64 = (1 << 32) - 1;
+
+/// The files of the computer this runs on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct System;
+
+impl Files for System {
+    type Folder = Dir;
+    type File = File;
+
+    fn top(&self) -> io::Result<Dir> {
+        Dir::open("/")
+    }
+
+    fn enter(&self, folder: &Dir, name: &str) -> io::Result<Dir> {
+        folder.dir_at(name)
+    }
+
+    fn names(&self, folder: &Dir) -> io::Result<Vec<String>> {
+        let names = folder.entries()?;
+        Ok(names.into_iter().filter_map(|name| name.into_string().ok()).collect())
+    }
+
+    fn kinds(&self, folder: &Dir) -> io::Result<Vec<(String, Option<Kind>)>> {
+        let entries = folder.typed_entries()?.into_iter();
+        let named = |(name, mode): (OsString, Option<libc::mode_t>)| {
+            Some((name.into_string().ok()?, mode.map(kind)))
+        };
+        Ok(entries.filter_map(named).collect())
+    }
+
+    fn facts(&self, folder: &Dir, name: &str) -> io::Result<Option<Facts>> {
+        Ok(folder.stat_at(name)?.as_ref().map(facts))
+    }
+
+    fn facts_of(&self, held: Held<'_, System>) -> io::Result<Facts> {
+        sysapi::dir::stat(fd(held)).as_ref().map(facts).map_err(|e| error(errno(e)))
+    }
+
+    fn drive(&self, path: &str) -> Drive {
+        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        drive_of(&mounts, path, &|disk, what| {
+            let text = std::fs::read_to_string(format!("/kernel/block/{disk}/{what}")).ok()?;
+            Some(text.trim_end().to_owned())
+        })
+    }
+
+    fn room(&self, folder: &Dir) -> Option<u64> {
+        let stats = folder.statvfs().ok()?;
+        // A filesystem that has no size of its own says 0 blocks.
+        (stats.f_blocks > 0).then(|| stats.f_bavail.saturating_mul(stats.f_frsize))
+    }
+
+    fn write_out(&self, folder: &Dir) -> io::Result<()> {
+        folder.sync_filesystem()
+    }
+
+    fn make_folder(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<()> {
+        folder.make(name, mode)
+    }
+
+    fn make_link(&self, folder: &Dir, name: &str, target: &str) -> io::Result<()> {
+        folder.symlink(target, name)
+    }
+
+    fn target(&self, folder: &Dir, name: &str) -> io::Result<String> {
+        let target = folder.read_link(name)?.ok_or_else(|| error(libc::EINVAL))?;
+        target.into_string().map_err(|_| error(libc::EILSEQ))
+    }
+
+    fn add_name(&self, folder: &Dir, name: &str, to: &Dir, new: &str) -> io::Result<()> {
+        folder.link_to(name, to, new)
+    }
+
+    fn rename(&self, folder: &Dir, name: &str, to: &Dir, new: &str) -> io::Result<()> {
+        folder.move_new(name, to, new)
+    }
+
+    fn remove(&self, folder: &Dir, name: &str) -> io::Result<()> {
+        folder.unlink(name)
+    }
+
+    fn remove_folder(&self, folder: &Dir, name: &str) -> io::Result<()> {
+        folder.remove_dir(name)
+    }
+
+    fn open(&self, folder: &Dir, name: &str) -> io::Result<File> {
+        folder.open_at(name, false).map(File::from)
+    }
+
+    fn create(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<File> {
+        folder.create_new(name, mode).map(File::from)
+    }
+
+    fn read(&self, file: &File, at: u64, to: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match file.read_at(to, at) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                read => return read,
+            }
+        }
+    }
+
+    fn write(&self, file: &File, at: u64, bytes: &[u8]) -> io::Result<()> {
+        file.write_all_at(bytes, at)
+    }
+
+    fn set_size(&self, file: &File, size: u64) -> io::Result<()> {
+        file.set_len(size)
+    }
+
+    fn forget(&self, file: &File) -> io::Result<()> {
+        sysapi::fs::forget_pages(file)
+    }
+
+    fn share_data(&self, from: &File, to: &File) -> io::Result<()> {
+        sysapi::fs::clone_data(to, from)
+    }
+
+    fn dress(
+        &self,
+        from: Option<Held<'_, System>>,
+        to: Held<'_, System>,
+        dress: &Dress,
+    ) -> io::Result<Vec<NotKept>> {
+        let mut not_kept = Vec::new();
+        let to = fd(to);
+        if let Some((uid, gid)) = dress.owner {
+            kept(fchown(to, Some(uid), Some(gid)), NotKept::Rights, &mut not_kept)?;
+        }
+        if let Some(from) = from.map(fd) {
+            let notes = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(b"user.");
+            let lists = |name: &std::ffi::OsStr| name == ACCESS || name == DEFAULT;
+            kept(sysapi::fs::copy_xattrs(from, to, notes), NotKept::Notes, &mut not_kept)?;
+            kept(sysapi::fs::copy_xattrs(from, to, lists), NotKept::Rights, &mut not_kept)?;
+        }
+        kept(sysapi::fs::set_mode(to, dress.mode), NotKept::Rights, &mut not_kept)?;
+        let (accessed, modified) = (time(dress.accessed), time(dress.modified));
+        kept(sysapi::fs::set_times_of(to, accessed, modified), NotKept::Times, &mut not_kept)?;
+        Ok(not_kept)
+    }
+
+    fn dress_link(&self, folder: &Dir, name: &str, dress: &Dress) -> io::Result<Vec<NotKept>> {
+        let mut not_kept = Vec::new();
+        if let Some((uid, gid)) = dress.owner {
+            kept(folder.set_owner_at(name, uid, gid), NotKept::Rights, &mut not_kept)?;
+        }
+        let (accessed, modified) = (time(dress.accessed), time(dress.modified));
+        kept(folder.set_times_at(name, accessed, modified), NotKept::Times, &mut not_kept)?;
+        Ok(not_kept)
+    }
+
+    fn lists(&self, folder: &Dir, name: &str) -> io::Result<Lists> {
+        let list = |attribute| match folder.xattr_at(name, attribute) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+            Err(e) => Err(e),
+        };
+        Ok(Lists { access: list(ACCESS)?, inherited: list(DEFAULT)? })
+    }
+
+    fn set_rights(
+        &self,
+        folder: &Dir,
+        name: &str,
+        id: (u64, u64),
+        rights: &NewRights,
+    ) -> io::Result<()> {
+        // By a descriptor, so that all of it is done to the file that was
+        // looked at and not to one that took its name since. A file has to
+        // be open to write for that (ADR 0213), which the person may not do
+        // with one of their own that only can be read: that goes by its
+        // name, with their own rights and no more.
+        let held = match folder.stat_at(name)?.map(|st| facts(&st).kind) {
+            None => return Err(error(libc::ENOENT)),
+            Some(Kind::Folder) => folder.open_at(name, true),
+            Some(Kind::File) => folder.open_writable(name),
+            Some(Kind::Link | Kind::Special) => return Err(error(libc::EOPNOTSUPP)),
+        };
+        let held: Option<OwnedFd> = match held {
+            Ok(held) => Some(held),
+            Err(e) if errno(&e) == libc::EACCES && sysapi::process::euid() != 0 => None,
+            Err(e) => return Err(e),
+        };
+        let is_it = match &held {
+            Some(held) => Some(sysapi::dir::stat(held)?),
+            None => folder.stat_at(name)?,
+        };
+        if is_it.map(|st| facts(&st).id()) != Some(id) {
+            return Err(error(libc::ESTALE));
+        }
+        let NewRights { owner, group, mode, lists } = rights;
+        if owner.is_some() || group.is_some() {
+            match &held {
+                Some(held) => fchown(held, *owner, *group)?,
+                None => {
+                    let same = u32::MAX;
+                    folder.set_owner_at(name, owner.unwrap_or(same), group.unwrap_or(same))?;
+                }
+            }
+        }
+        match &held {
+            Some(held) => sysapi::fs::set_mode(held, *mode)?,
+            None => folder.set_mode_at(name, *mode)?,
+        }
+        for (attribute, list) in [(ACCESS, &lists.access), (DEFAULT, &lists.inherited)] {
+            match &held {
+                Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref())?,
+                None => folder.set_xattr_at(name, attribute, list.as_deref())?,
+            }
+        }
+        Ok(())
+    }
+
+    fn wall_clock(&self) -> String {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let seconds = now.map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(0));
+        sysapi::time::format(seconds, "%Y-%m-%dT%H:%M:%S", false).unwrap_or_default()
+    }
+
+    fn random(&self) -> u32 {
+        // Without random numbers the time does: a name that is taken is
+        // found out when the file is made.
+        sysapi::random::bytes().map_or_else(
+            |_| sysapi::time::monotonic_ns() as u32,
+            |bytes: [u8; 4]| u32::from_ne_bytes(bytes),
+        )
+    }
+}
+
+fn fd(held: Held<'_, System>) -> BorrowedFd<'_> {
+    match held {
+        Held::File(file) => file.as_fd(),
+        Held::Folder(folder) => folder.as_fd(),
+    }
+}
+
+fn errno(error: &io::Error) -> i32 {
+    error.raw_os_error().unwrap_or(libc::EIO)
+}
+
+/// Takes a `done` that the drive or the person's rights do not allow as
+/// `what` not being kept; any other error is one.
+fn kept(done: io::Result<()>, what: NotKept, not_kept: &mut Vec<NotKept>) -> io::Result<()> {
+    let Err(e) = done else { return Ok(()) };
+    // An attribute that cannot be set has its name in the words, and only
+    // its kind is left of the number.
+    let refused = matches!(
+        e.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+    );
+    if !refused {
+        return Err(e);
+    }
+    if !not_kept.contains(&what) {
+        not_kept.push(what);
+    }
+    Ok(())
+}
+
+fn time(moment: Moment) -> Time {
+    // The kernel keeps no time before 1970.
+    if moment.0 < 0 {
+        return Time::At { seconds: 0, nanoseconds: 0 };
+    }
+    Time::At { seconds: moment.0, nanoseconds: moment.1 }
+}
+
+fn kind(mode: libc::mode_t) -> Kind {
+    match mode & libc::S_IFMT {
+        libc::S_IFREG => Kind::File,
+        libc::S_IFDIR => Kind::Folder,
+        libc::S_IFLNK => Kind::Link,
+        _ => Kind::Special,
+    }
+}
+
+fn facts(st: &libc::stat) -> Facts {
+    let moment = |seconds, nanoseconds| Moment(seconds, u32::try_from(nanoseconds).unwrap_or(0));
+    Facts {
+        seen: Seen {
+            dev: st.st_dev,
+            ino: st.st_ino,
+            size: u64::try_from(st.st_size).unwrap_or(0),
+            modified: moment(st.st_mtime, st.st_mtime_nsec),
+            changed: moment(st.st_ctime, st.st_ctime_nsec),
+        },
+        kind: kind(st.st_mode),
+        links: st.st_nlink,
+        held: u64::try_from(st.st_blocks).unwrap_or(0) * 512,
+        mode: st.st_mode & 0o7777,
+        owner: (st.st_uid, st.st_gid),
+        accessed: moment(st.st_atime, st.st_atime_nsec),
+    }
+}
+
+/// The drive that `path` is on, by the `mounts` and what `block` says of a
+/// disk.
+fn drive_of(mounts: &[Mount], path: &str, block: &dyn Fn(&str, &str) -> Option<String>) -> Drive {
+    let here = |mount: &&Mount| mount.path.to_str().is_some_and(|at| file_work::is_in(path, at));
+    // The last of those mounted on one folder is the one that shows.
+    let Some(mount) = mounts.iter().filter(here).max_by_key(|mount| mount.path.len()) else {
+        return Drive::default();
+    };
+    let kind = mount.kind.as_str();
+    let part = mount.source.strip_suffix("-unlocked").unwrap_or(&mount.source);
+    let disk =
+        if block(part, "partition").is_some() { sysapi::mounts::disk_of(part) } else { part };
+    let says = |what, value: &str| block(disk, what).as_deref() == Some(value);
+    Drive {
+        source: mount.source.clone(),
+        top: mount.path.to_string_lossy().into_owned(),
+        clones: kind == "btrfs",
+        removable: says("transport", "usb") || says("removable", "1"),
+        remote: kind == "fuse",
+        spins: says("queue/rotational", "1"),
+        names: if matches!(kind, "fat" | "exfat" | "ntfs") { Names::Windows } else { Names::Any },
+        file_max: (kind == "fat").then_some(FAT_FILE_MAX),
+    }
+}

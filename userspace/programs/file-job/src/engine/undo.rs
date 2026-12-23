@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Undoing what another job did, last step first. A step is only undone
+//! while the file still is the one it left: what the person did since is
+//! never touched. Each step undone is a step that can be undone, so doing
+//! it all again is the same thing once more.
+
+use file_work::plan::{Item, Seen, Step};
+use file_work::said::Why;
+use file_work::split;
+
+use super::copy::{Taken, To, is_like};
+use super::make::{give_file, give_folder, nothing};
+use super::{At, Done, Halt, Job, Next};
+use crate::files::{Facts, Files, Kind, Lists, NewRights};
+use crate::talk::Talk;
+
+/// How many steps on a drive that can go are undone before it is written
+/// out.
+const AT_ONCE: usize = 64;
+
+impl<F: Files, T: Talk> Job<'_, F, T> {
+    pub(super) fn undo(&mut self, mut steps: Vec<Step>) -> Done<()> {
+        self.pace.of = steps.len() as u64;
+        // What was undone but may come back with a drive that goes.
+        let mut undone = Vec::new();
+        loop {
+            match self.undo_some(&mut steps, &mut undone) {
+                Err(Halt::Again) => {
+                    self.start_over();
+                    steps.extend(undone.drain(..).rev());
+                }
+                ended => return ended,
+            }
+        }
+    }
+
+    fn undo_some(&mut self, steps: &mut Vec<Step>, undone: &mut Vec<Step>) -> Done<()> {
+        while let Some(step) = steps.last() {
+            self.listen()?;
+            if !(self.again && self.is_undone(step)) {
+                self.undo_one(step)?;
+                self.settle()?;
+            }
+            self.putting_back = false;
+            if let Step::Gone { path, .. }
+            | Step::Moved { from: path, .. }
+            | Step::Found { from: path, .. }
+            | Step::Trashed { from: path, .. } = step
+            {
+                self.renewed.insert(path.clone());
+            }
+            undone.extend(steps.pop());
+            if undone.len() >= AT_ONCE || steps.is_empty() {
+                self.save()?;
+            }
+            if self.is_settled() {
+                undone.clear();
+                self.keep();
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `step` is undone already, as it may be after a drive went.
+    fn is_undone(&mut self, step: &Step) -> bool {
+        let mut there = |path: &str| self.facts_at(path).is_some();
+        match step {
+            Step::Made { path, .. } | Step::New { path, .. } | Step::Back { path, .. } => {
+                !there(path)
+            }
+            Step::Gone { path, .. } | Step::Found { from: path, .. } => there(path),
+            Step::Moved { from, to, .. } | Step::Trashed { from, at: to, .. } => {
+                there(from) && !there(to)
+            }
+            // The old rights once more do no harm.
+            Step::Rights { .. } => false,
+        }
+    }
+
+    fn undo_one(&mut self, step: &Step) -> Done<()> {
+        match step {
+            Step::Made { path, seen } | Step::Back { path, seen } => self.take_back(path, seen),
+            Step::New { path, seen } => self.take_new(path, seen),
+            Step::Gone { path, folder, mode } => self.make_again(path, *folder, *mode),
+            Step::Moved { from, to, seen } => {
+                let Some((at, name, facts)) = self.still_there(to, Some(from), seen)? else {
+                    return Ok(());
+                };
+                let Some((into, new)) = self.back_to(to, from)? else { return Ok(()) };
+                self.move_to(&at, &name, facts, &into, new)
+            }
+            Step::Found { from, to, seen } => {
+                let Some((at, name, facts)) = self.still_there(to, Some(from), seen)? else {
+                    return Ok(());
+                };
+                let Some((into, new)) = self.back_to(to, from)? else { return Ok(()) };
+                self.copy(&at, &name, facts, &into, new)
+            }
+            Step::Trashed { from, at, seen } => {
+                if self.still_there(at, Some(from), seen)?.is_none() {
+                    return Ok(());
+                }
+                self.putting_back = true;
+                self.put_back(&Item::going(at.as_str(), from.as_str()))
+            }
+            Step::Rights { path, seen, owner, group, mode, access, inherited } => {
+                let Some((at, name, facts)) = self.still_there(path, None, seen)? else {
+                    return Ok(());
+                };
+                let lists = self.tried(path, None, |files| files.lists(&at.folder, &name))?;
+                let Some(lists) = lists else { return Ok(()) };
+                let old = Lists { access: access.clone(), inherited: inherited.clone() };
+                let differs = |old: u32, now: u32| (old != now).then_some(old);
+                let rights = NewRights {
+                    owner: differs(*owner, facts.owner.0),
+                    group: differs(*group, facts.owner.1),
+                    mode: *mode,
+                    lists: old,
+                };
+                self.set_rights(&at, &name, &facts, lists, &rights)
+            }
+        }
+    }
+
+    /// The file at `path` if it still is the one that a step left there;
+    /// none when it is left out, or gone.
+    fn still_there(
+        &mut self,
+        path: &str,
+        to: Option<&str>,
+        seen: &Seen,
+    ) -> Done<Option<(At<F>, String, Facts)>> {
+        self.pace.at(path);
+        let Some((at, name, facts)) = self.source(&Item::new(path))? else { return Ok(None) };
+        if !facts.seen.same_file(seen) && !self.is_renewed(path, &facts, seen) {
+            self.leave(path, to, Why::Changed);
+            return Ok(None);
+        }
+        Ok(Some((at, name, facts)))
+    }
+
+    /// Whether the file at `path` is the one a step left there, but new
+    /// since this undo took it back there from another drive.
+    fn is_renewed(&self, path: &str, facts: &Facts, seen: &Seen) -> bool {
+        let mut at = Some(path);
+        while let Some(path) = at {
+            if self.renewed.contains(path) {
+                return facts.kind == Kind::Folder || is_like(seen, &facts.seen);
+            }
+            at = split(path).map(|(above, _)| above);
+        }
+        false
+    }
+
+    /// The folder that `to` is in, for the file at `of` to go back to.
+    fn back_to(&mut self, of: &str, to: &str) -> Done<Option<(At<F>, To)>> {
+        self.target(&Item::going(of, to))
+    }
+
+    /// Puts what a job made in the Trash. A file with something else in it
+    /// is the person's own by now.
+    fn take_back(&mut self, path: &str, seen: &Seen) -> Done<()> {
+        let Some((at, name, facts)) = self.still_there(path, None, seen)? else { return Ok(()) };
+        let same = facts.seen.same_content(seen) || self.is_renewed(path, &facts, seen);
+        if facts.kind != Kind::Folder && !same {
+            self.leave(path, None, Why::Changed);
+            return Ok(());
+        }
+        match self.throw_away(&at, &name, &facts)? {
+            Ok(_) => self.count(),
+            Err(why) => self.leave(path, None, why),
+        }
+        Ok(())
+    }
+
+    /// Takes away an empty file or folder that a job made, if nothing is in
+    /// it yet.
+    fn take_new(&mut self, path: &str, seen: &Seen) -> Done<()> {
+        let Some((at, name, facts)) = self.still_there(path, None, seen)? else { return Ok(()) };
+        let folder = facts.kind == Kind::Folder;
+        let same = facts.seen.same_content(seen) || self.is_renewed(path, &facts, seen);
+        if !folder && !(same && facts.seen.size == 0) {
+            self.leave(path, None, Why::Changed);
+            return Ok(());
+        }
+        self.will_change(&at);
+        loop {
+            let gone = if folder {
+                self.files.remove_folder(&at.folder, &name)
+            } else {
+                self.files.remove(&at.folder, &name)
+            };
+            let Err(e) = gone else { break };
+            if e.raw_os_error() == Some(libc::ENOTEMPTY) {
+                self.leave(path, None, Why::Changed);
+                return Ok(());
+            }
+            if self.failed(path, None, &e)? == Next::LeftOut {
+                return Ok(());
+            }
+        }
+        self.forget_thrown(path);
+        self.note(Step::Gone { path: path.to_owned(), folder, mode: facts.mode & 0o7777 });
+        self.count();
+        Ok(())
+    }
+
+    /// Makes an empty file or folder that a job took away.
+    fn make_again(&mut self, path: &str, folder: bool, mode: u32) -> Done<()> {
+        self.pace.at(path);
+        let Some((above, name)) = split(path) else { return Ok(()) };
+        let Some(at) = self.opened(above, path, None)? else { return Ok(()) };
+        let owner = self.as_root().then_some(at.owner);
+        let make = |files: &F, at: &F::Folder, new: &str| {
+            if folder {
+                files.make_folder(at, new, 0o700)?;
+                give_folder(files, at, new, Some(mode), owner)
+            } else {
+                give_file(files, &files.create(at, new, 0o600)?, Some(mode), owner)
+            }
+        };
+        let mut to = To::new(name);
+        let facts = nothing(if folder { Kind::Folder } else { Kind::File });
+        if self.take_name((&at, name, &facts), &at, &mut to, &make)? == Taken::Yes {
+            if let Some(seen) = self.seen_at(path) {
+                self.touched.insert((seen.dev, seen.ino));
+                self.note(Step::New { path: path.to_owned(), seen });
+            }
+            self.count();
+        }
+        Ok(())
+    }
+}
