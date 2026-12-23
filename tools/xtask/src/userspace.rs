@@ -766,6 +766,7 @@ pub const HOST_TESTED: &[&str] = &[
     "window-protocols",
     "window-test",
     "windowd",
+    "wire-times",
     "zappers",
 ];
 
