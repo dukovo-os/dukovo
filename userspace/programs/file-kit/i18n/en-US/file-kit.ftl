@@ -79,6 +79,7 @@ file-kit-kind-compressed = Compressed file
 file-kit-kind-disk-image = Disk image
 file-kit-kind-virtual-disk = Virtual disk
 file-kit-kind-program = Program
+file-kit-kind-bundle = Dukovo app
 file-kit-kind-library = Shared library
 file-kit-kind-wasm = WebAssembly module
 file-kit-kind-windows-program = Windows program

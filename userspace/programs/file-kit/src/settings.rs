@@ -164,7 +164,7 @@ impl Change {
             Change::OpenAt(_) => match &files.open_at {
                 OpenAt::Home => "home".into(),
                 OpenAt::Computer => "computer".into(),
-                OpenAt::Recent => "recent".into(),
+                OpenAt::Last => "last".into(),
                 OpenAt::Folder(path) => path.clone().into(),
             },
             Change::NewIn(_) => word_of(&NewIn::WORDS, &files.new_in),

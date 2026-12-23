@@ -19,6 +19,7 @@ use file_work::plan::Moment;
 use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
 use icu_properties::{CodePointMapData, CodePointSetData};
 
+use crate::kinds;
 use crate::list::{Item, What};
 
 /// The name of a file in its folder, shared by the row, the order and the
@@ -88,13 +89,15 @@ fn joins(letters: &[char], at: usize) -> bool {
 
 /// `name` as a row shows it: without its ending where the person has
 /// endings off, and safe to show. A folder's name has no ending, and one
-/// that would be all ending stays as it is.
+/// that would be all ending stays as it is. So does one that would still
+/// have an ending: `invoice.pdf.sh` is a script, and no PDF.
 #[must_use]
 pub fn in_row(item: &Item, endings: bool) -> Cow<'_, str> {
     if endings || item.what != What::File {
         return shown(&item.name);
     }
-    shown(file_work::names::stem_and_ending(&item.name).0)
+    let (stem, _) = file_work::names::stem_and_ending(&item.name);
+    shown(if kinds::is_told_by(stem) { &item.name } else { stem })
 }
 
 /// How sizes are counted, `units` in files.json(5).
@@ -283,6 +286,10 @@ mod tests {
         assert_eq!(in_row(&file("letter.odt"), true), "letter.odt");
         assert_eq!(in_row(&file(".profile"), false), ".profile");
         assert_eq!(in_row(&item("work.old", What::Folder), false), "work.old");
+        assert_eq!(in_row(&file("site.tar.gz"), false), "site");
+        assert_eq!(in_row(&file("report.2026.odt"), false), "report.2026");
+        assert_eq!(in_row(&file("invoice.pdf.sh"), false), "invoice.pdf.sh", "it is no PDF");
+        assert_eq!(in_row(&file("photo.JPG.exe"), false), "photo.JPG.exe");
     }
 
     #[test]

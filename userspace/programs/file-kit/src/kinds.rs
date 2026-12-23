@@ -290,6 +290,8 @@ kinds! {
     VirtualDisk, Archive, "file-kit-kind-virtual-disk", "application-x-cd-image", ["qcow2", "vdi", "vmdk", "vhd", "vhdx"];
     /// Program.
     Program, Program, "file-kit-kind-program", "application-x-executable", [];
+    /// Dukovo app.
+    Bundle, Program, "file-kit-kind-bundle", "package-x-bundle", ["dkv"];
     /// Shared library.
     Library, Program, "file-kit-kind-library", "application-x-sharedlib", ["so"];
     /// WebAssembly module.
@@ -359,6 +361,13 @@ fn of_file(name: &str, runs: bool) -> Kind {
         None if runs => Kind::Program,
         None => Ending::new(ending).map_or(Kind::File, Kind::Ending),
     }
+}
+
+/// Whether the ending of `name` tells a kind.
+pub(crate) fn is_told_by(name: &str) -> bool {
+    let (_, ending) = file_work::names::stem_and_ending(name);
+    let last = ending.rsplit('.').next().unwrap_or_default();
+    of_ending(&last.to_ascii_lowercase()).is_some()
 }
 
 /// Whether a compressed file holds an archive: `site.tar.gz`.

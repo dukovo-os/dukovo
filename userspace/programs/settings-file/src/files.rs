@@ -53,8 +53,8 @@ pub enum OpenAt {
     Home,
     /// The list of drives.
     Computer,
-    /// The files opened lately.
-    Recent,
+    /// The folder that was opened last.
+    Last,
     /// The folder with this path.
     Folder(String),
 }
@@ -307,13 +307,13 @@ impl Reading<'_> {
         match value.as_str() {
             Some("home") => Some(OpenAt::Home),
             Some("computer") => Some(OpenAt::Computer),
-            Some("recent") => Some(OpenAt::Recent),
+            Some("last") => Some(OpenAt::Last),
             Some(path) if is_path(path) => Some(OpenAt::Folder(path.to_owned())),
             _ => {
                 self.complain(
                     key,
                     format_args!(
-                        "is {value}, not \"home\", \"computer\", \"recent\" or a folder's whole \
+                        "is {value}, not \"home\", \"computer\", \"last\" or a folder's whole \
                          path"
                     ),
                 );
