@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The Super menu: the person and their places on the glass at the left,
+//! The Super menu: the person and their places on the frame at the left,
 //! and at the right a sheet with the search field over what is pinned,
 //! every app, what the search found, or what is known of one app.
 //!
@@ -358,7 +358,7 @@ impl SuperMenu {
             beside(8.0),
         ];
         let plate = self
-            .plate(Face::Glass, &Item::Name, self.name_of(&Item::Name))
+            .plate(Face::Place, &Item::Name, self.name_of(&Item::Name))
             .opens(false)
             .holds([inside.spacing(0.0).align(Align::Center)])
             .height(Length::Fixed(NAME))
@@ -375,7 +375,7 @@ impl SuperMenu {
         let shown = places.iter().enumerate().map(|(at, &place)| {
             let item = Item::Place(place);
             let name = place.name();
-            let plate = self.opener(Face::Glass, &item, name.clone(), (at + 1, places.len()));
+            let plate = self.opener(Face::Place, &item, name.clone(), (at + 1, places.len()));
             let menu = SuperMenu::menu_of(menus::place(place.launcher(), desk.apps()));
             let element = if self.menu.size().narrow {
                 let icon = super::app_icon(&desk, Some(place.launcher()), Side::Bar, 22.0);
@@ -651,14 +651,14 @@ impl Component for SuperMenu {
     type Command = SuperCommand;
 
     fn view(&self) -> Element<SuperCommand> {
-        let glass = self.desk.get().on_glass();
+        let frame = self.desk.get().on_frame();
         let size = self.menu.size();
         let inside = if size.narrow {
             let top = row![self.name(), spacer().width(Length::Fill)].spacing(0.0);
             let top = dukui::row([top.width(Length::Fill)].into_iter().chain(self.places()))
                 .spacing(4.0)
                 .align(Align::Center);
-            col![top.scheme(glass), self.sheet(), self.leave().scheme(glass)].spacing(BETWEEN)
+            col![top.scheme(frame), self.sheet(), self.leave().scheme(frame)].spacing(BETWEEN)
         } else {
             let left = col![
                 self.name(),
@@ -668,7 +668,7 @@ impl Component for SuperMenu {
                 row![spacer().width(Length::Fill), self.leave()].width(Length::Fill),
             ];
             let left = left.spacing(0.0).width(Length::Fixed(f64::from(PLACES) - EDGE));
-            row![left.height(Length::Fill).scheme(glass), self.sheet()].spacing(EDGE)
+            row![left.height(Length::Fill).scheme(frame), self.sheet()].spacing(EDGE)
         };
         let frame = inside.padding(EDGE).width(Length::Fill).height(Length::Fill);
         let frame = ground(Ground::Frame, frame).width(Length::Fill).height(Length::Fill);

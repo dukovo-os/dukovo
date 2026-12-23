@@ -3,13 +3,14 @@
 
 //! How the desktop's panels look: the grounds they are drawn on
 //! ([`ground`]), what is pressed on them ([`plate`]), and the white words
-//! that lie on glass ([`words`]). [`strokes`] gives a panel its own keys
+//! that lie on the taskbar and on a panel's frame ([`words`]). [`strokes`] gives a panel its own keys
 //! before the search field takes them.
 //!
-//! A ground of glass is a tint over the blurred picture that the window
-//! server draws behind the panel, in the window color the person chose. It
-//! is solid when they reduce transparency, and in high contrast it is black
-//! with a white line, as the frames of the windows are.
+//! The grounds are in the window color the person chose. The taskbar is
+//! glass: a tint over the blurred picture that the window server draws
+//! behind it, and solid when they reduce transparency. A panel that opens
+//! over the windows is always solid, as the menus are. In high contrast both
+//! are black with a white line, as the frames of the windows are.
 
 mod ground;
 mod marks;

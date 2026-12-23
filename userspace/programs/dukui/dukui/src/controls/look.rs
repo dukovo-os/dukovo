@@ -217,12 +217,18 @@ impl Shown {
 /// far as 3:1 contrast with `ground` needs and its hue kept (section 15.3):
 /// lighter on a dark ground, darker on a light one.
 pub(crate) fn data_color(color: Color, ground: Color) -> Color {
-    const LEAST: f64 = 3.0;
+    apart(color, ground, 3.0)
+}
+
+/// `color` with its lightness changed as far as `least` contrast with
+/// `ground` needs and its hue kept: lighter on a dark ground, darker on a
+/// light one.
+pub(crate) fn apart(color: Color, ground: Color, least: f64) -> Color {
     let darker_ground = luminance(ground) < 0.18;
     let towards = if darker_ground { Color::rgb8(255, 255, 255) } else { Color::rgb8(0, 0, 0) };
     let mut share = 0.0_f32;
     let mut shifted = color;
-    while contrast(shifted, ground) < LEAST && share < 1.0 {
+    while contrast(shifted, ground) < least && share < 1.0 {
         share += 0.04;
         shifted = Color::mix(color, towards, share);
     }

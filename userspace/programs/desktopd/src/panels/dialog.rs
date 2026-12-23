@@ -65,7 +65,7 @@ pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> 
         .align(Align::Center)
         .width(Length::Fill)
         .height(Length::Fixed(TITLE))
-        .scheme(desk.on_glass());
+        .scheme(desk.on_frame());
     let says = dialog.says.into_iter().enumerate().map(|(at, part)| part.key(at));
     let says = col![text(dialog.heading).heading(), dukui::col(says).spacing(BETWEEN)]
         .spacing(BETWEEN)

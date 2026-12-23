@@ -355,7 +355,7 @@ impl Component for Taskbar {
         ]
         .spacing(0.0)
         .align(Align::Center)
-        .scheme(self.desk.get().on_glass());
+        .scheme(self.desk.get().on_frame());
         ground(Ground::Bar, bar)
             .width(Length::Fill)
             .height(Length::Fill)

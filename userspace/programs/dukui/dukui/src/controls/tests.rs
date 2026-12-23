@@ -13,7 +13,7 @@ use dukui_render::tiles::CallingThread;
 use dukui_text::{Fonts, Options, Shaper, TextAlign, TextStyle};
 use dukui_tokens::Resolved;
 
-use super::look::{contrast, data_color};
+use super::look::{apart, contrast, data_color};
 use super::{Mark, button, image, progress, swatch, text, toggle};
 use crate::access::{Action, Role, State};
 use crate::command::AnyCommand;
@@ -967,6 +967,9 @@ fn a_color_keeps_its_hue_and_gets_the_lightness_that_3_to_1_needs() {
     assert!(contrast(data_color(navy, black), black) >= 3.0);
     let blue = Color::hex("#2C7FD4");
     assert_eq!(data_color(blue, Color::hex("#101A28")), blue, "a color that is clear is left");
+    let sky = Color::hex("#9CC8F0");
+    let ground = apart(sky, white, 4.5);
+    assert!(contrast(ground, white) >= 4.5, "white words are read on {ground:?}");
 }
 
 #[test]

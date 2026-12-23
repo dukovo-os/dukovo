@@ -101,7 +101,9 @@ stays when the panel's program ends.
 - **Glass is windowd's to draw.** A panel that asks for it has what lies
   behind it blurred where it draws anything, as a title bar has (ADR 0879),
   where the person's look has transparency. The panel gets no picture of
-  what is behind it.
+  what is behind it. The taskbar asks for it; what opens over the windows,
+  the Super menu and the dialogs, is solid, so that nothing behind it is
+  mixed with what is read there.
 
 ## Consequences
 

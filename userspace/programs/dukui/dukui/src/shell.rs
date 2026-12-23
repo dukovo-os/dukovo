@@ -31,6 +31,7 @@ pub use dukui_platform::shell::{
 pub use crate::subscription::shell_events as events;
 
 use crate::component::Component;
+use crate::controls::look::apart;
 use crate::error::Result;
 use crate::host::MadeWindow;
 use crate::style::Color;
@@ -52,12 +53,20 @@ pub fn color(cx: &PaintCx<'_>, name: &str) -> Color {
 }
 
 /// The window color the person chose, and how much of it a frame takes, from
-/// 0 to 1: what the desktop's panels of glass are tinted with, as the
-/// frames of the windows are. In high contrast neither takes it.
+/// 0 to 1: what the desktop's panels are tinted with, as the frames of the
+/// windows are. In high contrast neither takes it.
 #[must_use]
 pub fn window_color(cx: &PaintCx<'_>) -> (Color, f64) {
     let WindowColor { rgb: [red, green, blue], intensity } = cx.window_color();
     (Color::rgb8(red, green, blue), f64::from(intensity) / 100.0)
+}
+
+/// `color` as a ground that white words are read on: as it is where white
+/// has 4.5:1 contrast with it, and darker where the person chose too light
+/// a window color for that.
+#[must_use]
+pub fn under_white(color: Color) -> Color {
+    apart(color, Color::rgb8(255, 255, 255), 4.5)
 }
 
 impl App {

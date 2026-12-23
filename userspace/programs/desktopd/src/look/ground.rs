@@ -26,7 +26,7 @@ const SHEET_CORNER: f64 = 4.0;
 pub enum Ground {
     /// The taskbar's glass, from one side of the screen to the other.
     Bar,
-    /// A panel's glass, with round corners.
+    /// A panel that opens over the windows, with round corners.
     Frame,
     /// The sheet in a frame, which text is read on. It cuts what is on it
     /// at its corners.
@@ -95,42 +95,17 @@ impl<C: Commands> Widget<C> for Laid {
     fn accessibility(&self, _cx: &AccessCx, _node: &mut Node) {}
 }
 
-/// What lies over the picture behind the glass, in one scheme.
-struct Glass {
-    /// The shade that white words need under them.
-    shade: Color,
-    /// How much of the window color's intensity it takes.
-    tint: f64,
-}
-
-/// Fills `shape`, which is `rect` with its corners, with glass.
-fn glaze(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    shape: &RoundedRect,
-    glass: &Glass,
-    shine: Gradient,
-) {
-    let (color, intensity) = shell::window_color(cx);
-    painter.fill(shape, glass.shade);
-    painter.fill(shape, color.with_alpha((intensity * glass.tint) as f32));
-    painter.fill(shape, shine);
-}
-
-/// The ground of a panel that lets nothing through: dark, for its white
-/// words.
+/// The ground of a panel that lets nothing through, in the window color and
+/// as strong as the person chose it, always dark enough for white words.
 fn solid(cx: &PaintCx<'_>, rect: &Rect) -> Gradient {
-    let (color, _) = shell::window_color(cx);
-    let light = cx.scheme() == Scheme::Light;
-    let (top, bottom) = if light { ("#3e5c7e", "#20344d") } else { ("#0a1424", "#08101c") };
-    let (more, less) = if light { (0.15, 0.1) } else { (0.45, 0.28) };
-    down(
-        rect,
-        [
-            (0.0, Color::mix(Color::hex(top), color, more)),
-            (1.0, Color::mix(Color::hex(bottom), color, less)),
-        ],
-    )
+    let (color, intensity) = shell::window_color(cx);
+    let (top, bottom) = match cx.scheme() {
+        Scheme::Light => ("#527db1", "#305a8f"),
+        _ => ("#0a1424", "#08101c"),
+    };
+    let tinted =
+        |ground| shell::under_white(Color::mix(Color::hex(ground), color, intensity as f32));
+    down(rect, [(0.0, tinted(top)), (1.0, tinted(bottom))])
 }
 
 fn line_across(rect: &Rect, top: f64, height: f64) -> Rect {
@@ -148,19 +123,21 @@ fn bar(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
     if cx.reduce_transparency() {
         painter.fill(&rect, solid(cx, &rect));
     } else {
-        let (glass, shares) = if light {
-            let shade = Color::rgb8(8, 16, 28).with_alpha(0.52);
-            (Glass { shade, tint: 0.55 }, [0.22, 0.06, 0.08, 0.04])
+        // The shade that white words need under them, how much of the window
+        // color's intensity the glass takes, and its light.
+        let (shade, tint, [above, middle, below, bottom]) = if light {
+            (Color::rgb8(8, 16, 28).with_alpha(0.52), 0.55, [0.22, 0.06, 0.08, 0.04])
         } else {
-            let shade = Color::rgb8(2, 6, 14).with_alpha(0.72);
-            (Glass { shade, tint: 0.35 }, [0.12, 0.03, 0.10, 0.05])
+            (Color::rgb8(2, 6, 14).with_alpha(0.72), 0.35, [0.12, 0.03, 0.10, 0.05])
         };
-        let [above, middle, below, bottom] = shares;
+        let (color, intensity) = shell::window_color(cx);
+        painter.fill(&rect, shade);
+        painter.fill(&rect, color.with_alpha((intensity * tint) as f32));
         let shine = down(
             &rect,
             [(0.0, white(above)), (0.5, white(middle)), (0.52, black(below)), (1.0, black(bottom))],
         );
-        glaze(cx, painter, &RoundedRect::new(rect, 0.0), &glass, shine);
+        painter.fill(&rect, shine);
     }
     let edge = if light { white(0.35) } else { Color::rgb8(150, 200, 255).with_alpha(0.25) };
     painter.fill(&line_across(&rect, top, 1.0), edge);
@@ -175,20 +152,11 @@ fn frame(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
         painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(2.0));
         return;
     }
+    painter.fill(&shape, solid(cx, &rect));
+    // The light is as deep at the top of a tall panel as of a low one.
     let light = cx.scheme() == Scheme::Light;
-    if cx.reduce_transparency() {
-        painter.fill(&shape, solid(cx, &rect));
-    } else {
-        let (shade, [top, middle, bottom]) = if light {
-            (Color::rgb8(8, 16, 28).with_alpha(0.3), [0.40, 0.12, 0.05])
-        } else {
-            (Color::rgb8(4, 10, 22).with_alpha(0.5), [0.24, 0.07, 0.02])
-        };
-        // The light is as deep at the top of a tall panel as of a low one.
-        let deep = (24.0 / rect.height()).min(0.5);
-        let shine = down(&rect, [(0.0, white(top)), (deep, white(middle)), (0.7, white(bottom))]);
-        glaze(cx, painter, &shape, &Glass { shade, tint: 1.0 }, shine);
-    }
+    let (shine, deep) = (if light { 0.3 } else { 0.18 }, (24.0 / rect.height()).min(0.5));
+    painter.fill(&shape, down(&rect, [(0.0, white(shine)), (deep, white(0.0))]));
     let (ring, edge) = if light {
         (white(0.4), Color::rgb8(10, 20, 35).with_alpha(0.8))
     } else {

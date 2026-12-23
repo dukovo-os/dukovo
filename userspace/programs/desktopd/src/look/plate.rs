@@ -21,7 +21,7 @@ use super::{black, shine, white};
 /// The Super button's ball, across.
 const ORB: f64 = 34.0;
 
-/// The corners of a button on the taskbar, and of a place on glass.
+/// The corners of a button on the taskbar, and of a place in the Super menu.
 const CORNER: f64 = 4.0;
 
 /// How far behind a button the edge of the next window of its app stands.
@@ -57,9 +57,9 @@ pub enum Face {
     Clear,
     /// A tile or a row on a sheet, as an item of a list.
     Item,
-    /// A place or the person's name, on glass.
-    Glass,
-    /// A small button on glass, such as Lock.
+    /// A place or the person's name, in the Super menu.
+    Place,
+    /// A small button on a panel's frame, such as Lock.
     Button,
     /// What closes a dialog, on its frame.
     Close,
@@ -303,7 +303,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                 let look = LookState { hovered: state.lit, selected, ..LookState::default() };
                 cx.item(painter, look, bounds);
             }
-            Face::Glass => glass(cx, painter, bounds, state),
+            Face::Place => place(cx, painter, bounds, state),
             Face::Button => button(cx, painter, bounds, state),
             Face::Close => close(cx, painter, bounds, state),
         });
@@ -531,7 +531,7 @@ fn clear(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     painter.fill(&shade, black(0.35));
 }
 
-fn glass(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {
+fn place(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {
     if !state.lit {
         return;
     }

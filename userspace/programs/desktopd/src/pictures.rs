@@ -32,7 +32,7 @@ pub enum Own {
     Person,
     /// The rim of a person's own picture, as that one has.
     Rim,
-    /// Lock, whose drawing is for glass: the system's own has a dark bow.
+    /// Lock, whose drawing is for a dark frame: the system's own has a dark bow.
     Lock,
 }
 

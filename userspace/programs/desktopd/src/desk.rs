@@ -433,10 +433,10 @@ impl Desk {
         self.portrait.as_ref().map(|portrait| &portrait.0)
     }
 
-    /// The scheme of what lies on the panels' glass, which is dark in both
-    /// of the others.
+    /// The scheme of what lies on the taskbar and on the panels' frames,
+    /// which are dark in both of the others.
     #[must_use]
-    pub fn on_glass(&self) -> Scheme {
+    pub fn on_frame(&self) -> Scheme {
         match self.look.scheme {
             Scheme::HighContrast => Scheme::HighContrast,
             _ => Scheme::Dark,

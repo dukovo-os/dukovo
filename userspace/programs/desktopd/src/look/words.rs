@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! White words on glass, with a shadow around them that keeps them read
-//! over any picture.
+//! White words on the taskbar and on a panel's frame, with a shadow around
+//! them that keeps them read over any picture and any window color.
 
 use dukui::access::{Node, Role};
 use dukui::layout::{Point, Size};
@@ -30,8 +30,8 @@ enum Ink {
     Link,
 }
 
-/// Words on glass, or in a link's color, on one line. What does not fit in
-/// their room ends in an ellipsis.
+/// Words on the taskbar or a frame, or in a link's color, on one line. What
+/// does not fit in their room ends in an ellipsis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Words {
     words: Text,
@@ -59,7 +59,7 @@ impl Words {
         Words { style, ..self }
     }
 
-    /// With a wide dark halo, for glass with little shade of its own.
+    /// With a wide dark halo, for a ground with little shade of its own.
     #[must_use]
     pub fn halo(self) -> Words {
         Words { ink: Ink::Halo, ..self }

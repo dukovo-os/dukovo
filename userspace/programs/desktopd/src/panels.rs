@@ -48,8 +48,8 @@ fn points(length: f64) -> u32 {
     (length * system::accessibility().text_size()).ceil() as u32
 }
 
-/// A panel of glass on `screen` that opens over the windows, at `place`,
-/// and stays until it is closed.
+/// A panel on `screen` that opens over the windows, at `place`, and stays
+/// until it is closed.
 fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
     Panel {
         screen,
@@ -57,7 +57,7 @@ fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         name,
         place,
         keyboard: PanelKeyboard::OnDemand,
-        backdrop: Backdrop::Glass,
+        backdrop: Backdrop::None,
         dismiss: false,
     }
 }
