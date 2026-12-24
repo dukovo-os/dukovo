@@ -996,6 +996,7 @@ machine asks for them.
 | An interface MTU below 1500 from DHCP's option 26 | ADR 0197 |
 | A TCP connection finding out for itself how long a packet its way takes (RFC 4821), where a router or firewall drops long ones without a word, or a link takes less than 576 bytes: such a connection stalls | ADR 0345 |
 | A ping socket bound to an address its echo requests do not go from: Radix sends them from the outgoing interface's own address, where Linux sends from the bound one or refuses with EINVAL when no route goes from it, so the routers' errors about them do not reach the socket (mtr's was, bound to 127.0.0.1, until its patch 0002) | ADR 0345 |
+| Sockets bound to any address of 127.0.0.0/8, as on Linux: of those, `lo` holds 127.0.0.1 and the resolver's 127.0.0.53, and `bind` to another says EADDRNOTAVAIL | ADR 0193 |
 | RSA keys made by certd: `this-machine` has an ECDSA P-256 key, since ring makes no RSA keys and every browser takes ECDSA; a certificate with an RSA key added by `cert add` works | ADR 0512 |
 | ENA's low-latency queues; gVNIC's DQO queue format; fiber and SerDes gigabit cards | ADR 0197 |
 | Legacy INTx interrupts through `_PRT`, for cards and SD controllers without MSI | ADRs 0197, 0198, 0437 |
