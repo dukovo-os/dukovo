@@ -132,8 +132,10 @@ pub fn trust(file: impl AsFd) -> io::Result<()> {
     set(file, &trusted(&String::from_utf8_lossy(&zone)))
 }
 
-/// The zone `zone` with its place trusted, and with what else it says.
-fn trusted(zone: &str) -> String {
+/// What [`ZONE`] holds after the person's yes, if it held `zone`: its place
+/// is trusted, and what else it says stays.
+#[must_use]
+pub fn trusted(zone: &str) -> String {
     let mut trusted = format!("[ZoneTransfer]\r\nZoneId={TRUSTED}\r\n");
     let others =
         zone.lines().filter(|line| line.contains('=') && value_of(line, "ZoneId").is_none());

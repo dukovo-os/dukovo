@@ -25,6 +25,7 @@ use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
 use dukui_render::image::{Alpha, Image, ImageKind as PictureKind, Profile};
 use font_index::{Face, Index, Style};
+use launchers::openers::{self, Opener, Openers, Step};
 use moxcms::ColorProfile;
 use radix_bpf::seccomp::AUDIT_ARCH_X86_64;
 use serde_json::json;
@@ -783,6 +784,50 @@ fn main() {
     ] {
         put("desktop-json", name, text.as_bytes());
     }
+
+    // file-opens: a name, the two marks and the first bytes of a file with a
+    // zero between them, an answer of bundled's, or what an app opens.
+    for (name, text) in [
+        (
+            "script",
+            "backup.sh\0https://dana:secret@example.org:8080/backup.sh\0\
+             [ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.org/\r\n\0#!/bin/sh\n",
+        ),
+        ("saved", "tool\0\0ZoneId=3\r\nLastWriterPackageFamilyName=org.example.app\0\u{7f}ELF"),
+        ("link", "site.url\0\0\0[InternetShortcut]\r\nURL=https://example.org/a\r\n"),
+        ("launcher", "app.desktop\0about:internet\0ZoneId=2\0[Desktop Entry]\nExec=app\n"),
+        ("bundle", "chess.dkv\0\0ZoneId=9\0PK\u{3}\u{4}"),
+        (
+            "manifest",
+            r#""opens": [{"types": ["text/markdown", "image/*"], "role": "edit",
+  "related": ["NAME.srt", "."]}, {"schemes": ["mailto"]}],
+ "types": [{"type": "application/x-sketch", "words": "Sketch", "endings": ["sketch"],
+  "parent": "application/zip"}]"#,
+        ),
+        (
+            "round",
+            r#""types": [{"type": "application/x-a", "words": "A", "endings": ["a1"],
+  "parent": "application/x-b"}, {"type": "application/x-b", "words": "B", "endings": ["b1"],
+  "parent": "application/x-a"}]"#,
+        ),
+    ] {
+        put("file-opens", name, text.as_bytes());
+    }
+    let opener = Opener {
+        launcher: "org.example.notes/main".into(),
+        key: Some("0123abcd".into()),
+        name: "Notes".into(),
+        change: true,
+        terminal: false,
+        step: Some(Step::Person),
+        related: vec!["NAME.srt".into()],
+    };
+    let answer = Openers {
+        kind: "text/markdown".into(),
+        words: "Markdown document".into(),
+        apps: vec![opener],
+    };
+    put("file-opens", "answer", &openers::write(&[answer]));
 
     for (name, text) in [
         (

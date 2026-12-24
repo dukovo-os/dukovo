@@ -166,12 +166,14 @@ impl Handed {
     /// # Errors
     ///
     /// Why the app gets no files.
+    #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub fn begin(&mut self, process: u64) -> Result<(), String> {
         self.docd.serve(&self.served, process, self.before).map_err(|why| why.to_string())
     }
 
     /// Follows docd from now on for as long as what this returns is there,
     /// for the app whose first process is `process`.
+    #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub fn follow(self, process: u64) -> Following {
         let following = UnixStream::pair().and_then(|(ours, run)| {
             let thread = std::thread::Builder::new().name("documents".into());

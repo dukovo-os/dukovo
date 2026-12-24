@@ -1,0 +1,3 @@
+"types": [{"type": "application/x-a", "words": "A", "endings": ["a1"],
+  "parent": "application/x-b"}, {"type": "application/x-b", "words": "B", "endings": ["b1"],
+  "parent": "application/x-a"}]

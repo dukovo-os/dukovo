@@ -1,0 +1,4 @@
+"opens": [{"types": ["text/markdown", "image/*"], "role": "edit",
+  "related": ["NAME.srt", "."]}, {"schemes": ["mailto"]}],
+ "types": [{"type": "application/x-sketch", "words": "Sketch", "endings": ["sketch"],
+  "parent": "application/zip"}]
