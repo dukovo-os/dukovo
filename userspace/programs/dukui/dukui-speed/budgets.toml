@@ -15,133 +15,134 @@ qemu = "8.2.2"
 
 [rows.clocks]
 [rows.clocks.counted]
-machine = 133_527_870
-wakes = 1_258
-wakes_1 = 518
-wakes_2 = 517
-window = 127_603_164
+machine = 123_365_142
+wakes = 1_189
+wakes_1 = 505
+wakes_2 = 518
+window = 117_574_105
 
 [rows.full_screen]
 [rows.full_screen.counted]
-machine = 34_190_628
-window = 33_996_641
+machine = 34_175_523
+window = 33_978_200
 
 [rows.hidden]
 [rows.hidden.counted]
-machine = 3_363_456
+machine = 3_369_911
 wakes = 0
 window = 0
 
 [rows.hover]
+why = "steps come at every moment of a refresh, and windowd waits for what one input changes together"
 [rows.hover.counted]
-machine = 1_590_564
-window = 1_539_182
+machine = 1_643_227
+window = 1_590_586
 
 [rows.idle]
 [rows.idle.counted]
-machine = 2_850_998
+machine = 2_841_332
 wakes = 0
 window = 0
 
 [rows.layout]
 [rows.layout.counted]
-machine = 37_484_566
-window = 37_434_339
+machine = 37_576_599
+window = 37_525_680
 
 [rows.memory_counter]
 why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.memory_counter.counted]
-private = 7_188
-private_idle = 7_188
-private_menu = 7_276
-program = 6_552
-program_idle = 6_552
-program_menu = 7_172
+private = 7_196
+private_idle = 7_196
+private_menu = 7_284
+program = 6_520
+program_idle = 6_520
+program_menu = 7_156
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 4_008
 
 [rows.motion]
 [rows.motion.counted]
-machine = 44_433_071
-window = 43_673_099
+machine = 44_220_938
+window = 43_458_054
 
 [rows.motion_dialog]
 why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"
 [rows.motion_dialog.counted]
-machine = 130_759_872
-window = 129_895_280
+machine = 131_178_872
+window = 130_275_488
 
 [rows.motion_row]
 why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.motion_row.counted]
-machine = 77_172_953
-window = 76_364_567
+machine = 77_163_407
+window = 76_355_914
 
 [rows.open_file]
 [rows.open_file.counted]
-machine = 537_666_051
-program = 29_877_320
-read = 20_685_360
-window = 529_865_327
+machine = 537_733_854
+program = 29_877_344
+read = 20_685_389
+window = 529_963_626
 
 [rows.redraw_split]
 [rows.redraw_split.counted]
-machine = 9_662_636
-window = 9_601_926
+machine = 9_703_111
+window = 9_641_549
 
 [rows.resize]
 [rows.resize.counted]
-machine = 14_009_419
-window = 13_958_038
+machine = 14_060_920
+window = 14_008_461
 
 [rows.scroll]
 why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.scroll.counted]
-machine = 6_495_715
-window = 6_468_321
+machine = 6_550_716
+window = 6_524_519
 
 [rows.start_counter]
 [rows.start_counter.counted]
-machine = 83_041_916
-program = 29_769_392
-read = 685_301
-window = 75_802_669
+machine = 83_259_946
+program = 29_769_424
+read = 685_330
+window = 75_982_456
 
 [rows.start_editor]
 [rows.start_editor.counted]
-machine = 176_511_669
-program = 29_877_320
-read = 1_685_360
-window = 168_777_847
+machine = 176_751_249
+program = 29_877_344
+read = 1_685_389
+window = 168_946_561
 
 [rows.tabs]
 [rows.tabs.counted]
-machine = 15_858_660
-window = 15_733_487
+machine = 15_913_288
+window = 15_783_726
 
 [rows.theme]
 [rows.theme.counted]
-machine = 58_606_970
-window = 58_471_594
+machine = 56_994_341
+window = 56_869_227
 
 [rows.tips]
 [rows.tips.counted]
-machine = 3_556_592
-window = 3_489_887
+machine = 3_611_409
+window = 3_544_521
 
 [rows.type_ahead]
 why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.type_ahead.counted]
-machine = 33_709_923
-window = 33_081_364
+machine = 33_402_163
+window = 32_783_296
 
 [rows.typing]
 [rows.typing.counted]
-machine = 9_457_495
-window = 9_386_379
+machine = 9_304_757
+window = 9_231_832
 
 [rows.typing_end]
 [rows.typing_end.counted]
-machine = 10_564_471
-window = 10_504_203
+machine = 10_619_588
+window = 10_558_641
