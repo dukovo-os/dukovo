@@ -23,7 +23,7 @@ use std::{iter, mem};
 use desktop_keys::Table;
 use dukui::{Text, t};
 use notifications::{Does, Group, Notification, Show, Switch};
-use settings_file::desktop::Desktop;
+use settings_file::desktop::{Desktop, desktop_word};
 use window_protocols::shell::{How, Layout, ScreenId};
 
 pub use desktop::IconsAct;
@@ -887,12 +887,12 @@ pub fn strip(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     ])
 }
 
-/// The menu of a desktop in the overview, at `place` of `count` on `screen`.
-/// Its row is `mirrored` in a language read from the right, where the place
-/// before is the one to the right.
+/// The menu of a desktop in the overview, at `place` of `count` on `screen`,
+/// a screen and its name. Its row is `mirrored` in a language read from the
+/// right, where the place before is the one to the right.
 #[must_use]
 pub fn desktop(
-    screen: ScreenId,
+    (screen, name): (ScreenId, &str),
     place: u32,
     count: u32,
     mirrored: bool,
@@ -906,7 +906,8 @@ pub fn desktop(
     let left = to_left.map(|to| moved("left", t!("move-left"), to));
     let right = to_right.map(|to| moved("right", t!("move-right"), to));
     let close = (count > 1).then(|| line("close", t!("close-it"), row(RowAct::Close(place))));
-    let wallpaper = page("wallpaper", t!("change-its-wallpaper"), "wallpaper", rules)
+    let its = format!("wallpaper/{}", desktop_word(name, place + 1));
+    let wallpaper = page("wallpaper", t!("change-its-wallpaper"), &its, rules)
         .map(|line| Line { icon: Some(Icon::Set("image-x-generic")), ..line });
     joined([
         [

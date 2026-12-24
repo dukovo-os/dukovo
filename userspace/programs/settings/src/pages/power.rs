@@ -422,7 +422,7 @@ impl Power {
         let choice = dukui::choice(chosen, PowerCommand::ChooseMode)
             .of(Mode::ALL.map(|mode| mode.name().to_owned()))
             .label(|word: &String| Mode::of(word).map_or_else(|| Text::data(word), mode_name))
-            .radio()
+            .radio_row()
             .accessible_name(t!("power-mode"));
         let denied = (!now.may_change)
             .then(|| labeled(None, text(t!("mode-denied")).caption().into_element()));

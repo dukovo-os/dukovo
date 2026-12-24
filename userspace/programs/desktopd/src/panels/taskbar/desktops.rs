@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The taskbar's desktops button, there once a screen has two desktops unless
-//! `taskbar.desktops_button` says otherwise: a dot for each, the one that shows a wide one, or words where there are too many
-//! for dots. A press opens the overview, the wheel steps through the
+//! `taskbar.desktops_button` says otherwise: a dot for each, the one that
+//! shows a wide one, or words where there are too many for dots. A press opens the overview, the wheel steps through the
 //! desktops, and a right press lists them. Also what the taskbar's own menu
 //! goes by.
 

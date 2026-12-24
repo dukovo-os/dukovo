@@ -80,6 +80,9 @@ pub struct Places {
     pub bundled: PathBuf,
     /// sessiond's socket.
     pub sessiond: PathBuf,
+    /// The socket of a notifyd that the desktop goes to itself. The system
+    /// has none: there the window server hands the connection over.
+    pub notifyd: Option<PathBuf>,
     /// The folders of the programs that a name alone starts, in the order
     /// they are looked in.
     pub programs: Vec<PathBuf>,
@@ -104,6 +107,7 @@ impl Places {
             wallpapers: crate::wallpaper::DIR.into(),
             bundled: crate::apps::SOCKET.into(),
             sessiond: crate::session::SOCKET.into(),
+            notifyd: None,
             // The session's own, as the programs that it starts have it.
             programs: std::env::var_os("PATH")
                 .map_or_else(Vec::new, |path| std::env::split_paths(&path).collect()),

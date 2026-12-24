@@ -7,7 +7,7 @@
 //!
 //! The window server has it while its settings say `session.shell`, and
 //! starts `speed-desktop`, whose home folder is new for each row and whose
-//! person has the apps of `apps.rs`.
+//! person has the apps of `apps.rs` and the notifications of `notices.rs`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::apps;
 use crate::frames::Listener;
 use crate::machine;
+use crate::notices;
 use crate::settings::Settings;
 
 /// The desktop's program, beside the apps.
@@ -61,8 +62,9 @@ pub struct Shell {
 /// What the desktops of the rows need that is there once for all.
 #[derive(Debug, Default)]
 pub struct Person {
-    /// Whether the apps' service answers.
-    has_apps: bool,
+    /// Whether the services answer that tell of their apps and of their
+    /// notifications.
+    served: bool,
 }
 
 /// The path or the words `name` holds in the environment.
@@ -81,9 +83,10 @@ impl Person {
     pub fn show_desktop(&mut self, server: u32, timed: bool) -> Result<Shell, String> {
         let program = PathBuf::from(env(PROGRAM_IS)?);
         let home = PathBuf::from(env("HOME")?);
-        if !self.has_apps {
+        if !self.served {
             apps::serve(&places::apps(&home), home.join("icons"))?;
-            self.has_apps = true;
+            notices::serve(&places::notifyd(&home))?;
+            self.served = true;
         }
         let person = places::person(&home);
         let failed = |why: std::io::Error| format!("{}: {why}", person.display());

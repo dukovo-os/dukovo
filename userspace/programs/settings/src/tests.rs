@@ -1096,6 +1096,66 @@ fn a_screen_that_is_plugged_in_or_pulled_out_has_its_own_picture_to_choose_or_no
     stage.app.find_containing(Role::ComboBox, "Screen 2");
 }
 
+/// Has the window of `stage` go to the wallpaper of the desktop that `word`
+/// names, as `settings wallpaper WORD` does.
+fn asks_for_desktop(stage: &mut Stage, word: &str) {
+    let folder = stage.app.test_folder();
+    let (page, desktop) = (folder.file("wallpaper", ""), folder.file(word, ""));
+    stage.app.open_files([&page, &desktop]);
+    stage.app.settle();
+}
+
+#[test]
+fn a_desktop_gets_a_picture_of_its_own_and_has_a_box_while_it_has_one() {
+    let screens = Key::Desktop("wallpaper.screens");
+    let named = r#"{"desktops": {"virtio0/1": [{}, {"name": "Work"}]}}"#;
+    let mut stage = Stage::on_machine("Taskbar", named);
+    asks_for_desktop(&mut stage, "virtio0-1-2");
+    assert!(stage.is_on("Wallpaper"));
+    let work = "Work, Screen 2";
+    assert_eq!(stage.focused(), work);
+    assert_eq!(stage.app.find(Role::ComboBox, work).value(), "The same as its screen");
+    stage.app.snapshot("wallpaper-desktop");
+    stage.app.check_accessibility();
+    stage.app.click(Role::ComboBox, work);
+    stage.app.click(Role::ListItem, "Aurora");
+    stage.app.settle();
+    let own = json!({"virtio0/1": {"desktops": {"2": "aurora"}}});
+    assert_eq!(stage.folder.has(screens), Some(own));
+    // One without a name is called by its number, and a color is asked for
+    // under its box.
+    asks_for_desktop(&mut stage, "virtio0-0-3");
+    let third = "Desktop 3, Screen 1, Example 24";
+    assert_eq!(stage.focused(), third);
+    stage.app.click(Role::ComboBox, third);
+    stage.app.click(Role::ListItem, "A color...");
+    stage.app.settle();
+    stage.app.click(Role::RadioButton, "Fern");
+    stage.app.settle();
+    let own = json!({"virtio0/0": {"desktops": {"3": "#2f5d36"}},
+        "virtio0/1": {"desktops": {"2": "aurora"}}});
+    assert_eq!(stage.folder.has(screens), Some(own));
+    // The box stays while the page shows, and is there again only for a
+    // desktop that has its own.
+    stage.app.click(Role::ComboBox, third);
+    stage.app.click(Role::ListItem, "The same as its screen");
+    stage.app.settle();
+    stage.app.expect(Role::ComboBox, third);
+    // Under one picture for all screens the page says why there is no box.
+    stage.app.click(Role::CheckBox, "One picture across all screens");
+    stage.app.settle();
+    stage.app.expect_none(Role::ComboBox, work);
+    stage.app.find_containing(Role::Label, "no desktop shows its own");
+}
+
+#[test]
+fn a_word_that_is_no_desktop_s_opens_the_page_as_it_is() {
+    let mut stage = Stage::on_machine("Taskbar", "");
+    asks_for_desktop(&mut stage, "virtio0-7-2");
+    assert!(stage.is_on("Wallpaper"));
+    stage.app.expect_none(Role::ComboBox, "Desktop 2, Screen 1, Example 24");
+}
+
 #[test]
 fn following_the_theme_is_dimmed_where_the_wallpaper_has_one_side() {
     let follow = "Follow the light and the dark theme";

@@ -33,6 +33,7 @@ motion-done = Done
     .tooltip = Close the dialog
 motion-compute = Compute
     .tooltip = Compute on the UI thread
+motion-another = Another Window
 redraw-cool = Cool gradient
 redraw-warm = Warm gradient
 redraw-flip = Change Colors

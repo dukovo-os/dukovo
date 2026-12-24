@@ -88,11 +88,17 @@ fn answer(stream: &UnixStream, icons: &Path) -> io::Result<bool> {
     }
 }
 
+/// The bundle that the app `number` is of.
+pub fn bundle(number: usize) -> String {
+    let (first, second) = (FIRST[number / SECOND.len()], SECOND[number % SECOND.len()]);
+    format!("org.example.{}.{}", first.to_lowercase(), second.to_lowercase())
+}
+
 /// The app `number` of the person's.
 fn app(number: usize) -> Launcher {
     let (first, second) = (FIRST[number / SECOND.len()], SECOND[number % SECOND.len()]);
     Launcher {
-        id: format!("org.example.{}.{}/main", first.to_lowercase(), second.to_lowercase()),
+        id: format!("{}/main", bundle(number)),
         name: format!("{first} {second}"),
         summary: format!("{second} for everything {first} people do"),
         keywords: vec![second.to_lowercase(), format!("{}-app", first.to_lowercase())],

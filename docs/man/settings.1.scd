@@ -13,6 +13,8 @@ settings - set how the desktop looks and works
 
 *settings* *added-by-you* _program_ | *new*
 
+*settings* *wallpaper* _screen_-_number_
+
 *settings* *--list* | *--search-list*
 
 # DESCRIPTION
@@ -143,7 +145,14 @@ with no row.
 	a color that is not one of the slide show's turns the slide show off,
 	and the page says so. It also says when the slide show's folder has no
 	picture or cannot be read. "Follow the light and the dark theme" is
-	dimmed while nothing that shows has a light side.
+	dimmed while nothing that shows has a light side. A desktop can have a
+	picture of its own: *Change its wallpaper...* in the menu of a desktop
+	in the overview opens the page with a box for that desktop, which is
+	there from then on for as long as the picture is. So does the desktop's
+	word on the command line: the screen's name in small letters, with *-*
+	for every other character but a digit, and the number of the desktop,
+	as _virtio0-0-2_. One picture across all screens leaves the desktops'
+	own out, and the page says so.
 
 *colors*
 	Dark, light, high contrast or by the time of day, with the hour from

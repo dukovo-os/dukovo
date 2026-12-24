@@ -14,7 +14,7 @@
 //! [`Preferences::wrote`] takes what became of each. What a file has wrong
 //! is returned as words for the system log, which `log` shows.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use dukui::{Text, t};
 use serde_json::{Value, json};
 use settings_file::desktop::{
-    Desktop, Edge, ICONS_MOST, PINS_MOST, SYSTEM_PLACES, Whose, desktops_over, items_over,
-    names_a_launcher,
+    Desktop, Edge, ICONS_MOST, PINS_MOST, Picture, SYSTEM_PLACES, Whose, desktops_over, items_over,
+    names_a_launcher, place_now, screens_over,
 };
 use settings_file::{Change, Watched, change, read, with};
 
@@ -202,15 +202,16 @@ impl Write {
     /// # Errors
     ///
     /// Why the file was not written, in words for the person. The names of
-    /// the desktops are written without the person asking, so their failure
-    /// is logged and is no error.
+    /// the desktops, and which has which picture, are written without the
+    /// person asking, so their failure is logged and is no error.
     pub fn write(self) -> Result<Option<Change>, String> {
-        let unasked = self.within == "desktops";
+        let unasked =
+            matches!((self.within, &*self.key), ("desktops", _) | ("wallpaper", "screens"));
         self.put().or_else(|why| {
             if !unasked {
                 return Err(why);
             }
-            log::say(&format!("the names of the desktops are not kept: {why}"));
+            log::say(&format!("what is the desktops' own is not kept: {why}"));
             Ok(None)
         })
     }
@@ -391,9 +392,20 @@ impl Preferences {
                 json!({ within: { (key.as_str()): value(&self.desktop, None) } }).to_string();
             let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
         }
-        let (system, person) = (self.system.clone(), self.person.clone());
-        self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
+        self.write_later(within, &key, value);
         Ok(())
+    }
+
+    /// Has the key `within`.`key` be as `value` makes it in the person's
+    /// file, by a [`Write`].
+    fn write_later(
+        &mut self,
+        within: &'static str,
+        key: &str,
+        value: impl Fn(&Desktop, Option<&Value>) -> Value + Send + 'static,
+    ) {
+        let (system, person, key) = (self.system.clone(), self.person.clone(), key.to_owned());
+        self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
     }
 
     /// Has the desktops of the screen called `screen` be called `names`, in
@@ -409,6 +421,26 @@ impl Preferences {
         }
         let names = names.to_vec();
         self.set("desktops", screen, move |_, old| desktops_over(old, &names))
+    }
+
+    /// Has the pictures of the desktops' own go with the desktops of the
+    /// screen called `screen`, which went as `goes` says ([`place_now`]). As
+    /// for their names, a list that the system fixes stays.
+    pub fn move_pictures(&mut self, screen: &str, goes: Vec<Option<u32>>) {
+        let fixed =
+            self.desktop.is_fixed("wallpaper.screens") || self.desktop.is_fixed("wallpaper");
+        let Some(own) = self.desktop.wallpaper.screens.get_mut(screen) else { return };
+        let went = |(number, picture): (&u32, &Picture)| {
+            Some((place_now(&goes, number - 1)? + 1, picture.clone()))
+        };
+        let desktops: BTreeMap<u32, Picture> = own.desktops.iter().filter_map(went).collect();
+        if fixed || desktops == own.desktops {
+            return;
+        }
+        own.desktops = desktops;
+        let name = screen.to_owned();
+        let value = move |_: &Desktop, old: Option<&Value>| screens_over(old, &name, &goes);
+        self.write_later("wallpaper", "screens", value);
     }
 
     /// Has the list of pins `pins` be as `edit` leaves it.

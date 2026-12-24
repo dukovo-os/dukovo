@@ -283,7 +283,9 @@ order and with its white space.
 
 *windows.keep_desktops*
 	Whether the desktops of each screen, and the windows' places on them,
-	are kept when you sign out: *true* or *false*. *true* as built.
+	are kept when you sign out: *true* or *false*. *true* as built. With
+	*false* each screen has one desktop too after the window server was
+	started again while you were signed in.
 
 # PREVIEWS
 

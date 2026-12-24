@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The wallpaper: the picture behind the windows, how it fits, what each
-//! screen has of its own, and the slide show (desktop.json(5)).
+//! screen and each desktop has of its own, and the slide show
+//! (desktop.json(5)).
+//!
+//! A desktop with a picture of its own has a box here, and so has the one
+//! that the page was opened for: `settings wallpaper SCREEN-NUMBER`, which
+//! the desktop's menu in the overview starts. How many desktops there are
+//! only the desktop itself knows.
 //!
 //! The slide show puts its pictures over the chosen one, so a choice that is
 //! none of them ends it: otherwise the choice would not stay.
@@ -11,16 +17,19 @@ use std::path::{Path, PathBuf};
 
 use dukui::Attributes;
 use dukui::prelude::*;
+use dukui::subscription::at;
 use serde_json::{Value, json};
-use settings_file::desktop::Picture;
+use settings_file::desktop::{DESKTOPS_MOST, Picture, ScreenWallpaper, desktop_word};
 
+use super::power::labeled;
 use super::{Group, Page};
 use crate::change::Edit;
 use crate::host::{self, Screen};
 use crate::key::Key::{self, Desktop};
 use crate::look::{Ground, Sample};
-use crate::rows::{Row, choice, heading, own, ticks};
+use crate::rows::{Row, choice, heading, own, said_of, ticks};
 use crate::store::{Store, StoreCommand};
+use crate::window::LIT;
 
 mod pictures;
 
@@ -62,11 +71,22 @@ fn rows() -> Vec<Row> {
         ),
         ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))]).dimmed(one_sided),
         own("screens", [SPAN, SCREENS], Screens::new).words(t!("screens-words")),
+        said_of(|store| {
+            let keys = opens(store).unwrap_or_default();
+            t!("desktop-picture-note", keys = Text::data(&keys))
+        })
+        .only_with(|store| opens(store).is_some())
+        .beside(),
         heading(t!("slide-show")),
         own("slides", [MINUTES, FOLDER], SlideShow::new)
             .words(t!("slide-show"))
             .words(t!("slide-words")),
     ]
+}
+
+/// The keys that open the overview, as the person has them.
+fn opens(store: &Store) -> Option<String> {
+    store.windows().keys().table().0.shown("overview")
 }
 
 /// Why the theme changes nothing of the wallpaper, if it does not: no
@@ -415,19 +435,31 @@ impl Component for Pictures {
     }
 }
 
-/// What is done with the screens' own pictures.
+/// Whose picture a box has: a screen's, by its key, or that of one of its
+/// desktops, by the desktop's number from 1.
+#[derive(Clone, Debug, PartialEq)]
+struct Whose {
+    screen: String,
+    desktop: Option<u32>,
+}
+
+/// What is done with the screens' and the desktops' own pictures.
 #[derive(Clone, Debug, PartialEq)]
 enum ScreensCommand {
     Found(Vec<Screen>),
     Heard(SystemEvent),
+    /// The settings changed, or what the page is to go to.
+    Look,
+    /// The box that the page was opened for is lit no longer.
+    Unlit,
     Span(bool),
-    /// A screen's key, the box's words and the picture.
-    Own(String, Text, String),
-    /// The picture asked for a screen, by its key, was chosen or not.
-    Chosen(String, Option<FileRef>),
-    Color(String, u32),
-    Typed(String, String),
-    Entered(String),
+    /// Whose picture, the box's words and the picture.
+    Own(Whose, Text, String),
+    /// The picture asked for was chosen or not.
+    Chosen(Whose, Option<FileRef>),
+    Color(Whose, u32),
+    Typed(Whose, String),
+    Entered(Whose),
 }
 
 impl Commands for ScreensCommand {
@@ -435,6 +467,8 @@ impl Commands for ScreensCommand {
         match self {
             ScreensCommand::Found(_) => "wallpaper.screens-found",
             ScreensCommand::Heard(_) => "wallpaper.screens-heard",
+            ScreensCommand::Look => "wallpaper.screens-look",
+            ScreensCommand::Unlit => "wallpaper.screens-unlit",
             ScreensCommand::Span(_) => "wallpaper.span",
             ScreensCommand::Own(..) => "wallpaper.screen",
             ScreensCommand::Chosen(..) => "wallpaper.screen-chosen",
@@ -446,9 +480,11 @@ impl Commands for ScreensCommand {
 
     fn attributes(&self) -> Attributes {
         match self {
-            ScreensCommand::Found(_) | ScreensCommand::Heard(_) | ScreensCommand::Chosen(..) => {
-                Attributes::new().internal()
-            }
+            ScreensCommand::Found(_)
+            | ScreensCommand::Heard(_)
+            | ScreensCommand::Look
+            | ScreensCommand::Unlit
+            | ScreensCommand::Chosen(..) => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -476,8 +512,8 @@ impl SetsValue<bool> for ScreensCommand {
 impl SetsValue<String> for ScreensCommand {
     fn with_value(self, value: String) -> ScreensCommand {
         match self {
-            ScreensCommand::Own(screen, label, _) => ScreensCommand::Own(screen, label, value),
-            ScreensCommand::Typed(screen, _) => ScreensCommand::Typed(screen, value),
+            ScreensCommand::Own(whose, label, _) => ScreensCommand::Own(whose, label, value),
+            ScreensCommand::Typed(whose, _) => ScreensCommand::Typed(whose, value),
             other => other,
         }
     }
@@ -486,23 +522,28 @@ impl SetsValue<String> for ScreensCommand {
 impl SetsValue<u32> for ScreensCommand {
     fn with_value(self, value: u32) -> ScreensCommand {
         match self {
-            ScreensCommand::Color(screen, _) => ScreensCommand::Color(screen, value),
+            ScreensCommand::Color(whose, _) => ScreensCommand::Color(whose, value),
             other => other,
         }
     }
 }
 
-/// One picture across all screens, and each screen's own. Neither is there
-/// with one screen.
+/// One picture across all screens, which is not there with one screen, and
+/// what each screen and each desktop has of its own.
 struct Screens {
     store: Shared<Store>,
     screens: Vec<Screen>,
-    /// The key of the screen whose colors show, and what is typed there.
-    coloring: Option<String>,
+    /// The desktop that the page was opened for, and until when its box is
+    /// lit.
+    asked: Option<Whose>,
+    lit: Option<DateTime>,
+    /// Whose colors show, and what is typed there.
+    coloring: Option<Whose>,
     typed: String,
 }
 
-/// The word for a screen that shows what all show.
+/// The word for a screen that shows what all show, and for a desktop that
+/// shows what its screen does.
 const AS_ALL: &str = "";
 
 /// The words of the lines that ask for a picture and for a color, which no
@@ -510,28 +551,60 @@ const AS_ALL: &str = "";
 const ASK_PICTURE: &str = "?picture";
 const ASK_COLOR: &str = "?color";
 
-/// `screens`, the key's value, with `picture` as the own one of `screen`, or
+/// The element with the box of a desktop's picture, by its word.
+fn box_of(whose: &Whose) -> Option<String> {
+    Some(format!("picture-{}", desktop_word(&whose.screen, whose.desktop?)))
+}
+
+/// `screens`, the key's value, with `picture` as the own one of `whose`, or
 /// none.
-fn with_own(mut screens: Value, screen: &str, picture: &str) -> Value {
+fn with_own(mut screens: Value, whose: &Whose, picture: &str) -> Value {
     if !screens.is_object() {
         screens = json!({});
     }
+    let screen = &*whose.screen;
     if picture != AS_ALL {
-        screens[screen]["picture"] = picture.into();
-    } else if let Some(its) = screens.get_mut(screen).and_then(Value::as_object_mut) {
-        its.remove("picture");
+        match whose.desktop {
+            Some(number) => screens[screen]["desktops"][number.to_string()] = picture.into(),
+            None => screens[screen]["picture"] = picture.into(),
+        }
+        return screens;
+    }
+    let Some(its) = screens.get_mut(screen).and_then(Value::as_object_mut) else {
+        return screens;
+    };
+    match whose.desktop {
+        None => drop(its.remove("picture")),
+        Some(number) => {
+            if let Some(desktops) = its.get_mut("desktops").and_then(Value::as_object_mut) {
+                desktops.remove(&number.to_string());
+            }
+        }
     }
     screens
 }
 
 impl Screens {
     fn new(store: Shared<Store>) -> Screens {
-        Screens { store, screens: Vec::new(), coloring: None, typed: String::new() }
+        Screens {
+            store,
+            screens: Vec::new(),
+            asked: None,
+            lit: None,
+            coloring: None,
+            typed: String::new(),
+        }
     }
 
-    fn own(&self, screen: &Screen, at: usize) -> Element<ScreensCommand> {
-        let wallpaper = self.store.get().desktop().wallpaper.clone();
-        let own = wallpaper.screens.get(&screen.key).and_then(|own| own.picture.as_ref());
+    /// The box of the picture `own` of `whose`, beside `label`. A screen
+    /// reader calls it `name`.
+    fn own(
+        &self,
+        whose: &Whose,
+        own: Option<&Picture>,
+        label: Text,
+        name: Text,
+    ) -> Element<ScreensCommand> {
         let value = own.map_or_else(String::new, Picture::word);
         // The lines that ask stand over the pictures: the list shows its
         // first lines, and a person does not look below them for another
@@ -541,15 +614,13 @@ impl Screens {
         if !of.contains(&value) {
             of.push(value.clone());
         }
-        let label = match &screen.monitor {
-            Some(monitor) => t!("screen-named", number = at + 1, monitor = Text::data(monitor)),
-            None => t!("screen-number", number = at + 1),
-        };
-        let words = |word: &String| {
+        let of_desktop = whose.desktop.is_some();
+        let words = move |word: &String| {
             if let Some((_, name)) = six().into_iter().find(|(its, _)| its == word) {
                 return name;
             }
             match word.as_str() {
+                AS_ALL if of_desktop => t!("as-the-screen"),
                 AS_ALL => t!("as-all"),
                 ASK_PICTURE => t!("screen-picture"),
                 ASK_COLOR => t!("screen-color"),
@@ -560,36 +631,75 @@ impl Screens {
                 },
             }
         };
-        let key = screen.key.clone();
-        let its = label.clone();
-        let make = move |word| ScreensCommand::Own(key.clone(), its.clone(), word);
+        let (its, called) = (whose.clone(), name.clone());
+        let make = move |word| ScreensCommand::Own(its.clone(), called.clone(), word);
         let pick = dukui::choice(value, make)
             .of(of)
             .label(words)
             .combo()
-            .accessible_name(label.clone())
+            .accessible_name(name.clone())
             .width(Length::Fixed(240.0));
-        let row = row![text(label.clone()).width(Length::Fixed(190.0)), pick]
-            .spacing(12.0)
-            .align(Align::Center);
-        if self.coloring.as_ref() != Some(&screen.key) {
-            return row;
+        let pick = match box_of(whose) {
+            Some(id) => pick.id(id),
+            None => pick.into_element(),
+        };
+        let row =
+            row![text(label).width(Length::Fixed(190.0)), pick].spacing(12.0).align(Align::Center);
+        let lit = self.lit.is_some() && self.asked.as_ref() == Some(whose);
+        let row = Ground::Lit(lit).under(row);
+        if self.coloring.as_ref() != Some(whose) {
+            return row.into_element();
         }
         let now = match own {
             Some(Picture::Color(color)) => *color,
             _ => u32::MAX,
         };
-        let [to_color, to_type] = [screen.key.clone(), screen.key.clone()];
+        let [to_color, to_type] = [whose.clone(), whose.clone()];
         let colors = color_row(
             now,
             &self.typed,
-            t!("screen-color-of", screen = label),
+            t!("screen-color-of", screen = name),
             move |color| ScreensCommand::Color(to_color.clone(), color),
             move |typed| ScreensCommand::Typed(to_type.clone(), typed),
-            ScreensCommand::Entered(screen.key.clone()),
+            ScreensCommand::Entered(whose.clone()),
         );
         let under = Element::empty().width(Length::Fixed(190.0));
         col![row, row![under, colors].spacing(12.0)].spacing(10.0)
+    }
+
+    /// The boxes of `screen`, the one at `at`: its own, where there are
+    /// `several`, and those of its desktops.
+    fn boxes(&self, screen: &Screen, at: usize, several: bool) -> Vec<Element<ScreensCommand>> {
+        let store = self.store.get();
+        let desktop = store.desktop();
+        let empty = ScreenWallpaper::default();
+        let its = desktop.wallpaper.screens.get(&screen.key).unwrap_or(&empty);
+        let label = match &screen.monitor {
+            Some(monitor) => t!("screen-named", number = at + 1, monitor = Text::data(monitor)),
+            None => t!("screen-number", number = at + 1),
+        };
+        let whose = |desktop| Whose { screen: screen.key.clone(), desktop };
+        let own = several
+            .then(|| self.own(&whose(None), its.picture.as_ref(), label.clone(), label.clone()));
+        let asked = self.asked.iter().filter(|asked| asked.screen == screen.key);
+        let mut numbers: Vec<u32> =
+            its.desktops.keys().copied().chain(asked.filter_map(|asked| asked.desktop)).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        let names = desktop.desktops.get(&screen.key);
+        let desktops = numbers.into_iter().map(|number| {
+            let place = usize::try_from(number).ok().and_then(|number| number.checked_sub(1));
+            let named = place.and_then(|at| names?.get(at)).filter(|name| !name.is_empty());
+            let words = named
+                .map_or_else(|| t!("desktop-number", number = number), |name| Text::data(name));
+            let name = if several {
+                t!("desktop-on-screen", desktop = words.clone(), screen = label.clone())
+            } else {
+                words.clone()
+            };
+            self.own(&whose(Some(number)), its.desktops.get(&number), words, name)
+        });
+        own.into_iter().chain(desktops).collect()
     }
 
     /// Asks which screens there are.
@@ -600,9 +710,31 @@ impl Screens {
         cx.spawn_blocking(work, ScreensCommand::Found).latest("screens");
     }
 
-    /// Gives the screen `screen` the picture `word`, or none of its own.
-    fn give(&self, screen: String, word: String, cx: &mut Cx<Screens>) {
-        let edit = Edit::new(move |value| with_own(value, &screen, &word));
+    /// Goes to the box of the desktop that the page was opened for, once the
+    /// screens are known.
+    fn go(&mut self, cx: &mut Cx<Screens>) {
+        let Some(word) = self.store.get().show().map(str::to_owned) else { return };
+        let numbers = || 1..=u32::try_from(DESKTOPS_MOST).unwrap_or(u32::MAX);
+        let mut all = self.screens.iter().flat_map(|screen| {
+            let whose = |number| Whose { screen: screen.key.clone(), desktop: Some(number) };
+            numbers().map(whose)
+        });
+        let asked = all.find(|its| {
+            its.desktop.is_some_and(|number| desktop_word(&its.screen, number) == word)
+        });
+        let Some(asked) = asked else { return };
+        cx.send(&self.store, StoreCommand::Point(None));
+        if let Some(id) = box_of(&asked) {
+            cx.scroll_into_sight(id.clone());
+            cx.focus(id);
+        }
+        self.asked = Some(asked);
+        self.lit = Some(cx.now().plus(LIT));
+    }
+
+    /// Gives `whose` the picture `word`, or none of its own.
+    fn give(&self, whose: Whose, word: String, cx: &mut Cx<Screens>) {
+        let edit = Edit::new(move |value| with_own(value, &whose, &word));
         cx.send(&self.store, StoreCommand::Edit(SCREENS, edit));
     }
 }
@@ -611,16 +743,21 @@ impl Component for Screens {
     type Command = ScreensCommand;
 
     fn view(&self) -> Element<ScreensCommand> {
-        if self.screens.len() < 2 {
-            return Element::empty();
-        }
+        let several = self.screens.len() > 1;
         let span = self.store.get().desktop().wallpaper.span;
         // In the column of the other rows' controls.
         let before = Element::empty().width(Length::Fixed(190.0));
-        let tick = row![before, toggle(span, ScreensCommand::Span)].spacing(12.0);
+        let tick = (several || span)
+            .then(|| row![before, toggle(span, ScreensCommand::Span)].spacing(12.0));
+        // Under one picture for all nothing has its own.
         let own = self.screens.iter().enumerate().filter(|_| !span);
-        let own = own.map(|(at, screen)| self.own(screen, at));
-        col(std::iter::once(tick.into_element()).chain(own)).spacing(10.0)
+        let own: Vec<_> = own.flat_map(|(at, screen)| self.boxes(screen, at, several)).collect();
+        if tick.is_none() && own.is_empty() {
+            return Element::empty();
+        }
+        let why = self.asked.is_some() && span;
+        let why = why.then(|| labeled(None, text(t!("span-desktops")).caption().into_element()));
+        col(tick.into_iter().chain(why).chain(own)).spacing(10.0)
     }
 
     fn start(&self, cx: &mut Cx<Screens>) {
@@ -628,7 +765,11 @@ impl Component for Screens {
     }
 
     fn subscriptions(&self) -> Subscriptions<ScreensCommand> {
-        subscriptions![system::events(ScreensCommand::Heard)]
+        subscriptions![
+            system::events(ScreensCommand::Heard),
+            changes(&self.store, ScreensCommand::Look),
+            self.lit.map(|until| at(until, |_| ScreensCommand::Unlit)),
+        ]
     }
 
     fn command_state(&self, command: &ScreensCommand) -> CommandState {
@@ -644,7 +785,12 @@ impl Component for Screens {
 
     fn run(&mut self, command: ScreensCommand, cx: &mut Cx<Screens>) {
         match command {
-            ScreensCommand::Found(screens) => self.screens = screens,
+            ScreensCommand::Found(screens) => {
+                self.screens = screens;
+                self.go(cx);
+            }
+            ScreensCommand::Look => self.go(cx),
+            ScreensCommand::Unlit => self.lit = None,
             ScreensCommand::Heard(SystemEvent::Returned | SystemEvent::ScreensChanged) => {
                 self.ask(cx);
             }
@@ -652,33 +798,33 @@ impl Component for Screens {
             ScreensCommand::Span(span) => {
                 cx.send(&self.store, set(SPAN, json!(span)));
             }
-            ScreensCommand::Own(screen, _, picture) if picture == ASK_PICTURE => {
-                ask_for_picture(cx, |file| ScreensCommand::Chosen(screen, file));
+            ScreensCommand::Own(whose, _, picture) if picture == ASK_PICTURE => {
+                ask_for_picture(cx, |file| ScreensCommand::Chosen(whose, file));
             }
-            ScreensCommand::Own(screen, _, picture) if picture == ASK_COLOR => {
-                self.coloring = Some(screen);
+            ScreensCommand::Own(whose, _, picture) if picture == ASK_COLOR => {
+                self.coloring = Some(whose);
                 self.typed.clear();
             }
-            ScreensCommand::Own(screen, _, picture) => {
+            ScreensCommand::Own(whose, _, picture) => {
                 self.coloring = None;
-                self.give(screen, picture, cx);
+                self.give(whose, picture, cx);
             }
-            ScreensCommand::Chosen(screen, Some(file)) => match path_of(&file) {
+            ScreensCommand::Chosen(whose, Some(file)) => match path_of(&file) {
                 Some(path) => {
                     self.coloring = None;
-                    self.give(screen, path, cx);
+                    self.give(whose, path, cx);
                 }
                 None => {
                     cx.show_note(t!("picture-unnamed"));
                 }
             },
             ScreensCommand::Chosen(_, None) => {}
-            ScreensCommand::Color(screen, color) => {
-                self.give(screen, Picture::Color(color).word(), cx);
+            ScreensCommand::Color(whose, color) => {
+                self.give(whose, Picture::Color(color).word(), cx);
             }
             ScreensCommand::Typed(_, typed) => self.typed = typed.chars().take(7).collect(),
-            ScreensCommand::Entered(screen) => match color_of(&self.typed) {
-                Some(color) => self.give(screen, Picture::Color(color).word(), cx),
+            ScreensCommand::Entered(whose) => match color_of(&self.typed) {
+                Some(color) => self.give(whose, Picture::Color(color).word(), cx),
                 None => {
                     cx.show_note(t!("color-wrong"));
                 }
@@ -908,10 +1054,20 @@ mod tests {
     #[test]
     fn a_screen_s_own_picture_is_set_and_taken_out_and_the_rest_stays() {
         let had = json!({"a/1": {"fit": "tile", "desktops": {"2": "tide"}}});
-        let with = with_own(had, "a/1", "ember");
+        let of = |screen: &str, desktop| Whose { screen: screen.to_owned(), desktop };
+        let with = with_own(had, &of("a/1", None), "ember");
         let all = json!({"fit": "tile", "desktops": {"2": "tide"}, "picture": "ember"});
         assert_eq!(with["a/1"], all);
-        assert!(with_own(with, "a/1", AS_ALL)["a/1"].get("picture").is_none());
-        assert_eq!(with_own(Value::Null, "a/2", "tide"), json!({"a/2": {"picture": "tide"}}));
+        let with = with_own(with, &of("a/1", None), AS_ALL);
+        assert!(with["a/1"].get("picture").is_none());
+        let second = |value| with_own(value, &of("a/2", None), "tide");
+        assert_eq!(second(Value::Null), json!({"a/2": {"picture": "tide"}}));
+        // A desktop's own the same way, beside those of the others.
+        let with = with_own(with, &of("a/1", Some(3)), "aurora");
+        assert_eq!(with["a/1"]["desktops"], json!({"2": "tide", "3": "aurora"}));
+        let with = with_own(with, &of("a/1", Some(2)), AS_ALL);
+        assert_eq!(with["a/1"], json!({"fit": "tile", "desktops": {"3": "aurora"}}));
+        let first = with_own(Value::Null, &of("a/2", Some(1)), "tide");
+        assert_eq!(first, json!({"a/2": {"desktops": {"1": "tide"}}}));
     }
 }

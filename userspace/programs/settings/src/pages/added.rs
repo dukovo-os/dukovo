@@ -562,7 +562,7 @@ impl List {
         } else {
             return;
         }
-        cx.send(&self.store, StoreCommand::ShowOwn(None));
+        cx.send(&self.store, StoreCommand::Point(None));
     }
 
     /// Starts the open row's command as the desktop would.

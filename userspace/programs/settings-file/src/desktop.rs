@@ -40,7 +40,7 @@ pub use bar::{
 pub use icons::{
     At, CELLS_MOST, ICON_NAME_MOST, ICON_SIZES, ICONS_MOST, IconScreens, Icons, Item, Sort,
 };
-pub use over::{desktops_over, items_over};
+pub use over::{desktops_over, items_over, place_now, screens_over};
 pub use places::{Hidden, PLACES_MOST, Places, SYSTEM_PLACES};
 pub use views::{PreviewSize, Previews, Reach, Spread, Switcher, WAITS};
 
@@ -239,8 +239,7 @@ pub struct Wallpaper {
     /// The folder whose pictures the slide show has; the system's own
     /// pictures without one.
     pub slide_folder: Option<PathBuf>,
-    /// What a screen has of its own, by the screen's key, as windowd.json
-    /// names it: its name or its monitor's maker and model.
+    /// What a screen has of its own, by the screen's name.
     pub screens: BTreeMap<String, ScreenWallpaper>,
 }
 
@@ -586,6 +585,17 @@ pub fn names_a_launcher(id: &str) -> bool {
 /// Whether `key` can be a screen's.
 fn names_a_screen(key: &str) -> bool {
     !key.is_empty() && key.len() <= SCREEN_MOST && !key.chars().any(char::is_control)
+}
+
+/// The word by which Settings is asked for the picture of one desktop's own:
+/// the name of its screen, `screen`, in small letters, with a dash for each
+/// character that is no ASCII letter or digit, and the desktop's `number`
+/// from 1.
+#[must_use]
+pub fn desktop_word(screen: &str, number: u32) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
+    let screen: String = screen.chars().map(plain).collect();
+    format!("{screen}-{number}")
 }
 
 /// The picture `text` names.

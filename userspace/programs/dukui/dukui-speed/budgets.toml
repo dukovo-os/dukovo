@@ -3,10 +3,11 @@
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
 # fails when a count is more than 2 percent over the one here (10 percent for
-# the row `clocks`), which one wake-up over none is. `window` is what the app
-# and the window server take for a step and `machine` what the whole machine
-# does, both in instructions; memory is in KiB, `program` and `read` are in
-# bytes and `wakes` are times.
+# the row `clocks`), which one wake-up over none is. `window` is what the app,
+# the window server and the row's desktop, if it has one, take for a step,
+# `desktop` the desktop's part of it and `machine` what the whole machine does,
+# all in instructions; memory is in KiB, `program` and `read` are in bytes and
+# `wakes` are times.
 #
 # `ob bench --dukui --bless --why TEXT` writes this file. Do not edit it by
 # hand, and settle a conflict in it by blessing again.

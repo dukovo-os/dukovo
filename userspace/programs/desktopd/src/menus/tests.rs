@@ -279,7 +279,8 @@ fn the_taskbar_s_menu_shows_every_window_and_lays_them_out_or_puts_them_back() {
 #[test]
 fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     let screen = ScreenId(1);
-    let desktop = |screen, place, count| super::desktop(screen, place, count, false, rules());
+    let desktop =
+        |screen, place, count| super::desktop((screen, "a/0"), place, count, false, rules());
     let middle = desktop(screen, 1, 3);
     assert_eq!(ids(&middle), ["go", "name", "wallpaper", "-", "left", "right", "-", "close"]);
     let wallpaper = found(&middle, "wallpaper");
@@ -296,16 +297,16 @@ fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     assert_eq!(ids(&desktop(screen, 0, 2)), first);
     assert_eq!(ids(&desktop(screen, 0, 1)), ["go", "name", "wallpaper"]);
     let without = Rules { settings: false, ..rules() };
-    assert_eq!(ids(&super::desktop(screen, 0, 1, false, without)), ["go", "name"]);
+    assert_eq!(ids(&super::desktop((screen, "a/0"), 0, 1, false, without)), ["go", "name"]);
 }
 
 #[test]
 fn in_a_row_read_from_the_right_a_desktop_moves_the_way_it_is_seen_to() {
     let screen = ScreenId(1);
-    let middle = super::desktop(screen, 1, 3, true, rules());
+    let middle = super::desktop((screen, "a/0"), 1, 3, true, rules());
     assert_eq!(found(&middle, "left").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
     assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 0))));
-    let first = super::desktop(screen, 0, 2, true, rules());
+    let first = super::desktop((screen, "a/0"), 0, 2, true, rules());
     assert_eq!(ids(&first), ["go", "name", "wallpaper", "-", "left", "-", "close"], "rightmost");
 }
 
@@ -419,7 +420,7 @@ fn every_row_that_a_line_names_is_one_of_the_desktops_keys() {
 
 #[test]
 fn a_key_of_what_the_menu_is_of_stays_as_it_is() {
-    let menu = keyed(super::desktop(ScreenId(1), 1, 3, false, rules()), &Table::default());
+    let menu = keyed(super::desktop((ScreenId(1), "a/0"), 1, 3, false, rules()), &Table::default());
     assert_eq!(found(&menu, "name").keys.as_deref(), Some("F2"));
 }
 

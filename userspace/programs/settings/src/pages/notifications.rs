@@ -50,10 +50,6 @@ const SENDERS_MOST: usize = 256;
 /// The most characters of notifyd's reason that show.
 const WHY_MOST: usize = 300;
 
-/// The hours of a schedule that is turned on for the first time.
-const EVENING: &str = "22:00";
-const MORNING: &str = "07:00";
-
 pub(super) const PAGE: Page = Page {
     id: "notifications",
     group: Group::System,
@@ -352,10 +348,7 @@ fn tiles(value: &Value, tile: &str, shown: bool) -> Value {
 
 impl Notified {
     fn new(store: Shared<Store>) -> Notified {
-        let from = minute(EVENING).unwrap_or_else(|| unreachable!("a time of day"));
-        let to = minute(MORNING).unwrap_or_else(|| unreachable!("a time of day"));
-        let hours = Schedule { days: (1..=7).collect(), from, to };
-        Notified { store, heard: None, hours }
+        Notified { store, heard: None, hours: Schedule::nights() }
     }
 
     fn listen(&self, cx: &mut Cx<Notified>) {

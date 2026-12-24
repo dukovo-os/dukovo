@@ -286,6 +286,10 @@ impl RenderElement<PixmanRenderer> for Cut {
     }
 }
 
+/// How many pieces a frame has room for from the start: those of two windows
+/// with their frames, and what lies behind them.
+const PIECES: usize = 16;
+
 /// How far in from the edges of the area it stands for a preview's
 /// own edges are, and how wide the line around it is, in points.
 const PREVIEW_INSET: i32 = 8;
@@ -575,7 +579,7 @@ impl Scene<'_> {
         screen: Rectangle<i32, Logical>,
         onto: Onto,
     ) -> Result<Vec<Piece>, PixmanError> {
-        let mut pieces = Vec::new();
+        let mut pieces = Vec::with_capacity(PIECES);
         let theme = self.windows.theme();
         match self.picturing {
             Some(Stage::Marking(shown)) => {

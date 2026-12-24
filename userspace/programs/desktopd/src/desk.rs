@@ -62,6 +62,7 @@ use crate::wallpaper::{self, Painter, Shown};
 mod copies;
 mod desktop_icons;
 mod own;
+mod papers;
 mod previews;
 mod slides;
 mod startup;
@@ -87,11 +88,6 @@ const ONE_PRESS: Duration = Duration::from_millis(100);
 
 /// How long a new picture behind the windows takes to come.
 const FADE: Duration = Duration::from_millis(400);
-
-/// How many desktops of a screen with pictures of their own keep them in the
-/// window server, so that memory does not grow with the row: the last that
-/// showed, which are those a person goes back and forth between.
-const PAPERS_KEPT: usize = 4;
 
 /// How long the picture of a desktop's own takes to come as that desktop
 /// first shows: as long as the desktops slide.
@@ -447,8 +443,8 @@ pub struct Desk {
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
     hung: HashMap<ScreenId, Papers>,
-    /// The desktops of each screen that showed with a picture of their own,
-    /// the last first, [`PAPERS_KEPT`] at most.
+    /// The desktops of each screen whose own pictures the window server has
+    /// ([`papers::kept`]).
     papered: HashMap<ScreenId, Vec<u32>>,
     /// How light that is, by desktop.
     brightness: HashMap<ScreenId, BTreeMap<u32, Brightness>>,
@@ -968,9 +964,10 @@ impl Desk {
                     list.desktops.iter().map(|d| (d.screen, d.shown)).collect::<Vec<_>>()
                 };
                 let turned = showing(&self.list) != showing(&list);
-                self.list = list;
+                let before = std::mem::replace(&mut self.list, list);
+                let went = self.papers_go(&before.desktops, cx);
                 // A desktop that comes to show may have a picture of its own.
-                if turned {
+                if turned || went {
                     self.hang(cx);
                 }
                 self.note_open();
@@ -1329,11 +1326,8 @@ impl Desk {
             // desktop.
             let showing = self.shown_desktop(screen.id).unwrap_or(0);
             let kept = self.papered.entry(screen.id).or_default();
-            if own.iter().any(|(desktop, _)| *desktop == showing) {
-                kept.retain(|&desktop| desktop != showing);
-                kept.insert(0, showing);
-                kept.truncate(PAPERS_KEPT);
-            }
+            let places: Vec<u32> = own.iter().map(|(desktop, _)| *desktop).collect();
+            *kept = papers::kept(&places, showing, kept);
             let had = self.hung.get(&screen.id).filter(|(its, _)| *its == scheme);
             let has = |paper: &(u32, Shown)| had.is_some_and(|(_, had)| had.contains(paper));
             let had_one = |desktop| had.is_some_and(|(_, had)| had.iter().any(|p| p.0 == desktop));
@@ -1777,6 +1771,7 @@ mod tests {
             pages: nowhere.clone(),
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
+            notifyd: None,
             sessiond: nowhere.clone(),
             programs: Vec::new(),
             commands: nowhere,

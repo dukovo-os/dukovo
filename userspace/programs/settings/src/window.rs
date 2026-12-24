@@ -48,7 +48,7 @@ const APART: f64 = 10.0;
 const ROW: f64 = 24.0;
 
 /// How long a row stays lit that a search found.
-const LIT: Duration = Duration::from_millis(1600);
+pub(crate) const LIT: Duration = Duration::from_millis(1600);
 
 /// How many pages Back goes through at the most: more than a person looks
 /// at before they close the window.
@@ -651,7 +651,7 @@ impl Component for Frame {
                     self.say_page(cx);
                 }
                 if its.is_some() {
-                    cx.send(&self.store, StoreCommand::ShowOwn(its));
+                    cx.send(&self.store, StoreCommand::Point(its));
                 }
             }
         }

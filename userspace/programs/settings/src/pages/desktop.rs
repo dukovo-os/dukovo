@@ -143,17 +143,20 @@ fn ordered(items: &mut [Item], order: &[String]) {
 /// The icons of `items` whose apps are among `apps`, in the order `sort`.
 /// By kind the system's own come first.
 fn sorted(items: &[Item], apps: &[App], sort: &str, systems: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut there: Vec<(bool, String, String)> = items
+    let mut there: Vec<(bool, &str, &str)> = items
         .iter()
         .filter_map(|item| {
             let app = apps.iter().find(|app| app.id == item.launcher)?;
-            let name = item.name.as_ref().unwrap_or(&app.name).to_lowercase();
+            let name = item.name.as_ref().unwrap_or(&app.name);
             let later = sort == "kind" && !systems(&item.launcher);
-            Some((later, name, item.launcher.clone()))
+            Some((later, name.as_str(), item.launcher.as_str()))
         })
         .collect();
-    there.sort();
-    there.into_iter().map(|(.., id)| id).collect()
+    there.sort_by(|a, b| {
+        let names = || collate::compare(a.1, b.1);
+        a.0.cmp(&b.0).then_with(names).then_with(|| a.2.cmp(b.2))
+    });
+    there.into_iter().map(|(.., id)| id.to_owned()).collect()
 }
 
 /// What an app of [`BOXED`] is called.

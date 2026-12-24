@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use dukui::shell::SceneKind;
+use dukui::shell::{SceneKind, ShellDesktops, WindowLayout};
 
 use super::overview::listed;
 use super::*;
@@ -216,8 +216,12 @@ fn a_desktop_s_menu_in_the_overview_leads_to_the_page_of_the_wallpaper() {
     stage.app.right_click(Role::ListItem, "Desktop 1, 1 window, present");
     stage.app.click(Role::MenuItem, "Change its wallpaper...");
     stage.app.settle();
-    let started: Vec<_> = launches(stage.asked());
-    assert_eq!(started, [launch("settings")]);
+    let asked = stage.asked().into_iter().find_map(|request| match request {
+        ShellRequest::Launch { launcher, task, .. } => Some((launcher, task)),
+        _ => None,
+    });
+    let page = ("settings".to_owned(), Some("wallpaper/dp-1-1".to_owned()));
+    assert_eq!(asked, Some(page));
 }
 
 /// The colors given for each desktop as the screen comes to show `shown`.
@@ -226,24 +230,62 @@ fn turned(stage: &mut Stage, shown: u32) -> Vec<(u32, u32, u32)> {
     hung(stage)
 }
 
-#[test]
-fn a_desktop_s_own_picture_is_read_when_it_first_shows_and_the_last_four_are_kept() {
+/// Settings by which the desktops 2 to 7 have a color of their own each,
+/// which is sixteen times its number.
+fn colored() -> String {
     let own: Vec<String> =
         (2..=7).map(|number| format!(r##""{number}": "#0000{number}0""##)).collect();
-    let settings = format!(
-        r#"{{"wallpaper": {{"screens": {{"DP-1": {{"desktops": {{{}}}}}}}}}}}"#,
-        own.join(",")
-    );
-    let mut stage = Stage::with(&settings);
-    assert_eq!(hung(&mut stage), [(EVERY_DESKTOP, 0x10_2a4c, 400)]);
-    for place in 1..=4 {
-        let color = (place + 1) << 4;
-        assert_eq!(turned(&mut stage, place), [(place, color, 200)]);
-    }
-    // It is held still.
+    format!(r#"{{"wallpaper": {{"screens": {{"DP-1": {{"desktops": {{{}}}}}}}}}}}"#, own.join(","))
+}
+
+const EVERY: u32 = 0x10_2a4c;
+
+#[test]
+fn a_desktop_s_own_picture_is_there_before_a_slide_to_it_and_four_are_kept() {
+    let mut stage = Stage::with(&colored());
+    // The second desktop is beside the first, which shows and has none.
+    assert_eq!(hung(&mut stage), [(EVERY_DESKTOP, EVERY, 400), (1, 0x20, 0)]);
+    assert_eq!(turned(&mut stage, 1), [(2, 0x30, 200)]);
+    assert_eq!(turned(&mut stage, 2), [(3, 0x40, 200)]);
+    // They are held still.
     assert_eq!(turned(&mut stage, 1), []);
-    // The one that showed longest ago is given that of every desktop, which
-    // the window server holds once.
-    assert_eq!(turned(&mut stage, 5), [(2, 0x10_2a4c, 200), (5, 0x60, 200)]);
-    assert_eq!(turned(&mut stage, 2), [(2, 0x30, 200), (3, 0x10_2a4c, 200)]);
+    // Far from there it, those beside it and the last that showed are kept.
+    // The others are given that of every desktop, which the window server
+    // holds once.
+    let gone = [(2, EVERY, 200), (3, EVERY, 200)];
+    let come = [(4, 0x50, 200), (5, 0x60, 200), (6, 0x70, 200)];
+    assert_eq!(turned(&mut stage, 5), [&gone[..], &come[..]].concat());
+}
+
+/// The first screen's desktops are those numbered `row`, and `shown` shows.
+fn row(stage: &mut Stage, row: &[u32], shown: u32) {
+    let layouts = vec![WindowLayout::Halves];
+    let row = row.to_vec();
+    let desktops = vec![ShellDesktops { screen: ScreenId(1), row, shown, arranged: true, layouts }];
+    let list = ShellList { windows: Vec::new(), desktops };
+    stage.app.tell_shell(ShellEvent::Windows(Arc::new(list)));
+    stage.app.settle();
+}
+
+#[test]
+fn a_desktop_that_is_moved_or_closed_takes_its_picture_along() {
+    let settings = r##"{"wallpaper": {"screens": {"DP-1": {"fit": "tile",
+        "desktops": {"2": "#000020", "3": "#000030", "9": "#000090"}}}}}"##;
+    let mut stage = Stage::with(settings);
+    row(&mut stage, &[11, 12, 13], 0);
+    hung(&mut stage);
+    let filed = |stage: &mut Stage| stage.settings()["wallpaper"]["screens"]["DP-1"].clone();
+    // The third goes to the front, and shows there.
+    row(&mut stage, &[13, 11, 12], 0);
+    assert_eq!(hung(&mut stage), [(0, 0x30, 200)]);
+    let own = json!({"1": "#000030", "3": "#000020", "9": "#000090"});
+    assert_eq!(filed(&mut stage), json!({"fit": "tile", "desktops": own}));
+    // It is closed, and one more is added at the end.
+    row(&mut stage, &[11, 12, 14], 0);
+    assert_eq!(hung(&mut stage), [(1, 0x20, 200)]);
+    let own = json!({"2": "#000020", "9": "#000090"});
+    assert_eq!(filed(&mut stage)["desktops"], own);
+    // Desktops of another window server are not these.
+    row(&mut stage, &[1], 0);
+    assert_eq!(filed(&mut stage)["desktops"], own);
 }

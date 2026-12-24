@@ -22,6 +22,12 @@ pub fn apps(home: &Path) -> PathBuf {
     home.join("apps.socket")
 }
 
+/// The socket at which the person's notifications are told.
+#[must_use]
+pub fn notifyd(home: &Path) -> PathBuf {
+    home.join("notifyd.socket")
+}
+
 /// The socket the desktop of the measuring build tells its frames on.
 #[must_use]
 pub fn frames(home: &Path) -> PathBuf {
@@ -35,5 +41,6 @@ pub fn of_the_rows(home: &Path) -> Places {
     let person = person(home);
     // Nobody's choices for the machine make the numbers theirs.
     let settings = person.join("no-system-settings.json");
-    Places { settings, bundled: apps(home), ..Places::of_the_system(person) }
+    let (bundled, notifyd) = (apps(home), Some(notifyd(home)));
+    Places { settings, bundled, notifyd, ..Places::of_the_system(person) }
 }

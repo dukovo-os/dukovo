@@ -1163,7 +1163,7 @@ pub fn start_in_screen(
     let name = path.rsplit('/').next().unwrap_or(path);
     let args = [&[name], arguments].concat();
     let args: Vec<&[u8]> = args.iter().map(|argument| argument.as_bytes()).collect();
-    in_screen(names, user, groups, number, domain, (path, &args), &standard(null))
+    in_screen(names, user, groups, number, domain, (path, &args, Some(folder)), &standard(null))
 }
 
 /// `null` as a program's 0, 1 and 2.
@@ -1206,18 +1206,20 @@ pub fn run_in_screen(
     let args = run_arguments(command, terminal, administrator);
     let [input, output, error] = standard(null);
     let descriptors = [input, output, error, (says, RUN_SAYS)];
-    in_screen(names, user, groups, number, domain, (FIRST_PROGRAM, &args), &descriptors)
+    // `login --run` enters the command's folder itself.
+    in_screen(names, user, groups, number, domain, (FIRST_PROGRAM, &args, None), &descriptors)
 }
 
-/// Starts `command`, a path of the system's and the program's arguments,
-/// its name first, with `descriptors`, in `user`'s screen session `number`.
+/// Starts `command`, a path of the system's, the program's arguments, its
+/// name first, and the folder that it enters as the person if one is named,
+/// with `descriptors`, in `user`'s screen session `number`.
 fn in_screen(
     names: u32,
     user: &User,
     groups: &[u32],
     number: u64,
     domain: Option<u32>,
-    (path, args): (&str, &[&[u8]]),
+    (path, args, folder): (&str, &[&[u8]], Option<&str>),
     descriptors: &[(BorrowedFd<'_>, u32)],
 ) -> Result<u64, String> {
     let program = Program {
@@ -1234,7 +1236,7 @@ fn in_screen(
         divides: true,
         login: Login::Join(number),
     };
-    let folder = Some(folder.to_owned());
+    let folder = folder.map(str::to_owned);
     launch_then(names, user, groups, &program, |_| Ok(Late { folder, ..Late::default() }))
 }
 

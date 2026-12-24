@@ -35,6 +35,8 @@ mod direct;
 mod feedback;
 pub mod layout;
 pub mod pace;
+#[cfg(feature = "test-input")]
+pub mod tally;
 
 use std::cell::Cell;
 use std::io;
@@ -945,6 +947,13 @@ where
         self.shown.iter().map(beat).collect()
     }
 
+    /// The frames of all screens since this was last called.
+    #[cfg(feature = "test-input")]
+    pub fn take_tally(&mut self) -> tally::Tally {
+        let all = self.shown.iter_mut().map(|screen| screen.pace.tally.take());
+        all.fold(tally::Tally::default(), tally::Tally::and)
+    }
+
     /// The screens as a picture is taken of them, in their order.
     pub fn as_pictured(&self) -> Vec<On> {
         let on = |screen: &Screen<L>| {
@@ -969,11 +978,11 @@ where
     /// `now_ns`.
     pub fn drawn_at(&mut self, now_ns: u64) -> Vec<Output> {
         let shown = if self.front { &mut self.shown[..] } else { &mut [] };
-        let due = shown.iter_mut().filter_map(|screen| {
-            let due = screen.pace.due(now_ns)?;
-            (due <= now_ns).then(|| screen.output.clone())
-        });
-        due.collect()
+        let due = |screen: &mut Screen<L>| {
+            let is_due = screen.pace.due(now_ns).is_some_and(|due| due <= now_ns);
+            is_due.then(|| screen.output.clone())
+        };
+        shown.iter_mut().filter_map(due).collect()
     }
 
     /// Draws a frame for each screen that is due one at `now_ns`.

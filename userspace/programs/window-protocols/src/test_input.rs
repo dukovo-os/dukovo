@@ -29,6 +29,9 @@ pub const POWER_SINCE: u32 = 4;
 /// no trees.
 pub const FINGERS_SINCE: u32 = 5;
 
+/// The version that adds how the screens' frames came.
+pub const FRAMES_SINCE: u32 = 6;
+
 /// The farthest one `fingers` request scrolls along an axis, either
 /// way, in logical pixels: more than any screen is wide.
 pub const FINGERS_MOST: i32 = 10_000;
@@ -58,7 +61,7 @@ const fn message(name: &'static str, signature: &'static [ArgumentType]) -> Mess
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: FINGERS_SINCE,
+    version: FRAMES_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -84,6 +87,7 @@ pub static TEST_INPUT: Interface = Interface {
         message_since("power", POWER_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
         message_since("fingers", FINGERS_SINCE, &[ArgumentType::Fixed, ArgumentType::Fixed]),
         message_since("trees", FINGERS_SINCE, &[ArgumentType::Uint]),
+        message_since("frames", FRAMES_SINCE, &[]),
     ],
     events: &[
         message(
@@ -117,6 +121,11 @@ pub static TEST_INPUT: Interface = Interface {
                 ArgumentType::Str(AllowNull::No),
                 ArgumentType::Int,
             ],
+        ),
+        message_since(
+            "frames",
+            FRAMES_SINCE,
+            &[ArgumentType::Uint, ArgumentType::Uint, ArgumentType::Uint],
         ),
     ],
     c_ptr: None,
@@ -154,6 +163,8 @@ pub mod request {
     pub const FINGERS: u16 = 11;
     /// The request `trees`: 1 to want the windows' trees and 0 not to.
     pub const TREES: u16 = 12;
+    /// The request `frames`.
+    pub const FRAMES: u16 = 13;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -183,6 +194,9 @@ pub mod event {
     /// content hints, the text around the cursor and the cursor's
     /// place in it, in bytes.
     pub const TEXT_INPUT_STATE: u16 = 6;
+    /// The event `frames`: how many were drawn, how many of them were
+    /// late, and how long the longest took to draw, in microseconds.
+    pub const FRAMES: u16 = 7;
 }
 
 /// Which wheel a `scroll` request turns.
@@ -240,6 +254,7 @@ mod tests {
             (request::POWER, "power"),
             (request::FINGERS, "fingers"),
             (request::TREES, "trees"),
+            (request::FRAMES, "frames"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -253,6 +268,7 @@ mod tests {
             (event::TREE_PART, "tree_part"),
             (event::TREE, "tree"),
             (event::TEXT_INPUT_STATE, "text_input_state"),
+            (event::FRAMES, "frames"),
         ];
         assert_eq!(TEST_INPUT.events.len(), events.len());
         for (number, name) in events {
@@ -274,10 +290,10 @@ mod tests {
 
     #[test]
     fn each_message_is_of_the_version_that_added_it() {
-        assert_eq!(TEST_INPUT.version, FINGERS_SINCE);
+        assert_eq!(TEST_INPUT.version, FRAMES_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5]);
-        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5, 6]);
+        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3, 6]);
     }
 
     #[test]

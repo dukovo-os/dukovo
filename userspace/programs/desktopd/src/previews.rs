@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use dukui::layout::{Point, Rect, Size};
 use dukui::shell::{ScreenId, ShellRequest};
-
 use settings_file::desktop::PreviewSize;
 
 use crate::taskbar::Which;
@@ -354,9 +353,9 @@ pub fn scrolled_to(first: usize, chosen: usize, shown: usize) -> usize {
     first.min(chosen).max((chosen + 1).saturating_sub(shown))
 }
 
-/// Arranges `count` cards of the size `card` on a screen with `room` beside its taskbar. A list
-/// longer than the screen shows its rows from `first`, or as near it as
-/// there are rows to fill the list.
+/// Arranges `count` cards of the size `card` on a screen with `room` beside
+/// its taskbar. A list longer than the screen shows its rows from `first`, or
+/// as near it as there are rows to fill the list.
 #[must_use]
 pub fn arrange(count: usize, first: usize, room: Size, card: Size) -> Arrangement {
     let across = count as f64;

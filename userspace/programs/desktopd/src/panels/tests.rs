@@ -16,6 +16,7 @@ use dukui::shell::{
 use dukui::testing::{Direction, Modifiers, TestApp, Variants, screen};
 use launchers::Launcher;
 
+use serde_json::json;
 use supplies::{Charge, State};
 
 use super::*;
@@ -100,7 +101,9 @@ impl Stage {
         Person { uid: 1000, shown, administrator: true, guest: false }
     }
 
-    /// As [`Stage::made`], for `person`.
+    /// As [`Stage::made`], for `person`. Its notifications come from the
+    /// socket `notifyd` of the home folder where `made` made one, and else
+    /// from the window server.
     fn seated(person: Person, settings: &str, made: impl FnOnce(&Path)) -> Stage {
         Stage::on(machine(), person, settings, made)
     }
@@ -124,6 +127,7 @@ impl Stage {
             wallpapers: wallpapers_at(&home.join("wallpapers")),
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
+            notifyd: Some(home.join("notifyd")).filter(|socket| socket.exists()),
             programs: vec![home.join("commands"), home.join("bin")],
             commands: home.join("commands"),
             runtime: Some(home.join(".run")),
