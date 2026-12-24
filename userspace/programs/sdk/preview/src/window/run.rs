@@ -10,6 +10,8 @@ use std::time::Instant;
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui_host::Input;
+use dukui_host::wire::Wants;
+use dukui_platform::PointerKind;
 use dukui_platform::clipboard::{Content, Offer};
 
 use super::command::PreviewCommand;
@@ -94,6 +96,15 @@ impl<S: Starts + 'static> Window<S> {
             Does::SelectDifference(change) => self.differing.select(change),
             Does::Take(name) => self.settle(&[name], true),
             Does::Leave(name) => self.settle(&[name], false),
+            Does::TakeChosen | Does::LeaveChosen => {
+                if let Some(name) = self.chosen_difference().map(|one| one.name.clone()) {
+                    self.settle(&[name], command == Does::TakeChosen);
+                }
+            }
+            Does::PointAt(x, y) => self.pointed = Some((x, y)),
+            Does::LookAtElement => self.wants_element(Wants::Inspector),
+            Does::ShowElementCode => self.wants_element(Wants::Code),
+            Does::CopyElementPath => self.wants_element(Wants::Path),
             Does::TakeAllOfPreview => self.settle(&self.names_of_preview(), true),
             Does::TakeAll => self.settle(&self.names(), true),
             other => self.outside(other, cx),
@@ -118,6 +129,10 @@ impl<S: Starts + 'static> Window<S> {
             }
             Does::SaveAllInto(Some(folder), chosen) => self.save_all_into(folder, chosen, cx),
             Does::CopyPicture => self.copy_picture(cx),
+            Does::PutPicture(bytes) => {
+                cx.copy(ClipboardData::image(bytes.into_inner().to_vec()));
+                cx.show_note(t!("files-copied"));
+            }
             Does::OpenInEditor => {
                 if let Some(spot) = self.spot() {
                     self.edit(&spot, cx);
@@ -173,6 +188,11 @@ impl<S: Starts + 'static> Window<S> {
             }
             Some(Errand::Open(address)) => open_link(&address, cx),
             Some(Errand::Test { file, step }) => self.write_test(file, step, cx),
+            Some(Errand::Edit { file, line, column }) => {
+                self.edit(&Spot::new(&self.whole_path(&file), line, column), cx);
+            }
+            Some(Errand::CopyPath(path)) => cx.copy(ClipboardData::text(path)),
+            Some(Errand::NoElement) => _ = cx.show_note(t!("preview-no-element")),
             None => {}
         }
         if lists {
@@ -245,11 +265,23 @@ impl<S: Starts + 'static> Window<S> {
 
     fn settle(&mut self, names: &[String], takes: bool) {
         self.session.settle(names, takes);
+        self.differing.follow(self.session.golden().seen());
+    }
+
+    /// Asks the app for what it `wants` of the element that the person
+    /// pointed at last, or else of the one with the focus.
+    fn wants_element(&self, wants: Wants) {
+        self.session.element(self.pointed, wants);
     }
 
     fn input(&mut self, input: Input) {
-        if let Input::Focus(is_inside) = input {
-            self.is_inside = is_inside;
+        match input {
+            Input::Focus(is_inside) => self.is_inside = is_inside,
+            // The person goes on in the app, and looks at something else.
+            Input::Key(_) | Input::Pointer { kind: PointerKind::Button { .. }, .. } => {
+                self.pointed = None;
+            }
+            _ => {}
         }
         self.session.input(input);
     }
@@ -335,7 +367,11 @@ impl<S: Starts + 'static> Window<S> {
             Does::SaveAllPictures => needs(has_previews, t!("preview-has-none")),
             Does::SavePictures | Does::CopyName => needs(has_preview, t!("preview-has-none")),
             Does::OpenInEditor => needs(self.spot().is_some(), t!("preview-has-none")),
-            Does::ShowPrinted | Does::StartAgain => {
+            Does::ShowPrinted
+            | Does::StartAgain
+            | Does::LookAtElement
+            | Does::ShowElementCode
+            | Does::CopyElementPath => {
                 needs(self.session.screen().number().is_some(), t!("preview-not-started"))
             }
             Does::Larger => {
@@ -348,12 +384,17 @@ impl<S: Starts + 'static> Window<S> {
                 needs(now != Some(REAL_SIZE), t!("preview-is-real-size"))
             }
             // The pictures that show are gone, and others come.
-            Does::Take(_) | Does::Leave(_) | Does::TakeAll | Does::TakeAllOfPreview
+            Does::Take(_)
+            | Does::Leave(_)
+            | Does::TakeChosen
+            | Does::LeaveChosen
+            | Does::TakeAll
+            | Does::TakeAllOfPreview
                 if self.session.golden().is_looking() =>
             {
                 CommandState::unavailable(t!("preview-compares"))
             }
-            Does::TakeAll | Does::TakeAllOfPreview => {
+            Does::TakeChosen | Does::LeaveChosen | Does::TakeAll | Does::TakeAllOfPreview => {
                 needs(!self.names().is_empty(), t!("differences-none"))
             }
             Does::Choose(test) if self.found_by(test).is_none() => {

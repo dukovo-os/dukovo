@@ -186,6 +186,7 @@ impl Past {
             input: |input| PastCommand::Input(Carried::new(input)),
             // There is nothing beside the picture that could have the focus.
             leave: None,
+            point: None,
         };
         let name = t!("one-picture-name", title = shown.title.as_str());
         Some(live(&shown.picture, size, shown.cursor, name, false, sends).id("picture"))

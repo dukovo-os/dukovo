@@ -191,7 +191,9 @@ impl<S: Starts + 'static> Window<S> {
     fn variant_menu(&self) -> ContextMenu<PreviewCommand> {
         let chosen = self.variants.chosen.only();
         context_menu![
-            chosen.map(|name| menu::item(PreviewCommand::OpenVariant(name.clone()))),
+            chosen.map(|name| {
+                menu::item(PreviewCommand::OpenVariant(name.clone())).keys("Enter")
+            }),
             menu::separator(),
             menu::item(PreviewCommand::SavePicture),
             menu::item(PreviewCommand::CopyPicture),

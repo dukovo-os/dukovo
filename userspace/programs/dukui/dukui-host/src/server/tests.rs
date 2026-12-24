@@ -904,3 +904,16 @@ fn a_tree_of_which_a_part_found_no_room_is_asked_for_anew_and_told_whole() {
     assert_eq!(told, expected);
     assert_eq!(rig.told(), [], "all of it is there");
 }
+
+#[test]
+fn the_window_at_a_place_is_the_one_that_a_press_there_goes_to() {
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    let corner = rig.0.surface(window);
+    let at = (corner.x + 20, corner.y + 30);
+    rig.click(at);
+    let place = |at: (i32, i32)| rig.0.window_at((f64::from(at.0), f64::from(at.1)));
+    assert_eq!(place(at), Some((window, (20.0, 30.0))));
+    assert_eq!(place(rig.bar(window)), None, "its title bar is Dukovo's");
+    assert_eq!(place((1, 1)), None);
+}

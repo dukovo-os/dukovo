@@ -11,9 +11,13 @@
 //! well, but for the wheel where the window asks for it: a picture larger
 //! than its place is moved by it until the person goes into the app.
 //!
+//! A right press with Ctrl and Shift held is not the program's: it asks the
+//! window for the menu of what is under it.
+//!
 //! Each of the picture's tiles is a widget of its own, so the window draws
 //! only those that changed.
 
+use std::mem;
 use std::time::Duration;
 
 use dukui::access::{Action, Node, Role};
@@ -23,7 +27,7 @@ use dukui::layout::{Point, Rect, RoundedRect, Size};
 use dukui::render::Painter;
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyEvent, KeyPhase, LayoutCx,
-    PaintCx, PointerEvent, PointerPhase, UpdateCx, Widget,
+    PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Element, IntoElement, Text, t};
 use dukui_host::{Cursor, Input, Side};
@@ -44,6 +48,10 @@ pub struct Sends<C> {
     /// The person leaves the picture by the keyboard. Without it there is
     /// nothing beside the picture, and every key is the program's.
     pub leave: Option<fn() -> C>,
+    /// The person asks what there is to do with what is at this place of the
+    /// picture, in its pixels, whose menu then opens. Without it there is no
+    /// such menu, and the press is the program's.
+    pub point: Option<fn(f64, f64) -> C>,
 }
 
 impl<C> Clone for Sends<C> {
@@ -113,6 +121,8 @@ struct LiveWidget<C> {
     /// which a turn of the wheel does not.
     modifiers: Modifiers,
     held: Held,
+    /// The right button is down for the menu of an element.
+    asks: bool,
     /// When Escape was last pressed, if nothing else was since.
     escaped: Option<Duration>,
     /// The key that left the picture, whose release is not the program's.
@@ -145,6 +155,26 @@ impl<C: Commands> LiveWidget<C> {
         let is_finger = pointer.kind() == dukui::widget::PointerKind::Touch;
         for told in self.held.told(kind, is_finger) {
             self.point(cx, told, pointer.position());
+        }
+    }
+
+    /// Whether `pointer` asks for the menu of what is under it, or lets go
+    /// the button that did.
+    fn points(&mut self, cx: &mut EventCx<'_, C>, pointer: &PointerEvent) -> Option<Handled> {
+        if pointer.button() != Some(PointerButton::Secondary) {
+            return None;
+        }
+        let held = pointer.modifiers();
+        match pointer.phase() {
+            PointerPhase::Down if held.control && held.shift && !(held.alt || held.logo) => {
+                let (x, y) = self.pixel(pointer.position());
+                cx.send((self.sends.point?)(x, y));
+                self.asks = true;
+                // It is the menu around the picture that takes the press.
+                Some(Handled::No)
+            }
+            PointerPhase::Up => mem::take(&mut self.asks).then_some(Handled::Yes),
+            _ => None,
         }
     }
 
@@ -200,7 +230,7 @@ impl Held {
                 [kind].into_iter().chain(leaves.then_some(PointerKind::Leave)).collect()
             }
             PointerKind::Leave => {
-                std::mem::take(&mut self.0).into_iter().map(released).chain([kind]).collect()
+                mem::take(&mut self.0).into_iter().map(released).chain([kind]).collect()
             }
             _ => vec![kind],
         }
@@ -232,6 +262,7 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
             sends: element.sends,
             modifiers: Modifiers::default(),
             held: Held::default(),
+            asks: false,
             escaped: None,
             left_by: None,
         }
@@ -277,6 +308,9 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
         match event {
             Event::Pointer(pointer) => {
+                if let Some(handled) = self.points(cx, pointer) {
+                    return handled;
+                }
                 let Some(kind) = pointer.to_platform() else { return Handled::No };
                 self.pointer(cx, pointer, kind);
             }

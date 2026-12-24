@@ -34,7 +34,7 @@ mod switches;
 mod window;
 
 pub(crate) use accessibility::accessibility;
-pub(crate) use elements::{Around, elements};
+pub(crate) use elements::{Around, elements, path_to};
 pub(crate) use frames::frames;
 pub(crate) use memory::{Cache, LEVELS, Weight, Weights, memory};
 pub(crate) use network::network;

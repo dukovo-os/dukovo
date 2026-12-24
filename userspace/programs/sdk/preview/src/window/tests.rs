@@ -7,9 +7,9 @@ use std::cell::Cell;
 
 use dukui::image::Image;
 use dukui::layout::{Size, Vector};
-use dukui::testing::{Role, TestApp};
+use dukui::testing::{Modifiers, Role, TestApp};
 use dukui_host::shown::Shown;
-use dukui_host::wire::{Notice, Say, Tell};
+use dukui_host::wire::{Notice, Say, Tell, Wants};
 use dukui_host::{Input, Room};
 use dukui_platform::{Button, PointerKind, Scheme};
 
@@ -153,6 +153,49 @@ fn what_is_pressed_in_the_picture_is_pressed_in_the_app_at_its_own_pixels() {
     let middle = |side: u32| (f64::from(side) / 2.0).round();
     let of = |pressed| (Button::Primary, pressed, middle(room.width), middle(room.height));
     assert_eq!(buttons, [of(true), of(false)]);
+}
+
+#[test]
+fn an_element_of_the_app_has_a_menu_while_ctrl_and_shift_are_held() {
+    let mut rig = Rig::showing(View::One);
+    let wanted = |rig: &mut Rig| {
+        let of = |(_, asked)| match asked {
+            Asked::Told(Tell::Element { at, wants }) => Some((at.is_some(), wants)),
+            Asked::Told(Tell::Input(Input::Pointer {
+                kind: PointerKind::Button { .. }, ..
+            })) => {
+                panic!("the press is not the app's")
+            }
+            _ => None,
+        };
+        rig.asked().into_iter().find_map(of)
+    };
+    let held = Modifiers::CTRL | Modifiers::SHIFT;
+    for (item, wants) in [
+        ("Look at it in the inspector", Wants::Inspector),
+        ("Show its line in the editor", Wants::Code),
+        ("Copy its place in the tree", Wants::Path),
+    ] {
+        rig.app.right_click_with(Role::Group, PICTURE, held);
+        rig.app.click(Role::MenuItem, item);
+        assert_eq!(wanted(&mut rig), Some((true, wants)), "{item}");
+    }
+    let path = "Notes > col > button (Add)";
+    rig.hears(|script| script.says(1, Say::Path(path.into())));
+    assert_eq!(rig.app.clipboard().unwrap().as_text(), Some(path));
+    rig.hears(|script| script.says(1, Say::NoElement));
+    rig.app.expect(Role::Status, "Nothing of the app is there now.");
+    // Without the keys the press is the app's, and so is the menu it opens.
+    rig.app.right_click(Role::Group, PICTURE);
+    rig.app.expect_none(Role::MenuItem, "Look at it in the inspector");
+    let buttons = rig
+        .inputs(1)
+        .into_iter()
+        .filter(|input| matches!(input, Input::Pointer { kind: PointerKind::Button { .. }, .. }));
+    assert_eq!(buttons.count(), 2, "pressed and let go");
+    // The person went on in the app: it is about what has the focus there.
+    rig.app.run(PreviewCommand::CopyElementPath);
+    assert_eq!(wanted(&mut rig), Some((false, Wants::Path)));
 }
 
 #[test]
@@ -406,6 +449,23 @@ fn all_of_a_preview_are_taken_only_where_a_picture_is_of_one() {
 }
 
 #[test]
+fn the_letters_the_menu_shows_take_and_leave_the_chosen_picture() {
+    let mut rig = Rig::showing(View::Differences);
+    rig.hears(|script| script.differs(1));
+    let items = |rig: &mut Rig| rig.app.find(Role::List, "Pictures that differ").items();
+    rig.app.click(Role::ListItem, "One note, light, 100 percent");
+    rig.app.press("T");
+    assert_eq!(items(&mut rig), ["One note, high contrast, 100 percent"]);
+    rig.app.press("L");
+    assert_eq!(items(&mut rig), <[String; 0]>::default());
+    drop(rig);
+    // In another view they do nothing.
+    let mut rig = Rig::showing(View::All);
+    rig.app.press("T");
+    rig.app.expect_none(Role::Label, "Take the new one");
+}
+
+#[test]
 fn the_answers_to_a_question_say_all_their_words_with_the_largest_text() {
     // Each is as wide as its words and what is around them, unless they are
     // cut.
@@ -439,11 +499,16 @@ fn what_the_compiler_says_leaves_room_for_the_picture_with_the_largest_text() {
 
 #[test]
 fn the_last_picture_stays_while_the_code_does_not_build() {
+    const PRESS: &str = "Press the error to open the file there";
     let mut rig = Rig::showing(View::One);
     rig.hears(Script::fails);
     rig.app.expect(Role::Group, PICTURE);
     rig.app.find_containing(Role::Alert, "1 error in src/editor.rs, line 52.");
     rig.app.expect(Role::Label, "src/editor.rs does not build.");
+    rig.app.expect(Role::Label, PRESS);
+    rig.hears(Script::fails_nowhere);
+    rig.app.expect(Role::Label, "The app does not build.");
+    rig.app.expect_none(Role::Label, PRESS);
     rig.hears(|script| script.builds(&["src/editor.rs"]));
     rig.app.expect_none(Role::Label, "src/editor.rs does not build.");
 }

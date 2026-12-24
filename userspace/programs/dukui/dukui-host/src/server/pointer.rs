@@ -109,15 +109,28 @@ impl Server {
         Spot::Nothing
     }
 
+    /// The window whose content is at the pixel `at`, and where in it.
+    pub fn window_at(&self, at: (f64, f64)) -> Option<(WindowId, (f64, f64))> {
+        match self.spot(at) {
+            Spot::Content(window) => Some((window, self.within(window, at))),
+            Spot::Frame(..) | Spot::Veiled(_) | Spot::Nothing => None,
+        }
+    }
+
+    /// Where the pixel `at` is in `window`, in the window's points.
+    fn within(&self, window: WindowId, at: (f64, f64)) -> (f64, f64) {
+        let (surface, scale) = (self.surface(window), self.zoom.number());
+        ((at.0 - f64::from(surface.x)) / scale, (at.1 - f64::from(surface.y)) / scale)
+    }
+
     /// Tells the app what the pointer did over `window`.
     fn tell_pointer(&mut self, window: WindowId, kind: PointerKind) {
-        let (surface, scale) = (self.surface(window), self.zoom.number());
-        let (x, y) = self.pointer.at;
+        let (x, y) = self.within(window, self.pointer.at);
         self.events.push(Event::Pointer(PointerEvent {
             window,
             kind,
-            x: (x - f64::from(surface.x)) / scale,
-            y: (y - f64::from(surface.y)) / scale,
+            x,
+            y,
             modifiers: self.pointer.modifiers,
             time: now(),
         }));
@@ -540,9 +553,7 @@ impl Server {
 
     /// Where the pointer is on `window`, in the window's points.
     fn place_on(&self, window: WindowId) -> (f64, f64) {
-        let (surface, scale) = (self.surface(window), self.zoom.number());
-        let (x, y) = self.pointer.at;
-        ((x - f64::from(surface.x)) / scale, (y - f64::from(surface.y)) / scale)
+        self.within(window, self.pointer.at)
     }
 
     fn carry_drag(&mut self) {

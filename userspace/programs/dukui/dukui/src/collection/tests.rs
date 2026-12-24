@@ -131,6 +131,7 @@ enum Activates {
 struct Options {
     single: bool,
     named: bool,
+    letters_act: bool,
     sections: bool,
     collapsible: bool,
     initially_folded: bool,
@@ -273,6 +274,9 @@ impl Component for Notes {
         }
         if options.named {
             notes = notes.row_name(|_: &Notes, id: &u32| note_name(*id));
+        }
+        if options.letters_act {
+            notes = notes.letters_act();
         }
         if options.reports {
             notes = notes.on_visible(Note::Seen).on_near_end(Note::NearEnd);
@@ -793,6 +797,15 @@ fn letters_typed_together_find_the_first_item_whose_name_starts_with_them() {
     app.type_text("note 15");
     assert_eq!(selected(&mut app), [15]);
     app.expect(Role::ListItem, "Note 15");
+}
+
+#[test]
+fn letters_that_act_find_no_row() {
+    let mut app = showing(30, Options { named: true, letters_act: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 1");
+    app.type_text("note 25");
+    // The space is none in a word, and takes the choice back.
+    assert_eq!(selected(&mut app), [0; 0]);
 }
 
 #[test]

@@ -25,6 +25,7 @@ standard = "Copy"
 description = "Copies the chosen picture."
 
 [commands.open-in-editor]
+icon = "accessories-text-editor"
 flags = ["view"]
 description = "Opens the code of the preview in the person's editor."
 shortcut = ["Ctrl+E"]
@@ -34,6 +35,20 @@ flags = ["view"]
 description = "Opens a place in the code there."
 args = [{ name = "value", type = "spot" }]
 value = "value"
+
+[commands.look-at-element]
+flags = ["view"]
+description = "Shows the element the person pointed at in the picture, or else the one with the focus there, in the app's inspector."
+
+[commands.show-element-code]
+icon = "accessories-text-editor"
+flags = ["view"]
+description = "Opens the code there that makes it."
+
+[commands.copy-element-path]
+icon = "edit-copy"
+flags = ["view"]
+description = "Copies what it is in, from the window on."
 
 [commands.show-printed]
 icon = "utilities-terminal"
@@ -116,13 +131,25 @@ description = "Takes the new picture as the one it is to be."
 args = [{ name = "value", type = "string" }]
 value = "value"
 
+[commands.take-chosen]
+icon = "dialog-success"
+flags = ["view"]
+description = "Takes that of the chosen one."
+shortcut = ["T"]
+
 [commands.leave]
 flags = ["view"]
 description = "Leaves the picture of before as the one it is to be."
 args = [{ name = "value", type = "string" }]
 value = "value"
 
+[commands.leave-chosen]
+flags = ["view"]
+description = "Leaves that of the chosen one."
+shortcut = ["L"]
+
 [commands.take-all-of-preview]
+icon = "dialog-success"
 flags = ["view"]
 description = "Takes the new pictures of the chosen one's preview."
 
@@ -169,6 +196,9 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.point-at]
+args = [{ name = "0", type = "f64" }, { name = "1", type = "f64" }]
+
 [internal.leave-picture]
 
 [internal.staged]
@@ -188,6 +218,10 @@ uses = ["link.open"]
 [internal.was-changed]
 
 [internal.viewing-changed]
+
+[internal.put-picture]
+args = [{ name = "value", type = "native" }]
+value = "value"
 
 [internal.save-into]
 args = [{ name = "value", type = "native" }]

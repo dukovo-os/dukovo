@@ -4,6 +4,8 @@
 //! What a person can do in the window. What a preview is shown with and
 //! which parts the window has are commands of their own models.
 
+use std::sync::Arc;
+
 use dukui::prelude::*;
 use dukui_host::Input;
 
@@ -32,7 +34,7 @@ pub enum PreviewCommand {
     #[command(standard = Copy)]
     CopyPicture,
     /// Opens the code of the preview in the person's editor.
-    #[command(view, shortcut = "Ctrl+E")]
+    #[command(view, icon = "accessories-text-editor", shortcut = "Ctrl+E")]
     OpenInEditor,
     /// Opens a place in the code there.
     #[command(view)]
@@ -41,6 +43,16 @@ pub enum PreviewCommand {
     /// says.
     #[command(internal)]
     OpenLine(usize),
+    /// Shows the element the person pointed at in the picture, or else the
+    /// one with the focus there, in the app's inspector.
+    #[command(view)]
+    LookAtElement,
+    /// Opens the code there that makes it.
+    #[command(view, icon = "accessories-text-editor")]
+    ShowElementCode,
+    /// Copies what it is in, from the window on.
+    #[command(view, icon = "edit-copy")]
+    CopyElementPath,
     /// Shows what the app wrote to its standard error.
     #[command(view, icon = "utilities-terminal")]
     ShowPrinted,
@@ -94,11 +106,17 @@ pub enum PreviewCommand {
     /// Takes the new picture as the one it is to be.
     #[command(view)]
     Take(String),
+    /// Takes that of the chosen one.
+    #[command(view, icon = "dialog-success", shortcut = "T")]
+    TakeChosen,
     /// Leaves the picture of before as the one it is to be.
     #[command(view)]
     Leave(String),
+    /// Leaves that of the chosen one.
+    #[command(view, shortcut = "L")]
+    LeaveChosen,
     /// Takes the new pictures of the chosen one's preview.
-    #[command(view)]
+    #[command(view, icon = "dialog-success")]
     TakeAllOfPreview,
     /// Takes every new picture.
     #[command(view)]
@@ -132,6 +150,10 @@ pub enum PreviewCommand {
     /// The person did this in the picture.
     #[command(internal)]
     Input(Carried<Input>),
+    /// The person asks for what there is to do with the element at this
+    /// place of the picture, in its pixels.
+    #[command(internal)]
+    PointAt(f64, f64),
     /// The person leaves the picture by the keyboard.
     #[command(internal)]
     LeavePicture,
@@ -157,6 +179,9 @@ pub enum PreviewCommand {
     /// What the window shows changed.
     #[command(internal)]
     ViewingChanged,
+    /// The bytes of the picture that is copied were read.
+    #[command(internal)]
+    PutPicture(Carried<Arc<[u8]>>),
     /// A file for the picture was chosen, or none.
     #[command(internal)]
     SaveInto(Option<FileRef>),

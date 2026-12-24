@@ -78,6 +78,14 @@ pub enum Tell {
         /// The button.
         button: Option<usize>,
     },
+    /// The developer wants something of the element at this place of the
+    /// picture, in its pixels, or with no place of the one with the focus.
+    Element {
+        /// Where, across and down.
+        at: Option<(f64, f64)>,
+        /// What.
+        wants: Wants,
+    },
     /// The app is to write what it recorded so far into this file.
     Save(PathBuf),
     /// The app is to play this recording, before anything of it shows. This
@@ -114,6 +122,17 @@ pub enum Tell {
     TakeOver,
     /// The app is to end, as if its last window closed.
     End,
+}
+
+/// What the developer wants of an element of the app ([`Tell::Element`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wants {
+    /// It is shown in the app's inspector.
+    Inspector,
+    /// Where the app's code makes it: [`Say::Made`].
+    Code,
+    /// What it is in, from the window on: [`Say::Path`].
+    Path,
 }
 
 /// A notification an app shows.
@@ -189,6 +208,19 @@ pub enum Say {
         /// The step it ends with.
         step: u64,
     },
+    /// Where its code makes the element asked for ([`Wants::Code`]).
+    Made {
+        /// The file, as the compiler names it.
+        file: PathBuf,
+        /// The line, from 1.
+        line: u32,
+        /// The column, from 1.
+        column: u32,
+    },
+    /// What the element asked for is in ([`Wants::Path`]), as one line.
+    Path(String),
+    /// There is no element where one was asked for.
+    NoElement,
 }
 
 impl Say {

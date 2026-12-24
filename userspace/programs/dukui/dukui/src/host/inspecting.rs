@@ -225,6 +225,19 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// Has the inspector show the element `serial` of the window `of`: the
+    /// one that is open, or else a new one.
+    pub(super) fn inspect_element(&mut self, of: PublicId, serial: u64) {
+        if self.inspecting.is_none() && !self.open_inspector(of) {
+            return;
+        }
+        let Some(inspecting) = &mut self.inspecting else { return };
+        inspecting.show_element(of, serial);
+        inspecting.asked = true;
+        let own = inspecting.public;
+        self.bring_forward(own, Claim::Person);
+    }
+
     /// Opens the inspector's window. Returns whether it could.
     fn open_inspector(&mut self, of: PublicId) -> bool {
         let asks = Rc::new(Asks::default());
@@ -302,9 +315,7 @@ impl<P: Platform> AppHost<P> {
             let Some(picked) = window.inspected.picked.take() else { continue };
             (inspecting.picking, inspecting.asked) = (false, true);
             if let Picked::Element(serial) = picked {
-                inspecting.show(window.public);
-                inspecting.panel = Panel::Elements;
-                (inspecting.chosen, inspecting.reveal) = (Some(serial), Some(serial));
+                inspecting.show_element(window.public, serial);
             }
         }
         let announced = self.announced(inspecting.root);
@@ -636,6 +647,13 @@ impl Inspecting {
         if mem::replace(&mut self.of, of) != of {
             self.chosen = None;
         }
+    }
+
+    /// Shows the element `serial` of the window `of`.
+    fn show_element(&mut self, of: PublicId, serial: u64) {
+        self.show(of);
+        self.panel = Panel::Elements;
+        (self.chosen, self.reveal) = (Some(serial), Some(serial));
     }
 
     /// The second window is no more: neither is its step the chosen one.

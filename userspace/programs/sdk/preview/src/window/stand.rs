@@ -240,10 +240,25 @@ impl Script {
 
     /// A change of src/editor.rs does not build.
     pub fn fails(&self) {
+        self.fails_with("src/editor.rs", Self::mismatched());
+    }
+
+    /// A change of Cargo.toml does not build, and Cargo names no place.
+    pub fn fails_nowhere(&self) {
+        let said = "error: no matching package named `dukuy` found".to_owned();
+        let nowhere =
+            Problem { file: None, line: 0, column: 0, rendered: said, ..Self::mismatched() };
+        self.fails_with("Cargo.toml", nowhere);
+    }
+
+    fn fails_with(&self, file: &str, problem: Problem) {
         let saved = SystemTime::now();
-        let files = vec!["src/editor.rs".into()];
-        self.post.put(Event::Previews(News::Building { files, saved }));
-        let problem = Problem {
+        self.post.put(Event::Previews(News::Building { files: vec![file.into()], saved }));
+        self.post.put(Event::Previews(News::Failed { problems: vec![problem], saved }));
+    }
+
+    fn mismatched() -> Problem {
+        Problem {
             level: Level::Error,
             code: Some("E0308".to_owned()),
             message: "mismatched types".to_owned(),
@@ -253,8 +268,7 @@ impl Script {
             text: "    let words: usize = self.title();".to_owned(),
             marked: (23, 35),
             rendered: RENDERED.to_owned(),
-        };
-        self.post.put(Event::Previews(News::Failed { problems: vec![problem], saved }));
+        }
     }
 
     /// The variants of the asking `number` were seen, one of which has

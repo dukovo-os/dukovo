@@ -279,6 +279,14 @@ impl Desk {
         }
     }
 
+    /// The app's window at the place `at` of the picture, in its pixels, and
+    /// where that is in the window, in its points. There is none on the
+    /// wallpaper, on a frame, and on a window that waits for a dialog.
+    #[must_use]
+    pub fn window_at(&self, at: (f64, f64)) -> Option<(WindowId, (f64, f64))> {
+        self.shared.with(|server| server.window_at(at))
+    }
+
     /// How often the app has copied something, which whoever reads the
     /// system's clipboard asks before it does.
     #[must_use]

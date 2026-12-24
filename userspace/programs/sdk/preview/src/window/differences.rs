@@ -79,11 +79,14 @@ impl<S: Starts + 'static> Window<S> {
             .row_name(|window: &Window<S>, name: &String| window.title_of(name))
             .selection(&self.differing.chosen, PreviewCommand::SelectDifference)
             .single()
+            .letters_act()
             .empty(self.no_differences())
             .accessible_name(t!("differences-name"))
             .context_menu(Self::difference_menu)
             .id("differences")
-            .height(Length::Fill);
+            .height(Length::Fill)
+            .offer(PreviewCommand::TakeChosen)
+            .offer(PreviewCommand::LeaveChosen);
         col![self.trouble_bar(), failed, ground(Token::Sunken, None, rows).height(Length::Fill)]
             .spacing(0.0)
     }
@@ -196,12 +199,11 @@ impl<S: Starts + 'static> Window<S> {
     }
 
     fn difference_menu(&self) -> ContextMenu<PreviewCommand> {
-        let chosen = || self.chosen_difference().map(|one| one.name.clone());
         // A test's own picture is of no preview.
         let has_preview = !self.names_of_preview().is_empty();
         context_menu![
-            chosen().map(|name| menu::item(PreviewCommand::Take(name))),
-            chosen().map(|name| menu::item(PreviewCommand::Leave(name))),
+            menu::item(PreviewCommand::TakeChosen),
+            menu::item(PreviewCommand::LeaveChosen),
             has_preview.then(|| menu::item(PreviewCommand::TakeAllOfPreview)),
             menu::separator(),
             menu::item(PreviewCommand::CopyPicture),

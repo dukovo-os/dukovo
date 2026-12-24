@@ -66,7 +66,9 @@ impl<S: Starts + 'static> Window<S> {
             }
         };
         let more = session.since().map(|since| t!("status-looked-so", at = clock(since.at)));
-        let hint = (!session.builds().wrong.is_empty()).then(|| t!("status-press-the-error"));
+        // An error of Cargo's own may name no file.
+        let has_place = session.builds().wrong.iter().any(|problem| problem.file.is_some());
+        let hint = has_place.then(|| t!("status-press-the-error"));
         Some(Line { first: (first, Look::Bad), more, also: None, hint })
     }
 
@@ -84,7 +86,6 @@ impl<S: Starts + 'static> Window<S> {
             session.since().and_then(|since| self.after_saving(since, width))
         };
         let first = match session.since() {
-            Some(since) if more.is_some() => t!("status-shown-and", at = clock(since.at)),
             Some(since) => t!("status-shown", at = clock(since.at)),
             None => t!("status-builds-first"),
         };
@@ -137,6 +138,8 @@ impl<S: Starts + 'static> Window<S> {
             (t!("status-not-compared"), Look::Bad)
         } else if golden.is_looking() && seen.differing.is_empty() {
             (t!("status-compares"), Look::Strong)
+        } else if seen.count == 0 {
+            (t!("differences-no-pictures"), Look::Strong)
         } else {
             let differing = seen.differing.len();
             let look = if differing > 0 { Look::Warn } else { Look::Strong };

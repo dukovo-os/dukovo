@@ -86,6 +86,7 @@ where
         row_name: None,
         selection: None,
         single: false,
+        letters_act: false,
         on_activate: None,
         sections: None,
         reorder: None,

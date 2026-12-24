@@ -179,6 +179,9 @@ struct Window<S: Starts + 'static = Apps> {
     room: Option<Pixels>,
     /// Whether the picture has the keyboard.
     is_inside: bool,
+    /// The place in the picture, in its pixels, of the element that the
+    /// person asked the menu of, until they go on in the app.
+    pointed: Option<(f64, f64)>,
     /// When a program that is waited for has had its time.
     waits: Option<(Instant, DateTime)>,
     variants: Variants,
@@ -214,6 +217,7 @@ impl<S: Starts + 'static> Window<S> {
             zoom: None,
             room: None,
             is_inside: false,
+            pointed: None,
             waits: None,
             variants: Variants::default(),
             differing: Differing::default(),

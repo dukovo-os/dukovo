@@ -65,6 +65,7 @@ where
         row_name: None,
         selection: None,
         single: false,
+        letters_act: false,
         on_activate: None,
         sections: None,
         reorder: None,
@@ -124,6 +125,7 @@ impl<T: Component, I, K, S> List<T, I, K, S> {
             row_name,
             selection: None,
             single: self.source.single,
+            letters_act: self.source.letters_act,
             on_activate: None,
             sections,
             reorder: None,
@@ -310,6 +312,15 @@ where
         self
     }
 
+    /// Leaves the letters typed in it to the window's shortcuts, and finds no
+    /// row by them: for a list whose chosen row a single letter does
+    /// something with, as a mail's or a picture's to keep or not.
+    #[must_use]
+    pub fn letters_act(mut self) -> Self {
+        self.source.letters_act = true;
+        self
+    }
+
     /// Groups the items into sections: `sections` gives each section's key
     /// and how many of the items, in order, are its, and `header`
     /// describes a section's header. It comes before the options that name
@@ -340,6 +351,7 @@ where
             row_name: self.source.row_name,
             selection: self.source.selection,
             single: self.source.single,
+            letters_act: self.source.letters_act,
             on_activate: self.source.on_activate,
             sections: Some(SectionsSource {
                 sections: Rc::new(sections),

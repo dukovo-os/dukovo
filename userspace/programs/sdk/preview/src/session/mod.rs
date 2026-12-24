@@ -32,6 +32,7 @@ use app_watch::previews::{self, Program, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, Watch};
 use dukui_host::report::Listed;
 use dukui_host::shown::Shown;
+use dukui_host::wire::Wants;
 use dukui_host::{Input, Room};
 
 use self::apps::Apps;
@@ -755,6 +756,12 @@ impl<S: Starts> Session<S> {
     /// Presses a notification of the app's, or a button of it.
     pub fn press(&mut self, notice: &str, button: Option<usize>) {
         self.screen.press(notice, button);
+    }
+
+    /// The person `wants` something of the element at this place of the
+    /// picture, or of the one with the focus, which the program answers.
+    pub fn element(&self, at: Option<(f64, f64)>, wants: Wants) {
+        self.screen.element(at, wants);
     }
 
     /// When [`Session::time`] is to be called, if nothing is heard before.

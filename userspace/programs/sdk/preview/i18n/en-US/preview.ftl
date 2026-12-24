@@ -37,6 +37,9 @@ preview-save-pictures = Save its pictures…
 preview-copy-picture = Copy the picture
 preview-open-in-editor = Open in the editor
 preview-show-code = Open it in the editor
+preview-look-at-element = Look at it in the inspector
+preview-show-element-code = Show its line in the editor
+preview-copy-element-path = Copy its place in the tree
 preview-show-printed = What it printed
 preview-hide-printed = Close
 preview-follow = Follow the code
@@ -53,7 +56,9 @@ preview-only-this-theme = Only this theme
 preview-copy-example = Copy
 preview-read-more = More about previews
 preview-take = Take the new one
+preview-take-chosen = Take the new one
 preview-leave = Leave it
+preview-leave-chosen = Leave it
 preview-take-all-of-preview = Take all of this preview
 preview-take-all = Take all
 preview-allow = Always allow
@@ -70,6 +75,7 @@ preview-shows-whole = All of it shows.
 preview-is-real-size = It has its real size.
 preview-is-gone = There is no preview with this name any more.
 preview-compares = The pictures are being compared.
+preview-no-element = Nothing of the app is there now.
 
 preview-printed-title = What it printed
 preview-printed-nothing = It printed nothing.
@@ -244,7 +250,6 @@ trouble-said-name = What went wrong
 ## The status line
 
 status-shown = Shown { DATETIME($at, timeStyle: "medium", timeZone: "UTC") }
-status-shown-and = Shown { DATETIME($at, timeStyle: "medium", timeZone: "UTC") },
 status-builds-first = Building for the first time
 status-builds = building again…
 status-does-not-follow = not following the code

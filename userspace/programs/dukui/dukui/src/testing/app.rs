@@ -541,6 +541,7 @@ impl TestApp {
     /// # Errors
     ///
     /// What still went on then.
+    #[cfg(feature = "preview")]
     pub(super) fn settle_and_play_out(&mut self, most: Duration) -> Result<(), String> {
         let refresh = Duration::from_nanos(REFRESH);
         let mut played = Duration::ZERO;

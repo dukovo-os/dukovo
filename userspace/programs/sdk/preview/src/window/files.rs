@@ -17,7 +17,6 @@ use app_build::recorded::{self, RECORDING_MOST};
 use app_watch::Project;
 use app_watch::previews::{self, Program, Question, Stop};
 use dukui::RelativePath;
-use dukui::clipboard::ClipboardData;
 use dukui::image::ImageKind;
 use dukui::prelude::*;
 use dukui_host::report::{Listed, stem};
@@ -112,14 +111,14 @@ impl<S: Starts + 'static> Window<S> {
     }
 
     pub(super) fn copy_picture(&mut self, cx: &mut Cx<Self>) {
-        match self.picture().map(|(_, picture)| picture.bytes()) {
-            Some(Ok(bytes)) => {
-                cx.copy(ClipboardData::image(bytes.to_vec()));
-                cx.show_note(t!("files-copied"));
-            }
-            Some(Err(reason)) => _ = cx.show_note(t!("files-not-copied", reason = reason)),
-            None => {}
-        }
+        let Some((_, picture)) = self.picture() else { return };
+        cx.spawn_blocking(
+            move || picture.bytes(),
+            |read: Result<Arc<[u8]>, String>| match read {
+                Ok(bytes) => PreviewCommand::PutPicture(Carried::new(bytes)),
+                Err(reason) => PreviewCommand::Done(Err(t!("files-not-copied", reason = reason))),
+            },
+        );
     }
 
     /// Writes the pictures of all previews, or of the `chosen` one, in every

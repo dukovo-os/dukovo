@@ -76,6 +76,7 @@ mod past;
 mod pictures;
 mod plan;
 mod playing;
+mod pointed;
 mod popup;
 mod power;
 mod quit_window;
@@ -156,6 +157,8 @@ pub(crate) use notices::Answer as NoticeAnswer;
 #[cfg(any(test, feature = "shell"))]
 pub(crate) use opening::MadeWindow;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
+#[cfg(test)]
+pub(crate) use pointed::Pointed;
 
 /// The components of the windows that are DukUI's own and not the app's.
 pub(crate) const OWN_WINDOWS: [fn() -> std::any::TypeId; 2] = [

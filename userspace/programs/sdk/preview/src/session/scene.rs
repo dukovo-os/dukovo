@@ -56,6 +56,19 @@ pub enum Errand {
         /// The step.
         step: u64,
     },
+    /// The person asked for the code that makes an element of it.
+    Edit {
+        /// The file, as the compiler names it.
+        file: PathBuf,
+        /// The line, from 1.
+        line: u32,
+        /// The column, from 1.
+        column: u32,
+    },
+    /// The person asked for what an element of it is in.
+    CopyPath(String),
+    /// There is no element where the person asked for one.
+    NoElement,
 }
 
 /// What a program shows.
@@ -101,6 +114,9 @@ impl Scene {
                     reason: cut(&reason),
                 });
             }
+            Say::Made { file, line, column } => return Some(Errand::Edit { file, line, column }),
+            Say::Path(path) => return Some(Errand::CopyPath(path)),
+            Say::NoElement => return Some(Errand::NoElement),
             // They are about the program, and not of what it shows.
             Say::Saved { .. }
             | Say::NotSaved(_)

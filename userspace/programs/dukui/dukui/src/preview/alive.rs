@@ -29,9 +29,10 @@ use std::time::Instant;
 use dukui_host::report::HOME;
 use dukui_host::serve::{self, Voice};
 use dukui_host::shown::{Clock, Shown};
-use dukui_host::wire::{Receiver, Say, Sender, Tell};
+use dukui_host::wire::{Receiver, Say, Sender, Tell, Wants};
 use dukui_host::{Desk, Dress, Input, Stage};
 use dukui_platform::WindowOptions;
+use dukui_render::geometry::Point;
 
 use super::past::Copies;
 use super::stay::Stay;
@@ -331,6 +332,7 @@ impl Alive {
             // painting thread that a picture was shown.
             Tell::Input(_) | Tell::Painted => {}
             Tell::Pressed { .. } => {}
+            Tell::Element { at, wants } => self.element(host, at, wants),
             Tell::Save(file) => self.voice.say(match host.recording() {
                 Some(recording) => match recording.save(&file) {
                     Ok(()) => Say::Saved { steps: recording.steps() as u64 },
@@ -346,6 +348,32 @@ impl Alive {
             // Each is told once, before the app shows.
             Tell::Play(_) | Tell::Past { .. } | Tell::TakeOver => {}
         }
+    }
+
+    /// Does what the developer `wants` of the element at the place `at` of
+    /// the picture, or of the one with the focus.
+    fn element(&self, host: &mut AppHost<Stage>, at: Option<(f64, f64)>, wants: Wants) {
+        let place = |at| self.desk.window_at(at).map(|(on, (x, y))| (on, Point::new(x, y)));
+        let pointed = match at.map(place) {
+            // The place is no app's.
+            Some(None) => None,
+            on => host.pointed(on.flatten()),
+        };
+        let Some(pointed) = pointed else {
+            self.voice.say(Say::NoElement);
+            return;
+        };
+        self.voice.say(match (wants, pointed.made) {
+            (Wants::Inspector, _) => {
+                host.inspect_pointed(&pointed);
+                return;
+            }
+            (Wants::Code, Some(made)) => {
+                Say::Made { file: made.file().into(), line: made.line(), column: made.column() }
+            }
+            (Wants::Code, None) => Say::NoElement,
+            (Wants::Path, _) => Say::Path(pointed.path),
+        });
     }
 
     fn hear_of_past(&self, host: &AppHost<Stage>, news: News) {

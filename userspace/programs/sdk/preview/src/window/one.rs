@@ -7,6 +7,7 @@
 
 use dukui::Weight;
 use dukui::icon::decorative;
+use dukui::menu::{self, ContextMenu};
 use dukui::prelude::*;
 use dukui::style::{Border, Corner};
 use dukui_host::wire::Notice;
@@ -53,6 +54,7 @@ impl<S: Starts + 'static> Window<S> {
         let sends = Sends {
             input: |input| PreviewCommand::Input(Carried::new(input)),
             leave: Some(|| PreviewCommand::LeavePicture),
+            point: Some(PreviewCommand::PointAt),
         };
         let name = t!("one-picture-name", title = scene.title.as_str());
         let is_larger = self.stage.is_some_and(|stage| {
@@ -64,7 +66,8 @@ impl<S: Starts + 'static> Window<S> {
         let picture = live(&scene.picture, size, scene.cursor, name, leaves_wheel, sends)
             .width(Length::Fixed(size.width))
             .height(Length::Fixed(size.height))
-            .id("picture");
+            .id("picture")
+            .context_menu(|_: &Self| element_menu());
         let picture = if self.session.is_dimmed() { picture.opacity(DIMMED) } else { picture };
         let framed = picture.clip(Outline::Rounded(Corner::Window)).border(Border::Normal);
         let placed = if is_larger { scroll(framed).both().into_element() } else { framed.center() };
@@ -115,6 +118,16 @@ impl<S: Starts + 'static> Window<S> {
         let height = self.stage.map_or(f64::INFINITY, |stage| stage.size.height);
         card(content.into_element().max_height(height)).width(Length::Fixed(QUESTION))
     }
+}
+
+/// What there is to do with an element of the app: with the one that the
+/// person pointed at, or else the one with the focus.
+fn element_menu() -> ContextMenu<PreviewCommand> {
+    context_menu![
+        menu::item(PreviewCommand::LookAtElement),
+        menu::item(PreviewCommand::ShowElementCode),
+        menu::item(PreviewCommand::CopyElementPath),
+    ]
 }
 
 /// The notifications of `app`, the newest last, as many as fit, with their

@@ -13,7 +13,8 @@ use super::{TestApp, TestPower};
 use crate::access::Role;
 use crate::command::uses;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Arrangement, Length, arrange, scroll};
+use crate::host::Pointed;
+use crate::layout::{Arrangement, Length, Point, arrange, scroll};
 use crate::outbound::outbound;
 use crate::system::Feature;
 use crate::{
@@ -268,6 +269,39 @@ fn elements_shows_the_window_s_tree_and_what_is_set_on_the_chosen_one() {
     choose(&mut app, "Count");
     let _ = app.find_containing(Role::Label, "inspector_tests::Count");
     let _ = app.find_containing(Role::Label, "inspector_tests.rs:");
+}
+
+/// The element whose middle is that of the control of `role` named `name`.
+fn pointed(app: &mut TestApp, role: Role, name: &str) -> Option<Pointed> {
+    let [x, y, width, height] = app.find(role, name).place().unwrap().map(f64::from);
+    point_at(app, Point::new(x + width / 2.0, y + height / 2.0))
+}
+
+fn point_at(app: &mut TestApp, at: Point) -> Option<Pointed> {
+    let window = app.engine().window();
+    app.engine_mut().host.pointed(Some((window, at)))
+}
+
+#[test]
+fn an_element_pointed_at_from_outside_says_where_it_is_and_shows_in_the_inspector() {
+    let mut app = desk();
+    let order = pointed(&mut app, Role::Button, "Order").unwrap();
+    assert_eq!(order.path, "Desk > col > button (\"order\")");
+    let saving = pointed(&mut app, Role::Label, "Not saving").unwrap();
+    assert_eq!(saving.path, "Desk > col > col > text (Not saving)");
+    assert!(saving.made.unwrap().file().ends_with("inspector_tests.rs"));
+    app.engine_mut().host.inspect_pointed(&order);
+    app.settle();
+    assert_eq!(app.windows(), 2);
+    let _ = app.window(1);
+    look(&mut app);
+    let _ = app.find_containing(Role::Label, "inspector_tests.rs:");
+    let _ = app.find(Role::Label, "\"order\"");
+    let _ = app.window(0);
+    assert!(point_at(&mut app, Point::new(-5.0, -5.0)).is_none(), "nothing is there");
+    app.press("Tab");
+    let focused = app.engine_mut().host.pointed(None).unwrap();
+    assert_eq!(focused.path, "Desk > col > button (\"order\")");
 }
 
 #[test]

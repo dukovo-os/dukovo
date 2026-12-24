@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use app_watch::alive::{Ended, Heard};
 use app_watch::previews::Program;
 use dukui_host::shown::Shown;
-use dukui_host::wire::{Say, Tell};
+use dukui_host::wire::{Say, Tell, Wants};
 use dukui_host::{Input, Room};
 use dukui_platform::{Modifiers, PointerKind, Size};
 
@@ -710,6 +710,14 @@ impl<S: Starts> Screen<S> {
         let Some(front) = &mut self.front else { return };
         front.scene.notices.retain(|notice| notice.id != id);
         front.tell(Tell::Pressed { id: id.to_owned(), button });
+    }
+
+    /// The person `wants` something of the element at this place of the
+    /// picture, or of the one with the focus.
+    pub fn element(&self, at: Option<(f64, f64)>, wants: Wants) {
+        if let Some(front) = &self.front {
+            front.tell(Tell::Element { at, wants });
+        }
     }
 }
 

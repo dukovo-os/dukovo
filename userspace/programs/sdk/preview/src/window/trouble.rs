@@ -4,6 +4,8 @@
 //! What is wrong: the compiler's words below the last picture, and why an
 //! app does not run.
 
+use std::iter;
+
 use app_watch::alive::Ended;
 use dukui::layout::Edge;
 use dukui::prelude::*;
@@ -70,16 +72,20 @@ impl<S: Starts + 'static> Window<S> {
         let session = &self.session;
         let wrong = &session.builds().wrong;
         // Code and what points into it run left to right in every language.
-        let code = |words: &str| text(Text::data(words)).mono().keep_direction();
+        let code = |words: &str| text(Text::data(words)).mono();
         let content = if !wrong.is_empty() {
             col(wrong.iter().take(SHOWN_MOST).map(|problem| {
-                let words = code(problem.rendered.trim_end());
+                let rendered = problem.rendered.trim_end();
+                let first = rendered.find('\n').unwrap_or(rendered.len());
+                let words = code(rendered)
+                    .marked(iter::once(0..first), dukui::Mark::Strong)
+                    .keep_direction();
                 let Some(file) = &problem.file else { return words };
                 let spot = Spot::new(file, problem.line, problem.column);
                 card(words).on_activate(PreviewCommand::ShowCode(spot)).into_element()
             }))
         } else if let Some(Trouble::Ended(Ended { said, .. })) = session.screen().trouble() {
-            code(&said.join("\n"))
+            code(&said.join("\n")).keep_direction()
         } else {
             return None;
         };
