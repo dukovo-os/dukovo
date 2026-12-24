@@ -39,6 +39,11 @@ pub const LOCK: &str = "Cargo.lock";
 /// The file that says a package is whole, with the hash of the archive it
 /// was unpacked from.
 pub const WHOLE: &str = ".whole";
+/// The folder beside this package's with what a developer's own computer
+/// lacks of a Dukovo.
+pub const DEV: &str = "dev";
+/// What an app reads there to find its fonts.
+const FONTS: [&str; 2] = ["fonts", "index"];
 
 /// What a package says of itself.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -99,6 +104,24 @@ impl Kit {
         Some(text.trim().to_string()).filter(|hash| !hash.is_empty())
     }
 
+    /// The folder that has on this computer what `/system/resources` has on
+    /// a Dukovo: its fonts, icons and time zones, as this SDK's Dukovo has
+    /// them. An app that is shown here is given it, a computer that is a
+    /// Dukovo included, whose fonts may be of another version.
+    ///
+    /// # Errors
+    ///
+    /// If the package that has them is not beside this one.
+    pub fn resources(&self) -> Result<PathBuf> {
+        let folder = self.folder.with_file_name(DEV);
+        let index = FONTS.iter().fold(folder.clone(), |path, part| path.join(part));
+        if index.is_file() {
+            return Ok(folder);
+        }
+        Err(Error::new(format!("SDK {} has no fonts here", self.about.sdk))
+            .hint(format!("{} is not there.", index.display())))
+    }
+
     /// The crates every build of an app is given.
     #[must_use]
     pub fn given(&self) -> Vec<Patch> {
@@ -130,7 +153,8 @@ mod tests {
 
     #[test]
     fn a_package_is_opened_by_what_it_says_of_itself() {
-        let folder = std::env::temp_dir().join(format!("app-build-kit-{}", std::process::id()));
+        let sdk = std::env::temp_dir().join(format!("app-build-kit-{}", std::process::id()));
+        let folder = sdk.join("rust");
         std::fs::create_dir_all(&folder).unwrap();
         let krate = |name: &str, folder: &str| Crate {
             name: name.into(),
@@ -147,7 +171,11 @@ mod tests {
         let kit = Kit::open(&folder).unwrap();
         std::fs::write(folder.join(ABOUT), "sdk = 1").unwrap();
         let why = Kit::open(&folder).unwrap_err();
-        let _ = std::fs::remove_dir_all(&folder);
+        assert!(kit.resources().is_err());
+        std::fs::create_dir_all(sdk.join("dev/fonts")).unwrap();
+        std::fs::write(sdk.join("dev/fonts/index"), "").unwrap();
+        assert_eq!(kit.resources().unwrap(), sdk.join("dev"));
+        let _ = std::fs::remove_dir_all(&sdk);
         assert_eq!(kit.about, about);
         assert_eq!(kit.given()[0].dir.as_deref(), Some(&*folder.join("dukui").join("dukui")));
         assert_eq!(kit.changed()[0].name, "mio");

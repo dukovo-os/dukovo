@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{LazyLock, PoisonError, RwLock};
 
@@ -96,8 +97,20 @@ fn read(name: &str) -> Option<jiff::tz::TimeZone> {
     if !plain {
         return None;
     }
-    [ZONEINFO, HOST_ZONEINFO].into_iter().find_map(|folder| {
-        let data = std::fs::read(format!("{folder}/{name}")).ok()?;
+    // A preview shows the same on every developer's computer, so the files
+    // it is given come before that computer's own.
+    #[cfg(feature = "preview")]
+    let given = crate::preview::zones();
+    #[cfg(not(feature = "preview"))]
+    let given = None;
+    let folders = given.into_iter().chain([ZONEINFO, HOST_ZONEINFO].map(PathBuf::from));
+    first_in(folders, name)
+}
+
+/// The zone of the first of `folders` that has a file for `name`.
+fn first_in(mut folders: impl Iterator<Item = PathBuf>, name: &str) -> Option<jiff::tz::TimeZone> {
+    folders.find_map(|folder| {
+        let data = std::fs::read(folder.join(name)).ok()?;
         jiff::tz::TimeZone::tzif(name, &data).ok()
     })
 }
@@ -138,3 +151,41 @@ impl FromStr for TimeZone {
 }
 
 as_text!(TimeZone, "the IANA name of a time zone (America/Denver)");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zone_is_of_the_first_folder_that_has_it() {
+        let folder = std::env::temp_dir().join(format!("dukui-zones-{}", std::process::id()));
+        let [given, own] = ["given", "own"].map(|name| folder.join(name));
+        // A file of the zone data with no change in it: its offset is that
+        // of the text at its end.
+        let fixed = |rule: &str| {
+            let header = [b"TZif2".as_slice(), &[0; 15], &counts()].concat();
+            let times = [0, 0, 0, 0, 0, 0, b'A', b'B', b'C', 0];
+            [&header, &times[..], &header, &times[..], b"\n", rule.as_bytes(), b"\n"].concat()
+        };
+        for (folder, rule) in [(&given, "ABC-1"), (&own, "ABC-2")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("One"), fixed(rule)).unwrap();
+        }
+        std::fs::write(own.join("Two"), fixed("ABC-2")).unwrap();
+        let offset = |name| {
+            let zone = first_in([given.clone(), own.clone()].into_iter(), name)?;
+            Some(zone.to_offset(jiff::Timestamp::UNIX_EPOCH).seconds() / 3600)
+        };
+        let found = ["One", "Two", "Three"].map(offset);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(found, [Some(1), Some(2), None]);
+    }
+
+    /// The counts of a file with one kind of time, whose name has four
+    /// bytes, and nothing else.
+    fn counts() -> [u8; 24] {
+        let mut counts = [0; 24];
+        (counts[19], counts[23]) = (1, 4);
+        counts
+    }
+}

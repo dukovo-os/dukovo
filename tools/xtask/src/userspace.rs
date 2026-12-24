@@ -1199,6 +1199,31 @@ fn font_index_bytes(files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     Ok(font_index::Index::new(faces).write())
 }
 
+/// The font index of the fonts in `folder`, which stands for the system's
+/// folder of fonts on another computer.
+///
+/// # Errors
+///
+/// As for [`font_index_bytes`], and if a folder cannot be read.
+pub fn font_index_of(folder: &Path) -> Result<Vec<u8>> {
+    let mut files = Vec::new();
+    let mut pending = vec![(folder.to_path_buf(), FONTS_DIR.to_string())];
+    while let Some((folder, place)) = pending.pop() {
+        let reading = || format!("reading {}", folder.display());
+        for entry in std::fs::read_dir(&folder).context(reading)? {
+            let path = entry.context(reading)?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let place = format!("{place}/{name}");
+            if path.is_dir() {
+                pending.push((path, place));
+            } else {
+                files.push((place, path));
+            }
+        }
+    }
+    font_index_bytes(&files)
+}
+
 /// Writes the font index of `files` to `out/sysroot` and gives its place
 /// in the boot archive and file.
 fn install_font_index(ctx: &Ctx, files: &[(String, PathBuf)]) -> Result<(String, PathBuf)> {
@@ -1789,6 +1814,19 @@ mod tests {
         );
         assert!(index.faces()[0].monospace && !index.faces()[1].monospace);
         assert!(index.faces()[1].scripts.contains(b"Arab"));
+    }
+
+    #[test]
+    fn a_folder_of_fonts_has_the_index_the_system_has_of_them() {
+        let (ctx, _) = std_tree("font-index-folder");
+        for (place, font) in test_fonts() {
+            let copy = ctx.root.join(place);
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::copy(font, copy).unwrap();
+        }
+        let index = font_index_of(&ctx.root.join(FONTS_DIR)).unwrap();
+        assert_eq!(index, font_index_bytes(&test_fonts()).unwrap());
+        let _ = std::fs::remove_dir_all(&ctx.root);
     }
 
     #[test]
