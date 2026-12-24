@@ -130,6 +130,8 @@ pub struct InTrash {
     /// The folder where its drive is attached, if it is not on the disk the
     /// home is on.
     pub drive: Option<String>,
+    /// The size docd gave for it, of a file.
+    pub size: u64,
 }
 
 /// One row of a folder. It is shared, never changed: a change to the file
@@ -209,7 +211,12 @@ impl Item {
     pub fn size(&self) -> Option<u64> {
         match self.what {
             What::Folder => self.inside.filter(|inside| inside.whole).map(|inside| inside.bytes),
-            What::File => self.facts.as_ref().map(|facts| facts.size),
+            // docd knows the size of one in the Trash that cannot be looked
+            // at from here.
+            What::File => match (&self.facts, &self.trashed) {
+                (Some(facts), _) => Some(facts.size),
+                (None, trashed) => trashed.as_ref().map(|trashed| trashed.size),
+            },
             What::Link | What::Special => None,
         }
     }
