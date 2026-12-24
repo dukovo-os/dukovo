@@ -360,19 +360,22 @@ impl Inspector {
     }
 
     /// The host sent what it saw after `before`: the row the second window
-    /// shows is the chosen one.
+    /// shows is the chosen one, until that window is closed.
     pub(super) fn follow(&mut self, before: &Seen, cx: &mut Cx<Inspector>) {
         let shown = |seen: &Seen| {
             let line = seen.line.as_ref().filter(|line| line.shown)?;
             Some(line.at.as_ref()?.step)
         };
-        if let Some(step) = shown(&self.seen)
-            && shown(before) != Some(step)
-        {
-            let key = steps::key_of(step);
-            self.selection = Selection::default();
-            self.selection.select(key);
-            cx.reveal(TABLE, key);
+        let (was, is) = (shown(before), shown(&self.seen));
+        match is.map(steps::key_of) {
+            _ if was == is => {}
+            Some(key) => {
+                self.selection = Selection::default();
+                self.selection.select(key);
+                cx.reveal(TABLE, key);
+            }
+            None if self.chosen_step() == was => self.selection = Selection::default(),
+            None => {}
         }
     }
 
@@ -384,7 +387,10 @@ impl Inspector {
             Cmd::Back => Some(Ask::Go(Some(at?.saturating_sub(1).max(1)))),
             Cmd::Forward => Some(Ask::Go(Some(at? + 1))),
             Cmd::GoHere => Some(Ask::Go(Some(self.chosen_step()?))),
-            Cmd::Now => Some(Ask::Go(None)),
+            Cmd::Now => {
+                self.selection = Selection::default();
+                Some(Ask::Go(None))
+            }
             Cmd::MakeTest if self.seen.beside.make_tests => {
                 cx.show_note(message("test-asked"));
                 Some(Ask::MakeTest(at?))

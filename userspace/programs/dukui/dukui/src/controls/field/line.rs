@@ -1146,6 +1146,9 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             let view = self.text_view(tall, direction, line);
             let height = self.input.height_for(cx, &self.text, view, most);
             size.height = height.max(AREA_LINES * line) + 2.0 * PAD_Y;
+            // One told to be taller than its text fills that room, so that
+            // its box is where the pointer and the focus find it.
+            size.height = size.height.max(room.min.height - spare);
         }
         if area && most.is_finite() {
             size.height = size.height.min(most.max(line + 2.0 * PAD_Y));

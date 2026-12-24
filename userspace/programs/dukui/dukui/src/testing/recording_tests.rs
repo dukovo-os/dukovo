@@ -201,7 +201,7 @@ impl Component for Desk {
                 let entry = Entry { id: 7, what: "read".to_owned(), at: cx.now() };
                 let read =
                     move || if fails { Err(Unread::Empty { looked: 3 }) } else { Ok(vec![entry]) };
-                cx.spawn_blocking(read, DeskCommand::Loaded);
+                cx.spawn_blocking(read, DeskCommand::Loaded).latest("entries");
             }
             DeskCommand::Loaded(entries) => told.push(format!("{entries:?}")),
             DeskCommand::Look(looking) => self.looking = looking,

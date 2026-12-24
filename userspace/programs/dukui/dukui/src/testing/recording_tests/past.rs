@@ -104,8 +104,12 @@ fn the_commands_are_a_table_of_every_step_and_the_line_of_time_goes_to_each() {
     app.expect(Role::Label, "Step 8 of 9");
     app.click(Role::Button, "Step Back");
     look(&mut app);
+    // What is told below the table is of the step the line stands at.
+    app.expect(Role::Label, "recorded-desk.type");
     app.click(Role::Button, "Step Forward");
     look(&mut app);
+    app.expect_none(Role::Label, "recorded-desk.type");
+    app.expect(Role::Label, "recorded-desk.add");
     app.find(Role::Slider, "Line of time").perform(Action::Focus);
     app.press("Home");
     look(&mut app);
@@ -119,6 +123,7 @@ fn the_commands_are_a_table_of_every_step_and_the_line_of_time_goes_to_each() {
     app.expect(Role::Label, "Step 9 of 9");
     assert_eq!(told.asked.take(), [Asked::End]);
     assert!(!app.find(Role::Button, "Back to Now").is_enabled());
+    app.expect(Role::Label, "Choose a step to see what it changed.");
 }
 
 #[test]
@@ -137,6 +142,7 @@ fn the_inspector_says_what_came_of_the_second_window() {
     app.expect_none(Role::Status, "It went another way.");
     news(&mut app, News::Closed);
     app.expect(Role::Label, "Step 9 of 9");
+    app.expect(Role::Label, "Choose a step to see what it changed.");
     news(&mut app, News::Failed(Text::verbatim("It ended.")));
     app.expect(Role::Label, "Step 9 of 9");
     let _ = app.find_containing(Role::Status, "It ended.");
@@ -234,6 +240,24 @@ fn an_app_of_the_past_stands_still_and_says_so() {
     app.engine_mut().host.platform_mut().push(Event::Close(window));
     app.settle();
     assert_eq!(app.windows(), 0);
+}
+
+#[test]
+fn an_app_of_the_past_waits_for_no_write_as_it_ends() {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Load { fails: false });
+    app.settle();
+    let recording = app.recording();
+    assert_eq!(recording.steps(), 2, "it began and it ended");
+    drop(app);
+    let mut past = TestApp::new(ledger());
+    past.stands = true;
+    let _ = past.replay_to(&recording, Some(1));
+    let window = past.engine().window();
+    past.engine_mut().host.platform_mut().push(Event::Close(window));
+    past.settle();
+    assert_eq!(past.windows(), 0);
+    assert!(!past.engine().host.is_leaving());
 }
 
 #[test]
