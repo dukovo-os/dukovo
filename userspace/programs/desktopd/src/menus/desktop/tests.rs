@@ -28,7 +28,7 @@ fn apps() -> Apps {
 }
 
 fn rules() -> Rules {
-    Rules { administrator: true, uninstall: true, settings: true }
+    Rules { administrator: true, uninstall: true, settings: true, update: false }
 }
 
 fn words(menu: &[Entry]) -> Vec<String> {

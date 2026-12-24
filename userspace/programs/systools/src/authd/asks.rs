@@ -28,6 +28,10 @@ pub(super) const LAPSE: i64 = 7 * 24 * 60 * 60;
 /// How long an answered or lapsed ask is kept, in seconds: 30 days.
 pub(super) const KEEP: i64 = 30 * 24 * 60 * 60;
 
+/// How long the managers hear nothing more of an ask that waits, however
+/// often it is asked, in seconds: an hour.
+const QUIET: i64 = 60 * 60;
+
 /// An ask.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Ask {
@@ -40,6 +44,9 @@ pub(super) struct Ask {
     pub what: What,
     /// When, in seconds since 1970.
     pub asked: i64,
+    /// When its managers were last told of it, if again since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_again: Option<i64>,
     /// Where it stands.
     pub state: State,
     /// When it was answered, or lapsed.
@@ -243,11 +250,25 @@ impl Asks {
             account,
             what,
             asked: now,
+            told_again: None,
             state: State::Waiting,
             answered: None,
             by: None,
         });
         Ok(id)
+    }
+
+    /// Whether the managers are told once more at `now` of the ask `id`,
+    /// which waits and is asked again: not within [`QUIET`] of the last time.
+    pub(super) fn tells_again(&mut self, id: u64, now: i64) -> bool {
+        let Some(ask) = self.asks.iter_mut().find(|ask| ask.id == id) else { return false };
+        let last = ask.told_again.unwrap_or(ask.asked);
+        // A clock that was set back is no reason to stay quiet.
+        let tells = !(last..last.saturating_add(QUIET)).contains(&now);
+        if tells {
+            ask.told_again = Some(now);
+        }
+        tells
     }
 
     /// The ask `id`.
@@ -403,6 +424,18 @@ mod tests {
         assert_ne!(asks.file(1002, meander("1.1"), 140).unwrap(), install);
         // Another person's ask is theirs.
         assert_ne!(asks.file(1003, What::Time { minutes: 15 }, 150).unwrap(), first);
+    }
+
+    #[test]
+    fn the_managers_hear_again_of_what_waits_once_an_hour_at_most() {
+        let mut asks = Asks::default();
+        let id = asks.file(1002, meander("1.0"), 100).unwrap();
+        let hour = 60 * 60;
+        let tells = [101, 99 + hour, 100 + hour, 101 + hour, 100 + 2 * hour];
+        assert_eq!(tells.map(|now| asks.tells_again(id, now)), [false, false, true, false, true]);
+        assert_eq!(Asks::parse(&asks.text()), asks);
+        assert!(asks.tells_again(id, 50), "the clock was set back");
+        assert!(!asks.tells_again(id + 1, 50));
     }
 
     #[test]

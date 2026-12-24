@@ -654,6 +654,7 @@ where
             self.end_drives(now_ns);
         }
         if locked {
+            self.manager.buttons_let_go(&mut self.shell, |_| false);
             self.manager.put_away_sheet(&mut self.shell);
         }
         self.shell.suspend(locked);
@@ -1005,7 +1006,7 @@ where
             Aid::MouseKeys => self.turn_mouse_keys(now_ns),
             Aid::CloseNotices => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
-            Aid::ScreensBack => self.put_screens_back(),
+            Aid::ScreensBack => self.rescue_screens(now_ns),
             Aid::Card => {
                 let dress = self.shell.windows.dress().clone();
                 if self.shell.cards.take_keyboard(&dress) {
@@ -2298,7 +2299,9 @@ where
                 self.shell.changed.windows = true;
             }
             Some(Kept::Drag) => self.shell.end_drag(),
-            Some(Kept::PutBack) => self.put_screens_back(),
+            Some(Kept::PutBack) => {
+                self.put_screens_back_at(time_ns);
+            }
             Some(Kept::Picture(_) | Kept::Marking { .. }) if self.picturing.driven => {}
             Some(Kept::Picture(of)) => self.take_picture(screen_picture::Asked::Shot(of)),
             Some(Kept::Marking { shift, ctrl }) => self.marking_key(time_ns, code, shift, ctrl),
@@ -2999,6 +3002,7 @@ where
         self.drives_let_go(&held, time_ns);
         self.kept.retain(|code| since.contains(code));
         self.on_banner.retain(|code| since.contains(code));
+        self.manager.buttons_let_go(&mut self.shell, |code| since.contains(&code));
         if since.is_empty() {
             self.shell.cards.let_go();
             (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);

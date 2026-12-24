@@ -45,7 +45,7 @@ fn apps() -> Apps {
 }
 
 fn rules() -> Rules {
-    Rules { administrator: true, uninstall: true, settings: true }
+    Rules { administrator: true, uninstall: true, settings: true, update: false }
 }
 
 /// The IDs of the lines, a separator as "-", tasks left out.
@@ -544,7 +544,7 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         place(Place::Help, &places_apps(), &desktop, rules),
         empty_part(&desktop, rules, true),
         account(),
-        power(),
+        power(false),
         orb(&apps, &desktop, rules),
         bar(&desktop, rules),
         clock(&desktop, rules, true),

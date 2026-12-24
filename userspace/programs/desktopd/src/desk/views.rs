@@ -320,7 +320,7 @@ impl Desk {
 
     fn overview_input(&mut self, input: overview::Input, cx: &mut ModelCx<Desk>) {
         let Some(View::Overview(overview)) = &mut self.view else { return };
-        let requests = overview.input(input, cx.now());
+        let requests = overview.input(input, self.clock.steady.now());
         let (screen, named) = (overview.screen(), overview.take_named());
         Desk::asks(requests, cx);
         let Some((number, name)) = named else { return };

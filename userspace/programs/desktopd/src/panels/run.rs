@@ -178,15 +178,40 @@ struct Run {
 
 /// Opens the box on `screen`. One that is open comes forward.
 pub(super) fn open<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut Cx<T>) {
+    show(Field::default(), None, screen, desk, cx);
+}
+
+/// Opens the box on `screen` with `line`, which starts as one does that is
+/// entered there: in a terminal that stays if `terminal`.
+pub(super) fn start<T: Component>(
+    line: &str,
+    terminal: bool,
+    screen: ScreenId,
+    desk: &Shared<Desk>,
+    cx: &mut Cx<T>,
+) {
+    let mut field = Field::default();
+    field.typed(line, &desk.get().known(&[]));
+    let how = if terminal { As::InTerminal } else { As::Itself };
+    show(field, Some(how), screen, desk, cx);
+}
+
+fn show<T: Component>(
+    field: Field,
+    held: Option<As>,
+    screen: ScreenId,
+    desk: &Shared<Desk>,
+    cx: &mut Cx<T>,
+) {
     let panel = over(screen, "run", place(&desk.get(), screen));
     let mut run = Run {
         desk: desk.clone(),
         screen,
-        field: Field::default(),
+        field,
         folder: None,
         paths: Vec::new(),
         waits: None,
-        held: None,
+        held,
         open: Arc::default(),
         rows: 0,
         now: cx.now(),
@@ -503,6 +528,13 @@ impl Run {
 
 impl Component for Run {
     type Command = RunCommand;
+
+    fn start(&self, cx: &mut Cx<Run>) {
+        // A line that the box opened with is started.
+        if self.held.is_some() {
+            cx.run_next(RunCommand::Look);
+        }
+    }
 
     fn view(&self) -> Element<RunCommand> {
         let foot = row![

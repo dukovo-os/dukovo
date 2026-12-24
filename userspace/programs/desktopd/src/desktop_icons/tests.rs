@@ -5,6 +5,8 @@
 
 use dukui::layout::{Point, Size};
 use settings_file::desktop::At;
+use std::sync::LazyLock;
+use std::time::Instant;
 
 use super::grid::{Grid, Placed};
 use super::pointer::Held;
@@ -23,7 +25,12 @@ fn icons() -> Vec<Icon> {
     icons.collect()
 }
 
-fn time(millis: u64) -> DateTime {
+fn time(millis: u64) -> Instant {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *START + Duration::from_millis(millis)
+}
+
+fn wall(millis: u64) -> DateTime {
     let start: DateTime = "2026-01-01T00:00:00Z".parse().unwrap();
     start.plus(Duration::from_millis(millis))
 }
@@ -237,13 +244,13 @@ fn a_name_is_kept_cut_and_an_empty_one_gives_the_app_s_own_back() {
 fn undo_is_offered_for_ten_seconds() {
     let mut surface = Surface::default();
     let items = vec![(2, Item::new("mail"))];
-    surface.took(items.clone(), icons()[3].rect, time(0));
-    surface.expire(time(9_999));
+    surface.took(items.clone(), icons()[3].rect, wall(0));
+    surface.expire(wall(9_999));
     assert_eq!(surface.removed().map(|removed| removed.at), Some(icons()[3].rect));
     assert_eq!(surface.undo(), Some(Change::PutBack(items.clone())));
     assert_eq!(surface.undo(), None);
-    surface.took(items, icons()[3].rect, time(0));
-    surface.expire(time(10_000));
+    surface.took(items, icons()[3].rect, wall(0));
+    surface.expire(wall(10_000));
     assert_eq!(surface.removed(), None);
 }
 

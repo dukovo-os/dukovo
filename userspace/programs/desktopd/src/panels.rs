@@ -60,10 +60,12 @@ pub fn desktop(desk: Desk) -> App {
     ];
     let updates = desk.person().administrator;
     let notifyd = desk.places().notifyd.clone();
+    let mut notes = Notes::new(windows, updates, notifyd);
+    notes.steady = desk.steady();
     App::new(ID)
         .model(desk)
         .model(quick)
-        .model(Notes::new(windows, updates, notifyd))
+        .model(notes)
         .shell(|screen| taskbar::on(screen.id))
         .shell(|screen| desktop::on(screen.id))
 }

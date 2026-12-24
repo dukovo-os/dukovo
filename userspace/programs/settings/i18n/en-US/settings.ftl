@@ -277,6 +277,7 @@ lock-heading = Lock
 lock-screen = Lock the screen
 lock-on-lid = Lock when I close the lid, and whenever it sleeps
 lock-on-sleep = Lock whenever it sleeps
+lock-really = { $after } this computer locks, whatever longer time is chosen.
 lock-most = At most { $minutes ->
     [one] 1 minute
    *[other] { $minutes } minutes

@@ -33,7 +33,7 @@ pub use ground::{Ground, ground};
 pub use held::{Watch, held};
 pub use marks::{Way, arrow, cross, dot, small_cross};
 pub use plate::{AppFace, Face, Plate, mark, plate};
-pub use strokes::{Stroke, strokes};
+pub use strokes::{Stroke, letter, strokes};
 pub use toned::{Under, toned};
 pub use wheel::wheel;
 pub use words::{Words, aside, heading, link, name, on_accent, small_heading, words};

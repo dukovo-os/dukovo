@@ -8,8 +8,9 @@
 //! of hers is refused the eject while her session is behind. While the
 //! shell in her terminal has a file of the volume open, the eject names the
 //! terminal; once it is closed the stick is ejected, and both are told in
-//! notifications. Pulled out in the middle of a copy, she is told that what
-//! was written may be lost.
+//! notifications. Given two volumes, the eject of one takes the other along.
+//! Pulled out in the middle of a copy, she is told that what was written may
+//! be lost.
 
 use super::super::*;
 use super::desktop_quick::{answers, power_off, refused_behind};
@@ -27,7 +28,7 @@ const USB_DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-usb",
-    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in volumes.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; pulled out in a copy it says that some may be lost",
+    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in volumes.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; with two volumes on it the eject of one takes both out; pulled out in a copy it says that some may be lost",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -42,13 +43,16 @@ pub const CASE: Case = Case {
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: stick }),
 };
 
+/// The table of a stick with two volumes.
+const TWO: &str = r#"{"table": "gpt", "partitions": [{"type": "windows-data", "size": "8MiB"}, {"type": "windows-data", "size": "rest"}]}"#;
+
 /// How long volumed may take to see that a stick is out.
 const SEEN: Duration = Duration::from_secs(3);
 
-/// Waits until a notification of alice's has `title`.
-fn told(vm: &mut Vm, tag: &str, title: &str) -> Result<(), String> {
+/// Waits until a notification of alice's has `words`.
+fn told(vm: &mut Vm, tag: &str, words: &str) -> Result<(), String> {
     vm.type_text(&format!(
-        "until notifications | grep -q '{title}'; do sleep 1; done; logger {tag} told\n"
+        "until notifications | grep -q '{words}'; do sleep 1; done; logger {tag} told\n"
     ))?;
     vm.expect(&format!("alice: {tag} told"))
 }
@@ -59,12 +63,29 @@ fn pulled(vm: &mut Vm, id: &str) -> Result<(), String> {
     vm.expect(" is gone; unmounted /volumes/")
 }
 
-/// Plugs the stick in as `id`.
-fn plugged(vm: &mut Vm, case: &Case, id: &str) -> Result<(), String> {
+/// Pulls the ejected stick `id` out. Nobody is told of it: it was unmounted
+/// before. volumed sees it a second later, and a stick that is back by then
+/// is no new one.
+fn out(vm: &mut Vm, id: &str) -> Result<(), String> {
+    vm.monitor(&format!("device_del {id}"))?;
+    vm.expect("is gone with its USB device")?;
+    std::thread::sleep(SEEN);
+    Ok(())
+}
+
+/// Plugs the stick in as `id`, whose volume `name` is then mounted.
+fn plugged(vm: &mut Vm, case: &Case, id: &str, name: &str) -> Result<(), String> {
     let file = vm.dir().join(format!("{}-disk1.img", case.name));
     vm.add_disk_file(id, &file)?;
     vm.monitor(&format!("device_add usb-storage,drive={id},bus=xhci.0,port=2,id={id}"))?;
-    vm.expect(" at /volumes/HOLIDAY")
+    vm.expect(&format!(" at /volumes/{name}"))
+}
+
+/// Has root run `command` from the shell that has the keyboard, and logs
+/// `tag`.
+fn root_does(vm: &mut Vm, tag: &str, command: &str) -> Result<(), String> {
+    vm.type_text(&format!("{}; logger {tag} $?\n", as_root(command)))?;
+    vm.expect(&format!("alice: {tag} 0"))
 }
 
 fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -73,7 +94,7 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     // Out and in again, so that it comes after volumed's start.
     pulled(vm, "stick1")?;
-    plugged(vm, case, "again")?;
+    plugged(vm, case, "again", "HOLIDAY")?;
     told(vm, "ready", "HOLIDAY is ready")?;
     vm.type_text("logger list \"$(cat /system/live/disk/volumes.json)\"\n")?;
     vm.expect("alice: list [{\"name\":\"HOLIDAY\",\"kind\":\"usb\"")?;
@@ -86,24 +107,31 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
         as_root("touch /volumes/HOLIDAY/note")
     ))?;
     vm.expect("alice: opened 0")?;
+    vm.type_text("on=$(sed -n 's, /volumes/HOLIDAY .*,,p' /processes/mounts)\n")?;
     answers(vm, "busy", "eject HOLIDAY", "no Terminal still uses HOLIDAY.")?;
     told(vm, "still", "Terminal still uses HOLIDAY")?;
     vm.type_text("exec 9<&-\n")?;
     answers(vm, "out", "eject HOLIDAY", "ok HOLIDAY can be pulled out.")?;
     told(vm, "safe", "HOLIDAY can be pulled out")?;
 
-    // Nobody is told that it is out: it was unmounted before. volumed sees
-    // it a second later, and a stick that is back by then is no new one.
-    vm.monitor("device_del again")?;
-    vm.expect("is gone with its USB device")?;
-    std::thread::sleep(SEEN);
-    plugged(vm, case, "third")?;
-    vm.type_text(&format!(
-        "{}; logger copied $?\n",
-        as_root("dd if=/devices/zero of=/volumes/HOLIDAY/cut bs=1M count=4")
-    ))?;
-    vm.expect("alice: copied 0")?;
-    pulled(vm, "third")?;
-    told(vm, "cut", "HOLIDAY was pulled out too soon")?;
+    // Ejected, it is left alone, and made anew with two volumes.
+    vm.type_text(&format!("echo '{TWO}' > two.json\n"))?;
+    root_does(vm, "split", "rdisk --script two.json $on")?;
+    root_does(vm, "photos", "mkfs-exfat -q -L PHOTOS ${on}1")?;
+    root_does(vm, "music", "mkfs-exfat -q -L MUSIC ${on}2")?;
+    out(vm, "again")?;
+    plugged(vm, case, "third", "MUSIC")?;
+    vm.type_text("ls -d /volumes/PHOTOS /volumes/MUSIC; logger both $?\n")?;
+    vm.expect("alice: both 0")?;
+    answers(vm, "two", "eject PHOTOS", "ok PHOTOS can be pulled out.")?;
+    vm.type_text("grep -e PHOTOS -e MUSIC /processes/mounts; logger none $?\n")?;
+    vm.expect("alice: none 1")?;
+    told(vm, "along", "MUSIC on the same disk was ejected too")?;
+
+    out(vm, "third")?;
+    plugged(vm, case, "fourth", "MUSIC")?;
+    root_does(vm, "copied", "dd if=/devices/zero of=/volumes/MUSIC/cut bs=1M count=4")?;
+    pulled(vm, "fourth")?;
+    told(vm, "cut", "MUSIC was pulled out too soon")?;
     power_off(vm)
 }

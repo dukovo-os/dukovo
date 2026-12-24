@@ -5,6 +5,7 @@
 
 use dukui::layout::Vector;
 use dukui::shell::{ShellDesktops, ShellKeyKind};
+use dukui::testing::KeyboardLayout;
 use serde_json::{Value, json};
 
 use super::*;
@@ -777,4 +778,42 @@ fn names_that_cannot_be_written_bring_no_notice() {
     assert_eq!(stage.open(), open);
     assert!(!stage.heard().contains(&"That did not work".to_owned()));
     assert_eq!(fs::read_to_string(&personal).unwrap(), "{,}");
+}
+
+#[test]
+fn the_desktops_shortcuts_go_by_the_letter_of_the_persons_layout() {
+    let mut stage = shown(SIX);
+    keyboard(&mut stage);
+    stage.app.set_layout(KeyboardLayout::French);
+    stage.app.press("Ctrl+A");
+    assert!(selected(&mut stage, "Camera") && selected(&mut stage, "Notes"));
+}
+
+#[test]
+fn the_chosen_app_of_the_add_dialog_stays_chosen_when_the_list_moves_under_it() {
+    let mut stage = shown(SIX);
+    adding(&mut stage);
+    stage.app.press("Down");
+    stage.app.settle();
+    let chosen = stage.app.find(Role::List, "All apps").items();
+    let second = chosen[1].clone();
+    let early =
+        Launcher { id: "a.a/main".into(), name: "Aaa".into(), listed: true, ..Launcher::default() };
+    stage.apps(vec![early]);
+    stage.app.settle();
+    assert!(stage.app.find(Role::ListItem, &second).is_selected(), "{second}");
+}
+
+#[test]
+fn a_clock_that_is_set_back_holds_no_undo_on_the_screen() {
+    let mut stage = shown(SIX);
+    stage.app.click(Role::ListItem, "Calculator");
+    stage.app.press("Delete");
+    stage.app.settle();
+    stage.app.expect(Role::Button, "Undo");
+    stage.app.set_now("2020-01-01T00:00:00Z".parse().unwrap());
+    stage.app.settle();
+    stage.app.advance(Duration::from_secs(11));
+    stage.app.settle();
+    stage.app.expect_none(Role::Button, "Undo");
 }

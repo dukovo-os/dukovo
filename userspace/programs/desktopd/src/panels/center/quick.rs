@@ -16,6 +16,7 @@ use dukui::widget::{
     Widget,
 };
 use notifications::{Quiet, Schedule, Why};
+use settings_file::hours;
 use supplies::mode::Mode;
 
 use super::super::{lines, own_picture};
@@ -44,6 +45,13 @@ const INSET_END: f64 = 3.0;
 /// The least side of a small press.
 const ARROW: f64 = 24.0;
 
+/// The most height of a list that is as long as the computer makes it: ten
+/// rows.
+const LIST_MOST: f64 = 240.0;
+
+/// How strongly a tile that cannot be changed shows.
+const DIMMED: f64 = 0.5;
+
 /// How wide the words after a slider are.
 const AFTER: f64 = 78.0;
 
@@ -61,6 +69,8 @@ struct Press {
     command: NoteCommand,
     /// Its list, which the arrow after its words opens.
     list: Option<List>,
+    /// Whether the computer's administrator fixed what a press changes.
+    fixed: bool,
 }
 
 impl Press {
@@ -158,12 +168,14 @@ fn tile(sign: Element<NoteCommand>, called: Tile, how: Text, press: Press) -> El
         Some(on) => face.turns(on),
         None => face,
     };
-    let face = face
-        .holds([inside])
-        .width(Length::Fill)
-        .height(Length::Fixed(TILE))
-        .description(how.clone())
-        .id(called.key());
+    let face =
+        face.holds([inside]).width(Length::Fill).height(Length::Fixed(TILE)).id(called.key());
+    // The tip is heard as the description, in place of how it is.
+    let face = if press.fixed {
+        face.tooltip(t!("fixed")).opacity(DIMMED)
+    } else {
+        face.description(how.clone())
+    };
     let Some(list) = press.list.filter(|_| !opens) else { return face };
     // As wide as the words, so that the arrow comes after them.
     let under = plate(Face::Item, how.clone(), press.command)
@@ -197,6 +209,12 @@ fn on_off(on: bool) -> Text {
     if on { t!("on") } else { t!("off") }
 }
 
+/// The minute of the day on the person's clock.
+fn minute_now() -> u16 {
+    let now = dukui::system::now().time_in(dukui::system::time_settings().zone());
+    u16::from(now.hour()) * 60 + u16::from(now.minute())
+}
+
 /// What there is to say to who asked.
 fn said(quick: &Quick, asker: Asker) -> Option<Element<NoteCommand>> {
     quick.said(asker).map(|said| text(said.clone()).caption().into_element())
@@ -226,28 +244,38 @@ fn has(quick: &Quick, desk: &Desk, tile: Tile) -> bool {
 
 /// The sign of `tile`, what it says and how it is pressed.
 fn tile_of(quick: &Quick, desk: &Desk, quiet: bool, tile_is: Tile) -> Element<NoteCommand> {
-    let turns = |on: bool, command, list| Press { lit: on, turns: Some(on), command, list };
-    let opens =
-        |lit, list| Press { lit, turns: None, command: unfold(Some(list)), list: Some(list) };
+    let turns =
+        |on: bool, command, list, fixed| Press { lit: on, turns: Some(on), command, list, fixed };
+    let opens = |lit, list| Press {
+        lit,
+        turns: None,
+        command: unfold(Some(list)),
+        list: Some(list),
+        fixed: false,
+    };
     let (sign, how, press) = match tile_is {
         Tile::Quiet => (
             own_picture(desk, Own::Quiet),
             on_off(quiet),
-            turns(quiet, NoteCommand::Quiet(!quiet), Some(List::Quiet)),
+            turns(quiet, NoteCommand::Quiet(!quiet), Some(List::Quiet), false),
         ),
         Tile::Night => {
             let night = quick.is_on(Switch::NightLight);
-            let how = match quick.night_from() {
-                Some(from) if !night => t!("night-light-at", time = time(from)),
+            let how = match quick.night_from().zip(quick.night_to()) {
+                Some((from, to)) if night && !hours::holds(from, to, minute_now()) => {
+                    t!("night-light-at", time = time(from))
+                }
                 _ => on_off(night),
             };
             let flip = quick_of(QuickCommand::Flip(Switch::NightLight, !night));
-            (own_picture(desk, Own::Night), how, turns(night, flip, Some(List::Night)))
+            let fixed = quick.is_fixed(Switch::NightLight);
+            (own_picture(desk, Own::Night), how, turns(night, flip, Some(List::Night), fixed))
         }
         Tile::Dark => {
             let dark = desk.dark();
             let turn = quick_of(QuickCommand::Dark(!dark));
-            (own_picture(desk, Own::Dark), on_off(dark), turns(dark, turn, None))
+            let fixed = quick.is_fixed(Switch::Contrast);
+            (own_picture(desk, Own::Dark), on_off(dark), turns(dark, turn, None, fixed))
         }
         Tile::Aids => (system_icon("accessibility"), t!("options"), opens(false, List::Aids)),
         Tile::Power => {
@@ -257,7 +285,8 @@ fn tile_of(quick: &Quick, desk: &Desk, quiet: bool, tile_is: Tile) -> Element<No
                 |now| now.mode().map_or_else(|| Text::data(&now.profile), mode_name),
             );
             let command = quick_of(QuickCommand::NextMode);
-            let press = Press { lit: true, turns: None, command, list: Some(List::Power) };
+            let list = Some(List::Power);
+            let press = Press { lit: true, turns: None, command, list, fixed: false };
             (system_icon("battery"), how, press)
         }
         Tile::Network => {
@@ -675,6 +704,14 @@ fn list_of(quick: &Quick, desk: &Desk, notes: &Notes, list: List) -> Element<Not
         .height(side);
     let head = row![back, name(title)].spacing(GAP).align(Align::Center);
     let rows = dukui::col(rows).spacing(4.0).width(Length::Fill);
+    // The computer says how many outputs and cards there are, and the
+    // notifications under the list keep their place.
+    let rows = match list {
+        List::Outputs | List::Network => {
+            scroll(rows).width(Length::Fill).into_element().max_height(LIST_MOST)
+        }
+        _ => rows,
+    };
     let inside = col![head, rows].spacing(GAP).width(Length::Fill);
     let plain = |code| Stroke { code, control: false, shift: false };
     // Escape is the center's, which goes back the same way.

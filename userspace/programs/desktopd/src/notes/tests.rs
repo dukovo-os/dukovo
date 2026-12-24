@@ -131,11 +131,33 @@ fn without_a_banner_it_is_kept_and_counts_as_not_seen() {
 }
 
 #[test]
-fn over_a_full_screen_window_only_critical_ones_show() {
+fn over_a_full_screen_window_what_comes_with_a_banner_shows_it() {
     let mut notes = Notes { full_screen: true, ..Notes::default() };
     came(&mut notes, note(1, "a"));
-    came(&mut notes, Notification { urgency: Urgency::Critical, ..note(2, "a") });
-    assert_eq!(ids(&notes).1, [2]);
+    came(&mut notes, Notification { banner: false, ..note(2, "a") });
+    assert_eq!(ids(&notes).1, [1]);
+}
+
+#[test]
+fn a_window_that_fills_a_screen_takes_the_banners_only_where_that_is_switched_on() {
+    for (on, stay) in [(true, vec![2]), (false, vec![2, 1])] {
+        let mut notes = Notes::default();
+        notes.settings.do_not_disturb.full_screen = on;
+        came(&mut notes, note(1, "a"));
+        came(&mut notes, Notification { urgency: Urgency::Critical, ..note(2, "a") });
+        notes.fills(true);
+        assert_eq!(ids(&notes).1, stay);
+    }
+}
+
+#[test]
+fn reminders_that_passed_add_up_until_the_list_is_cleared() {
+    let mut notes = Notes::default();
+    hear(&mut notes, Told::Missed(2));
+    hear(&mut notes, Told::Missed(1));
+    assert_eq!(notes.passed(), 3);
+    notes.asked(&Request::ClearAll);
+    assert_eq!(notes.passed(), 0);
 }
 
 #[test]
@@ -278,4 +300,16 @@ fn removing_all_of_a_sender_leaves_the_system_s_others() {
         came(&mut notes, sent);
     }
     assert_eq!(notes.of_sender(&system(3, "USB")), [3, 1]);
+}
+
+#[test]
+fn a_banner_wakes_the_desktop_at_its_end_and_not_before() {
+    let mut notes = Notes::default();
+    came(&mut notes, note(1, "a"));
+    let wall: DateTime = "2026-12-24T12:00:00Z".parse().unwrap();
+    notes.wake(wall);
+    assert_eq!(notes.due, Some(wall.plus(SHOWN)));
+    notes.held = vec![1];
+    notes.wake(wall);
+    assert_eq!(notes.due, None);
 }

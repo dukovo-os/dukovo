@@ -11,8 +11,10 @@
 //! ([`request::Request::AnswerAsk`]) with that manager as its peer, so
 //! that it goes the same way and is refused where that is. The secure
 //! screen asks for their password there, for this ask alone: no terminal
-//! pane is unlocked by it. Not now leaves the ask waiting, as a no is an
-//! answer too and takes the password.
+//! pane is unlocked by it. Where that answers nothing, as after a wrong
+//! password, the notification comes again with the reason, to press once
+//! more. Not now leaves the ask waiting, as a no is an answer too and takes
+//! the password.
 //!
 //! The presses come from notifyd, which takes them from the desktops
 //! alone, on a connection a thread reads while an ask waits.
@@ -28,7 +30,7 @@ use notifications::{Action, Client as Notifyd, Send, Told};
 
 use super::asks::{Asks, State};
 use super::managed::Managed;
-use super::managing::{may_answer, wall_now};
+use super::managing::{may_answer, waits_for, wall_now};
 use super::{Authd, CLIENTS_MAX, Client, Peer};
 use crate::{notifyd, util};
 
@@ -216,10 +218,19 @@ fn not_answered(line: &str) -> Option<String> {
     }
 }
 
-/// Tells the manager `account` that their press answered nothing, and
-/// `why`.
-fn tell_not_answered(account: u32, why: String) {
-    send(notice(vec![account], "The ask was not answered".into(), why));
+/// `ask`, the notification of an ask, for a manager whose press answered
+/// nothing, and `why`.
+fn once_more(ask: Send, why: &str) -> Send {
+    Send { body: format!("Not answered yet. {why}\n{}", ask.body), ..ask }
+}
+
+/// Tells the manager `account` that their press on the ask `id` answered
+/// nothing, and `why`: they can press again while it waits.
+fn tell_not_answered(id: u64, account: u32, why: String) {
+    send(match waits_for(id, account) {
+        Some(ask) => once_more(ask, &why),
+        None => notice(vec![account], "The ask was not answered".into(), why),
+    });
 }
 
 impl Authd {
@@ -271,7 +282,7 @@ impl Authd {
     pub(super) fn take_pressed(&mut self, now: Instant) {
         for press in self.family.pressed(now) {
             if let Err(why) = self.press(press, now) {
-                tell_not_answered(press.account, why);
+                tell_not_answered(press.ask, press.account, why);
             }
         }
     }
@@ -322,7 +333,7 @@ impl Authd {
                 if read.is_ok()
                     && let Some(why) = not_answered(&line)
                 {
-                    tell_not_answered(account, why);
+                    tell_not_answered(id, account, why);
                 }
             })
             .map_err(broken)?;
@@ -365,6 +376,17 @@ mod tests {
         // A press on the notification itself answers nothing.
         assert_eq!(send.open, None);
         assert!(send.actions.iter().all(|action| action.does.is_none()));
+    }
+
+    #[test]
+    fn a_press_that_answers_nothing_can_be_pressed_again() {
+        let first = ask_notice(3, vec![1000, 1001], "sam asks for 30 more minutes", "Today.");
+        let ask = ask_notice(3, vec![1000], "sam asks for 30 more minutes", "Today.");
+        let again = once_more(ask, "The password is wrong.");
+        assert_eq!((&again.key, &again.actions), (&first.key, &first.actions));
+        assert_eq!((again.title, again.to), (first.title, vec![1000]));
+        let lines: Vec<_> = again.body.lines().collect();
+        assert_eq!(lines, ["Not answered yet. The password is wrong.", &*first.body]);
     }
 
     #[test]

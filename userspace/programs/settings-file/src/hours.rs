@@ -56,6 +56,13 @@ pub fn minute_of_day(text: &str) -> Option<u16> {
     (hour < 24 && minute < 60).then_some(hour * 60 + minute)
 }
 
+/// Whether the hours from minute `from` of the day to minute `to` hold the
+/// minute `minute`, for a program that says how things are.
+#[must_use]
+pub fn holds(from: u16, to: u16, minute: u16) -> bool {
+    within(from, to, u32::from(minute) * 60).on
+}
+
 /// Whether some second of the day is within hours, and how long until that
 /// changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

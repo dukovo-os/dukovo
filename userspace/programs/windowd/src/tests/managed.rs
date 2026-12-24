@@ -211,6 +211,37 @@ fn an_edge_resizes_its_window_one_size_at_a_time_and_the_other_sides_stay() {
 }
 
 #[test]
+fn a_window_that_is_dragged_stays_where_it_is_once_the_button_is_no_more_known_to_be_down() {
+    let ends: [fn(&mut World); 2] = [
+        |world| {
+            let now = world.now();
+            world.desktop.let_go(now);
+        },
+        |world| {
+            let now = world.now();
+            world.desktop.lock(true, now);
+            world.desktop.lock(false, now);
+        },
+    ];
+    for end in ends {
+        let mut world = World::one_screen();
+        let program = world.program();
+        world.show(&program, SIZE, 7);
+        world.settle();
+        let (_, (left, top)) = framed(SIZE);
+        world.point(left + 100, top + 15);
+        world.button(BTN_LEFT, true);
+        world.point(left + 120, top + 35);
+        world.point(left + 130, top + 45);
+        end(&mut world);
+        world.point(left + 60, top + 95);
+        world.settle();
+        let stays = (left + 30, top + 30);
+        world.shows_frame(&frame_of(SIZE, Shape::Normal), stays, &look(true));
+    }
+}
+
+#[test]
 fn a_resize_is_over_when_its_last_size_is_drawn_and_the_edge_is_let_go() {
     let mut world = World::one_screen();
     let program = world.program();
@@ -381,16 +412,20 @@ fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
     let came = reds(&mut world);
     assert!(came.len() > 3 && came.is_sorted(), "{came:?}");
     world.shows_frame(&layout, (left, top), &hot);
-    // Once it is over the desktop is at rest: no frame is due, and
-    // nothing is but the button's name, later.
-    let now = world.now();
-    assert!(world.desktop.due(now).is_none_or(|due| due > now + 100_000_000));
+    // Once it is over the desktop is at rest: no frame is due, and nothing
+    // is but the button's name and the answer the program may still owe,
+    // both later.
+    let at_rest = |world: &mut World| {
+        let now = world.now();
+        world.desktop.due(now).is_none_or(|due| due > now + 100_000_000)
+    };
+    assert!(at_rest(&mut world));
     // It goes as it came.
     world.point(left + 100, top + 15);
     let went = reds(&mut world);
     assert!(went.len() > 3 && went.is_sorted_by(|one, other| one >= other), "{went:?}");
     world.shows_frame(&layout, (left, top), &plain);
-    assert_eq!(world.desktop.due(world.now()), None);
+    assert!(at_rest(&mut world));
 
     // With motion reduced, the next frame shows it whole.
     world.motion(false);

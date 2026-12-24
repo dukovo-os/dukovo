@@ -736,9 +736,12 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	request is refused in words that name it.
 
 *eject* _NAME_
-	A program in the screen session in front. Unmounts the volume _NAME_
-	of *volumed*(8)'s list. The answer is _NAME_ *can be pulled out.*,
-	or which programs still use it.
+	A program in the screen session in front. Unmounts the volume
+	_NAME_ of *volumed*(8)'s list, with the others of a USB disk
+	(*eject*(1)). The answer is _NAME_ *can be pulled out.*, or
+	which programs still use it. For a disk that still writes after
+	25 seconds it is _NAME_ *is still being written.*, and a
+	notification says when it is done.
 
 *settings*
 	Root. sessiond reads _session.toml_ again: *show-people* and

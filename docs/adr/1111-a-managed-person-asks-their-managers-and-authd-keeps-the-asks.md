@@ -35,7 +35,11 @@ the `user` command now, the web console and the desktop later.
   an AI client by its name (`ai-actions`, ADR 1110), and only where the
   rule is to ask. `ask time` answers that it is sent on every account,
   whether or not there was an ask to file. The managers are told by a
-  notification and at their next sign-in.
+  notification and at their next sign-in, and of one that is asked again
+  while it waits by the notification once more, an hour after the last at the
+  soonest: often enough for a person who waits, and no way to pester. Where a
+  manager's *Allow* answers nothing, as after a wrong password, the
+  notification comes back to them with the reason.
 - Root, and a manager of the account that asked, answer, the manager
   after their password as for a change of rules. A yes to time gives the
   minutes from the end of the hours the person is in, or from now; a yes
