@@ -548,6 +548,26 @@ mod by_the_keys {
     }
 
     #[test]
+    fn a_name_that_is_near_the_one_typed_is_a_link_to_its_folder() {
+        let home = home();
+        let mut app = atlas_of(home.common(), Where::Folder(home.path("music")));
+        app.press("ctrl+l");
+        app.type_text("~/documents/worj");
+        app.press("Enter");
+        app.settle();
+        let said = app.announcements().pop().unwrap().text;
+        assert!(
+            said.starts_with("There is no “worj” in Documents. Did you mean “work”?"),
+            "{said}"
+        );
+        app.press("Tab");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+        app.expect_none(Role::Button, "Did you mean work?");
+    }
+
+    #[test]
     fn a_folder_is_gone_to_and_one_is_made_there_and_named() {
         let home = home();
         let docd = Played::new(&home, makes);

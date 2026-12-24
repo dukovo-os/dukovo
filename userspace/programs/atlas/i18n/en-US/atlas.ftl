@@ -31,7 +31,9 @@ atlas-address-nothing = Type where to go, such as ~/documents
 atlas-address-no-folder = Atlas cannot open addresses that begin with “{ $kind }”
 atlas-address-not-connected = The folders of { $computer } are not attached here
 atlas-address-nothing-there = There is nothing at { $name }
-atlas-address-near = There is no “{ $name }” in { $folder }. Did you mean “{ $near }”?
+atlas-address-missing-near = There is no “{ $name }” in { $folder }.
+atlas-address-near = Did you mean { $near }?
+atlas-address-near-said = There is no “{ $name }” in { $folder }. Did you mean “{ $near }”? The Tab key leads to it.
 atlas-address-missing = There is no “{ $name }” in { $folder }
 
 # The line over a folder. Its parts stand beside each other.

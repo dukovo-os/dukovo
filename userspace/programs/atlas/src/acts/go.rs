@@ -148,7 +148,7 @@ impl Atlas {
             }
             OnAddress::Leads(Err(wrong)) => {
                 if let Some(field) = self.field(id) {
-                    cx.announce(wrong.clone());
+                    cx.announce(wrong.said().clone());
                     field.wrong = Some(wrong);
                 }
             }
