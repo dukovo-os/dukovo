@@ -169,6 +169,12 @@ impl Common {
         }
     }
 
+    /// The same with other `drives` than the computer's.
+    #[cfg(test)]
+    pub(crate) fn with_drives(self, drives: Drives) -> Common {
+        Common { drives, ..self }
+    }
+
     /// The names of folders.
     #[must_use]
     pub fn places(&self) -> &Places {
@@ -484,6 +490,7 @@ impl Model for Common {
                 if let Some(write) = self.lately.opened(&at) {
                     self.write(Write::Folder(write), cx);
                 }
+                self.drives.ask_room();
             }
             CommonCommand::Drives(news) => {
                 self.drives.hear(news);
@@ -495,6 +502,7 @@ impl Model for Common {
             CommonCommand::Emptied(name, step) => self.emptied(&name, &step, cx),
             CommonCommand::Jobs(news) => {
                 self.jobs.hear(news);
+                self.drives.ask_room();
                 for asked in self.asking.whose_work_ended(&self.jobs) {
                     self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
                 }

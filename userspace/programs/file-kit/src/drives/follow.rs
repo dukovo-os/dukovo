@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The thread that follows the drives: it waits for volumed's list to change
-//! and asks the open drives for their room now and then.
+//! and asks the open drives for their room when somebody calls it.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,10 +15,10 @@ use super::{Drive, News, Room, Source, main_disk_alone, seen};
 use crate::bell::Bell;
 use crate::following::{Following, Watching, Woken};
 
-/// How often the drives are asked for their room. Nothing tells when it
-/// changes; the kernel answers from its memory, so a disk that sleeps goes
-/// on sleeping.
-const ROOM_EVERY: Duration = Duration::from_secs(10);
+/// How often the drives are asked for their room at the most, while work
+/// writes to them. The kernel answers from its memory, so a disk that sleeps
+/// goes on sleeping.
+const ROOM_AGAIN: Duration = Duration::from_secs(1);
 
 /// The drives that `source` has, but not their room.
 pub(super) fn read(source: &Source) -> Vec<Drive> {
@@ -53,8 +53,16 @@ fn follow(source: &Source, bell: &Bell, to: &UnboundedSender<News>) {
             }
             told = Some(drives);
         }
-        if watching.wait(bell, to, Some(Instant::now() + ROOM_EVERY)) == Woken::Alone {
-            return;
+        // Without a call it sleeps until the list changes: a window at rest
+        // is to wake nothing.
+        let next = Instant::now() + ROOM_AGAIN;
+        let mut end = None;
+        loop {
+            match watching.wait(bell, to, end) {
+                Woken::Alone => return,
+                Woken::Called => end = Some(next),
+                Woken::Changed | Woken::Late => break,
+            }
         }
     }
 }
@@ -82,6 +90,9 @@ fn is_other_room(told: Room, now: Room) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::super::Drives;
     use super::*;
     use crate::scratch::{Scratch, next};
 
@@ -112,6 +123,31 @@ mod tests {
         assert_eq!(names(), ["A", "B"]);
         write(&[]);
         assert_eq!(names(), [""; 0]);
+    }
+
+    #[test]
+    fn the_room_is_asked_for_again_once_somebody_calls_however_often() {
+        /// How many times the room was asked for.
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let room = |_: &Path| {
+            let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+            Some(Room { free: asked, total: 1_000 })
+        };
+        let list = Scratch::new().path("drives.json").into();
+        let drives = Drives::from_source(Source { list, me: 1000, room });
+        drives.ask_room();
+        let mut followed = drives.follow();
+        let mut free = || {
+            let News(all) = next(&mut followed);
+            all[0].room.map(|room| room.free)
+        };
+        assert_eq!(free(), Some(1));
+        for asked in [2, 3] {
+            for _ in 0..5 {
+                drives.ask_room();
+            }
+            assert_eq!(free(), Some(asked));
+        }
     }
 
     #[test]

@@ -3,11 +3,12 @@
 
 //! A thread that follows files and tells a window what they hold: started
 //! by the window's subscription ([`Following`]), it waits for a change
-//! ([`Watching`]) and ends when the subscription does.
+//! ([`Watching`]) or for somebody who calls it ([`Caller`]), and ends when
+//! the subscription does.
 
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,28 @@ impl<T> Drop for Following<T> {
     }
 }
 
+/// What calls the thread of a [`Following`], which then looks at what it
+/// follows though no file changed. A copy calls the same one.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Caller(Arc<Mutex<Weak<Bell>>>);
+
+impl Caller {
+    /// Calls the thread of `following` from now on.
+    pub(crate) fn takes<T>(&self, following: &Following<T>) {
+        let bell = following.bell.as_ref().map_or_else(Weak::new, Arc::downgrade);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = bell;
+    }
+
+    /// Calls it. One that has not begun looks at everything as it does, and
+    /// one that ended has nobody to tell.
+    pub(crate) fn call(&self) {
+        let bell = self.0.lock().unwrap_or_else(PoisonError::into_inner).upgrade();
+        if let Some(bell) = bell {
+            bell.ring();
+        }
+    }
+}
+
 /// Why a wait of [`Watching`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Woken {
@@ -66,6 +89,8 @@ pub(crate) enum Woken {
     Changed,
     /// The time is over.
     Late,
+    /// Somebody called ([`Caller`]).
+    Called,
     /// Nobody listens any longer.
     Alone,
 }
@@ -83,7 +108,8 @@ impl Watching {
     }
 
     /// Waits until one of the files changed, until `end` if there is one, or
-    /// until `bell` was rung because nobody hears `to`.
+    /// until `bell` was rung: by somebody who calls, or because nobody hears
+    /// `to`.
     pub(crate) fn wait<T>(
         &mut self,
         bell: &Bell,
@@ -100,8 +126,15 @@ impl Watching {
             ];
             // A signal is no news: the files are asked all the same.
             let _ = poll(&mut fds, due.into_iter().chain(left).min());
+            let is_rung = fds[0].revents() != 0;
+            if is_rung {
+                bell.heard();
+            }
             if to.is_closed() {
                 return Woken::Alone;
+            }
+            if is_rung {
+                return Woken::Called;
             }
             if !self.watched.changed(self.now()).is_empty() {
                 return Woken::Changed;

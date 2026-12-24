@@ -5,15 +5,20 @@
 //! own, which is the home of the person who looks. No docd answers, so that
 //! nothing here changes a file.
 
+use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{Modifiers, TestApp};
+use file_kit::drives::{Drives, Room, Source};
 use file_kit::places::Where;
 
 use super::Atlas;
+use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
 use crate::scratch::Scratch;
@@ -35,7 +40,12 @@ fn home() -> Scratch {
 
 /// Atlas at the folder `at` in `home`.
 fn atlas(home: &Scratch, at: &str) -> TestApp {
-    let (common, at) = (home.common(), Where::Folder(home.path(at)));
+    atlas_with(home.common(), home, at)
+}
+
+/// Atlas at the folder `at` in `home`, with `common` for its windows.
+fn atlas_with(common: Common, home: &Scratch, at: &str) -> TestApp {
+    let at = Where::Folder(home.path(at));
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
         .model_with(Kept::default)
@@ -50,9 +60,44 @@ fn title(app: &mut TestApp) -> String {
     app.window(0).title().replace(['\u{2068}', '\u{2069}'], "")
 }
 
+/// Runs `app` until `is_there`, which takes its own time.
+fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp) -> bool) {
+    let begun = Instant::now();
+    while !is_there(app) {
+        assert!(begun.elapsed() < PATIENCE, "{what}");
+        thread::sleep(Duration::from_millis(10));
+        app.settle();
+    }
+}
+
 /// Whether the row `name` of the column `column` is chosen.
 fn is_chosen(app: &mut TestApp, column: &str, name: &str) -> bool {
     app.within(Role::Group, column).find(Role::ListItem, name).is_selected()
+}
+
+#[test]
+fn the_free_room_is_asked_for_again_whenever_a_file_comes_in_the_folder() {
+    /// The folder with the files, and how many were in it when the room was
+    /// asked for last.
+    static LETTERS: OnceLock<String> = OnceLock::new();
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    let room = |_: &Path| {
+        let there = fs::read_dir(LETTERS.get()?).ok()?.count();
+        SEEN.store(there, Ordering::Relaxed);
+        Some(Room { free: 1, total: 2 })
+    };
+    let home = home();
+    let letters = LETTERS.get_or_init(|| home.path("documents/letters"));
+    let list = home.path("drives.json").into();
+    let common = home.common().with_drives(Drives::from_source(Source { list, me: 0, room }));
+    let mut app = atlas_with(common, &home, "documents/letters");
+    app.expect(Role::Row, "anna.txt");
+    // What asked as the window opened can account for the first ones, and
+    // for no more.
+    for (name, all) in ["carl.txt", "dora.txt", "emil.txt", "fay.txt"].iter().zip(4..) {
+        fs::write(format!("{letters}/{name}"), "Dear").unwrap();
+        wait_for(&mut app, name, |_| SEEN.load(Ordering::Relaxed) == all);
+    }
 }
 
 mod columns {
@@ -192,13 +237,9 @@ mod columns {
         app.settle();
         app.expect(Role::Group, "old");
         fs::remove_dir_all(home.path("documents/letters/old")).unwrap();
-        // The folder tells of it in its own time.
-        let begun = Instant::now();
-        while app.within(Role::Group, "letters").items().iter().any(|row| row == "old") {
-            assert!(begun.elapsed() < PATIENCE, "the row of a folder that is gone stays");
-            thread::sleep(Duration::from_millis(10));
-            app.settle();
-        }
+        wait_for(&mut app, "the row of a folder that is gone stays", |app| {
+            !app.within(Role::Group, "letters").items().iter().any(|row| row == "old")
+        });
         app.expect_none(Role::Group, "old");
     }
 }

@@ -7,7 +7,9 @@
 //!
 //! A program keeps one [`Drives`]. It is there at once, without the room,
 //! since asking a drive for that can take a while; [`Drives::news`] brings
-//! the room, and tells whenever a drive comes, goes, fills or empties.
+//! the room, and tells whenever a drive comes or goes. Nothing tells when a
+//! drive fills or empties: whoever hears of work on files, or shows another
+//! folder, has the room asked for again ([`Drives::ask_room`]).
 //! [`ask`] has one ejected, unlocked or renamed by authd(8).
 //!
 //! What is known of the drives is what volumed(8) wrote
@@ -30,6 +32,7 @@ use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 pub use asking::{ask, ask_at, refused};
 pub(crate) use mounts::{Mounts, is_attached_at};
 
+use crate::following::{Caller, Following};
 use crate::menus::Goal;
 use crate::names::{self, Units};
 use crate::places::Place;
@@ -248,6 +251,7 @@ pub struct Drives {
     number: u64,
     source: Source,
     all: Arc<[Drive]>,
+    caller: Caller,
 }
 
 impl Drives {
@@ -262,18 +266,29 @@ impl Drives {
     #[must_use]
     pub fn from_source(source: Source) -> Drives {
         let all = follow::read(&source).into();
-        Drives { number: MADE.fetch_add(1, Ordering::Relaxed), source, all }
+        let number = MADE.fetch_add(1, Ordering::Relaxed);
+        Drives { number, source, all, caller: Caller::default() }
     }
 
     /// Tells the drives with their room, at first and whenever something
     /// about them changed, for [`Drives::hear`].
     #[must_use]
     pub fn news<C: Commands>(&self, make: impl Fn(News) -> C + 'static) -> Subscription<C> {
-        let source = self.source.clone();
-        dukui::subscription::stream(("file-kit.drives", self.number), move || {
-            follow::start(source.clone())
-        })
-        .map(make)
+        let drives = self.clone();
+        dukui::subscription::stream(("file-kit.drives", self.number), move || drives.follow())
+            .map(make)
+    }
+
+    fn follow(&self) -> Following<News> {
+        let following = follow::start(self.source.clone());
+        self.caller.takes(&following);
+        following
+    }
+
+    /// Has the drives asked for their room again, about once a second
+    /// however often this is called.
+    pub fn ask_room(&self) {
+        self.caller.call();
     }
 
     /// Takes what the thread told, and says whether something is to be drawn
@@ -394,7 +409,7 @@ mod tests {
             Some(Room { free, total: 500_000_000_000 })
         };
         let all = seen(list, 1000, room, |uid| format!("dana{uid}").into()).into();
-        Drives { number: 0, source: Source::of_the_system(1000), all }
+        Drives { number: 0, source: Source::of_the_system(1000), all, caller: Caller::default() }
     }
 
     fn english(text: Option<&Text>) -> String {
