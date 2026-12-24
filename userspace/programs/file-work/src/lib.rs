@@ -22,6 +22,7 @@ pub mod names;
 pub mod places;
 pub mod plan;
 pub mod said;
+pub mod served;
 pub mod trash;
 
 /// The folder a path is in and its last part. None for `/`, for a path that

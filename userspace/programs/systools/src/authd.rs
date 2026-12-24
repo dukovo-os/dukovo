@@ -425,6 +425,8 @@ struct Authd {
     guest: guest::Guest,
     /// The file services of the people with sessions (ADR 1220).
     file_services: file_service::FileServices,
+    /// The folders that a program serves in each person's view.
+    served: served::ServedFolders,
     /// What is being done with drives (ADR 1223).
     drive_jobs: drives::Jobs,
     /// The work for the desktop under way (ADR 1209).
@@ -545,6 +547,7 @@ mod rescue_mode;
 mod run_notes;
 mod runs;
 mod screens;
+mod served;
 mod yes;
 
 /// Whether the first sign-in since authd started was noted.
@@ -1812,6 +1815,7 @@ impl Authd {
         // Open before the session's first program runs, which may need it.
         self.open_keyring_at_sign_in(files, user, password);
         self.open_file_service(user);
+        self.open_served_folders(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -1910,6 +1914,7 @@ impl Authd {
             }
             if self.screen_process_ended(process, ended)
                 || self.file_service_ended(process, ended, now)
+                || self.server_ended(process, ended, now)
                 || self.drive_job_ended(process, now)
                 || self.tune_ended(process, ended)
             {
@@ -2631,6 +2636,7 @@ impl Authd {
             return refused(lifecycle::change_first_words(&user.name));
         }
         self.open_file_service(user);
+        self.open_served_folders(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -4458,6 +4464,7 @@ impl Authd {
             let ends_next = self.keep_ends(now);
             let guest_next = self.keep_guest(now);
             let files_next = self.keep_file_services(now);
+            let served_next = self.keep_served_folders(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -4493,6 +4500,10 @@ impl Authd {
             for (_, listener) in waiting {
                 fds.push(PollFd::new(listener.as_fd(), libc::POLLIN));
             }
+            // Then the served folders that have no server.
+            let waiting = self.served.waiting();
+            let folders: Vec<_> = waiting.iter().map(|&(which, waits, _)| (which, waits)).collect();
+            fds.extend(waiting.into_iter().map(|(_, _, fd)| PollFd::new(fd, libc::POLLIN)));
             fds.push(PollFd::optional(self.family.wakes(), libc::POLLIN));
             let next = self
                 .clients
@@ -4514,6 +4525,7 @@ impl Authd {
                 .chain(ends_next)
                 .chain(guest_next)
                 .chain(files_next)
+                .chain(served_next)
                 .chain(self.screens.held_until())
                 .chain(self.screens.ending_look())
                 .min();
@@ -4552,9 +4564,14 @@ impl Authd {
                     self.helper_said(i, now);
                 }
             }
-            for (&uid, &events) in services.iter().zip(rest) {
+            for (&uid, &events) in services.iter().zip(rest.by_ref()) {
                 if events != 0 {
                     self.start_file_service(uid, now);
+                }
+            }
+            for (&(which, waits), &events) in folders.iter().zip(rest) {
+                if events != 0 {
+                    self.served_folder_asked(which, waits, now);
                 }
             }
             if revents.last().is_some_and(|&events| events != 0) {
@@ -4783,6 +4800,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         screens: screens::Screens::default(),
         guest: guest::Guest::default(),
         file_services: file_service::FileServices::default(),
+        served: served::ServedFolders::default(),
         drive_jobs: drives::Jobs::default(),
         desktop: desktop::Desktop::default(),
     };
@@ -4790,6 +4808,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if !rescue::is_rescue() {
         authd.guest_at_start();
         authd.find_file_services();
+        authd.open_served_folders_of_earlier();
     }
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
     let _ = fs::remove_file(accounts::SOCKET);
