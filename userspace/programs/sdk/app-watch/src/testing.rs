@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use app_build::Result;
 use app_build::cargo::Package;
@@ -40,6 +41,13 @@ impl Scratch {
         let path = self.at(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// Writes `text` to the file `name`, whose time is long before any build.
+    pub(crate) fn write_long_ago(&self, name: &str, text: &str) {
+        self.write(name, text);
+        let file = fs::File::options().write(true).open(self.at(name)).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_mins(1)).unwrap();
     }
 }
 

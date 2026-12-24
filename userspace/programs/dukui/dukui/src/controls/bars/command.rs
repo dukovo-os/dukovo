@@ -274,7 +274,7 @@ fn keys_of(specs: &[Spec]) -> Vec<String> {
     for spec in specs {
         let mut key = match spec {
             Spec::Command { act, label, check: Check::Radio(_), .. } => {
-                format!("{} {}", act.command.id(), label.as_ref().map(said).unwrap_or_default())
+                format!("{} {}", act.command.id(), label.as_ref().map_or_default(said))
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
             Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => {

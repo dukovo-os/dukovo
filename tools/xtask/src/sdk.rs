@@ -64,12 +64,13 @@ const DUKUI: &str = "dukui";
 
 /// The files and folders of the tree that DukUI's crates read outside
 /// their own folders.
-const BESIDE: [&str; 6] = [
+const BESIDE: [&str; 7] = [
     "Cargo.toml",
     "kernel/Cargo.toml",
     "userspace/programs/Cargo.toml",
     "userspace/programs/dukui/interface",
     "userspace/programs/window-frame/themes",
+    "userspace/wallpapers",
     "abi",
 ];
 
@@ -248,6 +249,9 @@ fn changed_crates(toolchain: &ports::Toolchain, folder: &Path) -> Result<Vec<Cra
 fn dukui(ctx: &Ctx, folder: &Path) -> Result<Vec<Crate>> {
     let mut cmd = process::cargo(ctx);
     cmd.args(["metadata", "--format-version", "1", "--manifest-path", userspace::STD_MANIFEST])
+        // The crates that DukUI is made of only when the SDK builds an app
+        // for the developer's own computer go too.
+        .args(["--features", &[kit::PREVIEW, kit::WINDOW].join(",")])
         .arg("--config")
         .arg(format!("resolver.lockfile-path={:?}", ctx.root.join(userspace::HOST_LOCK)));
     let metadata = process::output(ctx, &mut cmd)?;
@@ -391,5 +395,78 @@ mod tests {
         assert_eq!(found.keys().collect::<Vec<_>>(), ["codes", "dukui", "words"]);
         assert_eq!(found["words"].1, Path::new("/t/words/Cargo.toml"));
         assert!(of_the_tree(&metadata, "none").is_none());
+    }
+
+    /// The folders of `krate` and of the crates of the tree it is built
+    /// with, whatever its features, by what their `Cargo.toml` say.
+    fn folders_of(krate: &Path, found: &mut BTreeSet<PathBuf>) {
+        let krate = krate.canonicalize().unwrap();
+        if !found.insert(krate.clone()) {
+            return;
+        }
+        let manifest = std::fs::read_to_string(krate.join("Cargo.toml")).unwrap();
+        let manifest: toml::Value = toml::from_str(&manifest).unwrap();
+        let tables = manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|targets| targets.values())
+            .chain([&manifest]);
+        for table in tables {
+            for needs in ["dependencies", "build-dependencies"] {
+                let needs = table.get(needs).and_then(toml::Value::as_table);
+                for need in needs.into_iter().flat_map(|needs| needs.values()) {
+                    if let Some(path) = need.get("path").and_then(toml::Value::as_str) {
+                        folders_of(&krate.join(path), found);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Rust files below `folder`, without those of tests.
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() && name != "tests" {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|kind| kind == "rs") && name != "tests.rs" {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn what_dukuis_crates_read_outside_their_folders_is_in_the_package() {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let mut folders = BTreeSet::new();
+        folders_of(&tree.join("userspace/programs/dukui/dukui"), &mut folders);
+        assert!(folders.contains(&tree.join("userspace/programs/dukui/dukui-host")));
+        let mut read = 0;
+        for krate in &folders {
+            let mut files = Vec::new();
+            sources(&krate.join("src"), &mut files);
+            for file in files {
+                let text = std::fs::read_to_string(&file).unwrap();
+                // A module of tests is at the end of its file.
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                for included in text.split("include_").skip(1) {
+                    let Some(named) = included
+                        .strip_prefix("str!(\"")
+                        .or_else(|| included.strip_prefix("bytes!(\""))
+                        .and_then(|rest| rest.split('"').next())
+                    else {
+                        continue;
+                    };
+                    let path = file.with_file_name(named).canonicalize().unwrap();
+                    let packed = folders.iter().any(|folder| path.starts_with(folder))
+                        || BESIDE.iter().any(|beside| path.starts_with(tree.join(beside)));
+                    assert!(packed, "{} reads {}", file.display(), path.display());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 0, "no crate reads a file, so this looks in the wrong place");
     }
 }

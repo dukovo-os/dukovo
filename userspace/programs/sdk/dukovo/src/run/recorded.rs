@@ -29,16 +29,23 @@ pub struct Asked {
 }
 
 impl Asked {
-    /// What `line` asks for, if it does.
-    #[must_use]
-    pub fn read(line: &str) -> Option<Asked> {
-        serde_json::from_str(line.strip_prefix(ASKS)?).ok()
+    /// What `line` asks for, if it begins as one that does. What is none is
+    /// said and nothing more, as it is as long as the app likes.
+    pub fn read(line: &str, say: Say) -> Option<Option<Asked>> {
+        let asked = serde_json::from_str(line.strip_prefix(ASKS)?);
+        Some(asked.map_or_else(
+            |_| {
+                say.error(&Error::new("no test was made: the app's recording is not whole"));
+                None
+            },
+            Some,
+        ))
     }
 
-    /// Writes the test into the project in `folder`, and says where it is or
-    /// why there is none.
-    pub fn write(&self, say: Say, folder: &Path) {
-        match recorded::write(folder, self.step, &self.recording) {
+    /// Writes the test of the app, whose program is `program`, into the
+    /// project in `folder`, and says where it is or why there is none.
+    pub fn write(&self, say: Say, folder: &Path, program: &str) {
+        match recorded::write(folder, program, self.step, &self.recording) {
             Ok(written) => {
                 let recorded::Written { name, file, line } = written;
                 let file = file.display().to_string();

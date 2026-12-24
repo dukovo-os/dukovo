@@ -363,7 +363,9 @@ impl<'a> Follower<'a> {
             if let Some(run) = &mut self.run {
                 run.log.hear(stream, line);
                 if let Some(test) = run.log.take_test() {
-                    test.write(self.env.say, self.folder);
+                    let program = self.program.as_deref().and_then(Path::file_name);
+                    let program = program.unwrap_or_default().to_string_lossy();
+                    test.write(self.env.say, self.folder, &program);
                 }
             }
             self.say_running();
