@@ -4504,6 +4504,9 @@ impl Authd {
             let waiting = self.served.waiting();
             let folders: Vec<_> = waiting.iter().map(|&(which, waits, _)| (which, waits)).collect();
             fds.extend(waiting.into_iter().map(|(_, _, fd)| PollFd::new(fd, libc::POLLIN)));
+            // Then what tells of phones, and of who is at the screen.
+            let wakes = self.served.phones.wakes();
+            fds.extend(wakes.map(|fd| PollFd::optional(fd, libc::POLLIN)));
             fds.push(PollFd::optional(self.family.wakes(), libc::POLLIN));
             let next = self
                 .clients
@@ -4569,10 +4572,13 @@ impl Authd {
                     self.start_file_service(uid, now);
                 }
             }
-            for (&(which, waits), &events) in folders.iter().zip(rest) {
+            for (&(which, waits), &events) in folders.iter().zip(rest.by_ref()) {
                 if events != 0 {
                     self.served_folder_asked(which, waits, now);
                 }
+            }
+            if rest.take(2).any(|&events| events != 0) {
+                self.served.phones.look(now);
             }
             if revents.last().is_some_and(|&events| events != 0) {
                 self.take_pressed(now);
