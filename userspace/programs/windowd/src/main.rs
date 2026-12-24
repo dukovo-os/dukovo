@@ -72,6 +72,7 @@ mod motion;
 mod mouse_keys;
 mod near;
 mod notices;
+mod numbers;
 mod offers;
 mod osd;
 mod outlines;

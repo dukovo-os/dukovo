@@ -72,6 +72,8 @@ pub struct Computer {
     pub notifyd: PathBuf,
     /// terminal(1).
     pub terminal: PathBuf,
+    /// The window server's socket.
+    pub window_server: PathBuf,
 }
 
 impl Computer {
@@ -96,6 +98,7 @@ impl Computer {
             sessiond: "/system/live/sessiond/socket".into(),
             notifyd: notifications::SOCKET.into(),
             terminal: "/system/commands/terminal".into(),
+            window_server: window_server_socket(),
         }
     }
 
@@ -121,8 +124,18 @@ impl Computer {
             sessiond: at("sessiond.sock"),
             notifyd: at("notifyd.sock"),
             terminal: at("terminal"),
+            window_server: at("wayland.sock"),
         }
     }
+}
+
+/// Where the session's window server listens: `WAYLAND_DISPLAY`, in
+/// `XDG_RUNTIME_DIR` unless it is a whole path, as every Wayland program
+/// finds it.
+fn window_server_socket() -> PathBuf {
+    let name = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    Path::new(&folder).join(name)
 }
 
 impl Computer {

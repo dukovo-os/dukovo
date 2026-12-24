@@ -2083,11 +2083,33 @@ fn display_with_two_screens_as_the_drawing_has_it() {
 }
 
 #[test]
+fn show_the_numbers_has_each_screen_in_use_show_the_number_of_its_picture() {
+    let mut stage = on_displays(true, false, "", "");
+    let asked = crate::numbers::tests::stand_in(&stage.folder.files().computer.window_server);
+    let before = stage.said().len();
+    stage.app.click(Role::Button, "Show the numbers");
+    stage.app.settle();
+    let numbers = [("virtio0/0".to_owned(), 1), ("virtio0/1".to_owned(), 2)];
+    assert_eq!(*asked.lock().unwrap(), numbers);
+    assert_eq!(stage.said()[before..], ["Each screen shows its number."]);
+}
+
+#[test]
+fn numbers_that_cannot_be_shown_are_said_to_be_so_under_the_button() {
+    // No window server listens.
+    let mut stage = on_displays(true, false, "", "");
+    stage.app.click(Role::Button, "Show the numbers");
+    stage.app.settle();
+    stage.app.find_containing(Role::Label, "The numbers cannot be shown.");
+}
+
+#[test]
 fn display_with_one_screen_has_nothing_to_drag_and_no_brightness_without_a_backlight() {
     let mut stage = on_displays(false, false, "", "");
     stage.app.expect_none(Role::Label, "Drag them to match how they stand on your desk.");
     stage.app.expect_none(Role::CheckBox, "Use this screen");
     stage.app.expect_none(Role::CheckBox, "It is my main screen");
+    stage.app.expect_none(Role::Button, "Show the numbers");
     stage.app.expect_none(Role::Slider, "Brightness");
     stage.app.expect(Role::ComboBox, "Resolution");
     stage.app.snapshot("display-one");

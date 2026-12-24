@@ -105,6 +105,7 @@ use crate::tips::{self, Help};
 #[cfg(test)]
 use crate::typed::Typed;
 use crate::windows::{Framed, Under};
+use dukui_tokens::script::reads_from_the_right;
 use screen_colors::filter::{self, Filter};
 use screen_colors::tint;
 use window_frame::level::{self, Icon, Level, Shows};
@@ -795,6 +796,7 @@ where
         self.said.extend(said);
         self.shell.appearance.screens(&self.screens.outputs());
         self.put_pointer();
+        self.shell.numbers.clear();
         self.manager.screens_changed(&mut self.shell);
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         self.banners.on(&dress, screen);
@@ -1427,6 +1429,7 @@ where
         self.settle_paste();
         self.settle_cards();
         self.settle_acting();
+        self.settle_numbers();
         #[cfg(feature = "test-input")]
         test_input::settle(&mut self.shell);
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
@@ -1484,6 +1487,24 @@ where
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();
+    }
+
+    /// No screen shows its number while the session is locked or not in
+    /// front.
+    fn settle_numbers(&mut self) {
+        if self.locked || !self.screens.front() {
+            self.shell.changed.windows |= self.shell.numbers.clear();
+        }
+    }
+
+    /// Shows the numbers that programs asked for, and takes away those
+    /// whose time is over at `now_ns`.
+    fn numbers_step(&mut self, now_ns: u64) {
+        let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
+        if self.shell.numbers.step(&self.shell.windows, mirrored, now_ns) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
     }
 
     /// Has the windows of the programs that do not answer look so, and no
@@ -3037,6 +3058,7 @@ where
             self.shell.places.awaited_until(),
             self.banners.due(),
             self.level.as_ref().map(OnScreen::until),
+            self.shell.numbers.due(now_ns),
             self.turn_due(now_ns),
             self.aids.deadline().map(|at| self.ns_of(at)),
             self.mouse.as_ref().and_then(MouseKeys::due),
@@ -3106,6 +3128,7 @@ where
             self.level = None;
             self.shell.changed.windows = true;
         }
+        self.numbers_step(now_ns);
         self.shell.places.tick(now_ns);
         if self.shell.places.due(now_ns).is_some_and(|due| due <= now_ns) {
             self.write_places();
@@ -3158,6 +3181,7 @@ where
             preview: self.manager.preview(),
             banners: &self.banners,
             level: self.level.as_ref().map(OnScreen::over),
+            numbers: &self.shell.numbers,
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
             plates: None,

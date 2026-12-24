@@ -284,7 +284,7 @@ fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     let middle = desktop(screen, 1, 3);
     assert_eq!(ids(&middle), ["go", "name", "wallpaper", "-", "left", "right", "-", "close"]);
     let wallpaper = found(&middle, "wallpaper");
-    assert_eq!(wallpaper.action, Some(Action::Settings("wallpaper".to_owned())));
+    assert_eq!(wallpaper.action, Some(Action::Settings("wallpaper/a-0-2".to_owned())));
     assert_eq!(english(&wallpaper.words), "Change its wallpaper...");
     let keys = |id| found(&middle, id).keys.as_deref();
     assert_eq!(

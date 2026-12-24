@@ -6418,6 +6418,8 @@ dependencies = [
  "settings-file",
  "supplies",
  "sysapi",
+ "wayland-client",
+ "window-protocols",
 ]
 
 [[package]]

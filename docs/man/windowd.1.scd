@@ -91,6 +91,9 @@ windowd offers these Wayland globals:
    (*THE SESSION OBJECT*).
 |  *zxdg_decoration_manager_v1*
 :  Who draws a window's frame: windowd always answers that it does.
+|  *dukovo_screens_v1*
+:  A screen's number, shown on it for a moment, as Settings asks for
+   (*SCREENS AND FRAMES*). A program in a sandbox is not offered it.
 |  *dukovo_power_v1*
 :  That the machine is about to sleep or woke, and what powers it
    (*dukovo-power*(7)).
@@ -594,6 +597,15 @@ to the next, the beat's number, that it showed at a beat (*vsync*) and
 whether the screen showed the program's own memory (*zero_copy*). A
 commit that never showed, as one that the next took the place of, is
 told as discarded.
+
+*The screens' numbers.* A program, as Settings is, can have a screen
+show a number from 1 to 99 (_dukovo-screens-v1.xml_ of the window
+protocols): large digits on a solid plate at the bottom left of what
+is left for the windows, or at the bottom right where the desktop is
+read from right to left, for three seconds. Each screen shows one
+number at most, over windows and panels, and the pointer goes through
+it. No number shows while the session is locked or not in front, and
+the numbers go when the screens are arranged anew.
 
 # THE WINDOW'S MENU
 

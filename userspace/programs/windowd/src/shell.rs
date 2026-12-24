@@ -118,6 +118,7 @@ use crate::given_keys::GivenKeys;
 use crate::global_shortcuts::{self, Shortcuts};
 use crate::keys;
 use crate::manager::Asked;
+use crate::numbers::{self, Numbers};
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
 use crate::reader::{self, Reader};
@@ -202,6 +203,8 @@ pub struct Shell {
     _look: GlobalId,
     /// Kept for as long as programs may hear of the machine's power.
     _power: GlobalId,
+    /// Kept for as long as programs may number the screens.
+    _screen_numbers: GlobalId,
     /// Kept for as long as programs may ask when their windows' frames
     /// must arrive.
     _frame_clocks: GlobalId,
@@ -278,6 +281,8 @@ pub struct Shell {
     pub appearance: Appearance,
     /// What every program is told of the machine's power.
     pub power: Power,
+    /// The numbers the screens show for a moment.
+    pub numbers: Numbers,
     /// What the tests that drive the desktop asked for, and were told.
     #[cfg(feature = "test-input")]
     pub test_input: TestInput,
@@ -343,6 +348,7 @@ impl Shell {
             _reader: reader::offer(display),
             _look: appearance::offer(display),
             _power: power::offer(display),
+            _screen_numbers: numbers::offer(display),
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
             _consent: consent::offer(display),
@@ -352,6 +358,7 @@ impl Shell {
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
             power: Power::new(display),
+            numbers: Numbers::default(),
             #[cfg(feature = "test-input")]
             test_input: TestInput::new(display),
             reader: Reader::new(display),

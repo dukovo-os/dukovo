@@ -24,6 +24,7 @@ mod paced;
 pub mod panels;
 mod power;
 mod primary;
+mod screen_numbers;
 mod text_input;
 
 use std::collections::VecDeque;
@@ -342,6 +343,8 @@ struct Told {
     looks: Option<client::Global>,
     /// The global that tells a program the machine's power.
     powers: Option<client::Global>,
+    /// The global that shows a number on a screen.
+    screen_numbers: Option<client::Global>,
     /// The global that gives a window its frame clock.
     clocks: Option<client::Global>,
     /// The number of the global that names windows.
@@ -1970,6 +1973,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_reader_v1" => told.reads = Some((name, version)),
                 "dukovo_look_v1" => told.looks = Some((name, version)),
                 "dukovo_power_v1" => told.powers = Some((name, version)),
+                "dukovo_screens_v1" => told.screen_numbers = Some((name, version)),
                 "dukovo_frame_clock_manager_v1" => told.clocks = Some((name, version)),
                 "zwp_input_timestamps_manager_v1" => {
                     told.times = Some(registry.bind(name, 1, handle, ()));

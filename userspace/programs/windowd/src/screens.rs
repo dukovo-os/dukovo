@@ -68,6 +68,7 @@ use crate::frame_clock::Beat;
 use crate::link::Link;
 use crate::magnify::{self, View};
 use crate::near::Near;
+use crate::numbers::Numbers;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
 use crate::screen_picture::taking::On;
@@ -663,6 +664,8 @@ where
         // The banners are put on the screens there are now once this is
         // done, and show with the frame after these.
         let banners = Banners::default();
+        // The numbers go with the old places of the screens.
+        let numbers = Numbers::default();
         let scene = Scene {
             card: None,
             card_elsewhere: &[],
@@ -676,6 +679,7 @@ where
             preview: None,
             banners: &banners,
             level: None,
+            numbers: &numbers,
             acting: &[],
             mark: None,
             locator: None,

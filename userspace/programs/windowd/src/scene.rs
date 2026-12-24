@@ -53,6 +53,7 @@ use crate::banners::Banners;
 use crate::consent::Status;
 use crate::copies::{self, Asked, Of};
 use crate::near;
+use crate::numbers::Numbers;
 use crate::picture::{Fit, Laid, Picture};
 use crate::screen_picture::Stage;
 use crate::screen_picture::taking::Plate;
@@ -481,6 +482,9 @@ pub struct Scene<'a> {
     /// The on-screen level ([`crate::osd`]), over everything but the card
     /// and those marks.
     pub level: Option<Over<'a>>,
+    /// The screens' numbers ([`crate::numbers`]), under what is over the
+    /// level.
+    pub numbers: &'a Numbers,
     /// The box around what the screen reader reads, in front of all
     /// but the pointer locator's rings.
     pub mark: Option<Mark<'a>>,
@@ -597,7 +601,7 @@ impl Scene<'_> {
         }
         let own = self.card.into_iter().chain(self.card_elsewhere.iter().copied());
         let own = own.chain(self.acting.iter().map(Status::over)).chain(self.level);
-        for over in own.chain(self.banners.overs()) {
+        for over in own.chain(self.numbers.overs()).chain(self.banners.overs()) {
             pieces.push(onto.own(renderer, over)?);
         }
         let output = self.windows.output_of(screen);
@@ -706,6 +710,7 @@ impl Scene<'_> {
             || self.card.is_some()
             || !self.acting.is_empty()
             || self.level.is_some()
+            || !self.numbers.is_empty()
             || self.mark.is_some()
             || self.locator.is_some()
             || self.help.is_some()

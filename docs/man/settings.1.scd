@@ -106,7 +106,9 @@ with no row.
 *display*
 	The screens, as pictures that are dragged to where they stand on the
 	desk, or chosen with the arrow keys and moved with *Alt* and an
-	arrow key; which is the main one; and for
+	arrow key; which is the main one; with more than one screen in
+	use, a button that has each show its number, large, for three
+	seconds (*windowd*(1)); and for
 	each whether it is used, the size of everything on it, its resolution
 	and its turn. A change of resolution, use or turn is undone after 15
 	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
