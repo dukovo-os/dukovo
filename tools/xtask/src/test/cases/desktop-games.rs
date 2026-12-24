@@ -224,7 +224,10 @@ pub(super) fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
         vm.expect(SAYS).map_err(waited)?;
         let from = vm.cursor;
         vm.expect("\n").map_err(waited)?;
+        // A name within a sentence stands between marks that show nothing
+        // and keep its direction to itself.
         let line = vm.log().get(from..vm.cursor).unwrap_or_default().trim_end().to_owned();
+        let line = line.replace(['\u{2068}', '\u{2069}'], "");
         if line.contains(words) {
             return Ok(line);
         }
