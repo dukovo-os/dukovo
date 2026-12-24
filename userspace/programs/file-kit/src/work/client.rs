@@ -7,7 +7,7 @@
 //! empties, and leaves a [`Sink`] there for the answers. No asker waits for
 //! the thread, and the thread for no asker.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,8 +37,11 @@ pub(super) enum Sink {
 /// Who is told the steps of some work.
 pub(super) struct Steps {
     to: UnboundedSender<Step>,
-    /// The number of its job, until it was told that this goes on.
+    /// The number of its job, once it has one.
     job: Option<u64>,
+    /// How many names the job waited for an answer about when it was last
+    /// told how it goes on, if it was told.
+    names: Option<u64>,
 }
 
 /// Rows that come in groups, and where they go once all are there.
@@ -93,7 +96,7 @@ impl Client {
     /// Asks `ask` for work, and gives its steps.
     pub(super) fn steps(&self, ask: Ask) -> Told<Step> {
         let (sender, answers) = unbounded_channel();
-        self.request(ask, Sink::Steps(Steps { to: sender, job: None }));
+        self.request(ask, Sink::Steps(Steps { to: sender, job: None, names: None }));
         // Work goes on without who asked for it, so nothing is closed.
         Told { answers, dropped: None }
     }
@@ -263,13 +266,20 @@ impl Sink {
         matches!(self, Sink::Jobs(..) | Sink::Back(_))
     }
 
-    /// Tells who asked for work that its job goes on, if it is among those
-    /// `under_way` and they were not told yet.
-    pub(super) fn tell_going(&mut self, under_way: &HashSet<u64>) {
-        if let Sink::Steps(Steps { to, job }) = self
-            && job.take_if(|job| under_way.contains(job)).is_some()
-        {
-            let _ = to.send(Step::GoesOn);
+    /// Tells who asked for work how its job goes on, if it is among those
+    /// `under_way`, which have the number of names each waits for an answer
+    /// about: that it does, once, and each time that it begins to wait.
+    pub(super) fn tell_going(&mut self, under_way: &HashMap<u64, u64>) {
+        let Sink::Steps(steps) = self else { return };
+        let Some(job) = steps.job else { return };
+        let Some(&names) = under_way.get(&job) else { return };
+        let before = steps.names.replace(names);
+        // One who no longer listens has nothing to be told.
+        if before.is_none() {
+            let _ = steps.to.send(Step::GoesOn);
+        }
+        if names > 0 && before.unwrap_or(0) == 0 {
+            let _ = steps.to.send(Step::Names { job, count: names });
         }
     }
 
@@ -299,9 +309,9 @@ impl Sink {
     pub(super) fn take(self, answer: Answer) -> Option<Sink> {
         match (self, answer) {
             (sink, Answer::Refused(refusal)) => sink.refuse(Failure::Refused(refusal)),
-            (Sink::Steps(Steps { to, .. }), Answer::Job(job)) => {
-                let _ = to.send(Step::Job(job));
-                return Some(Sink::Steps(Steps { to, job: Some(job) }));
+            (Sink::Steps(steps), Answer::Job(job)) => {
+                let _ = steps.to.send(Step::Job(job));
+                return Some(Sink::Steps(Steps { job: Some(job), ..steps }));
             }
             (Sink::Steps(steps), Answer::Ended(end)) => {
                 drop(steps.to.send(Step::Ended(end)));

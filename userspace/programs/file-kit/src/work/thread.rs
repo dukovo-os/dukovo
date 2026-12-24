@@ -14,7 +14,7 @@
 //! docd takes [`OPEN_MAX`] requests at a time; further ones wait here for a
 //! place.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::os::fd::AsFd;
@@ -70,8 +70,9 @@ pub(super) struct Thread {
     /// How many docd was asked that are not over.
     open: usize,
     /// The jobs in the list docd tells, if somebody follows it, that no
-    /// administrator is asked for and that are not over.
-    under_way: HashSet<u64>,
+    /// administrator is asked for and that are not over, and how many names
+    /// each waits for an answer about.
+    under_way: HashMap<u64, u64>,
     link: Option<Link>,
     /// How many times in a row docd was not reached.
     failures: u32,
@@ -87,7 +88,7 @@ impl Thread {
             requests: HashMap::new(),
             to_ask: VecDeque::new(),
             open: 0,
-            under_way: HashSet::new(),
+            under_way: HashMap::new(),
             link: None,
             failures: 0,
             next_try: None,
@@ -309,12 +310,16 @@ impl Thread {
 
 /// Takes what `answer` says of the jobs `under_way`. Returns whether it says
 /// something that one who asked for work may wait for.
-fn hear(under_way: &mut HashSet<u64>, answer: &Answer) -> bool {
-    let mut take = |Row { doing, state, .. }: &Row| {
-        if matches!(state, State::Asking | State::Ended(_) | State::CutOff) {
+fn hear(under_way: &mut HashMap<u64, u64>, answer: &Answer) -> bool {
+    let mut take = |Row { doing, state, .. }: &Row| match state {
+        State::Asking | State::Ended(_) | State::CutOff => {
             under_way.remove(&doing.id);
-        } else {
-            under_way.insert(doing.id);
+        }
+        State::Clashes(names) => {
+            under_way.insert(doing.id, *names);
+        }
+        _ => {
+            under_way.insert(doing.id, 0);
         }
     };
     match answer {
