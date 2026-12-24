@@ -6,27 +6,21 @@
 //! pressed in one way: the primary button or Enter, the middle button or
 //! Shift for a window more, Ctrl and Shift for the administrator.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use dukui::access::{Action, Node, Role, State};
 use dukui::layout::{Circle, Point, Rect, RoundedRect, Size, Vector};
 use dukui::render::{Painter, Shadow, StrokeStyle, Transform};
 use dukui::style::{Color, Gradient, Scheme, Token};
 use dukui::widget::{
-    AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, KeyCode, KeyEvent,
-    KeyPhase, LayoutCx, LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx,
-    Widget,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyEvent, KeyPhase, LayoutCx,
+    LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Commands, Element, IntoElement, Text};
+use settings_file::desktop::Edge;
 use window_protocols::shell::Progress;
 
 use super::held::SWIPE;
 use super::on_button::{badge, progress, starting};
 use super::{black, shine, white};
-
-/// The Super button's ball, across.
-const ORB: f64 = 34.0;
 
 /// The corners of a button on the taskbar, and of a place in the Super menu.
 const CORNER: f64 = 4.0;
@@ -34,7 +28,8 @@ const CORNER: f64 = 4.0;
 /// How far behind a button the edge of the next window of its app stands.
 const STACK: f64 = 3.0;
 
-/// How far a button is dragged up for its menu.
+/// How far a button is dragged away from the edge of the screen for its
+/// menu.
 const LIFT: f64 = 24.0;
 
 /// How far under the top of its plate the badge of a sign is: over the
@@ -62,12 +57,30 @@ pub struct AppFace {
     pub phase: f32,
 }
 
+impl AppFace {
+    /// The white of its plate, from the top to the middle and from there to
+    /// the bottom, for the words on it: none for an app that has no window.
+    #[must_use]
+    pub fn white(&self) -> [f32; 4] {
+        match self {
+            // As light as its amber is.
+            AppFace { attention: true, .. } => [0.75, 0.57, 0.57, 0.4],
+            AppFace { edges: 0, .. } => [0.0; 4],
+            AppFace { active: true, .. } => [0.45, 0.18, 0.10, 0.28],
+            _ => [0.28, 0.08, 0.02, 0.12],
+        }
+    }
+}
+
 /// What a plate looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Face {
     /// The Super button. It is lit while the pointer or the keyboard is on
     /// it, and while its menu is open.
-    Orb,
+    Orb {
+        /// How large its ball is, across.
+        across: f64,
+    },
     /// An app's button on the taskbar.
     App(AppFace),
     /// An icon of the notification area, or the clock.
@@ -88,16 +101,6 @@ pub enum Face {
     Close,
     /// The number of what waits in an app, on its button.
     Badge,
-}
-
-/// Where a plate says which way it is read, the same one or not.
-#[derive(Clone, Debug)]
-struct Mirrored(Arc<AtomicBool>);
-
-impl PartialEq for Mirrored {
-    fn eq(&self, other: &Mirrored) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 /// Something to press, built with [`plate`].
@@ -123,14 +126,14 @@ pub struct Plate<C> {
     point: f64,
     /// What the pointer's coming and going send.
     rests: Option<(C, C)>,
-    /// What Up and Down send.
+    /// The edge of the screen that its panel lies at.
+    edge: Edge,
+    /// What the arrows to that edge and away from it send.
     arrows: Option<C>,
-    /// What a drag upward sends.
+    /// What a drag away from that edge sends.
     lifts: Option<C>,
     /// What the button that opens its menu sends as it goes down.
     menus: Option<C>,
-    /// Where it says whether it is read from right to left.
-    mirrored: Option<Mirrored>,
 }
 
 /// A plate with `face`, which the screen reader calls `name`, and which
@@ -159,10 +162,10 @@ pub fn mark<C: Commands>(face: Face, name: Text) -> Plate<C> {
         position: None,
         point: 1.0,
         rests: None,
+        edge: Edge::Bottom,
         arrows: None,
         lifts: None,
         menus: None,
-        mirrored: None,
     }
 }
 
@@ -244,14 +247,22 @@ impl<C: Commands> Plate<C> {
         Plate { rests: Some((come, go)), ..self }
     }
 
-    /// Sends `command` for the arrows up and down.
+    /// It is on a panel at `edge` of the screen, which is the bottom one
+    /// where this is not said.
+    #[must_use]
+    pub fn at_edge(self, edge: Edge) -> Plate<C> {
+        Plate { edge, ..self }
+    }
+
+    /// Sends `command` for the arrows to the edge of the screen and away
+    /// from it: up and down, but for a panel at a side.
     #[must_use]
     pub fn arrows(self, command: C) -> Plate<C> {
         Plate { arrows: Some(command), ..self }
     }
 
-    /// Sends `command` for a drag upward by [`LIFT`] points, in place of the
-    /// press.
+    /// Sends `command` for a drag by [`LIFT`] points away from the edge of
+    /// the screen, in place of the press.
     #[must_use]
     pub fn lifts(self, command: C) -> Plate<C> {
         Plate { lifts: Some(command), ..self }
@@ -262,13 +273,6 @@ impl<C: Commands> Plate<C> {
     #[must_use]
     pub fn menus(self, command: C) -> Plate<C> {
         Plate { menus: Some(command), ..self }
-    }
-
-    /// Says in `mirrored` whether it is read from right to left, which the
-    /// panel over it needs to lie where it does.
-    #[must_use]
-    pub fn reads_direction(self, mirrored: Arc<AtomicBool>) -> Plate<C> {
-        Plate { mirrored: Some(Mirrored(mirrored)), ..self }
     }
 
     /// With `content` on it, of which the second part shows only while it
@@ -300,6 +304,27 @@ struct How {
 }
 
 impl<C: Commands> Pressed<C> {
+    /// How far `at` is from where the button went down, away from the edge
+    /// of the screen.
+    fn lifted_to(&self, at: Point) -> f64 {
+        let (across, down) = (at.x - self.from.x, at.y - self.from.y);
+        match self.plate.edge {
+            Edge::Bottom => -down,
+            Edge::Top => down,
+            Edge::Left => across,
+            Edge::Right => -across,
+        }
+    }
+
+    /// Whether `code` is an arrow to the edge of the screen or away from it.
+    fn is_arrow(&self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::ArrowUp | KeyCode::ArrowDown => !self.plate.edge.is_side(),
+            KeyCode::ArrowLeft | KeyCode::ArrowRight => self.plate.edge.is_side(),
+            _ => false,
+        }
+    }
+
     fn command(&self, how: How) -> Option<C> {
         let plate = &self.plate;
         match how {
@@ -346,7 +371,7 @@ impl<C: Commands> Pressed<C> {
         let how = How { middle, control: held.control, shift: held.shift };
         let lifted = self.held == Some(PointerButton::Primary)
             && pointer.phase() == PointerPhase::Move
-            && self.from.y - at.y >= LIFT;
+            && self.lifted_to(at) >= LIFT;
         if let Some(command) = self.plate.lifts.clone().filter(|_| lifted) {
             self.held = None;
             cx.send(command);
@@ -426,15 +451,15 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                 (self.size.width - size.width) / 2.0,
                 (self.size.height - size.height) / 2.0,
             );
-            // A badge is in the top corner at the end, which the layout
-            // mirrors with the rest.
+            // A badge is in the top corner at the end, of the icon where a
+            // title is beside it, which the layout mirrors with the rest.
             let badge = match self.plate.face {
-                Face::App(_) => Some(0.0),
-                Face::Counted => Some(BADGE_DOWN * self.plate.point),
+                Face::App(_) => Some((self.size.width.min(self.size.height), 0.0)),
+                Face::Counted => Some((self.size.width, BADGE_DOWN * self.plate.point)),
                 _ => None,
             };
-            if let Some(down) = badge.filter(|_| child == 1) {
-                at = Point::new(self.size.width - size.width, down);
+            if let Some((end, down)) = badge.filter(|_| child == 1) {
+                at = Point::new(end - size.width, down);
             }
             cx.place_child(child, at);
         }
@@ -447,10 +472,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             return;
         }
         let bounds = cx.bounds();
-        let right_to_left = cx.direction() == Direction::RightToLeft;
-        if let Some(mirrored) = &self.plate.mirrored {
-            mirrored.0.store(right_to_left, Ordering::Relaxed);
-        }
         let state = Look {
             lit: self.hovered || self.plate.chosen || self.plate.expanded == Some(true),
             down: self.hovered && self.held.is_some(),
@@ -460,7 +481,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         let size = Size::new(bounds.width() / point, bounds.height() / point);
         let bounds = Rect::new(corner, size);
         painter.transform(Transform::scale(point), |painter| match face {
-            Face::Orb => orb(cx, painter, bounds, state),
+            Face::Orb { across } => orb(cx, painter, (bounds, across), state),
             Face::App(face) => app(cx, painter, bounds, &face, self.hovered),
             Face::Tray | Face::Counted => tray(cx, painter, bounds, state),
             Face::Clear => clear(cx, painter, bounds, state),
@@ -478,7 +499,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         let shown = match face {
             // Nothing is on it.
             Face::Clear => 0,
-            Face::Orb if state.lit || cx.ringed() => 2,
+            Face::Orb { .. } if state.lit || cx.ringed() => 2,
             Face::App(_) | Face::Counted => 2,
             _ => 1,
         };
@@ -490,8 +511,8 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);
             match face {
                 Face::App(AppFace { active: true, .. }) => ember(cx, painter, bounds),
-                Face::Orb => {
-                    edge = RoundedRect::new(ball(bounds, 0.0), ORB / 2.0);
+                Face::Orb { across } => {
+                    edge = RoundedRect::new(ball(bounds, across, 0.0), across / 2.0);
                     if state.down {
                         painter.fill(&edge, black(0.18));
                     }
@@ -510,7 +531,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
 
     fn wants_first(&self, key: &KeyEvent) -> bool {
         // Before the row moves the focus by them.
-        self.plate.arrows.is_some() && matches!(key.code(), KeyCode::ArrowUp | KeyCode::ArrowDown)
+        self.plate.arrows.is_some() && self.is_arrow(key.code())
     }
 
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
@@ -531,7 +552,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             Event::Key(key)
                 if key.phase() == KeyPhase::Down
                     && self.plate.arrows.is_some()
-                    && matches!(key.code(), KeyCode::ArrowUp | KeyCode::ArrowDown) =>
+                    && self.is_arrow(key.code()) =>
             {
                 if let Some(command) = self.plate.arrows.clone() {
                     cx.send(command);
@@ -576,26 +597,27 @@ struct Look {
     down: bool,
 }
 
-/// The square around the Super button's ball, `more` larger to each side.
-fn ball(bounds: Rect, more: f64) -> Rect {
-    let half = ORB / 2.0 + more;
+/// The square around the Super button's ball, `across` it and `more` larger
+/// to each side.
+fn ball(bounds: Rect, across: f64, more: f64) -> Rect {
+    let half = across / 2.0 + more;
     let corner = Point::new(bounds.center().x - half, bounds.center().y - half);
     Rect::new(corner, Size::new(2.0 * half, 2.0 * half))
 }
 
 /// What lies around the Super button's ball, which is a picture.
-fn orb(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {
+fn orb(cx: &PaintCx<'_>, painter: &mut Painter<'_>, (bounds, across): (Rect, f64), state: Look) {
     let lit = state.lit || cx.ringed();
-    let ball = Circle::new(bounds.center(), ORB / 2.0);
+    let ball = Circle::new(bounds.center(), across / 2.0);
     if cx.scheme() == Scheme::HighContrast {
         if lit {
-            let edge = Circle::new(bounds.center(), ORB / 2.0 + 2.0);
+            let edge = Circle::new(bounds.center(), across / 2.0 + 2.0);
             painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(2.0));
         }
     } else {
         let light = Vector::new(0.0, 0.0);
         let shadow = if lit {
-            let around = Circle::new(bounds.center(), ORB / 2.0 + 1.0);
+            let around = Circle::new(bounds.center(), across / 2.0 + 1.0);
             let glow = Color::rgb8(140, 210, 255).with_alpha(0.9);
             painter.shadow(&around, &Shadow::new(light, 12.0, glow));
             Shadow::new(light, 4.0, glow)
@@ -630,10 +652,8 @@ fn app(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace
             let from = Color::rgb8(255, 190, 110).with_alpha(0.75);
             let to = Color::rgb8(255, 140, 40).with_alpha(0.4);
             super::down(&bounds, [(0.0, from), (1.0, to)])
-        } else if face.active {
-            shine(&bounds, [0.45, 0.18, 0.10, 0.28])
         } else {
-            shine(&bounds, [0.28, 0.08, 0.02, 0.12])
+            shine(&bounds, face.white())
         };
         painter.fill(&shape, fill);
         painter.stroke(&RoundedRect::new(bounds.inset(1.5), CORNER - 1.5), white(0.35), &line);
@@ -704,7 +724,14 @@ fn tray(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) 
 }
 
 fn clear(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {
-    let edge = Rect::new(bounds.origin, Size::new(1.0, bounds.height()));
+    // It begins with a line, at its left or, at the foot of a column, its top.
+    let lies = bounds.width() > bounds.height();
+    let (line, after) = if lies {
+        (Size::new(bounds.width(), 1.0), Vector::new(0.0, 1.0))
+    } else {
+        (Size::new(1.0, bounds.height()), Vector::new(1.0, 0.0))
+    };
+    let edge = Rect::new(bounds.origin, line);
     if cx.scheme() == Scheme::HighContrast {
         painter.fill(&edge, cx.color(Token::Text));
         if state.lit {
@@ -715,7 +742,7 @@ fn clear(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     let [top, bottom] = if state.lit { [0.45, 0.15] } else { [0.2, 0.04] };
     painter.fill(&bounds, super::down(&bounds, [(0.0, white(top)), (1.0, white(bottom))]));
     painter.fill(&edge, white(0.3));
-    let shade = Rect::new(Point::new(edge.right(), edge.top()), edge.size);
+    let shade = Rect::new(edge.origin + after, edge.size);
     painter.fill(&shade, black(0.35));
 }
 
@@ -750,16 +777,21 @@ fn close(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     if cx.scheme() == Scheme::HighContrast {
         return button(cx, painter, bounds, state);
     }
-    let shape = RoundedRect::new(bounds, 3.0);
+    // It hangs from the frame's edge, which cuts its upper corners off.
+    let above = Point::new(bounds.left(), bounds.top() - 4.0);
+    let whole = Rect::new(above, Size::new(bounds.width(), bounds.height() + 4.0));
+    let shape = RoundedRect::new(whole, 3.0);
     let line = StrokeStyle::new(1.0);
     let (top, bottom) = if state.lit { ("#ff9d88", "#d8432e") } else { ("#e8826f", "#c0392b") };
     let red = [(0.0, Color::hex(top)), (1.0, Color::hex(bottom))];
-    painter.fill(&shape, super::down(&bounds, red));
-    if state.down {
-        painter.fill(&shape, black(0.25));
-    }
-    painter.stroke(&RoundedRect::new(bounds.inset(1.5), 2.0), white(0.35), &line);
-    painter.stroke(&RoundedRect::new(bounds.inset(0.5), 3.0), black(0.6), &line);
+    painter.clip(&bounds, |painter| {
+        painter.fill(&shape, super::down(&bounds, red));
+        if state.down {
+            painter.fill(&shape, black(0.25));
+        }
+        painter.stroke(&RoundedRect::new(whole.inset(1.5), 2.0), white(0.35), &line);
+        painter.stroke(&RoundedRect::new(whole.inset(0.5), 3.0), black(0.6), &line);
+    });
 }
 
 fn button(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {

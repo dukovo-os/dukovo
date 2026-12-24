@@ -62,10 +62,20 @@ impl Session {
         }
     }
 
+    /// Whether desktopd is not started yet at `now_ns`, as sessiond is still
+    /// to say whose the windows are that come back: desktopd is told of all
+    /// there are as it starts.
+    fn awaits_launchers(&mut self, now_ns: u64) -> bool {
+        self.screen.as_mut().is_some_and(|screen| screen.awaits_launchers(now_ns))
+    }
+
     /// Looks after desktopd's process at `now_ns`: one that was just
     /// started is taken in. Returns whether one was, or the person is told
     /// something, and the desktop has something to do.
     pub(super) fn look_after_desktopd(&mut self, now_ns: u64) -> bool {
+        if self.awaits_launchers(now_ns) {
+            return false;
+        }
         let Session { desktop, desktopd: Some(program), app_list, .. } = self else { return false };
         desktop.look_at_desktopd(now_ns);
         program.look_after(now_ns, desktop.desktopd_is_connected(), desktop.desktopd_owes_since());
@@ -109,7 +119,9 @@ impl Session {
 
     /// When desktopd's process is next looked after, on the monotonic clock.
     pub(super) fn desktopd_due(&self) -> Option<u64> {
-        self.desktopd.as_ref()?.due(self.desktop.desktopd_owes_since())
+        let launchers_by = self.screen.as_ref().and_then(|screen| screen.launchers_by);
+        let due = || self.desktopd.as_ref()?.due(self.desktop.desktopd_owes_since());
+        launchers_by.or_else(due)
     }
 
     /// Asks for the connection to notifyd that desktopd wants, once the
@@ -125,6 +137,11 @@ impl Session {
     /// link that is made again to a sessiond that started again has said so
     /// itself.
     pub(super) fn say_up(&mut self, now_ns: u64) {
+        // desktopd is to start first, and draws what the desktop comes up
+        // with.
+        if self.awaits_launchers(now_ns) {
+            return;
+        }
         let Session { desktop, desktopd, screen, up, .. } = self;
         let Some(waits) = up else { return };
         if screen.as_ref().is_none_or(|screen| screen.link.is_gone()) {

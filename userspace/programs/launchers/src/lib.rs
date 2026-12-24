@@ -19,11 +19,17 @@
 //! The system's own launchers are files in [`DIR`], which [`system`]
 //! reads and nothing else here touches.
 //!
+//! The person's own launchers are files in their home folder, which
+//! [`own`] reads and writes, and [`run`] is a command of theirs on its way
+//! to authd(8), which starts it.
+//!
 //! What goes wrong shows in the system log, which `log` shows: a reader
 //! names each file it passes over, and bundled each bundle.
 
 #![forbid(unsafe_code)]
 
+pub mod own;
+pub mod run;
 mod system;
 
 use std::io::{self, BufRead, Read};
@@ -53,7 +59,8 @@ const ICON_MAX: usize = 512;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launcher {
     /// `BUNDLE/LAUNCHER` for a bundle's, such as
-    /// `org.dukovo.mosaic/main`, and a bare word for the system's own.
+    /// `org.dukovo.mosaic/main`, `own/NAME` for one of the person's own,
+    /// and a bare word for the system's.
     pub id: String,
     /// What people call it.
     pub name: String,
@@ -62,8 +69,9 @@ pub struct Launcher {
     /// The words it is found by besides its name.
     pub keywords: Vec<String>,
     /// Its icon, an SVG file, or empty when it has none: for a bundle's,
-    /// the path in the bundle that `launcher-icon` takes, and for the
-    /// system's, the file's own path.
+    /// the path in the bundle that `launcher-icon` takes, for the
+    /// system's, the file's own path, and for the person's own, what their
+    /// file says ([`own::Own::icon`]).
     pub icon: String,
     /// Whether it runs in a terminal window.
     pub terminal: bool,
@@ -108,13 +116,14 @@ pub fn icon_request(id: &str, file: &str) -> String {
     format!("launcher-icon\t{id}\t{file}\n")
 }
 
-/// Checks a launcher's full ID: `BUNDLE/LAUNCHER`, or one word.
+/// Checks a launcher's full ID: `BUNDLE/LAUNCHER`, `own/NAME`, or one word.
 ///
 /// # Errors
 ///
-/// When `id` is neither, saying what is wrong.
+/// When `id` is none of them, saying what is wrong.
 pub fn check_id(id: &str) -> Result<(), String> {
     match id.split_once('/') {
+        Some((own::OWN, name)) => check_launcher_id(name),
         Some((bundle, launcher)) => {
             manifest::bundle::check_full_id(bundle)?;
             check_launcher_id(launcher)
@@ -341,6 +350,16 @@ mod tests {
         ];
         for text in bad {
             assert!(read(&mut text.as_bytes()).is_err(), "{}", &text[..text.len().min(120)]);
+        }
+    }
+
+    #[test]
+    fn an_id_is_a_bundle_s_the_person_s_own_or_the_system_s() {
+        for id in ["org.dukovo.mosaic/main", "org.python.python@3.13/main", "own/notes", "logs"] {
+            assert_eq!(check_id(id), Ok(()), "{id}");
+        }
+        for id in ["own/", "own/My notes", "own/a/b", "theirs/notes", "/notes", "own/../x", ""] {
+            assert!(check_id(id).is_err(), "{id}");
         }
     }
 

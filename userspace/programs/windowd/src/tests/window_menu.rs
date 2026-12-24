@@ -9,6 +9,7 @@ use input::abi::{
     KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_M, KEY_P, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_TAB,
     KEY_UP,
 };
+use settings_file::desktop::Whose;
 use smithay::utils::{Logical, Rectangle};
 use window_frame::menu::{Check, Choice, Icon};
 use window_frame::panel::Entry;
@@ -179,6 +180,30 @@ fn the_same_menu_opens_from_the_title_bar_from_alt_space_and_from_the_desktop() 
     world.settle();
     let size = window_frame::panel::place(&Theme::basic(), wide(&menu), &menu).size;
     world.shows_menu(&menu, None, (1024 - size.0, 768 - size.1));
+}
+
+#[test]
+fn the_menu_names_the_keys_that_the_person_chose() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let changed = r#"{"keys": {"changed": {"snap_down": "Super+Alt+M", "close": "",
+        "picture_window": "Super+F3"}}}"#;
+    world.desktop.set(&crate::tests::laid::settings(changed)).unwrap();
+    world.opens_menu();
+    let menu = menu_of(&["Restore"], &[], false).into_iter().map(|entry| match entry {
+        Entry::Choice(choice) => {
+            let key = match choice.words {
+                "Minimize" => "Super+Alt+M",
+                "Take a picture of it" => "Super+F3",
+                "Close" => "",
+                _ => choice.key,
+            };
+            Entry::Choice(Choice { key, ..choice })
+        }
+        entry => entry,
+    });
+    let (layout, (left, top)) = framed(SIZE);
+    world.shows_menu(&menu.collect::<Vec<_>>(), None, (left, top + layout.bar_rows()));
 }
 
 #[test]
@@ -562,7 +587,7 @@ fn the_contents_of_an_app_s_windows_are_hidden_in_previews_and_that_is_kept() {
     // The settings say it too, at the next sign-in.
     let mut settings = Settings::default();
     let text = r#"{"previews": {"hidden": {"org.dukovo.window-test": true}}}"#;
-    assert_eq!(settings.lay("windowd.json", text), Vec::<String>::new());
+    assert_eq!(settings.lay("windowd.json", text, Whose::Person), Vec::<String>::new());
     world.desktop.set(&settings).unwrap();
     world.settle();
     world.has_menu_do("Show on all desktops");
@@ -607,7 +632,7 @@ fn a_shaken_window_minimizes_the_others_and_brings_them_back_if_that_is_on() {
         let desktopd = Desktopd::on(&mut world);
         if on {
             let mut settings = Settings::default();
-            settings.lay("windowd.json", r#"{"windows": {"shake": true}}"#);
+            settings.lay("windowd.json", r#"{"windows": {"shake": true}}"#, Whose::Person);
             world.desktop.set(&settings).unwrap();
         }
         let minimized = |world: &mut World| -> Vec<bool> {

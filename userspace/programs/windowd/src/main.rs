@@ -39,6 +39,7 @@ mod app_list;
 mod appearance;
 mod apps;
 mod banners;
+mod by_time;
 mod came_up;
 mod cards;
 mod clients;
@@ -53,6 +54,7 @@ mod devices;
 mod drives;
 mod find_window;
 mod frame_clock;
+mod given_keys;
 mod global_shortcuts;
 mod handed;
 mod handoff;
@@ -106,7 +108,6 @@ mod terminal;
 #[cfg(feature = "test-input")]
 mod test_input;
 mod text_input;
-mod tinting;
 mod tips;
 mod titlebar;
 #[cfg(feature = "test-input")]
@@ -129,6 +130,7 @@ use std::process::ExitCode;
 use display::Holder;
 use sysapi::{fd, process, signal, time};
 
+use by_time::{ByTime, ClockSet};
 use consent::service::{self, Service};
 use desktop::Desktop;
 use desktop_program::Program;
@@ -379,7 +381,10 @@ fn serve_on(
         Lent::BySessiond { holder, link, clients } => {
             let link =
                 ScreenLink::new(link).map_err(|err| format!("the link to sessiond: {err}"))?;
-            let screen = Screen::new(link, !again);
+            let mut screen = Screen::new(link, !again);
+            if again {
+                screen.ask_launchers(time::monotonic_ns());
+            }
             let service = Service::new(clients, service::PROGRAM.into());
             (Borrowed::none(), holder, None, Some(screen), Some(service))
         }
@@ -387,8 +392,9 @@ fn serve_on(
     let card = Card::new(holder).map_err(|err| format!("the display layer: {err}"))?;
     let devices = Devices::ask(card.as_fd()).map_err(|err| format!("inputd: {err}"))?;
     let mut desktop = Desktop::new(Holder::new(card), &layout).map_err(|err| err.to_string())?;
-    if let Some(file) = places::personal() {
-        desktop.keep_places(file, again.then(time::monotonic_ns));
+    if let Some([places, trial]) = places::personal() {
+        desktop.keep_places(places, again.then(time::monotonic_ns));
+        desktop.keep_trial(trial);
     }
     if screen.is_some() {
         desktop.serve_a_screen_session();
@@ -411,6 +417,10 @@ fn serve_on(
         woken,
         files: settings::Files::new(settings::personal()),
         places: Places::installed(),
+        theme: ByTime::default(),
+        clock: ClockSet::new()
+            .inspect_err(|err| eprintln!("desktop: the clock's setting is not heard of: {err}"))
+            .ok(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
         service,

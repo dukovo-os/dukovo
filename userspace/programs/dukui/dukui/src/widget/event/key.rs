@@ -234,6 +234,7 @@ pub struct KeyEvent {
     key: Key,
     code: KeyCode,
     text: Option<String>,
+    latin: Option<char>,
     phase: KeyPhase,
     modifiers: Modifiers,
     time: Duration,
@@ -253,6 +254,7 @@ impl KeyEvent {
             key: event.key.clone(),
             code: KeyCode::from_evdev(event.code),
             text: event.text.clone(),
+            latin: event.latin,
             phase,
             modifiers: event.modifiers,
             time: event.time,
@@ -268,6 +270,7 @@ impl KeyEvent {
             key: Key::Other(0),
             code,
             text: None,
+            latin: None,
             phase: KeyPhase::Cancel,
             modifiers: Modifiers::default(),
             time,
@@ -291,6 +294,14 @@ impl KeyEvent {
     #[must_use]
     pub fn text(&self) -> Option<&str> {
         self.text.as_deref()
+    }
+
+    /// The letter or digit the key types on the US layout, if it types one
+    /// there: what a shortcut is called by where the person's layout types
+    /// no Latin letters.
+    #[must_use]
+    pub fn latin(&self) -> Option<char> {
+        self.latin
     }
 
     /// Where in its life the key is.

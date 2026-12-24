@@ -19,6 +19,11 @@
 //! a list in the order the enum declares its variants, and shows check
 //! boxes, or toggle buttons in a strip with `.segmented()`.
 //!
+//! `.drawn(..)` is a radio group of items that the app draws, such as
+//! pictures or colors to pick one of: each item's content is the app's,
+//! which also marks the chosen one, and its `.label(..)` is the name the
+//! screen reader says.
+//!
 //! A radio group and a segmented strip are each one stop of Tab's: the
 //! arrows move within, and in a radio group they choose the item they
 //! reach (`window_tree::focus`). When a control reads wrong, compare its
@@ -74,6 +79,7 @@ enum Look {
     Radio,
     Segmented,
     Combo,
+    Drawn,
 }
 
 /// Where a choice's values and words come from: the variants of an enum
@@ -126,8 +132,12 @@ pub struct Choice<'a, C, G, V, S = Variants> {
     make: Box<dyn Fn(V) -> G + 'a>,
     source: S,
     look: Option<Look>,
+    draw: Option<Draw<'a, C, V>>,
     _commands: PhantomData<fn() -> C>,
 }
+
+/// Makes the content of the item of a value.
+type Draw<'a, C, V> = Box<dyn Fn(&V) -> Element<C> + 'a>;
 
 /// One choice out of the variants of the enum `V` (or the values
 /// `.of(..)` gives), showing `value`, whose change sends the command
@@ -154,6 +164,7 @@ where
         make: Box::new(make),
         source: Variants,
         look: None,
+        draw: None,
         _commands: PhantomData,
     }
 }
@@ -179,6 +190,7 @@ impl<'a, C, G, V> Choice<'a, C, G, V, Given<V>> {
             make: self.make,
             source: Labeled { values, label: Box::new(label) },
             look: self.look,
+            draw: self.draw,
             _commands: PhantomData,
         }
     }
@@ -192,8 +204,21 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
             make: self.make,
             source,
             look: self.look,
+            draw: self.draw,
             _commands: PhantomData,
         }
+    }
+
+    /// Shows the choices as items side by side, wrapped into rows, each with
+    /// the element `draw` gives for its value as all it shows: a picture, or
+    /// a color. The items are one radio group, so `draw` marks the chosen
+    /// one, and the screen reader says each by its words and reads nothing
+    /// of the element.
+    #[must_use]
+    pub fn drawn(mut self, draw: impl Fn(&V) -> Element<C> + 'a) -> Choice<'a, C, G, V, S> {
+        self.draw = Some(Box::new(draw));
+        self.look = Some(Look::Drawn);
+        self
     }
 
     /// Shows radio buttons, one under the other.
@@ -230,6 +255,10 @@ where
         let route = C::route();
         let entries = self.source.entries();
         let chosen = entries.iter().position(|(value, _)| *value == self.value);
+        let contents: Vec<Element<C>> = match &self.draw {
+            Some(draw) => entries.iter().map(|(value, _)| draw(value)).collect(),
+            None => Vec::new(),
+        };
         let picks: Vec<Pick> = entries
             .into_iter()
             .map(|(value, label)| {
@@ -251,13 +280,13 @@ where
                 let kind = ComboKind { shown, picks: picks.into(), chosen };
                 Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             }
-            Look::Radio | Look::Segmented => {
-                let segmented = look == Look::Segmented;
-                let (shape, mark) = if segmented {
-                    (Shape::Strip, Mark::Segment)
-                } else {
-                    (Shape::Column, Mark::Radio)
+            Look::Radio | Look::Segmented | Look::Drawn => {
+                let (shape, mark) = match look {
+                    Look::Segmented => (Shape::Strip, Mark::Segment),
+                    Look::Drawn => (Shape::Flow, Mark::Drawn),
+                    _ => (Shape::Column, Mark::Radio),
                 };
+                let mut contents = contents.into_iter();
                 let count = picks.len();
                 let items = picks
                     .into_iter()
@@ -272,7 +301,8 @@ where
                             on: chosen == Some(index),
                             place: Place::of(index, count),
                         };
-                        Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false)
+                        let content = contents.next().into_iter().collect();
+                        Element::new(Kind::Widget(Rc::new(item)), content, false)
                     })
                     .collect();
                 let raised = chosen.into_iter().collect();

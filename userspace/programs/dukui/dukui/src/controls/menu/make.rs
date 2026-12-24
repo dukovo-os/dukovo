@@ -73,14 +73,15 @@ impl<C> Entry<C> {
         self
     }
 
-    /// The same item with `keys`, such as `"Delete"`, at its end: those
-    /// that do the same where the menu is and are not the command's own,
-    /// as a list takes Delete for the row that it is on.
+    /// The same item with `keys`, such as `Super+E`, where its command's
+    /// shortcut shows: for keys that do the same and are not the command's
+    /// own, as a list takes Delete for the row that it is on, or as the
+    /// desktop's do from anywhere, which are known only as the app runs.
     #[must_use]
-    pub fn shows_keys(mut self, keys: &'static str) -> Entry<C> {
+    pub fn keys(mut self, keys: &str) -> Entry<C> {
         for spec in &mut self.specs {
             if let Spec::Command { keys: shown, .. } = spec {
-                *shown = Some(keys);
+                *shown = Some(keys.into());
             }
         }
         self

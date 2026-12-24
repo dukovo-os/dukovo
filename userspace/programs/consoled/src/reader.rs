@@ -225,6 +225,11 @@ impl Reader {
         }
     }
 
+    /// readerd was started or stopped: it is tried at once.
+    pub fn look_again(&mut self) {
+        self.speech.retry_at = Instant::now();
+    }
+
     /// Tries readerd, if it is time: true if it is now connected anew.
     /// A reader that went away left a key held or a line half said,
     /// which the new one starts without.

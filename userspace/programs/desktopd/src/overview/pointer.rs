@@ -208,9 +208,9 @@ impl Overview {
             // server's.
             return match thing {
                 Thing::Window(id) | Thing::Shut(id) => {
-                    let points = |length: f64| (length * self.text).round() as i32;
-                    let at = (points(at.screen.x), points(at.screen.y));
-                    vec![ShellRequest::OpenMenu(id, self.screen, at)]
+                    let point = Rect::new(at.screen, Size::new(0.0, 0.0));
+                    let (x, y, ..) = self.area.target(point, self.text);
+                    vec![ShellRequest::OpenMenu(id, self.screen(), (x, y))]
                 }
                 _ => Vec::new(),
             };
@@ -279,11 +279,11 @@ impl Overview {
                 let desktops = self.contents.desktops.len();
                 let mut requests = match self.hit_row(at) {
                     Thing::Desktop(to) | Thing::Name(to) if to != self.contents.shown => {
-                        vec![ShellRequest::MoveTo(id, self.screen, place(to))]
+                        vec![ShellRequest::MoveTo(id, self.screen(), place(to))]
                     }
                     Thing::New => {
                         let mut requests = self.add();
-                        requests.push(ShellRequest::MoveTo(id, self.screen, place(desktops)));
+                        requests.push(ShellRequest::MoveTo(id, self.screen(), place(desktops)));
                         requests
                     }
                     _ => Vec::new(),

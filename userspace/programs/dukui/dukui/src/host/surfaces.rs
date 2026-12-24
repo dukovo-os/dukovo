@@ -135,6 +135,9 @@ pub(super) struct Layer {
     /// The side of its anchor the window server placed it on, once it
     /// said, as its content was told.
     side: Option<Edge>,
+    /// Where along that side the middle of the anchor is, as its content
+    /// was told.
+    aim: Option<i32>,
     /// The configure its next frame answers.
     configure: Option<u32>,
     /// When the earliest configure that gave it another size, and that no
@@ -601,6 +604,7 @@ impl WindowHost {
                         size: None,
                         asked_size: None,
                         side: None,
+                        aim: None,
                         configure: None,
                         resized_at: None,
                         due: false,
@@ -1017,6 +1021,9 @@ impl WindowHost {
                 self.surface_configured(app, window, size, state, serial);
                 None
             }
+            // A surface is as large as its content, which is never the
+            // whole room.
+            PlatformEvent::Room { window, .. } if window != self.id => None,
             PlatformEvent::Close(window) if window != self.id => {
                 if let Some(index) = self.layer_of(window) {
                     self.dismiss(app, index);
@@ -1078,6 +1085,12 @@ impl WindowHost {
         let side = layer.asked.and_then(|asked| side_of(rect, &asked));
         let turned = side.filter(|side| layer.side != Some(*side));
         layer.side = side.or(layer.side);
+        let aim = layer
+            .asked
+            .zip(layer.side)
+            .map(|(asked, side)| rounded(aim_of(rect, &asked, side) / text_size));
+        let aimed = aim.filter(|aim| layer.aim != Some(*aim));
+        layer.aim = aim.or(layer.aim);
         let moved = layer.place != Some(place);
         if moved {
             layer.place = Some(place);
@@ -1086,6 +1099,10 @@ impl WindowHost {
         if let Some(side) = turned {
             let content = vec![FIRST + index, 0];
             self.tree.deliver(&[content], &Event::Popup(PopupEvent::Placed(side)));
+        }
+        if let Some(aim) = aimed {
+            let content = vec![FIRST + index, 0];
+            self.tree.deliver(&[content], &Event::Popup(PopupEvent::Aimed(aim)));
         }
         if moved {
             self.show_stack(app);
@@ -1787,6 +1804,18 @@ fn side_of(rect: Area, asked: &Placement) -> Option<Edge> {
     }
 }
 
+/// How far along the `side` of `rect`, a popup asked for as `asked`, the
+/// middle of its anchor is, in points: from the popup's left edge above or
+/// below the anchor, and from its top edge beside it.
+fn aim_of(rect: Area, asked: &Placement, side: Edge) -> f64 {
+    let anchor = asked.anchor;
+    let (from, length, popup) = match side {
+        Edge::Left | Edge::Right => (anchor.y, anchor.height, rect.y),
+        _ => (anchor.x, anchor.width, rect.x),
+    };
+    f64::from(from) + f64::from(length) / 2.0 - f64::from(popup)
+}
+
 /// A coordinate in points, to the nearest.
 fn rounded(points: f64) -> i32 {
     points.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
@@ -1898,4 +1927,30 @@ impl AnyWidget for LayerWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}
+
+#[cfg(test)]
+mod aim_tests {
+    use super::*;
+
+    fn asked(anchor_edge: Edge) -> Placement {
+        Placement {
+            anchor: Area { x: 4, y: 10, width: 40, height: 20 },
+            size: Points { width: 360, height: 200 },
+            anchor_edge,
+            gravity: anchor_edge,
+            offset: (0, 0),
+            flip: true,
+            slide: true,
+        }
+    }
+
+    #[test]
+    fn a_popup_that_slid_is_aimed_at_the_middle_of_its_anchor_and_not_at_its_own() {
+        // Below the anchor and slid right, to stay on the screen.
+        let below = Area { x: 0, y: 30, width: 360, height: 200 };
+        assert_eq!(aim_of(below, &asked(Edge::Bottom), Edge::Bottom), 24.0);
+        let beside = Area { x: 44, y: 0, width: 360, height: 200 };
+        assert_eq!(aim_of(beside, &asked(Edge::Right), Edge::Right), 20.0);
+    }
 }

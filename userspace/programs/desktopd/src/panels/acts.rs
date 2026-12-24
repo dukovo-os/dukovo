@@ -9,7 +9,7 @@ use notifications::{Change, Request};
 
 use super::center::notes::press;
 use super::super_menu::{self, At};
-use super::{leave, remove, views};
+use super::{edit, leave, remove, run, views};
 use crate::desk::{Desk, DeskCommand};
 use crate::menus::{Action, NoteAsk, RowAct};
 use crate::notes::{self, Notes, NotesCommand};
@@ -27,6 +27,8 @@ pub(super) fn act<T: Component>(
         Action::AllApps => super_menu::open(&At::All, screen, desk, cx),
         Action::Details(id) => super_menu::open(&At::Details(id), screen, desk, cx),
         Action::Uninstall(id) => remove::open(id, screen, desk, cx),
+        Action::Run => run::open(screen, desk, cx),
+        Action::Edit(menu, lines) => edit::open(menu, lines, screen, None, desk, cx),
         Action::Session(ask) if leave::asks_first(ask) => leave::open(ask, screen, desk, cx),
         Action::EveryWindow => views::spread(screen, desk, cx),
         Action::Row(screen, RowAct::Name(place) | RowAct::NameShown(place)) => {

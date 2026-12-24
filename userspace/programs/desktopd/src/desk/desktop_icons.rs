@@ -125,7 +125,7 @@ impl Desk {
     /// white letters anywhere under `rect`, in the screen's points.
     #[must_use]
     pub fn bright_under(&self, screen: ScreenId, rect: Rect) -> bool {
-        let Some((light, size)) = self.lights.get(&screen).zip(self.screen(screen)) else {
+        let Some((its, size)) = self.brightness(screen).zip(self.screen(screen)) else {
             return false;
         };
         let (width, height) =
@@ -134,7 +134,7 @@ impl Desk {
             dukui::layout::Point::new(rect.origin.x / width, rect.origin.y / height),
             dukui::layout::Size::new(rect.size.width / width, rect.size.height / height),
         );
-        light.bright(share)
+        its.light.bright(share)
     }
 
     pub(super) fn desktop_command(&mut self, command: DesktopCommand, cx: &mut ModelCx<Desk>) {

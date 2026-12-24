@@ -6,9 +6,9 @@
 //! is not there or hangs.
 
 use input::abi::{
-    KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_ESC, KEY_F4, KEY_GRAVE, KEY_LEFT,
-    KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T, KEY_TAB, KEY_W,
-    KEY_X,
+    KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_ENTER, KEY_ESC, KEY_F4, KEY_F9, KEY_GRAVE,
+    KEY_J, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T,
+    KEY_TAB, KEY_W, KEY_X, KEY_Y,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::ShellTold as Told;
@@ -18,6 +18,7 @@ use window_test::Heard;
 use super::desks::{active, chord};
 use super::desktopd::{Desktopd, started, titled};
 use super::direct::fills;
+use super::laid::settings;
 use super::moving::{Shot, is_at_rest};
 use super::shell_windows::told;
 use super::shortcuts::proposes;
@@ -374,6 +375,129 @@ fn what_is_typed_after_a_button_s_key_is_the_window_s_that_comes_forward() {
     assert_eq!([&letter, &notes].map(|program| typed(&mut world, program)), [2, 0]);
 }
 
+/// Which of `keys` the window of `program` hears pressed with Super held.
+fn hears(world: &mut World, program: &Program, keys: &[u16]) -> Vec<u16> {
+    told(world, program);
+    let mut heard = Vec::new();
+    for key in keys {
+        chord(world, SUPER, *key);
+        let pressed = Heard::Key { code: (*key).into(), pressed: true };
+        if told(world, program).contains(&pressed) {
+            heard.push(*key);
+        }
+    }
+    heard
+}
+
+#[test]
+fn a_key_the_person_changed_acts_and_the_one_before_is_the_program_s() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    let changed = r#"{"keys": {"changed": {"search": "Super+E", "app": "Super+Alt+1"}}}"#;
+    world.desktop.set(&settings(changed)).unwrap();
+    assert_eq!(hears(&mut world, &program, &[KEY_S, KEY_1]), [KEY_S, KEY_1]);
+    chord(&mut world, SUPER, KEY_E);
+    chord(&mut world, SUPER, KEY_T);
+    chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTALT], KEY_1 + 1);
+    let expected = [(Key::Menu, 0), (Key::Taskbar, 0), (Key::App, 2)];
+    assert_eq!(sent(&mut world, &desktopd), expected);
+}
+
+#[test]
+fn a_key_that_is_changed_back_is_the_desktop_s_again() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    world.desktop.set(&settings(r#"{"keys": {"changed": {"search": "Super+E"}}}"#)).unwrap();
+    world.desktop.set(&settings("{}")).unwrap();
+    assert_eq!(hears(&mut world, &program, &[KEY_E]), [KEY_E]);
+    chord(&mut world, SUPER, KEY_S);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+}
+
+#[test]
+fn super_alone_opens_nothing_once_it_is_turned_off() {
+    let mut world = World::one_screen();
+    let off = r#"{"keys": {"changed": {"super_menu": ""}}}"#;
+    world.desktop.set(&settings(off)).unwrap();
+    tap_super(&mut world);
+    assert!(!lists(&world));
+    let desktopd = Desktopd::on(&mut world);
+    tap_super(&mut world);
+    assert_eq!(sent(&mut world, &desktopd), []);
+    chord(&mut world, SUPER, KEY_S);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+}
+
+#[test]
+fn a_key_of_the_person_s_own_goes_to_desktopd_with_its_place_and_is_never_a_program_s() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let own = r#"{"keys": {"own": [{"keys": "Super+D", "launcher": "a"},
+        {"keys": "Super+E", "launcher": "terminal"}]}}"#;
+    let mut laid = crate::settings::Settings::default();
+    let whose = settings_file::desktop::Whose::Person;
+    assert_eq!(laid.lay("own", own, whose).len(), 1, "`clear` has Super+D");
+    world.desktop.set(&laid).unwrap();
+    assert_eq!(hears(&mut world, &program, &[KEY_E, KEY_S]), [KEY_S]);
+    let desktopd = Desktopd::on(&mut world);
+    assert!(hears(&mut world, &program, &[KEY_E]).is_empty());
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Own, 2)]);
+}
+
+/// Which of the programs' windows the person works in.
+fn in_front(world: &mut World, programs: [&Program; 2]) -> [bool; 2] {
+    programs.map(|program| active(world, program))
+}
+
+#[test]
+fn a_list_of_windows_is_held_by_the_keys_that_opened_it_whichever_way_they_go() {
+    let mut world = World::one_screen();
+    let [first, second] = ["First", "Second"].map(|title| titled(&mut world, title));
+    let changed = r#"{"keys": {"changed": {"switch": "Super+Tab", "overview": ""}}}"#;
+    world.desktop.set(&settings(changed)).unwrap();
+    // The way back is as built still, with Alt.
+    let ways: [(&[u16], u16); 2] =
+        [(&[KEY_LEFTALT, KEY_LEFTSHIFT], KEY_LEFTALT), (&[KEY_LEFTMETA], KEY_LEFTMETA)];
+    for (at, (held, holds)) in ways.into_iter().enumerate() {
+        for key in held {
+            world.key(*key, true);
+        }
+        world.tap(KEY_TAB);
+        assert!(lists(&world), "{held:?}");
+        for key in held.iter().filter(|key| **key != holds) {
+            world.key(*key, false);
+            assert!(lists(&world), "{key}");
+        }
+        world.key(holds, false);
+        world.settle();
+        assert!(!lists(&world), "{held:?}");
+        assert_eq!(in_front(&mut world, [&first, &second]), [at == 0, at == 1]);
+    }
+}
+
+#[test]
+fn a_list_that_a_key_alone_opens_stays_until_the_person_chooses() {
+    let mut world = World::one_screen();
+    let [first, second] = ["First", "Second"].map(|title| titled(&mut world, title));
+    world.desktop.set(&settings(r#"{"keys": {"changed": {"switch": "F9"}}}"#)).unwrap();
+    world.tap(KEY_F9);
+    assert!(lists(&world));
+    world.tap(KEY_LEFTALT);
+    assert!(lists(&world));
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert!(!lists(&world));
+    assert_eq!(in_front(&mut world, [&first, &second]), [true, false]);
+    // The key again goes on to the next.
+    world.tap(KEY_F9);
+    world.tap(KEY_F9);
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert_eq!(in_front(&mut world, [&first, &second]), [true, false]);
+}
+
 /// The keys that `program` was sent since this was last asked, but for those
 /// that change others.
 fn typed(world: &mut World, program: &Program) -> Vec<u16> {
@@ -435,6 +559,40 @@ fn super_and_space_held_looks_through_the_windows_until_either_key_is_let_go() {
         assert_eq!((sent(&mut world, &desktopd), lists(&world)), (Vec::new(), false));
         assert_eq!(typed(&mut world, &program), Vec::<u16>::new());
     }
+}
+
+#[test]
+fn the_views_and_the_look_through_the_windows_follow_the_keys_that_the_person_chose() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    let changed = r#"{"keys": {"changed": {"spread": "Super+E", "spread_app": "",
+        "overview": "Super+Alt+E", "look_through": "Super+J", "center": "Super+Y"}}}"#;
+    world.desktop.set(&settings(changed)).unwrap();
+    let before = [KEY_W, KEY_TAB, KEY_SPACE, KEY_N];
+    assert_eq!(hears(&mut world, &program, &before), before);
+    chord(&mut world, SUPER_SHIFT, KEY_W);
+    assert_eq!(typed(&mut world, &program), [KEY_W; 2]);
+    chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTALT], KEY_E);
+    chord(&mut world, SUPER, KEY_Y);
+    chord(&mut world, SUPER, KEY_E);
+    let expected = [(Key::Overview, 0), (Key::Center, 0), (Key::Spread, 0)];
+    assert_eq!(sent(&mut world, &desktopd), expected);
+    let still = Shot::of(&mut world, 0);
+    world.key(KEY_LEFTMETA, true);
+    world.key(KEY_J, true);
+    pass(&mut world, 310_000_000);
+    world.settle();
+    assert_ne!(still, Shot::of(&mut world, 0));
+    world.key(KEY_J, false);
+    world.settle();
+    assert_eq!(still, Shot::of(&mut world, 0));
+    world.key(KEY_LEFTMETA, false);
+    // One that desktopd does not answer is the list as with the key before.
+    chord(&mut world, SUPER, KEY_E);
+    pass(&mut world, HANGS_NS);
+    assert!(lists(&world));
+    assert_eq!(typed(&mut world, &program), Vec::<u16>::new());
 }
 
 #[test]

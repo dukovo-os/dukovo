@@ -34,7 +34,7 @@ fn three() -> Vec<ShellWindow> {
 
 /// The list of `windows` with `count` desktops on screen 1, of which
 /// `shown` shows.
-fn listed(stage: &mut Stage, windows: Vec<ShellWindow>, count: u32, shown: u32) {
+pub(super) fn listed(stage: &mut Stage, windows: Vec<ShellWindow>, count: u32, shown: u32) {
     let row = (0..count).map(|at| at + 1).collect();
     let layouts = vec![
         WindowLayout::Halves,
@@ -259,7 +259,8 @@ fn the_button_s_menu_lists_the_desktops_and_name_this_one_opens_the_field() {
 fn the_taskbar_s_menu_arranges_the_windows() {
     let mut stage = drawing();
     stage.app.set_screen(0, 760, 1280, 760);
-    stage.app.right_click(Role::Button, "Show the desktop");
+    // An empty part of the taskbar.
+    stage.app.right_click_at((700.0, 20.0));
     stage.app.settle();
     stage.app.expect(Role::MenuItem, "See every window");
     stage.app.snapshot("menu-taskbar");

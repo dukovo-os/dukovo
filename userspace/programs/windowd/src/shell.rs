@@ -114,6 +114,7 @@ use crate::constraints::{self, Held};
 use crate::drives::Drives;
 use crate::find_window::{self, Finder};
 use crate::frame_clock;
+use crate::given_keys::GivenKeys;
 use crate::global_shortcuts::{self, Shortcuts};
 use crate::keys;
 use crate::manager::Asked;
@@ -184,6 +185,8 @@ pub struct Shell {
     /// and say that their frames need not wait for a beat.
     _presentation: PresentationState,
     _tearing: GlobalId,
+    /// Kept for as long as programs may ask for the desktop's keys too.
+    pub(crate) given_keys: GivenKeys,
     /// Kept for as long as programs may ask to hold the pointer, and
     /// for a mouse's own motion.
     _constraints: constraints::Offered,
@@ -334,6 +337,7 @@ impl Shell {
             // The times are the monotonic clock's, as the layer's are.
             _presentation: PresentationState::new::<Shell>(display, libc::CLOCK_MONOTONIC as u32),
             _tearing: tearing::offer(display),
+            given_keys: GivenKeys::offer(display),
             _constraints: constraints::offer(display),
             _title_bars: titlebar::offer(display),
             _session: places::offer(display),
@@ -942,6 +946,7 @@ impl Shell {
         let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
         self.clipboard.keyboard_with(with.as_ref().and_then(Resource::client).as_ref());
         self.text_input.focus_changed(with.as_ref());
+        self.given_keys.keyboard_with(&self.seat, with.as_ref());
     }
 
     /// Whether `surface` is the picture the pointer shows.
@@ -1448,11 +1453,12 @@ impl SeatHandler for Shell {
         self.lights = Some(lights);
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Shell>, with: Option<&WlSurface>) {
+    fn focus_changed(&mut self, seat: &Seat<Shell>, with: Option<&WlSurface>) {
         // The keyboard is locked while this runs: it is not to be
         // asked who has it.
         self.clipboard.keyboard_with(with.and_then(Resource::client).as_ref());
         self.text_input.focus_changed(with);
+        self.given_keys.keyboard_with(seat, with);
     }
 }
 

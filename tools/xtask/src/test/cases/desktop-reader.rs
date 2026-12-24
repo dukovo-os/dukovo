@@ -73,7 +73,7 @@ pub const CASE: Case = Case {
 };
 
 /// What readerd's log starts each thing it says with.
-const SAYS: &str = "readerd: says: ";
+pub(super) const SAYS: &str = "readerd: says: ";
 
 /// The test window's program, and what its protected field holds
 /// (`window-test`'s `SECRET`).

@@ -179,8 +179,19 @@ impl Client {
     }
 
     /// desktopd's manager, once it is bound.
-    fn desk(&self) -> Outcome<&Shell> {
+    pub(crate) fn desk(&self) -> Outcome<&Shell> {
         self.desk.desk.as_deref().ok_or_else(|| "the desktop's manager is not bound".into())
+    }
+
+    /// What the window server told desktopd of the session and of what it
+    /// asked for, since this was last asked.
+    ///
+    /// # Errors
+    ///
+    /// When the program is no desktopd, or the window server is gone.
+    pub fn desktop_told(&mut self) -> Outcome<Vec<ShellTold>> {
+        self.caught_up()?;
+        Ok(self.desk()?.told())
     }
 
     /// The object of the screen at place `screen`.
@@ -275,6 +286,17 @@ impl Client {
         dismiss: bool,
     ) -> Outcome {
         Ok(self.panel_object(number)?.behave(keyboard, backdrop, dismiss)?)
+    }
+
+    /// Says from the next commit of the panel `number` how much of the
+    /// blur there is behind it, in thousandths, and whether it slides away
+    /// while nobody needs it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::lay_panel`].
+    pub fn panel_manner(&mut self, number: usize, blur: u32, hides: bool) -> Outcome {
+        Ok(self.panel_object(number)?.manner(blur, hides)?)
     }
 
     /// Commits the panel `number` with nothing drawn.

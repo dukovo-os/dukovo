@@ -53,7 +53,7 @@ mod guard_popup_tests;
 mod guard_tests;
 mod input;
 mod inspecting;
-mod keys;
+pub(crate) mod keys;
 #[cfg(test)]
 mod list_coast_tests;
 mod lists;
@@ -690,6 +690,7 @@ impl WindowHost {
         }
         self.describe(app);
         self.tell_text_input(app);
+        self.tell_held_keys(app);
         self.tell_spots(app);
         #[cfg(any(test, feature = "shell"))]
         self.tell_pictures(app);
@@ -742,6 +743,10 @@ impl WindowHost {
         match event {
             Event::Configure { size, state, scale, serial, .. } => {
                 self.configured(app, size, state, scale, serial);
+            }
+            Event::Room { size, .. } => {
+                self.sizes.room = Some(size);
+                self.take_first_size(app);
             }
             // A panel's screen is gone, whatever its Close command does.
             Event::Close(_) if self.panel.is_some() => self.close(app),
@@ -810,6 +815,7 @@ impl WindowHost {
             | Event::Power { .. }
             | Event::Sleep
             | Event::Wake
+            | Event::ScreensChanged
             | Event::Shell(_) => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.

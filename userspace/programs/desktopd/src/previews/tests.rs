@@ -7,12 +7,12 @@ use dukui::layout::Size;
 use dukui::shell::{ScreenId, ShellRequest};
 
 use super::*;
-use crate::taskbar::{Key, Who};
+use crate::taskbar::{Key, Which, Who};
 
 const SCREEN: ScreenId = ScreenId(1);
 
-fn key(app: &str) -> Key {
-    Key { who: Who::Launcher(app.into()), elevated: false }
+fn key(app: &str) -> Which {
+    Key { who: Who::Launcher(app.into()), elevated: false }.into()
 }
 
 fn ms(start: Instant, millis: u64) -> Instant {
@@ -42,7 +42,7 @@ fn the_previews_open_after_the_pointer_rested_for_400_ms() {
     previews.tick(ms(start, 399));
     assert!(previews.open().is_none());
     previews.tick(ms(start, 400));
-    assert_eq!(previews.open().map(|open| &open.key), Some(&key("a")));
+    assert_eq!(previews.open().map(|open| &open.which), Some(&key("a")));
     assert_eq!(previews.openings(), 1);
 }
 
@@ -63,7 +63,7 @@ fn another_button_changes_open_previews_at_once() {
     let mut previews = rested(start);
     previews.leave_button(ms(start, 500));
     previews.enter_button(SCREEN, key("b"), ms(start, 550));
-    assert_eq!(previews.open().map(|open| &open.key), Some(&key("b")));
+    assert_eq!(previews.open().map(|open| &open.which), Some(&key("b")));
     previews.tick(ms(start, 2000));
     assert!(previews.open().is_some(), "the pointer is on a button");
     assert_eq!(previews.openings(), 1, "it is the same panel");
@@ -184,8 +184,8 @@ fn the_pointer_on_another_screen_s_button_opens_the_previews_there() {
 
 #[test]
 fn the_panel_is_centered_on_its_button_and_keeps_from_the_sides_of_the_screen() {
-    assert_eq!(left_of(600.0, 200.0, 1280.0), 500.0);
-    assert_eq!(left_of(30.0, 200.0, 1280.0), 8.0);
-    assert_eq!(left_of(1270.0, 200.0, 1280.0), 1072.0);
-    assert_eq!(left_of(50.0, 200.0, 100.0), 8.0);
+    assert_eq!(start_of(600.0, 200.0, 1280.0), 500.0);
+    assert_eq!(start_of(30.0, 200.0, 1280.0), 8.0);
+    assert_eq!(start_of(1270.0, 200.0, 1280.0), 1072.0);
+    assert_eq!(start_of(50.0, 200.0, 100.0), 8.0);
 }

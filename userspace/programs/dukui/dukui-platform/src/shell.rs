@@ -17,16 +17,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use window_protocols::client::{
-    Lies as PanelPlace, PictureOf, Pictured, SceneTarget, SceneTold, ShellDesktops, ShellList,
-    ShellSession, ShellWindow,
+    Lies as PanelPlace, PictureOf, Pictured, SceneTarget, SceneTold, ShellCaret, ShellCopy,
+    ShellDesktops, ShellList, ShellSession, ShellWindow,
 };
 pub use window_protocols::shell::{
-    Backdrop, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind, Keyboard as PanelKeyboard,
-    LENGTH_MOST, Layer, Layout as WindowLayout, MOVE_MOST_MS, PICTURES_MOST,
-    Phase as ShellKeyPhase, Progress, SceneKind, ScreenId, Shot, WHOLE, edge, state,
+    BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
+    Keyboard as PanelKeyboard, LENGTH_MOST, Layer, Layout as WindowLayout, MOVE_MOST_MS,
+    PICTURES_MOST, Pasted, Phase as ShellKeyPhase, Progress, SceneKind, ScreenId, Shot, WHOLE,
+    copied, edge, state,
 };
 
-use crate::{PlatformError, Scheme, Size};
+use crate::{Offer, PlatformError, Scheme, Size};
 
 /// A screen of the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +79,23 @@ pub struct Panel {
     pub lent: bool,
 }
 
+/// What a panel can change of itself while it shows, beside its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelManner {
+    /// How much of the blur there is behind a panel of glass, up to
+    /// [`BLUR_WHOLE`].
+    pub blur: u32,
+    /// Whether it slides off the edge it lies along while nobody needs it,
+    /// and comes back when the pointer rests there.
+    pub hides: bool,
+}
+
+impl Default for PanelManner {
+    fn default() -> PanelManner {
+        PanelManner { blur: BLUR_WHOLE, hides: false }
+    }
+}
+
 /// What of the person's look the pictures that the desktop makes itself
 /// follow; its panels follow the whole look as every window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,13 +123,20 @@ pub enum ShellEvent {
     /// What became of the scene of a screen. One that is told
     /// [`SceneTold::Left`] or [`SceneTold::Closed`] is over.
     Scene(ScreenId, SceneTold),
-    /// What became of a [`ShellRequest::Launch`].
+    /// What became of a [`ShellRequest::Launch`] or a [`ShellRequest::Run`].
     Launched {
         /// The request's token.
         token: u32,
         /// Why it was not started, for the person, if it was not.
         refused: Option<String>,
     },
+    /// What a program copied last, when the app starts and at each change.
+    Copy(ShellCopy),
+    /// What became of a [`ShellRequest::Paste`].
+    Pasted(Pasted),
+    /// Where the person types, before the key [`ShellKeyKind::Clipboard`]:
+    /// none when the window does not say.
+    Caret(Option<ShellCaret>),
     /// The answer to [`ShellRequest::Notifications`]: a connection to
     /// notifyd(8), or none while it does not run.
     Notifications(Option<Handed>),
@@ -249,6 +274,44 @@ pub enum ShellRequest {
         /// As whom.
         how: How,
     },
+    /// Starts a command of the person's own.
+    Run {
+        /// What [`ShellEvent::Launched`] names it by.
+        token: u32,
+        /// The command, in a memory file sealed against every change.
+        command: Arc<OwnedFd>,
+        /// The ID of the person's own launcher it is started for, or empty.
+        launcher: String,
+        /// Whether it runs in a terminal that stays once it ended.
+        terminal: bool,
+        /// As whom.
+        how: How,
+    },
+    /// Has what a program copied written into a pipe, whose end is the end
+    /// of the bytes. The program takes as long as it likes.
+    ReadCopy {
+        /// The copy, by its [`ShellCopy::number`].
+        number: u32,
+        /// What to read it as, one bit of [`copied`].
+        kind: u32,
+        /// The pipe's end to write to.
+        into: Arc<OwnedFd>,
+    },
+    /// Holds a copy, as a program does that copied something.
+    OfferCopy {
+        /// The copy.
+        offer: Arc<Offer>,
+        /// The copy whose program ended, which this is in the place of, or
+        /// none for one that the person chose.
+        instead: Option<u32>,
+    },
+    /// Holds a copy as [`ShellRequest::OfferCopy`] does for the person, and
+    /// presses Paste once in the window they work in, when the panel that
+    /// has the keyboard gave it back. [`ShellEvent::Pasted`] answers it.
+    Paste(Arc<Offer>),
+    /// Lets go of the copy that the app holds, which leaves none. One that
+    /// a program made since stays.
+    DropCopy,
     /// Has the screen reader say this, whatever has the keyboard: the
     /// reader reads the window that does, which a panel may not.
     Say(String),
@@ -291,8 +354,17 @@ impl ShellRequest {
             ShellRequest::Clear | ShellRequest::ShowDesktop(..) | ShellRequest::ShowGroup(_) => {
                 Some("only the person clears the desk, shows a group and goes to another desktop")
             }
+            // What starts quietly takes no serial: the window server opens
+            // it behind the windows.
+            ShellRequest::Launch { how: How::Quiet, .. }
+            | ShellRequest::Run { how: How::Quiet, .. } => None,
+            ShellRequest::Launch { .. } | ShellRequest::Run { .. } => {
+                Some("only the person starts apps from the desktop")
+            }
+            ShellRequest::Paste(_) | ShellRequest::OfferCopy { instead: None, .. } => {
+                Some("only the person chooses what was copied last")
+            }
             ShellRequest::OpenMenu(..) => Some("only the person opens a window's menu"),
-            ShellRequest::Launch { .. } => Some("only the person starts apps from the desktop"),
             ShellRequest::ShowClients => Some("only the person opens the list of the AI clients"),
             ShellRequest::TakePicture(_) => Some("only the person takes pictures of the screen"),
             _ => None,
@@ -403,6 +475,13 @@ mod tests {
             folder: None,
             how: How::Person,
         };
+        let run = ShellRequest::Run {
+            token: 2,
+            command: Arc::new(std::fs::File::open(sysapi::fd::NULL_DEVICE).unwrap().into()),
+            launcher: String::new(),
+            terminal: false,
+            how: How::Person,
+        };
         let theirs = [
             ShellRequest::Activate(1),
             ShellRequest::Close(1),
@@ -411,6 +490,9 @@ mod tests {
             ShellRequest::ShowGroup(1),
             ShellRequest::OpenMenu(1, ScreenId(1), (0, 0)),
             launch,
+            run,
+            ShellRequest::Paste(Arc::default()),
+            ShellRequest::OfferCopy { offer: Arc::default(), instead: None },
         ];
         for request in &theirs {
             assert!(request.check(true).is_ok(), "{request:?}");
@@ -420,6 +502,8 @@ mod tests {
             ShellRequest::Minimize(1),
             ShellRequest::Maximize(1, true),
             ShellRequest::ShowEverywhere(1, true),
+            ShellRequest::OfferCopy { offer: Arc::default(), instead: Some(1) },
+            ShellRequest::DropCopy,
             ShellRequest::Peek(1, true),
             ShellRequest::Arrange(ScreenId(1), Some(WindowLayout::Halves)),
             ShellRequest::LeaveScene(ScreenId(1), 0),

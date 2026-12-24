@@ -125,6 +125,7 @@ where
             panels,
             wallpapers,
             card: None,
+            card_elsewhere: &[],
             acting: &self.status,
             over: &overs,
             over_on: self.manager.overs_on(),

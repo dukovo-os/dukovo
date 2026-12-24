@@ -565,6 +565,9 @@ impl<P: Platform> AppHost<P> {
             Event::Shell(event) => self.shell_told(event),
             Event::Sleep => self.app.runtime.tell_of_system(SystemEvent::Sleep),
             Event::Wake => self.app.runtime.tell_of_system(SystemEvent::Wake),
+            Event::ScreensChanged => {
+                self.app.runtime.tell_of_system(SystemEvent::ScreensChanged);
+            }
             event => {
                 let Some(window) = window_of(&event) else { return };
                 if let Some(index) = self.index_showing(window) {
@@ -1009,6 +1012,7 @@ impl WindowHost {
             taskbar::said(app.platform.set_progress(self.id, self.mods.progress));
         }
         self.tell_place(app);
+        self.tell_manner(app);
         let Some(full) = full else { return };
         if first {
             // The window opened as its kind has it, a game's full screen:
@@ -1049,6 +1053,13 @@ impl WindowHost {
         {
             log::info(format_args!("the window's limits could not be told: {error}"));
         }
+        self.take_first_size(app);
+    }
+
+    /// Gives the window, which windowd has yet to size, the size that it
+    /// opens at.
+    pub(super) fn take_first_size<P: Platform>(&mut self, app: &mut Common<P>) {
+        let text_size = self.tree.env().text_size;
         if !self.configured {
             self.size = self.sizes.first(text_size, app.platform.screen());
         }
@@ -1112,6 +1123,7 @@ pub(super) fn hints_of(spec: &WindowSpec) -> Hints {
 fn window_of(event: &Event) -> Option<WindowId> {
     match event {
         Event::Configure { window, .. }
+        | Event::Room { window, .. }
         | Event::Placed { window, .. }
         | Event::Dismissed { window }
         | Event::Focus { window, .. }
@@ -1139,6 +1151,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Power { .. }
         | Event::Sleep
         | Event::Wake
+        | Event::ScreensChanged
         | Event::Shell(_) => None,
     }
 }

@@ -238,7 +238,7 @@ impl Component for Rows {
             menu::heading(Text::verbatim("Shown")),
             menu::radio_item(true, NoteCommand::Pin(true)),
             menu::radio_item(false, NoteCommand::Pin(false)),
-            menu::item(NoteCommand::Archive).shows_keys("Delete"),
+            menu::item(NoteCommand::Archive).keys("Delete"),
         ])
     }
 
@@ -1049,6 +1049,32 @@ fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
         nodes.extend(node.children);
     }
     assert_eq!(shortcuts, ["Super+E"]);
+}
+
+#[test]
+fn an_item_shows_the_keys_it_is_given_as_the_app_runs_in_place_of_its_command_s() {
+    let shown = |keys: Option<&str>| {
+        let menu = menu::Menu::<Files>::untitled(|entries| {
+            let item = menu::item(Files);
+            entries.push(match keys {
+                Some(keys) => item.keys(keys),
+                None => item,
+            });
+        });
+        let mut window = WindowTree::new(Env::for_tests());
+        window.show(&content(&menu.specs, &Link::new(), &Translations::english(), true));
+        window.layout(Size::new(300.0, 100.0));
+        let mut nodes = window.access_nodes();
+        let mut shortcuts = Vec::new();
+        while let Some(node) = nodes.pop() {
+            shortcuts.extend(node.node.shortcut().map(str::to_owned));
+            nodes.extend(node.children);
+        }
+        shortcuts
+    };
+    assert_eq!(shown(None), ["Super+E"]);
+    assert_eq!(shown(Some("Super+Shift+F9")), ["Super+Shift+F9"]);
+    assert_eq!(shown(Some("Ctrl+Alt++")), ["Control+Alt++"]);
 }
 
 #[test]

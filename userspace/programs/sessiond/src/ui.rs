@@ -221,6 +221,9 @@ pub enum Speak {
     Focus(Control),
     /// The lines under a field, which changed.
     Lines,
+    /// What was typed in the field with the focus, or taken away: a braille
+    /// display shows it, and nothing is said.
+    Typed,
 }
 
 /// Who a panel is for.
@@ -1248,6 +1251,7 @@ impl Ui {
         if self.waits() {
             return;
         }
+        self.spoken.push(Speak::Typed);
         let drives = match &self.page {
             Page::Prompt(prompt) if matches!(prompt.asked.what, What::Drive(_)) => Some(prompt.way),
             _ => None,
@@ -2211,6 +2215,20 @@ mod tests {
             ui.press(Press::Enter, 0),
             [Intent::SignIn { name: "ana".into(), password: Password::from(b"pw".to_vec()) }]
         );
+    }
+
+    #[test]
+    fn what_is_typed_is_shown_in_braille_by_its_number_of_characters() {
+        let mut ui = two();
+        ui.press(Press::Enter, 0);
+        ui.take_spoken();
+        typed(&mut ui, "pw");
+        assert_eq!(ui.take_spoken(), [Speak::Typed, Speak::Typed]);
+        let view = ui.view(0, "", "");
+        let row = session_screens::spoken::control(&view, view.focus.unwrap());
+        assert!(row.contains("2 characters") && !row.contains("pw"), "{row}");
+        ui.press(Press::Backspace, 0);
+        assert_eq!(ui.take_spoken(), [Speak::Typed]);
     }
 
     #[test]

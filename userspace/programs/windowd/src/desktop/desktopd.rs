@@ -10,12 +10,13 @@ use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
+use launchers::run::Command;
 use notifications::{ROOT, Request, SOCKET};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
-use smithay::utils::SERIAL_COUNTER;
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 use sysapi::{net, process};
 use window_protocols::shell::{Key, Phase};
@@ -52,6 +53,21 @@ where
         works_on.or_else(pointed).or_else(|| windows.space.outputs().next())
     }
 
+    /// Where the person types on the screen a key is for, if the window they
+    /// work in says so.
+    fn caret(&self) -> Option<Rectangle<i32, Logical>> {
+        let (surface, caret) = self.shell.text_input.caret()?;
+        let windows = &self.shell.windows;
+        // A popup's place would be its own, and nobody types long in one.
+        let framed = windows.framed(windows.of_surface(surface)?)?;
+        let screen = windows.space.output_geometry(self.key_screen()?)?;
+        let at = framed.surface_at() + caret.loc - screen.loc;
+        // A program may say anything: what is off the window's own frame is
+        // no place to open beside.
+        let shown = Rectangle::new(framed.frame().loc - screen.loc, framed.frame().size);
+        shown.contains(at).then_some(Rectangle::new(at, caret.size))
+    }
+
     /// desktopd's object of the screen a key pressed at `now_ns` is for, if
     /// desktopd takes its keys then.
     pub(super) fn desktop_takes_keys(&self, now_ns: u64) -> Option<ObjectId> {
@@ -83,6 +99,9 @@ where
         self.manager.put_away_offer(&mut self.shell);
         let serial = SERIAL_COUNTER.next_serial().into();
         self.shell.clipboard.inputs.sent(&program, serial, true, monotonic_ns());
+        if key == Key::Clipboard {
+            self.shell.desktopd.caret_is(self.caret());
+        }
         self.shell.desktopd.send_key((key, Phase::Pressed, number), (serial, output), own, now_ns);
         self.shell.hold_keys(now_ns);
     }
@@ -103,7 +122,7 @@ where
         let does = own.is_some();
         // A screen that was locked or left meanwhile shows no list.
         match own.filter(|_| !self.locked && self.screens.front()) {
-            Some(Own::Ask(ask)) => self.ask(ask, self.shell.pointer_at()),
+            Some(Own::Ask(ask)) => self.ask(ask, self.shell.pointer_at(), None),
             Some(Own::Show(window)) => self.show_switched(&window),
             None => {}
         }
@@ -192,7 +211,8 @@ where
     /// windows `changed` or not, how they are.
     pub(super) fn tell_desktop(&mut self, changed: bool) {
         let (locked, front) = (self.locked, self.screens.front());
-        self.shell.desktopd.session_is(locked, front);
+        self.shell.desktopd.session_is(locked, front, self.shell.sessions.leaves());
+        self.shell.tell_copy();
         windows::settle(&mut self.shell, changed);
     }
 
@@ -255,14 +275,37 @@ where
 
     /// Tells the person at `now_ns` that desktopd ended again and again.
     pub fn desktopd_stopped(&mut self, now_ns: u64) {
-        let body = "Ctrl+Alt+T opens a terminal; signing out starts it again.";
-        self.notified(now_ns, own_notice("The desktop stopped.", body));
+        let body = match self.shell.shortcuts.own.words("terminal", "Ctrl+Alt+T") {
+            Some(keys) => format!("{keys} opens a terminal; signing out starts it again."),
+            None => "Signing out starts it again.".to_owned(),
+        };
+        self.notified(now_ns, own_notice("The desktop stopped.", &body));
+    }
+
+    /// The folder of the person's own launchers is `folder` rather than the
+    /// one below the home folder.
+    #[cfg(test)]
+    pub(crate) fn set_own_launchers(&mut self, folder: std::path::PathBuf) {
+        self.shell.desktopd.own_launchers = Some(folder);
     }
 
     /// The system's own launchers are `system`.
     pub fn set_system_launchers(&mut self, system: Vec<launchers::System>) {
         self.shell.desktopd.owners.launchers.set_system(system);
         self.shell.desktopd.windows.owners_changed();
+    }
+
+    /// The process `process` was started for `launcher` while another window
+    /// server was in this one's place, as sessiond says.
+    pub fn was_started_for(&mut self, process: u64, launcher: &str) {
+        self.shell.desktopd.owners.started.add(process, launcher, None);
+        self.shell.desktopd.windows.owners_changed();
+    }
+
+    /// sessiond said that of each program that runs. A desktopd that was
+    /// started before, as the answer came late, is told of its windows anew.
+    pub fn launchers_said(&mut self) {
+        self.settle();
     }
 
     /// The bundles' launchers are `bundles`, as bundled(8) lists them for
@@ -288,9 +331,21 @@ where
     /// asked.
     pub fn launch_by_sessiond(&mut self) {
         for start in self.take_launches() {
-            let serial = self.shell.sessions.launch(&start);
+            let serial = match start.command.as_ref().map(Command::seal) {
+                None => self.shell.sessions.launch(&start),
+                Some(Ok(file)) => self.shell.sessions.run(&start, file),
+                Some(Err(_)) => {
+                    self.launched(start.token, Err("There is no memory to start it with."));
+                    continue;
+                }
+            };
             self.shell.desktopd.launches.sessiond_has(start.token, serial);
         }
+    }
+
+    /// The file that goes with the `run` line to sessiond numbered `serial`.
+    pub fn take_command(&mut self, serial: u32) -> Option<OwnedFd> {
+        self.shell.sessions.take_command(serial)
     }
 
     /// sessiond answered what windowd numbered `serial`. Returns whether

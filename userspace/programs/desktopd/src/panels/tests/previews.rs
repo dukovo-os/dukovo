@@ -343,7 +343,7 @@ fn previews_follow_the_pointer_to_another_screen_s_taskbar() {
     stage.app.settle();
     let rest = |stage: &mut Stage, screen: u32| {
         let key = Key { who: Who::Launcher("web".into()), elevated: false };
-        let rest = PreviewCommand::Rest(ScreenId(screen), key);
+        let rest = PreviewCommand::Rest(ScreenId(screen), key.into());
         stage.app.run(DeskCommand::Preview(rest));
         wait(stage, 400);
     };

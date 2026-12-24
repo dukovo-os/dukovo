@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The banners: one panel in the bottom corner by the notification area,
-//! there only while a banner shows, the newest nearest the corner. It never
+//! The banners: one panel in the corner by the notification area, there
+//! only while a banner shows, the newest nearest the corner. It never
 //! takes the keyboard by itself.
 
 use std::collections::HashMap;
 
 use dukui::Weight;
 use dukui::prelude::*;
-use dukui::shell::{Panel, PanelPlace, ScreenId, edge};
+use dukui::shell::{Panel, PanelPlace, ScreenId};
+use settings_file::desktop::Edge;
 
 use super::center::notes::{self, NoteCommand, card};
-use super::{ABOVE, BAR, EDGE, lists, over, own_picture, points};
+use super::lay::{self, Over, ROOM};
+use super::{EDGE, lists, over, own_picture, points};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Watch, aside, ground, held, plate, small_cross};
 use crate::notes::{Notes, NotesCommand};
@@ -22,23 +24,11 @@ use crate::quick::Quick;
 /// How wide a banner is.
 const WIDE: f64 = 300.0;
 
-/// Whether the person's language is written from the right, which puts the
-/// notification area at the left.
-pub(super) fn from_the_right() -> bool {
-    let locale = system::locale().to_string();
-    let language = locale.split(['-', '_']).next().unwrap_or_default();
-    ["ar", "dv", "fa", "he", "ps", "sd", "ug", "ur", "yi"].contains(&language)
-}
-
-/// The place of a panel `width` wide in the corner by the notification area,
-/// `gap` above the taskbar.
-pub(super) fn corner(width: u32, height: u32, gap: i32) -> PanelPlace {
-    let (side, margin) = if from_the_right() {
-        (edge::LEFT, [0, 0, gap, gap])
-    } else {
-        (edge::RIGHT, [0, gap, gap, 0])
-    };
-    PanelPlace { size: (width, height), edges: side | edge::BOTTOM, margin, reserve: 0 }
+/// Where they lie on `screen`: in the corner by the notification area, as
+/// high as they are.
+fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
+    let room = EDGE as u32;
+    lay::place_off(desk, screen, Over::Area, (points(WIDE), 0), (room, room))
 }
 
 /// The banners while they show.
@@ -59,7 +49,7 @@ pub(super) fn open<T: Component>(
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) -> WindowId {
-    let place = corner(points(WIDE), 0, EDGE as i32);
+    let place = place(&desk.get(), screen);
     let panel = Panel { lent: true, ..over(screen, "banners", place) };
     let banners = Banners {
         notes: notes.clone(),
@@ -139,9 +129,10 @@ impl Component for Banners {
     fn view(&self) -> Element<NoteCommand> {
         let desk = self.desk.get();
         let notes = self.notes.get();
-        let high = desk.screen(self.screen).map_or(600, |screen| screen.size.height);
-        let mut place = corner(points(WIDE), 0, EDGE as i32);
-        let mut room = (f64::from(high) - BAR) / system::accessibility().text_size();
+        let (_, high) = lay::beside_bar(&desk, self.screen).size();
+        let from_top = desk.settings().taskbar.edge == Edge::Top;
+        let mut place = place(&desk, self.screen);
+        let mut room = f64::from(high) / system::accessibility().text_size();
         // The list of the volumes has the corner, and they are over it if
         // one has room there.
         let list = {
@@ -150,12 +141,11 @@ impl Component for Banners {
         };
         let newest = notes.banners().first().map_or(0.0, |banner| height(&notes, banner.id));
         if let Some(list) = list.filter(|list| list + newest + EDGE <= room) {
-            place.margin[2] += ABOVE + points(list) as i32;
+            place.margin[if from_top { 0 } else { 2 }] += (ROOM + points(list)) as i32;
             room -= list;
         }
         let fit = that_fit(&notes, room);
-        // The newest is the last, which lies nearest the corner.
-        let banners = notes.banners().iter().take(fit).rev().filter_map(|banner| {
+        let banners = notes.banners().iter().take(fit).filter_map(|banner| {
             let id = banner.id;
             let inside = if id == 0 {
                 quiet_over(&desk, notes.missed())
@@ -180,7 +170,12 @@ impl Component for Banners {
             };
             Some(held(watch, framed(inside)).width(Length::Fill).key(id))
         });
-        dukui::col(banners.collect::<Vec<_>>()).spacing(EDGE).width(Length::Fill).panel_place(place)
+        let mut banners: Vec<_> = banners.collect();
+        // The newest lies nearest the corner.
+        if !from_top {
+            banners.reverse();
+        }
+        dukui::col(banners).spacing(EDGE).width(Length::Fill).panel_place(place)
     }
 
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Banners>) {

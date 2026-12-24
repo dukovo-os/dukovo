@@ -25,7 +25,7 @@ use crate::look::{Face, Ground, Stroke, Way, arrow, aside, dot, ground, name, pl
 use crate::menus;
 use crate::notes::Notes;
 use crate::pictures::Own;
-use crate::quick::{Asker, List, Quick, QuickCommand, Sign, Switch, Tile, Warmth, mode_name};
+use crate::quick::{Asker, List, Quick, QuickCommand, Switch, Tile, Warmth, mode_name};
 
 /// The room between two tiles, and how many stand beside each other.
 const GAP: f64 = 6.0;
@@ -652,14 +652,6 @@ fn list_of(quick: &Quick, desk: &Desk, notes: &Notes, list: List) -> Element<Not
         List::Power => (t!("power-mode"), power(quick)),
         List::Network => (t!("network"), network(quick, desk)),
         List::Tiles => (t!("tiles-title"), chooser(quick, desk)),
-        List::Signs => {
-            let rows = Sign::ALL.map(|sign| {
-                let show = move |on| quick_of(QuickCommand::ShowSign(sign, on));
-                toggle(!quick.hides(sign), show).into_element().width(Length::Fill)
-            });
-            let rows = rows.into_iter().chain(said(quick, Asker::Settings));
-            (t!("signs-title"), rows.collect())
-        }
     };
     let side = Length::Fixed(24.0);
     let back = plate(Face::Item, t!("back"), unfold(None))

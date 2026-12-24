@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What belongs to the computer and not to the person: where the programs
+//! that say and set it are, and how one is run, as the person or through
+//! elevate(8) as an administrator, whom the system asks for their password
+//! at its own prompt.
+//!
+//! Both calls wait for the program and are not for the thread that draws.
+//! A program's words are passed as a list, never through a shell. When a
+//! change does not take, the page says the program's own last line.
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use dukui::{Text, t};
+use settings_file::desktop::AreaIcon;
+
+/// The most bytes of a program's answer that are read: the settings and the
+/// clock's state are a few hundred.
+const HEARD_MOST: u64 = 64 * 1024;
+
+/// The most characters of why something was not done, as shown.
+const WHY_MOST: usize = 300;
+
+/// What elevate(8) ends with when the person closes its prompt.
+const CLOSED: &str = "no password was typed";
+
+/// The most network cards, sound outputs and power supplies that are looked
+/// through: more than any machine has.
+const DEVICES_MOST: usize = 64;
+
+/// The most bytes of a file of a network card that are read: each is a word
+/// or a number.
+const WORD_MOST: u64 = 256;
+
+/// Where the programs and the kernel's files of the computer are.
+#[derive(Clone, Debug)]
+pub struct Computer {
+    /// elevate(8).
+    pub elevate: PathBuf,
+    /// session(1).
+    pub session: PathBuf,
+    /// timedatectl(1).
+    pub timedatectl: PathBuf,
+    /// hardware(8).
+    pub hardware: PathBuf,
+    /// brightness(1).
+    pub brightness: PathBuf,
+    /// The kernel's folder of the backlights.
+    pub backlight: PathBuf,
+    /// The kernel's folder of the power supplies.
+    pub power_supply: PathBuf,
+    /// The kernel's list of the input devices.
+    pub inputs: PathBuf,
+    /// The kernel's folder of the network cards.
+    pub cards: PathBuf,
+    /// The folder of the sound outputs.
+    pub outputs: PathBuf,
+    /// The time zone database.
+    pub zoneinfo: PathBuf,
+    /// The link to the computer's time zone.
+    pub localtime: PathBuf,
+    /// The screen reader's reader.toml(5).
+    pub reader_settings: PathBuf,
+    /// The system's pictures for the wallpaper.
+    pub wallpapers: PathBuf,
+}
+
+impl Computer {
+    /// Those of the system.
+    #[must_use]
+    pub fn of_the_system() -> Computer {
+        Computer {
+            elevate: "/system/commands/elevate".into(),
+            session: "/system/commands/session".into(),
+            timedatectl: "/system/commands/timedatectl".into(),
+            hardware: "/system/commands/hardware".into(),
+            brightness: "/system/commands/brightness".into(),
+            backlight: "/kernel/class/backlight".into(),
+            power_supply: "/kernel/class/power_supply".into(),
+            inputs: "/kernel/class/input/state".into(),
+            cards: "/kernel/class/net".into(),
+            outputs: "/devices/audio".into(),
+            zoneinfo: "/system/resources/zoneinfo".into(),
+            localtime: "/system/settings/localtime".into(),
+            reader_settings: "/system/state/reader/reader.toml".into(),
+            wallpapers: "/system/resources/wallpapers".into(),
+        }
+    }
+
+    /// Ones that all lie below `folder`, for a test.
+    #[must_use]
+    pub fn below(folder: &Path) -> Computer {
+        let at = |name: &str| folder.join("machine").join(name);
+        Computer {
+            elevate: at("elevate"),
+            session: at("session"),
+            timedatectl: at("timedatectl"),
+            hardware: at("hardware"),
+            brightness: at("brightness"),
+            backlight: at("backlight"),
+            power_supply: at("power_supply"),
+            inputs: at("inputs"),
+            cards: at("cards"),
+            outputs: at("outputs"),
+            zoneinfo: at("zoneinfo"),
+            localtime: at("localtime"),
+            reader_settings: at("reader.toml"),
+            wallpapers: at("wallpapers"),
+        }
+    }
+}
+
+impl Computer {
+    /// The icons that the notification area has on this machine, in the
+    /// order it shows them: those of what desktopd(8) finds in these files.
+    #[must_use]
+    pub fn area_icons(&self) -> Vec<AreaIcon> {
+        let there = |icon: &AreaIcon| match icon {
+            AreaIcon::Network => has_cable_card(&self.cards),
+            AreaIcon::Volume => has_output(&self.outputs),
+            AreaIcon::Battery => has_battery(&self.power_supply),
+        };
+        AreaIcon::WORDS.iter().map(|(_, icon)| *icon).filter(there).collect()
+    }
+}
+
+/// Whether one of the network cards in `folder` takes a cable.
+fn has_cable_card(folder: &Path) -> bool {
+    let cable = |card: &Path| {
+        let says = |name: &str| {
+            let mut said = String::new();
+            let file = std::fs::File::open(card.join(name));
+            let read = file.and_then(|file| file.take(WORD_MOST).read_to_string(&mut said));
+            read.map_or_else(|_| String::new(), |_| said.trim().to_owned())
+        };
+        // 772 is the loopback, and a tunnel is no cable.
+        says("type") != "772"
+            && !says("link").starts_with("tunnel")
+            && says("ifindex").parse::<u32>().is_ok()
+    };
+    let cards = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    cards.take(DEVICES_MOST).any(|card| cable(&card.path()))
+}
+
+/// Whether the machine may have a sound output. `default` leads to one of
+/// the others, and a folder that cannot be listed says nothing.
+fn has_output(folder: &Path) -> bool {
+    let Ok(outputs) = std::fs::read_dir(folder) else { return true };
+    outputs.take(DEVICES_MOST).flatten().any(|output| output.file_name() != "default")
+}
+
+/// Whether one of the supplies in `folder` is a battery that is there.
+pub fn has_battery(folder: &Path) -> bool {
+    let is = |supply: &Path| {
+        let says = |name: &str| std::fs::read_to_string(supply.join(name)).unwrap_or_default();
+        says("type").trim() == "Battery" && says("present").trim() != "0"
+    };
+    let supplies = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    supplies.take(DEVICES_MOST).any(|supply| is(&supply.path()))
+}
+
+/// What came of a change that asked an administrator.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// It was made.
+    Done,
+    /// The person closed the prompt, so nothing is said of it.
+    Canceled,
+    /// It was not made, and why.
+    Failed(Text),
+}
+
+/// Why `said`, a program's standard error, says that it failed: its last
+/// line, cut and without control characters.
+fn why(said: &[u8]) -> Option<String> {
+    let said = String::from_utf8_lossy(said);
+    let line = said.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    Some(line.chars().filter(|letter| !letter.is_control()).take(WHY_MOST).collect())
+}
+
+/// Reads `from` as far as [`HEARD_MOST`] and passes the rest over, so that
+/// the program never waits for a full pipe.
+fn heard(mut from: impl Read) -> io::Result<Vec<u8>> {
+    let mut heard = Vec::new();
+    from.by_ref().take(HEARD_MOST).read_to_end(&mut heard)?;
+    io::copy(&mut from, &mut io::sink())?;
+    Ok(heard)
+}
+
+fn started(program: &Path, words: &[String], answers: bool) -> io::Result<Child> {
+    let pipe_or_null = |piped: bool| if piped { Stdio::piped() } else { Stdio::null() };
+    Command::new(program)
+        .args(words)
+        .stdin(Stdio::null())
+        .stdout(pipe_or_null(answers))
+        .stderr(pipe_or_null(!answers))
+        .spawn()
+}
+
+/// What `program` prints when it is run with `words` as the person.
+///
+/// # Errors
+///
+/// Why it did not answer.
+pub fn ask(program: &Path, words: &[&str]) -> Result<String, Text> {
+    let words: Vec<String> = words.iter().map(|&word| word.to_owned()).collect();
+    let failed = |why: io::Error| t!("computer-silent", why = why.to_string());
+    let mut child = started(program, &words, true).map_err(failed)?;
+    let said = child.stdout.take().map_or(Ok(Vec::new()), heard).map_err(failed)?;
+    if !child.wait().map_err(failed)?.success() {
+        let name = program.file_name().map(|name| name.to_string_lossy().into_owned());
+        return Err(t!("computer-failed", program = name.unwrap_or_default()));
+    }
+    Ok(String::from_utf8_lossy(&said).into_owned())
+}
+
+/// Runs the system's command `words` as an administrator, through
+/// `elevate`. The command is named by its name alone, which elevate looks
+/// up among the system's.
+#[must_use]
+pub fn as_administrator(elevate: &Path, words: &[String]) -> Outcome {
+    let failed = |why: io::Error| Outcome::Failed(t!("computer-silent", why = why.to_string()));
+    let mut child = match started(elevate, words, false) {
+        Ok(child) => child,
+        Err(err) => return failed(err),
+    };
+    let said = match child.stderr.take().map_or(Ok(Vec::new()), heard) {
+        Ok(said) => said,
+        Err(err) => return failed(err),
+    };
+    match child.wait() {
+        Ok(status) if status.success() => Outcome::Done,
+        Ok(_) => match why(&said) {
+            Some(line) if line.ends_with(CLOSED) => Outcome::Canceled,
+            Some(line) => Outcome::Failed(Text::data(&line)),
+            None => Outcome::Failed(t!("computer-refused")),
+        },
+        Err(err) => failed(err),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// Writes the program `body`, a shell script, at `path`. A shell does
+    /// so, as a file that this process has open while another thread starts
+    /// a program does not run (ETXTBSY).
+    pub(crate) fn program(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let script = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#;
+        let written = Command::new("sh").args(["-c", script, "sh"]).arg(path).arg(body).status();
+        assert!(written.unwrap().success());
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("computer-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_closed_prompt_says_nothing_and_a_failure_says_the_last_line() {
+        let folder = folder("outcomes");
+        let elevate = folder.join("elevate");
+        let asked = |body: &str| {
+            program(&elevate, body);
+            as_administrator(&elevate, &["session".into()])
+        };
+        assert_eq!(asked("exit 0"), Outcome::Done);
+        assert_eq!(asked("echo 'elevate: no password was typed' >&2; exit 1"), Outcome::Canceled);
+        assert_eq!(
+            asked("echo first >&2; echo 'it is so' >&2; exit 1"),
+            Outcome::Failed(Text::data("it is so"))
+        );
+        assert!(matches!(asked("exit 1"), Outcome::Failed(_)));
+        let none = as_administrator(&folder.join("none"), &[]);
+        assert!(matches!(none, Outcome::Failed(_)));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_words_reach_the_program_as_they_are_and_no_shell_reads_them() {
+        let folder = folder("words");
+        let echo = folder.join("echo");
+        program(&echo, "for word; do echo \"$word\"; done");
+        assert_eq!(ask(&echo, &["a b", "$(id)", ";x"]).unwrap(), "a b\n$(id)\n;x\n");
+        program(&echo, "exit 3");
+        assert!(ask(&echo, &[]).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

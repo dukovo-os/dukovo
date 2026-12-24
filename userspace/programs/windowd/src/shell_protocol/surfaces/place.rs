@@ -5,7 +5,7 @@
 //! gave it, and what it reserves.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
-use window_protocols::shell::{Backdrop, Keyboard, LENGTH_MOST, edge};
+use window_protocols::shell::{BLUR_WHOLE, Backdrop, Keyboard, LENGTH_MOST, edge};
 
 use crate::windows::work::{self, Reserved};
 
@@ -77,6 +77,10 @@ pub struct Wanted {
     pub backdrop: Backdrop,
     /// Whether it is told that the person is done with it.
     pub dismiss: bool,
+    /// How much of the blur there is behind it, up to [`BLUR_WHOLE`].
+    pub blur: u32,
+    /// Whether it slides away while nobody needs it.
+    pub hides: bool,
 }
 
 impl Default for Wanted {
@@ -89,6 +93,8 @@ impl Default for Wanted {
             keyboard: Keyboard::None,
             backdrop: Backdrop::None,
             dismiss: false,
+            blur: BLUR_WHOLE,
+            hides: false,
         }
     }
 }
@@ -161,11 +167,16 @@ impl Wanted {
             ))
     }
 
+    /// The one edge the panel lies along, if it does.
+    pub fn lies_along(&self) -> Option<Edge> {
+        self.edges.along()
+    }
+
     /// The edge the panel reserves rows or columns at, and how many, if
-    /// it reserves any.
+    /// it reserves any: one that slides away does not.
     pub fn reserves(&self) -> Option<(Edge, i32)> {
         let length = i32::try_from(self.reserve).unwrap_or(i32::MAX);
-        self.edges.along().filter(|_| length > 0).map(|edge| (edge, length))
+        self.lies_along().filter(|_| length > 0 && !self.hides).map(|edge| (edge, length))
     }
 }
 
@@ -266,6 +277,8 @@ mod tests {
             assert_eq!(reserves(none), None, "{none}");
         }
         assert_eq!(wanted((10, 10), edge::TOP, [0; 4]).reserves(), None);
+        let hides = Wanted { reserve: 40, hides: true, ..wanted((10, 10), edge::TOP, [0; 4]) };
+        assert_eq!((hides.reserves(), hides.lies_along()), (None, Some(Edge::Top)));
         assert_eq!(Edges::of(16), None);
     }
 

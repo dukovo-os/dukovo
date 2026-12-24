@@ -8,7 +8,10 @@ use dukui::{Text, t};
 use settings_file::desktop::{Desktop, Sort};
 use window_protocols::shell::How;
 
-use super::{Action, Entry, Icon, Line, Rules, administrator_line, joined, line, start, tasks};
+use super::{
+    Action, Entry, Icon, Line, MenuName, Rules, administrator_line, edited, joined, line, start,
+    tasks,
+};
 use crate::apps::Apps;
 use crate::preferences::Pins;
 
@@ -62,14 +65,14 @@ impl IconsAct {
         })
     }
 
-    /// The keys that ask it on the desktop.
-    pub(super) fn keys(&self) -> &'static [&'static str] {
+    /// The key that asks it on the desktop.
+    pub(super) fn key(&self) -> Option<&'static str> {
         match self {
-            IconsAct::Open(_) => &["Enter"],
-            IconsAct::Rename(_) => &["F2"],
-            IconsAct::Remove(_) => &["Delete"],
-            IconsAct::Details(_) => &["Alt+Enter"],
-            _ => &[],
+            IconsAct::Open(_) => Some("Enter"),
+            IconsAct::Rename(_) => Some("F2"),
+            IconsAct::Remove(_) => Some("Delete"),
+            IconsAct::Details(_) => Some("Alt+Enter"),
+            _ => None,
         }
     }
 }
@@ -89,12 +92,12 @@ fn of(id: &str, words: Text, act: IconsAct) -> Line {
 pub(super) fn add_line(id: &str, desktop: &Desktop) -> Option<Line> {
     let there = desktop.icons.items.iter().any(|item| item.launcher == id);
     let made = if there {
-        of("remove-from-desktop", t!("remove-from-desktop"), IconsAct::Remove(vec![id.to_owned()]))
+        of("on-desktop", t!("remove-from-desktop"), IconsAct::Remove(vec![id.to_owned()]))
     } else {
-        of("add-to-desktop", t!("add-to-desktop"), IconsAct::Add(id.to_owned()))
+        of("on-desktop", t!("add-to-desktop"), IconsAct::Add(id.to_owned()))
     };
     // The keys of the desktop are not this menu's.
-    let made = Line { keys: false, ..made };
+    let made = Line { keys: None, ..made };
     (!fixed(desktop, "items")).then_some(made)
 }
 
@@ -145,8 +148,8 @@ fn submenu(id: &str, words: Text, icon: &'static str, entries: Vec<Entry>) -> Op
         words,
         dimmed: false,
         ticked: None,
-        keys: false,
         icon: Some(Icon::Set(icon)),
+        keys: None,
         action: None,
         submenu: entries,
     })
@@ -182,7 +185,7 @@ fn view(desktop: &Desktop) -> Vec<Entry> {
 
 /// The menu of the empty desktop.
 #[must_use]
-pub fn ground(apps: &Apps, desktop: &Desktop) -> Vec<Entry> {
+pub fn ground(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let sorts = [
         ("sort-name", t!("sort-by-name"), Sort::Name),
         ("sort-kind", t!("sort-by-kind"), Sort::Kind),
@@ -199,11 +202,20 @@ pub fn ground(apps: &Apps, desktop: &Desktop) -> Vec<Entry> {
     let view = submenu("view", t!("view"), "view-grid", view(desktop));
     let sort = submenu("sort", t!("sort-by"), "view-sort", joined([sorts.collect()]));
     let new = submenu("new", t!("new-on-desktop"), "list-add", joined([new.into_iter().collect()]));
-    joined([
+    let page = |id: &str, words: Text, page: &str, icon| {
+        super::page(id, words, page, rules).map(|line| Line { icon: Some(Icon::Set(icon)), ..line })
+    };
+    let pages = [
+        page("wallpaper", t!("change-wallpaper"), "wallpaper", "image-x-generic"),
+        page("display", t!("display-settings"), "display", "computer"),
+    ];
+    let groups = vec![
         [view, sort].into_iter().flatten().collect(),
         new.into_iter().collect(),
         terminal.into_iter().collect(),
-    ])
+        pages.into_iter().flatten().collect(),
+    ];
+    edited(MenuName::Desktop, groups, desktop)
 }
 
 #[cfg(test)]

@@ -293,7 +293,7 @@ impl ClipboardData {
         let contents = self
             .parts
             .iter()
-            .map(|part| Content { mime: part.mime.clone(), bytes: part.bytes.to_vec() })
+            .map(|part| Content { mime: part.mime.clone(), bytes: Arc::clone(&part.bytes) })
             .collect();
         Offer { contents, sensitive: self.sensitive }
     }
@@ -308,7 +308,7 @@ impl ClipboardData {
                 .into_iter()
                 .find(|kind| kind.mimes().iter().any(|mime| same_mime(mime, &content.mime)));
             if let Some(kind) = kind {
-                let bytes = Arc::from(content.bytes.as_slice());
+                let bytes = Arc::clone(&content.bytes);
                 parts.push(Part { kind, mime: content.mime.clone(), bytes });
             }
         }

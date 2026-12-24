@@ -349,9 +349,8 @@ impl OverviewPanel {
                 else {
                     return;
                 };
-                let text = system::accessibility().text_size();
-                let points = |length: f64| (length * text).round() as i32;
-                let at = (points(window.center().x), points(window.center().y));
+                let middle = self.shown.on_screen(window).center();
+                let at = (middle.x.round() as i32, middle.y.round() as i32);
                 let menu = ViewCommand::Menu(id, self.screen, at);
                 cx.send(&self.desk, DeskCommand::View(menu));
             }

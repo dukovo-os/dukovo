@@ -233,8 +233,8 @@ impl WindowHost {
                         act: act.clone(),
                         label: label.clone(),
                         check: check.clone(),
-                        keys: *keys,
                         state: Some(state),
+                        keys: keys.clone(),
                     });
                 }
                 other => out.push(other.clone()),

@@ -7,11 +7,20 @@
 //!
 //! A line that cannot be done is left out: what a fixed key, an app that is
 //! not there or the person's [`Rules`] do not allow has no line. One that
-//! only waits for a window to be there is dimmed instead. Rows that open a
-//! page of Settings are left out, since there is no such window.
+//! only waits for a window to be there is dimmed instead. Lines that open a
+//! page of Settings are there where Settings is.
+//!
+//! The person takes lines out of the menus of the Super button, of an app,
+//! of the taskbar and of the empty desktop with "Edit this menu", the last
+//! line of each (`menus.hidden` of desktop.json(5)). [`MenuName`] is the one
+//! table of those menus and their lines: a word of the file that it does not
+//! have hides nothing.
 
 pub mod desktop;
 
+use std::{iter, mem};
+
+use desktop_keys::Table;
 use dukui::{Text, t};
 use notifications::{Does, Group, Notification, Show, Switch};
 use settings_file::desktop::Desktop;
@@ -23,8 +32,10 @@ pub use desktop::IconsAct;
 use crate::apps::{App, Apps};
 use crate::files::{self, ATLAS, Folders, Opens};
 use crate::pictures::Own;
-use crate::preferences::{Part, Pins};
+use crate::preferences::{Bar, Part, Pins};
 use crate::session::Ask;
+use crate::startup::APPS_MOST;
+use crate::super_menu::Place;
 use crate::taskbar::Button;
 
 /// The icon of a line for which an administrator is asked.
@@ -36,6 +47,95 @@ const TASKS_MOST: usize = 8;
 /// The ID of a system program's task that it runs as the administrator.
 const ADMINISTRATOR: &str = "administrator";
 
+/// The word in `menus.hidden` for all of an app's own tasks, which differ
+/// from app to app.
+const TASKS: &str = "tasks";
+
+/// A menu that the person can edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuName {
+    /// The menu of the Super button, and of Super+X.
+    SuperButton,
+    /// The menu of an app, wherever it stands.
+    App,
+    /// The menu of an empty part of the taskbar.
+    Taskbar,
+    /// The menu of the empty desktop.
+    Desktop,
+}
+
+impl MenuName {
+    /// Every menu that can be edited.
+    pub const ALL: [MenuName; 4] =
+        [MenuName::SuperButton, MenuName::App, MenuName::Taskbar, MenuName::Desktop];
+
+    /// The word for it in `menus.hidden`.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            MenuName::SuperButton => "super-button",
+            MenuName::App => "app",
+            MenuName::Taskbar => "taskbar",
+            MenuName::Desktop => "desktop",
+        }
+    }
+
+    /// The words in `menus.hidden` for every line of it that can be taken
+    /// out.
+    #[must_use]
+    pub fn lines(self) -> &'static [&'static str] {
+        match self {
+            MenuName::SuperButton => &[
+                "apps",
+                "power-options",
+                "logs",
+                "network",
+                "disks",
+                "terminal",
+                "terminal-administrator",
+                "settings",
+                "super-menu-settings",
+                "search",
+                "run",
+                "leave",
+                "desktop",
+            ],
+            MenuName::App => &[
+                "open",
+                "run-as-administrator",
+                TASKS,
+                "pin-menu",
+                "pin-taskbar",
+                "on-desktop",
+                "start-at-sign-in",
+                "details",
+                "uninstall",
+                "change",
+                "remove",
+                "close",
+            ],
+            MenuName::Taskbar => {
+                &["every-window", "desktop", "arrange", "locked", "hide", "icons", "settings"]
+            }
+            MenuName::Desktop => &["view", "sort", "new", "terminal", "wallpaper", "display"],
+        }
+    }
+}
+
+/// A line of a menu as "Edit this menu" lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditLine {
+    /// Its word in `menus.hidden`.
+    pub word: String,
+    /// What it is called.
+    pub words: Text,
+}
+
+/// The word in `menus.hidden` for `line`.
+fn word_of(line: &Line) -> &str {
+    if line.id.starts_with("task:") { TASKS } else { &line.id }
+}
+
 /// What the person's account may do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rules {
@@ -44,6 +144,8 @@ pub struct Rules {
     pub administrator: bool,
     /// Whether they may remove apps, which a guest may not.
     pub uninstall: bool,
+    /// Whether there is a Settings program to open a page of.
+    pub settings: bool,
 }
 
 /// What is done with the desktops of a screen, each named by its place in
@@ -73,7 +175,7 @@ pub enum RowAct {
 }
 
 /// What a line asks to be done.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// Start an app, or one of its tasks.
     Start {
@@ -92,6 +194,14 @@ pub enum Action {
     Details(String),
     /// Ask whether to remove an app.
     Uninstall(String),
+    /// Remove a launcher of the person's own.
+    Remove(String),
+    /// Have an app start at a sign-in, or no longer.
+    Startup(String, bool),
+    /// Open the Run box.
+    Run,
+    /// Open this page of Settings.
+    Settings(String),
     /// Show this window.
     Raise(u64),
     /// Close these windows.
@@ -102,6 +212,14 @@ pub enum Action {
     ClearRecent,
     /// Show or hide a part of the Super menu.
     Show(Part, bool),
+    /// Take this place out of the Super menu.
+    RemovePlace(String),
+    /// Edit this menu, which has these lines when none is taken out.
+    Edit(MenuName, Vec<EditLine>),
+    /// Change the taskbar.
+    Bar(Bar),
+    /// Copy the date and the time.
+    CopyTime,
     /// Open the Super menu at "All apps".
     AllApps,
     /// Open the Super menu to search.
@@ -168,15 +286,21 @@ impl Action {
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
             Action::Uninstall(_) => "edit-delete",
-            Action::Forget(_) | Action::Notes(NoteAsk::Remove(_)) => "list-remove",
-            Action::AllApps => "view-grid",
+            Action::Forget(_)
+            | Action::Remove(_)
+            | Action::RemovePlace(_)
+            | Action::Notes(NoteAsk::Remove(_))
+            | Action::Row(_, RowAct::Close(_) | RowAct::CloseShown(_)) => "list-remove",
+            Action::Edit(..) | Action::Row(_, RowAct::Name(_) | RowAct::NameShown(_)) => {
+                "edit-rename"
+            }
+            Action::Settings(_) => "preferences-system",
+            Action::AllApps | Action::EveryWindow => "view-grid",
             Action::Search => "edit-find",
             Action::Desktop => "user-desktop",
-            Action::EveryWindow => "view-grid",
+            Action::CopyTime => "edit-copy",
             Action::Arrange(_, None) => "edit-undo",
             Action::Row(_, RowAct::Go(_)) => "folder-open",
-            Action::Row(_, RowAct::Name(_) | RowAct::NameShown(_)) => "edit-rename",
-            Action::Row(_, RowAct::Close(_) | RowAct::CloseShown(_)) => "list-remove",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
             // A task has its app's icon.
@@ -186,7 +310,10 @@ impl Action {
             Action::Raise(_)
             | Action::Close(_)
             | Action::ClearRecent
+            | Action::Run
+            | Action::Startup(..)
             | Action::Show(..)
+            | Action::Bar(_)
             | Action::Arrange(..)
             | Action::Row(..)
             | Action::Session(_)
@@ -194,26 +321,34 @@ impl Action {
         }))
     }
 
-    /// The keys that ask it from anywhere, which the window server takes.
+    /// Open Settings, on the page used last.
     #[must_use]
-    pub fn keys(&self) -> &'static [&'static str] {
+    pub fn settings() -> Action {
+        Action::Start { app: SETTINGS.into(), task: None, how: How::Person }
+    }
+
+    /// The row of the desktop's keys that asks it from anywhere.
+    fn row(&self) -> Option<&'static str> {
         match self {
-            Action::Search => &["Super+S"],
-            Action::Desktop => &["Super+D"],
-            Action::EveryWindow => &["Super+W"],
-            Action::Row(_, RowAct::Go(_)) => &["Enter"],
-            Action::Row(_, RowAct::Name(_)) => &["F2"],
-            Action::Row(_, RowAct::Close(_)) => &["Delete"],
-            Action::Session(Ask::Lock) => &["Super+L"],
-            Action::Icons(act) => act.keys(),
-            _ => &[],
+            Action::Search => Some("search"),
+            Action::Run => Some("run"),
+            Action::Desktop => Some("clear"),
+            Action::EveryWindow => Some("spread"),
+            Action::Row(_, RowAct::EveryDesktop) => Some("overview"),
+            Action::Session(Ask::Lock) => Some("lock"),
+            asks => (*asks == Action::settings()).then_some("settings"),
         }
     }
 
     /// The key that asks it of what the menu is of, which the panel takes.
-    #[must_use]
-    pub fn key_here(&self) -> Option<&'static str> {
-        matches!(self, Action::Notes(NoteAsk::Remove(_))).then_some("Delete")
+    fn key_here(&self) -> Option<&'static str> {
+        match self {
+            Action::Row(_, RowAct::Go(_)) => Some("Enter"),
+            Action::Row(_, RowAct::Name(_)) => Some("F2"),
+            Action::Row(_, RowAct::Close(_)) | Action::Notes(NoteAsk::Remove(_)) => Some("Delete"),
+            Action::Icons(act) => act.key(),
+            _ => None,
+        }
     }
 }
 
@@ -228,10 +363,11 @@ pub struct Line {
     pub dimmed: bool,
     /// Whether it is ticked, for a line that can be.
     pub ticked: Option<bool>,
-    /// Whether it shows the keys that ask the same.
-    pub keys: bool,
     /// Its icon: the shield where an administrator is asked.
     pub icon: Option<Icon>,
+    /// The keys that do the same: where the menu is, or from anywhere once
+    /// [`keyed`] has put them in.
+    pub keys: Option<String>,
     /// What it asks; none for one that opens a submenu.
     pub action: Option<Action>,
     /// The lines below it.
@@ -251,6 +387,15 @@ pub enum Entry {
     Separator,
 }
 
+impl Entry {
+    fn line(&self) -> Option<&Line> {
+        match self {
+            Entry::Line(line) | Entry::Choice(_, line) => Some(line),
+            Entry::Heading(_) | Entry::Separator => None,
+        }
+    }
+}
+
 impl From<Line> for Entry {
     fn from(line: Line) -> Entry {
         Entry::Line(line)
@@ -263,11 +408,44 @@ pub(crate) fn line(id: &str, words: Text, action: Action) -> Line {
         words,
         dimmed: false,
         ticked: None,
-        keys: true,
         icon: action.icon(),
+        keys: action.key_here().map(str::to_owned),
         action: Some(action),
         submenu: Vec::new(),
     }
+}
+
+/// The menu `name` of `groups`, without the lines that the person took
+/// out, and with "Edit this menu" last where the list of those is not
+/// fixed. A menu that has no line at all has none.
+fn edited<E: Into<Entry>>(name: MenuName, groups: Vec<Vec<E>>, desktop: &Desktop) -> Vec<Entry> {
+    let entries = |group: Vec<E>| group.into_iter().map(Into::into).collect();
+    let groups: Vec<Vec<Entry>> = groups.into_iter().map(entries).collect();
+    let mut all: Vec<EditLine> = Vec::new();
+    for line in groups.iter().flatten().filter_map(Entry::line) {
+        let word = word_of(line);
+        if !all.iter().any(|its| its.word == word) {
+            let words = if word == TASKS { t!("own-tasks") } else { line.words.clone() };
+            all.push(EditLine { word: word.to_owned(), words });
+        }
+    }
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let hidden = desktop.hidden_lines.get(name.word());
+    let shows = |line: &Line| {
+        let word = word_of(line);
+        !name.lines().contains(&word)
+            || hidden.is_none_or(|hidden| !hidden.iter().any(|its| its == word))
+    };
+    let edit = (!desktop.is_fixed("menus.hidden"))
+        .then(|| line("edit-menu", t!("edit-menu"), Action::Edit(name, all)));
+    let shown = groups.into_iter().map(|mut group| {
+        group.retain(|entry| entry.line().is_none_or(&shows));
+        // A heading goes with the last line below it.
+        if group.iter().any(|entry| entry.line().is_some()) { group } else { Vec::new() }
+    });
+    joined(shown.chain(iter::once(edit.map(Entry::Line).into_iter().collect())))
 }
 
 /// The groups that have an entry, with a separator between two.
@@ -282,14 +460,29 @@ fn joined<E: Into<Entry>>(groups: impl IntoIterator<Item = Vec<E>>) -> Vec<Entry
     menu
 }
 
+/// `menu` with the keys of the desktop's that do what a line does, as
+/// `table` has them.
+#[must_use]
+pub fn keyed(mut menu: Vec<Entry>, table: &Table) -> Vec<Entry> {
+    for entry in &mut menu {
+        let Entry::Line(line) = entry else { continue };
+        if let Some(row) = line.action.as_ref().and_then(Action::row) {
+            line.keys = table.shown(row);
+        }
+        line.submenu = keyed(mem::take(&mut line.submenu), table);
+    }
+    menu
+}
+
 fn start(app: &App, how: How) -> Action {
     Action::Start { app: app.launcher.id.clone(), task: None, how }
 }
 
 fn administrator_line(app: &App, rules: Rules) -> Option<Line> {
-    // Only a program of the system's runs as the administrator, and Atlas
-    // never does: it asks for each job that needs one.
-    let may = rules.administrator && app.systems && app.launcher.id != ATLAS;
+    // Only a program of the system's, or a command of the person's own, runs
+    // as the administrator. Atlas never does: it asks for each job that needs
+    // one.
+    let may = rules.administrator && app.elevates() && app.launcher.id != ATLAS;
     let action = start(app, How::Administrator);
     let mut run = line("run-as-administrator", t!("run-as-administrator"), action);
     run.icon = Some(Icon::Set(SHIELD));
@@ -339,8 +532,45 @@ fn pin_line(id: &str, pins: Pins, desktop: &Desktop) -> Option<Line> {
     (!desktop.is_fixed(key)).then_some(made)
 }
 
+/// "Start it when I sign in", ticked when it is so; none where the key is
+/// fixed, or where as many start as are started.
+fn startup_line(id: &str, desktop: &Desktop) -> Option<Line> {
+    let session = &desktop.session;
+    let on = session.starts().any(|app| app == id);
+    let there = session.startup.iter().any(|app| app == id);
+    let may = !desktop.is_fixed("session.startup") && (there || session.startup.len() < APPS_MOST);
+    let action = Action::Startup(id.to_owned(), !on);
+    let mut made = line("start-at-sign-in", t!("start-at-sign-in"), action);
+    made.ticked = Some(on);
+    may.then_some(made)
+}
+
 fn details(app: &App) -> Line {
     line("details", t!("app-details"), Action::Details(app.launcher.id.clone()))
+}
+
+/// The launcher of Settings.
+pub const SETTINGS: &str = "settings";
+
+/// The page of Settings with the launchers of the person's own.
+pub const OWN_PAGE: &str = "added-by-you";
+
+/// What stands in place of [`details`] for a launcher of the person's own,
+/// of which nothing is known but what they said: "Change...".
+fn change_line(app: &App, rules: Rules) -> Option<Line> {
+    let file = launchers::own::file_of(&app.launcher.id)?;
+    page("change", t!("change"), &format!("{OWN_PAGE}/{file}"), rules)
+}
+
+/// The lines about an app: what is known of it, and the one that removes it.
+fn about(app: &App, rules: Rules) -> Vec<Line> {
+    let lines = if app.own.is_some() {
+        let id = app.launcher.id.clone();
+        [change_line(app, rules), Some(line("remove", t!("remove"), Action::Remove(id)))]
+    } else {
+        [Some(details(app)), uninstall_line(app, rules)]
+    };
+    lines.into_iter().flatten().collect()
 }
 
 /// The "Uninstall..." line. An app that is everyone's takes an
@@ -359,17 +589,28 @@ fn uninstall_line(app: &App, rules: Rules) -> Option<Line> {
 /// The menu of an app in the Super menu, pinned or in "All apps".
 #[must_use]
 pub fn app(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+    edited(MenuName::App, app_groups(id, apps, desktop, rules), desktop)
+}
+
+/// Every line of [`app`], for what shows an app large with what can be done
+/// with it, which is no menu that the person edits.
+#[must_use]
+pub fn app_lines(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+    joined(app_groups(id, apps, desktop, rules))
+}
+
+fn app_groups(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Vec<Line>> {
     let Some(app) = apps.get(id) else { return Vec::new() };
     let open =
         [Some(line("open", t!("open"), start(app, How::Person))), administrator_line(app, rules)];
     let pins = [Pins::SuperMenu, Pins::Taskbar].map(|pins| pin_line(id, pins, desktop));
     let on_desktop = desktop::add_line(id, desktop);
-    joined([
+    vec![
         open.into_iter().flatten().collect(),
         tasks(app, rules),
-        pins.into_iter().flatten().chain(on_desktop).collect(),
-        [Some(details(app)), uninstall_line(app, rules)].into_iter().flatten().collect(),
-    ])
+        pins.into_iter().flatten().chain(on_desktop).chain(startup_line(id, desktop)).collect(),
+        about(app, rules),
+    ]
 }
 
 /// The menu of an app in "Recent".
@@ -388,11 +629,23 @@ pub fn recent(id: &str, apps: &Apps, desktop: &Desktop) -> Vec<Entry> {
     ])
 }
 
-/// The menu of a place, which the launcher `id` opens.
+/// The menu of a place of the Super menu.
 #[must_use]
-pub fn place(id: &str, apps: &Apps) -> Vec<Entry> {
-    let open = apps.get(id).map(|app| line("open", t!("open"), start(app, How::Person)));
-    joined([open.into_iter().collect()])
+pub fn place(place: Place, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+    let action = match place.launcher() {
+        Some(id) => apps.get(id).map(|app| start(app, How::Person)),
+        None => Some(Action::Run),
+    };
+    let open = action.map(|action| Line {
+        icon: Some(Icon::Set("folder-open")),
+        ..line("open", t!("open"), action)
+    });
+    let remove = Action::RemovePlace(place.word().to_owned());
+    let remove = (!desktop.is_fixed("super_menu.places"))
+        .then(|| line("remove-place", t!("remove-from-menu"), remove));
+    let choose = page("choose-places", t!("choose-places"), "super-menu", rules)
+        .map(|line| Line { icon: None, ..line });
+    joined([open, remove, choose].map(|line| line.into_iter().collect()))
 }
 
 /// The menu of the window `id` among the search's results.
@@ -402,9 +655,10 @@ pub fn window(id: u64) -> Vec<Entry> {
     joined([vec![line("show", t!("show-window"), Action::Raise(id))], vec![close]])
 }
 
-/// The menu of an empty part of the Super menu.
+/// The menu of an empty part of the Super menu, which over "All apps",
+/// where `all_apps` says it is, offers to add a program.
 #[must_use]
-pub fn empty_part(desktop: &Desktop) -> Vec<Entry> {
+pub fn empty_part(desktop: &Desktop, rules: Rules, all_apps: bool) -> Vec<Entry> {
     let menu = &desktop.super_menu;
     let parts = [
         (Part::Pinned, t!("show-pinned"), menu.show_pinned),
@@ -418,7 +672,13 @@ pub fn empty_part(desktop: &Desktop) -> Vec<Entry> {
             let id = part.key().replace('_', "-");
             Line { ticked: Some(shown), ..line(&id, words, Action::Show(part, !shown)) }
         });
-    joined([lines.collect()])
+    // Settings opens its empty row for the word "new".
+    let add = all_apps.then(|| {
+        let empty_row = format!("{OWN_PAGE}/new");
+        page("add-program", t!("add-program"), &empty_row, rules)
+    });
+    let goes: Vec<Line> = add.flatten().into_iter().chain(super_menu_settings(rules)).collect();
+    joined([lines.collect(), goes])
 }
 
 fn asks(of: &[Ask]) -> Vec<Line> {
@@ -442,12 +702,15 @@ pub fn power() -> Vec<Entry> {
 
 /// The menu of the Super button, and of Super+X.
 #[must_use]
-pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
+pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let opens = |id: &str, words: Text, icon| {
         let app = apps.get(id)?;
         Some(Line { icon: Some(Icon::Set(icon)), ..line(id, words, start(app, How::Person)) })
     };
+    let power_options = page("power-options", t!("power-options"), "power", rules)
+        .map(|line| Line { icon: Some(Icon::Set("battery")), ..line });
     let system = [
+        power_options,
         opens("logs", t!("logs"), "text-x-log"),
         opens("network", t!("network"), "network-workgroup"),
         opens("disks", t!("disks"), "drive-harddisk"),
@@ -458,26 +721,39 @@ pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
         words: t!("terminal-as-administrator"),
         ..run
     });
+    let settings = rules.settings.then(|| Line {
+        icon: Some(Icon::App(SETTINGS.into())),
+        ..line("settings", t!("settings"), Action::settings())
+    });
     let leave = Line {
         id: "leave".into(),
         words: t!("leave"),
         dimmed: false,
         ticked: None,
-        keys: false,
+        keys: None,
         icon: None,
         action: None,
         submenu: power(),
     };
-    joined([
+    let groups = vec![
         vec![line("apps", t!("all-apps"), Action::AllApps)],
         system.into_iter().flatten().collect(),
         [opens("terminal", t!("terminal"), "utilities-terminal"), elevated]
             .into_iter()
             .flatten()
             .collect(),
-        vec![line("search", t!("search"), Action::Search)],
+        [
+            settings,
+            super_menu_settings(rules).map(|line| Line { icon: None, ..line }),
+            Some(line("search", t!("search"), Action::Search)),
+            Some(line("run", t!("run-line"), Action::Run)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         vec![leave, line("desktop", t!("desktop"), Action::Desktop)],
-    ])
+    ];
+    edited(MenuName::SuperButton, groups, desktop)
 }
 
 /// The menu of an app's button on the taskbar, pinned or running. Atlas's
@@ -495,7 +771,7 @@ pub fn button(
         line("close", words, Action::Close(button.windows.clone()))
     });
     let Some(app) = button.key.launcher().and_then(|id| apps.get(id)) else {
-        return joined([close.into_iter().collect()]);
+        return edited(MenuName::App, vec![close.into_iter().collect()], desktop);
     };
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
@@ -505,19 +781,51 @@ pub fn button(
     let asks = app.systems && app.launcher.tasks.iter().any(|task| task.id == ADMINISTRATOR);
     // The app's own task says the same, where it has one.
     let run = administrator_line(app, rules).filter(|_| !button.key.elevated && !asks);
-    let mut menu = if is_atlas {
-        files::list(folders)
-    } else {
-        let tasks = tasks(app, rules);
-        let heading = (!tasks.is_empty()).then_some(Entry::Heading(t!("tasks")));
-        heading.into_iter().chain(tasks.into_iter().map(Entry::Line)).collect()
-    };
-    if !menu.is_empty() {
-        menu.push(Entry::Separator);
-    }
-    let own = [Some(more), run, pin_line(id, Pins::Taskbar, desktop), Some(details(app))];
-    menu.extend(joined([own.into_iter().flatten().collect(), close.into_iter().collect()]));
-    menu
+    let about = if app.own.is_some() { change_line(app, rules) } else { Some(details(app)) };
+    let tasks = if is_atlas { files::list(folders) } else { under_heading(tasks(app, rules)) };
+    let own = [Some(more), run, pin_line(id, Pins::Taskbar, desktop), about];
+    let own = own.into_iter().flatten().map(Entry::Line).collect();
+    edited(MenuName::App, vec![tasks, own, close.into_iter().map(Entry::Line).collect()], desktop)
+}
+
+/// `tasks` under what they are called.
+fn under_heading(tasks: Vec<Line>) -> Vec<Entry> {
+    let heading = (!tasks.is_empty()).then(|| Entry::Heading(t!("tasks")));
+    heading.into_iter().chain(tasks.into_iter().map(Entry::Line)).collect()
+}
+
+fn show_desktop() -> Line {
+    line("desktop", t!("show-desktop"), Action::Desktop)
+}
+
+/// A line that turns a setting of the taskbar over, which is `on`: `bar`
+/// with whether it is to be. None where the key is fixed.
+fn switch(words: Text, on: bool, bar: fn(bool) -> Bar, desktop: &Desktop) -> Option<Line> {
+    let bar = bar(!on);
+    let made = Line { ticked: Some(on), ..line(bar.key(), words, Action::Bar(bar)) };
+    (!desktop.is_fixed(&format!("taskbar.{}", bar.key()))).then_some(made)
+}
+
+/// The line that opens the taskbar's page of Settings.
+fn taskbar_settings(rules: Rules) -> Option<Line> {
+    page("settings", t!("taskbar-settings"), "taskbar", rules)
+}
+
+/// The line that opens the page where the icons of the notification area
+/// are chosen, which is the taskbar's.
+#[must_use]
+pub fn choose_icons(rules: Rules) -> Option<Line> {
+    page("icons", t!("choose-icons"), "taskbar", rules).map(|line| Line { icon: None, ..line })
+}
+
+/// The line that opens the Super menu's page of Settings.
+fn super_menu_settings(rules: Rules) -> Option<Line> {
+    page("super-menu-settings", t!("super-menu-settings"), "super-menu", rules)
+}
+
+/// A line that opens a page of Settings, where Settings is.
+fn page(id: &str, words: Text, page: &str, rules: Rules) -> Option<Line> {
+    rules.settings.then(|| line(id, words, Action::Settings(page.to_owned())))
 }
 
 /// What the taskbar's menu goes by.
@@ -556,21 +864,51 @@ fn layouts(desk: Desk<'_>) -> Vec<Entry> {
 
 /// The menu of an empty part of the taskbar.
 #[must_use]
-pub fn taskbar(desk: Desk<'_>) -> Vec<Entry> {
+pub fn taskbar(desk: Desk<'_>, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let arrange = Line {
         id: "arrange".into(),
         words: t!("arrange-windows"),
         dimmed: false,
         ticked: None,
-        keys: false,
         icon: Some(Icon::Own(Own::Layouts)),
+        keys: None,
         action: None,
         submenu: layouts(desk),
     };
     let arrange = (!arrange.submenu.is_empty()).then_some(arrange);
     let every = line("every-window", t!("every-window"), Action::EveryWindow);
-    let clear = line("desktop", t!("show-desktop"), Action::Desktop);
-    joined([[Some(every), Some(clear), arrange].into_iter().flatten().collect::<Vec<_>>()])
+    let bar = &desktop.taskbar;
+    let switches = [
+        switch(t!("lock-taskbar"), bar.locked, Bar::Locked, desktop),
+        switch(t!("hide-taskbar"), bar.hide, Bar::Hide, desktop),
+    ];
+    let groups = vec![
+        [Some(every), Some(show_desktop()), arrange].into_iter().flatten().collect(),
+        switches.into_iter().flatten().collect(),
+        choose_icons(rules).into_iter().chain(taskbar_settings(rules)).collect(),
+    ];
+    edited(MenuName::Taskbar, groups, desktop)
+}
+
+/// The menu of the clock, which can show the date or, on a low bar, cannot.
+#[must_use]
+pub fn clock(desktop: &Desktop, rules: Rules, has_date: bool) -> Vec<Entry> {
+    let bar = &desktop.taskbar;
+    let switches = [
+        switch(t!("show-date"), bar.date, Bar::Date, desktop).filter(|_| has_date),
+        switch(t!("show-seconds"), bar.seconds, Bar::Seconds, desktop),
+    ];
+    let copy = line("copy", t!("copy-time"), Action::CopyTime);
+    joined([
+        switches.into_iter().flatten().collect(),
+        iter::once(copy).chain(taskbar_settings(rules)).collect(),
+    ])
+}
+
+/// The menu of the strip at the taskbar's end.
+#[must_use]
+pub fn strip() -> Vec<Entry> {
+    joined([vec![show_desktop()]])
 }
 
 /// The menu of a desktop in the overview, at `place` of `count` on `screen`.

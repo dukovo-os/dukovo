@@ -78,8 +78,9 @@ pub enum For {
     /// A terminal for session `number`, as its person (Ctrl+Alt+T).
     Terminal(Number),
     /// An app or a launcher's program for session `number`, for its window
-    /// server's request of this number.
-    App(Number, u32),
+    /// server's request of this number, with the launcher's ID if it is of
+    /// one.
+    App(Number, u32, Option<String>),
     /// The end of the program that this process is of, in session `number`.
     EndProgram(Number, u64),
     /// What the service that answers AI clients needs in session `number`:

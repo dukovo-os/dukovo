@@ -47,7 +47,8 @@ any program can set to anything.
   serial 0, and is good once as well.
 - **Whose a window is comes from who started it.** The answer to a start
   names the process, and windowd keeps which launcher each process was
-  started for, as it keeps its terminals. A bundle's app is known by the
+  started for, as it keeps its terminals. sessiond keeps it too, and tells
+  a window server that is started again. A bundle's app is known by the
   socket its runner brought (ADR 1098). Only among the launchers of its own
   bundle does an app choose, by its application ID. Every other window is
   shown as a program with a plain icon, whatever it calls itself, and so is

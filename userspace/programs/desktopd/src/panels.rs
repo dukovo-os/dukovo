@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The panels: the taskbar of each screen, what opens over it, and the
-//! desktop under the windows. Each is a component that reads the one [`Desk`], and sends it what was pressed.
+//! desktop under the windows. Each is a component that reads the one
+//! [`Desk`], and sends it what was pressed.
 //!
 //! What opens another panel is [`acts::act`]'s to do, and the menus of a
 //! right press are drawn from their lines by [`lines::menu`], so that a
-//! thing has the same menu wherever it stands.
+//! thing has the same menu wherever it stands. Where one opens that belongs
+//! to the taskbar is [`lay::place`]'s to say.
 
 mod acts;
 mod banners;
 mod center;
+mod copies;
 mod desktop;
 mod dialog;
+mod edit;
+mod lay;
 mod leave;
 mod lines;
 mod lists;
@@ -20,6 +25,7 @@ mod notice;
 mod overview;
 mod previews;
 mod remove;
+mod run;
 mod spread;
 mod super_menu;
 mod switcher;
@@ -37,15 +43,8 @@ use crate::notes::Notes;
 use crate::pictures::Own;
 use crate::quick::Quick;
 
-/// How tall the taskbar is, in the points of the screen.
-const BAR: f64 = crate::taskbar::HEIGHT;
-
 /// The room between a panel's frame and what is in it.
 const EDGE: f64 = 8.0;
-
-/// The room between a panel that opens from the notification area and the
-/// taskbar, and the edge of the screen.
-const ABOVE: i32 = 2;
 
 /// The ID of the desktop as an app.
 const ID: &str = "org.dukovo.desktop";
@@ -115,12 +114,17 @@ fn portrait<C>(desk: &Desk) -> Element<C> {
 /// The icon of a plain program, in the system's set.
 const PLAIN: &str = "application-x-executable";
 
-/// The icon of the app `id`, `size` across, or the plain program's.
+/// The icon of the app `id`, `size` across, or the plain program's, which
+/// for a launcher of the person's own is the terminal's.
 fn app_icon<C>(desk: &Desk, id: Option<&str>, side: Side, size: f64) -> Element<C> {
     let square = Length::Fixed(size);
     match id.and_then(|id| desk.icons().get(id, side)) {
         Some(icon) => image::decorative(icon.image.clone()).width(square).height(square),
-        None => icon::decorative(PLAIN).width(square).height(square),
+        None => {
+            let own = id.is_some_and(|id| launchers::own::file_of(id).is_some());
+            let plain = if own { "utilities-terminal" } else { PLAIN };
+            icon::decorative(plain).width(square).height(square)
+        }
     }
 }
 

@@ -63,16 +63,15 @@ pub fn start(socket: &Path) -> io::Result<()> {
 }
 
 /// Starts `words`, a program and its arguments, as a terminal is started, in
-/// the desktop that listens at `socket`: in `folder`, if one is named, and
-/// in the person's home folder where that cannot be entered. Returns its
-/// process.
+/// the desktop that listens at `socket`, and in `folder` if one is named.
+/// Returns its process.
 ///
 /// # Errors
 ///
-/// As [`start`].
+/// As [`start`], and when the person may not enter `folder`.
 pub fn start_program<S: AsRef<OsStr>>(
     words: &[S],
-    folder: Option<&str>,
+    folder: Option<&Path>,
     socket: &Path,
 ) -> io::Result<u32> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
@@ -80,7 +79,7 @@ pub fn start_program<S: AsRef<OsStr>>(
         return Err(io::Error::new(io::ErrorKind::NotFound, "the desktop's socket has no name"));
     };
     if let Some(folder) = folder {
-        command.current_dir(entered(Path::new(folder), std::env::home_dir()));
+        command.current_dir(folder);
     }
     let mut child = command.spawn()?;
     let process = child.id();
@@ -92,8 +91,14 @@ pub fn start_program<S: AsRef<OsStr>>(
     Ok(process)
 }
 
-/// The folder a program starts in that is to start in `folder`: `home` where
-/// the person may not enter it, and the root where they have none.
+/// `folder` for a program to start in, or the person's home where they may
+/// not enter it.
+pub fn folder_or_home(folder: &Path) -> PathBuf {
+    entered(folder, std::env::home_dir())
+}
+
+/// `folder`, or `home` where the person may not enter it, and the root where
+/// they have none.
 fn entered(folder: &Path, home: Option<PathBuf>) -> PathBuf {
     let enters = |folder: &Path| folder.is_dir() && sysapi::fs::access(folder, libc::X_OK);
     if enters(folder) {
@@ -158,7 +163,9 @@ mod tests {
         assert_eq!(command.get_program(), words[0]);
         assert_eq!(command.get_args().collect::<Vec<_>>(), words[1..]);
         assert!(super::command::<&str>(&[], socket, None).is_none());
-        assert!(start_program(&["/bin/true"], None, socket).unwrap() > 0);
+        assert!(start_program(&["/bin/true"], Some(Path::new("/")), socket).unwrap() > 0);
         assert!(start_program(&["/no/such/program"], None, socket).is_err());
+        let nowhere = Path::new("/no/such/folder");
+        assert!(start_program(&["/bin/true"], Some(nowhere), socket).is_err());
     }
 }

@@ -9,7 +9,7 @@ terminal - shells in the tabs of a window of the desktop
 
 # SYNOPSIS
 
-*terminal* [_command_ [_argument_...]]
+*terminal* [*--stay*] [_command_ [_argument_...]]
 
 *terminal* *--help* | *--version*
 
@@ -20,6 +20,12 @@ shell in it, on a terminal of its own. Each tab of the window is a
 shell of its own. With a _command_, the first tab runs that in place of
 the shell; a tab closes when what it runs ends, a window with its last
 tab, and terminal with its last window.
+
+With *--stay*, before the _command_, the first tab does not close by
+itself, so that what a program prints and ends can be read: it says the
+exit status that the program ended with, or the signal that ended it, and
+closes at a key. The desktop's Run box starts a command that only prints
+this way (*desktopd*(8)).
 
 It is a program of the system, _/system/commands/terminal_, in every
 Dukovo, and is updated with it (ADR 1063). It runs with your access, as
@@ -114,7 +120,7 @@ These keys are terminal's own, and no program in a tab gets them:
 *Ctrl+Shift+C*, *Ctrl+Insert*
 	Copies what is selected.
 
-*Ctrl+V*, *Ctrl+Shift+V*, *Shift+Insert*
+*Ctrl+V*, *Ctrl+Shift+V*, *Shift+Insert*, the Paste key
 	Pastes.
 
 *Shift+PageUp*, *Shift+PageDown*

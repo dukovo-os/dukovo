@@ -10,7 +10,7 @@
 use wayland_backend::protocol::ArgumentType::{Array, Fd, Int, NewId, Object, Str, Uint};
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
-use crate::{WL_OUTPUT, WL_SURFACE, XDG_POPUP};
+use crate::{WL_DATA_SOURCE, WL_OUTPUT, WL_SURFACE, XDG_POPUP};
 
 /// How many bytes the ID of a launcher or of a task, and what a window's
 /// `identity` names, have at the most.
@@ -39,6 +39,9 @@ pub const WINDOWS_MOST: usize = 4096;
 
 /// The longest side of a surface, in logical pixels.
 pub const LENGTH_MOST: u32 = 16384;
+
+/// All of a glass's blur, in the thousandths that `set_blur` counts.
+pub const BLUR_WHOLE: u32 = WHOLE;
 
 /// How long a picture takes at the most to come in the place of
 /// another, in milliseconds.
@@ -119,12 +122,19 @@ pub static MANAGER: Interface = Interface {
         message("say", &[Str(AllowNull::No), Uint]),
         message("take_picture", &[Uint, Uint]),
         about("get_scene", &[NewId, Object(AllowNull::No), Uint], Some(&SCENE), &[&WL_OUTPUT]),
+        message("run", &[Uint, Fd, Str(AllowNull::No), Uint, Uint, Uint]),
+        message("read_copy", &[Uint, Uint, Fd]),
+        about("offer_copy", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_DATA_SOURCE]),
+        about("paste", &[Object(AllowNull::No), Uint], None, &[&WL_DATA_SOURCE]),
     ],
     events: &[
         message("ping", &[Uint]),
         message("session", &[Uint]),
         message("launched", &[Uint]),
         message("not_launched", &[Uint, Str(AllowNull::No)]),
+        message("copy", &[Uint, Uint, Str(AllowNull::No), Uint]),
+        message("pasted", &[Uint]),
+        message("caret", &[Int, Int, Uint, Uint]),
     ],
     c_ptr: None,
 };
@@ -154,6 +164,8 @@ pub static SURFACE: Interface = Interface {
             &[&WINDOW],
         ),
         message("add_desktop_picture", &[Uint, Int, Int, Uint, Uint, Uint]),
+        message("set_blur", &[Uint]),
+        message("set_auto_hide", &[Uint]),
     ],
     events: &[
         message("configure", &[Uint, Uint, Uint]),
@@ -289,6 +301,14 @@ pub mod manager {
     pub const TAKE_PICTURE: u16 = 9;
     /// The request `get_scene`: id, output, kind.
     pub const GET_SCENE: u16 = 10;
+    /// The request `run`: token, command, launcher, terminal, how, serial.
+    pub const RUN: u16 = 11;
+    /// The request `read_copy`: copy, kind, pipe.
+    pub const READ_COPY: u16 = 12;
+    /// The request `offer_copy`: source, copy, serial.
+    pub const OFFER_COPY: u16 = 13;
+    /// The request `paste`: source, serial.
+    pub const PASTE: u16 = 14;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -297,6 +317,12 @@ pub mod manager {
     pub const LAUNCHED: u16 = 2;
     /// The event `not_launched`: token, words.
     pub const NOT_LAUNCHED: u16 = 3;
+    /// The event `copy`: state, copy, app, kinds.
+    pub const COPY: u16 = 4;
+    /// The event `pasted`: outcome.
+    pub const PASTED: u16 = 5;
+    /// The event `caret`: x, y, width, height.
+    pub const CARET: u16 = 6;
     /// The error `role`.
     pub const ROLE: u32 = 0;
     /// The error `already`.
@@ -341,6 +367,10 @@ pub mod surface {
     pub const ADD_PICTURE: u16 = 13;
     /// The request `add_desktop_picture`: desktop, x, y, width, height, strength.
     pub const ADD_DESKTOP_PICTURE: u16 = 14;
+    /// The request `set_blur`: permille.
+    pub const SET_BLUR: u16 = 15;
+    /// The request `set_auto_hide`: hide.
+    pub const SET_AUTO_HIDE: u16 = 16;
     /// The event `configure`: serial, width, height.
     pub const CONFIGURE: u16 = 0;
     /// The event `suspended`: suspended.
@@ -481,6 +511,22 @@ pub mod session {
     pub const FRONT: u32 = 2;
     /// The person signed in, and the window server did not start again in a session that went on.
     pub const NEW: u32 = 4;
+    /// The session signs out: told before any window is asked to close, whoever asked for it, and
+    /// taken back when the sign-out is canceled.
+    pub const SIGNING_OUT: u32 = 8;
+}
+
+/// What a copy can be read as, the bits of the event `copy`, of which
+/// `read_copy` names one.
+pub mod copied {
+    /// Plain text in UTF-8.
+    pub const TEXT: u32 = 1;
+    /// Text with its looks, in HTML.
+    pub const RICH: u32 = 2;
+    /// A picture, in PNG.
+    pub const PICTURE: u32 = 4;
+    /// A list of files, as URIs.
+    pub const FILES: u32 = 8;
 }
 
 /// The edges of a screen, the bits of `set_anchor`.
@@ -574,6 +620,9 @@ pub enum How {
     Person = 0,
     /// As the administrator, which asks for a password.
     Administrator = 1,
+    /// As the person, behind the windows and without their serial: what
+    /// starts at a sign-in.
+    Quiet = 2,
 }
 
 impl How {
@@ -582,6 +631,7 @@ impl How {
         match number {
             0 => Some(How::Person),
             1 => Some(How::Administrator),
+            2 => Some(How::Quiet),
             _ => None,
         }
     }
@@ -669,6 +719,62 @@ impl Belongs {
         match number {
             0 => Some(Belongs::Program),
             1 => Some(Belongs::Launcher),
+            _ => None,
+        }
+    }
+}
+
+/// How what a program copied last is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CopyState {
+    /// There is none: its program took it back.
+    #[default]
+    Cleared = 0,
+    /// Its program holds it.
+    Held = 1,
+    /// Its program holds it, and it is not to be kept.
+    Hidden = 2,
+    /// Its program ended, and nobody holds it.
+    ProgramEnded = 3,
+}
+
+impl CopyState {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<CopyState> {
+        match number {
+            0 => Some(CopyState::Cleared),
+            1 => Some(CopyState::Held),
+            2 => Some(CopyState::Hidden),
+            3 => Some(CopyState::ProgramEnded),
+            _ => None,
+        }
+    }
+}
+
+/// What became of a paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Pasted {
+    /// The window was given the press of Paste.
+    Pressed = 0,
+    /// The window is of a program that runs as the administrator: the copy
+    /// was made, and the person pastes it.
+    Elevated = 1,
+    /// No window had the keyboard: the copy was made.
+    NoWindow = 2,
+    /// The serial was not a person's: nothing was done.
+    Refused = 3,
+}
+
+impl Pasted {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<Pasted> {
+        match number {
+            0 => Some(Pasted::Pressed),
+            1 => Some(Pasted::Elevated),
+            2 => Some(Pasted::NoWindow),
+            3 => Some(Pasted::Refused),
             _ => None,
         }
     }
@@ -811,8 +917,17 @@ pub enum Key {
     /// The center, with quick settings and notifications: Super+N, and a tap of four
     /// fingers.
     Center = 13,
+    /// The Run box: Super+R.
+    Run = 14,
+    /// One of the person's own, by its place in their list from 1 (`keys.own`
+    /// in windowd.json(5)).
+    Own = 15,
+    /// Settings: Super+I.
+    Settings = 16,
+    /// The copies: Super+V.
+    Clipboard = 17,
     /// A window of the file manager: Super+E.
-    Files = 14,
+    Files = 18,
 }
 
 impl Key {
@@ -833,7 +948,11 @@ impl Key {
             11 => Some(Key::Overview),
             12 => Some(Key::Desk),
             13 => Some(Key::Center),
-            14 => Some(Key::Files),
+            14 => Some(Key::Run),
+            15 => Some(Key::Own),
+            16 => Some(Key::Settings),
+            17 => Some(Key::Clipboard),
+            18 => Some(Key::Files),
             _ => None,
         }
     }
@@ -861,10 +980,24 @@ mod tests {
             ("session.locked", session::LOCKED),
             ("session.front", session::FRONT),
             ("session.new", session::NEW),
+            ("session.signing_out", session::SIGNING_OUT),
             ("scene.spread", SceneKind::Spread as u32),
             ("scene.overview", SceneKind::Overview as u32),
             ("how.person", How::Person as u32),
             ("how.administrator", How::Administrator as u32),
+            ("how.quiet", How::Quiet as u32),
+            ("copy.cleared", CopyState::Cleared as u32),
+            ("copy.held", CopyState::Held as u32),
+            ("copy.hidden", CopyState::Hidden as u32),
+            ("copy.program_ended", CopyState::ProgramEnded as u32),
+            ("copied.text", copied::TEXT),
+            ("copied.rich", copied::RICH),
+            ("copied.picture", copied::PICTURE),
+            ("copied.files", copied::FILES),
+            ("pasted.pressed", Pasted::Pressed as u32),
+            ("pasted.elevated", Pasted::Elevated as u32),
+            ("pasted.no_window", Pasted::NoWindow as u32),
+            ("pasted.refused", Pasted::Refused as u32),
             ("shot.part", Shot::Part as u32),
             ("shot.window", Shot::Window as u32),
             ("shot.screen", Shot::Screen as u32),
@@ -925,6 +1058,10 @@ mod tests {
             ("kind.overview", Key::Overview as u32),
             ("kind.desk", Key::Desk as u32),
             ("kind.center", Key::Center as u32),
+            ("kind.run", Key::Run as u32),
+            ("kind.own", Key::Own as u32),
+            ("kind.settings", Key::Settings as u32),
+            ("kind.clipboard", Key::Clipboard as u32),
             ("kind.files", Key::Files as u32),
             ("phase.pressed", Phase::Pressed as u32),
             ("phase.held", Phase::Held as u32),
@@ -959,10 +1096,17 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::SAY)].name, "say");
         assert_eq!(MANAGER.requests[usize::from(manager::TAKE_PICTURE)].name, "take_picture");
         assert_eq!(MANAGER.requests[usize::from(manager::GET_SCENE)].name, "get_scene");
+        assert_eq!(MANAGER.requests[usize::from(manager::RUN)].name, "run");
+        assert_eq!(MANAGER.requests[usize::from(manager::READ_COPY)].name, "read_copy");
+        assert_eq!(MANAGER.requests[usize::from(manager::OFFER_COPY)].name, "offer_copy");
+        assert_eq!(MANAGER.requests[usize::from(manager::PASTE)].name, "paste");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
         assert_eq!(MANAGER.events[usize::from(manager::NOT_LAUNCHED)].name, "not_launched");
+        assert_eq!(MANAGER.events[usize::from(manager::COPY)].name, "copy");
+        assert_eq!(MANAGER.events[usize::from(manager::PASTED)].name, "pasted");
+        assert_eq!(MANAGER.events[usize::from(manager::CARET)].name, "caret");
         assert_eq!(SURFACE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_SIZE)].name, "set_size");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_ANCHOR)].name, "set_anchor");
@@ -981,6 +1125,8 @@ mod tests {
             SURFACE.requests[usize::from(surface::ADD_DESKTOP_PICTURE)].name,
             "add_desktop_picture"
         );
+        assert_eq!(SURFACE.requests[usize::from(surface::SET_BLUR)].name, "set_blur");
+        assert_eq!(SURFACE.requests[usize::from(surface::SET_AUTO_HIDE)].name, "set_auto_hide");
         assert_eq!(SURFACE.events[usize::from(surface::CONFIGURE)].name, "configure");
         assert_eq!(SURFACE.events[usize::from(surface::SUSPENDED)].name, "suspended");
         assert_eq!(SURFACE.events[usize::from(surface::DISMISSED)].name, "dismissed");
@@ -1048,17 +1194,27 @@ mod tests {
         assert_eq!(Keyboard::of(Keyboard::OnDemand as u32), Some(Keyboard::OnDemand));
         assert_eq!(Backdrop::of(Backdrop::Glass as u32), Some(Backdrop::Glass));
         assert_eq!(Belongs::of(Belongs::Launcher as u32), Some(Belongs::Launcher));
+        assert_eq!(Key::of(Key::Leave as u32), Some(Key::Leave));
+        assert_eq!(Key::of(Key::Run as u32), Some(Key::Run));
+        assert_eq!(Key::of(Key::Own as u32), Some(Key::Own));
+        assert_eq!(Key::of(Key::Settings as u32), Some(Key::Settings));
+        assert_eq!(Key::of(Key::Clipboard as u32), Some(Key::Clipboard));
         assert_eq!(SceneKind::of(SceneKind::Overview as u32), Some(SceneKind::Overview));
         assert_eq!(Progress::of(Progress::Busy as u32), Some(Progress::Busy));
         assert_eq!(Phase::of(Phase::Canceled as u32), Some(Phase::Canceled));
         assert_eq!(Key::of(Key::Files as u32), Some(Key::Files));
         assert_eq!((Shot::of(Shot::Screen as u32), Shot::of(3)), (Some(Shot::Screen), None));
         assert_eq!((SceneKind::of(2), Progress::of(5), Phase::of(4)), (None, None, None));
-        assert_eq!(Key::of(15), None);
+        assert_eq!(Key::of(19), None);
         for (number, layout) in (1..).zip(Layout::ALL) {
             assert_eq!((Layout::of(number), layout.bit()), (Some(layout), 1 << number));
         }
         assert_eq!((Layout::of(0), Layout::of(7)), (None, None));
+        for number in 0..4 {
+            assert_eq!(CopyState::of(number).map(|state| state as u32), Some(number));
+            assert_eq!(Pasted::of(number).map(|pasted| pasted as u32), Some(number));
+        }
+        assert_eq!((CopyState::of(4), Pasted::of(4)), (None, None));
     }
 
     #[test]

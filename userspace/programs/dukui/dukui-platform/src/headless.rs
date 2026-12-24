@@ -52,7 +52,7 @@ use crate::access::{Listener, WHOLE_MOST};
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
-use crate::shell::{PanelPlace, Pictured, ShellRequest};
+use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
     Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
@@ -103,6 +103,8 @@ struct Screenless {
     before_full: Option<Size>,
     /// The scale a panel was last told, its screen's.
     scale: f64,
+    /// How a panel is.
+    manner: PanelManner,
     limits: Limits,
     above: bool,
     hints: Hints,
@@ -255,6 +257,8 @@ pub struct Headless {
     /// What the app last told the input method of each window's focused
     /// field, for the windows that have one.
     text_inputs: BTreeMap<WindowId, TextInputState>,
+    /// The windows that hold the desktop's keys.
+    every_key: BTreeSet<WindowId>,
     /// Where the app last said each window's focus and text cursor are,
     /// for the windows that said.
     spots: BTreeMap<WindowId, Spots>,
@@ -343,6 +347,7 @@ impl Headless {
             clipboard: Arc::default(),
             primary: Arc::new(Memory::serving_later()),
             text_inputs: BTreeMap::new(),
+            every_key: BTreeSet::new(),
             spots: BTreeMap::new(),
             spots_told: 0,
             shortcuts: BTreeMap::new(),
@@ -452,6 +457,11 @@ impl Headless {
     /// open.
     pub fn text_input(&self, window: WindowId) -> Option<&TextInputState> {
         self.text_inputs.get(&window)
+    }
+
+    /// Whether `window` asks for the desktop's keys too now.
+    pub fn holds_keys(&self, window: WindowId) -> bool {
+        self.every_key.contains(&window)
     }
 
     /// Where the app last said the focus and the text cursor of `window`
@@ -878,6 +888,7 @@ impl Platform for Headless {
             size: options.size,
             before_full: None,
             scale: self.scale,
+            manner: PanelManner::default(),
             limits: options.limits,
             above: options.above,
             hints: options.hints,
@@ -916,6 +927,7 @@ impl Platform for Headless {
         self.return_keyboard(window);
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
+        self.every_key.remove(&window);
         self.spots.remove(&window);
         self.claims.remove(&window);
         locked(&self.screen).windows.remove(&window);
@@ -1109,6 +1121,16 @@ impl Platform for Headless {
         Ok(())
     }
 
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        if holds {
+            self.every_key.insert(window);
+        } else {
+            self.every_key.remove(&window);
+        }
+        Ok(())
+    }
+
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         self.window_mut(window)?;
         self.spots.insert(window, *spots);
@@ -1173,6 +1195,10 @@ impl Platform for Headless {
 
     fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
         self.move_panel(window, place)
+    }
+
+    fn set_manner(&mut self, window: WindowId, manner: PanelManner) -> Result<(), PlatformError> {
+        self.manner_is(window, manner)
     }
 
     fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {
@@ -1652,7 +1678,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let clipboard = platform.clipboard();
-        let content = Content { mime: "text/plain".into(), bytes: b"a".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"a").into() };
         clipboard.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(platform.events(), [Event::Clipboard(vec!["text/plain".to_owned()])]);
         assert_eq!(platform.events(), []);
@@ -1682,6 +1708,20 @@ mod tests {
         assert_eq!(platform.text_input(second), Some(&field("two")));
         platform.close(second);
         assert_eq!(platform.text_input(second), None);
+    }
+
+    #[test]
+    fn a_window_holds_the_keys_until_it_gives_them_back_or_closes() {
+        let mut platform = Headless::default();
+        let (first, second) =
+            (platform.open(&options()).unwrap(), platform.open(&options()).unwrap());
+        platform.hold_keys(first, true).unwrap();
+        platform.hold_keys(second, true).unwrap();
+        platform.hold_keys(first, false).unwrap();
+        assert!(!platform.holds_keys(first) && platform.holds_keys(second));
+        platform.close(second);
+        assert!(!platform.holds_keys(second));
+        assert!(platform.hold_keys(second, true).is_err());
     }
 
     #[test]
@@ -1742,7 +1782,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let primary = platform.primary_selection().expect("a window server that offers one");
-        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), ["text/plain"]);
         assert!(platform.memory_primary_selection().contents().is_some());
@@ -1757,7 +1797,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.set_middle_click_paste(false);
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), Vec::<String>::new());
         assert_eq!(platform.memory_primary_selection().contents(), None);
@@ -1770,7 +1810,7 @@ mod tests {
         use crate::{Content, Offer};
         let mut platform = Headless::default();
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         let asked = primary.receive("text/plain").unwrap();
         platform.events();

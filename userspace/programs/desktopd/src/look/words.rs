@@ -4,26 +4,30 @@
 //! Words in the colors that a panel needs besides the text's: white ones on
 //! the taskbar and on a panel's frame, with a shadow around them that keeps
 //! them read over any picture and any window color, and on a sheet the
-//! links and the headings.
+//! links and the headings. Over a light picture those on a clear taskbar are
+//! dark ([`toned`](super::toned)).
 
 use dukui::access::{Node, Role};
 use dukui::layout::{Point, Size};
 use dukui::render::Painter;
-use dukui::style::{Color, Scheme, Token};
+use dukui::style::{Scheme, Token};
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, LayoutCx, PaintCx,
     TextLayout, UpdateCx, Widget,
 };
 use dukui::{Commands, Element, IntoElement, Text, TextStyle, Weight};
 
-use super::black;
+use super::{black, white};
+use crate::taskbar::ink::Ink;
 
 /// How wide the shadow around the words is blurred.
 const HALO: f64 = 3.0;
 
 /// What the words are drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ink {
+enum Drawn {
+    /// Nearly black, with a light shadow under it.
+    Dark,
     /// White, with a dark shadow under it.
     White,
     /// White, with a wide dark halo besides.
@@ -39,7 +43,7 @@ enum Ink {
 pub struct Words {
     words: Text,
     style: TextStyle,
-    ink: Ink,
+    ink: Drawn,
     centered: bool,
     said: bool,
     /// How high each line is, for words on two of them.
@@ -49,50 +53,50 @@ pub struct Words {
 /// `words` in white.
 #[must_use]
 pub fn words(words: impl Into<Text>) -> Words {
-    Words::of(words.into(), TextStyle::body(), Ink::White)
+    Words::of(words.into(), TextStyle::body(), Drawn::White)
 }
 
 /// `words` as a link looks, for something to press on a sheet.
 #[must_use]
 pub fn link(words: impl Into<Text>) -> Words {
-    Words::of(words.into(), TextStyle::body(), Ink::Theme(Token::Link))
+    Words::of(words.into(), TextStyle::body(), Drawn::Theme(Token::Link))
 }
 
 /// `words` as the heading of a part of a sheet.
 #[must_use]
 pub fn heading(words: impl Into<Text>) -> Words {
     let style = TextStyle::body().weight(Weight::Semibold);
-    Words::of(words.into(), style, Ink::Theme(Token::Instruction))
+    Words::of(words.into(), style, Drawn::Theme(Token::Instruction))
 }
 
 /// `words` as the small heading over a group of results.
 #[must_use]
 pub fn small_heading(words: impl Into<Text>) -> Words {
     let style = TextStyle::caption().size(11.0).weight(Weight::Semibold);
-    Words::of(words.into(), style, Ink::Theme(Token::Muted))
+    Words::of(words.into(), style, Drawn::Theme(Token::Muted))
 }
 
 /// `words` in the text's own color, for a name on a sheet.
 #[must_use]
 pub fn name(words: impl Into<Text>) -> Words {
     let style = TextStyle::body().size(12.0).weight(Weight::Semibold);
-    Words::of(words.into(), style, Ink::Theme(Token::Text))
+    Words::of(words.into(), style, Drawn::Theme(Token::Text))
 }
 
 /// [`name`] on the accent color.
 #[must_use]
 pub fn on_accent(words: impl Into<Text>) -> Words {
-    Words { ink: Ink::Theme(Token::OnAccent), ..name(words) }
+    Words { ink: Drawn::Theme(Token::OnAccent), ..name(words) }
 }
 
 /// `words` smaller and dimmer than the text, for what stands beside it.
 #[must_use]
 pub fn aside(words: impl Into<Text>) -> Words {
-    Words::of(words.into(), TextStyle::caption().size(11.0), Ink::Theme(Token::Muted))
+    Words::of(words.into(), TextStyle::caption().size(11.0), Drawn::Theme(Token::Muted))
 }
 
 impl Words {
-    fn of(words: Text, style: TextStyle, ink: Ink) -> Words {
+    fn of(words: Text, style: TextStyle, ink: Drawn) -> Words {
         Words { words, style, ink, centered: false, said: true, two_lines: None }
     }
 
@@ -105,7 +109,14 @@ impl Words {
     /// With a wide dark halo, for a ground with little shade of its own.
     #[must_use]
     pub fn halo(self) -> Words {
-        Words { ink: Ink::Halo, ..self }
+        Words { ink: Drawn::Halo, ..self }
+    }
+
+    /// In `ink`, which says what the taskbar's words are read in.
+    #[must_use]
+    pub fn in_ink(self, ink: Ink) -> Words {
+        let ink = if ink == Ink::Dark { Drawn::Dark } else { Drawn::White };
+        Words { ink, ..self }
     }
 
     /// Left out by the screen reader, which has them from what they are on.
@@ -147,7 +158,7 @@ impl Written {
         laid: &TextLayout,
         at: Point,
     ) {
-        if let Ink::Theme(token) = self.words.ink {
+        if let Drawn::Theme(token) = self.words.ink {
             cx.draw_text(painter, laid, at, cx.ink(token));
             return;
         }
@@ -155,11 +166,15 @@ impl Written {
             cx.draw_text(painter, laid, at, cx.ink(Token::Text));
             return;
         }
-        if self.words.ink == Ink::Halo {
+        if self.words.ink == Drawn::Halo {
             painter.blur(HALO, |painter| cx.draw_text(painter, laid, at, black(0.85)));
         }
-        cx.draw_text(painter, laid, Point::new(at.x, at.y + 1.0), black(0.6));
-        cx.draw_text(painter, laid, at, Color::rgb8(255, 255, 255));
+        let (ink, shadow) = match self.words.ink {
+            Drawn::Dark => (Ink::Dark.color(), white(0.5)),
+            _ => (Ink::Light.color(), black(0.6)),
+        };
+        cx.draw_text(painter, laid, Point::new(at.x, at.y + 1.0), shadow);
+        cx.draw_text(painter, laid, at, ink);
     }
 }
 

@@ -42,7 +42,7 @@ pub(super) fn drives(carried: &[(&str, Kind)]) -> String {
 }
 
 /// The files of a laptop with two outputs, a backlight and two volumes.
-fn laptop(home: &Path) {
+pub(super) fn laptop(home: &Path) {
     crate::first_time::shown(home).unwrap();
     fs::write(home.join("state.json"), SOUND).unwrap();
     let volumes = drives(&[("HOLIDAY", Kind::Usb), ("CAMERA", Kind::Card)]);
@@ -427,39 +427,45 @@ fn the_network_s_menu_copies_the_address_and_opens_its_list() {
 
 #[test]
 fn a_sign_that_is_hidden_shows_while_the_chevron_is_open() {
-    let mut stage = stage();
     let battery = "On battery, 82%, about 4 h left";
-    stage.app.expect_none(Role::PopupButton, "Hidden icons");
-    stage.app.right_click(Role::Button, battery);
-    stage.app.click(Role::MenuItem, "Choose which icons show...");
-    stage.app.settle();
-    stage.app.window(2);
-    stage.app.click(Role::CheckBox, "Battery");
-    assert_eq!(stage.settings()["taskbar"]["hidden_icons"], serde_json::json!(["battery"]));
-    stage.app.window(0);
+    let settings = r#"{"taskbar": {"hidden_icons": ["battery", "volume"]}}"#;
+    let mut stage = Stage::made(settings, laptop);
     stage.app.expect_none(Role::Button, battery);
+    stage.app.expect_none(Role::Button, "Volume 60%");
     stage.app.click(Role::PopupButton, "Hidden icons");
     stage.app.expect(Role::Button, battery);
+    stage.app.expect(Role::Button, "Volume 60%");
     stage.app.click(Role::PopupButton, "Hidden icons");
     stage.app.expect_none(Role::Button, battery);
 }
 
 #[test]
-fn the_clock_s_menu_shows_the_seconds_hides_the_date_and_copies_both() {
-    let mut stage = stage();
-    let clock = "12:00, Saturday, December 12, 2026";
-    stage.app.right_click(Role::PopupButton, clock);
-    stage.app.click(Role::CheckMenuItem, "Show seconds");
-    assert_eq!(stage.settings()["taskbar"]["seconds"], true);
-    stage.app.right_click(Role::PopupButton, clock);
-    stage.app.click(Role::CheckMenuItem, "Show the date");
-    assert_eq!(stage.settings()["taskbar"]["date"], false);
-    stage.app.right_click(Role::PopupButton, clock);
-    stage.app.click(Role::MenuItem, "Copy the date and time");
-    stage.app.settle();
-    let copied = stage.app.clipboard().expect("the date and the time are copied");
-    assert_eq!(copied.as_text(), Some(clock));
-    stage.app.snapshot("clock-seconds");
+fn there_is_no_chevron_when_nothing_that_the_machine_has_is_hidden() {
+    let desktop = Machine { battery: None, ..machine() };
+    for (machine, settings) in
+        [(machine(), "{}"), (desktop, r#"{"taskbar": {"hidden_icons": ["battery"]}}"#)]
+    {
+        let mut stage = Stage::on(machine, Stage::person(), settings, |_| {});
+        stage.app.expect(Role::Button, "Volume 60%");
+        stage.app.expect_none(Role::PopupButton, "Hidden icons");
+    }
+}
+
+#[test]
+fn a_sign_that_can_be_hidden_has_the_line_that_opens_the_taskbars_page_of_settings() {
+    for sign in
+        ["Connected by cable, 192.168.1.20", "Volume 60%", "On battery, 82%, about 4 h left"]
+    {
+        let mut stage = stage();
+        stage.app.right_click(Role::Button, sign);
+        stage.asked();
+        stage.app.click(Role::MenuItem, "Choose which icons show...");
+        let asked = stage.asked();
+        let [ShellRequest::Launch { launcher, task, .. }] = asked.as_slice() else {
+            panic!("{sign}: {asked:?}")
+        };
+        assert_eq!((launcher.as_str(), task.as_deref()), ("settings", Some("taskbar")), "{sign}");
+    }
 }
 
 #[test]

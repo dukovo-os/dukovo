@@ -45,6 +45,7 @@ pub(crate) fn draft_field(draft: Draft) -> Rc<Node> {
         shown: Act::new(Rc::new(Standard::Rename), Route::Own),
         edits: Edits::Drafted { selected, tab_goes_on },
         look: Look::Line,
+        mono: false,
         placeholder: None,
         content: Content::Text,
         capitalize: None,

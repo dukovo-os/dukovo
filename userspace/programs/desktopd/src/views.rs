@@ -15,6 +15,7 @@ use crate::overview::Overview;
 use crate::spread::Spread;
 use crate::switcher::Switcher;
 use crate::taskbar::Key;
+use crate::taskbar::measure::Free;
 
 /// The most windows looked at, as for the taskbar: no list of them is of use
 /// with more.
@@ -93,6 +94,51 @@ fn entry(window: &ShellWindow, screen: ScreenId, apps: &Apps) -> Entry {
     }
 }
 
+/// A screen as the views lay the windows out on it, in its points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    /// The screen.
+    pub screen: ScreenId,
+    /// Its corner among the screens.
+    pub at: (i32, i32),
+    /// Its size.
+    pub size: (u32, u32),
+    /// What its taskbar leaves of it, which the panel of a view fills.
+    pub free: Free,
+}
+
+impl Area {
+    /// How large the panel is in its lengths, at the text size `text` as a
+    /// factor.
+    #[must_use]
+    pub fn room(&self, text: f64) -> Size {
+        let (width, height) = self.free.size();
+        Size::new(f64::from(width) / text, f64::from(height) / text)
+    }
+
+    /// Where on the screen `place` of the panel lies, which is in lengths.
+    #[must_use]
+    pub fn on_screen(&self, place: Rect, text: f64) -> Rect {
+        let corner = Point::new(
+            f64::from(self.free.left) + place.left() * text,
+            f64::from(self.free.top) + place.top() * text,
+        );
+        Rect::new(corner, Size::new(place.width() * text, place.height() * text))
+    }
+
+    /// As [`Area::on_screen`], in whole points for the window server.
+    #[must_use]
+    pub fn target(&self, place: Rect, text: f64) -> (i32, i32, u32, u32) {
+        let place = self.on_screen(place, text);
+        (
+            place.left().round() as i32,
+            place.top().round() as i32,
+            place.width().round() as u32,
+            place.height().round() as u32,
+        )
+    }
+}
+
 /// The windows of the desktops that show, on every screen: the last used
 /// first, and the minimized ones after all others in the same order.
 #[must_use]
@@ -123,6 +169,8 @@ pub fn present(entries: &[Entry]) -> Option<usize> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use settings_file::desktop::Edge;
+
     use super::*;
 
     /// The window `id` of `app` on screen 1, used at `used`, 400 by 300.
@@ -137,6 +185,14 @@ pub(crate) mod tests {
             place: (0, 0, 400, 300),
             ..ShellWindow::default()
         }
+    }
+
+    /// The screen number `id` of the toolkit's tests, over the usual taskbar.
+    pub(crate) fn area(id: u32) -> Area {
+        let screen = dukui::testing::screen(id);
+        let size = (screen.size.width, screen.size.height);
+        let free = Free::of(size, Edge::Bottom, 40);
+        Area { screen: screen.id, at: screen.place, size, free }
     }
 
     fn ids(entries: &[Entry]) -> Vec<u64> {

@@ -26,6 +26,7 @@ mod dukui_panels;
 mod feedback;
 mod find_window;
 mod full;
+mod given;
 mod glass;
 mod held;
 mod hinted;
@@ -53,9 +54,11 @@ mod requests;
 mod rig;
 mod screen_pictures;
 mod screens;
+mod screens_trial;
 mod seeing;
 mod session;
 mod shared;
+mod shell_copies;
 mod shell_keys;
 mod shell_launch;
 mod shell_windows;
@@ -681,6 +684,8 @@ fn a_still_desktop_draws_nothing_and_is_not_woken() {
     let mut world = World::one_screen();
     let program = world.program();
     world.show(&program, (320, 200), 7);
+    // Until the program answers whether it runs, windowd waits for that.
+    world.ask(&program, |client| client.caught_up().unwrap());
     world.settle();
     let before = world.showed();
     for _ in 0..100 {

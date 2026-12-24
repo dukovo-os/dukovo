@@ -1598,6 +1598,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-keys"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "window-protocols",
+]
+
+[[package]]
 name = "desktop-reader"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1616,6 +1623,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "audio",
+ "desktop-keys",
  "dukui",
  "dukui-render",
  "file-kit",
@@ -1629,6 +1637,7 @@ dependencies = [
  "launchers",
  "libc",
  "notifications",
+ "nukesh",
  "serde",
  "serde_json",
  "settings-file",
@@ -3920,6 +3929,9 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -6454,12 +6466,14 @@ dependencies = [
  "file-work",
  "input",
  "keymap",
+ "launchers",
  "libc",
  "png",
  "radix-abi",
  "screen-loan",
  "serde_json",
  "session-screens",
+ "settings-file",
  "spark-api",
  "supplies",
  "sysapi",
@@ -6469,9 +6483,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "desktop-keys",
+ "dukui",
+ "icu_normalizer",
+ "input",
+ "keymap",
+ "launchers",
+ "libc",
+ "nukesh",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
+ "jiff",
  "libc",
  "serde_json",
  "sysapi",
@@ -8104,6 +8137,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
  "consent",
+ "desktop-keys",
  "desktop-reader",
  "display",
  "display-pattern",

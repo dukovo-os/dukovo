@@ -829,6 +829,16 @@ impl Dispatch<xdg_toplevel::XdgToplevel, WindowId> for Told {
                 let Some(shown) = told.windows.get_mut(window) else { return };
                 shown.room = size_said(width, height);
             }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                let size = u32::try_from(width).ok().zip(u32::try_from(height).ok());
+                // A side of zero is one the window server does not know.
+                if let Some((width, height)) =
+                    size.filter(|(width, height)| *width > 0 && *height > 0)
+                {
+                    let size = Size { width, height };
+                    told.events.push_back(Event::Room { window: *window, size });
+                }
+            }
             xdg_toplevel::Event::Close => told.events.push_back(Event::Close(*window)),
             _ => {}
         }

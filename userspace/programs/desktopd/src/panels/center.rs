@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The center, beside the screen's edge and as high as the screen: the
-//! quick settings, the notifications by app and the month. The rows far
+//! The center, in the corner by the notification area and as high as the
+//! screen: the quick settings, the notifications by app and the month. The rows far
 //! below what is in sight are built as the person scrolls to them.
 
 mod month;
@@ -19,7 +19,8 @@ use dukui::widget::KeyCode;
 use notifications::{Change, Request, Switch};
 
 use self::notes::{NoteCommand, Row, card, rows, sign};
-use super::{ABOVE, BAR, EDGE, banners, over, points};
+use super::lay::{self, Over, ROOM};
+use super::{EDGE, over, points};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Stroke, Way, arrow, aside, ground, plate, strokes, words};
 use crate::notes::{Notes, NotesCommand};
@@ -132,13 +133,13 @@ impl Center {
 
     /// How high it is, in the points of the screen.
     fn height(&self) -> u32 {
-        let desk = self.desk.get();
-        let screen = desk.screen(self.screen).map_or(600, |screen| screen.size.height);
-        screen.saturating_sub(BAR as u32 + 2 * ABOVE as u32)
+        let (_, high) = lay::beside_bar(&self.desk.get(), self.screen).size();
+        high.saturating_sub(2 * ROOM)
     }
 
     fn place(&self) -> PanelPlace {
-        banners::corner(points(WIDE), self.height(), ABOVE)
+        let size = (points(WIDE), self.height());
+        lay::place(&self.desk.get(), self.screen, Over::Area, size, ROOM)
     }
 
     fn row(&self, row: &Row) -> Element<NoteCommand> {

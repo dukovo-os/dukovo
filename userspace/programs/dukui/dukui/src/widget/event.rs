@@ -123,6 +123,12 @@ pub enum PopupEvent {
     /// when the screen's edge flipped it. The popup's content is told,
     /// so a bubble's arrow points at its element from where it is.
     Placed(Edge),
+    /// The middle of what the popup is placed against is this many logical
+    /// pixels along the side that faces it, from the popup's left edge
+    /// above or below it and from its top edge beside it. The window
+    /// server slides a popup to keep it on the screen, so a bubble's arrow
+    /// does not point from its own middle.
+    Aimed(i32),
 }
 
 impl Event {

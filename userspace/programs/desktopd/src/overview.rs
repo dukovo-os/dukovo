@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::DateTime;
-use dukui::shell::{SceneKind, SceneStep, SceneTarget, SceneTold, Screen, ShellRequest, WHOLE};
+use dukui::shell::{SceneKind, SceneStep, SceneTarget, SceneTold, ShellRequest, WHOLE};
 use settings_file::desktop::{DESKTOP_NAME_MOST, DESKTOPS_MOST};
 use window_protocols::shell::ScreenId;
 
@@ -27,7 +27,7 @@ use self::row::Row;
 use crate::menus::RowAct;
 use crate::spread::arranged_places;
 use crate::spread::places::{Direction, next};
-use crate::views::{Entry, present};
+use crate::views::{Area, Entry, present};
 
 /// The most windows it shows, the last used, as Spread does.
 const SHOWN_MOST: usize = 64;
@@ -125,13 +125,9 @@ pub enum Input {
 /// The overview of one screen while it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overview {
-    screen: ScreenId,
-    /// The screen's size in points.
-    size: Size,
+    area: Area,
     /// The person's text size, as a factor.
     text: f64,
-    /// The height of the taskbar, in points.
-    bar: f64,
     contents: Contents,
     /// Where each window goes, in lengths.
     places: Vec<Rect>,
@@ -148,15 +144,13 @@ pub struct Overview {
 }
 
 impl Overview {
-    /// The overview of `screen` with `contents`, at the person's text size
-    /// `text` as a factor, over a taskbar `bar` points high.
+    /// The overview of the screen of `area` with `contents`, at the person's
+    /// text size `text` as a factor.
     #[must_use]
-    pub fn open(screen: &Screen, contents: Contents, (text, bar): (f64, f64)) -> Overview {
+    pub fn open(area: Area, contents: Contents, text: f64) -> Overview {
         let mut overview = Overview {
-            screen: screen.id,
-            size: Size::new(f64::from(screen.size.width), f64::from(screen.size.height)),
+            area,
             text,
-            bar,
             contents: Contents::default(),
             places: Vec::new(),
             row: Row::default(),
@@ -177,13 +171,25 @@ impl Overview {
     /// Its screen.
     #[must_use]
     pub fn screen(&self) -> ScreenId {
-        self.screen
+        self.area.screen
+    }
+
+    /// The person's text size, as a factor.
+    #[must_use]
+    pub fn text(&self) -> f64 {
+        self.text
     }
 
     /// The size of its panel, in lengths: the screen less the taskbar.
     #[must_use]
     pub fn room(&self) -> Size {
-        Size::new(self.size.width / self.text, (self.size.height - self.bar) / self.text)
+        self.area.room(self.text)
+    }
+
+    /// Where on the screen `place` of its panel lies.
+    #[must_use]
+    pub fn on_screen(&self, place: Rect) -> Rect {
+        self.area.on_screen(place, self.text)
     }
 
     /// What it shows.
@@ -290,7 +296,8 @@ impl Overview {
             Choice::New => self.contents.desktops.len(),
             Choice::Window(_) => self.contents.shown,
         };
-        let ratio = self.size.width / self.size.height.max(1.0);
+        let (width, height) = self.area.size;
+        let ratio = f64::from(width) / f64::from(height.max(1));
         self.row = Row::new(self.room(), ratio, self.tiles(), (self.row.first, focus));
     }
 
@@ -304,15 +311,9 @@ impl Overview {
         let dragged = self.pointer.dragged_window();
         let targets = self.windows().map(|(entry, place)| {
             let place = self.lies(entry.id, place);
-            let points = |length: f64| (length * self.text).round();
             SceneTarget {
                 window: entry.id,
-                place: (
-                    points(place.left()) as i32,
-                    points(place.top()) as i32,
-                    points(place.width()) as u32,
-                    points(place.height()) as u32,
-                ),
+                place: self.area.target(place, self.text),
                 strength: WHOLE,
             }
         });
@@ -327,20 +328,20 @@ impl Overview {
     /// Begins the scene, or moves it on.
     #[must_use]
     pub fn commit(&self) -> Vec<ShellRequest> {
-        vec![ShellRequest::Scene(self.screen, SceneKind::Overview, self.step())]
+        vec![ShellRequest::Scene(self.area.screen, SceneKind::Overview, self.step())]
     }
 
     /// Takes the windows back.
     fn leave(&mut self) -> Vec<ShellRequest> {
         self.closing = true;
         self.naming = None;
-        vec![ShellRequest::LeaveScene(self.screen, MOVE_MS)]
+        vec![ShellRequest::LeaveScene(self.area.screen, MOVE_MS)]
     }
 
     /// The scene ends at once, as something else opens over the windows.
     #[must_use]
     pub fn end(&self) -> Vec<ShellRequest> {
-        vec![ShellRequest::EndScene(self.screen)]
+        vec![ShellRequest::EndScene(self.screen())]
     }
 
     /// Goes to the desktop at `at` and closes.
@@ -352,20 +353,20 @@ impl Overview {
         // scene would hide: it knows the windows of this one only.
         self.over = true;
         let mut requests = self.end();
-        requests.push(ShellRequest::ShowDesktop(self.screen, place(at)));
+        requests.push(ShellRequest::ShowDesktop(self.area.screen, place(at)));
         requests
     }
 
     fn add(&self) -> Vec<ShellRequest> {
         let room = self.contents.desktops.len() < DESKTOPS_MOST;
-        room.then_some(ShellRequest::AddDesktop(self.screen)).into_iter().collect()
+        room.then_some(ShellRequest::AddDesktop(self.screen())).into_iter().collect()
     }
 
     fn close_desktop(&mut self, at: usize) -> Vec<ShellRequest> {
         if self.contents.desktops.len() < 2 || at >= self.contents.desktops.len() {
             return Vec::new();
         }
-        vec![ShellRequest::CloseDesktop(self.screen, place(at))]
+        vec![ShellRequest::CloseDesktop(self.area.screen, place(at))]
     }
 
     fn move_desktop(&mut self, from: usize, to: usize) -> Vec<ShellRequest> {
@@ -376,7 +377,7 @@ impl Overview {
         if self.choice == Choice::Desktop(from) {
             self.choose(Choice::Desktop(to));
         }
-        vec![ShellRequest::MoveDesktop(self.screen, place(from), place(to))]
+        vec![ShellRequest::MoveDesktop(self.area.screen, place(from), place(to))]
     }
 
     /// Asks the window `id` to close, and chooses the next.
@@ -477,7 +478,7 @@ impl Overview {
         if self.choice == Choice::Desktop(shown) {
             self.choose(Choice::Desktop(to));
         }
-        vec![ShellRequest::ShowDesktop(self.screen, place(to))]
+        vec![ShellRequest::ShowDesktop(self.area.screen, place(to))]
     }
 
     /// An arrow: among the windows, down from the lowest to the row, along
@@ -536,14 +537,13 @@ impl Overview {
         }
     }
 
-    /// The screen is now `screen`: one of another size has everything laid
-    /// out again.
-    pub fn resize(&mut self, screen: &Screen) -> Vec<ShellRequest> {
-        let size = Size::new(f64::from(screen.size.width), f64::from(screen.size.height));
-        if size == self.size {
+    /// The screen is now `area`: one of another size has everything laid out
+    /// again.
+    pub fn resize(&mut self, area: Area) -> Vec<ShellRequest> {
+        if area == self.area {
             return Vec::new();
         }
-        self.size = size;
+        self.area = area;
         self.lay();
         if self.closing { Vec::new() } else { self.commit() }
     }

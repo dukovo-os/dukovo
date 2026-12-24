@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use dukui::testing::screen;
+use settings_file::desktop::Edge;
 
 use super::*;
-use crate::views::tests::window;
+use crate::taskbar::measure::Free;
+use crate::views::tests::{area, window};
 
 /// A window of screen 1 as the overview shows it, at `left`.
 fn entry(id: u64, left: f64) -> Entry {
@@ -25,7 +26,7 @@ fn contents(windows: u64, desktops: u32, shown: usize) -> Contents {
 }
 
 fn open(windows: u64, desktops: u32) -> Overview {
-    Overview::open(&screen(1), contents(windows, desktops, 0), (1.0, 40.0))
+    Overview::open(area(1), contents(windows, desktops, 0), 1.0)
 }
 
 fn at(seconds: u64) -> DateTime {
@@ -367,9 +368,23 @@ fn a_held_desktop_stays_the_same_one_when_the_row_changes_under_the_press() {
 fn a_screen_of_another_size_has_the_overview_laid_out_again() {
     let mut overview = open(2, 3);
     let top = overview.row().top();
-    let mut smaller = screen(1);
-    smaller.size.height = 600;
-    assert_eq!(overview.resize(&smaller).len(), 1);
+    let free = Free::of((1280, 600), Edge::Bottom, 40);
+    let smaller = Area { size: (1280, 600), free, ..area(1) };
+    assert_eq!(overview.resize(smaller).len(), 1);
     assert!(overview.row().top() < top);
-    assert!(overview.resize(&smaller).is_empty());
+    assert!(overview.resize(smaller).is_empty());
+}
+
+#[test]
+fn windows_keep_clear_of_a_taskbar_at_any_edge() {
+    for edge in Edge::WORDS.map(|(_, edge)| edge) {
+        let free = Free::of((1280, 800), edge, 100);
+        let overview = Overview::open(Area { free, ..area(1) }, contents(3, 3, 0), 1.0);
+        let (width, height) = free.size();
+        assert_eq!(overview.room(), Size::new(f64::from(width), f64::from(height)));
+        for (x, y, width, height) in overview.step().targets.iter().map(|target| target.place) {
+            assert!(x >= free.left && x + width as i32 <= free.right, "{edge:?}");
+            assert!(y >= free.top && y + height as i32 <= free.bottom, "{edge:?}");
+        }
+    }
 }

@@ -53,7 +53,8 @@ fn hide(shell: &mut Shell, app: String, hides: bool) {
         shell.windows.hidden.remove(&app);
     }
     let entry = Some("hidden".to_owned());
-    shell.chose.push(Kept { group: "previews", entry, key: app, value: hides.into() });
+    let value = hides.into();
+    shell.chose.push(Kept { group: "previews", entry, key: app, value, layout: None });
 }
 
 /// Does what the person chose for `window`, but for what the manager itself

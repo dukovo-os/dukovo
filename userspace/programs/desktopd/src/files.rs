@@ -145,7 +145,7 @@ pub fn list(folders: &Folders) -> Vec<Entry> {
     let group = |id: &str, heading: Text, folders: &[Folder]| {
         let lines = folders.iter().map(|folder| {
             let action = Opens::Folder(PathBuf::from(&folder.path)).into();
-            let line = line(&format!("{id}:{}", folder.path), folder.words.clone(), action);
+            let line = line(&format!("task:{id}:{}", folder.path), folder.words.clone(), action);
             Line { icon: Some(Icon::Set(folder.icon)), ..line }.into()
         });
         let lines: Vec<Entry> = lines.collect();
@@ -153,8 +153,8 @@ pub fn list(folders: &Folders) -> Vec<Entry> {
         heading.into_iter().chain(lines)
     };
     let tasks = [
-        line("work", t!("show-running-work"), Opens::Work.into()),
-        line("empty-trash", t!("empty-the-trash"), Opens::EmptyTrash.into()),
+        line("task:work", t!("show-running-work"), Opens::Work.into()),
+        line("task:empty-trash", t!("empty-the-trash"), Opens::EmptyTrash.into()),
     ];
     group("favorite", t!("pinned-folders"), &folders.favorites)
         .chain(group("recent", t!("recent-folders"), &folders.recent))

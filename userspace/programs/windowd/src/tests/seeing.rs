@@ -11,6 +11,7 @@ use input::abi::{
 };
 use screen_colors::filter::{Filter, Kind};
 use serde_json::Value;
+use settings_file::desktop::Whose;
 use smithay::backend::input::AxisSource;
 use window_frame::banner::{self, Run};
 use window_frame::letters::Fixed;
@@ -31,7 +32,7 @@ use crate::settings::{Choice, Looks, Settings, Tint};
 pub(super) fn set(world: &mut World, text: &str) {
     let look = Looks { still: true, ..Looks::default() };
     let mut settings = Settings { look, ..Settings::default() };
-    let wrong = settings.lay("windowd.json", text);
+    let wrong = settings.lay("windowd.json", text, Whose::Person);
     assert!(wrong.is_empty(), "{wrong:?}");
     world.desktop.set(&settings).unwrap();
     world.settle();

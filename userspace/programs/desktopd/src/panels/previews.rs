@@ -5,22 +5,23 @@
 //! picture, or a list of titles where the cards do not fit. When it opens
 //! and closes and where each card lies is [`crate::previews`]'s.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dukui::prelude::*;
-use dukui::shell::{Panel, PanelPlace, ScreenId, edge, window_picture};
+use dukui::shell::{Panel, PanelPlace, ScreenId, window_picture};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
+use super::lay::{self, Over};
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
 use super::views::{app_name, hidden, icon, spoken, title};
 use super::{over, own_picture, points};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::pictures::Own;
-use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, left_of, scrolled_to};
-use crate::taskbar::{Key, Row};
+use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, scrolled_to, start_of};
+use crate::taskbar::Which;
+use crate::taskbar::titles::Laid;
 use crate::views::Entry;
 
 /// How large the icon beside a title is.
@@ -50,17 +51,9 @@ const CLOSE: Size = Size::new(20.0, 18.0);
 /// shows.
 const DIMMED: f64 = 0.6;
 
-/// How far the panel stands above the taskbar.
-const ABOVE: i32 = 2;
-
-/// What a panel over a taskbar needs to know of it.
-#[derive(Clone, Debug, Default)]
-pub(super) struct BarShape {
-    /// Which buttons are on the bar, and how large.
-    pub row: Arc<Mutex<Option<Row>>>,
-    /// Whether it is read from right to left.
-    pub mirrored: Arc<AtomicBool>,
-}
+/// The buttons of a taskbar as it laid them out last, which the previews
+/// over them are centered on.
+pub(super) type Buttons = Arc<Mutex<Option<Laid>>>;
 
 /// What reaches the panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,20 +112,20 @@ impl Commands for PreviewsCommand {
 pub(super) struct PreviewsPanel {
     desk: Shared<Desk>,
     screen: ScreenId,
-    bar: BarShape,
+    buttons: Buttons,
     /// The card that the screen reader was last told of.
     said: Option<Card>,
     /// The button whose list is scrolled.
-    listed: Option<Key>,
+    listed: Option<Which>,
     /// The first row of a list that shows.
     first: usize,
 }
 
-/// The panel of the open previews of `desk` on `screen`, over the bar of
-/// shape `bar`.
-pub(super) fn on(screen: ScreenId, bar: BarShape, desk: &Shared<Desk>) -> Window<PreviewsPanel> {
+/// The panel of the open previews of `desk` on `screen`, whose taskbar has
+/// the `buttons`.
+pub(super) fn on(screen: ScreenId, buttons: Buttons, desk: &Shared<Desk>) -> Window<PreviewsPanel> {
     let panel =
-        PreviewsPanel { desk: desk.clone(), screen, bar, said: None, listed: None, first: 0 };
+        PreviewsPanel { desk: desk.clone(), screen, buttons, said: None, listed: None, first: 0 };
     let (_, place) = panel.laid(&desk.get());
     Window::new(panel).panel(Panel { dismiss: true, ..over(screen, "previews", place) })
 }
@@ -260,41 +253,36 @@ impl PreviewsPanel {
     /// The cards of the open previews of this screen.
     fn cards(&self, desk: &Desk) -> Vec<Card> {
         let open = desk.previews().filter(|open| open.screen == self.screen);
-        open.map_or_else(Vec::new, |open| desk.cards(open.screen, &open.key))
+        open.map_or_else(Vec::new, |open| desk.cards(open.screen, &open.which))
     }
 
-    /// The center of the button `key` from the start edge of the taskbar, in
-    /// the screen's points.
-    fn center(&self, desk: &Desk, key: &Key) -> f64 {
-        let at = desk.buttons(self.screen).iter().position(|button| button.key == *key);
-        let row = self.bar.row.lock().unwrap_or_else(PoisonError::into_inner);
-        row.as_ref().map_or(0.0, |row| row.center(at.unwrap_or(0)))
+    /// Where the middle of the button `which` lies along the taskbar, from
+    /// its start, in the screen's points.
+    fn center(&self, desk: &Desk, which: &Which) -> f64 {
+        let buttons = self.buttons.lock().unwrap_or_else(PoisonError::into_inner);
+        buttons
+            .as_ref()
+            .map_or(0.0, |laid| laid.middle(laid.at(which).unwrap_or(0), &lay::measures(desk)))
     }
 
     /// The arrangement of the cards and where the panel lies.
     fn laid(&self, desk: &Desk) -> (Arrangement, PanelPlace) {
         let cards = self.cards(desk);
-        let open = desk.previews();
-        let screen = desk.screen(self.screen);
-        let whole = screen.map_or((0, 0), |screen| (screen.size.width, screen.size.height));
+        let side = lay::measures(desk).is_side();
+        let (width, height) = lay::beside_bar(desk, self.screen).size();
+        // The bar takes its own room, and the ends of it stay free.
+        let from_bar = f64::from(lay::ROOM);
+        let around =
+            if side { (from_bar + BESIDE, 2.0 * BESIDE) } else { (2.0 * BESIDE, from_bar) };
         let text = system::accessibility().text_size();
-        let above = crate::taskbar::HEIGHT + f64::from(ABOVE);
-        let screen_width = f64::from(whole.0);
-        let wide = (screen_width - 2.0 * BESIDE).max(0.0);
-        let room = Size::new(wide / text, (f64::from(whole.1) - above) / text);
+        let within = |length: u32, around: f64| ((f64::from(length) - around) / text).max(0.0);
+        let room = Size::new(within(width, around.0), within(height, around.1));
         let arrangement = arrange(cards.len().max(1), self.first, room);
-        let (width, height) = (points(arrangement.size.width), points(arrangement.size.height));
-        let center = open.map_or(0.0, |open| self.center(desk, &open.key));
-        let center =
-            if self.bar.mirrored.load(Ordering::Relaxed) { screen_width - center } else { center };
-        let left = left_of(center, f64::from(width), screen_width).round() as i32;
-        let place = PanelPlace {
-            size: (width, height),
-            edges: edge::LEFT | edge::BOTTOM,
-            margin: [0, 0, ABOVE, left],
-            reserve: 0,
-        };
-        (arrangement, place)
+        let size = (points(arrangement.size.width), points(arrangement.size.height));
+        let center = desk.previews().map_or(0.0, |open| self.center(desk, &open.which));
+        let (length, long) = if side { (size.1, height) } else { (size.0, width) };
+        let aside = start_of(center, f64::from(length), f64::from(long)).round() as u32;
+        (arrangement, lay::place(desk, self.screen, Over::Orb, size, aside))
     }
 
     /// What one card or row is, its name, and how many windows its close
@@ -308,7 +296,8 @@ impl PreviewsPanel {
         match card_of {
             Card::Window(id) => {
                 let open = desk.previews()?;
-                let entry = desk.previewed(open.screen, &open.key).into_iter().find(|e| e.id == id);
+                let entry =
+                    desk.previewed(open.screen, &open.which).into_iter().find(|e| e.id == id);
                 let entry = entry?;
                 let icon = icon(desk, &entry, SMALL_ICON);
                 let content = if list {
@@ -374,12 +363,10 @@ impl PreviewsPanel {
         let (_, card) =
             arrangement.places.iter().find(|(at, _)| cards.get(*at) == Some(&Card::Window(id)))?;
         let left = if right_to_left { arrangement.size.width - card.right() } else { card.left() };
-        let screen = desk.screen(self.screen)?;
-        let bottom = f64::from(screen.size.height) - crate::taskbar::HEIGHT - f64::from(ABOVE);
-        let top = bottom - f64::from(place.size.1);
+        let corner = lay::corner(lay::work_area(desk, self.screen), &place);
         let text = system::accessibility().text_size();
-        let x = f64::from(place.margin[3]) + (left + f64::from(point.0)) * text;
-        let y = top + (card.top() + f64::from(point.1)) * text;
+        let x = f64::from(corner.0) + (left + f64::from(point.0)) * text;
+        let y = f64::from(corner.1) + (card.top() + f64::from(point.1)) * text;
         Some((x.round() as i32, y.round() as i32))
     }
 
@@ -448,7 +435,7 @@ impl PreviewsPanel {
                 chosen.and_then(|card| Self::content(&desk, card, true, Size::new(0.0, 0.0)));
             (chosen, name.map(|(_, name, _)| name))
         };
-        let listed = self.desk.get().previews().map(|open| open.key.clone());
+        let listed = self.desk.get().previews().map(|open| open.which.clone());
         if self.listed != listed {
             (self.listed, self.first) = (listed, 0);
         }
@@ -526,7 +513,7 @@ impl Component for PreviewsPanel {
             PreviewsCommand::MenuKey => {
                 let chosen = self.desk.get().previews().and_then(|open| open.chosen);
                 if let Some(Card::Window(id)) = chosen {
-                    self.menu(id, (0, 0), self.bar.mirrored.load(Ordering::Relaxed), cx);
+                    self.menu(id, (0, 0), lay::mirrored(), cx);
                 }
             }
             PreviewsCommand::Hover(id, _) => {

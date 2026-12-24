@@ -786,6 +786,27 @@ fn main() {
 
     for (name, text) in [
         (
+            "every-key",
+            r#"{"name": "Backup photos", "summary": "Copies them", "command": ["./b.sh", "a b"],
+                "folder": "/users/ana", "icon": "backup", "keywords": ["pictures"], "terminal": true}"#,
+        ),
+        ("least", r#"{"name": "A", "command": ["a"]}"#),
+        (
+            "mistakes",
+            r#"{"name": "A", "command": ["a"], "icon": "../a", "terminal": 1, "keywords": [2], "x": {}}"#,
+        ),
+        ("no-command", r#"{"name": "A", "command": []}"#),
+        ("folder", r#"{"name": "A", "command": ["a"], "folder": "here"}"#),
+        ("no-object", r#"["a"]"#),
+        ("cut", r#"{"name": "A", "comm"#),
+        ("command", "/users/ana\0./b.sh\0a b\0"),
+        ("home", "\0network\0show\0"),
+    ] {
+        put("own-launcher", name, text.as_bytes());
+    }
+
+    for (name, text) in [
+        (
             "list",
             "launcher\torg.dukovo.mosaic/main\tme\tlisted\twindow\tupdate\t1.0.0\tDukovo catalog\t\
              icons/mosaic.svg\tMine Mosaic\tClear the board without a guess\nkeyword\tmines\n\

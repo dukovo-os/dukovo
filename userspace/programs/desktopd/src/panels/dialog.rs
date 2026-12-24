@@ -5,8 +5,6 @@
 //! something, in a frame like a window's. Each is as high as what it says,
 //! which scrolls on a screen too low for it, over buttons that stay.
 
-use dukui::Weight;
-
 use super::*;
 use crate::look::{Face, Ground, cross, ground, plate, words};
 
@@ -14,7 +12,7 @@ use crate::look::{Face, Ground, cross, ground, plate, words};
 const WIDE: f64 = 430.0;
 
 /// How high the title is.
-const TITLE: f64 = 26.0;
+const TITLE: f64 = 34.0;
 
 /// The room around what it says, and between its parts.
 const AROUND: f64 = 14.0;
@@ -54,18 +52,8 @@ fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
 
 /// The view of `dialog`, a panel that [`panel`] made.
 pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> {
-    let title = words(dialog.title.clone()).style(TextStyle::body().weight(Weight::Semibold));
-    let close = plate(Face::Close, t!("close"), dialog.close)
-        .holds([cross()])
-        .width(Length::Fixed(44.0))
-        .height(Length::Fixed(18.0))
-        .align_self(Align::Start);
-    let bar = row![beside(4.0), title.halo().into_element().width(Length::Fill), close]
-        .spacing(0.0)
-        .align(Align::Center)
-        .width(Length::Fill)
-        .height(Length::Fixed(TITLE))
-        .scheme(desk.on_frame());
+    let title = row![beside(4.0), words(dialog.title.clone()).halo()].spacing(0.0);
+    let bar = title_bar(desk, title, TITLE, dialog.close);
     let says = dialog.says.into_iter().enumerate().map(|(at, part)| part.key(at));
     let says = dukui::col(says).spacing(BETWEEN).width(Length::Fill);
     let says = col![text(dialog.heading).heading(), says].spacing(BETWEEN).width(Length::Fill);
@@ -82,10 +70,43 @@ pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> 
         scroll(body).into_element().width(Length::Fill).height(Length::Fill),
         ground(Ground::Foot, foot).width(Length::Fill),
     ];
-    let sheet = ground(Ground::Sheet, sheet.spacing(0.0)).width(Length::Fill).height(Length::Fill);
-    let inside = col![bar, sheet].spacing(0.0).width(Length::Fill).height(Length::Fill);
-    // The title is as near the frame's top as the close button.
-    let inside = col![inside].padding(EDGE).width(Length::Fill).height(Length::Fill);
+    let sheet = ground(Ground::Sheet, sheet.spacing(0.0)).width(Length::Fill);
+    framed(bar, sheet)
+}
+
+/// The strip over the sheet of a panel in a window's frame, `high`, with
+/// what it is `called` and the button that sends `close`, which begins at
+/// the frame's edge as a window's does.
+pub(super) fn title_bar<C: Commands>(
+    desk: &Desk,
+    called: Element<C>,
+    high: f64,
+    close: C,
+) -> Element<C> {
+    let close = plate(Face::Close, t!("close"), close)
+        .holds([cross()])
+        .width(Length::Fixed(44.0))
+        .height(Length::Fixed(18.0))
+        .align_self(Align::Start);
+    row![beside(EDGE), called.width(Length::Fill), close, beside(EDGE)]
+        .spacing(0.0)
+        .align(Align::Center)
+        .width(Length::Fill)
+        .height(Length::Fixed(high))
+        .scheme(desk.on_frame())
+}
+
+/// A window's frame around `sheet`, with `bar` over it: as high as the two
+/// where the panel is as high as its view, and else `sheet` has the rest.
+pub(super) fn framed<C: Commands>(bar: Element<C>, sheet: Element<C>) -> Element<C> {
+    let sheet = sheet.align_self(Align::Stretch);
+    let across = row![beside(EDGE), sheet, beside(EDGE)].spacing(0.0);
+    let inside = col![
+        bar,
+        across.width(Length::Fill).height(Length::Fill),
+        spacer().height(Length::Fixed(EDGE)),
+    ];
+    let inside = inside.spacing(0.0).width(Length::Fill).height(Length::Fill);
     ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill)
 }
 

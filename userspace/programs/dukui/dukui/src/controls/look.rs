@@ -693,6 +693,9 @@ mod tests {
         assert_eq!(spoken("Meta+Alt+Left").as_deref(), Some("Super+Alt+Left"));
         assert_eq!(spoken("Ctrl++").as_deref(), Some("Control++"));
         assert_eq!(spoken("F5").as_deref(), Some("F5"));
+        assert_eq!(shown("Control + Shift + z").as_deref(), Some("Ctrl+Shift+Z"));
+        assert_eq!(shown("Meta+Alt++").as_deref(), Some("Super+Alt++"));
+        assert_eq!(shown("Hyper+A"), None);
         assert_eq!(spoken("Hyper+A"), None);
         assert_eq!(spoken(""), None);
     }

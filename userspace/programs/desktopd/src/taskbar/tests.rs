@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use launchers::{Launcher, System};
+use settings_file::desktop::{Edge, Labels};
 
 use super::*;
 use crate::text::Language;
@@ -23,10 +24,12 @@ fn apps() -> Apps {
         program: "/system/commands/x".into(),
         arguments: vec![],
         task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
     };
     Apps::join(
         &[launcher("a/x", "Alpha"), launcher("b/x", "Beta"), launcher("c/x", "Gamma")],
         &[system("terminal", "Terminal"), system("help", "Help"), system("atlas", "Atlas")],
+        &[],
         &Language::new("en"),
     )
 }
@@ -49,6 +52,10 @@ fn on(window: Window, bits: u32) -> Window {
     Window { state: window.state | bits, ..window }
 }
 
+/// The sizes of a button.
+const SIZE: u32 = 36;
+const SIZE_SMALL: u32 = 28;
+
 /// The screen whose taskbar is asked for.
 const SCREEN: ScreenId = ScreenId(1);
 
@@ -69,7 +76,7 @@ fn working(
 ) -> Vec<Button> {
     let apps = apps();
     let inputs = Inputs { pins, apps: &apps, windows, history, work, administrator: true };
-    buttons(&inputs, SCREEN, 0)
+    buttons(&inputs, &[(SCREEN, 0)])
 }
 
 fn history(windows: &[Window]) -> History {
@@ -263,7 +270,8 @@ fn buttons_shrink_and_then_go_to_more_with_the_active_one_on_the_bar() {
         for (at, button) in list.iter_mut().enumerate() {
             button.active = (active == Some(at)).then_some(1);
         }
-        let row = fit(&list, width, 2);
+        let active = list.iter().position(|b| b.active.is_some());
+        let row = fit(list.len(), active, (width, 2), [SIZE, SIZE_SMALL]);
         assert_eq!((row.size, &row.shown[..], &row.more[..]), (size, shown, more), "{width}");
     }
 }
@@ -358,4 +366,22 @@ fn atlas_shows_the_work_on_files_with_or_without_a_window() {
     let windows = [window(1, "atlas"), window(2, "a/x")];
     let got = working(half, &[], &windows, &self::history(&windows));
     assert_eq!((names(&got), got[0].progress), (vec!["Atlas", "Alpha"], half));
+}
+
+#[test]
+fn a_pinned_app_that_does_not_run_has_its_name_in_a_wide_column() {
+    let buttons = made(&pins(&["terminal"]), &[], &history(&[]));
+    for (labels, label) in
+        [(Labels::Always, true), (Labels::WhenRoom, true), (Labels::Never, false)]
+    {
+        let bar = settings_file::desktop::Taskbar {
+            edge: Edge::Left,
+            labels,
+            ..settings_file::desktop::Taskbar::default()
+        };
+        let measures = measure::Measures::of(&bar, 1.0);
+        let laid = titles::lay(&buttons, &[], labels, (800, 2), &measures);
+        let shown = laid.slots[0].label.as_deref();
+        assert_eq!(shown, label.then_some("Terminal"), "{labels:?}");
+    }
 }

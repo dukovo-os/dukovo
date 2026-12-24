@@ -12,7 +12,7 @@ use dukui::{Attributes, Commands};
 
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
 use super::views::{hidden, icon, instead, spoken, title};
-use super::{over, points};
+use super::{lay, over, points};
 use crate::desk::{Desk, DeskCommand, SwitcherInput, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::switcher::{Arrangement, INSET, Key, PICTURE, Switcher, TITLE, UNDER_TITLE};
@@ -98,19 +98,21 @@ pub(super) fn on(
 }
 
 /// Where the panel's box lies on its screen, in points: its corner and its
-/// size.
+/// size. It is in the middle, but for a taskbar at a side, beside which it
+/// has the middle of the rest.
 fn boxed(switcher: &Switcher, desk: &Desk) -> ((i32, i32), (u32, u32)) {
     let size = switcher.arrangement().size;
     let size = (points(size.width), points(size.height));
-    let screen = desk.screen(switcher.screen());
-    let whole = screen.map_or((0, 0), |screen| (screen.size.width, screen.size.height));
+    let free = lay::work_area(desk, switcher.screen());
+    let high = desk.screen(switcher.screen()).map_or(0, |screen| screen.size.height);
     let middle = |all: u32, part: u32| (all.saturating_sub(part) / 2) as i32;
-    ((middle(whole.0, size.0), middle(whole.1, size.1)), size)
+    ((free.left + middle(free.size().0, size.0), middle(high, size.1)), size)
 }
 
 /// In the middle of the screen, the taskbar's rows with it.
 fn place(switcher: &Switcher, desk: &Desk) -> PanelPlace {
     let ((_, top), size) = boxed(switcher, desk);
+    let top = (top - lay::work_area(desk, switcher.screen()).top).max(0);
     PanelPlace { size, edges: edge::TOP, margin: [top, 0, 0, 0], reserve: 0 }
 }
 

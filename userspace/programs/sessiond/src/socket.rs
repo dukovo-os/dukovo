@@ -134,6 +134,9 @@ pub enum Request {
     /// person in front, root): `brightness`, `brightness up`, `brightness
     /// down`, `brightness 60`.
     Brightness(Option<Brighten>),
+    /// Whether the screen reader is on, or turn it on or off (the person in
+    /// front, root): `reader`, `reader on`, `reader off`.
+    Reader(Option<bool>),
     /// Read the volume, or change it by the line of audiod's socket (the
     /// person in front, root): `volume`, `volume 40%`, `volume up`,
     /// `volume down`, `volume mute`, `volume unmute`, `volume output
@@ -221,6 +224,9 @@ impl Request {
                     _ => return Err("brightness takes a percent from 0 to 100".to_owned()),
                 }
             }
+            ("reader", "") => Request::Reader(None),
+            ("reader", "on") => Request::Reader(Some(true)),
+            ("reader", "off") => Request::Reader(Some(false)),
             ("end", number) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
                 Request::End(number.parse().map_err(|_| "no such session".to_owned())?)
             }
@@ -495,6 +501,9 @@ mod tests {
                 Request::Updated { app: "org.dukovo.notes".into(), version: "1.2.0_3".into() },
             ),
             ("brightness", Request::Brightness(None)),
+            ("reader", Request::Reader(None)),
+            ("reader on", Request::Reader(Some(true))),
+            ("reader off", Request::Reader(Some(false))),
             ("brightness up", Request::Brightness(Some(Brighten::Step(Step::Up)))),
             ("brightness down", Request::Brightness(Some(Brighten::Step(Step::Down)))),
             ("volume", Request::Volume(None)),
@@ -518,6 +527,7 @@ mod tests {
             "end -1",
             "lock now",
             "LOCK",
+            "reader loud",
             "power off",
             "start",
             "start ../root",

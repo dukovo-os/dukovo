@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use dukui::layout::{Point, Rect, Size};
 use dukui::shell::{ScreenId, ShellRequest};
 
-use crate::taskbar::Key;
+use crate::taskbar::Which;
 
 /// How long the pointer rests on a button before its previews open.
 pub const REST: Duration = Duration::from_millis(400);
@@ -62,7 +62,7 @@ pub struct Open {
     /// The screen of the taskbar.
     pub screen: ScreenId,
     /// The button whose windows show.
-    pub key: Key,
+    pub which: Which,
     /// The card that the pointer or the keyboard is on.
     pub chosen: Option<Card>,
     /// The keyboard opened them, and has it.
@@ -77,7 +77,7 @@ pub struct Open {
 /// The previews of one desktop.
 #[derive(Debug, Default)]
 pub struct Previews {
-    resting: Option<(ScreenId, Key, Instant)>,
+    resting: Option<(ScreenId, Which, Instant)>,
     open: Option<Open>,
     openings: u64,
 }
@@ -95,16 +95,21 @@ impl Previews {
         self.openings
     }
 
-    /// The pointer came to the button `key`, which has windows. Open
+    /// The pointer came to the button `which`, which has windows. Open
     /// previews change to it at once; closed ones wait for [`REST`].
-    pub fn enter_button(&mut self, screen: ScreenId, key: Key, now: Instant) -> Vec<ShellRequest> {
+    pub fn enter_button(
+        &mut self,
+        screen: ScreenId,
+        which: Which,
+        now: Instant,
+    ) -> Vec<ShellRequest> {
         let Some(open) = &mut self.open else {
-            self.resting = Some((screen, key, now + REST));
+            self.resting = Some((screen, which, now + REST));
             return Vec::new();
         };
         open.on_button = true;
         open.closes = None;
-        if (open.screen, &open.key) == (screen, &key) {
+        if (open.screen, &open.which) == (screen, &which) {
             return Vec::new();
         }
         if open.screen != screen {
@@ -113,14 +118,14 @@ impl Previews {
             self.openings += 1;
             (open.keyboard, open.on_panel) = (false, false);
         }
-        (open.screen, open.key, open.chosen, open.peek) = (screen, key, None, None);
+        (open.screen, open.which, open.chosen, open.peek) = (screen, which, None, None);
         open.peeking.take().map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
     }
 
     /// The button whose previews open once the pointer has rested on it.
     #[must_use]
-    pub fn resting(&self) -> Option<(ScreenId, &Key)> {
-        self.resting.as_ref().map(|(screen, key, _)| (*screen, key))
+    pub fn resting(&self) -> Option<(ScreenId, &Which)> {
+        self.resting.as_ref().map(|(screen, which, _)| (*screen, which))
     }
 
     /// The button that the pointer rests on has no window left.
@@ -159,18 +164,18 @@ impl Previews {
         }
     }
 
-    /// Opens the previews of `key` without a rest, for a press or for the
+    /// Opens the previews of `which` without a rest, for a press or for the
     /// keyboard, which chooses `first`.
     pub fn open_now(
         &mut self,
         screen: ScreenId,
-        key: Key,
+        which: Which,
         first: Option<Card>,
         now: Instant,
     ) -> Vec<ShellRequest> {
         self.resting = None;
         let requests = self.close();
-        self.show(screen, key);
+        self.show(screen, which);
         let Some(open) = &mut self.open else { return requests };
         open.keyboard = first.is_some();
         // The press that opened them came from the button.
@@ -178,11 +183,11 @@ impl Previews {
         requests.into_iter().chain(self.choose(first, now)).collect()
     }
 
-    fn show(&mut self, screen: ScreenId, key: Key) {
+    fn show(&mut self, screen: ScreenId, which: Which) {
         self.openings += 1;
         self.open = Some(Open {
             screen,
-            key,
+            which,
             chosen: None,
             keyboard: false,
             on_button: true,
@@ -230,11 +235,11 @@ impl Previews {
 
     /// Does what is due at `now`.
     pub fn tick(&mut self, now: Instant) -> Vec<ShellRequest> {
-        if let Some((screen, key, until)) = self.resting.take() {
+        if let Some((screen, which, until)) = self.resting.take() {
             if until <= now {
-                self.show(screen, key);
+                self.show(screen, which);
             } else {
-                self.resting = Some((screen, key, until));
+                self.resting = Some((screen, which, until));
             }
         }
         let Some(open) = &mut self.open else { return Vec::new() };
@@ -320,7 +325,7 @@ pub fn scrolled_to(first: usize, chosen: usize, shown: usize) -> usize {
     first.min(chosen).max((chosen + 1).saturating_sub(shown))
 }
 
-/// Arranges `count` cards on a screen with `room` above its taskbar. A list
+/// Arranges `count` cards on a screen with `room` beside its taskbar. A list
 /// longer than the screen shows its rows from `first`, or as near it as
 /// there are rows to fill the list.
 #[must_use]
@@ -346,15 +351,15 @@ pub fn arrange(count: usize, first: usize, room: Size) -> Arrangement {
     Arrangement { list: true, size, places: (0..shown).map(place).collect() }
 }
 
-/// How far the panel stays from the sides of its screen.
+/// How far the panel stays from the ends of the taskbar.
 pub const BESIDE: f64 = 8.0;
 
-/// How far from its screen's left edge a panel of `width` starts that is
-/// centered on `center` and stays [`BESIDE`] the sides of a screen of the
-/// width `screen`.
+/// How far from the start of a taskbar that is `long` a panel starts which
+/// takes `length` of it and is centered on `center`, but for the room at
+/// both ends.
 #[must_use]
-pub fn left_of(center: f64, width: f64, screen: f64) -> f64 {
-    (center - width / 2.0).clamp(BESIDE, (screen - width - BESIDE).max(BESIDE))
+pub fn start_of(center: f64, length: f64, long: f64) -> f64 {
+    (center - length / 2.0).clamp(BESIDE, (long - length - BESIDE).max(BESIDE))
 }
 
 #[cfg(test)]

@@ -644,7 +644,10 @@ fn what_the_color_filter_s_key_did_is_said() {
     let settings = |text: &str| {
         let look = Looks { still: true, ..Looks::default() };
         let mut settings = Settings { look, ..Settings::default() };
-        assert_eq!(settings.lay("windowd.json", text), Vec::<String>::new());
+        assert_eq!(
+            settings.lay("windowd.json", text, settings_file::desktop::Whose::Person),
+            Vec::<String>::new()
+        );
         settings
     };
     let mut turn_colors = |world: &mut World| {
@@ -1038,6 +1041,22 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     // The desktop ends, and the reader with it.
     drop(world);
     assert_eq!(end.recv_timeout(PATIENCE).expect("the reader did not end"), Ok(()));
+}
+
+#[test]
+fn a_card_is_said_with_the_keys_that_the_person_chose_for_it() {
+    for (keys, end) in [("Super+Alt+J", " Press Super Alt J to answer."), ("", " Do it.")] {
+        let mut world = World::one_screen();
+        let reader = world.reads();
+        let changed = format!(r#"{{"keys": {{"changed": {{"card": "{keys}"}}}}}}"#);
+        world.desktop.set(&super::laid::settings(&changed)).unwrap();
+        let mut own = Tree::default();
+        says_of_own(&mut own, world.reader_told(&reader));
+        let actionsd = Actionsd::on(&mut world);
+        actionsd.asks(&mut world, 1, false, change("Notes"));
+        let said = says_of_own(&mut own, world.reader_told(&reader));
+        assert!(said.len() == 1 && said[0].ends_with(end), "{said:?}");
+    }
 }
 
 #[test]

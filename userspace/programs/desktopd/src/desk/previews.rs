@@ -12,18 +12,18 @@ use dukui::shell::{ScreenId, ShellRequest};
 
 use super::Desk;
 use crate::previews::{Card, Open};
-use crate::taskbar::Key;
+use crate::taskbar::Which;
 use crate::views::Entry;
 
 /// What the person does with a button's previews or the strip.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreviewCommand {
     /// The pointer came to a button that has windows.
-    Rest(ScreenId, Key),
+    Rest(ScreenId, Which),
     /// The pointer left a button.
     Unrest,
     /// The keyboard asks for a button's previews.
-    Open(ScreenId, Key),
+    Open(ScreenId, Which),
     /// The pointer came onto the previews.
     PanelEnter,
     /// The pointer left them.
@@ -67,20 +67,22 @@ impl Desk {
 
     /// How often Escape left previews, and the button it went back to.
     #[must_use]
-    pub fn escaped(&self) -> (u64, Option<&(ScreenId, Key)>) {
+    pub fn escaped(&self) -> (u64, Option<&(ScreenId, Which)>) {
         (self.escapes, self.escaped.as_ref())
     }
 
-    /// The windows of the button `key` on `screen`, in the order they
+    /// The windows of the button `which` on `screen`, in the order they
     /// opened.
     #[must_use]
-    pub fn previewed(&self, screen: ScreenId, key: &Key) -> Vec<Entry> {
+    pub fn previewed(&self, screen: ScreenId, which: &Which) -> Vec<Entry> {
         let buttons = self.buttons(screen);
-        let Some(button) = buttons.iter().find(|button| button.key == *key) else {
+        let Some(button) = buttons.iter().find(|button| button.key == which.key) else {
             return Vec::new();
         };
+        let shows =
+            |id| button.windows.contains(&id) && which.window.is_none_or(|window| window == id);
         let mut entries = self.view_entries();
-        entries.retain(|entry| button.windows.contains(&entry.id));
+        entries.retain(|entry| shows(entry.id));
         entries.sort_by_key(|entry| entry.id);
         entries
     }
@@ -99,11 +101,11 @@ impl Desk {
         entries
     }
 
-    /// The cards of the previews of `key`: one for each of its windows, and
+    /// The cards of the previews of `which`: one for each of its windows, and
     /// one for each layout group that shows such a window.
     #[must_use]
-    pub fn cards(&self, screen: ScreenId, key: &Key) -> Vec<Card> {
-        let windows = self.previewed(screen, key);
+    pub fn cards(&self, screen: ScreenId, which: &Which) -> Vec<Card> {
+        let windows = self.previewed(screen, which);
         let mut groups: Vec<u32> = windows.iter().map(|w| self.group_of(w.id)).collect();
         groups.retain(|&group| group != 0);
         groups.sort_unstable();
@@ -114,19 +116,19 @@ impl Desk {
 
     /// The cards of the open previews.
     fn open_cards(&self) -> Vec<Card> {
-        self.previews().map_or_else(Vec::new, |open| self.cards(open.screen, &open.key))
+        self.previews().map_or_else(Vec::new, |open| self.cards(open.screen, &open.which))
     }
 
-    /// Opens the previews of `key` for a press, or for the keyboard.
+    /// Opens the previews of `which` for a press, or for the keyboard.
     pub(super) fn open_previews(
         &mut self,
         screen: ScreenId,
-        key: Key,
+        which: Which,
         keyboard: bool,
         cx: &mut ModelCx<Desk>,
     ) {
-        let first = keyboard.then(|| self.cards(screen, &key).first().copied()).flatten();
-        let requests = self.previews.open_now(screen, key, first, self.now);
+        let first = keyboard.then(|| self.cards(screen, &which).first().copied()).flatten();
+        let requests = self.previews.open_now(screen, which, first, self.now);
         Desk::asks(requests, cx);
     }
 
@@ -135,7 +137,7 @@ impl Desk {
         // A pinned app's button stays when its last window goes, and would
         // open previews with nothing in them.
         let resting = self.previews.resting();
-        if resting.is_some_and(|(screen, key)| self.cards(screen, key).is_empty()) {
+        if resting.is_some_and(|(screen, which)| self.cards(screen, which).is_empty()) {
             self.previews.stop_resting();
         }
         let cards = self.open_cards();
@@ -148,13 +150,13 @@ impl Desk {
     pub(super) fn preview_command(&mut self, command: PreviewCommand, cx: &mut ModelCx<Desk>) {
         let now = self.now;
         let requests = match command {
-            PreviewCommand::Rest(screen, key) => self.previews.enter_button(screen, key, now),
+            PreviewCommand::Rest(screen, which) => self.previews.enter_button(screen, which, now),
             PreviewCommand::Unrest => {
                 self.previews.leave_button(now);
                 Vec::new()
             }
-            PreviewCommand::Open(screen, key) => {
-                self.open_previews(screen, key, true, cx);
+            PreviewCommand::Open(screen, which) => {
+                self.open_previews(screen, which, true, cx);
                 Vec::new()
             }
             PreviewCommand::PanelEnter => {
@@ -183,7 +185,7 @@ impl Desk {
             },
             PreviewCommand::Close => self.previews.close(),
             PreviewCommand::Back => {
-                self.escaped = self.previews().map(|open| (open.screen, open.key.clone()));
+                self.escaped = self.previews().map(|open| (open.screen, open.which.clone()));
                 self.escapes += 1;
                 self.previews.close()
             }

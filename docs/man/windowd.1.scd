@@ -37,12 +37,14 @@ a compositor built from Smithay, and draws with pixman on the
 processor, straight into the pictures the display layer shows
 (*radix-display*(2)): a frame is copied nowhere on its way to a screen.
 
-The window server is one process of one thread, which runs as the
-person and holds no right of its own. It has the screens by a loan of
+The window server is one process, which draws and answers every program on
+one thread, runs as the person and holds no right of its own. It has the screens by a loan of
 *consoled*(8), and the keyboards and pointers by descriptors *inputd*(8)
 hands it, which read only while the desktop is in front. It goes on
 without either, and without *notifyd*(8), and asks each again when it
-is away (*SERVICES THAT GO AWAY*).
+is away (*SERVICES THAT GO AWAY*). What the person chooses by a key or in a
+window's menu is written to their settings file by a thread of its own, so
+the desktop does not stand still while another program changes the file.
 
 # PROTOCOLS
 
@@ -125,6 +127,10 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *zwp_keyboard_shortcuts_inhibit_manager_v1*
+:  Every key pressed at the program's own window, the desktop's with
+   them, offered to programs outside a sandbox alone (*A PROGRAM THAT
+   TAKES EVERY KEY*).
 |  *dukovo_typed_v1*
 :  A terminal's word that an Enter the person pressed went to one of
    its tabs, offered to the session's terminals alone (*THE PERSON'S
@@ -561,11 +567,14 @@ Where no window is, the desktop is the picture *desktopd* gave, or one
 dark color.
 
 A screen's area of the desktop is its mode's size, turned, divided by
-its scale. A program is told the scale of the screen its surface is
-mostly on, as a whole number (*wl_surface.preferred_buffer_scale*) and
-exactly (*wp_fractional_scale_v1*), and the turn. One that draws at
-that scale is sharp; what is drawn smaller is magnified by windowd:
-pixel for pixel at a whole scale, smoothed at any other.
+its scale. When *Ctrl+Alt+Plus* or *Ctrl+Alt+Minus* changes the scale,
+the screens stand to each other as they did: the others move up to the
+edges of the one that changed. A program is told the scale of the
+screen its surface is mostly on, as a whole number
+(*wl_surface.preferred_buffer_scale*) and exactly
+(*wp_fractional_scale_v1*), and the turn. One that draws at that scale is
+sharp; what is drawn smaller is magnified by windowd: pixel for pixel at
+a whole scale, smoothed at any other.
 
 windowd's own drawings are made for the pixels of the screen they show
 on (ADR 0878): a frame, the window menu, the list of windows, the
@@ -759,6 +768,42 @@ its own and with the null device as its standard input, output and
 error. windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it
 could not.
 
+Alt+Tab, or the keys the person gave it instead (*windowd.json*(5), *THE
+DESKTOP'S KEYS*), goes through the windows for as long as the Ctrl, Alt and
+Super of those keys are held, and letting one of them go chooses (*THE
+DESKTOP'S SHELL*). Keys with none of the three, as F9, show windowd's own
+list of the windows, which stays until the person chooses one or presses
+Escape.
+
+# A PROGRAM THAT TAKES EVERY KEY
+
+windowd takes the desktop's keys before a program sees them. A program
+that shows another computer, or that waits for the keys a person wants for
+something, as the page *Shortcuts* of *settings*(1) does, asks for them
+with *zwp_keyboard_shortcuts_inhibit_manager_v1* for one of its surfaces.
+While that surface has the keyboard every key goes to it, the desktop's
+and the apps' (*GLOBAL SHORTCUTS*) too. Not among them are:
+
+- the secure key, Ctrl+Alt+Delete;
+- Ctrl+Alt+F1 to Ctrl+Alt+F12, which switch the console;
+- Super+Esc, which gives the desktop its keys back;
+- Ctrl+Alt+Shift+R, which puts the screens back;
+- the screen reader's keys, while it is on (*reader*(1));
+- any key while the session is locked, or while a card or something else
+  of windowd's own has the keyboard.
+
+A key whose press the program had goes up at the program too, wherever the
+keyboard is by then.
+
+No card asks the person first. A program outside a sandbox can do what the
+person can, and hears no key by this but those pressed at its own window.
+The person leaves it by a press of the pointer elsewhere, or by Super+Esc.
+The program is told with *inactive*, and the keys are the desktop's until the
+person comes to the program again: from another window, or by a press of the
+pointer in one of the program's own. What it asks for before that is granted
+then, so asking again at once keeps nobody in its window. Super+Esc turns the magnifier off as well, as it
+does in any window. A program in a sandbox is not offered the protocol.
+
 # GLOBAL SHORTCUTS
 
 An app that is a bundle's may propose a key for a command that is to
@@ -783,9 +828,11 @@ proposes before is refused. Allowing one ends that.
 
 The answer is kept for the app's bundle ID in the person's settings
 (*windowd.json*(5), *GLOBAL SHORTCUTS*), so that the person is not
-asked again. A shortcut fires while the session is open and this
-desktop is in front, whichever window has the keyboard, and the key
-reaches no window. When the session locks while a key is down, the app
+asked again. The page *Shortcuts* of *settings*(1) lists those answers.
+When the person changes one there or takes it away, an app that runs is told
+at once, with *changed* or *refused*. A shortcut fires while the session is
+open and this desktop is in front, whichever window has the keyboard, and
+the key reaches no window. When the session locks while a key is down, the app
 is sent *released*.
 
 In a screen session the key of an app that does not run starts the app
@@ -997,6 +1044,7 @@ answered within 5 seconds is killed and started again.
 desktopd. While it hangs *Super+W* shows windowd's list of windows, and the
 other two do nothing. *Super+Space* held for 300 milliseconds has every
 window show as an outline until either key is let go or another is pressed.
+The keys that the person gave these instead do the same.
 A window that fills its screen and has locked the pointer to itself, as a
 game does, keeps all of these from acting, and every swipe of three or four
 fingers (*TOUCHPADS*): they reach nobody.
@@ -1013,7 +1061,9 @@ the steps itself: Alt let go before then shows the window they came to. A
 session that is locked or not in front, or a press that gives the keyboard
 to something else, ends the switch with nothing chosen. When desktopd ends
 or does not answer within a second, windowd's own list goes on at the same
-choice. A desktop without desktopd shows that list at the first press.
+choice. A desktop without desktopd shows that list at the first press. Where
+the person gave the switch other keys, their Ctrl, Alt or Super holds it as
+Alt does here.
 
 *The panels.* The taskbar, the Super menu and the desktop's other panels
 are surfaces of desktopd's (ADR 1202). From the front, a screen shows windowd's own cards,
@@ -1092,6 +1142,11 @@ there are several, and a program of the system to the launcher it was
 started for. Every other window, and one that runs as the administrator, is
 a program's, whose application ID proves nothing. windowd
 follows the launchers of the person's bundles as *bundled*(8) lists them.
+A window server that was started again in a screen session asks *sessiond*(8)
+what the programs that still run were started for, and starts desktopd once
+it knows or half a second has passed. One that was started again at a console
+has nobody to ask: the windows of the system's programs that come back to it
+are of no launcher.
 
 *What desktopd asks for* is held to the person. Raising a window, closing
 one and closing all of an app's each need the serial of a key or button
@@ -1423,6 +1478,13 @@ a braille display, or both (*consoled*(8), *LENDING THE SCREENS*, ADR
 0882). While something does, windowd runs the desktop's screen reader,
 *desktop-reader*(8), and ends it when nothing does, and with the
 desktop (ADR 0881).
+
+In a session signed in at the screen, *sessiond*(8) lends the screens and
+says the same on a connection for the reader alone, which comes with *reader
+comes* on its link and ends when nothing reads any more (ADR 1188). What
+follows says *consoled* for whichever of the two lends the screens. sessiond
+passes on what the reader has said while the session is in front.
+Super+Ctrl+S asks sessiond to turn the reader on or off.
 
 The reader is started with one end of a pair of sockets. On that
 connection alone windowd offers *dukovo_reader_v1*, through which the
@@ -1805,15 +1867,11 @@ and asks:
 # THE SIGN-IN'S ACCESSIBILITY MENU
 
 What was on in the accessibility menu of the sign-in is on in the
-session, so that a person who needed the screen reader to sign in has it
-on the desktop. *sessiond* says it in lines, *access* AID *on* or *off*,
+session. The screen reader reads on by itself (*SCREEN READER*). Of the
+other four *sessiond* says it in lines, *access* AID *on* or *off*,
 once the window server is up, and only the window server that starts with
 the session hears them, not one that is started again after a fault. For
 each aid that is on:
-
-*screen-reader*
-	The desktop's screen reader is wanted (*SCREEN READER*,
-	*desktop*(1)).
 
 *sticky-keys*
 	Sticky keys are on (*keyboard.sticky_keys*).
@@ -1944,6 +2002,14 @@ _~/.config/windowd-session.json_
 	started again puts back (*WINDOWS' PLACES*). The file is windowd's
 	to write and the person's alone to read; taking it away has every
 	window placed as new.
+
+_~/.local/state/windowd/screens.json_
+	What the person's file had of the screens before a change of them that
+	is tried (*windowd.json*(5), *SCREENS*), while that is so, and until
+	that file has it again. A window server that starts and finds the note
+	puts the screens back first. The folder is windowd's to write and the
+	person's alone to read, and an app in a sandbox does not change it
+	(*bundle*(1), *files.home*).
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.

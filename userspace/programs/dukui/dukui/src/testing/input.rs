@@ -496,9 +496,9 @@ impl TestApp {
         self.show();
     }
 
-    /// Presses the secondary button at `at`, in points, and lets it go.
-    #[cfg(test)]
-    pub(crate) fn right_click_at(&mut self, at: (f64, f64)) {
+    /// Presses the secondary button at `at`, in points, and lets it go, for
+    /// the menu of a part that has no name.
+    pub fn right_click_at(&mut self, at: (f64, f64)) {
         self.press_button(at, Button::Secondary, Modifiers::NONE);
     }
 

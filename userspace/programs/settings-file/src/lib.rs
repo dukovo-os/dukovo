@@ -14,11 +14,19 @@
 //!   every other byte as it was: the keys keep their order and the
 //!   person's own spacing, and a key no program here knows stays.
 //! - [`change`] does that to a file: under a lock, in a new file beside
-//!   the old one, which then takes its place.
+//!   the old one, which then takes its place. [`leave_one_name`] puts a new
+//!   file there in the same way for one that has a second name.
 //! - [`Watched`] says when a file holds something else.
 //! - [`desktop`] is what desktop.json holds, [`files`] what files.json
-//!   holds, and [`region`] how a person writes the time and the date, by
+//!   holds, [`windows`] the keys of windowd.json for a program that shows
+//!   them, and [`region`] how a person writes the time and the date, by
 //!   their country until they choose.
+//! - [`keys`] is the one reader of what a person set of the desktop's
+//!   keys, for the window server and for whatever shows a key.
+//! - [`screens`] is where windowd.json's `screens` and `layouts` put the
+//!   screens on the desktop.
+//! - [`hours`] says when hours of the day that a file names begin and end,
+//!   by the clock on the wall.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -30,12 +38,18 @@ pub mod desktop;
 mod edit;
 mod file;
 pub mod files;
+pub mod hours;
+pub mod keys;
 mod laid;
 mod reading;
 pub mod region;
+pub mod screens;
 mod watched;
+pub mod windows;
 
 pub use edit::{with, without};
-pub use file::{Change, FILE_MOST, change, read};
+pub use file::{
+    Change, FILE_MOST, change, leave_one_name, locked_by, read, read_within, replace, written_in,
+};
 pub use reading::{Reading, object_of};
 pub use watched::Watched;

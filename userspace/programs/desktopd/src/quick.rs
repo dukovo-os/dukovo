@@ -30,7 +30,7 @@ use dukui::shell::ScreenId;
 use dukui::{Attributes, ModelCommands, Sender};
 use file_work::drives::{self, Drive};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, SIGNS, TILES, Whose};
+use settings_file::desktop::{Desktop, TILES, Whose};
 use settings_file::{Watched, change, with};
 use supplies::mode::{Mode, Now};
 use sysapi::poll::{PollFd, poll};
@@ -143,49 +143,6 @@ pub enum List {
     Night,
     /// Which tiles show, and in which order.
     Tiles,
-    /// Which signs the notification area shows.
-    Signs,
-}
-
-/// A sign of the notification area that the person can hide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sign {
-    /// The network's.
-    Network,
-    /// The sound's.
-    Volume,
-    /// The battery's.
-    Battery,
-}
-
-impl Sign {
-    /// All of them, in the order of [`SIGNS`].
-    pub const ALL: [Sign; 3] = [Sign::Network, Sign::Volume, Sign::Battery];
-
-    /// Its name in desktop.json(5).
-    #[must_use]
-    pub fn key(self) -> &'static str {
-        SIGNS[self as usize]
-    }
-
-    /// What it is called.
-    #[must_use]
-    pub fn name(self) -> Text {
-        match self {
-            Sign::Network => t!("network"),
-            Sign::Volume => t!("sound-volume"),
-            Sign::Battery => t!("battery-sign"),
-        }
-    }
-}
-
-/// What the clock can have beside the time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Beside {
-    /// The date.
-    Date,
-    /// The seconds.
-    Seconds,
 }
 
 /// A tile of the quick settings.
@@ -553,10 +510,6 @@ pub enum QuickCommand {
     Move(Tile, bool),
     /// Show the numbers of the weeks in the month, or not.
     WeekNumbers(bool),
-    /// Show the sign in the notification area, or not.
-    ShowSign(Sign, bool),
-    /// Have the clock show this too, or not.
-    Clock(Beside, bool),
     /// The first of the changes to write is written, or why it is not.
     Wrote(Result<(), Text>),
     /// Copy this day's date.
@@ -595,8 +548,6 @@ impl Commands for QuickCommand {
             QuickCommand::TakeOff(_) => "quick.take-off",
             QuickCommand::Move(..) => "quick.move",
             QuickCommand::WeekNumbers(_) => "quick.week-numbers",
-            QuickCommand::ShowSign(..) => "quick.show-sign",
-            QuickCommand::Clock(..) => "quick.clock",
             QuickCommand::Wrote(_) => "quick.wrote",
             QuickCommand::CopyDate(_) => "quick.copy-date",
             QuickCommand::Uses(_) => "quick.uses",
@@ -618,9 +569,6 @@ impl Commands for QuickCommand {
             QuickCommand::Flip(switch, _) => Some(switch.name()),
             QuickCommand::Dark(_) => Some(t!("dark-theme")),
             QuickCommand::Mute => Some(t!("mute")),
-            QuickCommand::ShowSign(sign, _) => Some(sign.name()),
-            QuickCommand::Clock(Beside::Date, _) => Some(t!("clock-date")),
-            QuickCommand::Clock(Beside::Seconds, _) => Some(t!("clock-seconds")),
             QuickCommand::Mode(mode) => Some(mode_name(*mode)),
             QuickCommand::Unfold(None) => Some(t!("back")),
             QuickCommand::Unfold(Some(List::Tiles)) => Some(t!("choose-tiles")),
@@ -652,8 +600,6 @@ impl SetsValue<bool> for QuickCommand {
             QuickCommand::On(tile, _) => QuickCommand::On(tile, value),
             QuickCommand::Show(tile, _) => QuickCommand::Show(tile, value),
             QuickCommand::WeekNumbers(_) => QuickCommand::WeekNumbers(value),
-            QuickCommand::ShowSign(sign, _) => QuickCommand::ShowSign(sign, value),
-            QuickCommand::Clock(beside, _) => QuickCommand::Clock(beside, value),
             other => other,
         }
     }
@@ -777,24 +723,6 @@ impl Quick {
 
     fn desktop(&self) -> Option<&Desktop> {
         self.files.settings.desktop.as_ref()
-    }
-
-    /// Whether the person hid the sign.
-    #[must_use]
-    pub fn hides(&self, sign: Sign) -> bool {
-        let hides =
-            |desktop: &Desktop| desktop.taskbar.hidden_icons.iter().any(|name| name == sign.key());
-        self.desktop().is_some_and(hides)
-    }
-
-    /// Whether the clock has this too.
-    #[must_use]
-    pub fn clock_has(&self, beside: Beside) -> bool {
-        match (self.desktop(), beside) {
-            (None, beside) => beside == Beside::Date,
-            (Some(desktop), Beside::Date) => desktop.taskbar.date,
-            (Some(desktop), Beside::Seconds) => desktop.taskbar.seconds,
-        }
     }
 
     /// Whether the month says the numbers of its weeks.
@@ -1262,22 +1190,6 @@ impl Model for Quick {
                 );
             }
             QuickCommand::WeekNumbers(on) => self.keep("clock", "week_numbers", on.into(), cx),
-            QuickCommand::ShowSign(sign, shown) => {
-                let Some(desktop) = self.desktop() else { return };
-                let mut hidden = desktop.taskbar.hidden_icons.clone();
-                hidden.retain(|name| name != sign.key());
-                if !shown {
-                    hidden.push(sign.key().to_owned());
-                }
-                self.keep("taskbar", "hidden_icons", hidden.into(), cx);
-            }
-            QuickCommand::Clock(beside, on) => {
-                let key = match beside {
-                    Beside::Date => "date",
-                    Beside::Seconds => "seconds",
-                };
-                self.keep("taskbar", key, on.into(), cx);
-            }
             QuickCommand::CopyDate(day) => {
                 // The date is in the person's own way already.
                 cx.copy(ClipboardData::text(english(&format::date(day, DateStyle::Full))));

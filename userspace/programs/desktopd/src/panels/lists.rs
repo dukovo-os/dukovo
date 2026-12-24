@@ -9,7 +9,8 @@ use dukui::shell::ScreenId;
 use dukui::{Attributes, Weight};
 use file_work::drives::{Drive, Kind};
 
-use super::{ABOVE, EDGE, banners, over, points};
+use super::lay::{self, Over, ROOM};
+use super::{EDGE, over, points};
 use crate::desk::{Desk, DeskCommand};
 use crate::files::Opens;
 use crate::look::{Ground, aside, ground};
@@ -75,7 +76,8 @@ pub(super) fn volumes<T: Component>(
     cx: &mut Cx<T>,
 ) {
     let asked = names(&quick.get());
-    let mut panel = over(screen, "volumes", banners::corner(points(WIDE), 0, ABOVE));
+    let place = lay::place(&desk.get(), screen, Over::Area, (points(WIDE), 0), ROOM);
+    let mut panel = over(screen, "volumes", place);
     panel.dismiss = true;
     let list = Volumes { quick: quick.clone(), desk: desk.clone(), asked };
     let window = cx.open_window(Window::new(list).panel(panel).unique(()));

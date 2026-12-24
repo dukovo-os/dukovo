@@ -71,7 +71,7 @@ use crate::near::Near;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
 use crate::screen_picture::taking::On;
-use crate::settings::screens::{ScreensSet, Turn, Zoom};
+use crate::settings::screens::{Places, ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use screen_colors::filter::{Filter, Part};
 use window_frame::Colour;
@@ -388,6 +388,8 @@ fn unmade(unmade: Unmade) -> Failed {
 pub struct Screens<L: Link> {
     holder: Holder<L>,
     found: Found,
+    /// The name and the monitor of each screen a monitor is plugged into.
+    connected: Vec<(String, String)>,
     shown: Vec<Screen<L>>,
     /// Whether the desktop is in front: only then is a frame drawn.
     front: bool,
@@ -426,6 +428,7 @@ where
         Screens {
             holder,
             found: Found::default(),
+            connected: Vec::new(),
             shown: Vec::new(),
             front: true,
             unset: false,
@@ -616,6 +619,8 @@ where
         let mut found = Found::read(&self.holder)?;
         let named = self.choose(&mut found, set, &mut said)?;
         self.found = found;
+        self.connected =
+            named.iter().map(|(_, named)| (named.name.clone(), named.monitor.clone())).collect();
         let mut before = core::mem::take(&mut self.shown);
         for on in outputs::outputs(&self.found) {
             let Some((_, named)) = named.iter().find(|(screen, _)| *screen == on.screen) else {
@@ -660,6 +665,7 @@ where
         let banners = Banners::default();
         let scene = Scene {
             card: None,
+            card_elsewhere: &[],
             windows: &shell.windows,
             panels: &shell.desktopd.surfaces,
             wallpapers: &shell.desktopd.wallpapers,
@@ -687,6 +693,12 @@ where
             }
         }
         Ok(said)
+    }
+
+    /// The name and the monitor of every screen a monitor is plugged into,
+    /// the ones that are not in use among them.
+    pub fn connected(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.connected.iter().map(|(name, monitor)| (name.as_str(), monitor.as_str()))
     }
 
     /// What each screen with a monitor is called and how the person
@@ -1027,6 +1039,18 @@ where
     pub fn named_at(&self, at: Point<f64, Logical>) -> Option<(&str, &str, Zoom)> {
         let named = &self.shown[self.on(at)?].named;
         Some((named.name.as_str(), named.monitor.as_str(), named.zoom))
+    }
+
+    /// The layout of `layouts` that is in use, once the screen named `name`
+    /// has the zoom `zoom` and the others stand to it as they did, if that
+    /// moves one.
+    pub fn layout_with(&self, name: &str, zoom: Zoom, layouts: &[Places]) -> Option<Places> {
+        let changed = self.shown.iter().position(|screen| screen.named.name == name)?;
+        let shown: Vec<layout::Shown<'_>> = self.shown.iter().map(Screen::laid).collect();
+        let screen = &self.shown[changed];
+        let mode = (screen.on.mode.width, screen.on.mode.height);
+        let size = layout::area(mode, screen.named.turn, zoom);
+        layout::kept(&shown, layouts, changed, size)
     }
 
     /// Which screen the place `at` of the desktop is on.

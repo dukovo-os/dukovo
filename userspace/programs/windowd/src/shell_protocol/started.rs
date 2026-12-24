@@ -9,6 +9,11 @@
 //! bundle's app, which lives as long as the app does. Whoever started a
 //! program so says whose its windows are ([`super::belongs`]), which the
 //! program itself has no part in.
+//!
+//! In a screen session a window server that takes another's place started
+//! none of the programs whose windows come back to it. sessiond, which has
+//! each of them started, tells it what they were started for before desktopd
+//! is there to be told of a window.
 
 use std::collections::VecDeque;
 
@@ -56,7 +61,8 @@ impl Default for Started {
 }
 
 impl Started {
-    /// The process `process` was started for `launcher`, and its first
+    /// The process `process` was started for `launcher`, which is empty for a
+    /// command that is no launcher's, and its first
     /// window opens as `first` says, if that is said. The programs that
     /// ended are forgotten: a session starts programs for weeks, and the
     /// number of one that ended is given to another.
@@ -69,6 +75,17 @@ impl Started {
         self.programs.push_back(Program { process, launcher: launcher.to_owned(), first });
     }
 
+    /// The process `process` is a terminal that the system started, and its
+    /// windows are the terminal's. One whose launcher is known already stays
+    /// that launcher's: sessiond says each terminal again when it or the
+    /// window server was started again, also one that a launcher of the
+    /// person's own runs in.
+    pub fn add_terminal(&mut self, process: u64) {
+        if self.launcher_of(process).is_none() {
+            self.add(process, TERMINAL, None);
+        }
+    }
+
     /// The programs that still run.
     fn running(&self) -> impl Iterator<Item = &Program> {
         self.programs.iter().filter(|program| (self.runs)(program.process))
@@ -76,7 +93,8 @@ impl Started {
 
     /// The launcher the process `process` was started for.
     pub fn launcher_of(&self, process: u64) -> Option<&str> {
-        self.running().find(|program| program.process == process).map(|program| &*program.launcher)
+        let program = self.running().find(|program| program.process == process)?;
+        Some(&*program.launcher).filter(|launcher| !launcher.is_empty())
     }
 
     /// The launcher of the bundle `bundle` that its app was started with,
@@ -129,10 +147,31 @@ mod tests {
         assert_eq!(started.launcher_of(40), None);
         started.add(43, "help", None);
         assert_eq!(started.programs.len(), 2);
+        // A command that is no launcher's has none, and opens as it is to.
+        let first = First { by_person: true, at_ns: 1 };
+        started.add(44, "", Some(first));
+        assert_eq!(started.launcher_of(44), None);
+        assert_eq!(started.first_of(44, None), Some(first));
+        started.running_as(|process| process != 44);
         // One started again under the same number is the newer's alone.
         started.add(41, TERMINAL, None);
         assert_eq!(started.launcher_of(41), Some(TERMINAL));
         assert_eq!(started.programs.len(), 2);
+    }
+
+    #[test]
+    fn a_terminal_is_the_terminal_s_unless_it_was_started_for_another_launcher() {
+        let mut started = Started::default();
+        started.add_terminal(40);
+        assert_eq!(started.launcher_of(40), Some(TERMINAL));
+        started.add(41, "own/backup", None);
+        started.add_terminal(41);
+        assert_eq!(started.launcher_of(41), Some("own/backup"));
+        // One that ended has no say in whose the next of its number is.
+        started.running_as(|process| process != 41);
+        started.add_terminal(41);
+        started.running_as(|_| true);
+        assert_eq!(started.launcher_of(41), Some(TERMINAL));
     }
 
     #[test]

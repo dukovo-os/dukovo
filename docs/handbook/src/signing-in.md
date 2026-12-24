@@ -124,9 +124,14 @@ you keep, and `keyring remove` takes one out.
 ## Accessibility at the sign-in
 
 The button at the bottom left offers the screen reader, the magnifier,
-high contrast, larger text and sticky keys. Super+Ctrl+S turns on the
-screen reader from any of these screens. What you turn on stays on for
-the next time the sign-in shows, and is on in the desktop that opens.
+high contrast, larger text and sticky keys. Super+Ctrl+S turns the
+screen reader on and off on any of these screens, and in the desktop. What
+you turn on stays on for the next time the sign-in shows, and is on in the
+desktop that opens.
+
+A braille display that is plugged in shows these screens and types in
+their fields ([Braille displays](braille-displays.md)). It shows how many
+characters a password has, and not which.
 
 ## What an administrator sets
 

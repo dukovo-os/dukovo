@@ -118,21 +118,7 @@ fn lay_fixed<T: Laid>(set: &mut T, reading: &mut Reading<'_>, value: &Value, who
         reading.complain("fixed", format_args!("counts in {} alone", T::SYSTEM));
         return;
     }
-    let Some(list) = value.as_array() else {
-        reading.complain("fixed", format_args!("is {value}, not a list of keys"));
-        return;
-    };
-    for entry in list {
-        match entry.as_str().filter(|key| is_key::<T>(key)) {
-            Some(key) => {
-                set.fixed().insert(key.to_owned());
-            }
-            None => reading.complain(
-                "fixed",
-                format_args!("has {entry}, not a key such as \"{}\"", T::EXAMPLE),
-            ),
-        }
-    }
+    set.fixed().extend(reading.fixed(value, is_key::<T>, T::EXAMPLE));
 }
 
 /// The settings of the system's file `system` with the person's `personal`

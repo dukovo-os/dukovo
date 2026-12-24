@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use dukui::testing::screen;
+use settings_file::desktop::Edge;
 use window_protocols::client::ShellWindow;
 use window_protocols::shell::state;
 
 use super::*;
 use crate::apps::Apps;
+use crate::taskbar::measure::Free;
 use crate::views::entries;
-use crate::views::tests::window;
+use crate::views::tests::{area, window};
 
 /// Two windows of `a` and one of `b` on the first screen, window 1 with the
 /// keyboard, and one of `a` on the second.
@@ -28,8 +29,8 @@ fn read(windows: &[ShellWindow]) -> Vec<Entry> {
 }
 
 fn open(windows: &[ShellWindow], only_app: bool) -> Spread {
-    let screens = [screen(1), screen(2)];
-    let mut spread = Spread::open(ScreenId(1), &screens, &read(windows), only_app, (1.0, 40.0));
+    let areas = [area(1), area(2)];
+    let mut spread = Spread::open(ScreenId(1), &areas, &read(windows), only_app, 1.0);
     spread.begin();
     spread
 }
@@ -58,8 +59,8 @@ fn found(ids: &[u64]) -> HashSet<u64> {
 
 #[test]
 fn opening_moves_each_screen_s_windows_as_a_scene_of_its_own() {
-    let screens = [screen(1), screen(2)];
-    let mut spread = Spread::open(ScreenId(1), &screens, &read(&windows()), false, (1.0, 40.0));
+    let areas = [area(1), area(2)];
+    let mut spread = Spread::open(ScreenId(1), &areas, &read(&windows()), false, 1.0);
     assert_eq!(
         asked(&spread.begin()),
         ["scene 1 350 200 [(1, 1000), (2, 1000), (3, 1000)]", "scene 2 350 200 [(4, 1000)]"]
@@ -71,8 +72,8 @@ fn opening_moves_each_screen_s_windows_as_a_scene_of_its_own() {
 fn a_screen_without_a_window_has_no_scene() {
     let mut windows = windows();
     windows.truncate(3);
-    let screens = [screen(1), screen(2)];
-    let mut spread = Spread::open(ScreenId(1), &screens, &read(&windows), false, (1.0, 40.0));
+    let areas = [area(1), area(2)];
+    let mut spread = Spread::open(ScreenId(1), &areas, &read(&windows), false, 1.0);
     assert_eq!(spread.begin().len(), 1);
     let requests = spread.close();
     assert_eq!(asked(&requests), ["leave 1 200"]);
@@ -106,9 +107,24 @@ fn windows_keep_to_the_room_under_the_field_and_over_the_taskbar() {
 }
 
 #[test]
+fn windows_keep_clear_of_a_taskbar_at_any_edge() {
+    for edge in Edge::WORDS.map(|(_, edge)| edge) {
+        let area = Area { free: Free::of((1280, 800), edge, 100), ..area(1) };
+        let mut spread = Spread::open(ScreenId(1), &[area], &read(&windows()), false, 1.0);
+        let ShellRequest::Scene(_, _, step) = &spread.begin()[0] else { panic!("a scene") };
+        let (gap, row) = (EDGE as i32, FIELD_ROW as i32);
+        for (x, y, width, height) in step.targets.iter().map(|target| target.place) {
+            let (right, bottom) = (x + width as i32, y + height as i32);
+            assert!(x >= area.free.left + gap && right <= area.free.right - gap, "{edge:?}");
+            assert!(y >= area.free.top + row + gap && bottom <= area.free.bottom - gap, "{edge:?}");
+        }
+    }
+}
+
+#[test]
 fn text_at_200_percent_lays_out_in_half_the_room_and_in_points() {
-    let screens = [screen(1)];
-    let mut spread = Spread::open(ScreenId(1), &screens, &read(&windows()), false, (2.0, 40.0));
+    let areas = [area(1)];
+    let mut spread = Spread::open(ScreenId(1), &areas, &read(&windows()), false, 2.0);
     let ShellRequest::Scene(_, _, step) = &spread.begin()[0] else { panic!("a scene") };
     for target in &step.targets {
         assert!(target.place.1 >= 2 * (FIELD_ROW + EDGE) as i32);
@@ -163,8 +179,8 @@ fn a_view_that_fingers_took_back_is_over_with_the_screens_that_have_no_window() 
     let mut windows = windows();
     windows.truncate(3);
     windows[2].screen = Some(ScreenId(2));
-    let screens = [screen(1), screen(2), screen(3)];
-    let mut spread = Spread::open(ScreenId(3), &screens, &read(&windows), false, (1.0, 40.0));
+    let areas = [area(1), area(2), area(3)];
+    let mut spread = Spread::open(ScreenId(3), &areas, &read(&windows), false, 1.0);
     spread.begin();
     spread.told(ScreenId(1), SceneTold::Closed);
     assert!(!spread.over(), "the second screen's windows are on their way");
@@ -215,7 +231,7 @@ fn a_change_of_the_windows_moves_the_screens_that_it_touches() {
 #[test]
 fn a_screen_that_goes_is_done() {
     let mut spread = open(&windows(), false);
-    spread.screens(&[screen(1)]);
+    spread.screens(&[area(1)]);
     assert!(spread.board(ScreenId(2)).is_none());
     assert_eq!(asked(&spread.end()), ["EndScene(ScreenId(1))"]);
 }

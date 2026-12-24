@@ -210,8 +210,9 @@ last one does not close.
 
 # THE TASKBAR
 
-The taskbar lies along the bottom of every screen. Windows keep above
-it, except one that fills the screen. It has, from the left, the Super
+The taskbar lies along the bottom of every screen, or along the edge
+that _taskbar.edge_ in *desktop.json*(5) says. Windows keep beside it,
+except one that fills the screen. It has, from the left, the Super
 button, the buttons of apps, the notification area, the clock and, at
 the very end, a strip that shows the desktop.
 
@@ -290,14 +291,25 @@ cable, 192.168.1.20", "Volume 60%", or the whole date and the week.
 After a press on the taskbar the window worked in has the keyboard again,
 as soon as the menu or the panel that the press opened has closed.
 
-*Choose which icons show...*, in the menus of the marks, hides those of the
-network, the volume and the battery (*desktop.json*(5),
-_taskbar.hidden_icons_). An arrow then stands before the others, and shows
-the hidden ones while it is pressed in.
+An icon that _taskbar.hidden_icons_ lists (*desktop.json*(5)), of those of
+the network, the volume and the battery, does not show among the marks. An
+arrow then stands before the others, and shows the hidden ones while it is
+pressed in; the clock cannot be hidden. *Choose which icons show...*, in the
+menu of an empty part of the taskbar and in those of these marks and of the
+arrow, opens the Taskbar page of *settings*(1).
 
 The strip at the end does what *Super+D* does (*KEYS*). A pointer resting
 on it for half a second shows the desktop through the windows until it
 leaves.
+
+The taskbar is locked until *Lock the taskbar* is taken off in the menu
+of an empty part of it. It is then dragged by an empty part to another
+edge of the screen, where an outline shows its place before it is
+dropped, and by its inner edge to another size; a column with titles has
+one width, and is not sized this way. With *Hide it until I need it* it
+slides away, and comes when the pointer rests at its edge or
+*Super+B* gives it the keyboard. How clear it is, whether its buttons
+have titles and which screens have one are in *desktop.json*(5).
 
 # THE SUPER MENU
 
@@ -306,11 +318,16 @@ opens the Super menu over it, and closes it again. So does a press
 anywhere else. It opens at the top, with an empty search field.
 
 At the left are the person's picture and name, which open a menu of
-*Lock*, *Switch user* and *Sign out*; the places, of which there is
-*Help*, the manual; and at the foot *Lock* and the power button with an
+*Lock*, *Switch user* and *Sign out*; the places, which as built are
+*Settings* and *Help*, the manual, and can have *Run*, which opens the Run
+box; and at the foot *Lock* and the power button with an
 arrow. The power button does what *super_menu.power_button* says
 (*desktop.json*(5)), *Shut down* as built, and the arrow lists *Lock*,
 *Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*.
+
+The places are the person's to choose, on the Super menu's page of
+*settings*(1). In the menu a place is dragged onto another to take its
+place in the order, and a right press takes it out.
 
 At the right are the search field and:
 
@@ -333,8 +350,9 @@ and on a low one the menu takes the whole height and its panel scrolls.
 
 Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
-windows, and at what the session does, which is *Lock*, *Switch user*,
-*Sign out*, *Sleep*, *Restart*, *Shut down* and *Dark theme*. A text such
+windows, at the pages of *settings*(1) by their titles and the words on
+them, and at what the session does, which is *Lock*, *Switch user*,
+*Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme* and *Run*. A text such
 as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
 parentheses, and *Enter* copies the result.
 
@@ -347,7 +365,8 @@ what the person opened after typing the same text, then by what they
 open often and lately.
 
 The best match comes first and larger, and the others stand under *Apps*,
-*Open windows* and *Actions*. Buttons over the results show one group
+*Open windows*, *Settings* and *Actions*. A page of Settings is never the
+best match while an app matches as well. Buttons over the results show one group
 alone when there is more than one. Where there is room, the chosen app is
 shown large beside the list, with what its right press offers. When
 nothing matches, the menu says *Nothing here is called that.*
@@ -391,13 +410,15 @@ lists the apps to type in.
 A right press, or the *Menu* key or *Shift+F10* on what has the
 keyboard, shows a menu. A line that cannot be done is left out.
 
-- The Super button, as *Super+X*: *All apps*, *Logs*, *Network*, *Disks*;
-  *Terminal*, *Terminal as administrator*; *Search*, *Shut down or sign
-  out*; *Desktop*.
+- The Super button, as *Super+X*: *All apps*; *Power options*, *Logs*,
+  *Network*, *Disks*; *Terminal*, *Terminal as administrator*; *Settings*,
+  *Super menu settings*, *Search*, *Run...*; *Shut down or sign out*,
+  *Desktop*.
 - A button of the taskbar: the app's tasks, under *Tasks*; its name, for
   a new window; *Run as administrator*, unless a task of the app's says the
-  same; *Pin to the taskbar* or *Unpin from the taskbar*; *App details*;
-  *Close window*, or *Close all* _N_ *windows*.
+  same; *Pin to the taskbar* or *Unpin from the taskbar*; *App details*, or
+  for a launcher of the person's own *Change...*; *Close window*, or
+  *Close all* _N_ *windows*.
 - The button of Atlas, the file manager: up to ten of the person's
   favorites that are folders, under *Pinned*; the last five folders they
   opened, under *Recent folders*; *Show running work* and *Empty the
@@ -409,25 +430,34 @@ keyboard, shows a menu. A line that cannot be done is left out.
   (*SNAPPING*). One lays the windows that show there into its zones, the
   one used last first, and those there is no zone for stay beneath. *Put
   them back* gives them the places they had, until one is moved by hand.
+  Then whether to *Lock the taskbar* and to *Hide it until I need it*;
+  *Choose which icons show...*, *Taskbar settings*.
 - The taskbar's button of the desktops: the desktops by their names; *New
   desktop*; *Name this one...*; *Close this one*; *See every desktop*.
 - The sign for sticks, cards and discs: *Open* and *Eject* for each.
 - The network: how it is connected; *Copy the address*; *Network status*;
-  *Choose which icons show...*, as in the next two.
+  *Choose which icons show...*, as in the next two and in the menu of the
+  arrow before hidden marks.
 - The volume: *Mute*; the outputs, to choose the one that plays.
 - The battery: the power modes, for who may change them
   (*session.toml*(5)); *What uses power*.
 - The bell: *Do not disturb* for an hour, until tomorrow morning or until
   it is turned off; *Clear all*.
-- The clock: *Show the date*, *Show seconds*, *Copy the date and time*.
+- The clock: whether to *Show the date* and to *Show seconds*; *Copy the
+  date and time*, *Taskbar settings*.
+- The strip at the taskbar's end: *Show the desktop*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
-  *Pin to* or *Unpin from* the Super menu and the taskbar; *Add to* or
-  *Remove from the desktop*; *App details*; *Uninstall...*.
+  *Pin to* or *Unpin from* the Super menu and the taskbar, *Add to* or
+  *Remove from the desktop*, and whether to *Start it when I sign in*;
+  *App details*, *Uninstall...*, or for a launcher of the person's own
+  *Change...*, *Remove*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
-- A place: *Open*.
+- A place: *Open*, *Remove from Super menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
-  *All apps*.
+  *All apps*; in the list of all apps, *Add a program...*, which opens an
+  empty row on the page Added by you of *settings*(1); *Super menu
+  settings*.
 - An icon on the desktop: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the taskbar and the Super menu; *Rename*;
   *Remove from the desktop*; *App details*. With several chosen: *Open*,
@@ -435,7 +465,16 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - The empty desktop: *View*, with *Large icons*, *Medium icons*, *Small
   icons*, *Line up on a grid*, *Arrange by itself* and *Show icons on the
   desktop*; *Sort by*, with *Name* and *Kind*; *New*, with *App or
-  program...*; *Open in Terminal*.
+  program...*; *Open in Terminal*; *Change wallpaper...*, *Display
+  settings*.
+
+*Edit this menu* is the last line of the menus of the Super button, of an
+app in the Super menu or on the taskbar, of an empty part of the taskbar
+and of the empty desktop. It lists every line of the menu with a box that
+says whether it shows, where the menu was opened. A change shows at once;
+*Put back* shows every line again, and *Done*, which has the keyboard at
+first, *Escape* or a press beside the list ends it. Where the system's
+*desktop.json*(5) fixes *menus.hidden*, there is no such line.
 
 *App details* shows the app's publisher and version, whom it is installed
 for, what it takes on disk and what it may do.
@@ -443,7 +482,8 @@ for, what it takes on disk and what it may do.
 # DIALOGS AND NOTICES
 
 *Restart* and *Shut down* ask first, wherever they are chosen: *Restart
-this computer?* or *Shut down this computer?*, with *Cancel*. The other
+this computer?* or *Shut down this computer?*, with *Open my apps again*
+(*STARTUP APPS*) and *Cancel*. The other
 lines of the power menu act at once. When *sessiond*(8) refuses one, as
 while others are signed in, a notice says why.
 
@@ -460,8 +500,12 @@ The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
 opens this page. It goes when it is closed or the Super menu opens, and
 how to begin also goes when a window opens. When something asked for was
-not done, it says *That did not work* and why, for 15 seconds. It never
-takes the keyboard by itself.
+not done, it says *That did not work* and why, for 15 seconds. A question
+that waits for an answer comes back once another notice that took its
+place is gone. After a program of the person's own is removed, it says
+that the program was removed and no longer is in the Super menu or on the
+taskbar, with *Undo*, for 10 seconds. It never takes the keyboard by
+itself.
 
 # APPS
 
@@ -544,9 +588,54 @@ The desktop has one clipboard, which holds what a program last copied
   nothing left of what was copied before.
 
 A copy is its program's own data until another pastes it: the desktop
-hands the pasting program's pipe to the program that copied, and none
-of the data passes through the desktop. When the program that copied
-ends, the clipboard is empty.
+hands the pasting program's pipe to the program that copied.
+
+The last copy stays when the program that made it ends: the desktop
+(*desktopd*(8)) reads it as it is made, and offers it from then on
+(ADR 1206). It reads text, text with a layout, a picture and a list of
+files, of at most 32 MiB together. A program has 10 seconds to write
+them; what it has not finished by then is left out.
+
+With *Super+V* the person picks one of the copies before. That history
+is off until it is turned on, in the panel that *Super+V* opens or on
+the page Clipboard of Settings (*settings*(1)). It keeps the last 50
+copies, of at most 64 MiB together, each for as many hours as
+*clipboard.hours* says (*desktop.json*(5)). A copy that is pinned stays
+until the person signs out. Turning the history off empties it at once.
+
+The panel opens beside the text cursor, or in the middle of the screen
+when the window does not say where that is:
+
+- Typing finds the copies with these words in them, or from the app of
+  that name. The arrows go through them.
+- *Enter*, or a press on a copy, pastes it into the window that had the
+  keyboard. *Ctrl+Enter* pastes its text without the layout.
+- *Ctrl+P* pins the chosen copy or unpins it. Once an arrow chose the
+  copy, so does *P*, and *Delete* removes it; *Delete* removes it too while
+  nothing is typed. A search can begin with any letter.
+- A right press on a copy, or the Menu key, opens the menu with all of
+  that, and with Copy, which makes it the last copy and pastes nothing.
+- "Clear all" removes every copy but the pinned ones.
+
+Removing a copy that is the last one also takes it off the clipboard,
+if the program that made it has ended.
+
+What is kept is in memory only. It is never written to a disk or to the
+log, and it is gone when the person signs out. Two kinds of copies are
+never kept, and the desktop is told no more of them than that they were
+made:
+
+- What a program marks as a secret, as password managers do and as the
+  programs of the system do for a password.
+- What an elevated program copied.
+
+Such a copy also ends the one before it, so that nothing comes back in
+its place. While the screen is locked, nothing is read and nothing is
+pasted.
+
+The desktop presses no key in an elevated window. The copy that was
+picked is made, a notice says so, and *Ctrl+V* pastes it there. The
+same goes where no window has the keyboard.
 
 There is one clipboard: what is selected is not pasted with the middle
 button. A program drags between its own windows. A drag carries nothing
@@ -961,6 +1050,33 @@ and for a machine that has no *sessiond*. Where *sessiond* does not run,
 *desktop --signed-in* starts nothing and says nothing where *sessiond*
 runs, as the person's graphical session starts their command.
 
+# STARTUP APPS
+
+When the desktop is up, the apps of *Open my apps again* start and then
+your startup apps, one every 200 ms, behind the windows and without
+taking the keyboard, none twice. An app that is gone or may not be
+started is passed over.
+
+*Start it when I sign in* in an app's menu, or *Apps*, *Startup apps*
+in *settings*(1), says which apps start. An app cannot add itself.
+
+*Open my apps again* is on as built, and the dialogs that shut down and
+start again show it. When the session signs out, from the desktop, from
+the secure screen or as the computer restarts or shuts down, it notes
+which apps have windows before any of them is asked to close, and starts
+them at your next sign-in. A sign-out that you cancel counts for nothing,
+and the next one notes what is open then. After a session that ended
+without a sign-out, as when the computer lost its power, it asks first,
+with *Open them* and *Not now*, so that an app that ends the desktop is
+not started again and again.
+
+A window server that is started again within your session, after a crash
+or an update, is no sign-in, and no startup app starts a second time. Most
+apps come back to it with their windows by themselves. Four seconds after
+the desktop started, it asks in the same way about those that were open and
+did not. An app that comes later leaves the question, which goes with the
+last of them; where all are back, nothing is asked.
+
 # AT SIGN-IN
 
 A person may have their desktop start whenever they sign in at a
@@ -1015,7 +1131,15 @@ the same.
 
 # KEYS
 
-These keys are the desktop's own and reach no program:
+These keys are the desktop's own and reach no program. They are as built:
+*keys.changed* in *windowd.json*(5) gives one another key or none, and
+*keys.own* gives keys to apps. The page *Shortcuts* of *settings*(1)
+writes both. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
+*Ctrl+Alt+F12*, *Super+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
+keys stay as they are,
+and *Super* alone can only be turned off. A letter is the key that types it
+in the keyboard's layout, or in the layout *us* where the layout has no such
+letter.
 
 *Alt+Tab*, *Alt+Shift+Tab*
 	Goes to the window used before the one worked in, or with Shift to
@@ -1030,7 +1154,7 @@ These keys are the desktop's own and reach no program:
 	program's that has the keyboard, and so are *Super+W*, *Super+Tab* and
 	*Super+Space*.
 
-*Super+W*
+*Super+W*, *Super+Shift+W*
 	Shows every window side by side to choose from, or puts them back.
 	With Shift held too, shows those of the app worked in.
 
@@ -1056,11 +1180,22 @@ These keys are the desktop's own and reach no program:
 *Super+X*
 	Shows the menu of the Super button.
 
+*Super+R*
+	Shows the Run box, where a command is typed to run it.
+
+*Super+I*
+	Opens Settings, on the page used last (*settings*(1)).
+
+*Super+V*
+	Shows what was copied before, to paste it again (*CLIPBOARD*).
+
 *Super+1* to *Super+9*
 	Does what a press on the button of that number in the taskbar does.
-	With Shift held too, opens a new window of its app. The keys are the
-	digits' by their place in the row, whatever the layout types with
-	them; the number pad's are not.
+	The keys are the digits' by their place in the row, whatever the
+	layout types with them; the number pad's are not.
+
+*Super+Shift+1* to *Super+Shift+9*
+	Opens a new window of that button's app.
 
 *Super+E*
 	Opens a window of Atlas, the file manager, another one each time.
@@ -1068,8 +1203,9 @@ These keys are the desktop's own and reach no program:
 *Super+T*, *Super+B*
 	Gives the keyboard to the taskbar's buttons; to the desktop's own
 	notice, while one shows, and else to the notification area. These,
-	*Super+S*, *Super+X*, *Super+E*, *Super+N* and the digits are the
-	program's that has the keyboard while no shell takes them.
+	*Super+S*, *Super+X*, *Super+R*, *Super+E*, *Super+I*, *Super+V*,
+	*Super+N* and the digits are the program's that has the keyboard while
+	no shell takes them.
 
 *Super+D*
 	Clears the desk: each window that shows, on every screen, slides past
@@ -1123,7 +1259,7 @@ These keys are the desktop's own and reach no program:
 	Makes a desktop after the one that shows on the screen the pointer
 	is on, and shows it.
 
-*Super+Ctrl+Left*, *Super+Ctrl+Right*
+*Super+Ctrl+Left*, *Super+Ctrl+Right*, *Super+Ctrl+Shift+Left*, *Super+Ctrl+Shift+Right*
 	Shows the desktop before or after it: its windows slide in from that
 	side as the others go out at the other. With Shift held too, the
 	window worked in goes along.
@@ -1157,6 +1293,11 @@ The touchpad key, *Super+Ctrl+F24*
 	Turns the chosen color filter on, or off if it is on (*COLOR
 	FILTERS*).
 
+*Super+Ctrl+S*
+	Turns the screen reader on, or off if it is on, in a session signed in
+	at the screen (*session reader*, *session*(1)). In a desktop started
+	at a console it does nothing: *reader*(1) turns the reader on there.
+
 *Ctrl+Alt+Plus*, *Ctrl+Alt+Minus*
 	Makes everything on the screen the pointer is on larger; smaller
 	(*LARGER*). The plus and the minus of the number pad do the same.
@@ -1168,6 +1309,11 @@ The touchpad key, *Super+Ctrl+F24*
 
 *Super+Esc*
 	Turns the magnifier off.
+
+*Ctrl+Alt+Shift+R*
+	Puts the screens back as they were before the last change of the
+	session, for a screen that shows nothing (*windowd.json*(5),
+	*SCREENS*). While a change waits to be kept, *Esc* does the same.
 
 *Super+N*
 	Opens the center with the notifications, or puts it away. So does a

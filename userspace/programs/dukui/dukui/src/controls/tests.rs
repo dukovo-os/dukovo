@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use dukui_platform::WindowColor;
 use dukui_render::color::Color;
 use dukui_render::golden;
 use dukui_render::layer::Property;
@@ -798,6 +799,17 @@ fn a_buttons_content_is_read_as_its_value_and_not_as_nodes_of_its_own() {
     assert_eq!(size.height, 24.0);
 }
 
+#[test]
+fn a_button_that_shows_and_hides_something_says_whether_it_shows() {
+    let view = col![button(Cmd::Save).expanded(true), button(Cmd::Save).expanded(false)];
+    let mut window = shown(&col![view, button(Cmd::Save)]);
+    let found = nodes(&mut window);
+    assert!(found[0].node.has_state(State::Expanded));
+    assert!(found[1].node.has_state(State::Collapsed));
+    let plain = &found[2].node;
+    assert!(!plain.has_state(State::Expanded) && !plain.has_state(State::Collapsed));
+}
+
 // Toggles.
 
 #[test]
@@ -1105,4 +1117,44 @@ fn the_environment_names_a_command_with_no_message_by_its_id_and_reads_its_state
         Env::for_tests().command_state(&Cmd::Locked(false)).is_available(),
         "no states: all run"
     );
+}
+
+#[test]
+fn a_flat_button_is_as_high_as_its_content_and_lies_flat_until_it_is_chosen() {
+    let content = || text(Text::verbatim("Free space")).into_element().min_height(34.0);
+    let place = |view: E| {
+        let window = shown(&col![view]);
+        window.node(&[0]).expect("the button").place.height()
+    };
+    assert_eq!(place(button(Cmd::Save).content(content()).into_element()), 24.0);
+    assert_eq!(place(button(Cmd::Save).content(content()).flat().into_element()), 34.0);
+    // At its side, where the words do not reach.
+    let side = |view: E| {
+        let mut window = shown_in(env(), &view.width(Length::Fixed(200.0)), 200.0, 40.0);
+        pixel(&pixels(&mut window, 200, 40), 200, 4, 6)
+    };
+    let flat = side(button(Cmd::Save).content(content()).flat().into_element());
+    assert_eq!(flat, side(content()), "nothing is drawn under it");
+    let chosen = side(button(Cmd::Save).content(content()).flat().primary().into_element());
+    assert_ne!(chosen, flat);
+}
+
+#[test]
+fn a_ground_that_extends_the_glass_takes_the_window_color_as_the_frame_does() {
+    let ground = |change: fn(&mut Env)| {
+        let mut env = env();
+        change(&mut env);
+        let view: E = Element::empty().width(Length::Fixed(20.0)).height(Length::Fixed(20.0));
+        let mut window = shown_in(env, &view.extend_glass(), 20.0, 20.0);
+        pixel(&pixels(&mut window, 20, 20), 20, 10, 10)
+    };
+    let built = ground(|_| {});
+    let [plain, reduced] = [
+        ground(|env| env.window_color.intensity = 0),
+        ground(|env| env.reduce_transparency = true),
+    ];
+    let tinted = ground(|env| env.window_color = WindowColor { rgb: [200, 20, 20], intensity: 60 });
+    assert_ne!(built, plain, "twilight tints it");
+    assert_eq!(reduced, plain);
+    assert!(tinted.contains(&255) && tinted != built, "it is solid and red");
 }

@@ -19,10 +19,10 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 use crate::shell::{
-    Backdrop, Belongs, DESTROY, FOLDER_MOST, How, ID_MOST, Key, Keyboard, Layer, Layout, MANAGER,
-    MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot,
-    TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys, manager, scene, session, state, surface, window,
-    windows,
+    Backdrop, Belongs, CopyState, DESTROY, FOLDER_MOST, How, ID_MOST, Key, Keyboard, Layer, Layout,
+    MANAGER, MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind,
+    ScreenId, Shot, TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys, manager, scene, session, state,
+    surface, window, windows,
 };
 
 /// An argument of a request.
@@ -91,6 +91,35 @@ pub enum Told {
         /// Why, for the person.
         why: String,
     },
+    /// What a program copied last.
+    Copy(Copy),
+    /// What became of a [`Shell::paste`].
+    Pasted(Pasted),
+    /// Where the person types, before the key that opens the copies.
+    Caret(Option<Caret>),
+}
+
+/// What a program copied last, as the desktop is told of it: never what
+/// is in it, and of a secret not even what it could be read as.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copy {
+    /// How it is.
+    pub state: CopyState,
+    /// Its number, which [`Shell::read_copy`] names it by, or 0.
+    pub number: u32,
+    /// The ID of the launcher of the app that made it, or empty.
+    pub app: String,
+    /// What it can be read as, the bits of [`copied`](crate::shell::copied).
+    pub kinds: u32,
+}
+
+/// The place of the text cursor on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    /// Its corner.
+    pub at: (i32, i32),
+    /// Its size.
+    pub size: (u32, u32),
 }
 
 /// How the session is.
@@ -103,6 +132,9 @@ pub struct Session {
     /// The person signed in, and the window server did not start again
     /// in a session that went on.
     pub new: bool,
+    /// The session signs out: told before any window is asked to close,
+    /// whoever asked for it, and taken back when the sign-out is canceled.
+    pub signing_out: bool,
 }
 
 impl Hears for Told {
@@ -113,10 +145,36 @@ impl Hears for Told {
                 locked: bits & session::LOCKED != 0,
                 front: bits & session::FRONT != 0,
                 new: bits & session::NEW != 0,
+                signing_out: bits & session::SIGNING_OUT != 0,
             })),
             (manager::LAUNCHED, &[Argument::Uint(token)]) => Some(Told::Launched(token)),
             (manager::NOT_LAUNCHED, [Argument::Uint(token), Argument::Str(Some(words))]) => {
                 Some(Told::NotLaunched { token: *token, why: string(words) })
+            }
+            (
+                manager::COPY,
+                [
+                    Argument::Uint(state),
+                    Argument::Uint(number),
+                    Argument::Str(Some(app)),
+                    Argument::Uint(kinds),
+                ],
+            ) => {
+                let state = CopyState::of(*state)?;
+                Some(Told::Copy(Copy { state, number: *number, app: string(app), kinds: *kinds }))
+            }
+            (manager::PASTED, &[Argument::Uint(outcome)]) => Pasted::of(outcome).map(Told::Pasted),
+            (
+                manager::CARET,
+                &[
+                    Argument::Int(x),
+                    Argument::Int(y),
+                    Argument::Uint(width),
+                    Argument::Uint(height),
+                ],
+            ) => {
+                let caret = Caret { at: (x, y), size: (width, height) };
+                Some(Told::Caret((height > 0).then_some(caret)))
             }
             _ => None,
         }
@@ -130,6 +188,19 @@ pub struct Shell {
     backend: Backend,
     object: ObjectId,
     heard: Arc<Heard<Told>>,
+}
+
+/// A command of the person's own to start.
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    /// The sealed memory file that holds it.
+    pub command: BorrowedFd<'a>,
+    /// The ID of the person's own launcher its window belongs to, or empty.
+    pub launcher: &'a str,
+    /// Whether it runs in a terminal that stays once it ended.
+    pub terminal: bool,
+    /// Whose it is.
+    pub how: How,
 }
 
 /// Where a surface lies, as its next commit has it.
@@ -307,6 +378,28 @@ impl Shell {
         self.send(manager::LAUNCH, args)
     }
 
+    /// Has `run`, a command of the person's own, started for the person's
+    /// `serial`. What [`Shell::told`] says of it carries `token`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the launcher's ID is over [`ID_MOST`] bytes,
+    /// and [`NotSent::Gone`] when the connection is gone.
+    pub fn run(&self, token: u32, run: Run<'_>, serial: u32) -> Result<(), NotSent> {
+        if run.launcher.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [
+            Argument::Uint(token),
+            Argument::Fd(run.command.as_raw_fd()),
+            text(run.launcher),
+            Argument::Uint(u32::from(run.terminal)),
+            Argument::Uint(run.how as u32),
+            Argument::Uint(serial),
+        ];
+        self.send(manager::RUN, args)
+    }
+
     /// Makes a scene of the kind `kind` on the screen `output`, which has
     /// one at a time. It moves nothing before its first
     /// [`Scene::commit`].
@@ -354,6 +447,47 @@ impl Shell {
     /// When the connection is gone.
     pub fn take_picture(&self, of: Shot, serial: u32) -> Result<(), NotSent> {
         self.send(manager::TAKE_PICTURE, [Argument::Uint(of as u32), Argument::Uint(serial)])
+    }
+
+    /// Has the copy `number` written into `pipe` as the one `kind`, a bit
+    /// of [`copied`](crate::shell::copied). The pipe is closed with nothing
+    /// in it when that copy is not there to be read.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn read_copy(&self, number: u32, kind: u32, pipe: BorrowedFd<'_>) -> Result<(), NotSent> {
+        let args = [Argument::Uint(number), Argument::Uint(kind), Argument::Fd(pipe.as_raw_fd())];
+        self.send(manager::READ_COPY, args)
+    }
+
+    /// Makes the `wl_data_source` `source` what was copied last: in the
+    /// place of the copy `instead`, whose program ended, or for the
+    /// person's `serial` where that is none.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn offer_copy(
+        &self,
+        source: &ObjectId,
+        instead: Option<u32>,
+        serial: u32,
+    ) -> Result<(), NotSent> {
+        let instead = Argument::Uint(instead.unwrap_or(0));
+        let args = [Argument::Object(source.clone()), instead, Argument::Uint(serial)];
+        self.send(manager::OFFER_COPY, args)
+    }
+
+    /// Makes the `wl_data_source` `source` what was copied last and gives
+    /// the window the person works in one press of the Paste key, for the
+    /// person's `serial`. [`Told::Pasted`] answers it.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn paste(&self, source: &ObjectId, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::PASTE, [Argument::Object(source.clone()), Argument::Uint(serial)])
     }
 }
 
@@ -453,6 +587,17 @@ impl Surface {
         self.send(surface::SET_KEYBOARD, [Argument::Uint(keyboard as u32)])?;
         self.send(surface::SET_BACKDROP, [Argument::Uint(backdrop as u32)])?;
         self.send(surface::SET_DISMISS, [Argument::Uint(u32::from(dismiss))])
+    }
+
+    /// Says from its next commit how much of its glass's blur there is, in
+    /// thousandths, and whether it slides away while nobody needs it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn manner(&self, blur: u32, hides: bool) -> Result<(), NotSent> {
+        self.send(surface::SET_BLUR, [Argument::Uint(blur)])?;
+        self.send(surface::SET_AUTO_HIDE, [Argument::Uint(u32::from(hides))])
     }
 
     /// Has the keyboard, for the input event of `serial`.
@@ -804,8 +949,9 @@ pub struct Pressed {
     pub key: Key,
     /// What became of it.
     pub phase: Phase,
-    /// The number of the taskbar's button, for a key that chooses how many
-    /// steps on the first choice is, or 0.
+    /// The number of the taskbar's button, the place of one of the person's
+    /// own in their list, for a key that chooses how many steps on the first
+    /// choice is, or 0.
     pub number: i32,
     /// The press's serial, good for one request.
     pub serial: u32,
@@ -1368,17 +1514,33 @@ mod tests {
     fn what_the_desktop_and_a_surface_are_told_comes_in_its_order() {
         let (backend, _theirs) = connected();
         let heard = Arc::new(Heard::<Told>::default());
+        let copy = |state| {
+            let mut args = uints(&[state, 5]);
+            args.extend([words("org.dukovo.notes/main"), Argument::Uint(3)]);
+            args
+        };
+        let caret = |height| {
+            let mut args = vec![Argument::Int(40), Argument::Int(-6)];
+            args.extend(uints(&[1, height]));
+            args
+        };
         for event in [
             event(manager::PING, uints(&[7])),
-            event(manager::SESSION, uints(&[session::FRONT | session::NEW])),
+            event(manager::SESSION, uints(&[session::FRONT | session::NEW | session::SIGNING_OUT])),
             event(manager::LAUNCHED, uints(&[1])),
             event(manager::NOT_LAUNCHED, vec![Argument::Uint(2), words("no such app")]),
+            event(manager::COPY, copy(CopyState::Held as u32)),
+            // A state of a later version says nothing here.
+            event(manager::COPY, copy(4)),
+            event(manager::PASTED, uints(&[Pasted::Elevated as u32])),
+            event(manager::CARET, caret(16)),
+            event(manager::CARET, caret(0)),
             // A message of another shape is no event of this object.
             event(manager::PING, uints(&[1, 2])),
         ] {
             assert!(heard.clone().event(&backend, event).is_none());
         }
-        let session = Session { locked: false, front: true, new: true };
+        let session = Session { locked: false, front: true, new: true, signing_out: true };
         assert_eq!(
             heard.take(),
             [
@@ -1386,6 +1548,15 @@ mod tests {
                 Told::Session(session),
                 Told::Launched(1),
                 Told::NotLaunched { token: 2, why: "no such app".into() },
+                Told::Copy(Copy {
+                    state: CopyState::Held,
+                    number: 5,
+                    app: "org.dukovo.notes/main".into(),
+                    kinds: 3,
+                }),
+                Told::Pasted(Pasted::Elevated),
+                Told::Caret(Some(Caret { at: (40, -6), size: (1, 16) })),
+                Told::Caret(None),
             ]
         );
         assert_eq!(heard.take(), []);

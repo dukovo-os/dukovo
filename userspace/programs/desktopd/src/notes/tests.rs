@@ -168,6 +168,7 @@ fn an_app_that_does_not_listen_is_started_at_the_press() {
             ..launchers::Launcher::default()
         }],
         &[],
+        &[],
         &crate::text::Language::new("en-US"),
     );
     let mut notes = Notes::default();

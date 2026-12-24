@@ -36,7 +36,7 @@ use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
-use crate::layout::{Point, Rect};
+use crate::layout::{Axis, Point, Rect};
 use crate::{CommandArg, Commands, Component, FileRef, Text, Uses};
 
 /// What a drop does with what is dragged.
@@ -696,9 +696,9 @@ pub(crate) struct Dragging {
     pub(crate) spring: Option<SpringSpec>,
     /// What is said under what is dragged of a drop here.
     pub(crate) words: Option<Rc<dyn WordsSource>>,
-    /// Whether only a press that moves more to a side than up or down
-    /// starts the drag.
-    pub(crate) sideways: bool,
+    /// The way that a press has to move more along than along the other for
+    /// the drag to start, if it is not to start along both.
+    pub(crate) only: Option<Axis>,
     /// Whether nothing is outlined while a drop would go to the element.
     pub(crate) unmarked: bool,
 }

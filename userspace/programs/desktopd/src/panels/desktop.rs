@@ -35,7 +35,7 @@ use self::step::Moving;
 use self::surface::{Field, surface};
 use super::super_menu::{self, At as MenuAt};
 use super::views::parts::{Lie, at as boxes, list};
-use super::{Dragged, acts, app_icon, lines};
+use super::{Dragged, acts, app_icon, lay, lines};
 use crate::desk::{Desk, DeskCommand, DesktopCommand as Desked};
 use crate::desktop_icons::edit::Change;
 use crate::desktop_icons::grid::{self, ABOVE, Grid, LINE, Placed, Rules as Drops};
@@ -190,13 +190,11 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
 }
 
 impl Desktop {
-    /// How large the panel is: its screen but the taskbar.
+    /// How large the panel is: what the taskbar leaves of its screen.
     fn area(&self, desk: &Desk) -> Size {
         let text = system::accessibility().text_size();
-        let size = desk.screen(self.screen).map(|screen| screen.size);
-        let (width, height) = size.map_or((0, 0), |size| (size.width, size.height));
-        let height = (f64::from(height) - super::BAR).max(0.0);
-        Size::new(f64::from(width) / text, height / text)
+        let (width, height) = lay::work_area(desk, self.screen).size();
+        Size::new(f64::from(width) / text, f64::from(height) / text)
     }
 
     fn grid(&self, desk: &Desk) -> Grid {
@@ -472,8 +470,9 @@ impl Desktop {
             cell.left()
         };
         let top = cell.top() + ABOVE + icon;
+        let free = lay::work_area(desk, self.screen);
         Rect::new(
-            Point::new(left * text, top * text),
+            Point::new(f64::from(free.left) + left * text, f64::from(free.top) + top * text),
             Size::new(cell.width() * text, 2.0 * LINE * text),
         )
     }
@@ -552,7 +551,7 @@ impl Component for Desktop {
             mirrored: self.mirrored.clone(),
         };
         let ground = surface(field, list(t!("desktop-list"), boxes(size, true, placed)));
-        let menu = menus::desktop::ground(desk.apps(), desk.settings());
+        let menu = menus::desktop::ground(desk.apps(), desk.settings(), desk.rules());
         ground
             .drag(Desktop::carry)
             .drag_preview(Desktop::copies)

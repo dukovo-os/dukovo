@@ -93,9 +93,32 @@ pub struct Session {
     /// The processes of the terminals authd started in it, the oldest
     /// first, which a window server that starts again is told of.
     pub terminals: Vec<u64>,
+    /// The programs of it that were started for a launcher, the terminals
+    /// among them, the one started last at the end.
+    pub programs: Vec<Program>,
+}
+
+/// A program that was started for a launcher, and whose windows are that
+/// launcher's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// Its process.
+    pub process: u64,
+    /// The launcher's ID.
+    pub launcher: String,
 }
 
 impl Session {
+    /// The process `process` was started for `launcher`, whatever a program
+    /// of the same number was before.
+    fn started(&mut self, process: u64, launcher: &str) {
+        self.programs.retain(|program| program.process != process);
+        if self.programs.len() == PROGRAMS_MOST {
+            self.programs.remove(0);
+        }
+        self.programs.push(Program { process, launcher: launcher.to_owned() });
+    }
+
     /// Its window server ended, and its keeper starts another, which knows
     /// nothing of a sign-out the first was asked for.
     fn fell(&mut self) {
@@ -191,6 +214,20 @@ pub enum Do {
         /// How it starts.
         how: Launches,
     },
+    /// Ask authd to start the command of the person's own that came with a
+    /// `run` line (`screen-run`).
+    Run {
+        /// The session.
+        number: Number,
+        /// The window server's number for the request.
+        serial: u32,
+        /// Whether it runs in a terminal.
+        terminal: bool,
+        /// Whether it runs as the administrator.
+        administrator: bool,
+        /// The person's own launcher it is of, if it is of one.
+        launcher: Option<String>,
+    },
     /// Ask authd to end the program that this process is of, in the session
     /// (`end-program`).
     EndProgram(Number, u64),
@@ -274,6 +311,25 @@ impl Sessions {
     /// give it back.
     pub fn front(&self) -> Option<Number> {
         self.lent.filter(|_| self.asked_back.is_none() && !self.raised && self.stacked)
+    }
+
+    /// The session whose windows are the person's to hear: the one in
+    /// front, and while the screens are off for idle, the one that shows
+    /// when they turn on again, since who listens needs no picture.
+    pub fn heard(&self) -> Option<Number> {
+        if self.dark && self.stacked && !self.raised { self.wanted() } else { self.front() }
+    }
+
+    /// The session that is to have the front: the person's, if it is up and
+    /// unlocked and no prompt shows in its place.
+    fn wanted(&self) -> Option<Number> {
+        self.chosen.filter(|&number| self.can_show(number) && self.prompting != Some(number))
+    }
+
+    /// Whether session `number` may show. One that signs out may still show
+    /// its sheet, which asks the person about work that is not saved.
+    fn can_show(&self, number: Number) -> bool {
+        self.sessions.get(&number).is_some_and(|s| s.phase == Phase::Up && !s.locked)
     }
 
     /// The session the person works in.
@@ -384,6 +440,7 @@ impl Sessions {
             inhibits: BTreeSet::new(),
             signing_out: false,
             terminals: Vec::new(),
+            programs: Vec::new(),
         };
         self.sessions.insert(number, session);
         // Only the session the person works in is unlocked: the one they
@@ -422,6 +479,7 @@ impl Sessions {
             inhibits: BTreeSet::new(),
             signing_out: false,
             terminals: Vec::new(),
+            programs: Vec::new(),
         });
         // It said `up` when it connected.
         session.phase = Phase::Up;
@@ -429,6 +487,7 @@ impl Sessions {
         for terminal in terminals {
             if !session.terminals.contains(terminal) {
                 session.terminals.push(*terminal);
+                session.started(*terminal, TERMINAL);
             }
         }
         let mut done = Vec::new();
@@ -448,7 +507,26 @@ impl Sessions {
             session.terminals.remove(0);
         }
         session.terminals.push(process);
+        session.started(process, TERMINAL);
         vec![Do::Say(number, Said::Terminal(process))]
+    }
+
+    /// authd started the process `process` for `launcher` in session
+    /// `number`. Its window server, which asked for that, knows it; another
+    /// that takes its place asks ([`Says::Launchers`]).
+    pub fn launched(&mut self, number: Number, process: u64, launcher: &str) {
+        if let Some(session) = self.sessions.get_mut(&number) {
+            session.started(process, launcher);
+        }
+    }
+
+    /// Forgets the programs of session `number` that ended: one stays while
+    /// its process `runs`. The number of one that ended is given to another,
+    /// which is no launcher's for that.
+    pub fn forget_ended(&mut self, number: Number, runs: impl Fn(u64) -> bool) {
+        if let Some(session) = self.sessions.get_mut(&number) {
+            session.programs.retain(|program| runs(program.process));
+        }
     }
 
     /// What the window server of session `number` said at `now`. A line
@@ -484,6 +562,16 @@ impl Sessions {
                 }
                 Phase::Up | Phase::Ending => return Err(OutOfTurn("up while up")),
             },
+            // It has yet to say `up`, and nothing of the front follows. The
+            // window server before it may have ended behind another session,
+            // where nothing says so.
+            Says::Launchers => {
+                let known = session.programs.iter().cloned();
+                let said = known.map(|Program { process, launcher }| {
+                    Do::Say(number, Said::Launcher { process, launcher })
+                });
+                return Ok(said.chain([Do::Say(number, Said::LaunchersDone)]).collect());
+            }
             Says::Look(look) => session.look = Some(look),
             Says::Settings { lock_after, lock_on_lid } => {
                 session.locking = Locking { lock_after, lock_on_lid };
@@ -519,12 +607,17 @@ impl Sessions {
             }
             // Asked before the window server heard that the session was
             // locked or left, so it is answered and not out of turn.
-            Says::Launch { serial, .. } if !in_front || session.locked => {
+            Says::Launch { serial, .. } | Says::Run { serial, .. }
+                if !in_front || session.locked =>
+            {
                 let process = Err(NOT_IN_FRONT.to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
             Says::Launch { serial, launcher, task, folder, how } => {
                 return Ok(vec![Do::Launch { number, serial, launcher, task, folder, how }]);
+            }
+            Says::Run { serial, terminal, administrator, launcher } => {
+                return Ok(vec![Do::Run { number, serial, terminal, administrator, launcher }]);
             }
             // The person's press on the box over its window, which may have
             // come just before a lock, too.
@@ -566,7 +659,8 @@ impl Sessions {
             | Says::Picture
             | Says::Brightness(_)
             | Says::Volume(_)
-            | Says::Sleep => {
+            | Says::Sleep
+            | Says::Reader => {
                 return Err(OutOfTurn("not the table's"));
             }
         }
@@ -894,11 +988,6 @@ impl Sessions {
 
     /// The step that brings who is in front closer to who should be.
     fn settle(&mut self, now: u64) -> Vec<Do> {
-        // One that signs out may still show its sheet, which asks the
-        // person about work that is not saved.
-        let shows = |sessions: &Sessions, number: &Number| {
-            sessions.sessions.get(number).is_some_and(|s| s.phase == Phase::Up && !s.locked)
-        };
         let signing_out = |sessions: &Sessions, number: &Number| {
             sessions.sessions.get(number).is_some_and(|s| s.signing_out)
         };
@@ -907,7 +996,7 @@ impl Sessions {
         // wait again.
         if let Some(prompting) = self.prompting
             && (self.chosen != Some(prompting)
-                || !shows(self, &prompting)
+                || !self.can_show(prompting)
                 || signing_out(self, &prompting))
         {
             self.prompting = None;
@@ -915,9 +1004,7 @@ impl Sessions {
         if !self.stacked || self.raised || self.dark {
             return Vec::new();
         }
-        let wanted =
-            self.chosen.filter(|number| shows(self, number) && self.prompting != Some(*number));
-        match (self.lent, wanted) {
+        match (self.lent, self.wanted()) {
             (Some(lent), wanted) if wanted != Some(lent) => {
                 let why = match self.sessions.get(&lent) {
                     Some(session) if session.locked => Why::Lock,
@@ -941,6 +1028,13 @@ const INHIBITS_MOST: usize = 64;
 
 /// How many of its terminals a session remembers, the newest.
 const TERMINALS_MOST: usize = 256;
+
+/// How many of the programs started for a launcher a session remembers, the
+/// newest: as many as a window server lets connect at a time.
+const PROGRAMS_MOST: usize = 256;
+
+/// The launcher of the system's terminal.
+const TERMINAL: &str = "terminal";
 
 #[cfg(test)]
 mod tests {
@@ -1154,6 +1248,59 @@ mod tests {
         assert_eq!(sessions.get(40).unwrap().terminals.len(), TERMINALS_MOST);
     }
 
+    /// What a window server of session 40 that asks which programs were
+    /// started for a launcher hears before it is told that this is all.
+    fn launchers(sessions: &mut Sessions) -> Vec<(u64, String)> {
+        let mut done = sessions.said(40, Says::Launchers, 5 * S).unwrap();
+        assert_eq!(done.pop(), Some(Do::Say(40, Said::LaunchersDone)));
+        let told = done.into_iter().map(|done| match done {
+            Do::Say(40, Said::Launcher { process, launcher }) => (process, launcher),
+            other => panic!("{other:?}"),
+        });
+        told.collect()
+    }
+
+    fn of(programs: &[(u64, &str)]) -> Vec<(u64, String)> {
+        programs.iter().map(|&(process, launcher)| (process, launcher.to_owned())).collect()
+    }
+
+    #[test]
+    fn a_window_server_that_starts_again_hears_before_it_is_up_what_each_program_was_started_for() {
+        let mut sessions = ana_in_front();
+        assert_eq!(launchers(&mut sessions), []);
+        sessions.launched(40, 812, "settings");
+        sessions.terminal(40, 813);
+        // One of the person's own that runs in a terminal is that launcher's.
+        sessions.terminal(40, 814);
+        sessions.launched(40, 814, "own/backup");
+        sessions.launched(41, 815, "settings");
+        let known = of(&[(812, "settings"), (813, "terminal"), (814, "own/backup")]);
+        assert_eq!(launchers(&mut sessions), known);
+        // It is not up yet, and is lent the front only once it says so.
+        sessions.layer(Layer::BorrowerEnded, 3 * S);
+        sessions.layer(Layer::Front, 3 * S);
+        assert_eq!(launchers(&mut sessions), known);
+        let done = sessions.said(40, Says::Up { terminal: false }, 6 * S).unwrap();
+        assert!(done.ends_with(&[Do::Lend(40), Do::Say(40, Said::Front)]), "{done:?}");
+    }
+
+    #[test]
+    fn a_program_that_ended_is_forgotten_and_its_number_is_the_next_one_s() {
+        let mut sessions = ana_in_front();
+        sessions.launched(40, 812, "settings");
+        sessions.launched(40, 813, "help");
+        sessions.forget_ended(40, |process| process != 812);
+        assert_eq!(launchers(&mut sessions), of(&[(813, "help")]));
+        sessions.launched(40, 813, "settings");
+        assert_eq!(launchers(&mut sessions), of(&[(813, "settings")]));
+        for process in 0..2 * PROGRAMS_MOST as u64 {
+            sessions.launched(40, 1000 + process, "settings");
+        }
+        let known = launchers(&mut sessions);
+        assert_eq!(known.len(), PROGRAMS_MOST);
+        assert_eq!(known.last().unwrap().0, 999 + 2 * PROGRAMS_MOST as u64);
+    }
+
     #[test]
     fn only_the_session_chosen_stays_unlocked() {
         let mut sessions = ana_in_front();
@@ -1260,6 +1407,12 @@ mod tests {
         };
         let asks = Do::Launch { number: 40, serial: 2, launcher, task, folder, how };
         assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
+        // So does a command of the person's own.
+        let (terminal, administrator) = (true, false);
+        let launcher = Some("own/backup".to_owned());
+        let run = Says::Run { serial: 2, terminal, administrator, launcher: launcher.clone() };
+        let asks = Do::Run { number: 40, serial: 2, terminal, administrator, launcher };
+        assert_eq!(sessions.said(40, run.clone(), 2 * S), Ok(vec![asks]));
         let refused = |told: Result<Vec<Do>, OutOfTurn>, of: Number| {
             let told = told.unwrap();
             let [Do::Say(to, Said::Started { serial: 2, process: Err(_) })] = &told[..] else {
@@ -1269,9 +1422,13 @@ mod tests {
         };
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
-        refused(sessions.said(41, launch.clone(), 5 * S), 41);
+        for says in [&launch, &run] {
+            refused(sessions.said(41, says.clone(), 5 * S), 41);
+        }
         sessions.lock(40, Locks::Asked, 6 * S);
-        refused(sessions.said(40, launch, 6 * S), 40);
+        for says in [launch, run] {
+            refused(sessions.said(40, says, 6 * S), 40);
+        }
     }
 
     #[test]
@@ -1389,6 +1546,8 @@ mod tests {
         sessions.terminal(40, 950);
         sessions.lend_failed(40);
         let done = sessions.said(40, Says::Up { terminal: false }, 2 * S).unwrap();
+        let launched = of(&[(812, TERMINAL), (900, TERMINAL), (950, TERMINAL)]);
+        assert_eq!(launchers(&mut sessions), launched);
         let known = [terminal(812), terminal(900), terminal(950)];
         assert!(known.iter().all(|said| done.contains(said)), "{done:?}");
         // An authd that started again knows none of them, and one that did
@@ -1466,6 +1625,31 @@ mod tests {
         // The lock time passed while they were off.
         sessions.lock(40, Locks::AtOnce, 13 * S);
         assert_eq!(sessions.set_dark(false, 14 * S), []);
+    }
+
+    #[test]
+    fn a_session_is_heard_on_while_the_screens_are_off_until_it_locks() {
+        let mut sessions = ana_in_front();
+        assert_eq!(sessions.heard(), Some(40));
+        sessions.set_dark(true, 10 * S);
+        assert_eq!(sessions.heard(), Some(40));
+        sessions.layer(Layer::Front, 10 * S);
+        assert_eq!((sessions.heard(), sessions.shows_own()), (Some(40), true));
+        sessions.lock(40, Locks::AtOnce, 11 * S);
+        assert_eq!(sessions.heard(), None);
+        sessions.set_dark(false, 12 * S);
+        assert_eq!((sessions.heard(), sessions.shows_own()), (None, true));
+    }
+
+    #[test]
+    fn a_session_under_the_secure_screen_or_behind_a_text_console_is_not_heard() {
+        let mut sessions = ana_in_front();
+        sessions.layer(Layer::Raised, 10 * S);
+        assert_eq!(sessions.heard(), None);
+        let mut sessions = ana_in_front();
+        sessions.layer(Layer::Recalled, 10 * S);
+        sessions.set_dark(true, 11 * S);
+        assert_eq!(sessions.heard(), None);
     }
 
     #[test]

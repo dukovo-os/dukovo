@@ -3,32 +3,38 @@
 
 //! How the desktop's panels look: the grounds they are drawn on
 //! ([`ground`]), what is pressed on them ([`plate`]), and the white words
-//! that lie on the taskbar and on a panel's frame ([`words`]). [`strokes`] gives a panel its own keys
-//! before the search field takes them.
+//! that lie on the taskbar and on a panel's frame ([`words`]). [`toned`]
+//! shows what is on the taskbar light or dark, and [`strokes`] gives a panel
+//! its own keys before the search field takes them.
 //!
 //! The grounds are in the window color the person chose. The taskbar is
 //! glass: a tint over the blurred picture that the window server draws
-//! behind it, and solid when they reduce transparency. A panel that opens
-//! over the windows is always solid, as the menus are. In high contrast both
-//! are black with a white line, as the frames of the windows are.
+//! behind it, as clear as they chose, and solid when they reduce
+//! transparency. A panel that opens over the windows is always solid, as the
+//! menus are. In high contrast both are black with a white line, as the
+//! frames of the windows are.
 
+mod asked;
 mod ground;
 mod held;
 mod marks;
 mod on_button;
 mod plate;
 mod strokes;
+mod toned;
 mod wheel;
 mod words;
 
 use dukui::layout::{Point, Rect};
 use dukui::style::{Color, Gradient};
 
+pub use asked::{Asked, asked};
 pub use ground::{Ground, ground};
 pub use held::{Watch, held};
 pub use marks::{Way, arrow, cross, dot, small_cross};
 pub use plate::{AppFace, Face, Plate, mark, plate};
 pub use strokes::{Stroke, strokes};
+pub use toned::{Under, toned};
 pub use wheel::wheel;
 pub use words::{Words, aside, heading, link, name, on_accent, small_heading, words};
 
