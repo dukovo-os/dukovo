@@ -5,11 +5,14 @@
 //! the windows, for how long the change fades, and what ends it.
 
 use display_pattern::pattern;
+use input::abi::{KEY_D, KEY_LEFT};
 use window_frame::{Colour, Rect, Theme, shown_over};
 use window_protocols::shell::state;
 
+use super::desks::SUPER_CTRL;
 use super::desktopd::Desktopd;
-use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, titled_at};
+use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, press, titled_at};
+use super::screens::to_second;
 use super::{Program, World, framed};
 use crate::screens::BACKGROUND;
 
@@ -186,4 +189,44 @@ fn a_look_is_over_with_the_window_that_is_peeked_at_and_with_desktopd() {
     drop(desktopd);
     is_at_rest(&mut world);
     assert_eq!(Shot::of(&mut world, 0).at(SECOND.0, SECOND.1), own(TWO, SECOND, 8));
+}
+
+#[test]
+fn what_a_screen_that_goes_had_of_the_windows_is_over_and_it_comes_back_without_it() {
+    for slides in [false, true] {
+        let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+        to_second(&mut world);
+        let _program = window(&mut world);
+        let desktopd = Desktopd::on(&mut world);
+        press(&mut world, &SUPER_CTRL, KEY_D);
+        press(&mut world, &SUPER_CTRL, KEY_LEFT);
+        world.settle();
+        let before = Shot::of(&mut world, 1);
+        let name = world.desktop.shell().windows.screens()[1].0.clone();
+        if slides {
+            world.motion(true);
+            world.desktop.shell().follow_desks(&name, -0.4);
+            world.settle();
+        } else {
+            let outputs = world.ask(&desktopd.program, |client| client.outputs());
+            desktopd.windows.look_through(&outputs[1], true).unwrap();
+            desktopd.catches_up(&mut world);
+        }
+        assert_ne!(before, Shot::of(&mut world, 1), "{slides}");
+        world.kernel.borrow_mut().found(1, None);
+        world.settle();
+        assert!(world.desktop.shell().windows.at_rest(), "{slides}");
+        is_at_rest(&mut world);
+        world.kernel.borrow_mut().found(1, Some((800, 600)));
+        world.settle();
+        is_at_rest(&mut world);
+        assert_eq!(before, Shot::of(&mut world, 1), "{slides}");
+    }
+}
+
+/// A window where the pointer is.
+fn window(world: &mut World) -> Program {
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    program
 }

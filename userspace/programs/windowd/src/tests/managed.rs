@@ -512,6 +512,7 @@ fn no_tip_comes_after_a_key_or_once_the_button_is_gone_from_under_the_pointer() 
     world.tap(KEY_LEFTALT);
     rest(&mut world);
     assert!(!shows(&mut world));
+    world.all_pong();
     assert_eq!(world.desktop.due(world.now()), None);
     // Away and back, with the window snapped aside before the half
     // second is over: the button is under the pointer no longer, and
@@ -524,6 +525,7 @@ fn no_tip_comes_after_a_key_or_once_the_button_is_gone_from_under_the_pointer() 
     let before = world.shows(0).1;
     rest(&mut world);
     assert_eq!(world.shows(0).1, before);
+    world.all_pong();
     assert_eq!(world.desktop.due(world.now()), None);
 }
 

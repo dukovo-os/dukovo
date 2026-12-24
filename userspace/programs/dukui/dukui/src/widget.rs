@@ -209,6 +209,13 @@ pub(crate) trait AnyWidget: Any {
         Focus::None
     }
 
+    /// Whether it takes the focus that it is given by name also while it is
+    /// no stop, as a list does whose rows are still to come: the keyboard is
+    /// in them once they are there.
+    fn awaits_focus(&self) -> bool {
+        false
+    }
+
     /// Whether it is a region of the window that F6 moves the focus to
     /// and from, as the bar at the window's foot is (section 11.5): the
     /// focus lands on its first stop. A split's panes are regions too.
@@ -219,6 +226,13 @@ pub(crate) trait AnyWidget: Any {
     /// For the content of a column browser: how many of its first children
     /// are columns, which Left and Right move the focus between.
     fn columns(&self) -> Option<usize> {
+        None
+    }
+
+    /// The child that the focus goes to first where it is asked for the
+    /// whole of it, as by `cx.focus`: a table's rows, which its headers
+    /// come before.
+    fn entry(&self) -> Option<usize> {
         None
     }
 

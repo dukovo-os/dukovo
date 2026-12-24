@@ -12,7 +12,7 @@ use super::*;
 
 /// Six icons in two columns of three.
 fn icons() -> Vec<Icon> {
-    let grid = Grid::new(Size::new(1280.0, 720.0), 48, false);
+    let grid = Grid::new(Size::new(1280.0, 720.0), 48);
     let names = ["Settings", "Terminal", "Help", "Mail", "Music", "Mosaic"];
     let places = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)];
     let icons = names.iter().zip(places).map(|(name, (column, row))| {
@@ -147,6 +147,23 @@ fn the_arrows_go_by_the_grid_and_home_and_end_to_its_ends() {
 }
 
 #[test]
+fn only_what_the_keyboard_chose_as_it_came_is_let_go_of_with_the_desktop() {
+    let mut surface = Surface::default();
+    surface.enter(&icons());
+    surface.leave();
+    assert_eq!((surface.focus(), chosen(&surface)), (None, vec![]));
+    surface.enter(&icons());
+    key(&mut surface, &Key::Arrow(Arrow::Down), 0);
+    surface.leave();
+    assert_eq!((surface.focus(), chosen(&surface)), (Some("terminal"), vec!["terminal".into()]));
+    let mut surface = Surface::default();
+    surface.enter(&icons());
+    key(&mut surface, &Key::All, 0);
+    surface.leave();
+    assert_eq!(chosen(&surface).len(), 6);
+}
+
+#[test]
 fn letters_jump_to_a_name_and_space_and_ctrl_a_choose() {
     let mut surface = Surface::default();
     surface.enter(&icons());
@@ -172,13 +189,26 @@ fn the_keys_of_the_chosen_say_what_is_asked() {
     assert_eq!(key(&mut surface, &Key::Open, 0), Some(Deed::Open(vec![one.clone()])));
     assert_eq!(key(&mut surface, &Key::Rename, 0), Some(Deed::Rename(one.clone())));
     assert_eq!(key(&mut surface, &Key::Details, 0), Some(Deed::Details(one.clone())));
-    assert_eq!(key(&mut surface, &Key::Menu, 0), Some(Deed::Menu(Some(one.clone()))));
+    assert_eq!(key(&mut surface, &Key::Undo, 0), Some(Deed::Undo));
     assert_eq!(key(&mut surface, &Key::Delete, 0), Some(Deed::Remove(vec![one])));
     key(&mut surface, &Key::All, 0);
     assert_eq!(key(&mut surface, &Key::Rename, 0), None);
     assert_eq!(key(&mut surface, &Key::Details, 0), None);
     let Some(Deed::Open(all)) = key(&mut surface, &Key::Open, 0) else { panic!() };
     assert_eq!(all.len(), 6);
+}
+
+#[test]
+fn ctrl_and_an_arrow_keep_the_choice_and_alt_moves_the_one_with_the_keyboard() {
+    let mut surface = Surface::default();
+    surface.enter(&icons());
+    key(&mut surface, &Key::Walk(Arrow::Down), 0);
+    assert_eq!((surface.focus(), chosen(&surface)), (Some("terminal"), vec!["settings".into()]));
+    let alone = Some(Deed::Move(Arrow::Ahead, vec!["terminal".into()]));
+    assert_eq!(key(&mut surface, &Key::Move(Arrow::Ahead), 0), alone);
+    key(&mut surface, &Key::Choose, 0);
+    let both = Some(Deed::Move(Arrow::Ahead, vec!["settings".into(), "terminal".into()]));
+    assert_eq!(key(&mut surface, &Key::Move(Arrow::Ahead), 0), both);
 }
 
 #[test]

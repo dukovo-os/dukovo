@@ -7,7 +7,8 @@
 //! switch that ends, or that desktopd ends or hangs in the middle of.
 
 use input::abi::{
-    BTN_LEFT, KEY_A, KEY_B, KEY_ESC, KEY_GRAVE, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHT, KEY_TAB,
+    BTN_LEFT, KEY_A, KEY_B, KEY_ESC, KEY_GRAVE, KEY_LEFT, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHT,
+    KEY_TAB,
 };
 use smithay::desktop::Window;
 use window_protocols::client::ShellWindow;
@@ -15,6 +16,7 @@ use window_protocols::shell::{Key, Phase, state};
 use window_test::Heard;
 
 use super::driven::{Driven, heard_by};
+use crate::settings::{Locale, Settings};
 use crate::tests::World;
 use crate::tests::desks::SUPER_CTRL;
 use crate::tests::moving::press;
@@ -229,6 +231,19 @@ fn alt_let_go_before_the_panel_is_there_goes_to_what_the_tabs_came_to() {
     driven.answers();
     driven.world.tap(KEY_A);
     assert_eq!((driven.typed(0), driven.works_in()), (taps(&[KEY_A]), Some(0)));
+}
+
+#[test]
+fn left_goes_on_where_the_person_reads_from_the_right_as_in_desktopd_s_panel() {
+    for (language, comes_to) in [("en-US", 2), ("ar", 0)] {
+        let mut driven = with_three();
+        let locale = Locale { languages: vec![language.into()], ..Locale::default() };
+        driven.world.desktop.set(&Settings { locale, ..Settings::default() }).unwrap();
+        begins(&mut driven);
+        driven.world.tap(KEY_LEFT);
+        driven.alt(false);
+        assert_eq!(driven.works_in(), Some(comes_to), "{language}");
+    }
 }
 
 #[test]

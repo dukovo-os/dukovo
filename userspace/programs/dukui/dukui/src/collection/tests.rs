@@ -64,6 +64,7 @@ enum Note {
     Seen(Visible<u32>),
     NearEnd,
     Reveal(u32),
+    Focus,
     SelectAll,
     /// Adds the note after the last.
     Add,
@@ -90,6 +91,7 @@ impl Commands for Note {
             Note::Seen(_) => "note.seen",
             Note::NearEnd => "note.near-end",
             Note::Reveal(_) => "note.reveal",
+            Note::Focus => "note.focus",
             Note::SelectAll => "note.select-all",
             Note::Add => "note.add",
             Note::Other(_) => "note.other",
@@ -310,6 +312,7 @@ impl Component for Notes {
             Note::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
             Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
             Note::Reveal(id) => cx.reveal("notes", id),
+            Note::Focus => cx.focus("notes"),
             Note::SelectAll => self.selection.select_all(),
             Note::Other(count) => self.ids = (1_001..=1_000 + count).collect(),
             Note::Delete => {
@@ -400,6 +403,15 @@ fn the_arrows_move_and_select_and_shift_extends_ctrl_a_selects_all_and_space_tog
     assert_eq!(selected(&mut app), [1]);
     app.press("End");
     assert_eq!(selected(&mut app), [5]);
+}
+
+#[test]
+fn a_list_that_is_given_the_focus_before_its_rows_came_has_it_when_they_come() {
+    let mut app = showing(0, Options::default());
+    app.run(Note::Focus);
+    app.run(Note::Add);
+    app.press("Down");
+    assert_eq!(selected(&mut app), [1]);
 }
 
 #[test]
@@ -760,6 +772,19 @@ fn left_folds_a_section_from_its_header_and_right_unfolds_it() {
     assert!(!app.find(Role::Heading, "Group 0").is_expanded());
     app.press("Right");
     app.expect(Role::ListItem, "Note 3");
+}
+
+#[test]
+fn a_key_with_alt_that_moves_no_row_is_left_to_the_window() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(5, options);
+    app.click(Role::ListItem, "Note 2");
+    for key in ["Alt+Left", "Alt+Home", "Alt+End", "Alt+PageDown", "Alt+Enter", "Alt+Space"] {
+        app.press(key);
+        assert!(app.find(Role::Heading, "Group 0").is_expanded(), "{key}");
+        assert_eq!(selected(&mut app), [2], "{key}");
+        assert!(held().opened.is_empty(), "{key}");
+    }
 }
 
 #[test]

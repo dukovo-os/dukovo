@@ -284,6 +284,8 @@ impl WindowTree {
     /// `Rc<Translations>`: the widgets are given the view they show once
     /// more, so each formats its words in the person's languages.
     pub(crate) fn set_env(&mut self, env: Env) {
+        #[cfg(any(test, feature = "shell"))]
+        let env = env.counting_with(&self.env);
         let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
         self.motion.reduce = env.reduce_motion;
         // Another text size, scale or direction moves every element: the
@@ -502,18 +504,20 @@ impl WindowTree {
         true
     }
 
-    /// Has the next paint draw everything anew, for a test of what is
-    /// drawn again as it was ([`drawings`]).
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn mark_whole(&mut self) {
-        if let Some(root) = &mut self.root {
-            mark_each(root, Dirty { paint: true, ..Dirty::default() });
-        }
-    }
-
     /// Records the window, its ground and its widgets, into a scene at the
     /// window's device scale.
     pub(crate) fn paint(&mut self) -> Scene {
+        self.paint_with(Some(&drawings::Stamps::default()))
+    }
+
+    /// Records the window as [`WindowTree::paint`] does with everything
+    /// drawn anew, for a test of what is drawn again ([`drawings`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn paint_anew(&mut self) -> Scene {
+        self.paint_with(None)
+    }
+
+    fn paint_with(&mut self, stamps: Option<&drawings::Stamps>) -> Scene {
         self.motion.start_leaving(self.motion.now);
         self.motion.keep_held_flat();
         if let Some(root) = &mut self.root {
@@ -524,7 +528,7 @@ impl WindowTree {
         // content, painted flat until its motion ends, and a list or a
         // scroll that something is drawn over does until nothing is.
         let (mut scene, layers, lifting, over_rows) = loop {
-            let (scene, layers, lifting) = self.paint_walk();
+            let (scene, layers, lifting) = self.paint_walk(stamps);
             let (elements, scrolls) = (lifting.covered(), layers.covered());
             if elements.is_empty() && scrolls == self.flat_scrolls {
                 let (layers, over_rows) = layers.into_layers();
@@ -562,7 +566,10 @@ impl WindowTree {
 
     /// Records the window's ground, unless it has none, and its widgets: the scene, the scroll
     /// layers and the elements lifted into layers of their own.
-    fn paint_walk(&self) -> (Scene, paint::Scrolls, paint::Lifting) {
+    fn paint_walk(
+        &self,
+        stamps: Option<&drawings::Stamps>,
+    ) -> (Scene, paint::Scrolls, paint::Lifting) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
@@ -595,7 +602,7 @@ impl WindowTree {
                 over: layers,
                 motion: &self.motion,
                 over_frame: self.over_frame,
-                repeats: true,
+                stamps,
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }
@@ -1372,7 +1379,7 @@ impl WindowTree {
         sent: &mut Vec<Act>,
         cursor: &mut Option<CursorShape>,
     ) -> Handled {
-        let reduce_motion = self.env.reduce_motion;
+        let (reduce_motion, ring_shown) = (self.env.reduce_motion, self.ring_shown());
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let target = target_place(root, path, below);
         let sought = sought_place(root, path, event);
@@ -1394,6 +1401,7 @@ impl WindowTree {
                 cursor,
                 now: self.time,
                 reduce_motion,
+                ring_shown,
                 below,
                 target,
                 sought,

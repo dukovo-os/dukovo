@@ -29,10 +29,12 @@ use crate::Reading;
 use crate::laid::{self, Laid, Lay, put};
 
 mod icons;
+mod over;
 
 pub use icons::{
     At, CELLS_MOST, ICON_NAME_MOST, ICON_SIZES, ICONS_MOST, IconScreens, Icons, Item, Sort,
 };
+pub use over::{desktops_over, items_over};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";

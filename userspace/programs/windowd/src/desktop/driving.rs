@@ -10,20 +10,22 @@
 //! is stepped ([`Desktop::drives_step`]), which it is as soon as something of
 //! it is due.
 
+use dukui_tokens::script::reads_from_the_right;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::Window;
+use smithay::input::keyboard::ModifiersState;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::utils::SERIAL_COUNTER;
 use sysapi::time::monotonic_ns;
 use touchpad::{Phase, Toward};
 use window_protocols::shell::{Key, Phase as Pressed, SceneKind};
 
-use super::Desktop;
+use super::{Desktop, Kept};
 use crate::constraints::{Held, Kind};
 use crate::drives::swiping::{self, Found};
 use crate::drives::switching::{self, By};
-use crate::keys::Ask;
+use crate::keys::{self, Ask};
 use crate::link::Link;
 use crate::shell_protocol::HANGS_NS;
 use crate::shell_protocol::keys::Own;
@@ -52,6 +54,8 @@ where
     pub(super) fn switch_begins(&mut self, (key, by): (Key, By), steps: i32, now_ns: u64) {
         self.finish_switch();
         let listed = self.shell.switched(key == Key::SwitchApp);
+        let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
+        self.shell.drives.switch.reads_from_the_right(mirrored);
         self.shell.drives.switch.begin((key, by), listed, steps, now_ns);
     }
 
@@ -60,6 +64,51 @@ where
         if self.shell.drives.switch.is_held_by(By::Alt) {
             let done = self.shell.drives.switch.let_go();
             self.do_switch(done, now_ns);
+        }
+    }
+
+    /// How things are for the keys that are desktopd's, if it has any, which
+    /// it `does` or, as it hangs, does not.
+    pub(super) fn desktop_keys(&self, does: bool) -> Option<DesktopKeys> {
+        let has_keys = !self.locked && self.shell.desktopd.has_keys();
+        has_keys.then(|| {
+            let rests = does && self.shell.active().is_none();
+            DesktopKeys { does, rests, has_all: self.a_window_has_all() }
+        })
+    }
+
+    /// The key `key`, which is desktopd's, is pressed at `now_ns` for the
+    /// screen `output` if desktopd takes keys: a switch between the windows
+    /// is held from here, and the others are sent.
+    pub(super) fn desktop_key(&mut self, key: (Key, i32), output: Option<ObjectId>, now_ns: u64) {
+        match key {
+            (key @ (Key::Switch | Key::SwitchApp), steps) => {
+                self.switch_begins((key, By::Alt), steps, now_ns);
+            }
+            (key, number) => {
+                self.shell.drives.swipe.asked_otherwise();
+                self.send_key((key, number), own_of(key), output, now_ns);
+            }
+        }
+    }
+
+    /// The key of `code` went down, or up if not `pressed`, at `now_ns`, and
+    /// `held` is what is down since: what only lasts while a key is held ends
+    /// as that is let go of.
+    pub(super) fn end_held(
+        &mut self,
+        held: ModifiersState,
+        (code, pressed): (u16, bool),
+        now_ns: u64,
+    ) {
+        if !held.alt {
+            self.manager.alt_let_go(&mut self.shell);
+            self.switch_let_go(now_ns);
+        }
+        // Any other key that goes down is for something else, as for a view of
+        // the windows themselves.
+        if !held.logo || pressed != keys::is_space(code) {
+            self.end_look();
         }
     }
 
@@ -321,7 +370,7 @@ where
             kept: shell.desktopd.has_keys() && self.a_window_has_all(),
             switches: shell.drives.switch.is_held(),
             // Three fingers clear the desk in another way without desktopd.
-            cleared: shell.windows.views.cleared.any_off() || self.to_bring_back().next().is_some(),
+            cleared: shell.windows.views.cleared.any_off() || !self.to_bring_back().is_empty(),
             view: shell.open_view(),
             still: shell.windows.still,
             windows: shell.windows.listed().iter().any(|framed| shows(&framed.window)),
@@ -332,7 +381,12 @@ where
 
     /// Does `what` of a swipe at `now_ns`.
     fn do_swipe(&mut self, what: Vec<swiping::Do>, now_ns: u64) {
+        use swiping::Do::{Clear, FollowDesks, LetGoOfDesks, Uncover};
         for what in what {
+            // What is offered is for the windows as they lie, which these move.
+            if matches!(what, Clear | Uncover | FollowDesks(..) | LetGoOfDesks(..)) {
+                self.manager.put_away_offer(&mut self.shell);
+            }
             match what {
                 swiping::Do::Send { key, answered } => {
                     let own = own_of(key).filter(|_| answered);
@@ -457,4 +511,33 @@ pub(super) fn own_of(key: Key) -> Option<Own> {
 /// Whether `key` opens or closes a view that moves the windows.
 pub(super) fn is_view(key: Key) -> bool {
     matches!(key, Key::Spread | Key::SpreadApp | Key::Overview)
+}
+
+/// How things are for the keys that are desktopd's, as one is pressed.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DesktopKeys {
+    /// Whether desktopd is asked for what they do. It has them if it hangs
+    /// too: they are nobody's then, but for the list.
+    does: bool,
+    /// Whether no window has the keyboard: more keys are its then.
+    rests: bool,
+    /// Whether the window the person works in has all to itself.
+    has_all: bool,
+}
+
+impl DesktopKeys {
+    /// What becomes of the key of `code`, pressed with `held` down, if it is
+    /// one of them.
+    pub(super) fn kept(self, held: &ModifiersState, code: u16) -> Option<Kept> {
+        let DesktopKeys { does, rests, has_all } = self;
+        match keys::desktop(held, code, rests) {
+            Some((key, _)) if has_all && is_view(key) => Some(Kept::Nobody),
+            Some((key, number)) if does => Some(Kept::Desktop(key, number)),
+            Some((Key::Spread, _)) => Some(Kept::Ask(Ask::List)),
+            Some((key, _)) if is_view(key) => Some(Kept::Nobody),
+            None if keys::looks(held, code) && (has_all || !does) => Some(Kept::Nobody),
+            None if keys::looks(held, code) => Some(Kept::Look),
+            _ => None,
+        }
+    }
 }

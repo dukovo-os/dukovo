@@ -15,7 +15,9 @@
 //! Ctrl+A selects every item and Ctrl+Shift+I the others. Enter activates;
 //! with Ctrl or Shift held it is left to the window, whose commands may open
 //! the item elsewhere. Alt+Up and Alt+Down move the selected rows when
-//! the list reorders. Left and Right fold and unfold a section from its
+//! the list reorders; every other key with Alt or the logo key is the
+//! window's, whose commands may go back or show what the row is. Left and
+//! Right fold and unfold a section from its
 //! header, and letters typed together find the item whose name starts
 //! with them. A tree's list also expands and collapses with Left, Right
 //! and `*` (`tree/input.rs`). F2 and a click on the text of a selected
@@ -107,6 +109,13 @@ impl ListWidget {
         if let Some(handled) = self.grid_key(cx, key) {
             return handled;
         }
+        if held.alt || held.logo {
+            return match key.key() {
+                Key::Named(Named::Up) if held.alt => self.reorder(cx, true, 1),
+                Key::Named(Named::Down) if held.alt => self.reorder(cx, false, 1),
+                _ => Handled::No,
+            };
+        }
         let page = self.viewport.height / self.entries.estimate().max(1.0);
         let page = page.floor().max(1.0) as usize;
         let step = match key.key() {
@@ -119,9 +128,6 @@ impl ListWidget {
             _ => None,
         };
         if let Some(step) = step {
-            if held.alt && matches!(step, Step::Back(1) | Step::On(1)) {
-                return self.reorder(cx, matches!(step, Step::Back(_)), 1);
-            }
             return self.step(cx, step, held);
         }
         match key.key() {
@@ -134,7 +140,7 @@ impl ListWidget {
             },
             // A space within a word being typed goes on with the word.
             Key::Named(Named::Space) if self.find.typing(nanos(key.time())) => self.typed(cx, key),
-            Key::Named(Named::Space) if !held.alt => match self.keyboard_entry() {
+            Key::Named(Named::Space) => match self.keyboard_entry() {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
                     let index = self.item_at(row);
@@ -154,9 +160,7 @@ impl ListWidget {
             Key::Named(Named::Left | Named::Right) => self.fold_key(cx, key),
             // The number pad's `*` types it, as does Shift+8.
             Key::Character(star)
-                if star == "*"
-                    && self.source.tree().is_some()
-                    && !(held.control || held.alt || held.logo) =>
+                if star == "*" && self.source.tree().is_some() && !held.control =>
             {
                 self.expand_all_key(cx)
             }
@@ -410,7 +414,7 @@ impl ListWidget {
         if text.trim().is_empty() && !self.find.typing(nanos(key.time())) {
             return Handled::No;
         }
-        if held.control || held.alt || held.logo || self.entries.items() == 0 {
+        if held.control || self.entries.items() == 0 {
             return Handled::No;
         }
         let from = match self.cursor {

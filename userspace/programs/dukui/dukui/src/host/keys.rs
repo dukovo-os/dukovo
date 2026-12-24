@@ -28,13 +28,13 @@
 //! and its access keys do not show. The palette and the shortcuts window
 //! still open, and list what the keys reach there.
 //!
-//! Escape first hides the tooltip that shows, and is taken by that. Else
-//! it takes back a composition the focused control shows, then goes to
-//! the focus path like any key, and only when no widget took it closes
-//! the last surface opened that takes input (`surfaces.rs`): a field in
-//! a popover clears its search or drops its draft before the popover
-//! closes. A surface that has the keyboard while the focus is not in it
-//! closes first.
+//! Escape first hides the tooltip that shows, and is taken by that unless a
+//! menu is open. Else it takes back a composition the focused control
+//! shows, then goes to the focus path like any key, and only when no widget
+//! took it closes the last surface opened that takes input (`surfaces.rs`):
+//! a field in a popover clears its search or drops its draft before the
+//! popover closes. A surface that has the keyboard while the focus is not in
+//! it closes first.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -79,6 +79,9 @@ pub(super) struct Keys {
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
+    /// Whether the last press was a key's, and not a pointer's or a
+    /// finger's.
+    pub(super) used: bool,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
     /// Alt was pressed with no other key held, and nothing else since, so
@@ -162,6 +165,7 @@ impl WindowHost {
             self.drag_modifiers(app, key.modifiers);
         }
         self.keys.last = key.time;
+        self.keys.used |= key.pressed;
         let code = KeyCode::from_evdev(key.code);
         if key.pressed {
             self.keys.down.press(code);
@@ -886,7 +890,7 @@ impl WindowHost {
         for (instance, name) in app.runtime.take_focus_asks(self.root) {
             match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
                 Some(path) => {
-                    if let Some(stop) = self.tree.stop_within(&path)
+                    if let Some(stop) = self.tree.asked_within(&path)
                         && !self.overlay_restores_focus(&stop)
                     {
                         self.ask_focus(stop);
@@ -937,7 +941,6 @@ fn edit_key(kind: EditKind) -> &'static str {
     }
 }
 
-/// Whether `key` only modifies others.
 /// Whether `key` moves the keyboard's place within a widget: an arrow,
 /// Home, End or a page key.
 fn moves_the_place(key: &Key) -> bool {
@@ -956,6 +959,7 @@ fn moves_the_place(key: &Key) -> bool {
     )
 }
 
+/// Whether `key` only modifies others.
 pub(super) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,

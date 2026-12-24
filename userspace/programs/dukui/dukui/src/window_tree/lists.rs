@@ -49,6 +49,19 @@ impl WindowTree {
         asks
     }
 
+    /// Has each list with rows beside its view that are not described yet
+    /// take in a part of them in this frame.
+    pub(crate) fn step_lists(&mut self) {
+        self.each_list(|_, list| list.take_step());
+    }
+
+    /// Whether a list goes on describing rows in the next frame.
+    pub(crate) fn lists_go_on(&mut self) -> bool {
+        let mut on = false;
+        self.each_list(|_, list| on |= list.is_behind() || list.asks());
+        on
+    }
+
     /// Moves each list that follows the render thread's motion to where
     /// the motion is at `now`, laying it out again. Returns whether one
     /// moves.

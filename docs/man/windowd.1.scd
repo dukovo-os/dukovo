@@ -641,7 +641,8 @@ A program that has not answered within 5 seconds is stuck. The title of
 each of its windows is followed by *(not answering)*, in the list of
 windows and to the screen reader too, their contents are darker by a
 quarter, and *desktopd*(8) is told so with the state *stuck*. All of it
-ends with the answer.
+ends with the answer. A window whose program draws a part of the title bar
+itself has no title there, and so shows it by its darker contents alone.
 
 When the person closes a window of a stuck program, windowd shows a box
 over it that says for how long the program has not answered. *Wait*, which
@@ -1446,8 +1447,9 @@ A panel of the desktop's (*THE DESKTOP'S SHELL*) is a window to the
 reader, by the name *desktopd* gave it.
 
 windowd's own lists, the window's menu and the menus of desktops and
-screens beside it, and the notifications are read as a window's, and what it does to the window with the keyboard is
-said in a word. A card (*CARDS*) is said as it appears, who asks first,
+screens beside it, the zones of the layouts to pick from, each with the
+digit that chooses it, and the notifications are read as a window's, and
+what it does to the window with the keyboard is said in a word. A card (*CARDS*) is said as it appears, who asks first,
 and read part by part once Super+A sent the keyboard to it. The name of
 an AI client is said as it begins to act. Around the thing the reader is on windowd draws the
 mark, in the theme's *reading-mark-color* (*windowd-theme*(5)), unless

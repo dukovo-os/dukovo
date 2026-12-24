@@ -47,6 +47,14 @@ impl Default for Dark {
     }
 }
 
+/// How a screen was before what changed on it.
+#[derive(Debug)]
+struct Before {
+    picture: Picture,
+    /// The windows whose contents it shows.
+    shows: Vec<Window>,
+}
+
 /// What has windows elsewhere than in their own places, or looking
 /// otherwise.
 #[derive(Debug, Default)]
@@ -68,7 +76,7 @@ pub struct Views {
     went_on: bool,
     /// How the screens were before what changed on them where nothing
     /// moves, by the screens' names, while that fades out.
-    before: BTreeMap<String, Picture>,
+    before: BTreeMap<String, Before>,
     dark: Dark,
 }
 
@@ -122,6 +130,9 @@ pub struct Placed<'a> {
     pub moves: bool,
     /// Whether it is a plate meanwhile.
     pub plate: bool,
+    /// Whether nothing that its program draws is to be seen there: it is
+    /// private, and a view of the desktop's has the screen.
+    pub private: bool,
 }
 
 /// What a screen shows of the windows, all from the front to the back.
@@ -285,11 +296,18 @@ impl Windows {
     /// What the screen named `screen` shows of the windows.
     pub fn stack_on(&self, screen: &str) -> Stack<'_> {
         let (views, screens) = (&self.views, self.screens());
+        let viewed = views.scenes.lives(screen);
+        // The view may be this screen's, or that of the window's own screen
+        // from which a part of the window reaches here.
+        let private = |window: &Window, its: &str| {
+            (viewed || views.scenes.lives(its)) && self.private(window)
+        };
         let placed = |framed| {
             let pose = self.placed_on(framed, screen, &screens)?;
             let way = views.scenes.way(&framed.screen);
             let plate = views.plates && way.is_some_and(Way::moves);
-            Some(Placed { framed, pose, moves: way.is_some(), plate })
+            let private = private(&framed.window, &framed.screen);
+            Some(Placed { framed, pose, moves: way.is_some(), plate, private })
         };
         let mut over: Vec<Placed<'_>> =
             self.front_to_back(screen).into_iter().filter_map(placed).collect();
@@ -304,8 +322,12 @@ impl Windows {
         let (mut peeked, under): (Vec<_>, Vec<_>) =
             under.into_iter().partition(|placed| place(placed).is_some());
         peeked.sort_by_key(|placed| core::cmp::Reverse(place(placed)));
-        let left = self.left_of_before(screen);
-        let before = views.before.get(screen).zip(left);
+        // A picture from before a view, or from before a window turned
+        // private, may show what the view is not to.
+        let shows_private =
+            |before: &&Before| viewed && before.shows.iter().any(|window| self.private(window));
+        let before = views.before.get(screen).filter(|before| !shows_private(before));
+        let before = before.map(|before| &before.picture).zip(self.left_of_before(screen));
         Stack { over, before, peeked, outlines: views.outlines.picture(screen), under }
     }
 
@@ -358,13 +380,20 @@ impl Windows {
     /// not worth its program's drawing.
     pub fn in_a_view(&self, framed: &Framed) -> bool {
         let (views, screen) = (&self.views, framed.screen.as_str());
+        if views.outlines.strength(screen, &framed.window, false) > 0.0 {
+            return true;
+        }
+        let sliding = views.slides.lives(screen) && !framed.minimized;
+        // This is asked of every window at each step: the screens are listed
+        // only where something has windows elsewhere.
+        if !views.scenes.lives(screen) && !sliding {
+            return false;
+        }
         let Some(area) = area_of(&self.screens(), screen) else { return false };
         if views.scenes.lives(screen) {
             return views.scenes.pose(screen, &self.own(framed, area)).is_some();
         }
-        let sliding = views.slides.lives(screen) && !framed.minimized;
-        let looked_at = views.outlines.strength(screen, &framed.window, false) > 0.0;
-        looked_at || (sliding && self.on_its_screen(framed, area).is_some())
+        self.on_its_screen(framed, area).is_some()
     }
 
     /// The windows whose frames are to look as they should now: those that
@@ -391,10 +420,9 @@ impl Windows {
     /// of that shows, of 1.
     pub fn papers_on(&self, screen: &str) -> (usize, Option<(usize, f64)>) {
         let row = self.row(screen);
-        let place = |desk: u32| row.numbers().iter().position(|number| *number == desk);
         let Some(papers) = self.views.slides.papers(screen) else { return (row.shown(), None) };
-        let over = papers.over.and_then(|(desk, share)| Some((place(desk)?, share)));
-        match (place(papers.under), over) {
+        let over = papers.over.and_then(|(desk, share)| Some((row.place_of(desk)?, share)));
+        match (row.place_of(papers.under), over) {
             (Some(under), over) => (under, over),
             // The one that closed is gone with its picture.
             (None, _) => (row.shown(), None),
@@ -481,9 +509,8 @@ impl Windows {
         }
         let now = self.row(screen);
         let (from, to) = (before.numbers()[before.shown()], now.numbers()[now.shown()]);
-        let was_at = before.numbers().iter().position(|number| *number == to);
         // One that was made since lies after the one it was made from.
-        let onward = was_at.is_none_or(|place| place > before.shown());
+        let onward = before.place_of(to).is_none_or(|place| place > before.shown());
         let stays = showed.iter().filter(|window| self.showing(window)).cloned().collect();
         self.views.slides.turned(screen, (from, to), onward, stays, self.still);
     }
@@ -516,6 +543,7 @@ impl Windows {
             framed.iter().find(|framed| framed.window == *window).map(|framed| framed.minimized)
         };
         let turned = self.views.cleared.settle(minimized, self.still);
+        self.end_views_of_gone();
         self.end_peeks_at_gone();
         let zooms = self.zooms();
         for (screen, area) in self.screens() {
@@ -535,6 +563,22 @@ impl Windows {
             self.views.outlines.draw(&screen, (size, zoom), &theme.zoomed(zoom), frames);
         }
         turned
+    }
+
+    /// What had the windows of a screen elsewhere is over once that is gone:
+    /// no frame of it would end that, and another view ends only on screens
+    /// that are there.
+    fn end_views_of_gone(&mut self) {
+        let views = &self.views;
+        if views.none() {
+            return;
+        }
+        let there = self.screens();
+        let seen = views.scenes.screens().chain(views.outlines.screens());
+        let seen = seen.chain(views.slides.screens()).chain(views.before.keys());
+        let gone = seen.filter(|screen| area_of(&there, screen).is_none());
+        let gone: Vec<String> = gone.cloned().collect();
+        gone.iter().for_each(|screen| self.end_views_on(screen));
     }
 
     /// A window that is gone is not peeked at.
@@ -568,10 +612,20 @@ impl Windows {
         self.space.outputs().filter(wants).filter_map(on).collect()
     }
 
-    /// Keeps `picture`, of how the screen named `screen` looks under its
+    /// Keeps `picture`, of how the screen named `screen` looks beside its
     /// panels, until it has faded out.
     pub fn keep_before(&mut self, screen: &str, picture: Picture) {
-        self.views.before.insert(screen.to_owned(), picture);
+        let stack = self.stack_on(screen);
+        let open = stack.windows().filter(|placed| !placed.private);
+        let mut shows: Vec<Window> = open.map(|placed| placed.framed.window.clone()).collect();
+        if stack.before.is_some()
+            && let Some(before) = self.views.before.get(screen)
+        {
+            // What was fading out is a part of the picture.
+            let also = before.shows.iter().filter(|window| !shows.contains(window));
+            shows.extend(also.cloned().collect::<Vec<_>>());
+        }
+        self.views.before.insert(screen.to_owned(), Before { picture, shows });
     }
 
     /// How much of that picture shows, of 1, if any.

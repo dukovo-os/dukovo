@@ -6,9 +6,9 @@
 //! A window with a key ([`crate::places`]) has its place kept, and one
 //! that shows with a key the table has a place for shows there: on the
 //! screen it was on, at the corner and size its frame had, filling what
-//! it filled, kept on top and on all desktops if it was. Its program is asked for that size and shape in the
-//! window's first configure, so that the first frame it draws is the
-//! one that shows.
+//! it filled, kept on top and on all desktops if it was. Its program is
+//! asked for that size and shape in the window's first configure, so that
+//! the first frame it draws is the one that shows.
 //!
 //! It shows on the desktop that shows, and never minimized: the person
 //! who starts a program looks for its window where they are. A screen

@@ -216,27 +216,41 @@ impl Desk {
             let Some(number) = self.held else {
                 // The key was let go or canceled as the panel was made: that
                 // one has nothing to close it, and closes as it looks.
+                self.end_scenes(&[], cx);
                 self.views += 1;
                 self.view = None;
                 return;
             };
             switcher.hold(number);
         }
-        // One scene takes the place of another by itself; Alt+Tab has none.
-        if matches!(view, View::Switcher(_)) {
-            match &self.view {
-                Some(View::Spread(old)) => Desk::asks(old.end(), cx),
-                Some(View::Overview(old)) => Desk::asks(old.end(), cx),
-                Some(View::Switcher(_)) | None => {}
-            }
-        }
-        match &mut view {
-            View::Spread(spread) => Desk::asks(spread.begin(), cx),
-            View::Overview(overview) => Desk::asks(overview.commit(), cx),
-            View::Switcher(_) => {}
-        }
+        let begun = match &mut view {
+            View::Spread(spread) => spread.begin(),
+            View::Overview(overview) => overview.commit(),
+            View::Switcher(_) => Vec::new(),
+        };
+        self.end_scenes(&begun, cx);
+        Desk::asks(begun, cx);
         self.views += 1;
         self.view = Some(view);
+    }
+
+    /// Ends the scenes of the view that another takes the place of, on the
+    /// screens where that one begins none. The panels of the old view close,
+    /// and a scene left behind keeps its windows small and deaf.
+    fn end_scenes(&self, begun: &[ShellRequest], cx: &mut ModelCx<Desk>) {
+        let mut ends = match &self.view {
+            Some(View::Spread(old)) => old.end(),
+            Some(View::Overview(old)) => old.end(),
+            Some(View::Switcher(_)) | None => Vec::new(),
+        };
+        // One scene takes the place of another on its screen by itself.
+        ends.retain(|end| {
+            !begun.iter().any(|begin| {
+                matches!((begin, end), (ShellRequest::Scene(on, ..), ShellRequest::EndScene(of))
+                    if on == of)
+            })
+        });
+        Desk::asks(ends, cx);
     }
 
     fn switcher_input(&mut self, input: SwitcherInput, cx: &mut ModelCx<Desk>) {
@@ -329,13 +343,18 @@ impl Desk {
     /// The windows changed.
     pub(super) fn view_windows(&mut self, cx: &mut ModelCx<Desk>) {
         let entries = self.view_entries();
+        // What is typed in Spread finds other windows than it did.
+        let found = match &self.view {
+            Some(View::Spread(spread)) => self.windows_found(spread.query(), cx.now()),
+            _ => HashSet::new(),
+        };
         let contents = match &self.view {
             Some(View::Overview(overview)) => self.contents(overview.screen()),
             _ => None,
         };
         match &mut self.view {
             Some(View::Switcher(switcher)) => switcher.refresh(entries),
-            Some(View::Spread(spread)) => Desk::asks(spread.refresh(&entries), cx),
+            Some(View::Spread(spread)) => Desk::asks(spread.refresh(&entries, found), cx),
             Some(View::Overview(overview)) => {
                 if let Some(contents) = contents {
                     Desk::asks(overview.refresh(contents), cx);
@@ -346,22 +365,29 @@ impl Desk {
         self.drop_view_when_over();
     }
 
-    /// The screens changed: a view has no panel on one that is gone.
-    pub(super) fn view_screens(&mut self) {
-        match &mut self.view {
+    /// The screens changed: a view has no panel on one that is gone, and
+    /// lays its windows out again on one that has another size.
+    pub(super) fn view_screens(&mut self, cx: &mut ModelCx<Desk>) {
+        let requests = match &mut self.view {
             Some(View::Spread(spread)) => spread.screens(&self.screens),
             Some(View::Switcher(switcher))
                 if !self.screens.iter().any(|screen| screen.id == switcher.screen()) =>
             {
                 switcher.cancel();
+                Vec::new()
             }
-            Some(View::Overview(overview))
-                if !self.screens.iter().any(|screen| screen.id == overview.screen()) =>
-            {
-                self.view = None;
+            Some(View::Overview(overview)) => {
+                match self.screens.iter().find(|screen| screen.id == overview.screen()) {
+                    Some(screen) => overview.resize(screen),
+                    None => {
+                        self.view = None;
+                        Vec::new()
+                    }
+                }
             }
-            Some(View::Switcher(_) | View::Overview(_)) | None => {}
-        }
+            Some(View::Switcher(_)) | None => Vec::new(),
+        };
+        Desk::asks(requests, cx);
         self.drop_view_when_over();
     }
 

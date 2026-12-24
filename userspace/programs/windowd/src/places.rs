@@ -10,9 +10,9 @@
 //! keeps a table of where each window with a key last was (a
 //! [`Place`]): the screen, the corner and the size of its frame there,
 //! what of the screen it filled, its desktop, and whether it was
-//! minimized, kept on top or on all desktops. A window that shows with a key the table has shows on
-//! that screen, at that corner and size, filling what it filled
-//! ([`crate::windows`]).
+//! minimized, kept on top or on all desktops. A window that shows with a
+//! key the table has shows on that screen, at that corner and size, filling
+//! what it filled ([`crate::windows`]).
 //!
 //! The table is a file among the person's own, written a second after
 //! the windows last changed, whole and beside the old one, which it

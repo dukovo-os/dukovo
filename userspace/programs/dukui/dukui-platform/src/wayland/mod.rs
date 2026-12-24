@@ -671,13 +671,18 @@ impl Platform for Wayland {
         if let Some(presenter) = &mut link.presenter {
             presenter.forget(window);
         }
-        let (told, display) = (&mut link.told, link.connection.display());
-        told.close_with_keyboard(window, || display.sync(&link.queue.handle(), Settles));
+        let told = &mut link.told;
+        let gets_keyboard = told.close_with_keyboard(window);
         if told.pointer.over == Some(window) {
             told.pointer.over = None;
         }
         told.text_input.forget(window);
         told.close_window(window);
+        // The window server has read that the window is gone once it answers
+        // this, and has said who has the keyboard then.
+        told.keyboard.after_popup = gets_keyboard
+            .map(|parent| (parent, link.connection.display().sync(&link.queue.handle(), Settles)))
+            .or(told.keyboard.after_popup.take());
     }
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {

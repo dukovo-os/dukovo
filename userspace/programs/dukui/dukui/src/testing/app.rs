@@ -898,6 +898,21 @@ impl TestApp {
         self.settle_work();
     }
 
+    /// Has the window draw the next frame that is due, if one is or what
+    /// was sent to it asks for one, for a test of what each frame does.
+    /// Returns whether another follows.
+    #[cfg(test)]
+    pub(crate) fn next_frame(&mut self) -> bool {
+        self.turn();
+        let engine = self.engine_mut();
+        let now = engine.now();
+        if let Some(due) = engine.host.due() {
+            engine.pass(due.saturating_sub(now));
+            return true;
+        }
+        engine.host.behind()
+    }
+
     /// The layers the window's lists draw into, painted as the next
     /// frame would paint them, for a test of what the render thread is
     /// given.
@@ -923,10 +938,7 @@ impl TestApp {
         tree.set_layered(true);
         let renderer = golden::scalar_renderer();
         [false, true].map(|anew| {
-            if anew {
-                tree.mark_whole();
-            }
-            let scene = tree.paint();
+            let scene = if anew { tree.paint_anew() } else { tree.paint() };
             let layers = tree.take_scroll_layers();
             let layers = layers.iter().map(|layer| {
                 let size = (f64::from(layer.size.0), layer.recorded.len() as f64);

@@ -365,15 +365,16 @@ impl WindowTree {
         self.set_focus(Some(target))
     }
 
-    /// The first widget within the element at `path` marked
-    /// `.initial_focus()` that takes the focus, as a page a stack shows
-    /// gives it the focus.
+    /// What the first element within the one at `path` that is marked
+    /// `.initial_focus()` gives the focus to, as a page a stack shows does:
+    /// itself, or else the first stop in it, as `cx.focus` does.
     pub(crate) fn marked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
         let node = node_at(self.root.as_ref()?, path)?;
         let mut marked = None;
         walk(node, &mut path.to_vec(), &mut |node, at| {
-            if marked.is_none() && node.modifiers.initial_focus && focusable(node) != Focus::None {
-                marked = Some(at.to_vec());
+            if marked.is_none() && node.modifiers.initial_focus {
+                let takes = focusable(node) != Focus::None;
+                marked = if takes { Some(at.to_vec()) } else { first_of(node, at, takes_asked) };
             }
         });
         marked
@@ -472,9 +473,7 @@ impl WindowTree {
     /// press on what takes no focus leaves the focus where it was. Nothing
     /// scrolls, as what was pressed is in sight and stays under the pointer.
     pub(crate) fn focus_pressed(&mut self, chain: &[Vec<usize>]) -> Option<Moved> {
-        let path = chain
-            .iter()
-            .find(|path| self.retained(path).is_some_and(|node| focusable(node) == Focus::Stop))?;
+        let path = chain.iter().find(|path| self.retained(path).is_some_and(is_stop))?;
         self.give_focus(Some(path.clone()), false)
     }
 
@@ -494,9 +493,10 @@ impl WindowTree {
         if let Some(found) = self.stop_within(path) {
             return self.set_focus(Some(found));
         }
-        let around = (0..path.len()).rev().map(|end| &path[..end]).find(|around| {
-            self.retained(around).is_some_and(|node| focusable(node) == Focus::Stop)
-        })?;
+        let around = (0..path.len())
+            .rev()
+            .map(|end| &path[..end])
+            .find(|around| self.retained(around).is_some_and(is_stop))?;
         let moved = self.give_focus(Some(around.to_vec()), false)?;
         self.reveal(path);
         Some(moved)
@@ -504,14 +504,14 @@ impl WindowTree {
 
     /// The first stop within the element at `path`, itself first.
     pub(crate) fn stop_within(&self, path: &[usize]) -> Option<Vec<usize>> {
-        let node = node_at(self.root.as_ref()?, path)?;
-        let mut found = None;
-        walk(node, &mut path.to_vec(), &mut |node, at| {
-            if found.is_none() && focusable(node) == Focus::Stop {
-                found = Some(at.to_vec());
-            }
-        });
-        found
+        first_of(node_at(self.root.as_ref()?, path)?, path, is_stop)
+    }
+
+    /// Where `cx.focus` puts the focus that it gives to the element at
+    /// `path`: the first stop within it, or a list whose rows are still to
+    /// come.
+    pub(crate) fn asked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
+        first_of(node_at(self.root.as_ref()?, path)?, path, takes_asked)
     }
 
     pub(super) fn retained(&self, path: &[usize]) -> Option<&Retained> {
@@ -532,6 +532,33 @@ pub(crate) fn focusable(node: &Retained) -> Focus {
         return Focus::None;
     }
     node.state.as_ref().map_or(Focus::None, |widget| widget.focus())
+}
+
+fn is_stop(node: &Retained) -> bool {
+    focusable(node) == Focus::Stop
+}
+
+/// Whether `node` takes the focus that it is given by name.
+fn takes_asked(node: &Retained) -> bool {
+    is_stop(node) || node.state.as_ref().is_some_and(|widget| widget.awaits_focus())
+}
+
+/// The first of `node`, which is at `path`, and of what is within it that
+/// `takes` the focus: of a widget with an
+/// [entry](crate::widget::AnyWidget::entry) the first in that.
+fn first_of(node: &Retained, path: &[usize], takes: fn(&Retained) -> bool) -> Option<Vec<usize>> {
+    if !node.laid.placed {
+        return None;
+    }
+    if takes(node) {
+        return Some(path.to_vec());
+    }
+    let entry = node.state.as_ref().and_then(|widget| widget.entry());
+    let others = (0..node.children.len()).filter(|index| Some(*index) != entry);
+    entry
+        .into_iter()
+        .chain(others)
+        .find_map(|index| first_of(node.children.get(index)?, &[path, &[index]].concat(), takes))
 }
 
 fn gather(

@@ -213,8 +213,23 @@ pub fn day(day: Date, today: Date) -> Text {
     match day.days_until(today) {
         0 => t!("file-kit-today"),
         1 => t!("file-kit-yesterday"),
-        _ if day.year() == today.year() => format::long_month_day(day),
-        _ => format::date(day, DateStyle::Long),
+        _ => day_alone(day, today),
+    }
+}
+
+/// Since when something is, within a sentence: "9:38 PM" for today, else
+/// the day.
+#[must_use]
+pub fn since(at: DateTime, now: DateTime) -> Text {
+    if at.date() == now.date() { format::time(at.time()) } else { day_alone(at.date(), now.date()) }
+}
+
+/// "December 2", or "December 2, 2025" for another year.
+fn day_alone(day: Date, today: Date) -> Text {
+    if day.year() == today.year() {
+        format::long_month_day(day)
+    } else {
+        format::date(day, DateStyle::Long)
     }
 }
 

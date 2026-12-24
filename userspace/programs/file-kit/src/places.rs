@@ -299,7 +299,8 @@ impl Places {
 }
 
 /// The folder of the drive that `path` is on, if that was plugged in.
-pub(crate) fn drive_of(path: &str) -> Option<&str> {
+#[must_use]
+pub fn drive_of(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(VOLUMES)?.strip_prefix('/')?;
     let name = rest.split('/').next().filter(|name| !name.is_empty())?;
     Some(&path[..VOLUMES.len() + 1 + name.len()])

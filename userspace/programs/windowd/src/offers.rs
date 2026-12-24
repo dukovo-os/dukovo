@@ -14,7 +14,7 @@
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::tiles::{self, Face, Fit, Grid};
-use window_frame::{Canvas, Rect, Zoom, panel};
+use window_frame::{Rect, Zoom, panel};
 
 use crate::look::Dress;
 use crate::picker::neighbor;
@@ -36,6 +36,30 @@ struct Boxed {
     at: Point<i32, Logical>,
     fit: Fit,
     grid: Grid,
+    /// A picture for each box: the zones may have most of the screen between
+    /// them, and another choice changes one or two of the boxes.
+    picture: Picture,
+    /// The chosen tile that the picture has, if one of its own is, and what
+    /// it was drawn with, once it was.
+    drawn: Option<(Option<usize>, Dress)>,
+}
+
+impl Boxed {
+    /// Draws it with the tiles that `faces` say, and with the one at `lit`
+    /// the chosen one, for a screen at `zoom`, unless it looks so already.
+    fn draw(&mut self, dress: &Dress, zoom: Zoom, faces: &[Face<'_>], lit: Option<usize>) {
+        if self.drawn.as_ref().is_some_and(|(had, with)| *had == lit && with == dress) {
+            return;
+        }
+        self.drawn = Some((lit, dress.clone()));
+        let (theme, letters) = (dress.theme.zoomed(zoom), &*dress.letters);
+        let width = (f64::from(self.fit.width) * zoom.number()).round() as i32;
+        let grid = tiles::grid(&theme, letters, Fit { width, ..self.fit }, faces);
+        self.picture.draw(zoom, panel::bounds(&theme, grid.size), |canvas| {
+            canvas.clear();
+            tiles::draw(&theme, letters, ((0, 0), &grid), faces, lit, canvas);
+        });
+    }
 }
 
 /// A window that is offered.
@@ -58,6 +82,8 @@ fn faces(listed: &[Listed]) -> Vec<Face<'_>> {
 /// The offer that shows.
 #[derive(Debug)]
 pub struct Offers {
+    /// The desktop it is offered on ([`Offered::desk`]).
+    desk: (String, u32),
     /// The zones of the layout the offer is of.
     layout: Vec<Zone>,
     listed: Vec<Listed>,
@@ -65,10 +91,9 @@ pub struct Offers {
     /// Which tile the pointer or the keys are on, counting through the
     /// boxes.
     chosen: usize,
-    /// Where the picture of all boxes begins, and how large it is.
+    /// The rectangle around all boxes.
     around: Rectangle<i32, Logical>,
     zoom: Zoom,
-    picture: Picture,
 }
 
 impl Offers {
@@ -79,10 +104,10 @@ impl Offers {
             .others
             .iter()
             .map(|framed| {
-                let title = framed.title();
-                let title = if title.is_empty() { UNTITLED } else { title };
+                let title = framed.title_shown();
+                let title = if title.is_empty() { UNTITLED.into() } else { title };
                 let elevated = elevated(&framed.window);
-                Listed { window: framed.window.clone(), title: title.to_owned(), elevated }
+                Listed { window: framed.window.clone(), title: title.into_owned(), elevated }
             })
             .collect();
         let (theme, letters) = (&dress.theme, &*dress.letters);
@@ -92,13 +117,14 @@ impl Offers {
             let grid = tiles::grid(theme, letters, fit, &faces);
             let at = area.loc + Point::from((area.size.w - grid.size.0, area.size.h - grid.size.1));
             let at = area.loc + (at - area.loc).to_f64().downscale(2.0).to_i32_round();
-            Some(Boxed { zone: *zone, area: *area, at, fit, grid })
+            let picture = Picture::default();
+            Some(Boxed { zone: *zone, area: *area, at, fit, grid, picture, drawn: None })
         };
         let boxes: Vec<Boxed> = offered.free.iter().filter_map(boxed).collect();
         let box_area = |boxed: &Boxed| Rectangle::new(boxed.at, boxed.grid.size.into());
         let around = boxes.iter().map(box_area).reduce(Rectangle::merge)?;
-        let (layout, picture) = (offered.layout.clone(), Picture::default());
-        let mut offers = Offers { layout, listed, boxes, chosen: 0, around, zoom, picture };
+        let (desk, layout) = (offered.desk.clone(), offered.layout.clone());
+        let mut offers = Offers { desk, layout, listed, boxes, chosen: 0, around, zoom };
         offers.draw(dress);
         Some(offers)
     }
@@ -128,37 +154,30 @@ impl Offers {
         self.boxes.iter().flat_map(tiles).collect()
     }
 
+    /// Draws the boxes that do not look as they are to.
     fn draw(&mut self, dress: &Dress) {
-        let (letters, number) = (&*dress.letters, self.zoom.number());
-        let theme = dress.theme.zoomed(self.zoom);
-        let scaled = |points: i32| (f64::from(points) * number).round() as i32;
-        let size = (scaled(self.around.size.w), scaled(self.around.size.h));
-        let faces = faces(&self.listed);
-        let (boxes, around, chosen) = (&self.boxes, self.around, self.chosen);
-        let draw = |canvas: &mut Canvas<'_>| {
-            canvas.clear();
-            let mut before = 0;
-            for boxed in boxes {
-                let width = scaled(boxed.fit.width);
-                let grid = tiles::grid(&theme, letters, Fit { width, ..boxed.fit }, &faces);
-                let from = boxed.at - around.loc;
-                let at = (scaled(from.x), scaled(from.y));
-                let lit = chosen.checked_sub(before).filter(|lit| *lit < boxed.fit.count);
-                tiles::draw(&theme, letters, (at, &grid), &faces, lit, canvas);
-                before += boxed.fit.count;
-            }
-        };
-        self.picture.draw(self.zoom, panel::bounds(&theme, size), draw);
+        let (faces, mut before) = (faces(&self.listed), 0);
+        for boxed in &mut self.boxes {
+            let lit = self.chosen.checked_sub(before).filter(|lit| *lit < boxed.fit.count);
+            boxed.draw(dress, self.zoom, &faces, lit);
+            before += boxed.fit.count;
+        }
     }
 
-    /// The offer's picture, and where it lies.
-    pub fn over(&self) -> Over<'_> {
-        Over { at: self.around.loc, picture: &self.picture }
+    /// The picture of each box, and where it lies, from the front to the
+    /// back: the shadow of one falls on those before it.
+    pub fn overs(&self) -> impl Iterator<Item = Over<'_>> {
+        self.boxes.iter().rev().map(|boxed| Over { at: boxed.at, picture: &boxed.picture })
     }
 
     /// The area of the desktop the boxes lie in.
     pub fn over_area(&self) -> Rectangle<i32, Logical> {
         self.around
+    }
+
+    /// The desktop it is offered on ([`Offered::desk`]).
+    pub fn desk(&self) -> &(String, u32) {
+        &self.desk
     }
 
     /// The zones of the layout the offer is of.

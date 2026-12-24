@@ -17,6 +17,7 @@ mod browser;
 mod busy;
 mod checks;
 mod choice;
+mod described;
 mod drag;
 mod entries;
 mod find;
@@ -56,6 +57,8 @@ mod badge_tests;
 mod busy_tests;
 #[cfg(all(test, feature = "testing"))]
 mod choosing_tests;
+#[cfg(all(test, feature = "testing"))]
+mod described_tests;
 #[cfg(all(test, feature = "testing"))]
 mod drag_tests;
 #[cfg(all(test, feature = "testing"))]

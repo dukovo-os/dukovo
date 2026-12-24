@@ -399,8 +399,7 @@ impl TestApp {
     /// # Panics
     ///
     /// When `keys` names no one chord.
-    #[cfg(test)]
-    pub(crate) fn hold(&mut self, keys: &str, repeats: usize) {
+    pub fn hold(&mut self, keys: &str, repeats: usize) {
         let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
         self.send_held(chord, repeats);
         self.show();

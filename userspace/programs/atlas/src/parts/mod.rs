@@ -89,7 +89,13 @@ pub(crate) fn name_at(at: &Where, names: &Places) -> (Text, &'static str) {
 /// The window's title: the name of its folder, or of both.
 fn title(atlas: &Atlas) -> Text {
     let common = atlas.common.get();
-    let names = atlas.halves().iter().map(|pane| name_of(pane, common.places()).0);
+    let names = atlas.halves().iter().map(|pane| {
+        let (name, _) = name_of(pane, common.places());
+        match pane.place() {
+            Where::Administrator(_) => t!("atlas-title-administrator", name = name),
+            _ => name,
+        }
+    });
     let mut names = names.collect::<Vec<_>>().into_iter();
     match (names.next(), names.next()) {
         (Some(left), Some(right)) => t!("atlas-title-two", left = left, right = right),

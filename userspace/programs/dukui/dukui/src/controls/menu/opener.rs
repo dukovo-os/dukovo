@@ -36,7 +36,7 @@ use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
     Face, LookState, Shown, Touch, at_start, button_face, control_height, from_start, paint_icon,
-    same_act, underline,
+    paint_triangle, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -633,11 +633,9 @@ impl Clone for MenuArg {
 enum Shape {
     /// Its label and an arrow on a button's face.
     Button,
-    /// The same with a face only under the pointer and while its menu is
-    /// open.
-    Flat,
     /// The same in a command bar, no wider than it has to be, with this icon
-    /// before the label or, when `bare`, in its place.
+    /// before the label or, when `bare`, in its place, and a face only under
+    /// the pointer and while its menu is open.
     InBar { icon: Option<&'static str>, bare: bool },
     /// Three dots alone, flat.
     Dots,
@@ -654,16 +652,14 @@ pub struct PopupButton<C> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A flat button labeled `label` that opens `menu`, as a command bar's
-/// More button is: it has a face only under the pointer and while its
-/// menu is open.
+/// A button of `shape` labeled `label` that opens `menu`.
 #[track_caller]
-pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
+fn button_of<C>(label: impl Into<Text>, menu: MenuArg, shape: Shape) -> PopupButton<C> {
     PopupButton {
         label: label.into(),
         menu,
         split: None,
-        shape: Shape::Flat,
+        shape,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -678,7 +674,7 @@ pub(crate) fn bar_menu_button<C>(
     bare: bool,
     menu: MenuArg,
 ) -> PopupButton<C> {
-    PopupButton { shape: Shape::InBar { icon, bare }, ..flat_menu_button(label, menu) }
+    button_of(label, menu, Shape::InBar { icon, bare })
 }
 
 /// A flat button that shows three dots, and no arrow, and reads as
@@ -686,7 +682,7 @@ pub(crate) fn bar_menu_button<C>(
 /// reads as "Earlier places". The dots are drawn, not set in the font,
 /// which may have no ellipsis.
 pub(crate) fn fold_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
-    PopupButton { shape: Shape::Dots, ..flat_menu_button(label, menu) }
+    button_of(label, menu, Shape::Dots)
 }
 
 /// A button labeled `label` that opens `menu`, a [`Menu`] or a method of
@@ -925,6 +921,9 @@ impl AnyWidget for ButtonWidget {
         }
         let middle = from_start(bounds, direction, bounds.width() - arrow_from_end, 0.0);
         let middle = Point::new(middle, bounds.center().y);
+        if in_bar {
+            return paint_triangle(painter, middle, false, ink);
+        }
         let mut chevron = Path::new();
         chevron.move_to(Point::new(middle.x - 3.5, middle.y - 1.5));
         chevron.line_to(Point::new(middle.x, middle.y + 2.0));

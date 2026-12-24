@@ -18,6 +18,7 @@ use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::CommitCounter;
+use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Rectangle};
 use window_frame::Colour;
@@ -49,6 +50,20 @@ pub struct Told {
     pieces: Vec<(Id, CommitCounter, Rectangle<i32, Physical>)>,
 }
 
+/// What a copy shows, whatever it was asked for as. While that is the same it
+/// changes a few times a second at the most, and what is another is another
+/// copy, which no frame shows as the one before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    /// This window.
+    Window(Window),
+    /// The desktop of this lasting number ([`Row::numbers`]), whose place in
+    /// the row may be another by now, with these of its windows private.
+    ///
+    /// [`Row::numbers`]: crate::windows::desks::Row::numbers
+    Desktop(u32, Vec<Window>),
+}
+
 /// What of the desktop the copy of `framed` shows: its frame, or the screen
 /// that it fills.
 fn area_of(framed: &Framed) -> Rectangle<i32, Logical> {
@@ -75,23 +90,26 @@ impl Sources<'_> {
         }
     }
 
-    /// How the copy `asked` for is drawn, or `None` if there is none: the
-    /// window is gone or private, or there is no such desktop.
-    pub fn plan(self, asked: &Asked) -> Option<Plan> {
-        let zoom = asked.screen.current_scale().fractional_scale();
-        let shows = match &asked.of {
+    /// What the copy `asked` for shows and how it is drawn, or `None` if
+    /// there is none: the window is gone or private, or there is no such
+    /// desktop.
+    pub fn plan(self, asked: &Asked) -> Option<(Subject, Plan)> {
+        let (windows, zoom) = (self.windows, asked.screen.current_scale().fractional_scale());
+        let (subject, shows) = match &asked.of {
             Of::Window(window) => {
-                let framed = self.windows.framed(window)?;
-                (!self.windows.private(window))
-                    .then(|| (area_of(framed), framed.zoom().number()))?
+                let framed = windows.framed(window).filter(|_| !windows.private(window))?;
+                (Subject::Window(window.clone()), (area_of(framed), framed.zoom().number()))
             }
             Of::Desktop(desk) => {
                 let name = asked.screen.name();
-                let there = *desk < self.windows.desks().row(&name).count();
-                (self.windows.space.output_geometry(&asked.screen).filter(|_| there)?, zoom)
+                let number = *windows.desks().row(&name).numbers().get(*desk)?;
+                let its = windows.of_desk(&name, *desk).into_iter();
+                let private = its.map(|framed| &framed.window).filter(|its| windows.private(its));
+                let subject = Subject::Desktop(number, private.cloned().collect());
+                (subject, (windows.space.output_geometry(&asked.screen)?, zoom))
             }
         };
-        Plan::of(shows, (asked.room, zoom))
+        Some((subject, Plan::of(shows, (asked.room, zoom))?))
     }
 
     /// Whether a window of an elevated program shows in the copy `asked`

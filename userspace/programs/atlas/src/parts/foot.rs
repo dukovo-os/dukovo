@@ -59,7 +59,8 @@ fn beside(
 ) -> Element<AtlasCommand> {
     let title = col![text(name).style(strong()).single_line(), text(below).caption().single_line()];
     let pairs = facts.chunks(2).enumerate().map(|(at, pair)| {
-        let labels = pair.iter().map(|(label, _)| text(label.clone()).caption().single_line());
+        let labels = pair.iter().map(|(label, _)| t!("atlas-fact", fact = label.clone()));
+        let labels = labels.map(|label| text(label).caption().single_line());
         let values = pair.iter().map(|(_, value)| text(value.clone()).style(TextStyle::caption()));
         row![keyed(labels), keyed(values)].spacing(Space::Related).key(at)
     });
@@ -74,14 +75,20 @@ fn keyed(lines: impl Iterator<Item = dukui::Words>) -> Element<AtlasCommand> {
 
 fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let facts = [Column::Changed, Column::Size, Column::Made, Column::Rights];
+    let facts = [Column::Changed, Column::Made, Column::Size];
     let facts = facts.into_iter().filter_map(|column| {
         let value = words::cell(item, column, &common, atlas.now)?;
         Some((words::label(column), value))
     });
+    let may = words::may(item).map(|may| (t!("atlas-you"), may));
     let picture = cells::icon_of(atlas, list, item, ICON);
     let kind = cells::kind_of(atlas, list, item);
-    beside(picture, cells::spoken(atlas, list, &item.key), kind, &facts.collect::<Vec<_>>())
+    beside(
+        picture,
+        cells::spoken(atlas, list, &item.key),
+        kind,
+        &facts.chain(may).collect::<Vec<_>>(),
+    )
 }
 
 fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand> {
@@ -106,6 +113,9 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let count = common.drives().all().len();
         return put(icon, name, t!("atlas-drives-line", count = count), &[]);
     };
+    if !rows.phase().has_rows() {
+        return put(icon, name, words::none(), &[]);
+    }
     let count = rows.count();
     let below = t!("atlas-line", count = count.folders + count.files);
     let free = rows.room().map(|room| {

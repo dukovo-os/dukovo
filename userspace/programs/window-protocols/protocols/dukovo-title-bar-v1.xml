@@ -306,7 +306,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <event name="above" since="3">
       <description summary="whether the window is kept above">
         Sent once after the object is made, and again whenever whether
-        the window is kept above changes: the person turned Keep Above
+        the window is kept above changes: the person turned Keep on top
         on or off, or the program's set_above took effect.
       </description>
       <arg name="above" type="uint"/>
