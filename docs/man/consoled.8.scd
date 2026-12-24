@@ -188,8 +188,9 @@ A console shows whoever is signed in on it their own notifications and
 the system's, those that root's programs send (ADR 1210), and root every
 account's. While a console asks for a name it shows the system's alone.
 Another account's never takes one off the line. consoled logs *showing
-notifications from notifyd* when it finds notifyd, and tries again every
-5 seconds while it is not running.
+notifications from notifyd* when it finds notifyd. While it is not
+running consoled tries again: after a tenth of a second, then after twice
+as long each time, up to 5 seconds.
 
 # PASSWORDS
 
