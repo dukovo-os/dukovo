@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::app;
 use crate::computer::tests::program;
 use crate::key::{Files, Key};
+use crate::window::WindowCommand;
 
 /// A folder with the files of a test, which goes with it.
 pub(crate) struct Folder(PathBuf);
@@ -199,6 +200,21 @@ fn a_picture_a_color_and_a_screen_s_own_are_chosen_for_the_wallpaper() {
     stage.app.click(Role::CheckBox, "One picture across all screens");
     stage.app.settle();
     stage.app.expect_none(Role::ComboBox, "Screen 2");
+}
+
+#[test]
+fn an_arrow_among_the_pictures_keeps_the_tile_of_one_s_own() {
+    let own = r#"{"wallpaper": {"picture": "/users/dana/sea.jpg"}}"#;
+    let mut stage = Stage::on_machine("Wallpaper", own);
+    let picture = Key::Desktop("wallpaper.picture");
+    stage.app.click(Role::RadioButton, "Your picture");
+    stage.app.press("Left");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(picture), Some(json!("tide")));
+    stage.app.expect(Role::RadioButton, "Your picture");
+    stage.app.press("Right");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(picture), Some(json!("/users/dana/sea.jpg")));
 }
 
 #[test]
@@ -825,13 +841,18 @@ fn a_picture_of_one_s_own_is_the_sixth_icon_and_is_chosen() {
 
 /// bundled, which lists no app, for a window on the files of `folder`.
 fn bundled_without_apps(folder: &Folder) {
+    bundled(folder, "end\n");
+}
+
+/// bundled, which answers every question for its list with `list`.
+fn bundled(folder: &Folder, list: &'static str) {
     let socket = std::os::unix::net::UnixListener::bind(folder.files().bundled).unwrap();
     std::thread::spawn(move || {
         for stream in socket.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut asked = [0; 256];
             if stream.read(&mut asked).is_ok() {
-                let _ = stream.write_all(b"end\n");
+                let _ = stream.write_all(list.as_bytes());
             }
         }
     });
@@ -1352,6 +1373,91 @@ fn a_search_among_the_shortcuts_looks_at_words_and_at_keys() {
     stage.app.expect(Role::Label, "No shortcut has these words or keys.");
 }
 
+#[test]
+fn the_reader_is_told_that_keys_are_waited_for_and_what_came_of_it() {
+    let mut stage = shortcuts("{}");
+    let waits = "Press the new keys... Backspace leaves it with no key. \
+        Escape keeps the one it had.";
+    let close = "Close the window";
+    let mut heard = 0;
+    let mut since = |stage: &mut Stage| {
+        let said = stage.said().split_off(heard);
+        heard += said.len();
+        said
+    };
+    for (keys, came) in
+        [("Super+K", "Super+K"), ("Escape", "Stays as it was: Super+K"), ("Backspace", "No key")]
+    {
+        stage.app.click(Role::Button, close);
+        stage.app.settle();
+        assert_eq!(since(&mut stage), [waits], "{keys}");
+        stage.app.press(keys);
+        stage.app.settle();
+        assert_eq!(since(&mut stage), [came], "{keys}");
+    }
+    // The keyboard goes elsewhere, and nothing was pressed.
+    stage.app.click(Role::Button, close);
+    stage.app.settle();
+    since(&mut stage);
+    stage.app.click(Role::SearchField, "Find a shortcut");
+    stage.app.settle();
+    assert_eq!(since(&mut stage), ["Stays as it was: No key"]);
+
+    stage.app.click(Role::Button, "Add a shortcut...");
+    stage.app.click(Role::Button, "Its keys");
+    stage.app.settle();
+    assert_eq!(since(&mut stage), ["Press the new keys... Escape stops waiting."]);
+    stage.app.press("Super+K");
+    stage.app.settle();
+    assert_eq!(since(&mut stage), ["Super+K"]);
+}
+
+/// bundled with one app, Notes, for a window on the files of `folder`.
+fn bundled_with_notes(folder: &Folder) {
+    let app = "launcher\torg.example.notes/main\tme\tlisted\twindow\tcurrent\t1.0\tExample\t\t\
+        Notes\tWrites\nend\n";
+    bundled(folder, app);
+}
+
+#[test]
+fn a_shortcut_can_open_an_installed_app_whichever_page_the_window_opened_on() {
+    for opened_on in ["Taskbar", "Shortcuts"] {
+        let folder = Folder::with("", "");
+        bundled_with_notes(&folder);
+        let mut stage = Stage::opened(folder);
+        stage.go(opened_on);
+        if opened_on == "Shortcuts" {
+            stage.app = stage.app.restarted(Ending::Quit, crate::app(stage.folder.files(), false));
+            stage.app.resize(1040, 690);
+            stage.app.settle();
+        } else {
+            stage.go("Shortcuts");
+        }
+        stage.app.click(Role::Button, "Add a shortcut...");
+        stage.app.settle();
+        stage.app.expect(Role::Button, "Notes");
+    }
+}
+
+#[test]
+fn a_search_among_the_shortcuts_reads_keys_as_keys() {
+    let mut stage = shortcuts("{}");
+    stage.app.resize(1040, 2100);
+    let mut finds = |asked: &str, there: &str| {
+        stage.app.click(Role::SearchField, "Find a shortcut");
+        stage.app.press("Ctrl+A");
+        stage.app.type_text(asked);
+        stage.app.settle();
+        stage.app.expect(Role::Button, there);
+        stage.app.expect_none(Role::Button, "Close the window");
+    };
+    finds("super+3", "An app of the taskbar, by its place");
+    finds("Super+Shift+5", "A new window of that app");
+    finds("shift+super+left", "Window to the screen before");
+    finds("ctrl+alt+f3", "Add a shortcut...");
+    stage.app.expect(Role::Label, "The consoles");
+}
+
 /// What session(1) and the machine of [`laptop`] say, without the lid.
 fn without_a_lid(stage: &Stage) {
     fs::write(stage.folder.files().computer.inputs, "1 key=ff name=Keyboard\n").unwrap();
@@ -1585,6 +1691,15 @@ impl Stage {
 }
 
 #[test]
+fn a_row_that_is_not_there_when_it_is_gone_to_has_its_page_said() {
+    let mut stage = Stage::new();
+    stage.app.run(WindowCommand::Find("display", Some("brightness")));
+    stage.app.settle();
+    assert!(stage.is_on("Display"));
+    assert_eq!(stage.said(), ["Display"]);
+}
+
+#[test]
 fn a_search_takes_the_keyboard_to_the_row_it_finds() {
     let mut stage = Stage::new();
     stage.search("sign out");
@@ -1729,7 +1844,9 @@ fn on_displays(two: bool, light: bool, desktop: &str, windows: &str) -> Stage {
     }
     let machine = files.computer;
     let document = screens_document(two);
-    program(&machine.hardware, &format!("cat <<'END'\n{document}\nEND"));
+    let asked = folder.path().join("asked-screens");
+    let asked = asked.display();
+    program(&machine.hardware, &format!("echo . >> '{asked}'\ncat <<'END'\n{document}\nEND"));
     if light {
         fs::create_dir_all(machine.backlight.join("acpi_video0")).unwrap();
         let level = folder.path().join("level");
@@ -1758,13 +1875,16 @@ impl Stage {
     }
 }
 
+const TRIED: &str = "A change of the resolution, the turn or whether a screen is used is \
+    undone after 15 seconds unless you keep it.";
+
 const NIGHTS: &str = r#"{"tint": {"on": true, "from": "21:30", "to": "06:00"}}"#;
 
 #[test]
 fn display_with_two_screens_as_the_drawing_has_it() {
     let main = r#"{"main_screen": "virtio0/1"}"#;
     let mut stage = on_displays(true, true, main, NIGHTS);
-    stage.app.expect(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    stage.app.expect(Role::ListItem, "Screen 2, Desk, 27 inch, main screen");
     stage.app.expect(Role::CheckBox, "It is my main screen");
     stage.app.snapshot("display");
     stage.app.check_accessibility();
@@ -1787,26 +1907,147 @@ fn display_with_one_screen_has_nothing_to_drag_and_no_brightness_without_a_backl
 }
 
 #[test]
-fn a_screen_is_moved_by_the_arrow_keys_and_the_reader_says_where_it_is() {
+fn a_screen_is_moved_by_alt_with_an_arrow_and_the_reader_says_where_it_is() {
     let mut stage = on_displays(true, false, "", "");
-    stage.app.click(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
-    stage.app.press("Left");
+    stage.app.click(Role::ListItem, "Screen 2, Desk, 27 inch, main screen");
+    let before = stage.said().len();
+    stage.app.press("Alt+Left");
     stage.app.settle();
+    assert_eq!(stage.said()[before..], ["left of Screen 1"]);
     let layout = json!([{"screens": {"EXM Desk": [0, 0], "EXM Panel": [2560, 0]}}]);
     assert_eq!(stage.layouts(), Some(layout));
-    let screen = stage.app.find(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
-    assert_eq!(screen.description(), "left of Screen 1");
-    stage.app.press("Down");
+    let screen = stage.app.find(Role::ListItem, "Screen 2, Desk, 27 inch, main screen");
+    assert_eq!(screen.description(), "left of Screen 1. Alt with an arrow key moves it.");
+    // Where nothing moves, the place is said all the same.
+    stage.app.press("Alt+Left");
     stage.app.settle();
-    let screen = stage.app.find(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
-    assert_eq!(screen.description(), "below Screen 1");
+    assert_eq!(stage.said()[before..], ["left of Screen 1", "left of Screen 1"]);
+    stage.app.press("Alt+Down");
+    stage.app.settle();
+    let screen = stage.app.find(Role::ListItem, "Screen 2, Desk, 27 inch, main screen");
+    assert_eq!(screen.description(), "below Screen 1. Alt with an arrow key moves it.");
+}
+
+#[test]
+fn the_screens_are_a_list_whose_plain_arrows_choose_and_move_nothing() {
+    let mut stage = on_displays(true, false, "", "");
+    let (first, second) = ("Screen 1, Panel, 15.6 inch", "Screen 2, Desk, 27 inch, main screen");
+    stage.app.expect(Role::List, "Your screens");
+    stage.app.click(Role::ListItem, second);
+    for (key, chosen) in [("Left", first), ("Right", second), ("Up", first), ("Down", second)] {
+        stage.app.press(key);
+        stage.app.settle();
+        assert!(stage.app.find(Role::ListItem, chosen).is_selected(), "{key}");
+        assert_eq!(stage.focused(), chosen, "{key}");
+    }
+    assert_eq!(stage.layouts(), None);
+}
+
+#[test]
+fn a_screen_stays_at_its_side_of_another_as_its_scale_changes() {
+    let mut stage = on_displays(true, false, "", "");
+    stage.app.resize(1040, 900);
+    let second = "Screen 2, Desk, 27 inch, main screen";
+    stage.app.click(Role::ListItem, second);
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    stage.app.click(Role::Slider, "Size of everything");
+    for key in ["Home", "Right", "Right"] {
+        stage.app.press(key);
+    }
+    stage.app.advance(Duration::from_millis(300));
+    stage.app.settle();
+    assert_eq!(stage.screens(), Some(json!({"EXM Desk": {"scale": 1.5}})));
+    let layout = json!([{"screens": {"EXM Desk": [0, 0], "EXM Panel": [1707, 0]}}]);
+    assert_eq!(stage.layouts(), Some(layout));
+    let screen = stage.app.find(Role::ListItem, second);
+    assert_eq!(screen.description(), "left of Screen 1. Alt with an arrow key moves it.");
+}
+
+/// How often the screens were asked for.
+fn asked_screens(stage: &Stage) -> usize {
+    let asked = fs::read_to_string(stage.folder.path().join("asked-screens"));
+    asked.unwrap_or_default().lines().count()
+}
+
+#[test]
+fn only_a_change_of_the_screens_or_the_layouts_asks_the_screens_anew() {
+    let mut stage = on_displays(false, false, "", NIGHTS);
+    stage.app.resize(1040, 900);
+    let before = asked_screens(&stage);
+    stage.app.click(Role::Slider, "Warmth");
+    stage.app.press("End");
+    stage.app.advance(Duration::from_secs(1));
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("tint.warmth")), Some(json!(100)));
+    assert_eq!(asked_screens(&stage), before);
+    stage.app.click(Role::ComboBox, "Turned");
+    stage.app.click(Role::ListItem, "Upside down");
+    stage.app.settle();
+    assert_eq!(asked_screens(&stage), before + 1);
+}
+
+#[test]
+fn a_screen_that_is_plugged_in_or_pulled_out_shows_as_it_happens() {
+    let mut stage = on_displays(false, false, "", "");
+    let hardware = stage.folder.files().computer.hardware;
+    let plug = |two| {
+        let document = screens_document(two);
+        program(&hardware, &format!("cat <<'END'\n{document}\nEND"));
+    };
+    plug(true);
+    stage.app.change_screens();
+    stage.app.settle();
+    stage.app.expect(Role::CheckBox, "Use this screen");
+    // It is heard also while another page shows.
+    stage.go("Taskbar");
+    plug(false);
+    stage.app.change_screens();
+    stage.go("Display");
+    stage.app.expect_none(Role::CheckBox, "Use this screen");
+}
+
+#[test]
+fn a_screen_that_cannot_be_asked_for_is_said_to_be_so_and_why() {
+    let folder = Folder::with("", "");
+    program(&folder.files().computer.hardware, "echo 'no card here' >&2\nexit 1");
+    let mut stage = Stage::opened(folder);
+    stage.go("Display");
+    let said = stage.app.find_containing(Role::Label, "The screens cannot be asked for.").text();
+    assert!(said.contains("hardware did not answer"), "{said}");
+}
+
+const AWAY: &str = r#"{"screens": {"EXM Panel": {"turn": 180}, "OTH Work": {"scale": 2.0}},
+    "layouts": [{"screens": {"EXM Desk": [0, 0], "EXM Panel": [2560, 0]}},
+        {"screens": {"EXM Panel": [0, 0], "OTH Work": [1920, 0]}}]}"#;
+
+#[test]
+fn putting_the_page_back_leaves_the_screens_that_are_not_plugged_in() {
+    let mut stage = on_displays(true, false, "", AWAY);
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.screens(), Some(json!({"OTH Work": {"scale": 2.0}})));
+    let work = json!([{"screens": {"EXM Panel": [0, 0], "OTH Work": [1920, 0]}}]);
+    assert_eq!(stage.layouts(), Some(work));
+}
+
+#[test]
+fn a_reset_that_one_file_refuses_can_still_be_undone_in_the_other() {
+    let turned = r#"{"screens": {"EXM Panel": {"turn": 90}}}"#;
+    let mut stage = on_displays(false, false, "no JSON", turned);
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.screens(), None);
+    stage.app.click(Role::Link, "Undo");
+    stage.app.settle();
+    assert_eq!(stage.screens(), Some(json!({"EXM Panel": {"turn": 90}})));
 }
 
 #[test]
 fn a_screen_is_dragged_to_where_it_stands_and_touches_the_other() {
     let mut stage = on_displays(true, false, "", "");
     let second = "Screen 2, Desk, 27 inch, main screen";
-    let [x, y, width, height] = stage.app.find(Role::RadioButton, second).place().unwrap();
+    let [x, y, width, height] = stage.app.find(Role::ListItem, second).place().unwrap();
     let from = (f64::from(x + width / 2), f64::from(y + height / 2));
     // Far to the left of the first screen, which is left of it.
     stage.app.drag_by(from, Vector::new(-300.0, 0.0));
@@ -1822,7 +2063,7 @@ fn a_screen_is_dragged_to_where_it_stands_and_touches_the_other() {
 fn what_is_set_of_a_screen_is_written_in_its_monitor_s_entry() {
     let mut stage = on_displays(true, false, "", "");
     stage.app.resize(1040, 900);
-    stage.app.click(Role::RadioButton, "Screen 1, Panel, 15.6 inch");
+    stage.app.click(Role::ListItem, "Screen 1, Panel, 15.6 inch");
     stage.app.click(Role::ComboBox, "Resolution");
     stage.app.click(Role::ListItem, "1280 × 720, 60 Hz");
     stage.app.settle();
@@ -1840,7 +2081,8 @@ fn what_is_set_of_a_screen_is_written_in_its_monitor_s_entry() {
     stage.app.settle();
     assert_eq!(stage.screens().unwrap()["EXM Panel"]["use"], false);
     stage.app.expect_none(Role::ComboBox, "Turned");
-    stage.app.click(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    stage.app.expect(Role::Label, TRIED);
+    stage.app.click(Role::ListItem, "Screen 2, Desk, 27 inch, main screen");
     assert!(!stage.app.find(Role::CheckBox, "Use this screen").is_enabled());
 }
 
@@ -1897,6 +2139,41 @@ fn the_night_light_is_turned_on_with_the_hours_it_shows() {
     stage.app.click(Role::ListItem, "05:30");
     stage.app.settle();
     assert_eq!(tint(&stage, "tint.to"), Some(json!("05:30")));
+}
+
+#[test]
+fn a_night_light_cannot_end_as_it_begins_and_can_be_had_all_day_again() {
+    let close = r#"{"tint": {"on": true, "from": "05:00", "to": "06:00"}}"#;
+    let mut stage = on_displays(false, false, "", close);
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::ComboBox, "Warmer colors end");
+    stage.app.expect(Role::ListItem, "05:30");
+    stage.app.expect_none(Role::ListItem, "05:00");
+    stage.app.press("Escape");
+    stage.app.click(Role::ComboBox, "Warmer colors begin");
+    // The list opens with the chosen hour at its foot.
+    stage.app.press("Down");
+    stage.app.press("Down");
+    stage.app.expect(Role::ListItem, "05:30");
+    stage.app.expect_none(Role::ListItem, "06:00");
+    // It stands first in the list.
+    stage.app.press("Home");
+    stage.app.click(Role::ListItem, "All day");
+    stage.app.settle();
+    let tint = |stage: &Stage, key| stage.folder.has(Key::Windows(key));
+    assert_eq!((tint(&stage, "tint.from"), tint(&stage, "tint.to")), (None, None));
+    assert_eq!(tint(&stage, "tint.on"), Some(json!(true)));
+    assert_eq!(stage.app.find(Role::ComboBox, "Warmer colors begin").value(), "All day");
+    // The hour that the other box is given is not the one chosen.
+    stage.app.click(Role::ComboBox, "Warmer colors begin");
+    // The list is longer than it shows: 06:00 is thirteen rows down.
+    for _ in 0..13 {
+        stage.app.press("Down");
+    }
+    stage.app.click(Role::ListItem, "06:00");
+    stage.app.settle();
+    assert_eq!(tint(&stage, "tint.from"), Some(json!("06:00")));
+    assert_eq!(tint(&stage, "tint.to"), Some(json!("21:30")));
 }
 
 /// The window on the Taskbar page of a machine with a network card, a

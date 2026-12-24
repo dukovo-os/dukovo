@@ -69,7 +69,8 @@ The box at the top right finds a row by its label and by other words for
 it. *Down* goes to what was found and *Enter* opens it: the page scrolls
 to the row, which is lit for a moment, and the keyboard goes to the row's
 first control. Accents make no difference, and a search that finds
-nothing says so. A screen reader says the title of a page that Back, Forward
+nothing says so. A row that this computer does not have is not found.
+A screen reader says the title of a page that Back, Forward
 or a second start of settings goes to, and of a page that a search finds
 with no row.
 
@@ -102,12 +103,13 @@ with no row.
 
 *display*
 	The screens, as pictures that are dragged to where they stand on the
-	desk, or moved with the arrow keys; which is the main one; and for
+	desk, or chosen with the arrow keys and moved with *Alt* and an
+	arrow key; which is the main one; and for
 	each whether it is used, the size of everything on it, its resolution
 	and its turn. A change of resolution, use or turn is undone after 15
 	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
 	backlight, the panel's brightness (*brightness*(1)). The night light,
-	its hours and its warmth.
+	its hours, or all day, and its warmth.
 
 *clipboard*
 	Whether the desktop keeps what was copied, to be pasted again, and for
@@ -162,7 +164,8 @@ with no row.
 	instead" gives them here and takes them there. "As built" puts a changed
 	one back. "Add a shortcut..." has a key open an app, one of its tasks, a
 	program of your own or a page of Settings. What cannot be changed says
-	so (*windowd.json*(5), *keys*).
+	so (*windowd.json*(5), *keys*). "Find a shortcut" takes what a key
+	does, or the keys themselves.
 
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it

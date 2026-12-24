@@ -29,6 +29,9 @@ pub enum SystemEvent {
     /// The machine's network changed (`system::network`): how far it
     /// reaches, or whether the person pays for what it carries.
     Network,
+    /// A screen was plugged in or pulled out, for an app that shows the
+    /// screens there are.
+    ScreensChanged,
     /// The machine is about to sleep, or the person's session to be held
     /// still. The app goes on afterwards where it stopped.
     Sleep,

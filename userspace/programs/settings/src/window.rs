@@ -300,7 +300,13 @@ impl Frame {
     fn find(&mut self, id: &'static str, row: Option<&'static str>, cx: &mut Cx<Frame>) {
         self.asked.clear();
         self.go(id, cx);
-        if let Some(row) = row {
+        // A row may have gone since the search found it.
+        let there = |name: &&str| {
+            let store = self.store.get();
+            let rows = (self.page.rows)();
+            rows.iter().any(|row| row.name() == Some(*name) && row.is_there(&store))
+        };
+        if let Some(row) = row.filter(there) {
             self.lit = Some((row, cx.now().plus(LIT)));
             cx.scroll_into_sight(RowOf(row));
             cx.focus(RowOf(row));
@@ -347,7 +353,7 @@ impl Frame {
         let store = self.store.get();
         let stays = |key: Key| {
             let own = store.personal(key).filter(|_| !pins)?;
-            (page.stays)(key, &store.built(key), &own)
+            (page.stays)(key, &store.built(key), &own, store.plugged())
         };
         let keys = page.home_keys().into_iter().map(|key| (key, stays(key)));
         let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
@@ -356,11 +362,11 @@ impl Frame {
         cx.send(&self.store, StoreCommand::Reset(keys));
     }
 
-    fn suggestions(_: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
+    fn suggestions(frame: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
         let suggest = |Found { page, row, title, icon }| {
             Suggestion::new(title).icon(icon).command(WindowCommand::Find(page, row))
         };
-        let found = found(asked);
+        let found = found(asked, &frame.store.get());
         if found.is_empty() && !asked.trim().is_empty() {
             // A list that does not open would say nothing. Its one line
             // leaves the words as they are.
@@ -553,14 +559,18 @@ impl Component for Frame {
             }
             WindowCommand::Search => cx.focus(SEARCH_BOX),
             WindowCommand::Asked(asked) => {
-                let none = |asked: &str| !asked.trim().is_empty() && found(asked).is_empty();
+                let store = self.store.get();
+                let none =
+                    |asked: &str| !asked.trim().is_empty() && found(asked, &store).is_empty();
                 if none(&asked) && !none(&self.asked) {
                     cx.announce(t!("search-none"));
                 }
+                drop(store);
                 self.asked = asked;
             }
             WindowCommand::First => {
-                if let Some(first) = found(&self.asked).into_iter().next() {
+                let first = found(&self.asked, &self.store.get()).into_iter().next();
+                if let Some(first) = first {
                     self.find(first.page, first.row, cx);
                 } else if !self.asked.trim().is_empty() {
                     cx.announce(t!("search-none"));

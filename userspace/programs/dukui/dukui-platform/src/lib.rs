@@ -598,6 +598,10 @@ pub enum Event {
         /// The popup or the panel.
         window: WindowId,
     },
+    /// A screen was plugged in or pulled out. Every program hears of it;
+    /// which screens there are is told to the desktop alone
+    /// ([`ShellEvent::Screens`]).
+    ScreensChanged,
     /// What the desktop alone is told.
     Shell(ShellEvent),
     /// A key, for the window with the keyboard.
