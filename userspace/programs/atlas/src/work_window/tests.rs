@@ -349,7 +349,8 @@ fn the_speed_is_measured_as_the_seconds_go_by() {
 
 #[test]
 fn what_was_left_out_shows_why_and_can_be_tried_again() {
-    let left = Left { path: "/users/dana/pictures/b.jpg".into(), to: None, why: Why::Denied };
+    let left =
+        Left { path: "/users/dana/pictures/b.jpg".into(), to: None, entry: None, why: Why::Denied };
     let played = Played { left: vec![left], ..Played::default() };
     let mut done = row(3, ended(1));
     done.left = 1;

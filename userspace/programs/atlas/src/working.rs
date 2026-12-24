@@ -198,7 +198,7 @@ mod tests {
             not_kept: Vec::new(),
             checked: Checked::No,
         };
-        let left = vec![Left { path: "/system/a".into(), to: None, why }];
+        let left = vec![Left { path: "/system/a".into(), to: None, entry: None, why }];
         End { act: None, ended, left, made: Vec::new() }
     }
 
