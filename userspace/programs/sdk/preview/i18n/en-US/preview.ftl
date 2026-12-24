@@ -197,7 +197,21 @@ with-changed =
 one-picture-name = { $title }, the app itself
 one-builds = Building the previews…
 one-starts = Starting the app…
-one-asks = Allow { $app } to use “{ $permission }”?
+# $permission is the permission's name in the manifest, and $kind the same with
+# "-" for each ".".
+one-asks =
+    { $kind ->
+        [devices-camera] Allow { $app } to use the camera?
+        [devices-microphone] Allow { $app } to use the microphone?
+        [screen-capture] Allow { $app } to see the screen?
+        [location] Allow { $app } to know where this computer is?
+        [contacts] Allow { $app } to use your contacts?
+        [calendar] Allow { $app } to use your calendar?
+        [notifications] Allow { $app } to show notifications?
+        [background] Allow { $app } to run with no window open?
+        [fonts] Allow { $app } to see which fonts you have?
+       *[other] Allow { $app } to use “{ $permission }”?
+    }
 one-asks-preview = Preview: your answer is for this preview alone.
 one-notice-preview = Preview
 
@@ -377,4 +391,6 @@ files-all-written =
        *[other] { $count } pictures were written into { $name }.
     }
 files-not-all-written = The pictures were not all written: { $reason }
+files-test-written = The test { $name } was written. Its last line is yours to write.
+files-test-not-written = No test was written: { $reason }
 files-not-opened = { $name } was not opened: { $reason }

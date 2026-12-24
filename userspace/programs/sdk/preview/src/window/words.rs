@@ -5,9 +5,14 @@
 //! is wrong or worth a look, so that no color alone says it.
 
 use dukui::Weight;
+use std::path::Path;
+
 use dukui::prelude::*;
 
+use super::Window;
 use super::command::PreviewCommand;
+use super::editor::Spot;
+use crate::session::screen::Starts;
 
 /// How words look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,4 +40,15 @@ pub fn said(words: Text, look: Look) -> Element<PreviewCommand> {
     row![sign.map(dukui::icon::decorative), words.single_line()]
         .spacing(Space::Tight)
         .align(Align::Center)
+}
+
+impl<S: Starts + 'static> Window<S> {
+    /// A link to `line` of `file`, which the compiler named so, that opens
+    /// it in the person's editor.
+    pub(super) fn code_link(&self, file: &Path, line: u32) -> Element<PreviewCommand> {
+        let spot = Spot::new(&self.whole_path(file), line, 1);
+        let file = file.display().to_string();
+        let words = t!("editor-spot", file = file, line = line);
+        link(PreviewCommand::ShowCode(spot)).words(words).into_element()
+    }
 }

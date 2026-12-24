@@ -27,7 +27,7 @@ pub struct Ground<C> {
     /// The color of the frame over it, if it has one.
     frame: Option<Token>,
     /// Is told how large it is, and the screen's pixels to a point of it.
-    sized: Option<fn(Size, f64) -> C>,
+    sized: Option<fn(f64, f64, f64) -> C>,
 }
 
 impl<C> Clone for Ground<C> {
@@ -55,10 +55,15 @@ pub fn ground<C: Commands>(
 /// The same with no line, which tells its size.
 pub fn measured<C: Commands>(
     token: Token,
-    sized: fn(Size, f64) -> C,
+    sized: fn(f64, f64, f64) -> C,
     content: impl IntoElement<C>,
 ) -> Element<C> {
     Ground { token: Some(token), line: None, frame: None, sized: Some(sized) }.below(content)
+}
+
+/// `content` with a line below it.
+pub fn lined<C: Commands>(content: impl IntoElement<C>) -> Element<C> {
+    Ground::<C> { token: None, line: Some(Edge::Bottom), frame: None, sized: None }.below(content)
 }
 
 /// `content` in a frame of the color `token`.
@@ -108,7 +113,7 @@ impl<C: Commands> Widget<C> for GroundWidget<C> {
     }
 
     fn sized(&self, size: Size, scale: f64) -> Option<C> {
-        self.0.sized.map(|make| make(size, scale))
+        self.0.sized.map(|make| make(size.width, size.height, scale))
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_, C>, _event: &Event) -> Handled {

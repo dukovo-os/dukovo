@@ -4,13 +4,15 @@
 //! Pictures into files and onto the clipboard, and what is read of the
 //! app's folder.
 
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 
 use app_build::bundle::Bundle;
+use app_build::recorded;
 use app_watch::Project;
 use app_watch::previews::{self, Program, Question, Stop};
 use dukui::RelativePath;
@@ -21,6 +23,7 @@ use dukui_host::report::{Listed, stem};
 
 use super::Window;
 use super::command::PreviewCommand;
+use super::editor::Spot;
 use super::viewing::View;
 use crate::session::screen::Starts;
 
@@ -127,6 +130,19 @@ impl<S: Starts + 'static> Window<S> {
         cx.spawn_blocking(write, PreviewCommand::Done);
     }
 
+    /// Writes a test into the project that begins after `step` of what is
+    /// written down in `recording`.
+    pub(super) fn write_test(&mut self, recording: PathBuf, step: u64, cx: &mut Cx<Self>) {
+        let folder = self.session.project().folder.clone();
+        let write = move || test_in(&folder, &recording, step);
+        cx.spawn_blocking(write, |written: Result<(String, Spot), String>| match written {
+            Ok((name, spot)) => {
+                PreviewCommand::TestWritten(t!("files-test-written", name = name), spot)
+            }
+            Err(reason) => PreviewCommand::Done(Err(t!("files-test-not-written", reason = reason))),
+        });
+    }
+
     /// Shows the previews of the app in `folder`, with the `dukovo` that
     /// started this window.
     pub(super) fn open_folder(&mut self, folder: &FileRef, cx: &mut Cx<Self>) {
@@ -147,6 +163,26 @@ impl Drop for Writing {
             stop.stop();
         }
     }
+}
+
+/// The longest recording that a test is made of, in bytes: ten times what an
+/// afternoon in an app takes. It goes into the project, and its history.
+const RECORDING_MOST: u64 = 1 << 20;
+
+/// Writes a test into the project in `folder` that begins after `step` of
+/// the `recording`, and gives its name and where the person writes on.
+fn test_in(folder: &Path, recording: &Path, step: u64) -> Result<(String, Spot), String> {
+    let mut text = String::new();
+    let read = File::open(recording)
+        .and_then(|file| file.take(RECORDING_MOST + 1).read_to_string(&mut text));
+    match read.map(|length| length as u64 > RECORDING_MOST) {
+        Ok(false) => {}
+        Ok(true) => return Err("there are too many steps before it".to_owned()),
+        Err(error) => return Err(error.to_string()),
+    }
+    let written = recorded::write(folder, step, &text).map_err(|error| error.message)?;
+    let line = u32::try_from(written.line).unwrap_or(1);
+    Ok((written.name, Spot::new(&folder.join(written.file), line, 1)))
 }
 
 /// Writes the pictures of `programs` into `folder`, each as it is made, and
@@ -221,4 +257,78 @@ pub(super) fn languages_of(folder: &Path) -> Vec<String> {
     let Ok(folders) = fs::read_dir(folder.join("i18n")) else { return Vec::new() };
     let folders = folders.filter_map(Result::ok).filter(|one| one.path().is_dir());
     folders.filter_map(|one| one.file_name().into_string().ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of a test's own, gone when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let name = format!("dukovo-preview-files-{name}-{}", std::process::id());
+            let folder = Folder(std::env::temp_dir().join(name));
+            fs::create_dir_all(folder.0.join("src")).unwrap();
+            folder
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_test_is_written_from_a_recording_that_is_read_whole_or_not_at_all() {
+        let app = Folder::new("test");
+        app.write("Cargo.toml", "[package]\nname = \"notes\"\nversion = \"0.1.0\"\n");
+        let main = "fn notes() -> App {\n    App::new(\"org.example.notes\")\n}\n\n\
+                    fn main() -> dukui::Result {\n    notes().launch()\n}\n";
+        let main = app.write("src/main.rs", main);
+        let recording = app.write("steps", "{}\n");
+        let (name, spot) = test_in(&app.0, &recording, 12).unwrap();
+        assert_eq!(name, "after_step_12");
+        assert_eq!(spot.file, main.display().to_string());
+        let written = fs::read_to_string(&main).unwrap();
+        let line = written.lines().nth(spot.line as usize - 1).unwrap();
+        assert!(line.contains("app.expect("), "{line}");
+
+        let long = "x".repeat(usize::try_from(RECORDING_MOST).unwrap() + 1);
+        app.write("steps", &long);
+        assert!(test_in(&app.0, &recording, 13).is_err());
+        assert_eq!(fs::read_to_string(&main).unwrap(), written, "the project is as it was");
+    }
+
+    #[test]
+    fn the_app_has_the_languages_that_have_a_folder() {
+        let app = Folder::new("names");
+        assert_eq!(languages_of(&app.0), Vec::<String>::new());
+        for language in ["de", "en-US"] {
+            fs::create_dir_all(app.0.join("i18n").join(language)).unwrap();
+        }
+        app.write("i18n/README.md", "");
+        let mut languages = languages_of(&app.0);
+        languages.sort();
+        assert_eq!(languages, ["de", "en-US"]);
+    }
+
+    #[test]
+    fn another_folder_is_opened_only_if_an_app_is_in_it() {
+        let folder = Folder::new("other");
+        let why = preview(Path::new("no-such-program"), &folder.0).unwrap_err();
+        assert!(why.contains("bundle.toml"), "{why}");
+        folder.write("bundle.toml", "");
+        // There is an app, and the program is started.
+        let why = preview(Path::new("no-such-program"), &folder.0).unwrap_err();
+        assert!(!why.contains("bundle.toml"), "{why}");
+    }
 }

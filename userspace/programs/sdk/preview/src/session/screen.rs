@@ -19,12 +19,15 @@ use std::time::{Duration, Instant};
 
 use app_watch::alive::{Ended, Heard};
 use app_watch::previews::Program;
-use dukui_host::Input;
 use dukui_host::shown::Shown;
 use dukui_host::wire::{Say, Tell};
-use dukui_platform::{Modifiers, PointerKind};
+use dukui_host::{Input, Room};
+use dukui_platform::{Modifiers, PointerKind, Size};
 
+use self::past::Past;
 use super::scene::{Errand, Scene, cut};
+
+pub mod past;
 
 /// How long a program has to write down what was done in it. One that takes
 /// longer hangs, which may be what the change mends.
@@ -62,7 +65,7 @@ pub trait Starts {
 }
 
 /// A program that runs.
-pub trait Runs {
+pub trait Runs: Send + Sync + 'static {
     /// Tells it `tell`.
     fn tell(&self, tell: Tell);
 
@@ -134,8 +137,7 @@ pub enum Trouble {
 /// A program and what it shows.
 struct Side<R> {
     number: u64,
-    /// The preview it runs, as [`Which::test`] has it.
-    test: Option<String>,
+    which: Which,
     /// None once it is to end.
     runs: Option<R>,
     ended: bool,
@@ -153,7 +155,6 @@ impl<R: Runs> Side<R> {
 /// The program that is to show next.
 struct Next<R> {
     side: Side<R>,
-    which: Which,
     /// Whether it goes on where the one that shows is, with its files.
     goes_on: bool,
     step: Step,
@@ -188,9 +189,28 @@ impl Around {
         })
     }
 
+    /// The room of a picture with nothing but a window that is `size`
+    /// large, in points.
+    fn room_for(&self, size: Option<Size>) -> Option<Room> {
+        let Some(Input::Room(whole)) = self.room else { return None };
+        let Some(size) = size else { return Some(whole) };
+        let pixels = |points: u32| pixels_of(points, whole.scale);
+        Some(Room { width: pixels(size.width), height: pixels(size.height), ..whole })
+    }
+
     fn all(&self) -> impl Iterator<Item = &Input> {
         [&self.room, &self.refresh, &self.seen, &self.focus, &self.read].into_iter().flatten()
     }
+}
+
+/// How many pixels `points` are, of which each has `scale`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a window is some thousand pixels large, and more is cut to what a u32 holds"
+)]
+fn pixels_of(points: u32, scale: f64) -> u32 {
+    (f64::from(points) * scale).round() as u32
 }
 
 /// The picture in the middle of the window, and the programs behind it.
@@ -204,6 +224,8 @@ pub struct Screen<S: Starts> {
     /// Whether what was done in it is written down.
     recorded: bool,
     next: Option<Next<S::Runs>>,
+    /// What shows the app as it was.
+    past: Past<S::Runs>,
     /// What the person did since it was written down.
     held: Vec<Input>,
     /// Where the pointer is over the picture.
@@ -228,6 +250,7 @@ impl<S: Starts> Screen<S> {
             front: None,
             recorded: false,
             next: None,
+            past: Past::default(),
             held: Vec::new(),
             pointer: None,
             owes: false,
@@ -275,7 +298,7 @@ impl<S: Starts> Screen<S> {
     /// the preview that shows, it goes on from where that one is, unless it
     /// is to begin `anew`.
     pub fn show(&mut self, which: Which, anew: bool, now: Instant) {
-        let same = |front: &Side<S::Runs>| front.test == which.test;
+        let same = |front: &Side<S::Runs>| front.which.test == which.test;
         let goes_on = !anew && self.front.as_ref().is_some_and(same);
         self.keeps = None;
         if !goes_on {
@@ -297,6 +320,7 @@ impl<S: Starts> Screen<S> {
     /// Starts the next program, in the place of one that is on its way.
     fn begin(&mut self, which: Which, goes_on: bool) {
         self.next = None;
+        self.past.end();
         self.last += 1;
         let runs = match self.starts.start(&which, !goes_on, self.last) {
             Ok(runs) => runs,
@@ -305,20 +329,16 @@ impl<S: Starts> Screen<S> {
         for input in self.around.all() {
             runs.tell(Tell::Input(input.clone()));
         }
-        let side = Side {
-            number: self.last,
-            test: which.test.clone(),
-            runs: Some(runs),
-            ended: false,
-            scene: Scene::default(),
-        };
+        let (number, scene) = (self.last, Scene::default());
+        let side = Side { number, which, runs: Some(runs), ended: false, scene };
         let step = Step::Leaves;
-        self.next = Some(Next { side, which, goes_on, step, until: None, played: false });
+        self.next = Some(Next { side, goes_on, step, until: None, played: false });
     }
 
     /// Ends what runs over `trouble`. The last picture stays.
     fn fail(&mut self, trouble: Trouble) {
         self.next = None;
+        self.past.end();
         self.recorded = false;
         self.held.clear();
         if let Some(front) = &mut self.front {
@@ -372,7 +392,9 @@ impl<S: Starts> Screen<S> {
 
     /// Starts the next program again, which cannot do what was done.
     fn begin_again(&mut self, lost: Lost) {
-        let Some(Next { which, goes_on, .. }) = self.next.take() else { return };
+        let Some(Next { side: Side { which, .. }, goes_on, .. }) = self.next.take() else {
+            return;
+        };
         self.begin(which, goes_on);
         self.forget(lost);
     }
@@ -403,8 +425,49 @@ impl<S: Starts> Screen<S> {
         } else if self.number() == Some(number) {
             self.hear_front(heard, now)
         } else {
-            // It was to show, and is not any more.
+            // It may have been to show, and is not any more.
+            if let Some(told) = self.past.hear(number, heard) {
+                self.tell_front(told);
+            }
+            self.start_past(now);
             None
+        }
+    }
+
+    fn tell_front(&self, tell: Tell) {
+        if let Some(front) = &self.front {
+            front.tell(tell);
+        }
+    }
+
+    /// The copies that show the app as it was.
+    pub fn past(&self) -> &Past<S::Runs> {
+        &self.past
+    }
+
+    /// The same, for their window.
+    pub fn past_mut(&mut self) -> &mut Past<S::Runs> {
+        &mut self.past
+    }
+
+    /// Starts the copy that the app asks for, unless one is on its way.
+    fn start_past(&mut self, now: Instant) {
+        let Some(front) = &self.front else { return };
+        let Some(step) = self.past.wanted() else { return };
+        self.last += 1;
+        match self.starts.start(&front.which, false, self.last) {
+            Ok(runs) => {
+                let around = &self.around;
+                let shown = Tell::Shown(Box::new(around.shown.clone()));
+                let refresh = around.refresh.clone().map(Tell::Input);
+                let first = around.room_for(front.scene.size);
+                let told = refresh.into_iter().chain([shown]);
+                self.past.comes((self.last, runs), step, told, first, now);
+            }
+            Err(error) => {
+                let told = self.past.fail(&error.to_string());
+                self.tell_front(told);
+            }
         }
     }
 
@@ -423,6 +486,15 @@ impl<S: Starts> Screen<S> {
             Heard::Said(Say::NotSaved(why)) if step == Some(Step::Saves) => {
                 self.forget(Lost::NotSaved(cut(&why)));
             }
+            // The app of the next build takes the place of this one.
+            Heard::Said(Say::Past { file, step }) => {
+                if self.next.is_none() {
+                    self.past.ask(file, step);
+                    self.start_past(now);
+                }
+            }
+            Heard::Said(Say::PastEnd) => self.past.end(),
+            Heard::Said(Say::Test { file, step }) => return Some(Errand::Test { file, step }),
             Heard::Said(said) => return front.scene.hear(said),
             Heard::Ended(ended) => {
                 front.ended = true;
@@ -478,11 +550,15 @@ impl<S: Starts> Screen<S> {
 
     /// When [`Screen::time`] is to be called, if nothing is heard before.
     pub fn wakes_at(&self) -> Option<Instant> {
-        self.next.as_ref()?.until
+        let next = self.next.as_ref().and_then(|next| next.until);
+        next.into_iter().chain(self.past.wakes_at()).min()
     }
 
     /// Goes on without a program that takes longer than it may.
     pub fn time(&mut self, now: Instant) {
+        if let Some(told) = self.past.time(now) {
+            self.tell_front(told);
+        }
         let Some(next) = &self.next else { return };
         if next.until.is_none_or(|until| now < until) {
             return;
@@ -573,6 +649,7 @@ impl<S: Starts> Screen<S> {
         }
         self.around.shown = shown;
         let tell = Tell::Shown(Box::new(self.around.shown.clone()));
+        self.past.tell(&tell);
         match &self.next {
             // It was told, and is told again.
             Some(next) if matches!(next.step, Step::Plays | Step::Opens) || next.played => {

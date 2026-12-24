@@ -97,6 +97,7 @@ impl<S: Starts + 'static> Window<S> {
                 .label(|test| self.name_of(test))
                 .combo()
                 .accessible_name(t!("preview-list-name"))
+                .width(Length::Fill)
         });
         let panel = || {
             let pane = self.panel_pane();
@@ -105,7 +106,9 @@ impl<S: Starts + 'static> Window<S> {
         let shown = super::panel::in_short(&self.with.get());
         let panel = has_panel.then(|| {
             popover_button(self.shows_panel, PreviewCommand::ShowPanel, panel)
-                .content(text(shown).single_line())
+                .content(text(shown.clone()).single_line())
+                .width(Length::Fill)
+                .tooltip(shown)
         });
         let lists = row![previews, panel].spacing(Space::Related).padding(Space::Related);
         ground(Token::Pane, Some(Edge::Bottom), lists.width(Length::Fill))

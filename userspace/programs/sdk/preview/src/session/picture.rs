@@ -95,8 +95,17 @@ impl Picture {
         &self.tiles
     }
 
+    /// The same picture to be shown in another window as well: without the
+    /// pixels that [`Picture::whole`] and the next change need.
+    pub fn to_show(&self) -> Picture {
+        Picture { pixels: Vec::new(), tiles: self.tiles.clone(), ..*self }
+    }
+
     /// The whole of it as one image, to be kept as a file.
     pub fn whole(&self) -> Option<Image> {
+        if self.is_empty() {
+            return None;
+        }
         self.cut(Rect { x: 0, y: 0, width: self.width, height: self.height })
     }
 

@@ -13,6 +13,7 @@ use dukui_platform::clipboard::{Content, Offer};
 
 use super::command::PreviewCommand;
 use super::editor::{self, Spot};
+use super::past::{self, Past, WasCommand};
 use super::stage::{self, Fitted, Stage};
 use super::viewing::{View, ViewingCommand};
 use super::with::WithCommand;
@@ -28,6 +29,10 @@ const ABOUT_PREVIEWS: &str = "https://developer.dukovo.org/previews";
 /// percent.
 const REAL_SIZE: u32 = 100;
 
+/// How large the window with the app as it was is, where the app says no
+/// size.
+const PAST_SIZE: Size = Size { width: 760.0, height: 480.0 };
+
 impl<S: Starts + 'static> Window<S> {
     pub(super) fn does(&mut self, command: PreviewCommand, cx: &mut Cx<Self>) {
         use PreviewCommand as Does;
@@ -36,12 +41,19 @@ impl<S: Starts + 'static> Window<S> {
             Does::Presented => self.session.presented(),
             Does::Input(input) => self.input(input.into_inner()),
             Does::LeavePicture => cx.focus("previews"),
-            Does::Staged(given) => self.staged(given.into_inner()),
+            Does::Staged(width, height, pixels) => {
+                self.staged(Size::new(width, height), pixels);
+            }
             Does::TimeIsUp => {
                 self.session.time();
                 self.after(cx);
             }
             Does::WithChanged => self.show_with(cx),
+            Does::WasChanged => {
+                if let Some(room) = self.was.get().room() {
+                    self.session.past_has_room(room);
+                }
+            }
             Does::ViewingChanged => {
                 let view = self.viewing.get().view;
                 self.session.show_grid(view == View::All);
@@ -69,6 +81,7 @@ impl<S: Starts + 'static> Window<S> {
             Does::PressNotice(id) => self.session.press(&id, None),
             Does::PressNoticeButton(id, button) => self.session.press(&id, Some(button as usize)),
             Does::Done(done) => _ = cx.show_note(done.unwrap_or_else(|reason| reason)),
+            Does::TestWritten(words, spot) => cx.show_note(words).command(Does::ShowCode(spot)),
             Does::SelectVariant(change) => self.variants.select(change),
             Does::OnlyThisTheme(only) => {
                 self.variants.show_one_theme(only, self.session.grid().cells());
@@ -110,6 +123,12 @@ impl<S: Starts + 'static> Window<S> {
                 }
             }
             Does::ShowCode(spot) => edit(&spot, cx),
+            Does::OpenLine(place) => {
+                let made = self.lines.get(place).and_then(|line| line.made.as_ref());
+                if let Some((file, line)) = made {
+                    edit(&Spot::new(&self.whole_path(file.as_ref()), *line, 1), cx);
+                }
+            }
             Does::CopyName => {
                 if let Some(found) = self.found() {
                     cx.copy(ClipboardData::text(found.listed.name.clone()));
@@ -131,6 +150,7 @@ impl<S: Starts + 'static> Window<S> {
                 }
             }
             Some(Errand::Open(address)) => open_link(&address, cx),
+            Some(Errand::Test { file, step }) => self.write_test(file, step, cx),
             None => {}
         }
         if lists {
@@ -149,6 +169,7 @@ impl<S: Starts + 'static> Window<S> {
     /// Follows what the session has after something was heard or done.
     fn after(&mut self, cx: &mut Cx<Self>) {
         self.fit();
+        self.follow_past(cx);
         self.variants.follow(self.session.grid().cells());
         let is_read = self.viewing.get().view == View::Reader;
         let scene = self.session.screen().scene().filter(|_| is_read);
@@ -160,6 +181,35 @@ impl<S: Starts + 'static> Window<S> {
                 (instant, cx.now().plus(left))
             });
         }
+    }
+
+    /// Has the window of the copy show the app as it was, as the session
+    /// has it: there is one only while a copy shows.
+    fn follow_past(&mut self, cx: &mut Cx<Self>) {
+        let past = self.session.screen().past();
+        if self.past.changes == past.changes() {
+            return;
+        }
+        self.past.changes = past.changes();
+        let shown = past.shown();
+        let size = shown.as_ref().and_then(|copy| copy.scene.size);
+        let is_shown = shown.is_some();
+        let shown = shown.map(|copy| past::Shown::of(&copy));
+        cx.send(&self.was, WasCommand::Shows(Carried::new(shown)));
+        let window = self.past.window.take_if(|(_, open)| open.strong_count() > 0);
+        self.past.window = match window {
+            Some(window) if is_shown => Some(window),
+            Some((id, _)) => {
+                cx.close_window_id(id);
+                None
+            }
+            None if is_shown => {
+                let size = size.map(|size| Size::new(size.width.into(), size.height.into()));
+                let (window, open) = Past::window(&self.was, size.unwrap_or(PAST_SIZE));
+                Some((cx.open_window(window), open))
+            }
+            None => None,
+        };
     }
 
     fn choose(&mut self, test: String, cx: &mut Cx<Self>) {
@@ -182,7 +232,7 @@ impl<S: Starts + 'static> Window<S> {
         self.session.input(input);
     }
 
-    fn staged(&mut self, (size, pixels): (Size, f64)) {
+    fn staged(&mut self, size: Size, pixels: f64) {
         // The person's own text size makes all of the window larger, and
         // the app in it is shown as it is told to be.
         let points = dukui::system::accessibility().text_size();
@@ -315,7 +365,8 @@ impl<S: Starts + 'static> Window<S> {
             text(t!("preview-printed-title")).heading(),
             scroll(shown).both().height(Length::Fixed(280.0)).width(Length::Fixed(520.0)),
         ];
-        Some(dialog(content.spacing(Space::Unrelated)).button(PreviewCommand::HidePrinted))
+        let shown = dialog(content.spacing(Space::Unrelated));
+        Some(shown.button(PreviewCommand::HidePrinted).on_cancel(PreviewCommand::HidePrinted))
     }
 }
 

@@ -5,6 +5,7 @@
 //! shows for an app outside of the app's own window: its notifications and
 //! the question for a permission.
 
+use dukui::Weight;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::style::{Border, Corner};
@@ -39,19 +40,14 @@ impl<S: Starts + 'static> Window<S> {
         let scene = self.session.screen().scene();
         let scene = scene.filter(|scene| !scene.picture.is_empty());
         let shown = scene.map_or_else(|| self.waits(), |scene| self.live(scene));
-        let sized = |size, scale| PreviewCommand::Staged(Carried::new((size, scale)));
-        let shown = measured(Token::Sunken, sized, shown.width(Length::Fill).height(Length::Fill));
+        let filled = shown.width(Length::Fill).height(Length::Fill);
+        let shown = measured(Token::Sunken, PreviewCommand::Staged, filled);
         ground(Token::Sunken, None, shown.padding(MARGIN))
     }
 
     fn live(&self, scene: &Scene) -> Element<PreviewCommand> {
         let Some(fitted) = self.fitted() else { return Element::empty() };
-        // It is as large as it is in the picture, whose program may not
-        // have drawn for the newest room yet.
-        let points = |pixels: u32| f64::from(pixels) / fitted.room.scale;
-        let factor = fitted.drawn.width / (f64::from(fitted.room.width) / fitted.room.scale);
-        let (width, height) = (points(scene.picture.width), points(scene.picture.height));
-        let size = Size::new(width * factor, height * factor);
+        let size = fitted.drawn_of(&scene.picture);
         let sends = Sends {
             input: |input| PreviewCommand::Input(Carried::new(input)),
             leave: || PreviewCommand::LeavePicture,
@@ -67,7 +63,7 @@ impl<S: Starts + 'static> Window<S> {
             size.width > stage.size.width + 0.5 || size.height > stage.size.height + 0.5
         });
         let placed = if is_larger { scroll(framed).both().into_element() } else { framed.center() };
-        placed.overlay(notices(&scene.notices), Anchor::BottomEnd).overlay(
+        placed.overlay(notices(&self.name, &scene.notices), Anchor::BottomEnd).overlay(
             scene.question.as_ref().map(|question| self.question(question)),
             Anchor::Center,
         )
@@ -83,19 +79,19 @@ impl<S: Starts + 'static> Window<S> {
         let words = if is_built { t!("one-starts") } else { t!("one-builds") };
         let said = (!builds.said.is_empty() && !is_built)
             .then(|| text(Text::data(&builds.said)).caption().single_line());
-        col![progress::ring(), text(words), said]
+        col![spacer(), progress::ring(), text(words), said, spacer()]
             .spacing(Space::Related)
             .align(Align::Center)
-            .center()
     }
 
     /// The question for a permission, as Dukovo asks it.
     fn question(&self, question: &Question) -> Element<PreviewCommand> {
         let app = self.name.as_str();
         let permission = question.permission.as_str();
+        let kind = permission.replace('.', "-");
         let reason = (!question.reason.is_empty()).then(|| text(Text::data(&question.reason)));
         let content = col![
-            text(t!("one-asks", app = app, permission = permission)).group_header(),
+            text(t!("one-asks", app = app, kind = kind, permission = permission)).group_header(),
             reason,
             text(t!("one-asks-preview")).caption(),
             button_row![
@@ -108,34 +104,45 @@ impl<S: Starts + 'static> Window<S> {
     }
 }
 
-/// The app's notifications, the newest last, as many as fit.
-fn notices(notices: &[Notice]) -> Element<PreviewCommand> {
+/// The notifications of `app`, the newest last, as many as fit.
+fn notices(app: &str, notices: &[Notice]) -> Element<PreviewCommand> {
     /// How many are shown.
     const SHOWN_MOST: usize = 3;
     let from = notices.len().saturating_sub(SHOWN_MOST);
-    col(notices[from..].iter().map(notice)).spacing(Space::Related).padding(Space::Margin)
+    col(notices[from..].iter().map(|one| notice(app, one)))
+        .spacing(Space::Related)
+        .padding(Space::Margin)
 }
 
-/// A notification where Dukovo shows it, which says that it is a preview's.
-fn notice(notice: &Notice) -> Element<PreviewCommand> {
+/// A notification of `app` where Dukovo shows it, which says that it is a preview's.
+fn notice(app: &str, notice: &Notice) -> Element<PreviewCommand> {
+    /// The height of its buttons.
+    const BUTTONS: f64 = 24.0;
     let id = || notice.id.clone();
+    let has_buttons = !notice.buttons.is_empty();
     let buttons = notice.buttons.iter().zip(0..).map(|(words, number)| {
         button(PreviewCommand::PressNoticeButton(id(), number))
             .content(text(Text::data(words)))
-            .into_element()
+            .accessible_name(Text::data(words))
     });
-    let content = col![
-        row![
-            decorative("notifications"),
-            text(Text::data(&notice.title)).group_header().max_lines(2).width(Length::Fill),
-            text(t!("one-notice-preview")).caption(),
-        ]
-        .spacing(Space::Related),
-        text(Text::data(&notice.body)).max_lines(4),
-        (!notice.buttons.is_empty()).then(|| row(buttons).spacing(Space::Related)),
+    let head = row![
+        decorative("notifications"),
+        text(Text::data(app)).caption().single_line().width(Length::Fill),
+        text(t!("one-notice-preview")).caption(),
     ];
+    let bold = TextStyle::body().weight(Weight::Bold);
+    let content = col![
+        head.spacing(Space::Related).align(Align::Center),
+        text(Text::data(&notice.title)).style(bold).max_lines(2),
+        text(Text::data(&notice.body)).max_lines(4),
+        has_buttons.then(|| spacer().height(Length::Fixed(BUTTONS))),
+    ];
+    // They are over it and not in it, since it is a button itself and the
+    // screen reader reads that as one.
+    let buttons = has_buttons.then(|| row(buttons).spacing(Space::Related).padding(Space::Margin));
     card(content.spacing(Space::Related))
         .on_activate(PreviewCommand::PressNotice(id()))
         .width(Length::Fixed(CARD))
+        .overlay(buttons, Anchor::BottomStart)
         .key(id())
 }

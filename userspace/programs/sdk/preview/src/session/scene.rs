@@ -7,6 +7,8 @@
 //! The program may be broken, so what it says is kept to what a window has
 //! a use for: lengths are cut and rows have an end.
 
+use std::path::PathBuf;
+
 use dukui_host::wire::{Notice, Painted, Say};
 use dukui_host::{Cursor, Field, News, Placed};
 use dukui_platform::{Offer, Size};
@@ -41,6 +43,14 @@ pub enum Errand {
     Copy(Offer),
     /// It has this address opened.
     Open(String),
+    /// It has a test written into the project, which begins after `step` of
+    /// what is written down in `file`.
+    Test {
+        /// The file.
+        file: PathBuf,
+        /// The step.
+        step: u64,
+    },
 }
 
 /// What a program shows.

@@ -31,7 +31,7 @@ impl<S: Starts + 'static> Window<S> {
     pub(super) fn no_previews(&self) -> Element<PreviewCommand> {
         let example = text(Text::data(EXAMPLE.trim_end())).mono().keep_direction();
         let foot = row![
-            button(PreviewCommand::ReadMore),
+            link(PreviewCommand::ReadMore),
             spacer(),
             button(PreviewCommand::CopyExample).primary(),
         ];

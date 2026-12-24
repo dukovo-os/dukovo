@@ -28,9 +28,9 @@ use app_watch::alive::Heard;
 use app_watch::pictures::{Difference, Pictures};
 use app_watch::previews::{self, Program, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, Watch};
-use dukui_host::Input;
 use dukui_host::report::Listed;
 use dukui_host::shown::Shown;
+use dukui_host::{Input, Room};
 
 use self::apps::Apps;
 use self::golden::Golden;
@@ -579,6 +579,11 @@ impl<S: Starts> Session<S> {
     /// it.
     pub fn input(&mut self, input: Input) {
         self.screen.input(input);
+    }
+
+    /// The window that shows the app as it was has this much room.
+    pub fn past_has_room(&mut self, room: Room) {
+        self.screen.past_mut().has_room(room);
     }
 
     /// Whether a program waits to hear that its picture was shown.

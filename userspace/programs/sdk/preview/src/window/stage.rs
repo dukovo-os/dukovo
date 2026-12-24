@@ -12,6 +12,8 @@
 use dukui::layout::Size;
 use dukui_host::Room;
 
+use crate::session::picture::Picture;
+
 /// The desktop that shows around the app's window, in points.
 const AROUND: f64 = 28.0;
 /// The largest and the smallest scale of a picture (`Room::scale`).
@@ -45,10 +47,25 @@ pub struct Fitted {
     pub zoom: u32,
 }
 
+impl Fitted {
+    /// How large `picture` is drawn, whose program may not have drawn for
+    /// this room yet: as large as it is in the picture.
+    pub fn drawn_of(&self, picture: &Picture) -> Size {
+        let points = |pixels: u32| f64::from(pixels) / self.room.scale;
+        let factor = self.drawn.width / points(self.room.width);
+        Size::new(points(picture.width) * factor, points(picture.height) * factor)
+    }
+}
+
 impl Stage {
     /// The scale of the person's screen, in percent.
     pub fn scale(&self) -> u32 {
         percent(self.pixels / self.points)
+    }
+
+    /// Fits a picture that is as large as the room there is.
+    pub fn whole(&self) -> Fitted {
+        self.fit(None, None, f64::from(self.scale()) / 100.0)
     }
 
     /// Fits a picture of `scale` pixels to a point into it, for an app whose
@@ -62,9 +79,10 @@ impl Stage {
         let whole = (has.width / needs.width).min(has.height / needs.height).min(1.0);
         let factor = zoom.map_or(whole, |zoom| f64::from(zoom) / 100.0).max(0.05);
         let scale = scale.clamp(SCALES.0, SCALES.1);
-        // One side of the picture: what there is, or what the window needs.
+        // One side of the picture: what there is, or what the window needs,
+        // in whole pixels, of which a part of one would not fit.
         let side = |has: f64, needs: f64| {
-            (needs.max(has / factor) * scale).round().clamp(SIDES.0, SIDES.1)
+            (needs.max(has / factor) * scale + 0.01).floor().clamp(SIDES.0, SIDES.1)
         };
         let (width, height) = (side(has.width, needs.width), side(has.height, needs.height));
         let drawn = |pixels: f64| pixels / scale * factor / self.points;

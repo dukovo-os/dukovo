@@ -5,9 +5,10 @@
 //! its previews and its tests. The app it shows is Notes, in the folder
 //! `/home/ada/notes`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
@@ -15,22 +16,23 @@ use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use app_watch::alive::Heard;
 use app_watch::pictures::{Change, Difference, Differs, Place};
 use app_watch::{Level, News, Problem};
-use dukui::App;
 use dukui::image::ImageKind;
-use dukui::layout::Size;
+use dukui::prelude::*;
 use dukui_host::report::{Finding, Level as Weight, Listed};
-use dukui_host::wire::Say;
-use dukui_host::{News as Told, Placed};
+use dukui_host::wire::{Say, Tell};
+use dukui_host::{Input, News as Told, Placed, Room};
 use dukui_platform::{Area, Limits, WindowId};
 
+use super::past::{Past, Was};
 use super::viewing::{View, Viewing};
 use super::with::With;
 use super::{FIRST_SIZE, ID, Window};
 use crate::session::golden::{self, Seen};
 use crate::session::grid::{self, Cell};
+use crate::session::picture::Picture;
 use crate::session::post::{Post, Taken, row};
 use crate::session::screen::tests::{Fake, Fakes, Log, painted};
-use crate::session::screen::{Starts, Which};
+use crate::session::screen::{Runs, Starts, Which};
 use crate::session::tests::opening;
 use crate::session::{Event, Found, Session};
 
@@ -44,31 +46,83 @@ const PREVIEWS: [(&str, &str, &str, u32); 6] = [
     ("settings::settings", "Settings", "src/settings.rs", 30),
 ];
 
-/// How large the pictures of Notes are, in pixels.
-const PICTURE: (u32, u32) = (760, 480);
+/// How large Notes' window is, in points.
+const WINDOW: (u32, u32) = (760, 480);
+/// The desktop that shows around it, in points.
+const AROUND: u32 = 28;
 
 /// What the session hears, in its order.
 pub struct Script {
     post: Post<Event>,
-    files: Files,
+    painter: Arc<Painter>,
+    files: Arc<Files>,
 }
 
 /// The programs of Notes, which only say what a [`Script`] does.
 pub struct Programs {
     fakes: Fakes,
-    /// They go with the window.
-    _files: Files,
+    painter: Arc<Painter>,
+    /// The files that the window shows, which go once it has.
+    _files: Arc<Files>,
+}
+
+/// One of them.
+pub struct Program {
+    fake: Fake,
+    number: u64,
+    painter: Arc<Painter>,
 }
 
 impl Starts for Programs {
-    type Runs = Fake;
+    type Runs = Program;
 
-    fn start(&mut self, which: &Which, fresh: bool, number: u64) -> io::Result<Fake> {
-        self.fakes.start(which, fresh, number)
+    fn start(&mut self, which: &Which, fresh: bool, number: u64) -> io::Result<Program> {
+        let fake = self.fakes.start(which, fresh, number)?;
+        Ok(Program { fake, number, painter: Arc::clone(&self.painter) })
     }
 
     fn recording(&self) -> PathBuf {
         self.fakes.recording()
+    }
+}
+
+impl Runs for Program {
+    fn tell(&self, tell: Tell) {
+        if let Tell::Input(Input::Room(room)) = &tell {
+            self.painter.has_room(self.number, *room);
+        }
+        self.fake.tell(tell);
+    }
+
+    fn printed(&self) -> Vec<String> {
+        self.fake.printed()
+    }
+}
+
+/// What paints Notes for the programs, each as large as its room.
+struct Painter {
+    post: Post<Event>,
+    /// The room of each, and whether it paints already.
+    programs: Mutex<HashMap<u64, (Option<Room>, bool)>>,
+}
+
+impl Painter {
+    fn has_room(&self, number: u64, room: Room) {
+        self.change(number, |known| known.0 = Some(room));
+    }
+
+    fn begins(&self, number: u64) {
+        self.change(number, |known| known.1 = true);
+    }
+
+    fn change(&self, number: u64, change: impl FnOnce(&mut (Option<Room>, bool))) {
+        let mut programs = self.programs.lock().unwrap();
+        let known = programs.entry(number).or_default();
+        change(known);
+        if let (Some(room), true) = known {
+            let picture = painted(room.width, room.height, &notes(*room));
+            self.post.put(Event::Heard(number, Heard::Painted(picture)));
+        }
     }
 }
 
@@ -113,6 +167,16 @@ impl Script {
         }));
     }
 
+    /// The app itself is built, which shows where it has no previews.
+    pub fn starts(&self) {
+        self.post.put(Event::App(News::Built {
+            programs: vec!["notes".into()],
+            saved: SystemTime::now(),
+            took: Duration::from_millis(900),
+            warnings: Vec::new(),
+        }));
+    }
+
     /// The first build ends well, with all of Notes' previews, and the
     /// first of them shows.
     pub fn shows(&self) {
@@ -138,24 +202,31 @@ impl Script {
         self.post.put(Event::Listed(number, Ok(found.collect())));
     }
 
-    /// The program `number` paints Notes.
+    /// The program `number` paints Notes, now and as its room changes.
     pub fn paints(&self, number: u64) {
-        let (width, height) = PICTURE;
-        self.post.put(Event::Heard(number, Heard::Painted(painted(width, height, &notes()))));
-        self.says(
-            number,
-            Say::News(Told::Main {
-                title: "Notes".to_owned(),
-                size: dukui_platform::Size { width, height },
-                limits: Limits::default(),
-                edited: false,
-            }),
-        );
+        self.painter.begins(number);
+        self.titles(number, "Notes");
     }
 
     /// The program `number` says `said`.
     pub fn says(&self, number: u64, said: Say) {
         self.post.put(Event::Heard(number, Heard::Said(said)));
+    }
+
+    /// The program `number` asks for how it was, which `copy` shows.
+    pub fn goes_back(&self, number: u64, copy: u64) {
+        self.says(number, Say::Past { file: "steps".into(), step: 118 });
+        self.painter.begins(copy);
+        self.titles(copy, PAST_TITLE);
+        self.says(copy, Say::Played { kept: 118, steps: 118, stopped: None, differs: None });
+    }
+
+    /// The first window of the program `number` has this title.
+    fn titles(&self, number: u64, title: &str) {
+        let (width, height) = WINDOW;
+        let size = dukui_platform::Size { width, height };
+        let (title, limits) = (title.to_owned(), Limits::default());
+        self.says(number, Say::News(Told::Main { title, size, limits, edited: false }));
     }
 
     /// A change of src/editor.rs does not build.
@@ -180,7 +251,7 @@ impl Script {
     /// The variants of the asking `number` were seen, one of which has
     /// words that are cut.
     pub fn sees(&self, number: u64) {
-        let picture = file_of(PICTURE, &notes());
+        let picture = file_of(false);
         for variant in app_watch::variants() {
             let cut = Finding {
                 rule: "cut-words".to_owned(),
@@ -206,19 +277,15 @@ impl Script {
     /// The look `number` at Notes' golden pictures found that two of them
     /// differ.
     pub fn differs(&self, number: u64) {
-        let file = |name: &str, light: bool| {
-            let mut pixels = notes();
-            if light {
-                pixels.iter_mut().take(9000).for_each(|pixel| *pixel = 0xffd0_8c4a);
-            }
-            self.files.write(name, &file_of(PICTURE, &pixels))
-        };
-        let place = Place { left: 0, top: 0, width: 760, height: 12 };
+        let (was, is) = (file_of(false), file_of(true));
+        let file = |name: &str, bytes: &[u8]| self.files.write(name, bytes);
+        let (left, top, width, height) = MARK;
+        let place = Place { left, top, width, height };
         let one = |stem: &str, variant: &str| Difference {
             name: format!("{stem}-{variant}"),
-            before: file(&format!("{variant}-before.png"), false),
-            now: file(&format!("{variant}-now.png"), true),
-            differs: Some(file(&format!("{variant}-differs.png"), true)),
+            before: file(&format!("{variant}-before.png"), &was),
+            now: file(&format!("{variant}-now.png"), &is),
+            differs: Some(file(&format!("{variant}-differs.png"), &is)),
             change: Change::Differs(Differs { places: vec![place], sizes: None, percent: 0.4 }),
         };
         self.compares(
@@ -244,7 +311,7 @@ impl Script {
     /// The program `number` says what its window holds, one button of which
     /// has no name.
     pub fn reads(&self, number: u64) {
-        let (width, height) = PICTURE;
+        let (width, height) = WINDOW;
         let area = Area { x: 0, y: 0, width, height };
         self.says(
             number,
@@ -299,31 +366,56 @@ pub fn test_of(function: &str) -> String {
     format!("{function}::dukui_preview")
 }
 
-/// The window of Notes, whose session hears what the script `says`, with what
-/// was asked of its programs.
-pub fn window(says: impl FnOnce(&Script), log: Log) -> Window<Programs> {
+/// What makes the window of Notes once the app runs, whose session hears what
+/// the script says, and that script. What is asked of its programs is written
+/// into `log`.
+pub fn open(log: Log) -> (impl FnOnce() -> Window<Programs>, Script) {
     // What the threads of the session hear goes nowhere, since the script
     // speaks for them.
     let (nowhere, _): (_, Taken<Event>) = row();
     let (post, taken) = row();
-    let script = Script { post, files: Files::new() };
-    says(&script);
-    script.post.end();
-    let programs = Programs { fakes: Fakes { log, broken: false }, _files: script.files };
+    let files = Arc::new(Files::new());
+    let painter = Arc::new(Painter { post: post.clone(), programs: Mutex::default() });
+    let programs = Programs {
+        fakes: Fakes { log, broken: false },
+        painter: Arc::clone(&painter),
+        _files: Arc::clone(&files),
+    };
     let session = Session::with(opening(None), nowhere, programs);
-    Window::new(session, Some(taken))
+    (move || Window::new(session, taken), Script { post, painter, files })
+}
+
+/// The window whose script is `says`.
+fn window(says: fn(&Script)) -> Window<Programs> {
+    let (window, script) = open(Log::default());
+    says(&script);
+    window()
 }
 
 /// The app with the `window` of one of its previews, `size` large, which
 /// shows `view`.
 pub fn app(view: View, size: Size, script: fn(&Script)) -> App {
+    app_with(view, size, move || window(script))
+}
+
+/// The app whose window is the one that `open` gives, `size` large, which
+/// shows `view`.
+pub fn app_with(view: View, size: Size, open: impl Fn() -> Window<Programs> + 'static) -> App {
     App::new(ID)
         .model_with(With::default)
         .model(Viewing { view, ..Viewing::default() })
         .single_window()
-        .window(move || {
-            dukui::Window::new(window(script, Log::default())).size(size.width, size.height)
-        })
+        .window(move || dukui::Window::new(open()).size(size.width, size.height))
+}
+
+/// The app with the window alone that shows Notes as it was after a step.
+pub fn app_as_it_was() -> App {
+    App::new(ID).window(|| {
+        let (width, height) = WINDOW;
+        let picture = picture_in(Room { width, height, scale: 1.0 });
+        let was = Shared::new(Was::showing(PAST_TITLE, &picture));
+        Past::window(&was, Size::new(width.into(), height.into())).0
+    })
 }
 
 /// One that is as large as the window is at first.
@@ -331,41 +423,81 @@ pub fn app_of(view: View, script: fn(&Script)) -> App {
     app(view, FIRST_SIZE, script)
 }
 
+/// Where a golden picture of Notes differs: its corner and its size, in
+/// pixels.
+const MARK: (u16, u16, u16, u16) = (90, 68, 80, 20);
+
+/// The title of Notes' window as it was after a step.
+pub const PAST_TITLE: &str = "Notes: step 118 of 230";
+
 /// The window the app's news are of.
 pub const MAIN: WindowId = WindowId(1);
 
-/// A picture of Notes, drawn with rectangles alone.
-fn notes() -> Vec<u32> {
-    let (width, height) = PICTURE;
-    let mut pixels = vec![0xff10_1a2b; (width * height) as usize];
-    let mut fill = |left: u32, top: u32, across: u32, down: u32, color: u32| {
-        for y in top..(top + down).min(height) {
-            let row = (y * width) as usize;
-            pixels[row + left as usize..row + (left + across).min(width) as usize].fill(color);
-        }
+/// Notes on a piece of desktop as large as `room`, in its middle, drawn with
+/// rectangles alone.
+fn notes(room: Room) -> Vec<u32> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it is a small whole number"
+    )]
+    let scale = room.scale.round().max(1.0) as u32;
+    let (width, height) = (room.width as usize, room.height as usize);
+    let mut pixels = vec![0xff12_3a6b; width * height];
+    let (across, down) = WINDOW;
+    let corner = |has: u32, needs: u32| has.saturating_sub(needs * scale) / 2;
+    let (left, top) = (corner(room.width, across), corner(room.height, down));
+    // Each is in points, from the corner of the window.
+    let mut fill = |x: u32, y: u32, across: u32, down: u32, color: u32| {
+        let place = |corner: u32, points: u32| (corner + points * scale) as usize;
+        let columns = place(left, x).min(width)..place(left, x + across).min(width);
+        let rows = pixels.chunks_exact_mut(width).take(place(top, y + down)).skip(place(top, y));
+        rows.for_each(|row| row[columns.clone()].fill(color));
     };
-    fill(0, 0, width, 36, 0xff19_2940);
-    fill(0, 36, 200, height, 0xff15_2238);
-    fill(330, 13, 100, 10, 0xffe8_eef7);
-    for (place, words) in [120, 90, 140, 70, 110].into_iter().enumerate() {
-        let top = 48 + 44 * u32::try_from(place).unwrap_or_default();
-        if place == 1 {
+    fill(0, 0, across, down, 0xff10_1a2b);
+    fill(0, 0, across, 30, 0xff24_4a7c);
+    fill(12, 10, 60, 10, 0xffe8_eef7);
+    fill(0, 30, across, 36, 0xff19_2940);
+    fill(0, 66, 200, down - 66, 0xff15_2238);
+    for (words, top) in [120, 90, 140, 70, 110].into_iter().zip((78..).step_by(44)) {
+        if words == 90 {
             fill(8, top, 184, 36, 0xff2f_7de1);
         }
         fill(20, top + 8, words, 8, 0xffe8_eef7);
         fill(20, top + 22, 60, 6, 0xff93_a4bd);
     }
-    fill(232, 64, 300, 16, 0xffe8_eef7);
-    for (place, words) in [480, 440, 470, 210].into_iter().enumerate() {
-        let top = 104 + 22 * u32::try_from(place).unwrap_or_default();
+    fill(232, 94, 300, 16, 0xffe8_eef7);
+    for (words, top) in [480, 440, 470, 210].into_iter().zip((134..).step_by(22)) {
         fill(232, top, words, 8, 0xffb9_c6d9);
     }
     pixels
 }
 
-/// The PNG file of `pixels`.
-fn file_of((width, height): (u32, u32), pixels: &[u32]) -> Arc<[u8]> {
-    let mut picture = crate::session::picture::Picture::default();
-    picture.put(&painted(width, height, pixels));
-    picture.whole().unwrap().encode(ImageKind::Png).unwrap().into()
+/// What Notes paints in `room`.
+fn picture_in(room: Room) -> Picture {
+    let mut picture = Picture::default();
+    picture.put(&painted(room.width, room.height, &notes(room)));
+    picture
+}
+
+/// A PNG file of Notes, as it `is` with one command more, or as it was.
+fn file_of(is: bool) -> Arc<[u8]> {
+    /// Each is made once, which is what takes long.
+    static FILES: [OnceLock<Arc<[u8]>>; 2] = [const { OnceLock::new() }; 2];
+    let made = FILES[usize::from(is)].get_or_init(|| {
+        let side = |points: u32| points + 2 * AROUND;
+        let (width, height) = (side(WINDOW.0), side(WINDOW.1));
+        let mut pixels = notes(Room { width, height, scale: 1.0 });
+        if is {
+            let (left, top, across, down) = MARK;
+            let rows = pixels.chunks_exact_mut(width as usize).skip(top.into());
+            for row in rows.take(down.into()) {
+                row[left.into()..(left + across).into()].fill(0xffd0_8c4a);
+            }
+        }
+        let mut picture = Picture::default();
+        picture.put(&painted(width, height, &pixels));
+        picture.whole().unwrap().encode(ImageKind::Png).unwrap().into()
+    });
+    Arc::clone(made)
 }

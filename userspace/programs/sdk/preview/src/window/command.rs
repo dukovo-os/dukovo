@@ -37,6 +37,10 @@ pub enum PreviewCommand {
     /// Opens a place in the code there.
     #[command(view)]
     ShowCode(Spot),
+    /// Opens the code there that made this line of what the screen reader
+    /// says.
+    #[command(internal)]
+    OpenLine(usize),
     /// Shows what the app wrote to its standard error.
     #[command(view)]
     ShowPrinted,
@@ -131,10 +135,10 @@ pub enum PreviewCommand {
     /// The person leaves the picture by the keyboard.
     #[command(internal)]
     LeavePicture,
-    /// The stage is this large, with so many of the screen's pixels to a
-    /// point.
+    /// The stage is this wide and this high, with so many of the screen's
+    /// pixels to a point.
     #[command(internal)]
-    Staged(Carried<(Size, f64)>),
+    Staged(f64, f64, f64),
     /// Something of the project, its builds or its programs was heard.
     #[command(internal, uses("link.open"))]
     Heard(Carried<Event>),
@@ -147,6 +151,9 @@ pub enum PreviewCommand {
     /// What the preview is shown with changed.
     #[command(internal)]
     WithChanged,
+    /// The window that shows the app as it was says something.
+    #[command(internal)]
+    WasChanged,
     /// What the window shows changed.
     #[command(internal)]
     ViewingChanged,
@@ -159,6 +166,9 @@ pub enum PreviewCommand {
     /// The folder of another app was chosen, or none.
     #[command(internal)]
     OpenFolder(Option<FileRef>),
+    /// A test was written, whose last line is still to be, at this place.
+    #[command(internal)]
+    TestWritten(Text, Spot),
     /// Something that took a while is done, or why it is not.
     #[command(internal)]
     Done(Result<Text, Text>),

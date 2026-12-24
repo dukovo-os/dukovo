@@ -162,6 +162,7 @@ impl<S: Starts + 'static> Window<S> {
     fn variant(&self, name: &str) -> Element<PreviewCommand> {
         let cell = self.cell(name);
         let (words, look) = self.variant_words(name);
+        let whole = words.clone();
         let picture = cell.and_then(|cell| self.variants.of(cell.picture.as_ref()?));
         let shown = match picture {
             Some(picture) => {
@@ -179,7 +180,8 @@ impl<S: Starts + 'static> Window<S> {
             Look::Bad => framed(Token::Bad, shown),
             Look::Strong | Look::Quiet => shown.border(Border::Normal),
         };
-        col![shown, said(words, look)]
+        // A narrow tile has no room for all that is said of it.
+        col![shown, said(words, look).tooltip(whole)]
             .spacing(Space::Tight)
             .align(Align::Center)
             .padding(Space::Related)

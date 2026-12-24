@@ -8,7 +8,7 @@ use dukui::App;
 use dukui::prelude::*;
 use dukui_host::wire::{Notice, Say};
 
-use super::stand::{Script, app, app_of};
+use super::stand::{Script, app, app_as_it_was, app_of};
 use super::viewing::View;
 
 /// As narrow as beside an editor.
@@ -26,8 +26,9 @@ fn shows(script: &Script) {
 
 fn asks(script: &Script) {
     script.shows();
-    let reason = "Your notes go to your other computers.".into();
-    script.says(1, Say::Asks { question: 1, permission: "network".into(), reason });
+    let reason = "You can say a note in place of writing it.".into();
+    let permission = "devices.microphone".into();
+    script.says(1, Say::Asks { question: 1, permission, reason });
 }
 
 fn notifies(script: &Script) {
@@ -56,6 +57,11 @@ fn question() -> App {
 #[dukui::preview(name = "A notification")]
 fn notification() -> App {
     app_of(View::One, notifies)
+}
+
+#[dukui::preview(name = "The app as it was after a step")]
+fn past() -> App {
+    app_as_it_was()
 }
 
 #[dukui::preview(name = "Small, with everything")]
@@ -91,6 +97,8 @@ fn none_yet() -> App {
     app_of(View::One, |script| {
         script.builds(&[]);
         script.lists(1, &[]);
+        script.starts();
+        script.paints(1);
     })
 }
 

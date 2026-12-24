@@ -21,6 +21,7 @@ mod live;
 mod none;
 mod one;
 mod panel;
+mod past;
 mod reader;
 mod run;
 mod stage;
@@ -31,6 +32,8 @@ mod with;
 mod words;
 
 use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Weak;
 use std::time::Instant;
 
 use app_watch::Opening;
@@ -49,6 +52,7 @@ use command::PreviewCommand;
 use differences::Differing;
 use files::Writing;
 use list::Listing;
+use past::Was;
 use stage::Stage;
 use viewing::{View, Viewing};
 use with::With;
@@ -75,7 +79,7 @@ const PANEL: f64 = 236.0;
 /// with: neither a thread nor a folder for the programs.
 pub fn app(opening: Opening) -> App {
     let window = move || match Session::open(opening.clone()) {
-        Ok((session, events)) => in_window(Window::new(session, Some(events))),
+        Ok((session, events)) => in_window(Window::new(session, events)),
         Err(error) => {
             eprintln!("error: {error}");
             std::process::exit(1);
@@ -132,13 +136,22 @@ impl Width {
     }
 }
 
+/// What the window that shows the app as it was was told last.
+#[derive(Default)]
+struct PastShown {
+    /// How often it had changed by then.
+    changes: u64,
+    /// The window, and what is there for as long as it is open.
+    window: Option<(WindowId, Weak<()>)>,
+}
+
 /// The window's one component.
 struct Window<S: Starts + 'static = Apps> {
     session: Session<S>,
     /// The app's name.
     name: String,
-    /// What the session hears, until the window takes it.
-    events: Cell<Option<Taken<Event>>>,
+    /// What the session hears, until the window begins to take it.
+    events: Rc<Cell<Option<Taken<Event>>>>,
     with: Shared<With>,
     viewing: Shared<Viewing>,
     /// The languages the app can be shown in.
@@ -161,6 +174,9 @@ struct Window<S: Starts + 'static = Apps> {
     differing: Differing,
     /// What the screen reader says of the preview, while that is shown.
     lines: Vec<Line>,
+    /// What the window that shows the app as it was is told, and tells.
+    was: Shared<Was>,
+    past: PastShown,
     /// Ends the writing of many pictures.
     writing: Writing,
     /// Whether what the app printed is shown.
@@ -172,12 +188,12 @@ struct Window<S: Starts + 'static = Apps> {
 
 impl<S: Starts + 'static> Window<S> {
     /// A window that shows `session`, which hears `events`.
-    fn new(session: Session<S>, events: Option<Taken<Event>>) -> Window<S> {
+    fn new(session: Session<S>, events: Taken<Event>) -> Window<S> {
         let languages = panel::languages(files::languages_of(&session.project().folder));
         Window {
             name: files::name_of(session.project()),
             session,
-            events: Cell::new(events),
+            events: Rc::new(Cell::new(Some(events))),
             with: Shared::of_app(),
             viewing: Shared::of_app(),
             languages,
@@ -191,6 +207,8 @@ impl<S: Starts + 'static> Window<S> {
             variants: Variants::default(),
             differing: Differing::default(),
             lines: Vec::new(),
+            was: Shared::new(Was::default()),
+            past: PastShown::default(),
             writing: Writing::default(),
             shows_printed: false,
             shows_panel: false,
@@ -256,9 +274,6 @@ impl<S: Starts + 'static> Component for Window<S> {
     }
 
     fn start(&self, cx: &mut Cx<Window<S>>) {
-        if let Some(events) = self.events.take() {
-            cx.stream(events, PreviewCommand::Heard);
-        }
         cx.run_next(PreviewCommand::ViewingChanged);
     }
 
@@ -269,9 +284,14 @@ impl<S: Starts + 'static> Component for Window<S> {
             .session
             .owes()
             .then(|| subscription::frames(|_| PreviewCommand::Presented).follows_input());
+        let events = Rc::clone(&self.events);
+        let heard =
+            subscription::stream("session", move || events.take().unwrap_or_else(Taken::over));
         subscriptions![
+            heard.map(|event| PreviewCommand::Heard(Carried::new(event))),
             changes(&self.with, PreviewCommand::WithChanged),
             changes(&self.viewing, PreviewCommand::ViewingChanged),
+            changes(&self.was, PreviewCommand::WasChanged),
             self.waits.map(time),
             shown,
         ]

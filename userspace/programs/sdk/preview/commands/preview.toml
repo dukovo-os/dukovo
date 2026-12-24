@@ -80,12 +80,6 @@ value = "value"
 flags = ["view"]
 description = "Copies the name of the chosen preview."
 
-[commands.show-list]
-flags = ["view"]
-description = "Shows the list of the previews over the picture."
-args = [{ name = "value", type = "bool" }]
-value = "value"
-
 [commands.show-panel]
 flags = ["view"]
 description = "Shows what the preview is shown with over the picture."
@@ -145,6 +139,10 @@ description = "Allows it this time."
 flags = ["view"]
 description = "Does not allow it."
 
+[internal.open-line]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.press-notice]
 args = [{ name = "value", type = "string" }]
 value = "value"
@@ -171,8 +169,7 @@ value = "value"
 [internal.leave-picture]
 
 [internal.staged]
-args = [{ name = "value", type = "native" }]
-value = "value"
+args = [{ name = "0", type = "f64" }, { name = "1", type = "f64" }, { name = "2", type = "f64" }]
 
 [internal.heard]
 args = [{ name = "value", type = "native" }]
@@ -184,6 +181,8 @@ uses = ["link.open"]
 [internal.time-is-up]
 
 [internal.with-changed]
+
+[internal.was-changed]
 
 [internal.viewing-changed]
 
@@ -197,6 +196,9 @@ args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]
 [internal.open-folder]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[internal.test-written]
+args = [{ name = "0", type = "native" }, { name = "1", type = "spot" }]
 
 [internal.done]
 args = [{ name = "value", type = "native" }]

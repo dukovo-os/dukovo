@@ -9,8 +9,7 @@ use dukui::prelude::*;
 
 use super::Window;
 use super::command::PreviewCommand;
-use super::editor::Spot;
-use super::ground::ground;
+use super::ground::{ground, lined};
 use super::words::{Look, said};
 use crate::session::reading::Line;
 use crate::session::screen::Starts;
@@ -24,6 +23,7 @@ impl<S: Starts + 'static> Window<S> {
         let lines =
             list(Self::places, |window: &Window<S>, place: &usize| window.said_line(*place))
                 .row_name(|window: &Window<S>, place: &usize| window.line_name(*place))
+                .on_activate(PreviewCommand::OpenLine)
                 .empty(text(t!("reader-waits")).caption())
                 .accessible_name(t!("reader-title"))
                 .id("reader")
@@ -47,7 +47,10 @@ impl<S: Starts + 'static> Window<S> {
     fn line_name(&self, place: usize) -> Text {
         self.lines.get(place).map_or_else(
             || Text::data(""),
-            |line| t!("reader-line", kind = line.kind.as_str(), words = line.words.as_str()),
+            |line| match line.is_unnamed {
+                true => t!("reader-unnamed", kind = line.kind.as_str()),
+                false => t!("reader-line", kind = line.kind.as_str(), words = line.words.as_str()),
+            },
         )
     }
 
@@ -61,22 +64,15 @@ impl<S: Starts + 'static> Window<S> {
             text(Text::data(words)).single_line().into_element()
         };
         // Only what is to be mended says where it is made.
-        let made = made.as_ref().filter(|_| *is_unnamed).map(|(file, line)| {
-            let spot = Spot::new(&self.whole_path(file.as_ref()), *line, 1);
-            button(PreviewCommand::ShowCode(spot)).content(text(t!(
-                "editor-spot",
-                file = file.as_str(),
-                line = *line
-            )))
-        });
+        let made = made.as_ref().filter(|_| *is_unnamed);
+        let made = made.map(|(file, line)| self.code_link(file.as_ref(), *line));
         let number = text(format::number(place + 1)).caption();
-        row![
+        let line = row![
             number.width(Length::Fixed(NUMBERS)),
             text(Text::data(kind)).caption().single_line().width(Length::Fixed(KINDS)),
             words,
             made,
-        ]
-        .spacing(Space::Related)
-        .align(Align::Center)
+        ];
+        lined(line.spacing(Space::Related).align(Align::Center).padding(Space::Tight))
     }
 }

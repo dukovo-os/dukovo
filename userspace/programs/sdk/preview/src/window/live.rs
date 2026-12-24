@@ -80,9 +80,9 @@ pub fn live<V: Uses<C>, C: Commands>(
         Rect::new(origin, Size::new(width * across, height * down))
     };
     let places = picture.tiles().iter().map(place).collect();
-    let tiles = picture.tiles().iter().map(|tile| {
+    let tiles = picture.tiles().iter().enumerate().map(|(number, tile)| {
         let element: Element<V> = TileWidget::element::<V>(tile.image.clone());
-        element
+        element.key(number)
     });
     let element = Live { size, pixels, places, cursor, name, sends };
     // Time and place in it are the app's own, whichever way the window's

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use dukui_host::Room;
 use dukui_host::wire::{Heard as Wire, Painted, Receiver, Sender};
@@ -10,8 +9,23 @@ use dukui_platform::{Button, Rect};
 
 use super::*;
 
+mod alive;
+mod past;
+
 /// What was asked of the programs, in its order, by their numbers.
-pub type Log = Rc<RefCell<Vec<(u64, Asked)>>>;
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Vec<(u64, Asked)>>>);
+
+impl Log {
+    fn put(&self, number: u64, asked: Asked) {
+        self.0.lock().unwrap().push((number, asked));
+    }
+
+    /// What was asked since this was last called.
+    pub fn take(&self) -> Vec<(u64, Asked)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
@@ -43,8 +57,8 @@ impl Starts for Fakes {
         if self.broken {
             return Err(io::Error::other("there is\nno such program"));
         }
-        self.log.borrow_mut().push((number, Asked::Started { test: which.test.clone(), fresh }));
-        Ok(Fake { log: Rc::clone(&self.log), number })
+        self.log.put(number, Asked::Started { test: which.test.clone(), fresh });
+        Ok(Fake { log: self.log.clone(), number })
     }
 
     fn recording(&self) -> PathBuf {
@@ -54,7 +68,7 @@ impl Starts for Fakes {
 
 impl Runs for Fake {
     fn tell(&self, tell: Tell) {
-        self.log.borrow_mut().push((self.number, Asked::Told(tell)));
+        self.log.put(self.number, Asked::Told(tell));
     }
 
     fn printed(&self) -> Vec<String> {
@@ -64,7 +78,7 @@ impl Runs for Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
-        self.log.borrow_mut().push((self.number, Asked::Dropped));
+        self.log.put(self.number, Asked::Dropped);
     }
 }
 
@@ -78,7 +92,7 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let log = Log::default();
-        let starts = Fakes { log: Rc::clone(&log), broken: false };
+        let starts = Fakes { log: log.clone(), broken: false };
         Rig { screen: Screen::new(starts), log, now: Instant::now() }
     }
 

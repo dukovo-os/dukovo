@@ -14,8 +14,8 @@ use dukui::style::{Border, Corner};
 
 use super::Window;
 use super::command::PreviewCommand;
-use super::editor::Spot;
 use super::ground::ground;
+use super::words::{Look, said};
 use crate::session::golden::Seen;
 use crate::session::screen::Starts;
 
@@ -143,17 +143,9 @@ impl<S: Starts + 'static> Window<S> {
                 _ => t!("differences-title", preview = listed.name.as_str(), look = look(variant)),
             },
         );
-        let made = preview.map(|(listed, _)| {
-            let spot = Spot::new(&self.whole_path(&listed.file), listed.line, 1);
-            let file = listed.file.display().to_string();
-            button(PreviewCommand::ShowCode(spot)).content(text(t!(
-                "editor-spot",
-                file = file,
-                line = listed.line
-            )))
-        });
+        let made = preview.map(|(listed, _)| self.code_link(&listed.file, listed.line));
         let head = row![
-            text(title).group_header().single_line(),
+            said(title, Look::Strong),
             made,
             text(change(&difference.change)).caption().single_line(),
             spacer(),
@@ -167,14 +159,14 @@ impl<S: Starts + 'static> Window<S> {
             self.picture_in(&difference.now, t!("differences-now")),
             differs.map(|file| self.picture_in(file, t!("differences-differs"))),
         ];
-        card(
+        let card = card(
             col![
                 head.spacing(Space::Related).align(Align::Center),
                 pictures.spacing(Space::Margin)
             ]
             .spacing(Space::Related),
-        )
-        .into_element()
+        );
+        col![card].padding(Space::Related)
     }
 
     /// The picture in `file` below its `title`.
@@ -185,7 +177,7 @@ impl<S: Starts + 'static> Window<S> {
             .aspect_ratio(SHAPE)
             .clip(Outline::Rounded(Corner::Window))
             .border(Border::Normal);
-        col![text(title).caption(), picture].spacing(Space::Tight).width(Length::Fill)
+        col![said(title, Look::Strong), picture].spacing(Space::Tight).width(Length::Fill)
     }
 
     fn difference_menu(&self) -> ContextMenu<PreviewCommand> {

@@ -24,7 +24,7 @@ impl<S: Starts + 'static> Window<S> {
         let with = self.with.get();
         let count = with.changed();
         let foot = row![
-            button(WithCommand::BackToUsual),
+            link(WithCommand::BackToUsual),
             spacer(),
             text(t!("with-changed", count = count)).caption(),
         ];
