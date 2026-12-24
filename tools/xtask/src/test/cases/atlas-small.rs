@@ -81,8 +81,9 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 
     vm.type_text("two")?;
     std::thread::sleep(SHOWS);
-    // It asks, and Enter says yes.
-    keys(vm, &["shift-delete"])?;
+    // It asks with the safe answer first, so that Enter alone deletes
+    // nothing.
+    keys(vm, &["shift-delete", "tab"])?;
     let took = timed(vm, "deleted", "[ ! -e two ]", &["ret"])?;
     held_to(took, removed * SLOWER / 100 + BEGINS, "a delete of 20,000 files for good")?;
 

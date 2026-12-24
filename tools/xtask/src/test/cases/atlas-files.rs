@@ -405,8 +405,9 @@ fn against_the_clock(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["ctrl-z"])?;
     on_the_disk(vm, "all back", &copied, "true")?;
 
-    // Shift+Delete asks, and Enter says yes.
-    keys(vm, &["ctrl-a", "shift-delete"])?;
+    // Shift+Delete asks with the safe answer first, so that Enter alone
+    // deletes nothing.
+    keys(vm, &["ctrl-a", "shift-delete", "tab"])?;
     let took = timed(vm, "deleted", gone, &["ret"])?;
     held_to(took, delete * SLOWER + START, "a delete of many files for good")
 }

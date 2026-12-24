@@ -356,13 +356,24 @@ pub(super) fn shows_offer(
     titles: &[&str],
     chosen: Option<usize>,
 ) {
+    let face = |title| Face { title, icon: None, elevated: false };
+    let faces: Vec<Face<'_>> = titles.iter().copied().map(face).collect();
+    shows_tiles(world, area, &faces, chosen);
+}
+
+/// As [`shows_offer`], of the tiles `faces`.
+pub(super) fn shows_tiles(
+    world: &mut World,
+    area: ((i32, i32), (i32, i32)),
+    faces: &[Face<'_>],
+    chosen: Option<usize>,
+) {
     let (theme, letters) = (Theme::basic(), Fixed::new());
-    let (corner, grid) = boxed(area, titles.len());
+    let (corner, grid) = boxed(area, faces.len());
     let all = window_frame::panel::bounds(&theme, grid.size);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
     let canvas = &mut Canvas::over(all, &mut drawn);
-    let faces: Vec<Face<'_>> = titles.iter().map(|title| Face { title, elevated: false }).collect();
-    tiles::draw(&theme, &letters, ((0, 0), &grid), &faces, chosen, canvas);
+    tiles::draw(&theme, &letters, ((0, 0), &grid), faces, chosen, canvas);
     let pictures: Vec<Rect> = grid.tiles.iter().map(|tile| pictured(tile.picture)).collect();
     world.shows_drawn((all, &drawn), corner, &pictures, false);
 }

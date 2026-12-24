@@ -6,7 +6,7 @@
 //! a test plays one, so that nothing here changes a file.
 
 use std::time::{Duration, Instant};
-use std::{fs, thread};
+use std::{fs, iter, thread};
 
 use dukui::access::Role;
 use dukui::prelude::*;
@@ -390,16 +390,28 @@ mod two_folders {
     }
 
     #[test]
-    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+    fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");
-        app.resize(440, 480);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Size");
-        app.expect_none(Role::ColumnHeader, "Kind");
-        app.resize(1280, 760);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Kind");
+        app.expect(Role::Row, "anna.txt");
+        for (width, shown) in [
+            // One of two folders side by side.
+            (480, &["Changed", "Size"][..]),
+            // The largest text on a small screen.
+            (360, &[]),
+            (1280, &["Changed", "Kind", "Size"]),
+        ] {
+            app.resize(width, 480);
+            app.settle();
+            app.expect(Role::ColumnHeader, "Name");
+            for column in ["Changed", "Kind", "Size"] {
+                if shown.contains(&column) {
+                    app.expect(Role::ColumnHeader, column);
+                } else {
+                    app.expect_none(Role::ColumnHeader, column);
+                }
+            }
+        }
     }
 }
 
@@ -506,7 +518,8 @@ mod by_the_keys {
         app.press("Enter");
         app.settle();
         let said = app.announcements().pop().unwrap().text;
-        assert_eq!(said, "There is no “wrok” in Documents. Did you mean “work”?");
+        let near = "There is no “wrok” in Documents. Did you mean “work”? The Tab key leads to it.";
+        assert_eq!(said, near);
         app
     }
 
@@ -533,6 +546,17 @@ mod by_the_keys {
         app.press("Enter");
         app.settle();
         assert_eq!(title(&mut app), "work");
+    }
+
+    #[test]
+    fn a_name_that_is_near_the_one_typed_is_a_link_to_its_folder() {
+        let home = home();
+        let mut app = wrongly_typed(&home);
+        app.press("Tab");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+        app.expect_none(Role::Button, "Did you mean work?");
     }
 
     #[test]
@@ -569,5 +593,50 @@ mod by_the_keys {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn files_are_deleted_for_good_by_keys_and_never_by_enter_alone() {
+        let home = home();
+        let docd = Played::new(&home, |_| vec![done(Some(1), Vec::new())]);
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("documents/letters")));
+        app.press("ctrl+a");
+        app.press("shift+Delete");
+        assert_eq!(app.focused().unwrap().text(), "Keep them");
+        app.press("Enter");
+        app.expect_none(Role::Button, "Keep them");
+        let is_delete = |ask: Ask| matches!(ask, Ask::Do(Work { act: Act::Delete, .. }));
+        assert!(!iter::from_fn(|| docd.asked_yet()).any(is_delete));
+        app.press("shift+Delete");
+        app.press("Tab");
+        app.press("Enter");
+        while !is_delete(docd.asked()) {}
+    }
+
+    #[test]
+    fn the_keyboard_is_in_the_files_wherever_the_address_led() {
+        let home = home();
+        home.folder("documents/work/nothing");
+        let mut app = atlas_of(home.common(), Where::Folder(home.path("documents/letters")));
+        let mut goes = |to: &str| {
+            app.press("ctrl+l");
+            app.type_text(to);
+            app.press("Enter");
+            app.settle();
+            app.focused().unwrap().text()
+        };
+        // Where it is already, to a folder with nothing in it, and back.
+        assert_eq!(goes("~/documents/letters"), "letters");
+        assert_eq!(goes("~/documents/work/nothing"), "nothing");
+        assert_eq!(goes("~/documents/letters"), "letters");
+        app.type_text("ben");
+        app.settle();
+        assert!(app.find(Role::Row, "ben.txt").is_selected());
+        app.press("ctrl+l");
+        app.press("Enter");
+        app.settle();
+        assert!(app.find(Role::Row, "ben.txt").is_selected(), "what was chosen stays");
+        assert_eq!(app.focused().unwrap().text(), "ben.txt");
     }
 }

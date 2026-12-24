@@ -269,6 +269,37 @@ fn a_press_hides_the_tooltip_and_it_stays_away_until_the_pointer_moves_on() {
 }
 
 #[test]
+fn a_key_hides_the_tooltip_a_resting_pointer_brought() {
+    let mut app = app();
+    app.hover(Role::Button, "Export");
+    app.advance(MS(600));
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("X");
+    assert!(app.surfaces().is_empty(), "it would lie over what the person types");
+    app.advance(MS(1000));
+    assert!(app.surfaces().is_empty(), "the pointer still rests");
+    app.hover(Role::Label, "Anchor");
+    app.hover(Role::Button, "Export");
+    app.advance(MS(400));
+    app.press("X");
+    app.advance(MS(600));
+    assert!(app.surfaces().is_empty(), "nor does one come while the person types");
+}
+
+#[test]
+fn a_key_leaves_the_tooltip_of_the_focus_and_a_hover_card() {
+    let mut app = app();
+    app.press("Tab");
+    app.advance(MS(600));
+    app.press("X");
+    app.expect(Role::Label, "Export the notes as a file");
+    app.hover(Role::Label, "Ana");
+    app.advance(MS(800));
+    app.press("X");
+    app.expect(Role::Label, "Last message two hours ago");
+}
+
+#[test]
 fn escape_closes_a_tooltip() {
     let mut app = app();
     app.hover(Role::Button, "Save");

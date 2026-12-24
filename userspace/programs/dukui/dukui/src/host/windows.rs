@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::{
     Claim, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Named, Platform,
-    PlatformError, Presenter, WindowId, WindowOptions,
+    PlatformError, Presenter, Size, WindowId, WindowOptions,
 };
 
 use super::clock::ClockWatch;
@@ -1051,6 +1051,23 @@ impl WindowHost {
         }
         if !self.configured {
             self.size = self.sizes.first(text_size, app.platform.screen());
+        }
+    }
+
+    /// Makes the window, whose size is the app's to choose, no larger than
+    /// it can be to show whole on its screen beside the taskbar, as the
+    /// window server said, within its limits.
+    pub(super) fn keep_within_room<P: Platform>(&mut self, app: &mut Common<P>) {
+        let Some(room) = app.platform.room(self.id) else { return };
+        let within = Size {
+            width: self.size.width.min(room.width),
+            height: self.size.height.min(room.height),
+        };
+        let within = self.limits_now().fit(within);
+        if within != self.size {
+            self.size = within;
+            self.resized = true;
+            self.sync_window_class(app);
         }
     }
 

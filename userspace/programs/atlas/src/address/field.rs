@@ -15,7 +15,7 @@ use std::path::Path;
 use dukui::{Text, t};
 use file_kit::Language;
 use file_kit::places::{self, Places, Where};
-use file_work::split;
+use file_work::{join, split};
 
 use super::path::{Elsewhere, Here, Reading, read};
 use crate::commands::Arrived;
@@ -35,10 +35,44 @@ pub struct Field {
     /// What could be meant, as it would be typed.
     pub found: Vec<String>,
     /// Why what was entered leads nowhere.
-    pub wrong: Option<Text>,
+    pub wrong: Option<Astray>,
     /// How often it was opened again without being left. Each opening is a
     /// widget of its own, since only a new one starts with its text chosen.
     pub again: u32,
+}
+
+/// Why a path that was typed leads nowhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Astray {
+    /// The words for under the field.
+    pub why: Text,
+    /// A folder that may have been meant.
+    pub near: Option<Box<Near>>,
+}
+
+impl Astray {
+    /// What the screen reader says.
+    #[must_use]
+    pub fn said(&self) -> &Text {
+        self.near.as_ref().map_or(&self.why, |near| &near.said)
+    }
+}
+
+impl From<Text> for Astray {
+    fn from(why: Text) -> Astray {
+        Astray { why, near: None }
+    }
+}
+
+/// A folder whose name is near the one typed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Near {
+    /// Asks whether it was meant, which is a link to it.
+    pub question: Text,
+    /// All of it in one, for the screen reader.
+    pub said: Text,
+    /// Where it is.
+    pub at: Where,
 }
 
 impl Field {
@@ -164,13 +198,15 @@ pub(super) fn folders(folder: &str) -> Vec<String> {
 /// # Errors
 ///
 /// Why it leads nowhere, in words for under the field.
-pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Text> {
+pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Astray> {
     let path = match ground.read(typed) {
-        Reading::Nothing => return Err(t!("atlas-address-nothing")),
+        Reading::Nothing => return Err(t!("atlas-address-nothing").into()),
         Reading::Place(at) => return Ok(Arrived { at, chosen: None }),
         Reading::Path(path) => path,
         Reading::Elsewhere(elsewhere) => attached(&elsewhere)?,
-        Reading::NoFolder(kind) => return Err(t!("atlas-address-no-folder", kind = kind)),
+        Reading::NoFolder(kind) => {
+            return Err(t!("atlas-address-no-folder", kind = kind).into());
+        }
     };
     match fs::metadata(&path) {
         Ok(status) if status.is_dir() => Ok(Arrived { at: Where::Folder(path), chosen: None }),
@@ -198,11 +234,11 @@ fn attached(elsewhere: &Elsewhere) -> Result<String, Text> {
 
 /// What to say of a path that is not there: the first folder on the way that
 /// is missing, where it is missing, and a name that is near.
-fn missing(path: &str, ground: &Ground) -> Text {
+fn missing(path: &str, ground: &Ground) -> Astray {
     let mut path = path;
     let (above, name) = loop {
         let Some((above, name)) = split(path) else {
-            return t!("atlas-address-nothing-there", name = path);
+            return t!("atlas-address-nothing-there", name = path).into();
         };
         if Path::new(above).is_dir() {
             break (above, name);
@@ -210,17 +246,20 @@ fn missing(path: &str, ground: &Ground) -> Text {
         path = above;
     };
     let folder = ground.places.words(above);
-    match near(name, folders(above), ground) {
-        Some(near) => {
-            t!("atlas-address-near", name = name, folder = folder, near = near)
-        }
-        None => t!("atlas-address-missing", name = name, folder = folder),
-    }
+    let Some(near) = near(name, folders(above), ground) else {
+        return t!("atlas-address-missing", name = name, folder = folder).into();
+    };
+    let called = Text::data(&file_kit::names::shown(&near));
+    let why = t!("atlas-address-missing-near", name = name, folder = folder.clone());
+    let question = t!("atlas-address-near", near = called.clone());
+    let said = t!("atlas-address-near-said", name = name, folder = folder, near = called);
+    let at = Where::Folder(join(above, &near));
+    Astray { why, near: Some(Box::new(Near { question, said, at })) }
 }
 
 /// The one of `names` that `typed` was most likely meant to be: one it is a
 /// part of, or one with a letter or two changed.
-fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
+fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<String> {
     let fold = |name: &str| ground.language.fold(name);
     let typed = fold(typed);
     let most = match typed.chars().count() {
@@ -236,7 +275,7 @@ fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
         if begins { 0 } else { changes(&typed, &name).min(changes(&typed, first)) }
     };
     let best = names.into_iter().map(|name| (far(&name), name)).min()?;
-    (best.0 <= most).then(|| Text::data(&file_kit::names::shown(&best.1)))
+    (best.0 <= most).then_some(best.1)
 }
 
 /// How many letters are to be added, taken away or changed to make `a` of
@@ -324,15 +363,18 @@ mod tests {
     fn a_path_that_leads_nowhere_says_where_it_breaks_off_and_what_is_near() {
         let scratch = some();
         let ground = ground(&scratch);
-        let wrong = |typed: &str| said(&look(typed, &ground).unwrap_err());
-        assert_eq!(
-            wrong("~/documents/taxs/2026"),
-            "There is no “taxs” in Documents. Did you mean “Taxes 2025”?"
-        );
-        assert_eq!(
-            wrong("~/documents/txaes"),
-            "There is no “txaes” in Documents. Did you mean “Taxes 2025”?"
-        );
+        let astray = look("~/documents/taxs/2026", &ground).unwrap_err();
+        assert_eq!(said(&astray.why), "There is no “taxs” in Documents.");
+        let near = astray.near.expect("a folder with a name that is near");
+        assert_eq!(said(&near.question), "Did you mean Taxes 2025?");
+        assert_eq!(near.at, Where::Folder(scratch.path("documents/Taxes 2025")));
+        let swapped = look("~/documents/txaes", &ground).unwrap_err();
+        assert_eq!(swapped.near.map(|near| near.at), Some(near.at));
+        let wrong = |typed: &str| {
+            let astray = look(typed, &ground).unwrap_err();
+            assert_eq!(astray.near, None, "{typed}");
+            said(astray.said())
+        };
         assert_eq!(wrong("~/documents/zzz"), "There is no “zzz” in Documents");
         assert_eq!(wrong("smb://nas/media"), "The folders of nas are not attached here");
         assert_eq!(
@@ -345,7 +387,7 @@ mod tests {
     fn what_was_found_before_goes_as_more_is_typed() {
         let mut field = Field::opened("/a".into(), None);
         field.found = vec!["/apps/".into(), "/art/".into()];
-        field.wrong = Some(Text::verbatim("no"));
+        field.wrong = Some(Text::verbatim("no").into());
         field.typed("/ap".into());
         assert_eq!(field.found, ["/apps/"]);
         assert_eq!(field.wrong, None);

@@ -85,7 +85,7 @@ for it, the lowest turn first, and `.required()` keeps one always.
 options are a list's. How its columns are made says which view it is:
 
 - `GridColumns::Spread(width)` puts as many cells of that width in a row
-  as fit, with the room shared between them, as icons are.
+  as fit, with the room shared between and around them, as icons are.
 - `GridColumns::Fill(width)` makes the cells wider to fill the row, as
   tiles are.
 - `.flow(GridFlow::Down)` fills a column from the top before the next one
@@ -125,6 +125,9 @@ that a person works with files in:
 
 After a paste or an undo, select what arrived and call
 `cx.reveal(name, key)` with the first of it, so that the person sees it.
+When another view of the same items takes the list's place, call
+`cx.scroll_to_row(name, key)` with the first item that was in view, which
+`.on_visible` told, and the list goes on where it was.
 
 ## Troubleshooting
 

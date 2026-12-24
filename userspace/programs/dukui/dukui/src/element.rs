@@ -794,11 +794,27 @@ pub trait IntoElement<C>: Sized {
     /// person reads while they go on typing, such as why a field's text
     /// will not do. Keys and presses go where they would without it, so
     /// Escape does not close it either: it shows until `open` is false.
+    ///
+    /// It has no arrow, and one below its element begins where that does,
+    /// as a field's suggestions do. Tab goes from the element into it and
+    /// on to what is next in the window, and Escape in it dismisses it.
     #[track_caller]
     fn leaves_keyboard(self) -> Element<C> {
         self.into_element().modified(|m| {
             if let Some(popover) = &mut m.popover {
                 popover.grab = false;
+                popover.arrow = false;
+            }
+        })
+    }
+
+    /// Draws the edge of the popover before it in `color`, as
+    /// `Token::Warn` for one that says what is wrong.
+    #[track_caller]
+    fn popover_edge(self, color: crate::style::Token) -> Element<C> {
+        self.into_element().modified(|m| {
+            if let Some(popover) = &mut m.popover {
+                popover.edge = color;
             }
         })
     }

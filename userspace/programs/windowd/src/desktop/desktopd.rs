@@ -262,14 +262,14 @@ where
     /// The system's own launchers are `system`.
     pub fn set_system_launchers(&mut self, system: Vec<launchers::System>) {
         self.shell.desktopd.owners.launchers.set_system(system);
-        self.shell.desktopd.windows.owners_changed();
+        self.shell.desktopd.owners_changed();
     }
 
     /// The bundles' launchers are `bundles`, as bundled(8) lists them for
     /// the person.
     pub fn set_bundles(&mut self, bundles: Vec<launchers::Launcher>) {
         self.shell.desktopd.owners.launchers.set_bundles(bundles);
-        self.shell.desktopd.windows.owners_changed();
+        self.shell.desktopd.owners_changed();
         self.settle();
     }
 

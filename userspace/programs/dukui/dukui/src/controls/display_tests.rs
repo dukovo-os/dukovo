@@ -335,8 +335,11 @@ fn a_status_page_fills_its_room_and_centers_its_message_under_a_heading() {
         .command(Cmd::Pin(true));
     let mut window = shown_in(env(), &view.into_element(), 300.0, 200.0);
     assert_eq!(place(&window, &[]).size, Size::new(300.0, 200.0));
-    let content = place(&window, &[0]);
-    assert!((content.center().x - 150.0).abs() <= 1.0 && (content.center().y - 100.0).abs() <= 1.0);
+    let (words, icon) = (place(&window, &[0]), place(&window, &[1]));
+    let middle = (icon.top() + words.bottom()) / 2.0;
+    assert!((words.center().x - 150.0).abs() <= 1.0 && (middle - 100.0).abs() <= 1.0);
+    assert_eq!((icon.center().x, icon.size), (150.0, Size::new(38.0, 38.0)));
+    assert_eq!(words.top() - icon.bottom(), 8.0, "the icon is over the words");
     let found = nodes(&mut window);
     assert_eq!(found[0].node.role(), Some(Role::Group));
     let heading = found
@@ -345,10 +348,24 @@ fn a_status_page_fills_its_room_and_centers_its_message_under_a_heading() {
         .find(|node| node.node.role() == Some(Role::Heading));
     assert!(heading.is_some(), "a heading in the page");
     // The page's buttons are its own, side by side.
-    let (save, pin) = (place(&window, &[0, 3, 0]), place(&window, &[0, 3, 1]));
+    let (save, pin) = (place(&window, &[0, 2, 0]), place(&window, &[0, 2, 1]));
     assert!(save.right() < pin.left() && (save.top() - pin.top()).abs() < 0.5, "{save:?} {pin:?}");
-    assert_eq!(click(&mut window, &[0, 3, 0]), [Cmd::Save]);
-    assert_eq!(click(&mut window, &[0, 3, 1]), [Cmd::Pin(true)]);
+    assert_eq!(click(&mut window, &[0, 2, 0]), [Cmd::Save]);
+    assert_eq!(click(&mut window, &[0, 2, 1]), [Cmd::Pin(true)]);
+}
+
+#[test]
+fn a_status_page_leaves_its_icon_out_where_the_room_is_low() {
+    let view = || {
+        let page = status_page::<Cmd>("document-save", Text::verbatim("Nothing here yet"));
+        page.command(Cmd::Save).into_element()
+    };
+    for (height, has_icon) in [(200.0, true), (120.0, true), (90.0, false), (60.0, false)] {
+        let window = shown_in(env(), &view(), 300.0, height);
+        assert_eq!(window.node(&[1]).unwrap().laid.placed, has_icon, "in {height} px");
+        let words = place(&window, &[0]);
+        assert!(words.top() >= 0.0 && words.bottom() <= height, "{words:?} in {height} px");
+    }
 }
 
 // Key caps.

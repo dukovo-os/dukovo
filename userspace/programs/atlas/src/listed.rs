@@ -126,10 +126,16 @@ impl Listed {
         keys.iter().filter_map(|key| self.get(key).cloned()).collect()
     }
 
-    /// The last row that is on the screen.
+    /// The first row that is on the screen.
     #[must_use]
-    pub fn last_seen(&self) -> Option<&Name> {
-        self.seen.as_ref().and_then(Visible::last)
+    pub fn first_seen(&self) -> Option<&Name> {
+        self.seen.as_ref().and_then(Visible::first)
+    }
+
+    /// The first row that is chosen and on the screen.
+    #[must_use]
+    pub fn chosen_in_sight(&self) -> Option<&Name> {
+        self.seen.as_ref()?.keys().iter().find(|key| self.chosen.contains(key))
     }
 
     /// These rows are on the screen now.
@@ -163,12 +169,14 @@ impl Listed {
 
     /// Sorts the rows by `order` and shows the first of them, which are at
     /// `start`. The list stays there while the order is made and while what
-    /// it goes by is still read.
-    pub fn sort(&mut self, order: Order, start: Edge, cx: &mut Cx<Atlas>) {
-        if let Some(rows) = self.rows.as_mut().filter(|rows| rows.order() != order) {
-            rows.set_order(order, cx);
-            cx.scroll_to(self.id, start);
-        }
+    /// it goes by is still read. Returns whether they had another order.
+    pub fn sort(&mut self, order: Order, start: Edge, cx: &mut Cx<Atlas>) -> bool {
+        let Some(rows) = self.rows.as_mut().filter(|rows| rows.order() != order) else {
+            return false;
+        };
+        rows.set_order(order, cx);
+        cx.scroll_to(self.id, start);
+        true
     }
 
     /// Shows hidden files, or does not.

@@ -102,6 +102,15 @@ pub enum ShellEvent {
     /// A key that is the desktop's own was pressed, or one that chooses
     /// was let go.
     Key(ShellKey),
+    /// The window server asks for the icon of the app of a launcher, for
+    /// the title bars of its windows: [`ShellRequest::Icon`] answers, and
+    /// gives it again when the app has another.
+    IconWanted {
+        /// The launcher's ID.
+        app: String,
+        /// How many pixels it is to be wide and high, from 1 to 512.
+        side: u32,
+    },
     /// What became of the scene of a screen. One that is told
     /// [`SceneTold::Left`] or [`SceneTold::Closed`] is over.
     Scene(ScreenId, SceneTold),
@@ -278,6 +287,15 @@ pub enum ShellRequest {
         /// How long it takes to come, in milliseconds, at most 1000.
         fade_ms: u32,
     },
+    /// Gives the icon of an app at a size that the window server asked for
+    /// ([`ShellEvent::IconWanted`]), or says that the app has none.
+    Icon {
+        /// The ID of the app's launcher.
+        app: String,
+        /// Its pixels, `0xAARRGGBB` with the colors multiplied by the alpha,
+        /// as wide as they are high and with nothing between the rows.
+        picture: Option<Picture>,
+    },
 }
 
 impl ShellRequest {
@@ -345,12 +363,13 @@ pub(crate) fn check_place(place: &PanelPlace) -> Result<(), PlatformError> {
 }
 
 /// A picture in a memory file sealed against every change, with rows of
-/// 32-bit pixels, `0xXXRRGGBB`.
+/// 32-bit pixels, `0xXXRRGGBB` for one behind the windows.
 #[derive(Clone, Debug)]
 pub struct Picture {
     /// The file.
     pub file: Arc<OwnedFd>,
-    /// Its size, which is the screen's [`Screen::pixels`].
+    /// Its size, which is the screen's [`Screen::pixels`] for one behind the
+    /// windows.
     pub size: Size,
     /// The bytes from a row to the next.
     pub stride: u32,

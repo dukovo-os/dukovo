@@ -17,7 +17,8 @@ pub enum GridColumns {
     /// This many, sharing the width; at least one.
     Count(usize),
     /// As many of this width, in logical pixels, as fit, with what is left
-    /// of the width shared between them, as a file manager lays out icons.
+    /// of the width shared between them and at both ends, as a file manager
+    /// lays out icons.
     Spread(f64),
     /// As many as fit at this width or more, in logical pixels, sharing the
     /// width, as tiles are laid out.
@@ -49,13 +50,15 @@ const LEAST: f64 = 1.0;
 /// that rounding left a hair over.
 const SLACK: f64 = 1e-6;
 
-/// The cells side by side in a width: how many, how wide each is, and how
-/// far apart two of them start.
+/// The cells side by side in a width: how many, how wide each is, where the
+/// first starts and how far apart two of them start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in super::super) struct Across {
     pub(in super::super) count: usize,
     pub(in super::super) width: f64,
     pub(in super::super) step: f64,
+    /// The room before the first.
+    before: f64,
     /// The room between two of them, and from a row to the next.
     pub(in super::super) gap: f64,
 }
@@ -63,7 +66,7 @@ pub(in super::super) struct Across {
 impl Across {
     /// One cell, `width` wide.
     pub(in super::super) fn one(width: f64) -> Across {
-        Across { count: 1, width, step: width, gap: 0.0 }
+        Across { count: 1, width, step: width, before: 0.0, gap: 0.0 }
     }
 
     /// The cells `columns` asks for in `room`, at least `gap` apart.
@@ -72,7 +75,7 @@ impl Across {
         let shared = |count: usize| {
             let gaps = gap * (count - 1) as f64;
             let width = ((room - gaps) / count as f64).max(0.0);
-            Across { count, width, step: width + gap, gap }
+            Across { count, width, step: width + gap, before: 0.0, gap }
         };
         let fitting = |width: f64| (((room + gap + SLACK) / (width + gap)) as usize).max(1);
         match columns {
@@ -82,11 +85,9 @@ impl Across {
                 let width = width.max(LEAST);
                 let count = fitting(width);
                 let width = width.min(room);
-                let step = match count {
-                    1 => width + gap,
-                    _ => (room - width) / (count - 1) as f64,
-                };
-                Across { count, width, step, gap }
+                let taken = width * count as f64 + gap * (count - 1) as f64;
+                let more = (room - taken).max(0.0) / (count + 1) as f64;
+                Across { count, width, step: width + gap + more, before: more, gap }
             }
         }
     }
@@ -96,27 +97,27 @@ impl Across {
     pub(in super::super) fn stacked(height: f64, gap: f64, room: f64) -> Across {
         let step = (height + gap).max(LEAST);
         let count = (((room.max(0.0) + gap + SLACK) / step) as usize).max(1);
-        Across { count, width: height, step, gap }
+        Across { count, width: height, step, before: 0.0, gap }
     }
 
-    /// Where the cell `cell` starts, from the first one's start.
+    /// Where the cell `cell` starts, from the start of the row.
     pub(in super::super) fn start(&self, cell: usize) -> f64 {
-        self.step * cell as f64
+        self.before + self.step * cell as f64
     }
 
-    /// The cell at `x` from the first one's start; none in the room between
-    /// two cells or past the last.
+    /// The cell at `x` from the start of the row; none in the room around the
+    /// cells.
     pub(in super::super) fn at(&self, x: f64) -> Option<usize> {
         let cell = self.nearest(x);
         (self.start(cell)..self.start(cell) + self.width).contains(&x).then_some(cell)
     }
 
-    /// The cell at `x`, or the one before it where none is.
+    /// The cell at `x`, or the one before it where none is, or else the first.
     pub(in super::super) fn nearest(&self, x: f64) -> usize {
         if self.step <= 0.0 {
             return 0;
         }
-        ((x.max(0.0) / self.step) as usize).min(self.count - 1)
+        (((x - self.before).max(0.0) / self.step) as usize).min(self.count - 1)
     }
 
     /// The cells that the span from `from` to `to` touches.
@@ -139,17 +140,22 @@ mod tests {
     #[test]
     fn a_count_shares_the_width_between_its_cells() {
         let across = Across::of(GridColumns::Count(4), 0.0, 400.0);
-        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0, gap: 0.0 });
+        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0, before: 0.0, gap: 0.0 });
         let gapped = Across::of(GridColumns::Count(2), 10.0, 210.0);
         assert_eq!((gapped.width, gapped.start(1)), (100.0, 110.0));
         assert_eq!(Across::of(GridColumns::Count(0), 0.0, 90.0).count, 1);
     }
 
     #[test]
-    fn as_many_cells_of_a_width_as_fit_reach_from_edge_to_edge() {
+    fn as_many_cells_of_a_width_as_fit_share_what_is_left_around_them() {
         let across = Across::of(GridColumns::Spread(100.0), 5.0, 350.0);
         assert_eq!((across.count, across.width), (3, 100.0));
-        assert_eq!(across.start(2) + across.width, 350.0, "the last ends where the room does");
+        assert_eq!([0, 1, 2].map(|cell| across.start(cell)), [10.0, 125.0, 240.0]);
+        assert_eq!([9.0, 10.0, 115.0, 340.0].map(|x| across.at(x)), [None, Some(0), None, None]);
+        assert_eq!([0.0, 115.0, 350.0].map(|x| across.nearest(x)), [0, 0, 2]);
+        assert_eq!((across.touched(0.0, 10.0), across.touched(0.0, 126.0)), (0..0, 0..2));
+        let full = Across::of(GridColumns::Spread(100.0), 5.0, 310.0);
+        assert_eq!((full.start(0), full.start(2)), (0.0, 210.0));
         assert_eq!(Across::of(GridColumns::Spread(100.0), 5.0, 310.0).count, 3, "just fits");
         assert_eq!(Across::of(GridColumns::Spread(100.0), 5.0, 309.0).count, 2);
     }

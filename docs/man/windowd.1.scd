@@ -1015,6 +1015,16 @@ to something else, ends the switch with nothing chosen. When desktopd ends
 or does not answer within a second, windowd's own list goes on at the same
 choice. A desktop without desktopd shows that list at the first press.
 
+*The apps' icons.* windowd reads no picture files. When an app's first
+window is about to show, it asks desktopd for the app's icon, drawn for the
+scale of the window's screen, and again for each other scale a window of the
+app comes to (ADR 1260). The title bar and the tile after a snap show it.
+No window waits for it: a plain window's icon shows until it is there, and
+stays where the app has none and on a desktop without desktopd. The icons
+are kept until the app's last window closes, also when desktopd ends; the
+next one is asked for them all. An elevated program's window has the shield
+(*LOOKS*), and a program that no launcher started a plain window's icon.
+
 *The panels.* The taskbar, the Super menu and the desktop's other panels
 are surfaces of desktopd's (ADR 1202). From the front, a screen shows windowd's own cards,
 prompts and notifications; the panels of the layer *top*; a window that

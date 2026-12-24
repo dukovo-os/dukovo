@@ -245,7 +245,7 @@ impl<C: Component> Window<C> {
     }
 
     /// The size the window starts at, in logical pixels, within its other
-    /// options' limits and the screen.
+    /// options' limits and the room beside the taskbar.
     ///
     /// # Panics
     ///

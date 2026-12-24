@@ -398,25 +398,40 @@ impl ListWidget {
         self.texts.clone_from(&filled.texts);
     }
 
-    /// Leaves no row the keyboard's where the app has selected others since
-    /// the selection started at `started`, so that the arrows start from
-    /// them. What the person selects starts at the keyboard's row, and a
+    /// Makes the row where the selection starts the keyboard's while none
+    /// is, or where the app has selected others since it started at
+    /// `started`: the ring and the reader show it, and the keys act on it.
+    /// What the person selects starts at the keyboard's row, and a
     /// selection that starts elsewhere because its first item went is not
     /// the app's.
     fn follow_selection(&mut self, started: Option<&ElementKey>) {
-        let (Some(Entry::Item(row)), Some(snapshot)) = (self.cursor, &self.snapshot) else {
-            return;
+        let Some(snapshot) = &self.snapshot else { return };
+        let the_app_s = |row| {
+            let start = self.source.selection_start();
+            let item = self.item_at(row);
+            start.is_some()
+                && start.as_ref() != started
+                && start.as_ref() != Some(&self.source.item_key(snapshot, item))
+                && !self.source.item_selected(snapshot, item)
+                && started.is_none_or(|key| self.source.item_position(snapshot, key).is_some())
         };
-        let start = self.source.selection_start();
-        let item = self.item_at(row);
-        if start.is_some()
-            && start.as_ref() != started
-            && start.as_ref() != Some(&self.source.item_key(snapshot, item))
-            && !self.source.item_selected(snapshot, item)
-            && started.is_none_or(|key| self.source.item_position(snapshot, key).is_some())
-        {
-            self.cursor = None;
+        let follows = match self.cursor {
+            None => true,
+            Some(Entry::Item(row)) => the_app_s(row),
+            Some(Entry::Header(_)) => false,
+        };
+        if follows && let Some(item) = self.selection_starts_at() {
+            self.put_cursor(item);
         }
+    }
+
+    /// The item that the selection starts at: its anchor, or else the first
+    /// of it, as after the app restored or set it.
+    fn selection_starts_at(&self) -> Option<usize> {
+        let snapshot = self.snapshot.as_ref()?;
+        self.source
+            .anchor(snapshot)
+            .or_else(|| self.source.selected_indices(snapshot).first().copied())
     }
 
     /// Whether the list goes on showing its first rows, whatever they are:
@@ -806,6 +821,16 @@ impl ListWidget {
         self.scroll_to_area(top - before, before + height - self.sideways.after + self.inset)
     }
 
+    /// Scrolls so `entry` is the first that shows, or as near to that as the
+    /// list's end allows.
+    pub(super) fn put_at_top(&mut self, entry: Entry) {
+        let Some(at) = self.entries.index_of(entry) else { return };
+        let before = self.pinned_height(entry).max(self.inset);
+        let wanted = self.entries.top(at) - before;
+        self.coasting.rested();
+        self.move_to(wanted.clamp(0.0, self.limit));
+    }
+
     /// Has the next layout move the list to `edge`, as `cx.scroll_to` asks.
     /// Returns whether the list scrolls along it.
     pub(crate) fn scroll_to(&mut self, edge: Edge) -> bool {
@@ -997,11 +1022,15 @@ impl ListWidget {
         self.viewport
     }
 
-    /// Lays out what shows while there are no items.
+    /// Lays out what shows while there are no items, in the room the items
+    /// would have: a drop and a press go there too.
     fn layout_empty(&mut self, cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
-        let size = room.fit(Size::new(width, room.min.height));
-        if cx.len() > 0 {
-            let shown = cx.measure(0, Constraints::loose(size));
+        let within = Constraints::loose(Size::new(width, room.max.height));
+        let shown = (cx.len() > 0).then(|| cx.measure(0, within));
+        let wants = shown.map_or(0.0, |shown| shown.height);
+        let height = if room.max.height.is_finite() { room.max.height } else { wants };
+        let size = room.fit(Size::new(width, height));
+        if let Some(shown) = shown {
             let origin = Point::new((size.width - shown.width) / 2.0, 0.0);
             cx.place(0, origin, shown);
         }

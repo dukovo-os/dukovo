@@ -138,7 +138,7 @@ pub(crate) struct Runtime {
     /// The `cx.reveal` calls that named a list, by the root of the window
     /// they are for, with the list's name and the row's key, which its
     /// host takes after the views show.
-    reveal_asks: Vec<(InstanceId, InstanceId, ElementKey, ElementKey)>,
+    reveal_asks: Vec<(InstanceId, InstanceId, ElementKey, (ElementKey, bool))>,
     /// The `cx.edit_row` calls, by the root of the window they are for,
     /// with the list's name and the row's key, which its host takes after
     /// the views show.
@@ -1375,18 +1375,19 @@ impl Runtime {
         self.emoji.save(&mut self.store);
     }
 
-    /// The lists `cx.reveal` named in the window whose root is `root`,
-    /// each with the key of the row to scroll to, the last ask last: each
-    /// by the component whose view names it.
+    /// The lists that `cx.reveal` and `cx.scroll_to_row` named in the window
+    /// whose root is `root`, each with the key of the row to scroll to and
+    /// whether it goes to the top, the last ask last: each by the component
+    /// whose view names it.
     pub(crate) fn take_reveal_asks(
         &mut self,
         root: InstanceId,
-    ) -> Vec<(InstanceId, ElementKey, ElementKey)> {
+    ) -> Vec<(InstanceId, ElementKey, (ElementKey, bool))> {
         let (asked, kept) = std::mem::take(&mut self.reveal_asks)
             .into_iter()
             .partition(|(window, ..)| *window == root);
         self.reveal_asks = kept;
-        asked.into_iter().map(|(_, instance, list, key)| (instance, list, key)).collect()
+        asked.into_iter().map(|(_, instance, list, row)| (instance, list, row)).collect()
     }
 
     /// The lists `cx.edit_row` named in the window whose root is `root`,
@@ -3527,8 +3528,8 @@ impl Runtime {
             if found.names.contains(name) || found.defers {
                 match call {
                     UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
-                    UiCall::Reveal { list, key } => {
-                        self.reveal_asks.push((found.window, instance, list, key));
+                    UiCall::Reveal { list, key, to_top } => {
+                        self.reveal_asks.push((found.window, instance, list, (key, to_top)));
                     }
                     UiCall::ScrollTo { name, edge } => {
                         self.scroll_asks.push((found.window, instance, name, edge));
@@ -3550,7 +3551,10 @@ impl Runtime {
             }
             let what = match &call {
                 UiCall::Focus(name) => format!("focus({name:?})"),
-                UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
+                UiCall::Reveal { list, key, to_top: false } => format!("reveal({list:?}, {key:?})"),
+                UiCall::Reveal { list, key, to_top: true } => {
+                    format!("scroll_to_row({list:?}, {key:?})")
+                }
                 UiCall::ScrollTo { name, edge: Some(edge) } => {
                     format!("scroll_to({name:?}, {edge:?})")
                 }

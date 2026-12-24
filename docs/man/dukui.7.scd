@@ -375,8 +375,10 @@ while it is dragged, and the screen reader gets a menu that counts the
 marks by kind.
 
 An app moves a list or a scroll to a row or an edge with
-*cx.reveal*(name, key) and *cx.scroll_to*(name, edge). Revealing a row
-in a folded section opens the section first.
+*cx.reveal*(name, key) and *cx.scroll_to*(name, edge), and
+*cx.scroll_to_row*(name, key) has the row first in view, for a list that
+is to look as the person left it. A row in a folded section opens the
+section first.
 
 # MENUS, DIALOGS AND POPUPS
 

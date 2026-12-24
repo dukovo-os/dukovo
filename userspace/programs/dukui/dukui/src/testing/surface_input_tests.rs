@@ -14,7 +14,9 @@ use std::time::Duration;
 use dukui_platform::Role as Shell;
 
 use crate::access::Role;
-use crate::testing::TestApp;
+use crate::style::Token;
+use crate::testing::{TestApp, Variants};
+use crate::widget::Direction;
 use crate::{
     Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Text, button, col,
     search_field, text, text_field,
@@ -137,7 +139,11 @@ impl Component for Window {
 
 /// A window with a field that a popover says something about, which leaves
 /// the keyboard with the field, and a button.
-struct Noted(String);
+#[derive(Default)]
+struct Noted {
+    find: String,
+    is_wrong: bool,
+}
 
 impl Component for Noted {
     type Command = Act;
@@ -145,19 +151,25 @@ impl Component for Noted {
     fn view(&self) -> Element<Act> {
         col![
             button(Act::Save),
-            text_field(&self.0, Act::Find)
+            text_field(&self.find, Act::Find)
                 .on_cancel(Act::Clear)
-                .popover(!self.0.is_empty(), Act::Open, || {
-                    text(Text::verbatim("No such file")).into_element()
+                .popover(self.is_wrong, Act::Open, || {
+                    col![text(Text::verbatim("No such file")), button(Act::Write)]
                 })
-                .leaves_keyboard(),
+                .leaves_keyboard()
+                .popover_edge(Token::Warn),
         ]
         .into_element()
     }
 
     fn run(&mut self, command: Act, _cx: &mut Cx<Noted>) {
-        if let Act::Find(find) = &command {
-            self.0.clone_from(find);
+        match &command {
+            Act::Find(find) => {
+                self.find.clone_from(find);
+                self.is_wrong = !find.is_empty();
+            }
+            Act::Open(open) => self.is_wrong = *open,
+            _ => {}
         }
         RAN.with_borrow_mut(|ran| ran.push(command));
     }
@@ -219,7 +231,7 @@ fn escape_takes_back_the_composition_in_a_popover_s_field_and_the_next_closes_th
 #[test]
 fn a_popover_that_leaves_the_keyboard_alone_takes_no_key_and_no_press() {
     RAN.with_borrow_mut(Vec::clear);
-    let mut app = TestApp::showing(Noted(String::new()));
+    let mut app = TestApp::showing(Noted::default());
     app.resize(260, 200);
     app.click(Role::TextField, "Find");
     app.type_text("a");
@@ -232,6 +244,63 @@ fn a_popover_that_leaves_the_keyboard_alone_takes_no_key_and_no_press() {
     app.click(Role::Button, "Save");
     assert_eq!(ran(), [Act::Save], "one press is enough");
     assert_eq!(app.surfaces().len(), 1, "it shows while what it is about does");
+}
+
+/// The window of [`Noted`] with "a" in the field, which the popover is
+/// about.
+fn noted() -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Noted::default());
+    app.resize(260, 200);
+    app.click(Role::TextField, "Find");
+    app.type_text("a");
+    app
+}
+
+#[test]
+fn tab_goes_through_a_popover_that_leaves_the_keyboard_alone() {
+    let mut app = noted();
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Write"), "after what it is about");
+    app.press("Return");
+    assert_eq!(ran(), [Act::Write]);
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Save"), "and on round the window");
+    app.press("Shift+Tab");
+    app.press("Shift+Tab");
+    app.type_text("b");
+    assert_eq!(app.find(Role::TextField, "Find").value(), "ab");
+}
+
+#[test]
+fn escape_in_a_popover_that_leaves_the_keyboard_alone_dismisses_it() {
+    let mut app = noted();
+    app.press("Tab");
+    app.press("Escape");
+    assert_eq!(ran(), [Act::Open(false)]);
+    assert!(app.surfaces().is_empty());
+    app.type_text("b");
+    assert_eq!(app.focused().unwrap().value(), "ab", "the keyboard is in the field again");
+}
+
+#[test]
+fn a_popover_that_leaves_the_keyboard_alone_begins_where_its_element_does() {
+    let mut app = noted();
+    let field = place_of(&mut app, Role::TextField, "Find");
+    let place = |app: &mut TestApp| app.surfaces()[0].1.expect("placed");
+    let note = place(&mut app);
+    assert_eq!(note.x, field[0] + 6);
+    assert!(note.y >= field[1] + field[3], "below the field");
+    app.set_direction(Direction::RightToLeft);
+    let field = place_of(&mut app, Role::TextField, "Find");
+    let note = place(&mut app);
+    let right = note.x + i32::try_from(note.width).unwrap();
+    assert_eq!(right, field[0] + field[2] - 6);
+}
+
+#[test]
+fn golden_images_of_a_popover_that_warns() {
+    noted().snapshot_in("popover-warns", Variants::ALL);
 }
 
 #[test]

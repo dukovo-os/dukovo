@@ -52,6 +52,7 @@ pub mod belongs;
 pub mod cleared;
 pub mod keys;
 pub mod launch;
+mod pixels;
 pub mod scenes;
 pub mod serials;
 pub mod started;
@@ -149,8 +150,10 @@ pub struct Desktopd {
     area: area::Area,
     /// The apps it asked to have started.
     pub launches: launch::Launches,
-    /// What windows are told apart by.
+    /// What windows are told apart by, and whether it changed since the
+    /// title bars were looked over for it.
     pub owners: belongs::Owners,
+    owners_new: bool,
     /// Its views, which have windows elsewhere than in their places.
     scenes: scenes::Made,
 }
@@ -186,6 +189,7 @@ impl Desktopd {
             area: area::Area::default(),
             launches: launch::Launches::default(),
             owners: belongs::Owners::default(),
+            owners_new: false,
             scenes: scenes::Made::default(),
         }
     }
@@ -195,6 +199,12 @@ impl Desktopd {
         if let Some(object) = &self.object {
             send(&self.display, object, opcode, args);
         }
+    }
+
+    /// The windows may belong to others than before.
+    pub fn owners_changed(&mut self) {
+        self.windows.owners_changed();
+        self.owners_new = true;
     }
 
     /// Whether desktopd is there: it has bound its manager.

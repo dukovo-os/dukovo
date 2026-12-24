@@ -47,16 +47,33 @@ pub struct PaneId(pub u64);
 pub struct Left {
     /// What was chosen.
     pub chosen: Vec<Name>,
-    /// The last row that was on the screen: with it in sight again, the
-    /// others are where they were.
-    pub last: Option<Name>,
+    /// Which row is to be in sight; none is where the list stays as it is.
+    pub sight: Option<Sight>,
+}
+
+/// A row that is to be in sight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sight {
+    /// At the top, as the first that was on the screen: the others are where
+    /// they were.
+    AtTop(Name),
+    /// Wherever it takes the least to bring it there.
+    Anywhere(Name),
+}
+
+impl Sight {
+    fn key(&self) -> &Name {
+        match self {
+            Sight::AtTop(key) | Sight::Anywhere(key) => key,
+        }
+    }
 }
 
 impl Left {
     /// As if `name` were chosen and in sight.
     #[must_use]
     pub fn on(name: Name) -> Left {
-        Left { chosen: vec![Arc::clone(&name)], last: Some(name) }
+        Left { chosen: vec![Arc::clone(&name)], sight: Some(Sight::Anywhere(name)) }
     }
 }
 
@@ -286,7 +303,7 @@ impl Pane {
         // rows were there.
         self.coming.clone().unwrap_or_else(|| Left {
             chosen: self.chosen().keys().to_vec(),
-            last: self.own.last_seen().cloned(),
+            sight: self.own.first_seen().cloned().map(Sight::AtTop),
         })
     }
 
@@ -295,10 +312,14 @@ impl Pane {
         if self.history.go(to, self.left()) {
             self.arrive(coming, with, cx);
         } else {
-            // It is there already.
+            // It is there already, and stays as it is where nothing more is
+            // said of it.
             self.field = None;
-            self.coming = Some(coming);
-            self.come(cx);
+            if coming != Left::default() {
+                self.coming = Some(coming);
+                self.come(cx);
+            }
+            cx.focus(self.list());
         }
     }
 
@@ -351,16 +372,24 @@ impl Pane {
     /// there, or it is clear that they are not.
     fn come(&mut self, cx: &mut Cx<Atlas>) {
         let (Some(rows), Some(coming)) = (self.own.rows(), &self.coming) else { return };
-        let mut wanted = coming.chosen.iter().chain(&coming.last);
+        let mut wanted = coming.chosen.iter().chain(coming.sight.as_ref().map(Sight::key));
         if *rows.phase() == Phase::Reading && !wanted.all(|key| rows.get(key).is_some()) {
             return;
         }
-        let Left { mut chosen, last } = self.coming.take().unwrap_or_default();
-        let last = last.filter(|key| rows.get(key).is_some());
+        let Left { mut chosen, sight } = self.coming.take().unwrap_or_default();
+        let sight = sight.filter(|row| rows.get(row.key()).is_some());
         chosen.retain(|key| rows.get(key).is_some());
         self.own.chosen.select_keys(chosen);
-        if let Some(last) = last {
-            cx.reveal(self.list(), last);
+        if let Some(row) = sight {
+            self.bring(row, cx);
+        }
+    }
+
+    /// Brings `row` in sight.
+    fn bring(&self, row: Sight, cx: &mut Cx<Atlas>) {
+        match row {
+            Sight::AtTop(key) => cx.scroll_to_row(self.list(), key),
+            Sight::Anywhere(key) => cx.reveal(self.list(), key),
         }
     }
 
@@ -408,11 +437,13 @@ impl Pane {
         self.visit = Visit::Own;
         self.view = view;
         let across = self.view.look == Look::List;
-        self.own.sort(self.view.order, if across { Edge::Start } else { Edge::Top }, cx);
-        // The same rows stay in sight, in a list of another kind.
-        let last = self.own.last_seen();
-        if let Some(key) = self.chosen().first().or(last).filter(|_| looks_other) {
-            cx.reveal(self.list(), Arc::clone(key));
+        let start = if across { Edge::Start } else { Edge::Top };
+        let is_another_order = self.own.sort(self.view.order, start, cx);
+        if looks_other && !is_another_order {
+            // The same rows stay in sight, in a list of another kind.
+            let chosen = self.own.chosen_in_sight().cloned().map(Sight::Anywhere);
+            let row = chosen.or_else(|| self.own.first_seen().cloned().map(Sight::AtTop));
+            row.into_iter().for_each(|row| self.bring(row, cx));
         }
     }
 

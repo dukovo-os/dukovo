@@ -32,6 +32,7 @@
 //! in, and out again, over [`FADE_NS`]. [`Lit`] is how far each button
 //! has come, and windowd steps it with the screen's frames.
 
+use crate::app_icon::AppIcon;
 use crate::backdrop::Beneath;
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
@@ -98,6 +99,9 @@ pub struct Look<'a> {
     pub acting: Option<Who<'a>>,
     /// Whether the window is the one the person works in.
     pub active: bool,
+    /// The icon of the window's app, as large as the theme's icons are, if
+    /// it has one: an elevated program's window has a shield in its place.
+    pub icon: Option<&'a AppIcon>,
     /// Whether the window is an elevated program's.
     pub elevated: bool,
     /// Whether the window has changes not saved: its close button has a
@@ -759,10 +763,10 @@ fn furnish(
     around_content(canvas, theme, layout, look);
 
     let icon_at = (layout.icon.x, layout.icon.y);
-    if look.elevated {
-        shield(canvas, theme, icon_at, look.active);
-    } else {
-        icon(canvas, theme, icon_at);
+    match look.icon {
+        _ if look.elevated => shield(canvas, theme, icon_at, look.active),
+        Some(own) => own.draw(canvas, icon_at),
+        None => icon(canvas, theme, icon_at),
     }
     if layout.bar == Bar::Full {
         let room = if look.elevated {
@@ -975,6 +979,39 @@ pub(crate) mod tests {
         assert_eq!(title_part(&Theme::basic(), &shared), None);
     }
 
+    #[test]
+    fn an_app_s_icon_is_drawn_whole_in_its_place_at_every_scale_and_changes_nothing_else() {
+        for (zoom, shape) in [(1.0, Shape::Normal), (1.5, Shape::Maximized), (2.0, Shape::Normal)] {
+            let theme = Theme::basic().zoomed(Zoom::of(zoom).unwrap());
+            let layout = Layout::of(&theme, (320, 90), shape, Bar::Full, None);
+            let bounds = layout.bounds();
+            let side = theme.icon_side;
+            // No two pixels beside each other are alike.
+            let pixel = |at: i32| [(at % 251) as u8, (at % 241) as u8, (at / side) as u8, 255];
+            let own = AppIcon::new(side, (0..side * side).flat_map(pixel).collect()).unwrap();
+            let of = |icon, elevated| {
+                let mut pixels = vec![0; Canvas::bytes_of(&bounds)];
+                let look = Look { icon, elevated, ..PLAIN };
+                let canvas = &mut Canvas::over(bounds, &mut pixels);
+                frame(&theme, &Fixed::new(), &layout, &look, canvas);
+                pixels
+            };
+            let (general, shown) = (of(None, false), of(Some(&own), false));
+            for y in bounds.y..bounds.bottom() {
+                for x in bounds.x..bounds.right() {
+                    let own = layout.icon.contains(x, y).then(|| {
+                        let [blue, green, red, cover] =
+                            pixel((y - layout.icon.y) * side + x - layout.icon.x);
+                        [red, green, blue, cover]
+                    });
+                    let wanted = own.unwrap_or_else(|| at(&general, bounds, x, y));
+                    assert_eq!(at(&shown, bounds, x, y), wanted, "{x} {y} at {zoom}");
+                }
+            }
+            assert!(of(Some(&own), true) == of(None, true), "an administrator's has the shield");
+        }
+    }
+
     fn rgb(value: u32) -> [u8; 4] {
         [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
     }
@@ -983,6 +1020,7 @@ pub(crate) mod tests {
         title: "Terminal",
         acting: None,
         active: true,
+        icon: None,
         elevated: false,
         edited: false,
         lit: Lit::NONE,

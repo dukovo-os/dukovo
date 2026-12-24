@@ -99,12 +99,8 @@ impl ListWidget {
         if held.logo {
             return None;
         }
-        if self.cursor.is_none() {
-            // The arrows start from what is chosen, or else at the first.
-            self.cursor = self.selection_start();
-            if self.cursor.is_none() && along_text && !held.alt {
-                return Some(self.step(cx, Step::First, held));
-            }
+        if self.cursor.is_none() && along_text && !held.alt {
+            return Some(self.step(cx, Step::First, held));
         }
         let Some(Entry::Item(row)) = self.keyboard_entry() else { return None };
         let item = self.item_at(row);
