@@ -53,7 +53,7 @@ const MARK: [u8; 3] = [0xff, 0xd1, 0x66];
 
 /// One thing the reader was told, with an update read from its file.
 #[derive(Debug, PartialEq)]
-enum Told {
+pub(super) enum Told {
     /// A window's number, its title and its program's name, and whose
     /// it is.
     Window(u32, String, String, Whose),
@@ -145,7 +145,7 @@ fn written(update: &Update) -> String {
 impl World {
     /// Starts the screen reader, which binds its object, and waits for
     /// the desktop to have told it everything.
-    fn reads(&mut self) -> Program {
+    pub(super) fn reads(&mut self) -> Program {
         let reader = self.reader();
         self.ask(&reader, |client| client.read_desktop().unwrap());
         self.settle();
@@ -154,7 +154,7 @@ impl World {
 
     /// What the reader was told since this was last asked, once the
     /// desktop has done what follows from everything it was told.
-    fn reader_told(&mut self, reader: &Program) -> Vec<Told> {
+    pub(super) fn reader_told(&mut self, reader: &Program) -> Vec<Told> {
         self.settle();
         let told = self.ask(reader, |client| client.reader_told().unwrap());
         let mut pieces = HashMap::new();
@@ -174,7 +174,7 @@ impl World {
 
     /// Has the reader ask the desktop with `ask`, and waits until the
     /// desktop has done it.
-    fn reader_asks(
+    pub(super) fn reader_asks(
         &mut self,
         reader: &Program,
         ask: impl FnOnce(&Reader) -> Result<(), NotSent> + Send + 'static,

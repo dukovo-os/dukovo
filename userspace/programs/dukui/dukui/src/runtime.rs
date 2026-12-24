@@ -68,6 +68,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
+use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Shortcuts;
 use crate::holders::Holders;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
@@ -220,6 +221,8 @@ pub(crate) struct Runtime {
     /// What the desktop asks of the window server, and whether it is for
     /// the person.
     shell_asks: Vec<(ShellRequest, bool)>,
+    /// What the app asks about the windows of other programs.
+    window_asks: Vec<WindowAsk>,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -707,6 +710,7 @@ impl Runtime {
             permissions: Permissions::new(Box::new(NoService)),
             links: Vec::new(),
             shell_asks: Vec::new(),
+            window_asks: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -1458,6 +1462,27 @@ impl Runtime {
     /// whether each is for the person.
     pub(crate) fn shell_asked(&mut self) -> Vec<(ShellRequest, bool)> {
         std::mem::take(&mut self.shell_asks)
+    }
+
+    /// Keeps what a `run` in `chain` asked about the windows of other
+    /// programs. The person alone has one shown.
+    fn take_window_asks(&mut self, chain: &Chain, asks: Vec<WindowAsk>) {
+        let by_person = chain.origin().is_person();
+        self.window_asks.extend(asks.into_iter().filter(|ask| {
+            let refused = !by_person && matches!(ask, WindowAsk::Show(_));
+            if refused {
+                log::info(format_args!(
+                    "{} shows no window of another program: the person did not ask for it",
+                    chain.first()
+                ));
+            }
+            !refused
+        }));
+    }
+
+    /// What the app asks about the windows of other programs, in order.
+    pub(crate) fn windows_asked(&mut self) -> Vec<WindowAsk> {
+        std::mem::take(&mut self.window_asks)
     }
 
     /// Shows `text` at the foot of the window whose root is `root`, as
@@ -2558,6 +2583,7 @@ impl Runtime {
             shortcuts: proposals,
             links,
             shell_asks,
+            window_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -2572,6 +2598,7 @@ impl Runtime {
         self.clipboard.serve(calls, self.now);
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
+        self.take_window_asks(&chain, window_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -3039,6 +3066,7 @@ impl Runtime {
             feedback,
             links,
             shell_asks,
+            window_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3052,6 +3080,7 @@ impl Runtime {
         self.rng = rng;
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
+        self.take_window_asks(&chain, window_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);

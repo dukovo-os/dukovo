@@ -53,7 +53,7 @@ pub mod cleared;
 pub mod keys;
 pub mod launch;
 pub mod scenes;
-mod serials;
+pub mod serials;
 pub mod started;
 pub mod surfaces;
 pub mod wallpaper;
