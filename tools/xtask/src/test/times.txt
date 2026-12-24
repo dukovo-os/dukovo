@@ -399,3 +399,4 @@ virtio-ports 40
 volumes 24
 watchdog 100
 watchdog-tco 96
+desktop-tour-4 700
