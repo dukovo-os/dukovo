@@ -3,6 +3,11 @@
 
 //! The wallpaper: the picture behind the windows, how it fits, what each
 //! screen has of its own, and the slide show (desktop.json(5)).
+//!
+//! The slide show puts its pictures over the chosen one, so a choice that is
+//! none of them ends it: otherwise the choice would not stay.
+
+use std::path::{Path, PathBuf};
 
 use dukui::Attributes;
 use dukui::prelude::*;
@@ -16,6 +21,8 @@ use crate::key::Key::{self, Desktop};
 use crate::look::{Ground, Sample};
 use crate::rows::{Row, choice, heading, own, ticks};
 use crate::store::{Store, StoreCommand};
+
+mod pictures;
 
 const PICTURE: Key = Desktop("wallpaper.picture");
 const SPAN: Key = Desktop("wallpaper.span");
@@ -53,13 +60,31 @@ fn rows() -> Vec<Row> {
                 ("tile", t!("fit-tile")),
             ],
         ),
-        ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))]),
+        ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))]).dimmed(one_sided),
         own("screens", [SPAN, SCREENS], Screens::new).words(t!("screens-words")),
         heading(t!("slide-show")),
         own("slides", [MINUTES, FOLDER], SlideShow::new)
             .words(t!("slide-show"))
             .words(t!("slide-words")),
     ]
+}
+
+/// Why the theme changes nothing of the wallpaper, if it does not: no
+/// picture that can show has a light side.
+fn one_sided(store: &Store) -> Option<Text> {
+    let wallpaper = &store.desktop().wallpaper;
+    let system = &store.computer().wallpapers;
+    let sides = |picture: &Picture| pictures::has_two_sides(system, picture);
+    // The system's slide show has Twilight in it.
+    let shows_all = match (wallpaper.slide_minutes, &wallpaper.slide_folder) {
+        (0, _) => sides(&wallpaper.picture),
+        (_, folder) => folder.is_none(),
+    };
+    let own = wallpaper.screens.values().any(|screen| {
+        let desktops = screen.desktops.values().filter(|_| !wallpaper.span);
+        screen.picture.iter().filter(|_| !wallpaper.span).chain(desktops).any(sides)
+    });
+    (!shows_all && !own).then(|| t!("match-theme-none"))
 }
 
 /// The colors offered besides a field for any other.
@@ -83,8 +108,63 @@ fn color_of(words: &str) -> Option<u32> {
     hex.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
 }
 
+fn put(value: Value) -> Edit {
+    Edit::new(move |_| value.clone())
+}
+
 fn set(key: Key, value: Value) -> StoreCommand {
-    StoreCommand::Edit(key, Edit::new(move |_| value.clone()))
+    StoreCommand::Edit(key, put(value))
+}
+
+/// The path of the chosen `file` as the settings write it, if its name is
+/// text.
+fn path_of(file: &FileRef) -> Option<String> {
+    FileRef::at("/").path_of(file).map(|path| format!("/{path}"))
+}
+
+/// Asks for a picture, and gives what was chosen to `then`.
+fn ask_for_picture<P: Component>(
+    cx: &mut Cx<P>,
+    then: impl FnOnce(Option<FileRef>) -> P::Command + 'static,
+) {
+    let request = FileRequest::open().title(t!("choose-picture-title")).kinds([FileKind::Image]);
+    cx.choose_file(request, then);
+}
+
+/// What a person calls a color: its name in the list, or its digits.
+fn color_name(color: u32) -> Text {
+    let its = colors().into_iter().find(|(its, _)| *its == color);
+    its.map_or_else(|| Text::data(&Picture::Color(color).word()), |(_, name)| name)
+}
+
+/// The colors to choose one of, of which `now` is chosen, and a field for
+/// any other, which holds `typed`.
+fn color_row<C, G>(
+    now: u32,
+    typed: &str,
+    label: Text,
+    make: impl Fn(u32) -> G + 'static,
+    typing: impl Fn(String) -> G + 'static,
+    entered: G,
+) -> Element<C>
+where
+    C: Uses<G>,
+    G: Commands + SetsValue<u32> + SetsValue<String> + Clone,
+{
+    let colors = colors();
+    let swatches = dukui::choice(now, make)
+        .of(colors.iter().map(|(color, _)| *color))
+        .label(|color: &u32| color_name(*color))
+        .drawn(|color| {
+            let face = dukui::style::Color::hex(&format!("#{color:06x}"));
+            Sample::Swatch(face).drawn(color_name(*color), *color == now)
+        })
+        .accessible_name(label);
+    let field = text_field(typed, typing)
+        .placeholder(t!("color-placeholder"))
+        .on_submit(entered)
+        .width(Length::Fixed(100.0));
+    row![swatches, field].spacing(12.0).align(Align::Center)
 }
 
 /// The six pictures of the system's, by their names.
@@ -109,6 +189,8 @@ enum PictureCommand {
     Color(u32),
     Typed(String),
     Entered,
+    /// The settings changed.
+    Look,
 }
 
 impl Commands for PictureCommand {
@@ -121,6 +203,7 @@ impl Commands for PictureCommand {
             PictureCommand::Color(_) => "wallpaper.color",
             PictureCommand::Typed(_) => "wallpaper.typed",
             PictureCommand::Entered => "wallpaper.entered",
+            PictureCommand::Look => "wallpaper.look",
         }
     }
 
@@ -167,11 +250,17 @@ struct Pictures {
     store: Shared<Store>,
     colors: bool,
     typed: String,
+    /// Whether the last choice ended the slide show, which the row says
+    /// until there is one again.
+    ended: bool,
+    /// The last picture of the person's own that was chosen over here. Its
+    /// tile stays, so that an arrow key that passes it does not lose it.
+    own: Option<PathBuf>,
 }
 
 impl Pictures {
     fn new(store: Shared<Store>) -> Pictures {
-        Pictures { store, colors: false, typed: String::new() }
+        Pictures { store, colors: false, typed: String::new(), ended: false, own: None }
     }
 
     /// The picture called `name` with its name under it, lit if it is the
@@ -193,13 +282,14 @@ impl Pictures {
             (word.to_owned(), name, path.to_string_lossy().into_owned())
         });
         let now = self.store.get().desktop().wallpaper.picture.clone();
-        let own = match &now {
-            Picture::File(path) => {
-                let path = path.to_string_lossy().into_owned();
-                Some((path.clone(), t!("your-picture"), path))
-            }
-            _ => None,
+        let file = match &now {
+            Picture::File(path) => Some(path),
+            _ => self.own.as_ref(),
         };
+        let own = file.map(|path| {
+            let path = path.to_string_lossy().into_owned();
+            (path.clone(), t!("your-picture"), path)
+        });
         let pictures: Vec<_> = system.into_iter().chain(own).collect();
         let now = now.word();
         let its = |word: &String| pictures.iter().find(|(its, ..)| its == word);
@@ -221,23 +311,38 @@ impl Pictures {
             Picture::Color(color) => color,
             _ => u32::MAX,
         };
-        let colors = colors();
-        let words = |color: &u32| {
-            let its = colors.iter().find(|(its, _)| its == color);
-            its.map_or_else(|| Text::verbatim(""), |(_, name)| name.clone())
-        };
-        let swatches = dukui::choice(now, PictureCommand::Color)
-            .of(colors.iter().map(|(color, _)| *color))
-            .label(words)
-            .drawn(|color| {
-                let face = dukui::style::Color::hex(&format!("#{color:06x}"));
-                Sample::Swatch(face).drawn(words(color), *color == now)
-            });
-        let field = text_field(&self.typed, PictureCommand::Typed)
-            .placeholder(t!("color-placeholder"))
-            .on_submit(PictureCommand::Entered)
-            .width(Length::Fixed(100.0));
-        row![swatches, field].spacing(12.0).align(Align::Center)
+        color_row(
+            now,
+            &self.typed,
+            t!("ground-colors"),
+            PictureCommand::Color,
+            PictureCommand::Typed,
+            PictureCommand::Entered,
+        )
+    }
+
+    /// Makes `picture` the wallpaper. A slide show that does not have it
+    /// ends, as it would show another over it, and the page says so.
+    fn choose(&mut self, picture: &Picture, cx: &mut Cx<Pictures>) {
+        let store = self.store.get();
+        let wallpaper = &store.desktop().wallpaper;
+        let folder = wallpaper.slide_folder.as_deref();
+        let ends = wallpaper.slide_minutes > 0
+            && !store.is_fixed(MINUTES)
+            && !pictures::in_set(folder, &store.computer().wallpapers, picture);
+        if let Picture::File(before) = &wallpaper.picture {
+            self.own = Some(before.clone());
+        }
+        drop(store);
+        let word = json!(picture.word());
+        if !ends {
+            cx.send(&self.store, set(PICTURE, word));
+            return;
+        }
+        self.ended = true;
+        cx.announce(t!("slide-ended"));
+        let both = vec![(PICTURE, put(word)), (MINUTES, put(json!(0)))];
+        cx.send(&self.store, StoreCommand::EditAll(both));
     }
 }
 
@@ -248,7 +353,13 @@ impl Component for Pictures {
         let tiles = self.tiles();
         let buttons =
             wrap([button(PictureCommand::File), button(PictureCommand::Colors)]).spacing(8.0);
-        col![tiles, buttons, self.colors.then(|| self.color_row())].spacing(10.0)
+        let still = self.store.get().desktop().wallpaper.slide_minutes == 0;
+        let ended = (self.ended && still).then(|| text(t!("slide-ended")).caption());
+        col![tiles, buttons, self.colors.then(|| self.color_row()), ended].spacing(10.0)
+    }
+
+    fn subscriptions(&self) -> Subscriptions<PictureCommand> {
+        subscriptions![changes(&self.store, PictureCommand::Look)]
     }
 
     fn command_state(&self, _: &PictureCommand) -> CommandState {
@@ -260,20 +371,23 @@ impl Component for Pictures {
 
     fn run(&mut self, command: PictureCommand, cx: &mut Cx<Pictures>) {
         let picture = match command {
-            PictureCommand::Choose(word) => Some(word),
-            PictureCommand::Color(color) => Some(Picture::Color(color).word()),
+            PictureCommand::Choose(word) if word.starts_with('/') => {
+                Some(Picture::File(PathBuf::from(word)))
+            }
+            PictureCommand::Choose(word) => {
+                Some(color_of(&word).map_or(Picture::Named(word), Picture::Color))
+            }
+            PictureCommand::Color(color) => Some(Picture::Color(color)),
             PictureCommand::File => {
-                let request =
-                    FileRequest::open().title(t!("choose-picture-title")).kinds([FileKind::Image]);
-                cx.choose_file(request, PictureCommand::Chosen);
+                ask_for_picture(cx, PictureCommand::Chosen);
                 None
             }
             PictureCommand::Chosen(file) => file.and_then(|file| {
-                let path = FileRef::at("/").path_of(&file);
+                let path = path_of(&file);
                 if path.is_none() {
                     cx.show_note(t!("picture-unnamed"));
                 }
-                path.map(|path| format!("/{path}"))
+                path.map(|path| Picture::File(PathBuf::from(path)))
             }),
             PictureCommand::Colors => {
                 self.colors = !self.colors;
@@ -288,11 +402,15 @@ impl Component for Pictures {
                 if color.is_none() {
                     cx.show_note(t!("color-wrong"));
                 }
-                color.map(|color| Picture::Color(color).word())
+                color.map(Picture::Color)
+            }
+            PictureCommand::Look => {
+                self.ended &= self.store.get().desktop().wallpaper.slide_minutes == 0;
+                None
             }
         };
-        if let Some(word) = picture {
-            cx.send(&self.store, set(PICTURE, json!(word)));
+        if let Some(picture) = picture {
+            self.choose(&picture, cx);
         }
     }
 }
@@ -304,6 +422,11 @@ enum ScreensCommand {
     Span(bool),
     /// A screen's key, the box's words and the picture.
     Own(String, Text, String),
+    /// The picture asked for a screen, by its key, was chosen or not.
+    Chosen(String, Option<FileRef>),
+    Color(String, u32),
+    Typed(String, String),
+    Entered(String),
 }
 
 impl Commands for ScreensCommand {
@@ -312,12 +435,16 @@ impl Commands for ScreensCommand {
             ScreensCommand::Found(_) => "wallpaper.screens-found",
             ScreensCommand::Span(_) => "wallpaper.span",
             ScreensCommand::Own(..) => "wallpaper.screen",
+            ScreensCommand::Chosen(..) => "wallpaper.screen-chosen",
+            ScreensCommand::Color(..) => "wallpaper.screen-color",
+            ScreensCommand::Typed(..) => "wallpaper.screen-typed",
+            ScreensCommand::Entered(_) => "wallpaper.screen-entered",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            ScreensCommand::Found(_) => Attributes::new().internal(),
+            ScreensCommand::Found(_) | ScreensCommand::Chosen(..) => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -326,7 +453,9 @@ impl Commands for ScreensCommand {
         match self {
             ScreensCommand::Span(_) => Some(t!("span")),
             ScreensCommand::Own(_, label, _) => Some(label.clone()),
-            ScreensCommand::Found(_) => None,
+            ScreensCommand::Color(..) => Some(t!("ground-colors")),
+            ScreensCommand::Typed(..) => Some(t!("color-code")),
+            _ => None,
         }
     }
 }
@@ -344,6 +473,16 @@ impl SetsValue<String> for ScreensCommand {
     fn with_value(self, value: String) -> ScreensCommand {
         match self {
             ScreensCommand::Own(screen, label, _) => ScreensCommand::Own(screen, label, value),
+            ScreensCommand::Typed(screen, _) => ScreensCommand::Typed(screen, value),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<u32> for ScreensCommand {
+    fn with_value(self, value: u32) -> ScreensCommand {
+        match self {
+            ScreensCommand::Color(screen, _) => ScreensCommand::Color(screen, value),
             other => other,
         }
     }
@@ -354,10 +493,18 @@ impl SetsValue<String> for ScreensCommand {
 struct Screens {
     store: Shared<Store>,
     screens: Vec<Screen>,
+    /// The key of the screen whose colors show, and what is typed there.
+    coloring: Option<String>,
+    typed: String,
 }
 
 /// The word for a screen that shows what all show.
 const AS_ALL: &str = "";
+
+/// The words of the lines that ask for a picture and for a color, which no
+/// picture's word is.
+const ASK_PICTURE: &str = "?picture";
+const ASK_COLOR: &str = "?color";
 
 /// `screens`, the key's value, with `picture` as the own one of `screen`, or
 /// none.
@@ -375,14 +522,17 @@ fn with_own(mut screens: Value, screen: &str, picture: &str) -> Value {
 
 impl Screens {
     fn new(store: Shared<Store>) -> Screens {
-        Screens { store, screens: Vec::new() }
+        Screens { store, screens: Vec::new(), coloring: None, typed: String::new() }
     }
 
     fn own(&self, screen: &Screen, at: usize) -> Element<ScreensCommand> {
         let wallpaper = self.store.get().desktop().wallpaper.clone();
         let own = wallpaper.screens.get(&screen.key).and_then(|own| own.picture.as_ref());
         let value = own.map_or_else(String::new, Picture::word);
-        let mut of = vec![AS_ALL.to_owned()];
+        // The lines that ask stand over the pictures: the list shows its
+        // first lines, and a person does not look below them for another
+        // kind.
+        let mut of = [AS_ALL, ASK_PICTURE, ASK_COLOR].map(str::to_owned).to_vec();
         of.extend(six().map(|(word, _)| word.to_owned()));
         if !of.contains(&value) {
             of.push(value.clone());
@@ -392,11 +542,18 @@ impl Screens {
             None => t!("screen-number", number = at + 1),
         };
         let words = |word: &String| {
-            let system = six().into_iter().find(|(its, _)| its == word);
-            match system {
-                Some((_, name)) => name,
-                None if word == AS_ALL => t!("as-all"),
-                None => Text::data(word),
+            if let Some((_, name)) = six().into_iter().find(|(its, _)| its == word) {
+                return name;
+            }
+            match word.as_str() {
+                AS_ALL => t!("as-all"),
+                ASK_PICTURE => t!("screen-picture"),
+                ASK_COLOR => t!("screen-color"),
+                word => match (color_of(word), Path::new(word).file_name()) {
+                    (Some(color), _) => color_name(color),
+                    (None, Some(file)) => Text::data(&file.to_string_lossy()),
+                    (None, None) => Text::data(word),
+                },
             }
         };
         let key = screen.key.clone();
@@ -408,7 +565,33 @@ impl Screens {
             .combo()
             .accessible_name(label.clone())
             .width(Length::Fixed(240.0));
-        row![text(label).width(Length::Fixed(190.0)), pick].spacing(12.0).align(Align::Center)
+        let row = row![text(label.clone()).width(Length::Fixed(190.0)), pick]
+            .spacing(12.0)
+            .align(Align::Center);
+        if self.coloring.as_ref() != Some(&screen.key) {
+            return row;
+        }
+        let now = match own {
+            Some(Picture::Color(color)) => *color,
+            _ => u32::MAX,
+        };
+        let [to_color, to_type] = [screen.key.clone(), screen.key.clone()];
+        let colors = color_row(
+            now,
+            &self.typed,
+            t!("screen-color-of", screen = label),
+            move |color| ScreensCommand::Color(to_color.clone(), color),
+            move |typed| ScreensCommand::Typed(to_type.clone(), typed),
+            ScreensCommand::Entered(screen.key.clone()),
+        );
+        let under = Element::empty().width(Length::Fixed(190.0));
+        col![row, row![under, colors].spacing(12.0)].spacing(10.0)
+    }
+
+    /// Gives the screen `screen` the picture `word`, or none of its own.
+    fn give(&self, screen: String, word: String, cx: &mut Cx<Screens>) {
+        let edit = Edit::new(move |value| with_own(value, &screen, &word));
+        cx.send(&self.store, StoreCommand::Edit(SCREENS, edit));
     }
 }
 
@@ -428,7 +611,8 @@ impl Component for Screens {
 
     fn start(&self, cx: &mut Cx<Screens>) {
         let computer = self.store.get().computer().clone();
-        cx.spawn_blocking(move || host::screens(&computer), ScreensCommand::Found);
+        let work = move || host::screens(&computer).unwrap_or_default();
+        cx.spawn_blocking(work, ScreensCommand::Found);
     }
 
     fn command_state(&self, command: &ScreensCommand) -> CommandState {
@@ -448,10 +632,37 @@ impl Component for Screens {
             ScreensCommand::Span(span) => {
                 cx.send(&self.store, set(SPAN, json!(span)));
             }
-            ScreensCommand::Own(screen, _, picture) => {
-                let edit = Edit::new(move |value| with_own(value, &screen, &picture));
-                cx.send(&self.store, StoreCommand::Edit(SCREENS, edit));
+            ScreensCommand::Own(screen, _, picture) if picture == ASK_PICTURE => {
+                ask_for_picture(cx, |file| ScreensCommand::Chosen(screen, file));
             }
+            ScreensCommand::Own(screen, _, picture) if picture == ASK_COLOR => {
+                self.coloring = Some(screen);
+                self.typed.clear();
+            }
+            ScreensCommand::Own(screen, _, picture) => {
+                self.coloring = None;
+                self.give(screen, picture, cx);
+            }
+            ScreensCommand::Chosen(screen, Some(file)) => match path_of(&file) {
+                Some(path) => {
+                    self.coloring = None;
+                    self.give(screen, path, cx);
+                }
+                None => {
+                    cx.show_note(t!("picture-unnamed"));
+                }
+            },
+            ScreensCommand::Chosen(_, None) => {}
+            ScreensCommand::Color(screen, color) => {
+                self.give(screen, Picture::Color(color).word(), cx);
+            }
+            ScreensCommand::Typed(_, typed) => self.typed = typed.chars().take(7).collect(),
+            ScreensCommand::Entered(screen) => match color_of(&self.typed) {
+                Some(color) => self.give(screen, Picture::Color(color).word(), cx),
+                None => {
+                    cx.show_note(t!("color-wrong"));
+                }
+            },
         }
     }
 }
@@ -462,6 +673,11 @@ enum SlideCommand {
     Every(String),
     From(String),
     Folder(Option<FileRef>),
+    /// The settings changed.
+    Look,
+    /// The folder was read: whether it has a picture, or none if it is not
+    /// read.
+    Looked(PathBuf, Option<bool>),
 }
 
 impl Commands for SlideCommand {
@@ -470,12 +686,14 @@ impl Commands for SlideCommand {
             SlideCommand::Every(_) => "wallpaper.every",
             SlideCommand::From(_) => "wallpaper.from",
             SlideCommand::Folder(_) => "wallpaper.folder",
+            SlideCommand::Look => "wallpaper.slide-look",
+            SlideCommand::Looked(..) => "wallpaper.looked",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            SlideCommand::Folder(_) => Attributes::new().internal(),
+            SlideCommand::Folder(_) | SlideCommand::Looked(..) => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -484,7 +702,7 @@ impl Commands for SlideCommand {
         match self {
             SlideCommand::Every(_) => Some(t!("slide-every")),
             SlideCommand::From(_) => Some(t!("slide-from")),
-            SlideCommand::Folder(_) => None,
+            _ => None,
         }
     }
 }
@@ -502,6 +720,8 @@ impl SetsValue<String> for SlideCommand {
 /// How often the picture changes, and where the pictures are from.
 struct SlideShow {
     store: Shared<Store>,
+    /// What is wrong with the folder, by the last look at it.
+    wrong: Option<(PathBuf, Text)>,
 }
 
 /// What a time of `minutes` is called.
@@ -516,7 +736,28 @@ fn every(minutes: u32) -> Text {
 
 impl SlideShow {
     fn new(store: Shared<Store>) -> SlideShow {
-        SlideShow { store }
+        SlideShow { store, wrong: None }
+    }
+
+    /// The folder of the slide show, while there is one.
+    fn folder(&self) -> Option<PathBuf> {
+        let store = self.store.get();
+        let wallpaper = &store.desktop().wallpaper;
+        wallpaper.slide_folder.clone().filter(|_| wallpaper.slide_minutes > 0)
+    }
+
+    /// Has the folder be read, off the window's thread: it may be large, or
+    /// on a disk that is slow.
+    fn look(&mut self, cx: &mut Cx<SlideShow>) {
+        let Some(folder) = self.folder() else {
+            self.wrong = None;
+            return;
+        };
+        let work = move || {
+            let holds = pictures::holds_one(&folder).ok();
+            (folder, holds)
+        };
+        cx.spawn_blocking(work, |(folder, holds)| SlideCommand::Looked(folder, holds));
     }
 }
 
@@ -539,11 +780,18 @@ impl Component for SlideShow {
             .width(Length::Fixed(240.0));
         let folder = wallpaper.slide_folder;
         let from = if folder.is_some() { "folder" } else { "system" };
+        let wrong = self.wrong.as_ref().filter(|(of, _)| Some(of) == folder.as_ref());
+        let wrong = wrong.map(|(_, why)| text(why.clone()).caption().into_element());
         let named = folder.map(|folder| folder.display().to_string());
+        let mut of = vec!["system".to_owned(), "folder".to_owned()];
+        // The box sends nothing for the line that it holds, so another folder
+        // has a line of its own.
+        of.extend(named.is_some().then(|| "another".to_owned()));
         let source = dukui::choice(from.to_owned(), SlideCommand::From)
-            .of(["system".to_owned(), "folder".to_owned()])
+            .of(of)
             .label(move |word: &String| match (word.as_str(), &named) {
                 ("system", _) => t!("slide-system"),
+                ("another", _) => t!("slide-another"),
                 (_, Some(folder)) => Text::data(folder),
                 (_, None) => t!("slide-folder"),
             })
@@ -556,13 +804,23 @@ impl Component for SlideShow {
                 .align(Align::Center)
         };
         let source = (minutes > 0).then(|| labeled(t!("slide-from"), source.into_element()));
-        col![labeled(t!("slide-every"), how_often.into_element()), source].spacing(10.0)
+        let wrong = wrong.filter(|_| minutes > 0).map(|why| labeled(Text::verbatim(""), why));
+        col![labeled(t!("slide-every"), how_often.into_element()), source, wrong].spacing(10.0)
+    }
+
+    fn subscriptions(&self) -> Subscriptions<SlideCommand> {
+        subscriptions![changes(&self.store, SlideCommand::Look)]
+    }
+
+    fn start(&self, cx: &mut Cx<SlideShow>) {
+        cx.run_next(SlideCommand::Look);
     }
 
     fn command_state(&self, command: &SlideCommand) -> CommandState {
         let key = match command {
             SlideCommand::Every(_) => MINUTES,
-            _ => FOLDER,
+            SlideCommand::From(_) => FOLDER,
+            _ => return CommandState::available(),
         };
         if self.store.get().is_fixed(key) {
             return CommandState::unavailable(t!("fixed")).managed();
@@ -576,18 +834,40 @@ impl Component for SlideShow {
                 let minutes = minutes.parse::<u32>().unwrap_or(0);
                 cx.send(&self.store, set(MINUTES, json!(minutes)));
             }
-            SlideCommand::From(from) if from == "folder" => {
+            SlideCommand::From(from) if from != "system" => {
                 let request = FolderRequest::new().title(t!("slide-folder-title"));
                 cx.choose_folder(request, SlideCommand::Folder);
             }
             SlideCommand::From(_) => {
                 cx.send(&self.store, set(FOLDER, Value::Null));
             }
-            SlideCommand::Folder(folder) => {
-                let path = folder.and_then(|folder| FileRef::at("/").path_of(&folder));
-                if let Some(path) = path {
-                    cx.send(&self.store, set(FOLDER, json!(format!("/{path}"))));
+            SlideCommand::Folder(Some(folder)) => match path_of(&folder) {
+                Some(path) => {
+                    cx.send(&self.store, set(FOLDER, json!(path)));
                 }
+                None => {
+                    cx.show_note(t!("slide-unnamed"));
+                }
+            },
+            SlideCommand::Folder(None) => {}
+            SlideCommand::Look => self.look(cx),
+            SlideCommand::Looked(folder, holds) => {
+                // A look at a folder that is no longer chosen says nothing.
+                if self.folder().as_ref() != Some(&folder) {
+                    return;
+                }
+                let why = match holds {
+                    Some(true) => None,
+                    Some(false) => Some(t!("slide-empty")),
+                    None => Some(t!("slide-unread")),
+                };
+                let had = self.wrong.take().map(|(_, why)| why);
+                if let Some(why) = &why
+                    && had.as_ref() != Some(why)
+                {
+                    cx.announce(why.clone());
+                }
+                self.wrong = why.map(|why| (folder, why));
             }
         }
     }

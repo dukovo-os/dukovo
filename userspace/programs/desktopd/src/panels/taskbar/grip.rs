@@ -19,14 +19,15 @@ use super::super::lay;
 /// How near the inner edge a press takes hold of it, in points.
 const NEAR: f64 = 4.0;
 
-/// How far the pointer goes before an empty part is dragged, in points: a
-/// press that only slips moves nothing.
+/// How far the pointer goes before an empty part or the inner edge is
+/// dragged, in points: a press that only slips changes nothing.
 const SLIPS: f64 = 8.0;
 
 /// What a drag of the bar says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pull {
-    /// Its inner edge is this far from its outer one, in points.
+    /// Its inner edge is dragged: the bar is to be this much wider than it
+    /// was as the edge was taken hold of, in points.
     Size(f64),
     /// The pointer is there, in points from the bar's corner.
     To(Point),
@@ -58,7 +59,10 @@ pub fn grip<C: Commands>(grip: Grip, bar: Element<C>, make: fn(Pull) -> C) -> El
 /// What the person has hold of.
 #[derive(Clone, Copy)]
 enum Hold {
-    Edge,
+    /// The inner edge: how far from the outer one the press was and the bar
+    /// was wide then, and whether it was dragged yet. A bar is not always as
+    /// wide as its size says, so a drag counts from the width it had.
+    Edge { from: f64, wide: f64, dragged: bool },
     /// An empty part, at this place, and whether it was dragged yet.
     Part(Point, bool),
 }
@@ -82,10 +86,15 @@ impl<C: Commands> Gripped<C> {
         }
     }
 
+    /// How wide the bar is from its outer edge to its inner one, in points.
+    fn wide(&self) -> f64 {
+        let across = if self.grip.edge.is_side() { self.size.width } else { self.size.height };
+        across / self.grip.point
+    }
+
     /// Whether `at` is near enough to the inner edge to take hold of it.
     fn is_near(&self, at: Point) -> bool {
-        let long = if self.grip.edge.is_side() { self.size.width } else { self.size.height };
-        self.grip.sizes && self.depth(at) >= long / self.grip.point - NEAR
+        self.grip.sizes && self.depth(at) >= self.wide() - NEAR
     }
 
     fn pointer(&mut self, cx: &mut EventCx<'_, C>, pointer: &PointerEvent) -> Handled {
@@ -95,7 +104,7 @@ impl<C: Commands> Gripped<C> {
         match (pointer.phase(), self.hold) {
             (PointerPhase::Down, None) if primary => {
                 self.hold = if self.is_near(at) {
-                    Some(Hold::Edge)
+                    Some(Hold::Edge { from: self.depth(at), wide: self.wide(), dragged: false })
                 } else {
                     self.grip.moves.then_some(Hold::Part(at, false))
                 };
@@ -107,9 +116,13 @@ impl<C: Commands> Gripped<C> {
                 }
                 Handled::No
             }
-            (PointerPhase::Move, Some(Hold::Edge)) => {
+            (PointerPhase::Move, Some(Hold::Edge { from, wide, dragged })) => {
                 self.point_at_edge(cx);
-                cx.send((self.make)(Pull::Size(self.depth(at))));
+                let depth = self.depth(at);
+                if dragged || (depth - from).abs() > SLIPS {
+                    self.hold = Some(Hold::Edge { from, wide, dragged: true });
+                    cx.send((self.make)(Pull::Size(depth - wide)));
+                }
                 Handled::Yes
             }
             (PointerPhase::Move, Some(Hold::Part(from, dragged))) => {

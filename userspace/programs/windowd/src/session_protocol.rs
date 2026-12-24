@@ -190,6 +190,10 @@ pub struct Sessions {
     /// The serial of the last sign-out begun.
     serial: u32,
     signing: Option<Signing>,
+    /// Whether the session is on its way out: from sessiond's word of a
+    /// sign-out until it is canceled. It outlasts `signing`, which ends as
+    /// the person signs out all the same.
+    leaves: bool,
     asking: Option<Asking>,
     /// The last number given to a request to sessiond.
     numbered: u32,
@@ -227,6 +231,7 @@ impl Sessions {
             linked: false,
             serial: 0,
             signing: None,
+            leaves: false,
             asking: None,
             numbered: 0,
             says: Vec::new(),
@@ -419,6 +424,17 @@ impl Sessions {
             .collect()
     }
 
+    /// The session is on its way out, which desktopd is to be told before
+    /// [`Sessions::sign_out`] tells the programs.
+    pub fn leave(&mut self) {
+        self.leaves = true;
+    }
+
+    /// Whether the session is on its way out.
+    pub fn leaves(&self) -> bool {
+        self.leaves
+    }
+
     /// When a sign-out that waits for the programs stops, on the
     /// monotonic clock.
     pub fn due(&self) -> Option<u64> {
@@ -492,6 +508,7 @@ impl Sessions {
     /// which otherwise waits for it.
     fn end_sign_out(&mut self) {
         let Some(signing) = self.signing.take() else { return };
+        self.leaves = false;
         self.send_all(session::SIGN_OUT_CANCELED, &[number(signing.serial)]);
         self.says.push(Says::SignOutCanceled);
     }

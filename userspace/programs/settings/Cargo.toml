@@ -25,6 +25,8 @@ dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
 libc = "0.2.191"
 # The person's own launchers and the lists of apps (launchers(5)).
 launchers = { path = "../launchers" }
+# The accents that a search of the time zones leaves out.
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # The words of a command line, split as the shell splits them.
 nukesh = { path = "../nukesh" }
 serde_json = "1.0.140"

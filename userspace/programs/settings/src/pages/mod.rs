@@ -115,6 +115,9 @@ impl Group {
     }
 }
 
+/// What [`Page::stays`] is.
+pub type Stays = fn(Key, &Value, &Value, Option<&[String]>) -> Option<Value>;
+
 /// A page.
 #[derive(Clone, Copy)]
 pub struct Page {
@@ -134,9 +137,10 @@ pub struct Page {
     pub pins: &'static [Key],
     /// What a key is to have where the person's value holds something they
     /// made themselves, which putting the page back leaves: given the key
-    /// as built and the person's value, in that order. None where nothing
-    /// of theirs is in it.
-    pub stays: fn(Key, &Value, &Value) -> Option<Value>,
+    /// as built and the person's value, in that order, and the names of the
+    /// screens that are plugged in, if they are known. None where nothing of
+    /// theirs is in it.
+    pub stays: Stays,
 }
 
 impl Page {
@@ -149,7 +153,7 @@ impl Page {
         words: || Text::verbatim(""),
         rows: Vec::new,
         pins: &[],
-        stays: |_, _, _| None,
+        stays: |_, _, _, _| None,
     };
 
     /// The page that `settings id` opens.

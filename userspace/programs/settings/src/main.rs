@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use settings::key::Files;
 use settings::pages::Page;
 
-const USAGE: &str = "usage: settings [PAGE [ID]]\n       settings --list";
+const USAGE: &str = "usage: settings [PAGE [ID|new]]\n       settings --list";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +39,8 @@ fn asks(words: &[String]) -> Result<Asks, String> {
         [word] if word.starts_with('-') => Err(format!("there is no option {word}")),
         [page] if Page::named(page).is_some() => Ok(Asks::Window),
         [page] => Err(format!("there is no page {page:?}: settings --list has them")),
-        // A launcher of the person's own, by the name of its file.
+        // A launcher of the person's own, by the name of its file, or `new`
+        // for an empty row, which is a word of that form too.
         [page, its] if page == "added-by-you" && is_launcher(its) => Ok(Asks::Window),
         _ => Err("it opens on one page".to_owned()),
     }
@@ -89,6 +90,7 @@ mod tests {
         assert_eq!(given(&["--list"]), Some(Asks::List));
         assert_eq!(given(&["--search-list"]), Some(Asks::SearchList));
         assert_eq!(given(&["added-by-you", "backup-photos"]), Some(Asks::Window));
+        assert_eq!(given(&["added-by-you", "new"]), Some(Asks::Window));
         for wrong in [
             &["nothing"][..],
             &["--page"],

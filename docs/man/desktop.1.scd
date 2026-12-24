@@ -206,8 +206,8 @@ machine with a sound output, and one for the battery on a machine that
 has one. An icon that _taskbar.hidden_icons_ lists (*desktop.json*(5))
 stands behind an arrow at the inner end of the area, which opens a small
 panel with the hidden icons over it; the clock cannot be hidden.
-*Choose which icons show...* in the menu of an empty part of the taskbar
-opens the Taskbar page of *settings*(1). The clock is on every screen,
+*Choose which icons show...*, in the menu of an empty part of the taskbar
+and in that of a hidden icon, opens the Taskbar page of *settings*(1). The clock is on every screen,
 the time over the date in the person's formats. A pointer resting on a
 button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
@@ -218,8 +218,9 @@ The strip at the end does what *Super+D* does (*KEYS*).
 The taskbar is locked until *Lock the taskbar* is taken off in the menu
 of an empty part of it. It is then dragged by an empty part to another
 edge of the screen, where an outline shows its place before it is
-dropped, and by its inner edge to another size. With *Hide it until I
-need it* it slides away, and comes when the pointer rests at its edge or
+dropped, and by its inner edge to another size; a column with titles has
+one width, and is not sized this way. With *Hide it until I need it* it
+slides away, and comes when the pointer rests at its edge or
 *Super+B* gives it the keyboard. How clear it is, whether its buttons
 have titles and which screens have one are in *desktop.json*(5).
 
@@ -298,6 +299,8 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - An empty part of the taskbar: *Show the desktop*; whether to *Lock the
   taskbar* and to *Hide it until I need it*; *Choose which icons
   show...*, *Taskbar settings*.
+- A hidden icon, in the panel over the arrow: *Choose which icons
+  show...*.
 - The clock: whether to *Show the date* and to *Show seconds*; *Copy the
   date and time*, *Taskbar settings*.
 - The strip at the taskbar's end: *Show the desktop*.
@@ -312,14 +315,16 @@ keyboard, shows a menu. A line that cannot be done is left out.
   list*, *Clear the list*.
 - A place: *Open*, *Remove from Super menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
-  *All apps*; *Super menu settings*.
+  *All apps*; in the list of all apps, *Add a program...*, which opens an
+  empty row on the page Added by you of *settings*(1); *Super menu
+  settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an
 app and of an empty part of the taskbar. It lists every line of the menu
-with a box that says whether it shows. A change shows at once; *Put back*
-shows every line again, and *Done*, *Enter*, *Escape* or a press beside the
-list ends it. Where the system's *desktop.json*(5) fixes *menus.hidden*,
-there is no such line.
+with a box that says whether it shows, where the menu was opened. A change
+shows at once; *Put back* shows every line again, and *Done*, which has the
+keyboard at first, *Escape* or a press beside the list ends it. Where the
+system's *desktop.json*(5) fixes *menus.hidden*, there is no such line.
 
 *App details* shows the app's publisher and version, whom it is installed
 for, what it takes on disk and what it may do.
@@ -347,7 +352,8 @@ The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
 opens this page. It goes when it is closed or the Super menu opens. When
 something asked for was not done, it says *That did not work* and why,
-for 15 seconds. After a program of the person's own is removed, it says
+for 15 seconds. A question that waits for an answer comes back once
+another notice that took its place is gone. After a program of the person's own is removed, it says
 that the program was removed and no longer is in the Super menu or on the
 taskbar, with *Undo*, for 10 seconds. It never takes the keyboard by
 itself.
@@ -463,8 +469,9 @@ when the window does not say where that is:
   that name. The arrows go through them.
 - *Enter*, or a press on a copy, pastes it into the window that had the
   keyboard. *Ctrl+Enter* pastes its text without the layout.
-- While nothing is typed, *P* pins the chosen copy or unpins it, and
-  *Delete* removes it. *Shift+P* begins a search with that letter.
+- *Ctrl+P* pins the chosen copy or unpins it. Once an arrow chose the
+  copy, so does *P*, and *Delete* removes it; *Delete* removes it too while
+  nothing is typed. A search can begin with any letter.
 - A right press on a copy, or the Menu key, opens the menu with all of
   that, and with Copy, which makes it the last copy and pastes nothing.
 - "Clear all" removes every copy but the pinned ones.
@@ -486,7 +493,8 @@ its place. While the screen is locked, nothing is read and nothing is
 pasted.
 
 The desktop presses no key in an elevated window. The copy that was
-picked is made, a notice says so, and *Ctrl+V* pastes it there.
+picked is made, a notice says so, and *Ctrl+V* pastes it there. The
+same goes where no window has the keyboard.
 
 There is one clipboard: what is selected is not pasted with the middle
 button. A program drags between its own windows. A drag carries nothing
@@ -817,12 +825,18 @@ started is passed over.
 in *settings*(1), says which apps start. An app cannot add itself.
 
 *Open my apps again* is on as built, and the dialogs that shut down and
-start again show it. When you sign out, restart or shut down from the
-desktop, it notes which apps have windows, and starts them at your next
-sign-in. After a session that ended without that, as when the desktop or
-the window server crashed, it asks first, with *Open them* and *Not
-now*, so that an app that ends the desktop is not started again and
-again.
+start again show it. When the session signs out, from the desktop, from
+the secure screen or as the computer restarts or shuts down, it notes
+which apps have windows before any of them is asked to close, and starts
+them at your next sign-in. A sign-out that you cancel counts for nothing,
+and the next one notes what is open then. After a session that ended
+without a sign-out, as when the computer lost its power, it asks first,
+with *Open them* and *Not now*, so that an app that ends the desktop is
+not started again and again.
+
+A window server that is started again within your session, after a crash
+or an update, is no sign-in: the desktop asks in the same way about the
+apps that were open, and starts no startup app a second time.
 
 # AT SIGN-IN
 

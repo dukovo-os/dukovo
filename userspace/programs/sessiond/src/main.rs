@@ -71,6 +71,7 @@ use screen_loan::Borrowed;
 use session_screens::backdrop::Backdrop;
 use session_screens::view::{Aid, Control, PowerItem};
 use session_screens::{draw, magnify, spoken};
+use settings_file::region::LOCALTIME;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
 use sysapi::{fd, time};
@@ -2626,8 +2627,10 @@ impl Sessiond {
     /// whose screen shows, or the machine's, with the aids over it.
     fn theme(&self) -> Theme {
         let person = self.ui.person().and_then(|name| self.sessions.of_name(name));
-        let look = person.and_then(|session| session.look.as_ref()).unwrap_or(&self.settings.look);
-        theme_of(look, self.aids)
+        match person.and_then(|session| session.look.as_ref()) {
+            Some(look) => theme_of(look, self.aids),
+            None => theme_of(&self.settings.look_now(Path::new(LOCALTIME)), self.aids),
+        }
     }
 }
 

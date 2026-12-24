@@ -512,8 +512,10 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             None => kept.push(next),
         }
     }
+    let given: Vec<(String, bool)> = kept.iter().map(|w| (w.path.clone(), w.write)).collect();
     for folder in kept {
-        let shown = if folder.write { inputs.guarded.within(&folder.path) } else { Vec::new() };
+        let shown =
+            if folder.write { inputs.guarded.within(&folder.path, &given) } else { Vec::new() };
         // One that is such a place itself is read alone, whole.
         let whole = shown.first().is_some_and(|first| first.at == folder.path);
         let write = folder.write && !whole;

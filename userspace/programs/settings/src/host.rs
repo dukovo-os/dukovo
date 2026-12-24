@@ -82,11 +82,13 @@ fn cut(words: &str) -> String {
     words.chars().filter(|c| !c.is_control()).take(WORDS_MOST).collect()
 }
 
-/// The screens with a monitor; none where they cannot be asked for.
-#[must_use]
-pub fn screens(computer: &Computer) -> Vec<Screen> {
-    let said = ask(&computer.hardware, &["screens", "--json"]);
-    said.ok().map_or_else(Vec::new, |said| screens_of(&said))
+/// The screens with a monitor.
+///
+/// # Errors
+///
+/// Why they cannot be asked for.
+pub fn screens(computer: &Computer) -> Result<Vec<Screen>, Text> {
+    ask(&computer.hardware, &["screens", "--json"]).map(|said| screens_of(&said))
 }
 
 /// The screens in the document of `hardware screens --json`.

@@ -15,11 +15,12 @@ use display::screen_link::Says;
 use input::abi::{
     BTN_LEFT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_T, KEY_UP,
 };
+use window_protocols::shell::{manager, session};
 use window_test::Heard;
 
 use super::direct::fills;
 use super::{PERSON, Program, World};
-use crate::clients::{Kind, Who};
+use crate::clients::{Kind, Serves, Who};
 use crate::keys::Chord;
 use crate::screens::BACKGROUND;
 use crate::tips::{HELP_CONSOLE, HELP_SESSION, help};
@@ -341,6 +342,19 @@ impl Raw {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let who = Who { user: PERSON, process: 0, kind: Kind::Own };
         world.desktop.take_in(ours, who).unwrap();
+        Raw::on(world, theirs)
+    }
+
+    /// desktopd, which connected to `world`'s desktop.
+    fn desktopd(world: &mut World) -> Raw {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let who = Who { user: PERSON, process: 0, kind: Kind::Own };
+        world.desktop.take_in_started(ours, who, Serves::Desktop).unwrap();
+        Raw::on(world, theirs)
+    }
+
+    /// The program whose end of its connection is `theirs`.
+    fn on(world: &mut World, theirs: UnixStream) -> Raw {
         theirs.set_nonblocking(true).unwrap();
         let mut raw = Raw { wire: theirs, globals: Vec::new() };
         raw.send(world, &message(1, 1, &words(&[2])));
@@ -440,6 +454,29 @@ fn a_program_that_binds_the_session_gets_an_object_that_hears_and_asks_by_the_pr
     raw.send(&mut world, &message(4, 2, &words(&[1])));
     world.desktop.sign_out_step(now);
     assert_eq!(world.desktop.take_says(), [Says::SignOutReady]);
+}
+
+#[test]
+fn desktopd_hears_of_a_sign_out_before_any_program_does() {
+    let mut world = World::one_screen();
+    // Its connection has the desktop's words and a program's, in order.
+    let mut raw = Raw::desktopd(&mut world);
+    raw.bind(&mut world, "dukovo_session_manager_v1", 2, 3);
+    raw.send(&mut world, &message(3, 2, &words(&[4])));
+    raw.bind(&mut world, "dukovo_shell_manager_v1", 1, 5);
+    raw.events();
+    let now = world.now();
+    world.desktop.sign_out(now, false);
+    for _ in 0..3 {
+        world.turn();
+    }
+    let told = raw.events();
+    let place = |object, opcode| {
+        told.iter().position(|(its, number, _)| (*its, *number) == (object, opcode)).unwrap()
+    };
+    let (session, signing_out) = (place(5, manager::SESSION), place(4, 1));
+    assert!(session < signing_out, "{told:?}");
+    assert_eq!(numbers(&told[session].2), [session::FRONT | session::SIGNING_OUT]);
 }
 
 #[test]

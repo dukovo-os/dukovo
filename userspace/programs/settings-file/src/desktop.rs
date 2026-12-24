@@ -31,7 +31,8 @@ mod places;
 mod value;
 
 pub use bar::{
-    AreaIcon, BarScreens, BarWindows, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES, Taskbar,
+    AreaIcon, BarScreens, BarWindows, DATE_LEAST, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES,
+    Taskbar,
 };
 pub use places::{Hidden, PLACES_MOST, Places, SYSTEM_PLACES};
 

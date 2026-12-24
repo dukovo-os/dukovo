@@ -14,7 +14,7 @@ use super::super::{Dragged, app_icon, drags, lines, takes};
 use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space, with_keys};
 use crate::desk::DeskCommand;
 use crate::icons::Side;
-use crate::look::{AppFace, Face, Under, plate, toned, words};
+use crate::look::{AppFace, Face, Under, asked, plate, toned, words};
 use crate::menus;
 use crate::taskbar::Press;
 use crate::taskbar::titles::{self, Laid, Slot};
@@ -141,7 +141,8 @@ impl Taskbar {
             }
             None => element,
         };
-        let element = element.context_menu(lines::menu(&desk, menu, TaskbarCommand::Act));
+        let element =
+            asked(element, &self.asked).context_menu(lines::menu(&desk, menu, TaskbarCommand::Act));
         let place = slot.place;
         let element = takes(element, move |app| TaskbarCommand::Drop(app, place));
         // The outermost is what the row tells its buttons apart by.

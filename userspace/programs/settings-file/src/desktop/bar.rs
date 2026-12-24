@@ -129,6 +129,10 @@ impl AreaIcon {
     }
 }
 
+/// The least a bar along the top or the bottom is high, in points, for its
+/// clock to have the date: two lines of words and the room around them.
+pub const DATE_LEAST: u32 = 36;
+
 /// `taskbar`: the bar with the windows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own in Settings")]
@@ -165,6 +169,13 @@ pub struct Taskbar {
 }
 
 impl Taskbar {
+    /// Whether the clock of a bar at this edge and of this size has room for
+    /// the date.
+    #[must_use]
+    pub fn has_room_for_date(&self) -> bool {
+        self.edge.is_side() || self.size >= DATE_LEAST
+    }
+
     /// Whether `icon` stands behind the arrow of the notification area.
     #[must_use]
     pub fn hides(&self, icon: AreaIcon) -> bool {

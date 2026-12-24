@@ -4,9 +4,10 @@
 //! What was copied before, over the windows: the one that is picked is
 //! pasted where the person types.
 //!
-//! The search field always has the keyboard. The arrows go through the
-//! copies under it all the same, and with nothing typed P and Delete are for
-//! the copy that is chosen.
+//! The search field has the keyboard as the panel opens. The arrows go
+//! through the copies under it all the same. Ctrl+P pins the chosen copy;
+//! so does P once an arrow chose it, and Delete is for it then and while
+//! nothing is typed. A letter that begins a search is the field's.
 
 use dukui::menu::Menu;
 use dukui::prelude::*;
@@ -119,7 +120,7 @@ impl Commands for ShowCommand {
             Deed::Paste => Attributes::new().icon("edit-paste").shortcuts(&["Enter"]),
             Deed::PastePlain => Attributes::new().shortcuts(&["Ctrl+Enter"]),
             Deed::Copy => Attributes::new().icon("edit-copy"),
-            Deed::Pin | Deed::Unpin => Attributes::new().icon("pin").shortcuts(&["P"]),
+            Deed::Pin | Deed::Unpin => Attributes::new().icon("pin").shortcuts(&["Ctrl+P"]),
             Deed::Remove => Attributes::new().icon("list-remove").shortcuts(&["Delete"]),
             Deed::Clear => Attributes::new(),
         }
@@ -169,7 +170,7 @@ struct Show {
     /// The copies that show, the latest first, and the one that is chosen.
     found: Vec<u64>,
     chosen: Option<u64>,
-    /// An arrow chose it: Delete is then not for what is typed.
+    /// An arrow chose it: P and Delete are then not for what is typed.
     stepped: bool,
     /// How many pastes were answered when one was asked for.
     waits: Option<u64>,
@@ -339,13 +340,16 @@ impl Show {
             Deed::Remove => {
                 // The next one is chosen, as in any list, or the one before.
                 let at = self.found.iter().position(|found| *found == id);
-                let next =
-                    at.and_then(|at| self.found.get(at + 1).or(self.found.get(at.checked_sub(1)?)));
+                let next = at.and_then(|at| {
+                    let before = || self.found.get(at.checked_sub(1)?);
+                    self.found.get(at + 1).or_else(before)
+                });
                 if self.chosen == Some(id) {
                     self.chosen = next.copied();
                 }
                 self.ask(CopiesCommand::Remove(id), cx);
                 cx.announce(t!("copies-is-removed"));
+                self.say_chosen(Some(id), cx);
             }
             Deed::Clear => {
                 self.ask(CopiesCommand::Clear, cx);
@@ -361,19 +365,31 @@ impl Show {
         let at = if down { (at + 1).min(self.found.len() - 1) } else { at.saturating_sub(1) };
         (self.chosen, self.stepped) = (Some(self.found[at]), true);
         cx.scroll_into_sight(Part::Row(self.found[at]));
-        let name = {
-            let desk = self.desk.get();
-            desk.copies().entry(self.found[at]).map(|entry| self.name(&desk, entry))
-        };
-        if let Some(name) = name {
-            cx.announce(name);
-        }
+        self.say_chosen(None, cx);
     }
 
-    /// The field holds `sought`. With nothing in it, a small P pins the copy
-    /// that is chosen.
+    /// Has the reader say which copy Enter would paste, or that there is
+    /// none. The keyboard stays in the field, so the row is never read by
+    /// itself. The copy `gone` is on its way out of the list.
+    fn say_chosen(&self, gone: Option<u64>, cx: &mut Cx<Show>) {
+        let said = {
+            let desk = self.desk.get();
+            let chosen = self.chosen.filter(|chosen| Some(*chosen) != gone);
+            let entry = chosen.and_then(|id| desk.copies().entry(id));
+            entry.map_or_else(|| self.none(), |entry| self.name(&desk, entry))
+        };
+        cx.announce(said);
+    }
+
+    /// Why no copy shows.
+    fn none(&self) -> Text {
+        if self.sought.is_empty() { t!("copies-none") } else { t!("copies-not-found") }
+    }
+
+    /// The field holds `sought`. A small P typed into the empty field after
+    /// an arrow chose a copy pins it.
     fn typed(&mut self, sought: String, cx: &mut Cx<Show>) {
-        if self.sought.is_empty() && sought == "p" {
+        if self.stepped && self.sought.is_empty() && sought == "p" {
             if let Some(id) = self.chosen {
                 self.deed(Deed::Pin, id, cx);
             }
@@ -382,6 +398,7 @@ impl Show {
         (self.sought, self.stepped, self.chosen) = (sought, false, None);
         self.now = cx.now();
         self.refresh();
+        self.say_chosen(None, cx);
     }
 
     /// Looks at how the last paste went: it closes unless it was refused.
@@ -396,7 +413,7 @@ impl Show {
         }
     }
 
-    /// The keys that the field's own do not have.
+    /// The keys that the panel has wherever in it the keyboard is.
     fn keys(&self) -> Vec<(Stroke, ShowCommand)> {
         let key = |code, control, shift| Stroke { code, control, shift };
         let mut keys = vec![(key(KeyCode::Escape, false, false), ShowCommand::Close)];
@@ -406,8 +423,7 @@ impl Show {
         keys.extend([
             (key(KeyCode::ArrowDown, false, false), ShowCommand::Step(true)),
             (key(KeyCode::ArrowUp, false, false), ShowCommand::Step(false)),
-            (key(KeyCode::Enter, false, false), ShowCommand::Chosen(Deed::Paste)),
-            (key(KeyCode::Enter, true, false), ShowCommand::Chosen(Deed::PastePlain)),
+            (key(KeyCode::KeyP, true, false), ShowCommand::Chosen(Deed::Pin)),
             (key(KeyCode::ContextMenu, false, false), ShowCommand::MenuKey),
             (key(KeyCode::F10, false, true), ShowCommand::MenuKey),
         ]);
@@ -415,6 +431,19 @@ impl Show {
             keys.push((key(KeyCode::Delete, false, false), ShowCommand::Chosen(Deed::Remove)));
         }
         keys
+    }
+
+    /// The keys that the panel has only while the field has the keyboard:
+    /// on a button, Enter presses that button.
+    fn field_keys(&self) -> Vec<(Stroke, ShowCommand)> {
+        let enter = |control| Stroke { code: KeyCode::Enter, control, shift: false };
+        if self.chosen.is_none() {
+            return Vec::new();
+        }
+        vec![
+            (enter(false), ShowCommand::Chosen(Deed::Paste)),
+            (enter(true), ShowCommand::Chosen(Deed::PastePlain)),
+        ]
     }
 
     /// The menu of `entry`.
@@ -457,7 +486,7 @@ impl Show {
 
     /// When `entry` was copied.
     fn when(&self, entry: &Entry) -> Text {
-        format::relative(entry.at, self.now)
+        format::relative(entry.at.wall, self.now)
     }
 
     /// The row of `entry` for the reader: "text, from App, 5 minutes ago".
@@ -553,9 +582,7 @@ impl Show {
         let rows = entries.zip(1..).map(|(entry, at)| self.row(desk, entry, at).key(entry.id));
         let rows = dukui::col(rows).spacing(0.0).width(Length::Fill);
         let inside = if self.found.is_empty() {
-            let none =
-                if self.sought.is_empty() { t!("copies-none") } else { t!("copies-not-found") };
-            text(none).caption().into_element().width(Length::Fill)
+            text(self.none()).caption().into_element().width(Length::Fill)
         } else {
             scroll(rows).into_element().width(Length::Fill).height(Length::Fill)
         };
@@ -571,6 +598,7 @@ impl Show {
             .own_focus_ring()
             .id(Part::Field)
             .width(Length::Fill);
+        let field = strokes(self.field_keys(), field).width(Length::Fill);
         let head = ground(Ground::Head, row![field].padding(9.0).width(Length::Fill));
         let left_out = desk.copies().left_out().then(|| {
             text(t!("copies-left-out")).caption().into_element().tooltip(t!("copies-left-out-why"))
@@ -651,6 +679,12 @@ impl Component for Show {
                 self.follow(cx);
             }
             ShowCommand::Close => cx.close_window(),
+        }
+    }
+
+    fn start(&self, cx: &mut Cx<Show>) {
+        if self.desk.get().copies().on() {
+            self.say_chosen(None, cx);
         }
     }
 

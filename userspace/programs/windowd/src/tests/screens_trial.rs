@@ -4,9 +4,12 @@
 //! The trial of a change of the screens (windowd.json(5), SCREENS): what is
 //! tried, how it is kept and how it goes back.
 
+use std::fs;
+use std::path::PathBuf;
+
 use input::abi::{
-    BTN_LEFT, KEY_A, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
-    KEY_R, KEY_TAB,
+    BTN_LEFT, KEY_A, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_R, KEY_TAB,
 };
 use window_frame::consent::Spot;
 use window_test::Screen;
@@ -14,12 +17,17 @@ use window_test::Screen;
 use super::laid::settings;
 use super::screens::set;
 use super::{Program, World};
-use crate::settings::OwnScreens;
+use crate::places;
+use crate::session::kept;
+use crate::settings::{Files, OwnScreens};
 
 const SECOND: u64 = 1_000_000_000;
 
 /// How programs are told a turn of 90 degrees.
 const QUARTER: u32 = 3;
+
+/// What puts the screens back with [`KEY_R`].
+const AID: [u16; 3] = [KEY_LEFTCTRL, KEY_LEFTALT, KEY_LEFTSHIFT];
 
 const TURNED: &str = r#"{"screens": {"virtio0/0": {"turn": 90}}}"#;
 
@@ -205,11 +213,16 @@ fn a_second_change_starts_the_time_again_and_the_first_state_is_what_comes_back(
 
 #[test]
 fn going_back_to_the_first_state_by_hand_ends_the_trial() {
-    let (mut world, _program) = two();
+    let (mut world, program) = two();
     changes(&mut world, TURNED);
     changes(&mut world, "{}");
     assert_eq!(card(&mut world), Vec::<String>::new());
     pass(&mut world, 20 * SECOND);
+    assert_eq!(world.desktop.screens_put_back(), None);
+    // There is nothing to undo: the key does not bring the change back that
+    // the person undid.
+    taps(&mut world, &AID, KEY_R);
+    assert_eq!(turned(&mut world, &program), 0);
     assert_eq!(world.desktop.screens_put_back(), None);
 }
 
@@ -230,12 +243,11 @@ fn the_key_puts_the_screens_back_as_they_were_before_the_last_change_without_a_t
     let (mut world, program) = two();
     changes(&mut world, r#"{"screens": {"virtio0/0": {"scale": 2}}}"#);
     assert_eq!(screens(&mut world, &program)[0].scale, 2);
-    let aid = [KEY_LEFTCTRL, KEY_LEFTALT, KEY_LEFTSHIFT];
-    taps(&mut world, &aid, KEY_R);
+    taps(&mut world, &AID, KEY_R);
     assert_eq!(screens(&mut world, &program)[0].scale, 1);
     assert_eq!(world.desktop.screens_put_back(), Some(OwnScreens::default()));
     // There is nothing further back, so it does not turn the change on again.
-    taps(&mut world, &aid, KEY_R);
+    taps(&mut world, &AID, KEY_R);
     assert_eq!(screens(&mut world, &program)[0].scale, 1);
     assert_eq!(world.desktop.screens_put_back(), None);
 }
@@ -254,4 +266,231 @@ fn the_reader_hears_the_card_as_it_appears_and_at_five_seconds() {
     assert_ne!(at_five, first);
     pass(&mut world, SECOND);
     assert_eq!(heard(&mut world), at_five);
+}
+
+/// The computer of a person whose files are laid as a window server that
+/// runs lays them, gone with the test.
+struct Computer(PathBuf);
+
+impl Computer {
+    fn new(name: &str) -> Computer {
+        let home =
+            std::env::temp_dir().join(format!("windowd-trial-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".config")).unwrap();
+        Computer(home)
+    }
+
+    fn system(&self) -> PathBuf {
+        self.0.join("system.json")
+    }
+
+    fn own(&self) -> PathBuf {
+        self.0.join(settings_file::windows::PERSONAL)
+    }
+
+    fn note(&self) -> PathBuf {
+        self.0.join(places::TRIAL)
+    }
+
+    /// What the person's file has, as JSON.
+    fn has(&self) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(self.own()).unwrap()).unwrap()
+    }
+
+    /// A window server that starts here.
+    fn starts(&self) -> Running<'_> {
+        let [localtime, zones] = ["localtime", "zones"].map(|name| self.0.join(name));
+        let mut files = Files::at(self.system(), Some(self.own()), localtime, zones);
+        let (mut world, program) = two();
+        world.desktop.keep_trial(self.note());
+        kept::put_left_trial_back(&mut world.desktop, &mut files);
+        let settings = files.read(None, &|_| None).0;
+        world.desktop.set(&settings).unwrap();
+        world.settle();
+        Running { computer: self, files, world, program }
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A window server that runs with a person's files. One that is dropped
+/// ended there, with nothing more done.
+struct Running<'a> {
+    computer: &'a Computer,
+    files: Files,
+    world: World,
+    program: Program,
+}
+
+impl Running<'_> {
+    /// Another program writes `text` in `file`, and it is laid.
+    fn writes(&mut self, file: PathBuf, text: &str) {
+        fs::write(file, text).unwrap();
+        let before = self.files.own_screens();
+        let settings = self.files.read(None, &|_| None).0;
+        let now = self.world.now();
+        kept::lay_changed(&mut self.world.desktop, &self.files, &settings, before, now).unwrap();
+        self.world.settle();
+    }
+
+    /// What was chosen, and the screens that went back, are in the file.
+    fn keeps(&mut self) {
+        kept::finish(&mut self.world.desktop, &mut self.files);
+    }
+
+    fn turned(&mut self) -> u32 {
+        turned(&mut self.world, &self.program)
+    }
+
+    fn tries(&mut self) -> bool {
+        !card(&mut self.world).is_empty()
+    }
+
+    fn is_noted(&self) -> bool {
+        self.computer.note().exists()
+    }
+}
+
+const PLAIN: &str = r#"{"pointer": {"speed": 0.5}}"#;
+const PLAIN_TURNED: &str = r#"{"pointer": {"speed": 0.5}, "screens": {"virtio0/0": {"turn": 90}}}"#;
+
+#[test]
+fn a_window_server_that_ends_while_a_trial_runs_leaves_the_screens_to_be_put_back() {
+    let computer = Computer::new("ends");
+    fs::write(computer.own(), PLAIN).unwrap();
+    let mut first = computer.starts();
+    assert!(!first.is_noted());
+    first.writes(computer.own(), PLAIN_TURNED);
+    assert!(first.tries() && first.is_noted());
+    // A second change leaves what the first was before.
+    let text = r#"{"pointer": {"speed": 0.5}, "screens": {"virtio0/0": {"turn": 180}}}"#;
+    first.writes(computer.own(), text);
+    drop(first);
+    let mut next = computer.starts();
+    assert_eq!((next.turned(), next.tries(), next.is_noted()), (0, false, false));
+    let plain: serde_json::Value = serde_json::from_str(PLAIN).unwrap();
+    assert_eq!(computer.has(), plain, "and nothing else of the file");
+}
+
+#[test]
+fn a_window_server_that_ends_between_the_two_writes_of_the_end_leaves_the_same_to_the_next() {
+    let computer = Computer::new("between");
+    fs::write(computer.own(), PLAIN).unwrap();
+    let mut first = computer.starts();
+    first.writes(computer.own(), PLAIN_TURNED);
+    pass(&mut first.world, 16 * SECOND);
+    // The screens went back, and the person's file is not written yet.
+    assert_eq!(first.turned(), 0);
+    assert!(first.is_noted());
+    drop(first);
+    let note = fs::read(computer.note()).unwrap();
+    let mut second = computer.starts();
+    assert_eq!((second.turned(), second.is_noted()), (0, false));
+    drop(second);
+    // It is written, and the note is there yet.
+    fs::write(computer.note(), note).unwrap();
+    let mut third = computer.starts();
+    assert_eq!((third.turned(), third.is_noted()), (0, false));
+    assert_eq!(computer.has(), serde_json::from_str::<serde_json::Value>(PLAIN).unwrap());
+}
+
+#[test]
+fn a_trial_that_ended_leaves_no_note_however_it_did() {
+    let computer = Computer::new("ended");
+    fs::write(computer.own(), PLAIN).unwrap();
+    let mut running = computer.starts();
+    // In its time.
+    running.writes(computer.own(), PLAIN_TURNED);
+    pass(&mut running.world, 16 * SECOND);
+    running.keeps();
+    assert!(!running.is_noted());
+    // By hand.
+    running.writes(computer.own(), PLAIN_TURNED);
+    assert!(running.is_noted());
+    running.writes(computer.own(), PLAIN);
+    assert!(!running.is_noted());
+    // Kept: the next window server starts with it.
+    running.writes(computer.own(), PLAIN_TURNED);
+    taps(&mut running.world, &[KEY_LEFTMETA], KEY_A);
+    taps(&mut running.world, &[KEY_LEFTSHIFT], KEY_TAB);
+    pass(&mut running.world, SECOND);
+    taps(&mut running.world, &[], KEY_ENTER);
+    running.keeps();
+    assert_eq!((running.tries(), running.is_noted(), running.turned()), (false, false, QUARTER));
+    drop(running);
+    assert_eq!(computer.starts().turned(), QUARTER);
+}
+
+#[test]
+fn a_note_that_cannot_be_read_is_said_and_leaves_the_screens_as_they_are() {
+    let computer = Computer::new("garbled");
+    fs::write(computer.own(), PLAIN_TURNED).unwrap();
+    fs::write(computer.note(), "[").unwrap();
+    let mut running = computer.starts();
+    assert_eq!((running.turned(), running.is_noted()), (QUARTER, false));
+    let said = running.world.desktop.said();
+    assert!(said.iter().any(|said| said.contains("windowd-screens.json: not JSON")), "{said:?}");
+}
+
+#[test]
+fn a_note_stays_until_the_persons_file_can_be_written() {
+    let computer = Computer::new("unwritten");
+    fs::write(computer.own(), PLAIN_TURNED).unwrap();
+    fs::write(computer.note(), "{}").unwrap();
+    // A file that is no settings file is not written over.
+    fs::write(computer.own(), "[]").unwrap();
+    assert!(computer.starts().is_noted());
+    fs::write(computer.own(), PLAIN_TURNED).unwrap();
+    let mut next = computer.starts();
+    assert_eq!((next.turned(), next.is_noted()), (0, false));
+}
+
+#[test]
+fn a_change_in_the_systems_file_that_went_back_is_not_tried_again_until_it_is_another() {
+    let computer = Computer::new("system");
+    let mut running = computer.starts();
+    running.writes(computer.system(), TURNED);
+    assert!(running.tries());
+    pass(&mut running.world, 16 * SECOND);
+    running.keeps();
+    assert_eq!(running.turned(), 0);
+    // Another key of either file has the files laid anew.
+    running.writes(computer.own(), PLAIN);
+    running.writes(computer.system(), PLAIN_TURNED);
+    assert_eq!((running.tries(), running.turned()), (false, 0));
+    // So has the person's own scale, which holds.
+    taps(&mut running.world, &[KEY_LEFTCTRL, KEY_LEFTALT], KEY_EQUAL);
+    running.keeps();
+    assert_eq!(computer.has()["screens"], serde_json::json!({"virtio0/0": {"scale": 1.25}}));
+    running.writes(computer.system(), TURNED);
+    assert_eq!((running.tries(), running.turned()), (false, 0));
+    // Another change is tried, and so is the same one from there.
+    running.writes(computer.system(), r#"{"screens": {"virtio0/0": {"turn": 180}}}"#);
+    assert_eq!((running.tries(), running.turned()), (true, 2));
+    taps(&mut running.world, &[], KEY_ESC);
+    running.keeps();
+    running.writes(computer.system(), TURNED);
+    assert_eq!((running.tries(), running.turned()), (true, QUARTER));
+}
+
+#[test]
+fn a_change_of_the_persons_own_is_tried_though_the_systems_file_has_it_already() {
+    let computer = Computer::new("own");
+    let mut running = computer.starts();
+    running.writes(computer.system(), TURNED);
+    taps(&mut running.world, &[], KEY_ESC);
+    running.keeps();
+    assert_eq!((running.tries(), running.turned()), (false, 0));
+    running.writes(computer.own(), TURNED);
+    assert_eq!((running.tries(), running.turned()), (true, QUARTER));
+    pass(&mut running.world, 16 * SECOND);
+    running.keeps();
+    // The file is the person's to choose in again.
+    running.writes(computer.own(), TURNED);
+    assert!(running.tries());
 }

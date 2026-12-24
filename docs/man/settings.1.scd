@@ -11,7 +11,7 @@ settings - set how the desktop looks and works
 
 *settings* [_page_]
 
-*settings* *added-by-you* _program_
+*settings* *added-by-you* _program_ | *new*
 
 *settings* *--list* | *--search-list*
 
@@ -68,7 +68,9 @@ there until you leave the page or change something else.
 The box at the top right finds a row by its label and by other words for
 it. *Down* goes to what was found and *Enter* opens it: the page scrolls
 to the row, which is lit for a moment, and the keyboard goes to the row's
-first control. A screen reader says the title of a page that Back, Forward
+first control. Accents make no difference, and a search that finds
+nothing says so. A row that this computer does not have is not found.
+A screen reader says the title of a page that Back, Forward
 or a second start of settings goes to, and of a page that a search finds
 with no row.
 
@@ -101,12 +103,13 @@ with no row.
 
 *display*
 	The screens, as pictures that are dragged to where they stand on the
-	desk, or moved with the arrow keys; which is the main one; and for
+	desk, or chosen with the arrow keys and moved with *Alt* and an
+	arrow key; which is the main one; and for
 	each whether it is used, the size of everything on it, its resolution
 	and its turn. A change of resolution, use or turn is undone after 15
 	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
 	backlight, the panel's brightness (*brightness*(1)). The night light,
-	its hours and its warmth.
+	its hours, or all day, and its warmth.
 
 *clipboard*
 	Whether the desktop keeps what was copied, to be pasted again, and for
@@ -116,7 +119,8 @@ with no row.
 	When the screen locks and, for everyone who uses the computer, when
 	the screens turn off and it sleeps, and what its lid, its power
 	button and an almost empty battery do. A change of those asks for an
-	administrator's password.
+	administrator's password. Whether closing the lid and every sleep
+	lock is there also on a computer without a lid.
 
 *developers*
 	Your developer key, which signs the apps you make, with a copy of it
@@ -130,11 +134,18 @@ with no row.
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of
 	your own or a color, how it fits, with several screens one picture
-	across them or one for each, and a slide show.
+	across them or one for each, and a slide show. Choosing a picture or
+	a color that is not one of the slide show's turns the slide show off,
+	and the page says so. It also says when the slide show's folder has no
+	picture or cannot be read. "Follow the light and the dark theme" is
+	dimmed while nothing that shows has a light side.
 
 *colors*
-	Dark, light or high contrast, the window color and its strength,
-	transparency, the size of bars and words, and motion.
+	Dark, light, high contrast or by the time of day, with the hour from
+	which it is light and the one from which it is dark; the window color
+	and its strength, transparency, the size of bars and words, and
+	motion. In high contrast the color, its strength and transparency are
+	dimmed.
 
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
@@ -162,12 +173,14 @@ with no row.
 	instead" gives them here and takes them there. "As built" puts a changed
 	one back. "Add a shortcut..." has a key open an app, one of its tasks, a
 	program of your own or a page of Settings. What cannot be changed says
-	so (*windowd.json*(5), *keys*).
+	so (*windowd.json*(5), *keys*). "Find a shortcut" takes what a key
+	does, or the keys themselves.
 
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.
-	"Add an app..." lists the apps, with a search. An app cannot add
+	An app that is not on the computer any more says so and has no
+	switch. "Add an app..." lists the apps, with a search. An app cannot add
 	itself. "Open my apps again" starts, at a sign-in, what had windows
 	when you signed out (*desktop*(1)).
 
@@ -178,19 +191,24 @@ with no row.
 	taskbar, "Try it" and "Remove", which can be undone for ten
 	seconds. The command is split into words as *nukesh*(1) splits them,
 	and nothing is run through a shell. A change is written once the
-	program has a name and a command that is there. With the ID of a
-	program, the name of its file without _.json_, its row is open.
+	program has a name and a command that is there, and what keeps it from
+	being written stands under its field. With the ID of a program, the
+	name of its file without _.json_, its row is open. With *new*, an empty
+	row is open and the keyboard is in its first field.
 
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which
 	ask for an administrator's password; then the hours of the clock, the
-	order of a date and the day the week starts on.
+	order of a date and the day the week starts on, and the clock as the
+	taskbar shows it. A zone is found by a city, a country or its name,
+	with or without accents.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion, the
 	color filter, the magnifier, the screen reader, and sticky, slow and
 	mouse keys. The first four are those of *colors*; putting this page
-	back leaves them. The reader's voice and speed are the computer's:
+	back leaves them. Taking high contrast off gives back the theme that
+	it took the place of. The reader's voice and speed are the computer's:
 	saving them asks for an administrator's password.
 
 # FILES

@@ -3,11 +3,13 @@
 
 //! Startup apps: what starts at a sign-in, each with a switch and the time
 //! it took last, and whether the apps that were open start again. The
-//! desktop starts them (desktopd(8)); an app cannot add itself.
+//! desktop starts them (desktopd(8)); an app cannot add itself. One that
+//! was removed since is passed over at a sign-in, which its row says.
 
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use dukui::text::contains;
 use serde_json::Value;
 
 use super::added::{STARTUP_MOST, in_list};
@@ -20,8 +22,9 @@ use crate::store::{App, Store};
 const STARTUP: Key = Desktop("session.startup");
 const OFF: Key = Desktop("session.startup_off");
 
-/// How wide the list is at the most.
+/// How wide the list is at the most, and a row's switch.
 const LIST: f64 = 560.0;
+const SWITCH: f64 = 36.0;
 
 pub(super) const PAGE: Page = Page {
     id: "startup-apps",
@@ -44,7 +47,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The person chose these apps, which putting the page back leaves.
-fn stays(key: Key, _built: &Value, value: &Value) -> Option<Value> {
+fn stays(key: Key, _built: &Value, value: &Value, _plugged: Option<&[String]>) -> Option<Value> {
     (key == STARTUP || key == OFF).then(|| value.clone())
 }
 
@@ -146,6 +149,12 @@ impl List {
     fn row(store: &Store, apps: &[App], id: &str, off: bool) -> Element<ListCommand> {
         let app = apps.iter().find(|app| app.id == id);
         let name = app.map_or(id, |app| &app.name);
+        // One of the person's own is a file of theirs; of another it is only
+        // sure that it is gone once the installed apps are known.
+        let sure = id.starts_with("own/") || store.knows_installed() == Some(true);
+        if app.is_none() && sure && !store.has_app(id) {
+            return Self::gone(id);
+        }
         let picture = icon(id, app.is_some_and(|app| app.own));
         let its = id.to_owned();
         let tick = toggle(!off, move |on| ListCommand::Starts(its.clone(), on))
@@ -166,24 +175,63 @@ impl List {
         Ground::Line.under(row)
     }
 
-    /// The apps that can be added and are called by what was typed.
-    fn offers(&self, apps: &[App], marked: &[String]) -> Element<ListCommand> {
-        let asked = self.asked.to_lowercase();
-        let found = apps
-            .iter()
+    /// The row of an app that is not on the computer: nothing of it can
+    /// start, so it has no switch.
+    fn gone(id: &str) -> Element<ListCommand> {
+        let row = row![
+            Element::empty().width(Length::Fixed(SWITCH)),
+            decorative(icon(id, false)).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
+            text(Text::data(id)).single_line().width(Length::Fill),
+            text(t!("startup-gone")).caption(),
+            button(ListCommand::Remove(id.to_owned()))
+                .accessible_name(t!("startup-remove-app", name = Text::data(id))),
+        ]
+        .spacing(12.0)
+        .align(Align::Center)
+        .padding(6.0);
+        Ground::Line.under(row)
+    }
+
+    /// What the picker says where it has no app to offer.
+    fn none_found(&self, apps: &[App], marked: &[String]) -> Option<Text> {
+        let mut found = self.matching(apps, marked);
+        if found.next().is_some() {
+            return None;
+        }
+        let asked = !self.asked.trim().is_empty();
+        Some(if asked { t!("startup-none-called") } else { t!("startup-all-added") })
+    }
+
+    /// The apps that can be added and are called by what was typed, also
+    /// without the accents of their names.
+    fn matching<'a>(
+        &'a self,
+        apps: &'a [App],
+        marked: &'a [String],
+    ) -> impl Iterator<Item = &'a App> {
+        let asked = self.asked.trim();
+        apps.iter()
             // One in the making is started from its folder's terminal.
             .filter(|app| !marked.contains(&app.id) && !app.is_developed())
-            .filter(|app| app.name.to_lowercase().contains(&asked));
-        let found = found.map(|app| {
+            .filter(move |app| contains(&app.name, asked))
+    }
+
+    /// The apps that can be added and are called by what was typed.
+    fn offers(&self, apps: &[App], marked: &[String]) -> Element<ListCommand> {
+        let found = self.matching(apps, marked).map(|app| {
             let add = button(ListCommand::Add(app.id.clone()))
                 .content(text(Text::data(&app.name)).single_line())
                 .accessible_name(Text::data(&app.name))
                 .width(Length::Fill);
             add.into_element().key(app.id.clone())
         });
+        let none = self.none_found(apps, marked).map(|why| text(why).caption().key("none"));
+        let unknown = (self.store.get().knows_installed() == Some(false))
+            .then(|| text(t!("startup-unknown")).caption().key("unknown"));
+        let said = none.into_iter().chain(unknown).map(IntoElement::into_element);
         col![
             search_field(&self.asked, ListCommand::Asked).placeholder(t!("startup-search")),
-            scroll(dukui::col(found).spacing(2.0)).height(Length::Fixed(180.0)),
+            scroll(dukui::col(found.chain(said)).spacing(2.0)).height(Length::Fixed(180.0)),
         ]
         .spacing(6.0)
         .max_width(LIST)
@@ -239,7 +287,17 @@ impl Component for List {
                 self.picks = picks;
                 self.asked.clear();
             }
-            ListCommand::Asked(asked) => self.asked = asked,
+            ListCommand::Asked(asked) => {
+                let store = self.store.get();
+                let (apps, marked) = (store.apps(), ids(&store, STARTUP));
+                drop(store);
+                let had = self.none_found(&apps, &marked);
+                self.asked = asked;
+                let none = self.none_found(&apps, &marked);
+                if let Some(why) = none.filter(|why| had.as_ref() != Some(why)) {
+                    cx.announce(why);
+                }
+            }
             ListCommand::Add(id) => {
                 self.picks = false;
                 cx.send(&self.store, in_list(STARTUP, id.clone(), true, STARTUP_MOST));

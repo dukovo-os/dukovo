@@ -37,12 +37,14 @@ a compositor built from Smithay, and draws with pixman on the
 processor, straight into the pictures the display layer shows
 (*radix-display*(2)): a frame is copied nowhere on its way to a screen.
 
-The window server is one process of one thread, which runs as the
-person and holds no right of its own. It has the screens by a loan of
+The window server is one process, which draws and answers every program on
+one thread, runs as the person and holds no right of its own. It has the screens by a loan of
 *consoled*(8), and the keyboards and pointers by descriptors *inputd*(8)
 hands it, which read only while the desktop is in front. It goes on
 without either, and without *notifyd*(8), and asks each again when it
-is away (*SERVICES THAT GO AWAY*).
+is away (*SERVICES THAT GO AWAY*). What the person chooses by a key or in a
+window's menu is written to their settings file by a thread of its own, so
+the desktop does not stand still while another program changes the file.
 
 # PROTOCOLS
 
@@ -553,11 +555,14 @@ Where no window is, the desktop is the picture *desktopd* gave, or one
 dark color.
 
 A screen's area of the desktop is its mode's size, turned, divided by
-its scale. A program is told the scale of the screen its surface is
-mostly on, as a whole number (*wl_surface.preferred_buffer_scale*) and
-exactly (*wp_fractional_scale_v1*), and the turn. One that draws at
-that scale is sharp; what is drawn smaller is magnified by windowd:
-pixel for pixel at a whole scale, smoothed at any other.
+its scale. When *Ctrl+Alt+Plus* or *Ctrl+Alt+Minus* changes the scale,
+the screens stand to each other as they did: the others move up to the
+edges of the one that changed. A program is told the scale of the
+screen its surface is mostly on, as a whole number
+(*wl_surface.preferred_buffer_scale*) and exactly
+(*wp_fractional_scale_v1*), and the turn. One that draws at that scale is
+sharp; what is drawn smaller is magnified by windowd: pixel for pixel at
+a whole scale, smoothed at any other.
 
 windowd's own drawings are made for the pixels of the screen they show
 on (ADR 0878): a frame, the window menu, the list of windows, the
@@ -714,9 +719,11 @@ keyboard is by then.
 
 No card asks the person first. A program outside a sandbox can do what the
 person can, and hears no key by this but those pressed at its own window.
-The person leaves it by a press of the pointer elsewhere, or by Super+Esc:
-the keys are the desktop's then until the program asks anew, and the program
-is told with *inactive*. Super+Esc turns the magnifier off as well, as it
+The person leaves it by a press of the pointer elsewhere, or by Super+Esc.
+The program is told with *inactive*, and the keys are the desktop's until the
+person comes to the program again: from another window, or by a press of the
+pointer in one of the program's own. What it asks for before that is granted
+then, so asking again at once keeps nobody in its window. Super+Esc turns the magnifier off as well, as it
 does in any window. A program in a sandbox is not offered the protocol.
 
 # GLOBAL SHORTCUTS
@@ -1731,6 +1738,12 @@ _~/.config/windowd-session.json_
 	started again puts back (*WINDOWS' PLACES*). The file is windowd's
 	to write and the person's alone to read; taking it away has every
 	window placed as new.
+
+_~/.config/windowd-screens.json_
+	What the person's file had of the screens before a change of them that
+	is tried (*windowd.json*(5), *SCREENS*), while that is so. A window
+	server that starts and finds it puts the screens back first. The file
+	is windowd's to write and the person's alone to read.
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.

@@ -225,7 +225,10 @@ its program ends, whatever is here.
 	while the machine runs on its battery, while a full-screen window
 	covers every screen, and in high contrast, and goes on with the time
 	that was left. A picture that does not read is passed over and said
-	once in the log.
+	once in the log, and so is a folder with no picture in it. Another
+	*wallpaper.picture* shows at once, and the slide show goes on from
+	there: with the picture after it where it is one of the set, and else
+	with the first of the set.
 
 *wallpaper.slide_folder*
 	The whole path of the folder whose pictures the slide show has: the

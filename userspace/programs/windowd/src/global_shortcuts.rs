@@ -609,6 +609,7 @@ impl Shortcuts {
             entry: Some(bundle.to_owned()),
             key: command.to_owned(),
             value: key.into(),
+            layout: None,
         });
     }
 

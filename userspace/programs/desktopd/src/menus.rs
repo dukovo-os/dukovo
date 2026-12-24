@@ -523,9 +523,10 @@ pub fn window(id: u64) -> Vec<Entry> {
     joined([vec![line("show", t!("show-window"), Action::Raise(id))], vec![close]])
 }
 
-/// The menu of an empty part of the Super menu.
+/// The menu of an empty part of the Super menu, which over "All apps",
+/// where `all_apps` says it is, offers to add a program.
 #[must_use]
-pub fn empty_part(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+pub fn empty_part(desktop: &Desktop, rules: Rules, all_apps: bool) -> Vec<Entry> {
     let menu = &desktop.super_menu;
     let parts = [
         (Part::Pinned, t!("show-pinned"), menu.show_pinned),
@@ -539,7 +540,13 @@ pub fn empty_part(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
             let id = part.key().replace('_', "-");
             Line { ticked: Some(shown), ..line(&id, words, Action::Show(part, !shown)) }
         });
-    joined([lines.collect(), super_menu_settings(rules).into_iter().collect()])
+    // Settings opens its empty row for the word "new".
+    let add = all_apps.then(|| {
+        let empty_row = format!("{OWN_PAGE}/new");
+        page("add-program", t!("add-program"), &empty_row, rules)
+    });
+    let goes: Vec<Line> = add.flatten().into_iter().chain(super_menu_settings(rules)).collect();
+    joined([lines.collect(), goes])
 }
 
 fn asks(of: &[Ask]) -> Vec<Line> {
@@ -726,6 +733,13 @@ pub fn taskbar(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         choose_icons(rules).into_iter().chain(taskbar_settings(rules)).collect(),
     ];
     edited(MenuName::Taskbar, groups, desktop)
+}
+
+/// The menu of an icon that the person hid from the bar, where one goes to
+/// have it back.
+#[must_use]
+pub fn hidden_icons(rules: Rules) -> Vec<Entry> {
+    joined([choose_icons(rules).into_iter().collect()])
 }
 
 /// The menu of the clock, which can show the date or, on a low bar, cannot.

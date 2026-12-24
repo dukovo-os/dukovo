@@ -9,8 +9,11 @@
 //! is said once in the log; a key sessiond does not know is said too,
 //! and left in the file.
 
+use std::path::Path;
+
 use display::screen_link::{Look, Rest};
 use serde_json::Value;
+use settings_file::hours::{self, WallClock};
 
 use crate::idle::Machine;
 use crate::power::{AtSignIn, LidClose, Policy, PowerButton};
@@ -45,8 +48,13 @@ pub struct Settings {
     /// Whether the secure key must be pressed before a password is
     /// typed (`secure-key = "required"`).
     pub secure_key_required: bool,
-    /// How the sign-in screen looks.
-    pub look: Look,
+    /// How the sign-in screen looks, but for its scheme where that goes by
+    /// the time of day ([`Settings::look_now`]).
+    look: Look,
+    /// Whether it does, and the minutes of the day at which it is then the
+    /// light one and the dark one.
+    by_time: bool,
+    light_hours: (u16, u16),
     /// The account whose session opens by itself at the boot
     /// (`auto-sign-in`), with no password.
     pub auto_sign_in: Option<String>,
@@ -66,6 +74,8 @@ impl Default for Settings {
                 intensity: None,
                 size: "normal".into(),
             },
+            by_time: false,
+            light_hours: (hours::LIGHT_FROM, hours::DARK_FROM),
             auto_sign_in: None,
         }
     }
@@ -76,6 +86,19 @@ impl Settings {
     pub fn read() -> (Settings, Vec<String>) {
         let text = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
         Settings::of(&text(SESSION), &text(PROMPT), &text(WINDOWD))
+    }
+
+    /// How the sign-in screen looks at this time of the day in the time
+    /// zone that the link `localtime` leads to. No window server is there
+    /// to say so, whose word on a session's screen it is.
+    pub fn look_now(&self, localtime: &Path) -> Look {
+        let mut look = self.look.clone();
+        if self.by_time {
+            // The screen is drawn at each minute, whenever that is.
+            let light = WallClock::of(localtime).shows(self.light_hours, 0).now;
+            look.scheme = String::from(if light { "light" } else { "dark" });
+        }
+        look
     }
 
     /// The settings in the texts of the three files.
@@ -219,11 +242,16 @@ impl Settings {
         let Some(Value::Object(look)) = file.get("look") else { return };
         // windowd says what is wrong in its own file: a value it would
         // not take keeps the default here too.
-        if let Some(scheme) = look.get("theme").and_then(Value::as_str)
-            && ["dark", "light", "high-contrast"].contains(&scheme)
-        {
-            scheme.clone_into(&mut self.look.scheme);
+        if let Some(scheme) = look.get("theme").and_then(Value::as_str) {
+            self.by_time = scheme == hours::BY_TIME;
+            if ["dark", "light", "high-contrast"].contains(&scheme) {
+                scheme.clone_into(&mut self.look.scheme);
+            }
         }
+        let time = |key| look.get(key).and_then(Value::as_str).and_then(hours::minute_of_day);
+        let (light_from, dark_from) = self.light_hours;
+        self.light_hours =
+            (time("light_from").unwrap_or(light_from), time("dark_from").unwrap_or(dark_from));
         if let Some(color) = look.get("color").and_then(Value::as_str) {
             let named = !color.is_empty()
                 && color.len() <= 32
@@ -256,6 +284,8 @@ fn set<T>(setting: &mut T, value: T) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
     #[test]
@@ -331,5 +361,31 @@ mod tests {
         let (settings, _) = Settings::of("", "", odd);
         assert_eq!(settings.look, Settings::default().look);
         assert_eq!(Settings::of("", "", "[1]").1.len(), 1);
+    }
+
+    #[test]
+    fn a_look_that_goes_by_the_time_is_light_within_the_machine_s_hours_and_dark_outside() {
+        let utc = Path::new("/nonexistent/localtime");
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        // An hour from now on, and an hour before.
+        let hour = |hours: u64| {
+            let minute = (since / 60 + hours * 60) % (24 * 60);
+            format!("{:02}:{:02}", minute / 60, minute % 60)
+        };
+        let scheme = |theme: &str, light: String, dark: String| {
+            let look = serde_json::json!({
+                "theme": theme, "light_from": light, "dark_from": dark
+            });
+            let file = serde_json::json!({ "look": look }).to_string();
+            let (settings, problems) = Settings::of("", "", &file);
+            assert_eq!(problems, Vec::<String>::new());
+            settings.look_now(utc).scheme
+        };
+        assert_eq!(scheme("by-time", hour(23), hour(1)), "light");
+        assert_eq!(scheme("by-time", hour(1), hour(23)), "dark");
+        assert_eq!(scheme("high-contrast", hour(23), hour(1)), "high-contrast");
+        // A time that is none keeps the one as built.
+        let (settings, _) = Settings::of("", "", r#"{"look": {"light_from": "7 AM"}}"#);
+        assert_eq!(settings.light_hours, (hours::LIGHT_FROM, hours::DARK_FROM));
     }
 }

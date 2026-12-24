@@ -7,7 +7,7 @@
 //!
 //! A machine without a battery has no battery's controls, and one without a
 //! lid none of the lid's. A change that does not take puts the control back
-//! to what the file says.
+//! to what the file says, and why is announced and scrolled into sight.
 
 use std::path::Path;
 
@@ -30,6 +30,9 @@ const LOCK_ON_LID: Key = Windows("session.lock_on_lid");
 const LABELS: f64 = 190.0;
 const BOX: f64 = 190.0;
 const BETWEEN: f64 = 12.0;
+
+/// The element that says why the last change was not made.
+const REFUSED: &str = "power-refused";
 
 /// The times that are offered, in seconds; 0 is never.
 const LOCK_TIMES: [u64; 8] = [60, 120, 300, 600, 900, 1800, 3600, 0];
@@ -154,8 +157,10 @@ enum PowerCommand {
     Heard(Result<Said, Text>),
     /// The person chose how long until the screen locks.
     Lock(String),
-    /// The person ticked whether closing the lid locks.
-    LockOnLid(bool),
+    /// The person ticked whether closing the lid locks, or on a machine
+    /// without one whether sleeping does: the first word is the tick, the
+    /// second whether the machine has a lid.
+    LockOnLid(bool, bool),
     /// The person chose a value of the computer's.
     Set(Sets, String),
     /// The change was made, or not.
@@ -167,7 +172,7 @@ impl Commands for PowerCommand {
         match self {
             PowerCommand::Heard(_) => "power.heard",
             PowerCommand::Lock(_) => "power.lock",
-            PowerCommand::LockOnLid(_) => "power.lock-on-lid",
+            PowerCommand::LockOnLid(..) => "power.lock-on-lid",
             PowerCommand::Set(..) => "power.set",
             PowerCommand::Changed(_) => "power.changed",
         }
@@ -183,7 +188,8 @@ impl Commands for PowerCommand {
     fn message(&self) -> Option<Text> {
         match self {
             PowerCommand::Lock(_) => Some(t!("lock-screen")),
-            PowerCommand::LockOnLid(_) => Some(t!("lock-on-lid")),
+            PowerCommand::LockOnLid(_, true) => Some(t!("lock-on-lid")),
+            PowerCommand::LockOnLid(_, false) => Some(t!("lock-on-sleep")),
             PowerCommand::Set(of, _) => Some(of.name()),
             _ => None,
         }
@@ -193,7 +199,7 @@ impl Commands for PowerCommand {
 impl SetsValue<bool> for PowerCommand {
     fn with_value(self, value: bool) -> PowerCommand {
         match self {
-            PowerCommand::LockOnLid(_) => PowerCommand::LockOnLid(value),
+            PowerCommand::LockOnLid(_, lid) => PowerCommand::LockOnLid(value, lid),
             other => other,
         }
     }
@@ -324,18 +330,18 @@ impl Power {
             .combo()
             .width(Length::Fixed(BOX * 2.0));
         let store = self.store.get();
-        let fixed = store.is_fixed(LOCK_AFTER) || (self.has.lid && store.is_fixed(LOCK_ON_LID));
-        let lid = self.has.lid.then(|| {
-            let ticked = toggle(store.is_on(LOCK_ON_LID), PowerCommand::LockOnLid);
-            labeled(None, ticked.into_element())
-        });
+        let fixed = store.is_fixed(LOCK_AFTER) || store.is_fixed(LOCK_ON_LID);
+        // The key rules every sleep, so the box is there without a lid too.
+        let has_lid = self.has.lid;
+        let ticked =
+            toggle(store.is_on(LOCK_ON_LID), move |on| PowerCommand::LockOnLid(on, has_lid));
         let note = |words: Text| labeled(None, text(words).caption().into_element());
         col![
             heading(t!("lock-heading"), false),
             labeled(Some(t!("lock-screen")), combo),
             (most > 0).then(|| note(t!("lock-most", minutes = most.div_ceil(60)))),
             fixed.then(|| note(t!("fixed"))),
-            lid,
+            labeled(None, ticked.into_element()),
         ]
         .spacing(10.0)
     }
@@ -377,8 +383,9 @@ impl Power {
         let sleeps = [said.number("sleep"), said.number("sleep_on_battery")];
         let sleeps = sleeps.into_iter().take(if self.has.battery { 2 } else { 1 });
         let lock = self.lock_after();
-        // A machine that sleeps first is locked by that.
-        let sleep_locks = sleeps.filter(|&s| s > 0).any(|s| lock == 0 || s < lock);
+        // A machine that sleeps first is locked by that, if a sleep locks.
+        let sleep_locks = self.store.get().is_on(LOCK_ON_LID)
+            && sleeps.filter(|&s| s > 0).any(|s| lock == 0 || s < lock);
         let columns = self.has.battery.then(|| {
             let column = |words: Text| text(words).caption().width(Length::Fixed(BOX));
             let both = row![column(t!("plugged-in")), column(t!("on-battery"))].spacing(10.0);
@@ -430,7 +437,7 @@ impl Component for Power {
         };
         let why = self.why.clone().map(|why| {
             let words = t!("not-changed", why = why);
-            labeled(None, text(words).into_element())
+            labeled(None, text(words).into_element()).id(REFUSED)
         });
         col![self.lock(), computer, why].spacing(16.0)
     }
@@ -440,7 +447,7 @@ impl Component for Power {
         let fixed = || CommandState::unavailable(t!("fixed")).managed();
         match command {
             PowerCommand::Lock(_) if store.is_fixed(LOCK_AFTER) => fixed(),
-            PowerCommand::LockOnLid(_) if store.is_fixed(LOCK_ON_LID) => fixed(),
+            PowerCommand::LockOnLid(..) if store.is_fixed(LOCK_ON_LID) => fixed(),
             PowerCommand::Set(..) if self.busy => CommandState::unavailable(t!("asking")),
             _ => CommandState::available(),
         }
@@ -458,7 +465,7 @@ impl Component for Power {
                     cx.send(&self.store, set);
                 }
             }
-            PowerCommand::LockOnLid(on) => {
+            PowerCommand::LockOnLid(on, _) => {
                 cx.send(&self.store, changes(LOCK_ON_LID, t!("lock-on-lid"), json!(on)));
             }
             PowerCommand::Set(of, value) => {
@@ -477,6 +484,8 @@ impl Component for Power {
             }
             PowerCommand::Changed(outcome) => {
                 if let Outcome::Failed(why) = outcome {
+                    cx.announce(t!("not-changed", why = why.clone()));
+                    cx.scroll_into_sight(REFUSED);
                     self.why = Some(why);
                 }
                 // What the file says now is what shows.

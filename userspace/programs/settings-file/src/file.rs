@@ -10,18 +10,25 @@
 //! a write that is cut leaves the old one.
 //!
 //! The lock is flock(2)'s, on a file of its own, `.windowd.json.lock` for
-//! windowd.json: the settings file cannot hold it, since each change
-//! puts another file in its place. The lock's file stays, empty; taking
-//! it away would let two writers each lock a file of that name.
+//! windowd.json ([`locked_by`]): the settings file cannot hold it, since
+//! each change puts another file in its place. The lock's file stays, empty;
+//! taking it away would let two writers each lock a file of that name.
 //!
 //! The new file is written in a folder of its own beside the old one,
 //! `.windowd.json.new` ([`written_in`]), which is there for the one change.
+//!
 //! An app that has all of the person's files has the folder the settings
 //! are in, to write, and runs as the person, so no mode keeps it from a
-//! file there: it could open the new file, or give it a second name, before
-//! it is the settings file, and write to it after. The app's view shows it
-//! nothing at the name of that folder, whether or not it is there (systools'
+//! file there. It could open the new file, or give it a second name, before
+//! it is the settings file, and write to it after. It could hold the lock
+//! for good, put a link in the place of the lock's file, which no writer
+//! follows, or take the file away under a writer. The app's view shows it
+//! nothing at both names, whether or not they are there (systools'
 //! `bundles::guarded`, ADR 1214).
+//!
+//! A writer may wait a second for another to finish, and writing to a disk
+//! takes its own time, so a program that draws calls [`change`] on a thread
+//! of its own.
 //!
 //! A symbolic link at the settings file's place, as a person has who keeps
 //! their settings elsewhere, stays: the file it leads to is the one that
@@ -30,7 +37,7 @@
 use std::fmt::Display;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, fchown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -178,7 +185,7 @@ fn place_of(path: &Path) -> io::Result<(Dir, &str)> {
 /// Takes the lock of the file `name` in `folder`, which holds until the
 /// file that is returned is closed.
 fn lock(folder: &Dir, name: &str, wait: Duration) -> io::Result<File> {
-    let lock = format!(".{name}.lock");
+    let lock = locked_by(name);
     let opened = match folder.create_new(&lock, 0o600) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => folder.open_at(&lock, false),
         made => made,
@@ -198,6 +205,13 @@ fn lock(folder: &Dir, name: &str, wait: Duration) -> io::Result<File> {
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
+}
+
+/// The file, beside the settings file `name`, whose lock a writer of it
+/// holds.
+#[must_use]
+pub fn locked_by(name: &str) -> String {
+    format!(".{name}.lock")
 }
 
 /// The folder, beside the settings file `name`, that a new version of it is
@@ -288,6 +302,40 @@ fn change_within(
     wait: Duration,
     edit: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
 ) -> Result<Option<Change>, String> {
+    rewrite(
+        file,
+        wait,
+        |before, _| Ok(edit(before)?.filter(|after| Some(after.as_str()) != before)),
+    )
+}
+
+/// Gives the settings file `file` a file of its own, with the same text,
+/// owner and mode, if that file has a second name (a hard link), as a copy
+/// of a home has that shares its files: whoever writes by the other name
+/// then no longer writes the settings. Whether it had one.
+///
+/// # Errors
+///
+/// Why it still shares its file, for the person to read.
+pub fn leave_one_name(file: &Path) -> Result<bool, String> {
+    // Most files have one name, and then no lock is taken.
+    if !fs::metadata(file).is_ok_and(|found| found.is_file() && found.nlink() > 1) {
+        return Ok(false);
+    }
+    let again = |before: Option<&str>, old: Option<&libc::stat>| {
+        Ok(before.filter(|_| old.is_some_and(|old| old.st_nlink > 1)).map(String::from))
+    };
+    rewrite(file, LOCK_WAIT, again).map(|change| change.is_some())
+}
+
+/// Puts a new file in the place of `file` with the text that `edit` makes of
+/// the old one's text and of what the kernel says of it, under the lock,
+/// which is waited for as long as `wait`. No text writes nothing.
+fn rewrite(
+    file: &Path,
+    wait: Duration,
+    edit: impl FnOnce(Option<&str>, Option<&libc::stat>) -> Result<Option<String>, String>,
+) -> Result<Option<Change>, String> {
     let said = |why: &dyn Display| format!("{}: {why}", file.display());
     let real = led_to(file).map_err(|err| said(&err))?;
     let (folder, name) = place_of(&real).map_err(|err| said(&err))?;
@@ -297,8 +345,7 @@ fn change_within(
         Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
         Err(error) => return Err(said(&error)),
     };
-    let after = edit(before.as_deref()).map_err(|why| said(&why))?;
-    let Some(after) = after.filter(|after| Some(after) != before.as_ref()) else {
+    let Some(after) = edit(before.as_deref(), old.as_ref()).map_err(|why| said(&why))? else {
         return Ok(None);
     };
     if after.len() as u64 > FILE_MOST {

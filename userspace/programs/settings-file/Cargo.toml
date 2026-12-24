@@ -13,6 +13,9 @@ publish.workspace = true
 [dependencies]
 # What a person's changes of the desktop's keys are checked with.
 desktop-keys = { path = "../desktop-keys" }
+# The rules of the computer's time zone, which the hours of the day in a
+# file go by. DukUI and timerd(8) read them with it too.
+jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 libc = "0.2.191"
 serde_json = "1.0.140"
 # The folder open as a descriptor, the lock, the random name of the new

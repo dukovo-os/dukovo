@@ -6,20 +6,35 @@
 //! and changed where the person chose something in a window's menu or by a
 //! key.
 //!
+//! A change is handed to the thread that writes ([`Writer`]), and what became
+//! of it is taken with [`Files::written`]. Until then the files are not read
+//! again, so that nothing the person chose goes back for a moment to what the
+//! file still has.
+//!
 //! With them goes the link that names the computer's time zone. It is no
 //! setting of the desktop's, but the formats of a person who chose none
-//! are those of the zone's country (ADR 1212).
+//! are those of the zone's country (ADR 1212), and the hours of the tint
+//! and of the theme are of its clock.
 
 use std::collections::BTreeSet;
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+use settings_file::hours::WallClock;
 use settings_file::region::{self, Formats};
 use settings_file::windows::fixes;
-use settings_file::{Change, Watched, change, read, with, without};
+use settings_file::{Watched, object_of, read};
 
-use super::{Choice, SYSTEM, Settings, SignIn, with_app, with_choice};
+use super::screens::ScreensSet;
+use super::writer::{Edit, Made, Writer};
+use super::{Choice, SYSTEM, Settings, SignIn};
+
+/// How long [`Files::finish`] waits at the most: longer than one change, whose
+/// writer waits a second for the lock, and not so long that a person who ends
+/// the desktop sees it stand still.
+const FINISH_MOST: Duration = Duration::from_secs(5);
 
 /// What the person's own file holds of the screens: `screens` and
 /// `layouts`, each if it has it. What a trial of a change puts back.
@@ -32,18 +47,49 @@ pub struct OwnScreens {
 impl OwnScreens {
     fn of(file: Option<&Path>) -> OwnScreens {
         let text = file.and_then(|file| read(file).ok().flatten());
-        let root: Option<Value> = text.and_then(|text| serde_json::from_str(&text).ok());
-        let has = |name| root.as_ref().and_then(|root| root.get(name)).cloned();
-        OwnScreens { screens: has("screens"), layouts: has("layouts") }
+        text.and_then(|text| OwnScreens::from_text("", &text).ok()).unwrap_or_default()
     }
+
+    /// Those of `text`, a settings file's or [`OwnScreens::text`], which is
+    /// that of the file `name`.
+    ///
+    /// # Errors
+    ///
+    /// That it is no JSON object, for the person to read.
+    pub fn from_text(name: &str, text: &str) -> Result<OwnScreens, String> {
+        let mut root = object_of(name, text)?;
+        Ok(OwnScreens { screens: root.remove("screens"), layouts: root.remove("layouts") })
+    }
+
+    /// A settings file that holds them and nothing else.
+    pub fn text(&self) -> String {
+        let has = self.keys().into_iter().filter_map(|(name, value)| Some((name, value.clone()?)));
+        let root: Map<String, Value> = has.map(|(name, value)| (name.to_owned(), value)).collect();
+        Value::from(root).to_string()
+    }
+
+    /// Each key of the file that is of the screens, with what it holds.
+    pub fn keys(&self) -> [(&'static str, &Option<Value>); 2] {
+        [("screens", &self.screens), ("layouts", &self.layouts)]
+    }
+}
+
+/// What became of an [`Edit`] of the person's file: that the file has it, or
+/// why it has not, for the person to read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    /// What the file was to hold.
+    pub edit: Edit,
+    /// Whether it does.
+    pub made: Result<(), String>,
 }
 
 /// The settings files, and what they were last found to hold.
 #[derive(Debug)]
 pub struct Files {
     system: PathBuf,
-    /// The person's own, if their home folder is known.
-    personal: Option<PathBuf>,
+    /// The person's own, if their home folder is known, and what writes it.
+    personal: Option<Writer>,
     localtime: PathBuf,
     /// The time zone database.
     zones: PathBuf,
@@ -53,8 +99,14 @@ pub struct Files {
     wrong: BTreeSet<String>,
     /// The keys and the groups that the system's file alone sets.
     fixed: BTreeSet<String>,
-    /// The screens of the person's file, as it was last read or written.
+    /// The screens of the person's file as it was last read, with what
+    /// windowd wrote since. What another program wrote is not of them until
+    /// it is read, so that it is tried.
     own_screens: OwnScreens,
+    /// What became of the edits so far, until it is taken.
+    written: Vec<Written>,
+    /// Whether the files are to be read again whatever they hold.
+    again: bool,
 }
 
 impl Files {
@@ -67,31 +119,71 @@ impl Files {
 
     /// As [`Files::new`], with the system's file at `system`, the link of
     /// the time zone at `localtime` and the time zone database at `zones`.
-    fn at(system: PathBuf, personal: Option<PathBuf>, localtime: PathBuf, zones: PathBuf) -> Files {
+    pub fn at(
+        system: PathBuf,
+        personal: Option<PathBuf>,
+        localtime: PathBuf,
+        zones: PathBuf,
+    ) -> Files {
         let watched =
             Watched::new([&*system].into_iter().chain(personal.as_deref()), [&*localtime]);
         let (wrong, fixed) = (BTreeSet::new(), BTreeSet::new());
-        let own_screens = OwnScreens::default();
-        Files { system, personal, localtime, zones, watched, wrong, fixed, own_screens }
+        Files {
+            system,
+            personal: personal.map(Writer::new),
+            localtime,
+            zones,
+            watched,
+            wrong,
+            fixed,
+            own_screens: OwnScreens::default(),
+            written: Vec::new(),
+            again: false,
+        }
+    }
+
+    /// The person's own file, if their home folder is known.
+    fn own(&self) -> Option<&Path> {
+        self.personal.as_ref().map(Writer::file)
     }
 
     /// The descriptor to wait on until it can be read, for a change of the
-    /// files.
+    /// files. None while windowd changes one itself.
     pub fn waited_on(&self) -> Option<BorrowedFd<'_>> {
-        self.watched.waited_on()
+        self.watched.waited_on().filter(|_| !self.is_writing())
+    }
+
+    /// The descriptor to wait on until it can be read, for a change of
+    /// windowd's own that was made.
+    pub fn writer_waited_on(&self) -> Option<BorrowedFd<'_>> {
+        self.personal.as_ref()?.waited_on()
     }
 
     /// When the files are to be looked at, on the monotonic clock, if one
     /// was written.
     pub fn due(&self) -> Option<u64> {
-        self.watched.due()
+        if self.is_writing() {
+            return None;
+        }
+        if self.again { Some(0) } else { self.watched.due() }
+    }
+
+    /// The files are to be read again, whether or not they hold something
+    /// else: the next [`Files::changed`] says so.
+    pub fn read_again(&mut self) {
+        self.again = true;
     }
 
     /// Whether the files hold something else at `now_ns`, and the settings
     /// are to be laid again. `heard` says that [`Files::waited_on`] can be
-    /// read.
+    /// read. While windowd changes a file itself they are not: what the person
+    /// chose is not in it yet.
     pub fn changed(&mut self, heard: bool, now_ns: u64) -> bool {
-        if !heard && !self.watched.is_due(now_ns) {
+        if self.is_writing() {
+            return false;
+        }
+        let again = std::mem::take(&mut self.again);
+        if !again && !heard && !self.watched.is_due(now_ns) {
             return false;
         }
         let changed = self.watched.changed(now_ns);
@@ -101,14 +193,15 @@ impl Files {
                 None => eprintln!("desktop: the time zone is none of the database's"),
             }
         }
-        !changed.is_empty()
+        again || !changed.is_empty()
     }
 
     /// The settings as the files have them, with what was on at the
     /// sign-in, `sign_in`, where the person's own file says nothing of it,
     /// and what the files leave out of the person's locale as `session`,
     /// which reads the environment, and the country of the time zone have
-    /// it. With them comes what is wrong in the files.
+    /// it, and with the clock of that zone. With them comes what is wrong in
+    /// the files.
     pub fn read(
         &mut self,
         sign_in: Option<SignIn>,
@@ -116,12 +209,12 @@ impl Files {
     ) -> (Settings, Vec<String>) {
         // What is written from here on is a change again.
         self.watched.look();
-        let (mut settings, mut wrong) = Settings::read(&self.system, self.personal.as_deref());
+        let (mut settings, mut wrong) = Settings::read(&self.system, self.own());
         self.fixed.clone_from(&settings.fixed);
-        self.own_screens = OwnScreens::of(self.personal.as_deref());
+        self.own_screens = OwnScreens::of(self.own());
         wrong.extend(self.watched.trouble().map(|why| format!("not watched for changes: {why}")));
         if let Some(sign_in) = sign_in {
-            let own = self.personal.as_deref().and_then(|file| read(file).ok().flatten());
+            let own = self.own().and_then(|file| read(file).ok().flatten());
             sign_in.lay(&mut settings, own.as_deref());
         }
         let mut locale = settings.locale.following(session);
@@ -132,6 +225,7 @@ impl Files {
         let formats = Formats::of(&region, &locale.languages[0], country.as_deref());
         locale.formats = Some(formats.tag());
         settings.locale = locale;
+        settings.wall_clock = WallClock::of(&self.localtime);
         (settings, wrong)
     }
 
@@ -142,53 +236,103 @@ impl Files {
         wrong.into_iter().filter(|line| !before.contains(line)).collect()
     }
 
-    /// Gives the application `app` an entry of its own in the person's
-    /// file, as [`with_app`] does.
-    ///
-    /// # Errors
-    ///
-    /// Why the file was not written, for the person to read.
-    pub fn keep_app(&mut self, app: &str, lets: bool) -> Result<(), String> {
-        for list in ["title_bars.full", "title_bars.shared"] {
-            self.is_the_persons(list)?;
-        }
-        self.keep(|before| with_app(before, app, lets))
+    /// Of `wrong`, what came to be wrong beside that while the settings
+    /// stay as they are laid, the lines that are not said yet.
+    pub fn news_beside(&mut self, wrong: Vec<String>) -> Vec<String> {
+        wrong.into_iter().filter(|line| self.wrong.insert(line.clone())).collect()
     }
 
-    /// Keeps `choice` in the person's file, as [`with_choice`] has it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Files::keep_app`].
-    pub fn keep_choice(&mut self, choice: &Choice) -> Result<(), String> {
-        self.is_the_persons(&choice.name())?;
-        self.keep(|before| with_choice(before, choice))
+    /// Has the person's file give the application `app` an entry of its own,
+    /// as [`with_app`](super::with_app) does.
+    pub fn keep_app(&mut self, app: String, lets: bool) {
+        let lists = ["title_bars.full", "title_bars.shared"];
+        let theirs = lists.into_iter().try_for_each(|list| self.is_the_persons(list));
+        self.write(Edit::App { app, lets }, theirs);
     }
 
-    /// What the person's file held of the screens when it was last read or
-    /// written.
+    /// Has the person's file hold `choice`, as
+    /// [`with_choice`](super::with_choice) has it.
+    pub fn keep_choice(&mut self, mut choice: Choice) {
+        let theirs = self.is_the_persons(&choice.name());
+        // The scale is theirs all the same.
+        choice.layout = choice.layout.filter(|_| self.is_the_persons("layouts").is_ok());
+        self.write(Edit::Choice(choice), theirs);
+    }
+
+    /// What the person's file held of the screens when it was last read,
+    /// with what windowd wrote since.
     pub fn own_screens(&self) -> OwnScreens {
         self.own_screens.clone()
     }
 
     /// Has `screens` and `layouts` of the person's file be as `own` has
     /// them, and everything else of the file stay as it is.
-    ///
-    /// # Errors
-    ///
-    /// Why the file was not written, for the person to read.
-    pub fn put_screens_back(&mut self, own: &OwnScreens) -> Result<(), String> {
-        self.keep(|before| {
-            let mut text = before.map(str::to_owned);
-            for (name, value) in [("screens", &own.screens), ("layouts", &own.layouts)] {
-                text = match (value, text) {
-                    (Some(value), text) => Some(with(text.as_deref(), &[], name, value)?),
-                    (None, Some(text)) => Some(without(&text, &[], name)?),
-                    (None, None) => None,
-                };
+    pub fn put_screens_back(&mut self, own: OwnScreens) {
+        self.write(Edit::Screens(own), Ok(()));
+    }
+
+    /// Hands `edit` to the thread that writes the person's file, unless
+    /// `theirs` says why the file is not to have it.
+    fn write(&mut self, edit: Edit, theirs: Result<(), String>) {
+        let handed = theirs.and_then(|()| match &mut self.personal {
+            Some(writer) => writer.write(edit.clone()),
+            None => Err("HOME is not set".to_owned()),
+        });
+        if let Err(why) = handed {
+            self.written.push(Written { edit, made: Err(why) });
+        }
+    }
+
+    /// Whether a change of windowd's own is under way.
+    pub fn is_writing(&self) -> bool {
+        self.personal.as_ref().is_some_and(Writer::is_under_way)
+    }
+
+    /// What became of the changes, each once: of all of them together when
+    /// none is under way any more, so that the file has what it is to have as
+    /// they are answered.
+    pub fn written(&mut self) -> Vec<Written> {
+        self.take(None);
+        if self.is_writing() { Vec::new() } else { std::mem::take(&mut self.written) }
+    }
+
+    /// Waits for the changes that are under way, five seconds at the most,
+    /// and says what became of those that are made.
+    pub fn finish(&mut self) -> Vec<Written> {
+        self.take(Some(Instant::now() + FINISH_MOST));
+        std::mem::take(&mut self.written)
+    }
+
+    /// Takes what the thread has made, or makes until `until`.
+    fn take(&mut self, until: Option<Instant>) {
+        let taken = self.personal.as_mut().map(|writer| writer.take(until));
+        for (edit, made) in taken.unwrap_or_default() {
+            self.is_made(edit, made);
+        }
+    }
+
+    /// `edit` was made, or was not. The desktop is as the person chose
+    /// already, so what windowd wrote itself is no change to be laid.
+    fn is_made(&mut self, edit: Edit, made: Made) {
+        let made = made.map(|change| {
+            if let (Some(change), Some(writer)) = (change, &self.personal) {
+                self.watched.wrote(writer.file(), &change);
             }
-            Ok(text.unwrap_or_else(|| "{}".to_owned()))
-        })
+            if let Ok(own) = edit.of(Some(&self.own_screens.text())) {
+                self.own_screens = OwnScreens::from_text("", &own).unwrap_or_default();
+            }
+        });
+        self.written.push(Written { edit, made });
+    }
+
+    /// The screens as the files have them, both together.
+    pub fn screens(&self) -> ScreensSet {
+        Settings::read(&self.system, self.own()).0.screens
+    }
+
+    /// The system's file.
+    pub fn system(&self) -> &Path {
+        &self.system
     }
 
     /// Whether the person's file may set `key`: one that the system's
@@ -197,21 +341,6 @@ impl Files {
         if fixes(&self.fixed, key) {
             return Err(format!("{} fixes `{key}`", self.system.display()));
         }
-        Ok(())
-    }
-
-    /// Has the person's file be what `edit` makes of its text. The desktop
-    /// is as they chose already, so it lays nothing for it.
-    fn keep(
-        &mut self,
-        edit: impl FnOnce(Option<&str>) -> Result<String, String>,
-    ) -> Result<(), String> {
-        let file = self.personal.as_deref().ok_or("HOME is not set")?;
-        let made: Option<Change> = change(file, |before| edit(before).map(Some))?;
-        if let Some(made) = made {
-            self.watched.wrote(file, &made);
-        }
-        self.own_screens = OwnScreens::of(Some(file));
         Ok(())
     }
 }
@@ -282,6 +411,25 @@ mod tests {
         files.read(None, &plain).0.locale.formats.unwrap()
     }
 
+    /// The one change that `files` were just asked for, once it is made.
+    fn made(files: &mut Files) -> Result<(), String> {
+        let mut written = files.finish();
+        assert_eq!(written.len(), 1);
+        written.remove(0).made
+    }
+
+    /// Has the file hold `choice`, and waits for it.
+    fn chooses(files: &mut Files, choice: Choice) -> Result<(), String> {
+        files.keep_choice(choice);
+        made(files)
+    }
+
+    /// Has the file hold what the person chose for `app`, and waits for it.
+    fn chooses_app(files: &mut Files, app: &str, lets: bool) -> Result<(), String> {
+        files.keep_app(app.to_owned(), lets);
+        made(files)
+    }
+
     #[test]
     fn a_file_another_program_wrote_is_laid_once_and_one_that_is_as_it_was_is_not() {
         let place = Place::new("watched");
@@ -305,17 +453,81 @@ mod tests {
         let place = Place::new("kept");
         let mut files = place.files();
         files.read(None, &plain);
-        files.keep_choice(&Choice::of("colors", "on", true)).unwrap();
-        files.keep_app("org.example.notes", false).unwrap();
+        chooses(&mut files, Choice::of("colors", "on", true)).unwrap();
+        chooses_app(&mut files, "org.example.notes", false).unwrap();
         assert!(!changes(&mut files, 0));
         let settings = files.read(None, &plain).0;
         assert!(settings.colors.on && !settings.title_bars.lets("org.example.notes"));
         // What stands in the way of the next is said, and stays.
         fs::write(place.own(), "[]").unwrap();
-        let refused = files.keep_choice(&Choice::of("colors", "on", false)).unwrap_err();
+        let refused = chooses(&mut files, Choice::of("colors", "on", false)).unwrap_err();
         assert_eq!(refused, format!("{}: not a JSON object", place.own().display()));
-        let nobody = Files::new(None).keep_app("a.b", true);
+        let nobody = chooses_app(&mut Files::new(None), "a.b", true);
         assert_eq!(nobody, Err("HOME is not set".to_owned()));
+    }
+
+    #[test]
+    fn while_a_change_waits_for_another_writer_the_desktop_goes_on_and_nothing_is_laid() {
+        let place = Place::new("waits");
+        let folder = place.0.join("home/.config");
+        fs::create_dir(&folder).unwrap();
+        let mut files = place.files();
+        files.read(None, &plain);
+        let lock = fs::File::create(folder.join(settings_file::locked_by("windowd.json"))).unwrap();
+        lock.lock().unwrap();
+        files.keep_choice(Choice::of("colors", "on", true));
+        // It is back, with the change under way and nothing said of it yet.
+        assert!(files.is_writing() && !place.own().exists());
+        assert_eq!(files.written(), []);
+        // What another program writes, and a signal, wait as well: the file
+        // has not what the person chose.
+        fs::write(place.own(), r#"{"pointer": {"speed": 0.5}}"#).unwrap();
+        files.read_again();
+        assert!(!changes(&mut files, 1 << 40));
+        assert!(files.due().is_none() && files.waited_on().is_none());
+        drop(lock);
+        made(&mut files).unwrap();
+        assert_eq!(files.due(), Some(0));
+        assert!(files.changed(false, 1 << 41));
+        let settings = files.read(None, &plain).0;
+        assert_eq!((settings.colors.on, settings.pointer_speed), (true, 0.5));
+        assert!(!changes(&mut files, 1 << 42), "once");
+    }
+
+    #[test]
+    fn a_scale_is_kept_with_the_layout_that_goes_with_it_unless_the_system_fixes_that() {
+        let layout = || Some([("a".to_owned(), (800, 0)), ("b".to_owned(), (0, 0))].into());
+        let scale = || {
+            let scale = Choice::of("screens", "scale", 2);
+            Choice { entry: Some("b".into()), layout: layout(), ..scale }
+        };
+        let place = Place::new("layout");
+        fs::create_dir(place.0.join("home/.config")).unwrap();
+        // The layout for two other screens stays, with the person's spacing
+        // of the rest of the file.
+        let before = r#"{"look":  {}, "layouts": [{"screens": {"a": [0, 0], "c": [0, 9]}},
+            {"screens": {"b": [0, 0], "a": [1600, 0]}}]}"#;
+        fs::write(place.own(), before).unwrap();
+        let mut files = place.files();
+        files.read(None, &plain);
+        chooses(&mut files, scale()).unwrap();
+        let text = fs::read_to_string(place.own()).unwrap();
+        assert!(text.starts_with(r#"{"look":  {}, "#), "{text}");
+        let has: Value = serde_json::from_str(&text).unwrap();
+        let of_them = serde_json::json!({"screens": {"a": [800, 0], "b": [0, 0]}});
+        let other = serde_json::json!({"screens": {"a": [0, 0], "c": [0, 9]}});
+        assert_eq!(has["layouts"], serde_json::json!([other, of_them]));
+        assert_eq!(has["screens"], serde_json::json!({"b": {"scale": 2}}));
+        // It is windowd's own change, and laid already.
+        assert!(!changes(&mut files, 1 << 40));
+
+        let system = r#"{"fixed": ["layouts"]}"#;
+        fs::write(place.0.join("system/windowd.json"), system).unwrap();
+        fs::write(place.own(), "{}").unwrap();
+        files.read(None, &plain);
+        chooses(&mut files, scale()).unwrap();
+        let has: Value = serde_json::from_str(&fs::read_to_string(place.own()).unwrap()).unwrap();
+        assert_eq!(has, serde_json::json!({"screens": {"b": {"scale": 2}}}));
     }
 
     #[test]
@@ -330,12 +542,35 @@ mod tests {
         let after = r#"{"pointer": {"speed": 1}, "screens": {"a": {"turn": 180}},
             "layouts": [{"screens": {"a": [0, 0]}}]}"#;
         fs::write(place.own(), after).unwrap();
-        files.put_screens_back(&own).unwrap();
+        files.put_screens_back(own.clone());
+        made(&mut files).unwrap();
         let written: Value =
             serde_json::from_str(&fs::read_to_string(place.own()).unwrap()).unwrap();
         let want = serde_json::json!({"pointer": {"speed": 1}, "screens": {"a": {"turn": 90}}});
         assert_eq!(written, want);
         assert_eq!(files.own_screens(), own);
+    }
+
+    #[test]
+    fn what_another_program_wrote_of_the_screens_is_new_after_a_choice_is_kept_too() {
+        let place = Place::new("meanwhile");
+        let mut files = place.files();
+        fs::create_dir(place.0.join("home/.config")).unwrap();
+        fs::write(place.own(), r#"{"screens": {"a": {"turn": 90}}}"#).unwrap();
+        files.read(None, &plain);
+        // Another program turns the screen, and before the file is read
+        // again the person makes the desktop larger and lets an app have
+        // its title bar.
+        fs::write(place.own(), r#"{"screens": {"a": {"turn": 180}}}"#).unwrap();
+        let scale = Choice { entry: Some("a".into()), ..Choice::of("screens", "scale", 2) };
+        chooses(&mut files, scale).unwrap();
+        chooses_app(&mut files, "org.example.notes", true).unwrap();
+        let before = files.own_screens();
+        assert_eq!(before.screens, Some(serde_json::json!({"a": {"turn": 90, "scale": 2}})));
+        assert!(changes(&mut files, 0));
+        files.read(None, &plain);
+        let after = files.own_screens();
+        assert_eq!(after.screens, Some(serde_json::json!({"a": {"turn": 180, "scale": 2}})));
     }
 
     #[test]
@@ -347,14 +582,15 @@ mod tests {
         let mut files = place.files();
         assert!(!files.read(None, &plain).0.colors.on);
         let named = place.0.join("system/windowd.json");
-        let refused = files.keep_choice(&Choice::of("colors", "on", true)).unwrap_err();
+        let refused = chooses(&mut files, Choice::of("colors", "on", true)).unwrap_err();
         assert_eq!(refused, format!("{} fixes `colors.on`", named.display()));
         let scale = Choice { entry: Some("DP-1".into()), ..Choice::of("screens", "scale", 2) };
-        assert!(files.keep_choice(&scale).unwrap_err().contains("fixes `screens.DP-1.scale`"));
-        assert!(files.keep_app("a.b", true).is_err());
+        let refused = chooses(&mut files, scale).unwrap_err();
+        assert!(refused.contains("fixes `screens.DP-1.scale`"), "{refused}");
+        assert!(chooses_app(&mut files, "a.b", true).is_err());
         assert!(!place.own().exists());
         // A key beside a fixed one is the person's.
-        files.keep_choice(&Choice::of("colors", "strength", 50)).unwrap();
+        chooses(&mut files, Choice::of("colors", "strength", 50)).unwrap();
         let settings = files.read(None, &plain).0;
         assert_eq!((settings.colors.on, settings.colors.strength), (false, 50));
     }
@@ -372,6 +608,24 @@ mod tests {
         assert_eq!(formats(&mut files), "en-DE-u-hc-h23-fw-mon-x-dmy");
         place.go_to("Europe/Berlin");
         assert!(!changes(&mut files, 1 << 41), "the zone is the one it was");
+    }
+
+    #[test]
+    fn the_hours_go_by_the_clock_of_the_zone_and_by_another_when_its_link_changes() {
+        let place = Place::new("clock");
+        let mut files = place.files();
+        assert_eq!(files.read(None, &plain).0.wall_clock, WallClock::default());
+        // Two versions of one kind of time and no change (RFC 9636).
+        let part = |kind: &[u8]| {
+            let counts = [0, 0, 0, 0, 1, 4].map(u32::to_be_bytes).concat();
+            [b"TZif2", &[0; 15][..], &counts, kind, &[0, 0], b"EST\0"].concat()
+        };
+        let hour = part(&3600i32.to_be_bytes());
+        let rules = [&hour[..], &hour[..], b"\n<+01>-1\n"].concat();
+        fs::write(place.0.join("zones/east"), rules).unwrap();
+        symlink(place.0.join("zones/east"), place.0.join("system/localtime")).unwrap();
+        assert!(changes(&mut files, 0));
+        assert_ne!(files.read(None, &plain).0.wall_clock, WallClock::default());
     }
 
     #[test]
@@ -399,6 +653,8 @@ mod tests {
         let lines = |lines: &[&str]| lines.iter().map(|&line| line.to_owned()).collect::<Vec<_>>();
         assert_eq!(files.news(lines(&["a", "b"])), ["a", "b"]);
         assert_eq!(files.news(lines(&["a", "c"])), ["c"]);
+        assert_eq!(files.news_beside(lines(&["a", "d"])), ["d"]);
+        assert_eq!(files.news_beside(lines(&["d"])), [""; 0]);
         assert_eq!(files.news(lines(&[])), [""; 0]);
         assert_eq!(files.news(lines(&["a"])), ["a"], "it was put right in between");
     }

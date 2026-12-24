@@ -109,6 +109,9 @@ pub struct Shown {
     pub canvas: Canvas,
     /// Whether the picture has the theme's side.
     pub match_theme: bool,
+    /// Whether it is a slide show's, which is soon another: its pixels are
+    /// then not worth a copy on the disk.
+    pub passing: bool,
 }
 
 /// Where the whole of a picture lies, in a screen's pixels; what reaches
@@ -152,7 +155,7 @@ const OWN_MOST: usize = 16;
 pub fn desktops(settings: &Wallpaper, shown: &Shown) -> Vec<(u32, Shown)> {
     let own = settings.screens.get(&shown.screen.key).filter(|_| !settings.span);
     let of = |(&number, picture): (&u32, &Picture)| {
-        let its = Shown { picture: picture.clone(), ..shown.clone() };
+        let its = Shown { picture: picture.clone(), passing: false, ..shown.clone() };
         (number.saturating_sub(1), its)
     };
     own.into_iter().flat_map(|own| own.desktops.iter()).take(OWN_MOST).map(of).collect()
@@ -191,6 +194,7 @@ pub fn assign(settings: &Wallpaper, screens: &[Screen]) -> Vec<Shown> {
                 fit: own.and_then(|o| o.fit).unwrap_or(settings.fit),
                 canvas,
                 match_theme: settings.match_theme,
+                passing: false,
             }
         })
         .collect()
@@ -353,6 +357,7 @@ impl Painter {
         let (image, cut) = decoded(&bytes, shown)?;
         let pixels = draw(&image, cut, width, height, ground);
         if let Some(copy) = &copy
+            && !shown.passing
             && start.elapsed() >= self.slow
         {
             // Without a copy the next start makes the pixels again.

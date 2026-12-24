@@ -58,6 +58,10 @@ use crate::windows::zones::{Fills, Level, Side, Splits, Zone};
 /// The file the table is kept in, from the person's home folder.
 pub const FILE: &str = ".config/windowd-session.json";
 
+/// The file beside it that says what a trial of the screens puts back,
+/// while one runs ([`Desktop::keep_trial`](crate::desktop::Desktop::keep_trial)).
+pub const TRIAL: &str = ".config/windowd-screens.json";
+
 /// How many windows' places are kept at the most. When there are more,
 /// those that changed longest ago are let go of.
 const KEPT_MOST: usize = 256;
@@ -522,11 +526,12 @@ impl ObjectData<Shell> for Manager {
     }
 }
 
-/// The file the person's windows' places are kept in, if the
-/// environment says where their home folder is.
-pub fn personal() -> Option<PathBuf> {
+/// The files the person's windows' places ([`FILE`]) and the trial of
+/// their screens ([`TRIAL`]) are kept in, if the environment says where
+/// their home folder is.
+pub fn personal() -> Option<[PathBuf; 2]> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(Path::new(&home).join(FILE))
+    Some([FILE, TRIAL].map(|file| Path::new(&home).join(file)))
 }
 
 #[cfg(test)]

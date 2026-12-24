@@ -129,14 +129,19 @@ pub enum StoreCommand {
     /// Gives the keys of the last [`StoreCommand::Reset`] what they were
     /// before it.
     Undo,
+    /// Takes the person's value of each key out, so that the system's holds.
+    TakeOut(Vec<Key>),
+    /// The names of the screens that are plugged in, as the settings files
+    /// name them; none where they cannot be asked for.
+    Plugged(Option<Vec<String>>),
     /// Writes the file of a launcher of the person's own.
     WriteOwn(Box<Own>),
     /// Removes the file of the launcher of this name.
     RemoveOwn(String),
     /// Has the page of the person's own launchers open this one's row.
     ShowOwn(Option<String>),
-    /// bundled listed the apps that are installed.
-    Listed(Vec<Launcher>),
+    /// bundled listed the apps that are installed, or did not answer.
+    Listed(Option<Vec<Launcher>>),
     /// There is no going back to before the last reset.
     Settle,
     /// The person read why something was not written.
@@ -164,6 +169,8 @@ impl Commands for StoreCommand {
             StoreCommand::EditAll(..) => "store.edit-all",
             StoreCommand::Reset(_) => "store.reset",
             StoreCommand::Undo => "store.undo",
+            StoreCommand::TakeOut(_) => "store.take-out",
+            StoreCommand::Plugged(_) => "store.plugged",
             StoreCommand::WriteOwn(_) => "store.write-own",
             StoreCommand::RemoveOwn(_) => "store.remove-own",
             StoreCommand::ShowOwn(_) => "store.show-own",
@@ -265,6 +272,8 @@ pub struct OnDisk {
     /// The person's.
     personal: [Option<String>; 2],
     own: Vec<Own>,
+    /// The launchers of the system's folder.
+    system_apps: Vec<Launcher>,
     times: Vec<(String, u64)>,
 }
 
@@ -283,6 +292,10 @@ impl OnDisk {
             personal: File::ALL.map(|file| text(files.personal(file))),
             // What is wrong in a launcher's file the desktop logs.
             own: own::read(&files.launchers.0).0,
+            system_apps: {
+                let (system, _) = launchers::system(&files.launchers.1);
+                system.into_iter().map(|system| system.launcher).collect()
+            },
             times: times.into_iter().flatten().collect(),
         }
     }
@@ -329,7 +342,13 @@ pub struct Store {
     follows: bool,
     watched: Watched,
     own: Vec<Own>,
+    /// The launchers of the system's folder.
+    system_apps: Vec<Launcher>,
     bundles: Vec<Launcher>,
+    /// The names of the screens that are plugged in, once a page asked.
+    plugged: Option<Vec<String>>,
+    /// Whether bundled answered, once it was asked.
+    answered: Option<bool>,
     times: Vec<(String, u64)>,
     /// The launcher whose row is to open, until the page took it.
     show: Option<String>,
@@ -375,7 +394,10 @@ impl Store {
             follows,
             watched,
             own: Vec::new(),
+            system_apps: Vec::new(),
             bundles: Vec::new(),
+            plugged: None,
+            answered: None,
             times: Vec::new(),
             show: None,
             looked: None,
@@ -483,6 +505,7 @@ impl Store {
         self.texts = read.personal;
         self.lay();
         self.own = read.own;
+        self.system_apps = read.system_apps;
         self.times = read.times;
         self.stamp += 1;
     }
@@ -535,6 +558,32 @@ impl Store {
         self.times.iter().find(|(its, _)| its == id).map(|(_, took)| *took)
     }
 
+    /// A number that is another after every change of what the store has.
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    /// The names of the screens that are plugged in, if they are known.
+    pub(crate) fn plugged(&self) -> Option<&[String]> {
+        self.plugged.as_deref()
+    }
+
+    /// Whether the installed apps are known: none until bundled was asked
+    /// and answered or did not.
+    #[must_use]
+    pub fn knows_installed(&self) -> Option<bool> {
+        self.answered
+    }
+
+    /// Whether the app `id` is on this computer, also one that no list
+    /// shows. An installed app is not found while those are not known.
+    #[must_use]
+    pub fn has_app(&self, id: &str) -> bool {
+        self.system_apps.iter().any(|system| system.id == id)
+            || self.own.iter().any(|own| own.id() == id)
+            || self.bundles.iter().any(|bundle| bundle.id == id)
+    }
+
     /// Every app there is: the system's, the person's own and the installed
     /// ones, by name. One that runs from its developer's folder says so
     /// behind its name, as it does everywhere.
@@ -546,8 +595,7 @@ impl Store {
             tasks: launcher.tasks.clone(),
             own,
         };
-        let (system, _) = launchers::system(&self.files.launchers.1);
-        let system = system.iter().filter(|s| s.launcher.listed).map(|s| app(&s.launcher, false));
+        let system = self.system_apps.iter().filter(|l| l.listed).map(|l| app(l, false));
         let own = self.own.iter().map(|own| app(&own.launcher(), true));
         let bundles = self.bundles.iter().filter(|l| l.listed).map(|l| {
             let mut app = app(l, false);
@@ -588,7 +636,7 @@ impl Store {
     /// Asks bundled for the installed apps, once.
     fn list_bundles(&self, cx: &mut ModelCx<Store>) {
         let (socket, home) = (self.files.bundled.clone(), self.files.home.clone());
-        cx.spawn_blocking(move || listed(&socket, &home).unwrap_or_default(), StoreCommand::Listed);
+        cx.spawn_blocking(move || listed(&socket, &home).ok(), StoreCommand::Listed);
     }
 
     fn fails(&mut self, why: &str) {
@@ -674,24 +722,37 @@ impl Store {
     }
 
     /// Gives each of `keys` its value, or none of the person's, and one
-    /// file one write. Says whether it could for every file.
-    fn put(&mut self, keys: &[(Key, Option<Value>)]) -> bool {
-        let mut done = true;
+    /// file one write. Gives the files that it could not change.
+    fn put(&mut self, keys: &[(Key, Option<Value>)]) -> Vec<File> {
+        let mut failed = Vec::new();
         for file in File::ALL {
             let its = keys.iter().filter(|(key, _)| key.file() == file && !self.is_fixed(*key));
             let its: Vec<_> = its.cloned().collect();
-            if !its.is_empty() {
-                done &= self.change(file, Does::Puts(its));
+            if !its.is_empty() && !self.change(file, Does::Puts(its)) {
+                failed.push(file);
             }
         }
-        done
+        failed
     }
 
     fn reset(&mut self, keys: &[(Key, Option<Value>)]) {
-        let before = keys.iter().map(|(key, _)| (*key, self.personal(*key))).collect();
-        let done = self.put(keys);
-        self.before = done.then_some(Before { keys: before, written: false });
+        let before: Vec<_> = keys.iter().map(|(key, _)| (*key, self.personal(*key))).collect();
+        let failed = self.put(keys);
+        self.before = Some(Before { keys: before, written: false });
+        for file in failed {
+            self.not_reset(file);
+        }
         self.see_reset_written();
+    }
+
+    /// Leaves out of what can be undone the keys of `file`, which the last
+    /// reset could not change. With none left there is nothing to undo.
+    fn not_reset(&mut self, file: File) {
+        let Some(before) = self.before.as_mut().filter(|before| !before.written) else { return };
+        before.keys.retain(|(key, _)| key.file() != file);
+        if before.keys.is_empty() {
+            self.before = None;
+        }
     }
 
     /// Notes that the last reset is in the files, once nothing of it is on
@@ -733,8 +794,8 @@ impl Store {
             Ok(None) => {}
             Err(why) => {
                 self.fails(&why);
-                // A reset that is not all written is none to undo.
-                self.before.take_if(|before| !before.written);
+                // What a reset could not write is none to undo.
+                self.not_reset(file);
             }
         }
         if self.is_at_rest() {
@@ -814,7 +875,8 @@ pub(crate) fn listed(
     stream.set_nonblocking(false)?;
     let mut asked = Deadline::new(&stream, Duration::from_secs(5))?;
     asked.write_all(launchers::request(uid, false).as_bytes())?;
-    Ok(launchers::read(&mut BufReader::new(asked))?.unwrap_or_default())
+    let list = launchers::read(&mut BufReader::new(asked))?;
+    list.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
 }
 
 /// Has the store look each time that something of the files is to be looked
@@ -886,6 +948,12 @@ impl Model for Store {
                     self.put(&before.keys);
                 }
             }
+            StoreCommand::TakeOut(keys) => {
+                let keys: Vec<_> = keys.into_iter().map(|key| (key, None)).collect();
+                self.put(&keys);
+                self.before = None;
+            }
+            StoreCommand::Plugged(plugged) => self.plugged = plugged,
             StoreCommand::WriteOwn(own) => {
                 let done = self.write_own(&own);
                 self.change_own(done);
@@ -895,13 +963,15 @@ impl Model for Store {
                 self.change_own(done);
             }
             StoreCommand::ShowOwn(file) => self.show = file,
-            StoreCommand::Listed(bundles) => self.bundles = bundles,
+            StoreCommand::Listed(bundles) => {
+                self.answered = Some(bundles.is_some());
+                self.bundles = bundles.unwrap_or_default();
+                self.stamp += 1;
+            }
             StoreCommand::Settle => self.before = None,
             StoreCommand::Dismiss => self.trouble = None,
             StoreCommand::Begin => {
-                if self.follows {
-                    self.list_bundles(cx);
-                }
+                self.list_bundles(cx);
                 if self.follows
                     && let Err(why) = self.follow(cx.sender())
                 {

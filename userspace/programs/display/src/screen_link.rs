@@ -618,8 +618,9 @@ pub enum Says {
         /// Its ID (launchers(5)): `BUNDLE/LAUNCHER`, or one word for one of
         /// the system's.
         launcher: String,
-        /// The ID of the task of the launcher's to start, if one was
-        /// chosen.
+        /// What of it to start, if that was chosen: the ID of a task of the
+        /// launcher's, or for the system's a page, which may be followed by
+        /// a slash and the ID of what is to show on it.
         task: Option<String>,
         /// How it starts.
         how: Launches,
@@ -998,7 +999,7 @@ fn launch_of(rest: &str) -> Option<Says> {
         Some((bundle, launcher)) => is_full_id(bundle) && is_id(launcher),
         None => is_id(launcher),
     };
-    if !known || !task.is_none_or(is_id) || words.next().is_some() {
+    if !known || !task.is_none_or(is_task) || words.next().is_some() {
         return None;
     }
     Some(Says::Launch {
@@ -1023,6 +1024,15 @@ fn run_of(rest: &str) -> Option<Says> {
         terminal: one_of(place, "window", "terminal")?,
         administrator: one_of(whose, "person", "administrator")?,
     })
+}
+
+/// What of a launcher is started: the ID of a task or of a page, or a page
+/// with a slash and the ID of what is to show on it.
+fn is_task(text: &str) -> bool {
+    match text.split_once('/') {
+        Some((page, its)) => is_id(page) && is_id(its),
+        None => is_id(text),
+    }
 }
 
 /// A bundle's full ID: an ID, perhaps with `@` and a version line.
@@ -1347,6 +1357,12 @@ mod tests {
                 task: None,
                 how: Launches::Administrator,
             },
+            Says::Launch {
+                serial: 8,
+                launcher: "settings".into(),
+                task: Some("added-by-you/backup-photos".into()),
+                how: Launches::InFront,
+            },
             Says::Run { serial: 9, terminal: false, administrator: false },
             Says::Run { serial: 10, terminal: true, administrator: true },
             Says::AiActions(5, String::new()),
@@ -1410,6 +1426,23 @@ mod tests {
             "settings lock_after=60 lock_on_lid=no\n"
         );
         assert_eq!(Says::Look(look()).line(), "look light duke 60 larger\n");
+    }
+
+    #[test]
+    fn a_page_is_launched_with_one_word_of_its_own_after_it_and_no_more() {
+        for task in ["a/b/c", "/a", "a/", "/", "a//b", "a/b more", "a/b\tc"] {
+            let line = format!("launch 8 shown settings {task}");
+            assert_eq!(Says::parse(&line), None, "{task:?}");
+        }
+        // The longest there may be is one line still.
+        let id = "i".repeat(ID_MAX);
+        let longest = Says::Launch {
+            serial: u32::MAX,
+            launcher: "settings".into(),
+            task: Some(format!("{id}/{id}")),
+            how: Launches::Administrator,
+        };
+        assert!(longest.line().len() <= LINE_MAX);
     }
 
     #[test]

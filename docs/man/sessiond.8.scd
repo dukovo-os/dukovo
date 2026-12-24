@@ -42,6 +42,8 @@ The time and date are at the top left, the people in the middle, the
 accessibility menu at the bottom left, the power button at the bottom
 right. The screen takes the look of _/system/settings/windowd.json_
 (*windowd.json*(5)): the theme's scheme, its color, intensity and size.
+A theme that is *"by-time"* there is the light one or the dark one by the
+file's hours, and changes within a minute of them.
 
 There is a tile for each person's account, from the list *authd* gives
 (*tiles*), the person who signed in at the screen last first. A person
@@ -513,7 +515,9 @@ From the window server:
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
-	which it starts with *screen-program*. *terminal* runs an app's program
+	which it starts with *screen-program*. _TASK_ is one word too, or two
+	with a slash between them, for a page of Settings and the row on it
+	that is meant: *added-by-you/backup-photos*. *terminal* runs an app's program
 	in a terminal's window, and *administrator*, for the system's own
 	alone, runs one through *elevate*(8). The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.

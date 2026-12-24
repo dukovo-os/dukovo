@@ -75,10 +75,13 @@ impl Desk {
                 }
             }
             SlidesCommand::Listed(listed) => {
-                let pictures = listed.unwrap_or_else(|why| {
+                let why = listed.as_ref().err().map(String::as_str);
+                if self.slides.says(why)
+                    && let Some(why) = why
+                {
                     log::say(&format!("the slide show has no pictures: {why}"));
-                    Vec::new()
-                });
+                }
+                let pictures = listed.unwrap_or_default();
                 let chosen = self.settings().wallpaper.picture.clone();
                 self.slides.listed(&pictures, &chosen);
                 self.hang(cx);
@@ -90,10 +93,14 @@ impl Desk {
         let system = self.places.wallpapers.clone();
         cx.spawn_blocking(
             move || {
+                let of = folder.as_deref().unwrap_or(&system).display().to_string();
                 let list = slides::list(folder.as_deref(), &system);
-                list.map_err(|why| {
-                    format!("{}: {why}", folder.as_deref().unwrap_or(&system).display())
-                })
+                match list {
+                    Ok(pictures) if pictures.is_empty() => {
+                        Err(format!("{of}: no picture is in it"))
+                    }
+                    list => list.map_err(|why| format!("{of}: {why}")),
+                }
             },
             |listed| DeskCommand::Slides(SlidesCommand::Listed(listed)),
         );

@@ -12,7 +12,7 @@ use dukui::icon::decorative;
 use dukui::prelude::*;
 
 use crate::key::Key;
-use crate::last::{Last, WentTo};
+use crate::last::{Last, Remember};
 use crate::look::{Face, Ground, Step, press, title};
 use crate::pages::{Group, PAGES, Page};
 use crate::rows::{Owns, Row};
@@ -273,7 +273,7 @@ impl Frame {
         let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
         self.page = page;
         cx.send(&self.store, StoreCommand::Settle);
-        cx.send(&self.last, WentTo(id));
+        cx.send(&self.last, Remember::WentTo(id));
     }
 
     /// Goes to the page `id`, from which Back leads here.
@@ -300,12 +300,48 @@ impl Frame {
     fn find(&mut self, id: &'static str, row: Option<&'static str>, cx: &mut Cx<Frame>) {
         self.asked.clear();
         self.go(id, cx);
-        if let Some(row) = row {
+        // A row may have gone since the search found it.
+        let there = |name: &&str| {
+            let store = self.store.get();
+            let rows = (self.page.rows)();
+            rows.iter().any(|row| row.name() == Some(*name) && row.is_there(&store))
+        };
+        if let Some(row) = row.filter(there) {
             self.lit = Some((row, cx.now().plus(LIT)));
             cx.scroll_into_sight(RowOf(row));
             cx.focus(RowOf(row));
         } else {
             self.say_page(cx);
+        }
+    }
+
+    /// `command`, with the theme that high contrast takes the place of
+    /// remembered, and given back when its box is taken off.
+    fn keeping_theme(&self, command: StoreCommand, cx: &mut Cx<Frame>) -> StoreCommand {
+        let theme = Key::Windows("look.theme");
+        let contrast = "high-contrast";
+        let takes = match &command {
+            StoreCommand::Set(changes) => changes.key == theme && changes.value == contrast,
+            StoreCommand::Tick(changes, _, ticked) => changes.key == theme && *ticked,
+            _ => false,
+        };
+        if takes {
+            let now = self.store.get().value(theme);
+            if let Some(now) = now.as_str().filter(|now| *now != contrast) {
+                cx.send(&self.last, Remember::Replaced(now.to_owned()));
+            }
+        }
+        match command {
+            StoreCommand::Tick(changes, [on, off], false) if changes.key == theme => {
+                // Dark where none is known, as the box has it.
+                let before = match self.last.get().theme_before.as_str() {
+                    "light" => "light",
+                    "by-time" => "by-time",
+                    _ => off,
+                };
+                StoreCommand::Tick(changes, [on, before], false)
+            }
+            other => other,
         }
     }
 
@@ -317,7 +353,7 @@ impl Frame {
         let store = self.store.get();
         let stays = |key: Key| {
             let own = store.personal(key).filter(|_| !pins)?;
-            (page.stays)(key, &store.built(key), &own)
+            (page.stays)(key, &store.built(key), &own, store.plugged())
         };
         let keys = page.home_keys().into_iter().map(|key| (key, stays(key)));
         let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
@@ -326,11 +362,18 @@ impl Frame {
         cx.send(&self.store, StoreCommand::Reset(keys));
     }
 
-    fn suggestions(_: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
+    fn suggestions(frame: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
         let suggest = |Found { page, row, title, icon }| {
             Suggestion::new(title).icon(icon).command(WindowCommand::Find(page, row))
         };
-        found(asked).into_iter().map(suggest).collect()
+        let found = found(asked, &frame.store.get());
+        if found.is_empty() && !asked.trim().is_empty() {
+            // A list that does not open would say nothing. Its one line
+            // leaves the words as they are.
+            let none = Suggestion::new(t!("search-none").in_english());
+            return vec![none.command(WindowCommand::Asked(asked.to_owned()))];
+        }
+        found.into_iter().map(suggest).collect()
     }
 
     /// What is on the window's glass.
@@ -495,6 +538,7 @@ impl Component for Frame {
     fn run(&mut self, command: WindowCommand, cx: &mut Cx<Frame>) {
         match command {
             WindowCommand::Store(command) => {
+                let command = self.keeping_theme(command, cx);
                 cx.send(&self.store, command);
             }
             WindowCommand::Go(id) => self.go(id, cx),
@@ -514,10 +558,22 @@ impl Component for Frame {
                 }
             }
             WindowCommand::Search => cx.focus(SEARCH_BOX),
-            WindowCommand::Asked(asked) => self.asked = asked,
+            WindowCommand::Asked(asked) => {
+                let store = self.store.get();
+                let none =
+                    |asked: &str| !asked.trim().is_empty() && found(asked, &store).is_empty();
+                if none(&asked) && !none(&self.asked) {
+                    cx.announce(t!("search-none"));
+                }
+                drop(store);
+                self.asked = asked;
+            }
             WindowCommand::First => {
-                if let Some(first) = found(&self.asked).into_iter().next() {
+                let first = found(&self.asked, &self.store.get()).into_iter().next();
+                if let Some(first) = first {
                     self.find(first.page, first.row, cx);
+                } else if !self.asked.trim().is_empty() {
+                    cx.announce(t!("search-none"));
                 }
             }
             WindowCommand::Tree(shows) => self.tree = shows,

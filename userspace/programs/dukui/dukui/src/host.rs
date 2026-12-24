@@ -776,6 +776,7 @@ impl WindowHost {
             | Event::Power { .. }
             | Event::Sleep
             | Event::Wake
+            | Event::ScreensChanged
             | Event::Shell(_) => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.

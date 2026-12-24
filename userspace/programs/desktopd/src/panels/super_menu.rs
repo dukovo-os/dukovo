@@ -478,7 +478,12 @@ impl SuperMenu {
         .width(Length::Fill)
         .height(Length::Fill);
         let desk = self.desk.get();
-        let empty = self.menu_of(menus::empty_part(desk.settings(), desk.rules()));
+        let all_apps = match self.menu.view() {
+            View::Home => self.menu.model().list_only,
+            View::All => true,
+            View::Search | View::Details(_) => false,
+        };
+        let empty = self.menu_of(menus::empty_part(desk.settings(), desk.rules(), all_apps));
         let panel =
             panel.width(Length::Fill).height(Length::Fill).context_menu(empty).id(Part::Empty);
         let sheet = col![

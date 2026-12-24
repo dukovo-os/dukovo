@@ -344,6 +344,7 @@ impl Link {
             }
             self.present_here()?;
             self.stage = Stage::Ready;
+            self.told.screens.listed = true;
         }
         Ok(self.is_ready())
     }

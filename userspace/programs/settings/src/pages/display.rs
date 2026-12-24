@@ -6,13 +6,13 @@
 //! panel's brightness and the night light.
 //!
 //! What screens there are and what they can do is asked of `hardware
-//! screens` (hardware(8)), when the page first shows, when the window gets
-//! the keyboard back and when a settings file changed; never on a timer.
-//! What is set is windowd.json(5)'s `screens` and `layouts` and
-//! desktop.json(5)'s `main_screen`. windowd tries a change of a mode, a
-//! use or a turn for 15 seconds and puts it back in the file unless the
-//! person keeps it: the page does nothing for that but show what the file
-//! says.
+//! screens` (hardware(8)), when the page first shows, when a screen is
+//! plugged in or pulled out, when the window gets the keyboard back and when
+//! the files' `screens` or `layouts` changed; never on a timer. What is set
+//! is windowd.json(5)'s `screens` and `layouts` and desktop.json(5)'s
+//! `main_screen`. windowd tries a change of a mode, a use or a turn for 15
+//! seconds and puts it back in the file unless the person keeps it: the page
+//! does nothing for that but show what the file says.
 
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::time::Time;
 use serde_json::{Value, json};
-use settings_file::screens::{Area, ModeSet, Turn};
+use settings_file::screens::{Area, ModeSet, Turn, kept};
 
 use super::{Group, Page};
 use crate::arrange::{self, Placed, SCALES, Side};
@@ -35,7 +35,7 @@ use crate::store::{Changes, Store, StoreCommand};
 
 mod board;
 
-use board::{BOX, Board, Card};
+use board::{BOX, Board, Card, CardOf};
 
 const SCREENS: Key = Windows("screens");
 const LAYOUTS: Key = Windows("layouts");
@@ -75,8 +75,37 @@ pub(super) const PAGE: Page = Page {
     title: || t!("display"),
     words: || t!("display-words"),
     rows,
+    stays,
     ..Page::PLAIN
 };
+
+/// Putting the page back leaves what is set of the monitors that are not
+/// plugged in, and how the screens stand with them: the page shows nothing
+/// of that. Everything stays where the screens cannot be asked for.
+fn stays(key: Key, _built: &Value, value: &Value, plugged: Option<&[String]>) -> Option<Value> {
+    if key != SCREENS && key != LAYOUTS {
+        return None;
+    }
+    let Some(plugged) = plugged else { return Some(value.clone()) };
+    let is_plugged = |name: &String| plugged.contains(name);
+    let kept = match value {
+        Value::Object(entries) => {
+            let others = entries.iter().filter(|(name, _)| !is_plugged(name));
+            Value::Object(others.map(|(name, set)| (name.clone(), set.clone())).collect())
+        }
+        Value::Array(layouts) => {
+            let other = |layout: &&Value| {
+                let screens = layout["screens"].as_object();
+                screens.is_some_and(|screens| !screens.keys().all(is_plugged))
+            };
+            Value::Array(layouts.iter().filter(other).cloned().collect())
+        }
+        _ => return None,
+    };
+    let empty =
+        kept.as_object().is_some_and(serde_json::Map::is_empty) || kept == Value::Array(Vec::new());
+    (!empty).then_some(kept)
+}
 
 fn has_backlight(store: &Store) -> bool {
     store.machine().backlight
@@ -158,6 +187,27 @@ impl View {
         View { scale, origin }
     }
 
+    /// With its origin moved so far that all of `areas` are in the box, if
+    /// there is room for them.
+    fn holding(mut self, areas: impl Iterator<Item = Area>) -> View {
+        let rects: Vec<Rect> = areas.map(|area| self.rect(area)).collect();
+        let shift = |least: f64, most: f64, side: f64| {
+            if least < 0.0 {
+                -least
+            } else if most > side {
+                (side - most).max(-least)
+            } else {
+                0.0
+            }
+        };
+        let edge = |of: fn(&Rect) -> f64| rects.iter().map(of);
+        let least = |of| edge(of).fold(f64::INFINITY, f64::min);
+        let most = |of| edge(of).fold(f64::NEG_INFINITY, f64::max);
+        self.origin.0 += shift(least(Rect::left), most(Rect::right), BOX.width);
+        self.origin.1 += shift(least(Rect::top), most(Rect::bottom), BOX.height);
+        self
+    }
+
     fn rect(self, area: Area) -> Rect {
         let at = Point::new(
             self.origin.0 + f64::from(area.x) * self.scale,
@@ -181,9 +231,13 @@ struct Dragged {
     key: String,
     /// Where the pointer took it, in the box.
     grabbed: (f64, f64),
-    /// Where it was then, and where it would stand if it were let go.
+    /// Where it was then.
     was: Area,
-    now: Area,
+    /// Where the screens in use would stand if it were let go; none while
+    /// that is where they are.
+    now: Option<Vec<Area>>,
+    /// Whether the pointer has moved since it took the picture.
+    moved: bool,
     /// The box as it was then: the pictures do not move under the pointer.
     view: View,
 }
@@ -191,7 +245,7 @@ struct Dragged {
 /// What is done with the screens.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ScreensCommand {
-    Found(Vec<Screen>),
+    Found(Result<Vec<Screen>, Text>),
     /// The settings changed.
     Looked,
     Heard(SystemEvent),
@@ -201,6 +255,8 @@ pub(crate) enum ScreensCommand {
     Drop,
     Cancel,
     Toward(String, Side),
+    /// An arrow key chooses the screen after this one, or the one before.
+    Step(String, bool),
     Use(bool),
     Main(bool),
     /// The scale of the chosen screen, in percent.
@@ -222,6 +278,7 @@ impl Commands for ScreensCommand {
             ScreensCommand::Drop => "display.drop",
             ScreensCommand::Cancel => "display.cancel",
             ScreensCommand::Toward(..) => "display.toward",
+            ScreensCommand::Step(..) => "display.step",
             ScreensCommand::Use(_) => "display.use",
             ScreensCommand::Main(_) => "display.main",
             ScreensCommand::Scale(_) => "display.scale",
@@ -301,8 +358,10 @@ impl SetsValue<String> for ScreensCommand {
 struct Screens {
     store: Shared<Store>,
     found: Vec<Screen>,
-    /// The settings that the screens were last asked with.
-    asked: Option<settings_file::windows::Windows>,
+    /// Why the screens cannot be asked for, or that there is none.
+    none: Option<Text>,
+    /// `screens` and `layouts` as they were when the screens were last asked.
+    asked: Option<(Value, Value)>,
     picked: Option<String>,
     dragged: Option<Dragged>,
     /// A scale that is not written yet: of which screen, in percent, and
@@ -371,6 +430,7 @@ impl Screens {
         Screens {
             store,
             found: Vec::new(),
+            none: None,
             asked: None,
             picked: None,
             dragged: None,
@@ -409,13 +469,16 @@ impl Screens {
         let mut shown = placed.to_vec();
         let view = match &self.dragged {
             Some(dragged) => {
-                if let Some(one) = shown.iter_mut().find(|one| one.screen.key == dragged.key) {
-                    one.area = dragged.now;
+                let used = shown.iter_mut().filter(|one| one.used);
+                for (one, area) in used.zip(dragged.now.iter().flatten()) {
+                    one.area = *area;
                 }
-                dragged.view
+                dragged.view.holding(shown.iter().map(|one| one.area))
             }
             None => View::of(placed),
         };
+        let used = placed.iter().filter(|one| one.used).count();
+        let movable = used > 1 && !self.store.get().is_fixed(LAYOUTS);
         let cards = shown.iter().enumerate().map(|(at, one)| {
             let words = monitor(&one.screen);
             let number = at + 1;
@@ -434,6 +497,7 @@ impl Screens {
                 main: main == Some(at) && shown.len() > 1,
                 chosen: at == chosen,
                 used: one.used,
+                movable: movable && one.used,
             }
         });
         Board { cards: cards.collect() }.element()
@@ -448,21 +512,26 @@ impl Screens {
             None => t!("screen-number", number = number),
         };
         let heading = title(heading, TextStyle::body().weight(Weight::Semibold), 2);
-        let mut rows = vec![heading.into_element()];
+        let mut rows = vec![heading.into_element().key("heading")];
         if placed.len() > 1 {
-            let used = toggle(one.used, ScreensCommand::Use).id("use");
+            let used = toggle(one.used, ScreensCommand::Use).id("use").key("use");
             let main = one
                 .used
-                .then(|| toggle(self.main(placed) == Some(at), ScreensCommand::Main).id("main"));
+                .then(|| toggle(self.main(placed) == Some(at), ScreensCommand::Main).id("main"))
+                .map(|main| main.key("main"));
             let ticks = wrap([Some(used), main].into_iter().flatten()).spacing(Space::Unrelated);
-            rows.push(labeled(None, ticks));
+            rows.push(labeled(None, ticks).key("ticks"));
         }
+        // Whether a screen is used is tried too, so it says so also here.
+        let tried = labeled(None, text(t!("screen-tried")).caption()).key("tried");
         if !one.used {
+            rows.push(tried);
             return rows;
         }
-        rows.push(labeled(Some(t!("size-of-everything")), self.scale(one)));
+        rows.push(labeled(Some(t!("size-of-everything")), self.scale(one)).key("scale"));
         if let Some(mode) = one.mode {
-            rows.push(labeled(Some(t!("resolution")), Screens::modes(one, mode)));
+            let modes = Screens::modes(one, mode);
+            rows.push(labeled(Some(t!("resolution")), modes).key("resolution"));
         }
         let turn = one.turn.degrees().to_string();
         let turn = dukui::choice(turn, ScreensCommand::Turn)
@@ -471,8 +540,8 @@ impl Screens {
             .combo()
             .id("turn")
             .width(Length::Fixed(COMBO));
-        rows.push(labeled(Some(t!("turned")), turn));
-        rows.push(labeled(None, text(t!("screen-tried")).caption()));
+        rows.push(labeled(Some(t!("turned")), turn).key("turned"));
+        rows.push(tried);
         rows
     }
 
@@ -522,19 +591,78 @@ impl Screens {
             .into_element()
     }
 
-    /// Asks which screens there are.
-    fn ask(&mut self, cx: &mut Cx<Screens>) {
-        self.asked = Some(self.store.get().windows().clone());
-        let computer = self.store.get().computer().clone();
-        cx.spawn_blocking(move || host::screens(&computer), ScreensCommand::Found);
+    /// What the settings have that a change of asks the screens anew.
+    fn asks_with(&self) -> (Value, Value) {
+        let store = self.store.get();
+        (store.value(SCREENS), store.value(LAYOUTS))
     }
 
-    /// Writes `value` for `key` of the screen `name`.
+    /// Asks which screens there are.
+    fn ask(&mut self, cx: &mut Cx<Screens>) {
+        self.asked = Some(self.asks_with());
+        let computer = self.store.get().computer().clone();
+        let work = move || host::screens(&computer);
+        // Of two answers the later one holds, whichever comes first.
+        cx.spawn_blocking(work, ScreensCommand::Found).latest("screens");
+    }
+
+    /// Takes in what `hardware screens` said.
+    fn found(&mut self, found: Result<Vec<Screen>, Text>, cx: &mut Cx<Screens>) {
+        let plugged = found.as_ref().ok().map(|found| {
+            let names = found.iter().flat_map(|one| [&one.key, &one.known_as]);
+            names.filter(|name| !name.is_empty()).cloned().collect()
+        });
+        cx.send(&self.store, StoreCommand::Plugged(plugged));
+        self.none = match &found {
+            Err(why) => Some(t!("screens-unasked", why = why.clone())),
+            Ok(found) if found.is_empty() => Some(t!("screens-none")),
+            Ok(_) => None,
+        };
+        self.found = found.unwrap_or_default();
+    }
+
+    /// Writes `value` for `key` of the screen `name`. A change of its size
+    /// takes the layout with it, in the same write, so that the screens
+    /// stand to each other as they did.
     fn entry(&self, name: &str, key: &'static str, value: Value, cx: &mut Cx<Screens>) {
         let placed = self.placed();
         let Some(at) = placed.iter().position(|one| one.screen.key == name) else { return };
+        let moved =
+            (key != "use" && placed[at].used).then(|| self.standing(&placed, at, key, &value));
         let edit = Edit::new(move |entries| arrange::with_entry(entries, &placed, at, key, &value));
-        cx.send(&self.store, StoreCommand::Edit(SCREENS, edit));
+        match moved.flatten() {
+            Some(layout) => {
+                let both = vec![(SCREENS, edit), (LAYOUTS, layout)];
+                cx.send(&self.store, StoreCommand::EditAll(both));
+            }
+            None => {
+                cx.send(&self.store, StoreCommand::Edit(SCREENS, edit));
+            }
+        }
+    }
+
+    /// The change of `layouts` that goes with `value` for `key` of the screen
+    /// `at` of `placed`, if the screens would not stand as they did without
+    /// one.
+    fn standing(&self, placed: &[Placed], at: usize, key: &str, value: &Value) -> Option<Edit> {
+        let store = self.store.get();
+        if store.is_fixed(LAYOUTS) {
+            return None;
+        }
+        let entries = arrange::with_entry(store.value(SCREENS), placed, at, key, value);
+        let built = store.built(LAYOUTS);
+        let layouts = arrange::layouts_of([&built, &store.value(LAYOUTS)]);
+        let mut after = arrange::placed(&self.found, &entries, &layouts);
+        let changed = placed[..at].iter().filter(|one| one.used).count();
+        let size = after[at].area;
+        let kept = kept(&used(placed), changed, (size.width, size.height));
+        if arrange::cornered(&kept) == arrange::cornered(&used(&after)) {
+            return None;
+        }
+        for (one, area) in after.iter_mut().filter(|one| one.used).zip(&kept) {
+            one.area = *area;
+        }
+        Some(Edit::new(move |layouts| arrange::with_layout(&layouts, &built, &after, &kept)))
     }
 
     /// Writes the scale that rests, if one does.
@@ -544,64 +672,84 @@ impl Screens {
         }
     }
 
-    /// Writes the layout with the screen `name` at `to`, and says where it
-    /// stands then.
-    fn stand(&self, name: &str, to: Area, cx: &mut Cx<Screens>) {
+    /// Writes the layout that has the screens in use at `areas`, and says
+    /// where the screen `name` stands then, also where nothing moves.
+    fn stand(&self, name: &str, areas: &[Area], cx: &mut Cx<Screens>) {
         let mut placed = self.placed();
         let Some(at) = placed.iter().position(|one| one.screen.key == name) else { return };
-        if placed[at].area == to {
+        let before = used(&placed);
+        if areas.len() != before.len() || arrange::cornered(areas) == arrange::cornered(&before) {
+            cx.announce(self::place(&placed, at));
             return;
         }
-        placed[at].area = to;
+        for (one, area) in placed.iter_mut().filter(|one| one.used).zip(areas) {
+            one.area = *area;
+        }
         cx.announce(self::place(&placed, at));
-        let areas: Vec<Area> = placed.iter().filter(|one| one.used).map(|one| one.area).collect();
+        let areas = areas.to_vec();
         let built = self.store.get().built(LAYOUTS);
         let edit =
             Edit::new(move |layouts| arrange::with_layout(&layouts, &built, &placed, &areas));
         cx.send(&self.store, StoreCommand::Edit(LAYOUTS, edit));
     }
 
-    /// The places of the screens in use but `name`'s, if `name` is one of
-    /// them and can be moved.
-    fn others(&self, name: &str) -> Option<(Area, Vec<Area>)> {
+    /// The places of the screens in use, and which of them is `name`'s, if
+    /// that one can be moved.
+    fn movable(&self, name: &str) -> Option<(usize, Vec<Area>)> {
         if self.store.get().is_fixed(LAYOUTS) {
             return None;
         }
         let placed = self.placed();
-        let its = placed.iter().find(|one| one.screen.key == name && one.used)?.area;
-        let others = placed.iter().filter(|one| one.used && one.screen.key != name);
-        let others: Vec<Area> = others.map(|one| one.area).collect();
-        (!others.is_empty()).then_some((its, others))
+        let mut in_use = placed.iter().filter(|one| one.used);
+        let at = in_use.position(|one| one.screen.key == name)?;
+        let areas = used(&placed);
+        (areas.len() > 1).then_some((at, areas))
     }
 
     fn grab(&mut self, name: String, at: (f64, f64)) {
         self.picked = Some(name.clone());
         let placed = self.placed();
-        self.dragged = self.others(&name).map(|(area, _)| Dragged {
+        self.dragged = self.movable(&name).map(|(its, areas)| Dragged {
             key: name,
             grabbed: at,
-            was: area,
-            now: area,
+            was: areas[its],
+            now: None,
+            moved: false,
             view: View::of(&placed),
         });
     }
 
     fn drag(&mut self, to: (f64, f64)) {
         let Some(dragged) = &self.dragged else { return };
-        let Some((_, others)) = self.others(&dragged.key) else { return };
+        let Some((at, areas)) = self.movable(&dragged.key) else { return };
         let view = dragged.view;
         let mut wanted = dragged.was;
         wanted.x = wanted.x.saturating_add(view.desktop(to.0 - dragged.grabbed.0));
         wanted.y = wanted.y.saturating_add(view.desktop(to.1 - dragged.grabbed.1));
-        let now = if wanted == dragged.was {
-            dragged.was
-        } else {
-            arrange::snapped(&others, wanted, view.desktop(NEAR)).unwrap_or(dragged.was)
-        };
+        let moved = wanted != dragged.was;
+        let now = moved.then(|| arrange::dropped(&areas, at, wanted, view.desktop(NEAR))).flatten();
         if let Some(dragged) = &mut self.dragged {
             dragged.now = now;
+            dragged.moved |= moved;
         }
     }
+
+    /// Chooses the screen after `from`, or the one before it, and takes the
+    /// keyboard there.
+    fn step(&mut self, from: &str, forward: bool, cx: &mut Cx<Screens>) {
+        let placed = self.placed();
+        let Some(at) = placed.iter().position(|one| one.screen.key == from) else { return };
+        let to = if forward { at + 1 } else { at.saturating_sub(1) };
+        let Some(one) = placed.get(to) else { return };
+        self.end_rest(cx);
+        self.picked = Some(one.screen.key.clone());
+        cx.focus(CardOf(one.screen.key.clone()));
+    }
+}
+
+/// The areas of the screens in use of `placed`.
+fn used(placed: &[Placed]) -> Vec<Area> {
+    placed.iter().filter(|one| one.used).map(|one| one.area).collect()
 }
 
 impl Component for Screens {
@@ -609,12 +757,18 @@ impl Component for Screens {
 
     fn view(&self) -> Element<ScreensCommand> {
         let placed = self.placed();
-        let Some((_, at)) = self.chosen() else { return Element::empty() };
+        let Some((_, at)) = self.chosen() else {
+            let none = self.none.clone().map(|why| text(why).caption().into_element());
+            return none.unwrap_or_else(Element::empty);
+        };
         let pictures = self.pictures(&placed);
         // With one screen there is nothing to drag.
-        let how = (placed.len() > 1)
-            .then(|| text(t!("drag-screens")).caption().width(Length::Fixed(200.0)).into_element());
-        let top = wrap(std::iter::once(pictures).chain(how)).spacing(16.0);
+        let how = (placed.len() > 1).then(|| {
+            let how = text(t!("drag-screens")).caption().width(Length::Fixed(200.0));
+            how.into_element().key("how")
+        });
+        let top = wrap(std::iter::once(pictures.key("pictures")).chain(how)).spacing(16.0);
+        let top = top.key("top");
         col(std::iter::once(top).chain(self.settings(&placed, at))).spacing(10.0)
     }
 
@@ -662,11 +816,13 @@ impl Component for Screens {
     fn run(&mut self, command: ScreensCommand, cx: &mut Cx<Screens>) {
         let name = self.chosen().map(|(placed, at)| placed[at].screen.key.clone());
         match command {
-            ScreensCommand::Found(found) => self.found = found,
-            ScreensCommand::Heard(SystemEvent::Returned) => self.ask(cx),
+            ScreensCommand::Found(found) => self.found(found, cx),
+            ScreensCommand::Heard(SystemEvent::Returned | SystemEvent::ScreensChanged) => {
+                self.ask(cx);
+            }
             ScreensCommand::Heard(_) => {}
             ScreensCommand::Looked => {
-                if self.asked.as_ref() != Some(self.store.get().windows()) {
+                if self.asked.as_ref() != Some(&self.asks_with()) {
                     self.ask(cx);
                 }
             }
@@ -682,21 +838,21 @@ impl Component for Screens {
             }
             ScreensCommand::Drag(to) => self.drag(to),
             ScreensCommand::Drop => {
-                if let Some(dragged) = self.dragged.take()
-                    && dragged.now != dragged.was
-                {
-                    self.stand(&dragged.key, dragged.now, cx);
+                if let Some(dragged) = self.dragged.take().filter(|dragged| dragged.moved) {
+                    let areas = dragged.now.unwrap_or_else(|| used(&self.placed()));
+                    self.stand(&dragged.key, &areas, cx);
                 }
             }
             ScreensCommand::Cancel => self.dragged = None,
             ScreensCommand::Toward(picked, way) => {
-                if let Some((area, others)) = self.others(&picked)
-                    && let Some(to) = arrange::moved(&others, area, way)
-                {
-                    self.stand(&picked, to, cx);
-                }
+                let areas = self
+                    .movable(&picked)
+                    .map(|(at, areas)| arrange::stepped(&areas, at, way).unwrap_or(areas));
+                let areas = areas.unwrap_or_else(|| used(&self.placed()));
+                self.stand(&picked, &areas, cx);
                 self.picked = Some(picked);
             }
+            ScreensCommand::Step(from, forward) => self.step(&from, forward, cx),
             ScreensCommand::Use(used) => {
                 if let Some(name) = name {
                     self.entry(&name, "use", json!(used), cx);
@@ -917,6 +1073,8 @@ impl SetsValue<String> for NightCommand {
 /// Whether the night light is on, and in which hours.
 struct Night {
     store: Shared<Store>,
+    /// Whether "All day" was chosen, which a light that is off keeps too.
+    all_day: bool,
 }
 
 /// What a time of the file, `HH:MM`, reads as; an empty word is all day.
@@ -927,13 +1085,25 @@ fn hour(word: &str) -> Text {
     word.parse::<Time>().map_or_else(|_| Text::data(word), dukui::format::time)
 }
 
-/// A box of the half hours of a day, with `now` among them.
-fn hours(now: String, make: fn(String) -> NightCommand, name: Text) -> Element<NightCommand> {
+/// A box of the half hours of a day, with `now` among them and without
+/// `other`, the hour of the box beside it: with one time in both the light
+/// never shows. With `all_day` the word for that, which is empty, is first.
+fn hours(
+    now: String,
+    other: &str,
+    all_day: bool,
+    make: fn(String) -> NightCommand,
+    name: Text,
+) -> Element<NightCommand> {
     let mut of: Vec<String> =
         (0..48).map(|at| format!("{:02}:{:02}", at / 2, at % 2 * 30)).collect();
-    if !of.contains(&now) {
+    of.retain(|hour| hour != other);
+    if !now.is_empty() && !of.contains(&now) {
         of.push(now.clone());
         of.sort_unstable();
+    }
+    if all_day || now.is_empty() {
+        of.insert(0, String::new());
     }
     dukui::choice(now, make)
         .of(of)
@@ -946,7 +1116,14 @@ fn hours(now: String, make: fn(String) -> NightCommand, name: Text) -> Element<N
 
 impl Night {
     fn new(store: Shared<Store>) -> Night {
-        Night { store }
+        Night { store, all_day: false }
+    }
+
+    /// Whether "All day" would change anything: it takes the person's hours
+    /// out, which leaves the computer's where it has both.
+    fn can_be_all_day(&self) -> bool {
+        let store = self.store.get();
+        [FROM, TO].into_iter().any(|key| store.built(key).as_str().is_none())
     }
 
     /// The hour that `key` has, if it has one.
@@ -979,19 +1156,19 @@ impl Component for Night {
     fn view(&self) -> Element<NightCommand> {
         let on = self.store.get().is_on(NIGHT);
         let both = self.both();
-        if on && both.is_none() {
+        let tick = toggle(on, NightCommand::On).id(NIGHT.name());
+        if both.is_none() && (on || self.all_day) {
             // It is on all day, which is what shows.
-            let tick = toggle(on, NightCommand::On).id(NIGHT.name());
-            let from = hours(String::new(), NightCommand::From, t!("warmer-start"));
+            let from = hours(String::new(), "", true, NightCommand::From, t!("warmer-start"));
             return row![tick, from].spacing(12.0).align(Align::Center);
         }
         let (from, to) = both.unwrap_or_else(|| (EVENING.into(), MORNING.into()));
-        let tick = toggle(on, NightCommand::On).id(NIGHT.name());
+        let all_day = self.can_be_all_day();
         row![
             tick,
-            hours(from, NightCommand::From, t!("warmer-start")),
+            hours(from.clone(), &to, all_day, NightCommand::From, t!("warmer-start")),
             text(t!("hours-to")),
-            hours(to, NightCommand::To, t!("warmer-end")),
+            hours(to, &from, false, NightCommand::To, t!("warmer-end")),
         ]
         .spacing(12.0)
         .align(Align::Center)
@@ -1010,25 +1187,35 @@ impl Component for Night {
     }
 
     fn run(&mut self, command: NightCommand, cx: &mut Cx<Night>) {
+        // The hour that the box beside is given when it has none: not the
+        // one that was chosen, as two of a time never show.
+        let beside = |chosen: &str, built: &str, other: &str| {
+            json!(if chosen == built { other } else { built })
+        };
         match command {
             NightCommand::On(on) => {
                 // The hours that show beside the box are the ones it is
                 // turned on for.
-                if on && self.both().is_none() {
+                if on && !self.all_day && self.both().is_none() {
                     self.put(FROM, json!(EVENING), cx);
                     self.put(TO, json!(MORNING), cx);
                 }
                 self.put(NIGHT, json!(on), cx);
             }
+            NightCommand::From(from) if from.is_empty() => {
+                self.all_day = true;
+                cx.send(&self.store, StoreCommand::TakeOut(vec![FROM, TO]));
+            }
             NightCommand::From(from) => {
+                self.all_day = false;
                 if self.time(TO).is_none() {
-                    self.put(TO, json!(MORNING), cx);
+                    self.put(TO, beside(&from, MORNING, EVENING), cx);
                 }
                 self.put(FROM, json!(from), cx);
             }
             NightCommand::To(to) => {
                 if self.time(FROM).is_none() {
-                    self.put(FROM, json!(EVENING), cx);
+                    self.put(FROM, beside(&to, EVENING, MORNING), cx);
                 }
                 self.put(TO, json!(to), cx);
             }

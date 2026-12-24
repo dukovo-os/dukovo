@@ -29,8 +29,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aids::settings::Access;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use settings_file::desktop::Whose;
+use settings_file::hours::{self, WallClock};
 use settings_file::keys::DesktopKeys;
 use settings_file::region::{Region, is_tag};
 use settings_file::windows::{fixed_keys, fixes, takes};
@@ -48,9 +49,11 @@ use screen_colors::filter::Kind;
 pub mod at_sign_in;
 mod files;
 pub mod screens;
+mod writer;
 
-pub use files::{Files, OwnScreens};
-use screens::ScreensSet;
+pub use files::{Files, OwnScreens, Written};
+use screens::{Places, ScreensSet};
+pub use writer::Edit;
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/windowd.json";
@@ -176,8 +179,19 @@ pub const BUILT_IN: &str = "dukovo";
 pub struct Looks {
     /// The theme, by the name of its file.
     pub name: String,
-    /// Which of the theme's schemes: dark, light or high contrast.
+    /// Which of the theme's schemes: dark, light or high contrast. With
+    /// `by_time` it is the one that holds, which
+    /// [`ByTime`](crate::by_time::ByTime) works out.
     pub scheme: Scheme,
+    /// Whether the scheme is the light one or the dark one by the time of
+    /// day.
+    pub by_time: bool,
+    /// The minute of the day, from 0 for midnight, at which it is then the
+    /// light one (`look.light_from`).
+    pub light_from: u16,
+    /// The minute of the day at which it is the dark one
+    /// (`look.dark_from`).
+    pub dark_from: u16,
     /// The window colour, as written: one of the theme's names or
     /// `#RRGGBB`. Without one it is the colour the theme is designed
     /// in.
@@ -234,6 +248,9 @@ impl Default for Looks {
         Looks {
             name: BUILT_IN.to_owned(),
             scheme: Scheme::Dark,
+            by_time: false,
+            light_from: hours::LIGHT_FROM,
+            dark_from: hours::DARK_FROM,
             colour: None,
             intensity: None,
             still: false,
@@ -242,6 +259,22 @@ impl Default for Looks {
             opaque: false,
             style: Style::Horizon,
         }
+    }
+}
+
+impl Looks {
+    /// The minutes of the day at which the scheme becomes the light one
+    /// and the dark one, if it goes by the time of day.
+    pub fn light_hours(&self) -> Option<(u16, u16)> {
+        self.by_time.then_some((self.light_from, self.dark_from))
+    }
+
+    /// What is wrong of those times, if anything: both are the same.
+    fn wrong(&self) -> Option<&'static str> {
+        (self.light_from == self.dark_from).then_some(
+            "`look.dark_from` is the time `look.light_from` is, so the theme \"by-time\" is \
+             always the dark one",
+        )
     }
 }
 
@@ -422,16 +455,14 @@ impl Tint {
     }
 }
 
-/// The minute of the day that `text`, "HH:MM" on the 24-hour clock,
-/// names.
-fn minute_of_day(text: &str) -> Option<u16> {
-    let (hour, minute) = text.split_once(':')?;
-    let two_digits = |part: &str| {
-        let digits = part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit());
-        digits.then(|| part.parse::<u16>().ok()).flatten()
-    };
-    let (hour, minute) = (two_digits(hour)?, two_digits(minute)?);
-    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+/// The minute of the day that `value`, that of the key `key`, names.
+fn time_of_day(reading: &mut Reading, key: &str, value: &Value) -> Option<u16> {
+    let minute = value.as_str().and_then(hours::minute_of_day);
+    if minute.is_none() {
+        let not = format_args!("is {value}, not a time such as \"21:30\" (HH:MM, 24 hours)");
+        reading.complain(key, not);
+    }
+    minute
 }
 
 /// How long slow keys may be set to wait, in milliseconds: the
@@ -672,6 +703,9 @@ pub struct Settings {
     pub colors: Colors,
     /// What is set of the screen tint.
     pub tint: Tint,
+    /// The clock on the wall, in the computer's time zone, which the hours
+    /// of the tint and of the theme go by. It is no setting of a file's.
+    pub wall_clock: WallClock,
     /// What is set of the magnifier.
     pub magnifier: Magnifying,
     /// What is set of the keyboard's aids.
@@ -712,6 +746,7 @@ impl Default for Settings {
             reader_mark: true,
             colors: Colors::default(),
             tint: Tint::default(),
+            wall_clock: WallClock::default(),
             magnifier: Magnifying::default(),
             keys: Keys::default(),
             desktop_keys: DesktopKeys::default(),
@@ -1023,16 +1058,12 @@ impl Settings {
                             self.tint.warmth = u8::try_from(warmth).unwrap_or(100);
                         }
                     }
-                    "tint.from" | "tint.to" => match value.as_str().and_then(minute_of_day) {
-                        Some(minute) if key == "tint.from" => self.tint.from = Some(minute),
-                        Some(minute) => self.tint.to = Some(minute),
-                        None => reading.complain(
-                            &key,
-                            format_args!(
-                                "is {value}, not a time such as \"21:30\" (HH:MM, 24 hours)"
-                            ),
-                        ),
-                    },
+                    "tint.from" => {
+                        self.tint.from = time_of_day(&mut reading, &key, value).or(self.tint.from);
+                    }
+                    "tint.to" => {
+                        self.tint.to = time_of_day(&mut reading, &key, value).or(self.tint.to);
+                    }
                     "session.lock_after" => {
                         let seconds = reading.whole(&key, value, &LOCK_AFTER_SECONDS);
                         self.session.lock_after = seconds.unwrap_or(self.session.lock_after);
@@ -1207,15 +1238,29 @@ impl Settings {
                             ),
                         ),
                     },
-                    "look.theme" => match value.as_str().and_then(Scheme::named) {
-                        Some(scheme) => self.look.scheme = scheme,
-                        None => reading.complain(
-                            &key,
-                            format_args!(
-                                "is {value}, not \"dark\", \"light\" or \"high-contrast\""
+                    "look.theme" => match value.as_str() {
+                        Some(hours::BY_TIME) => self.look.by_time = true,
+                        word => match word.and_then(Scheme::named) {
+                            Some(scheme) => {
+                                (self.look.scheme, self.look.by_time) = (scheme, false);
+                            }
+                            None => reading.complain(
+                                &key,
+                                format_args!(
+                                    "is {value}, not \"dark\", \"light\", \"high-contrast\" or \
+                                     \"by-time\""
+                                ),
                             ),
-                        ),
+                        },
                     },
+                    "look.light_from" => {
+                        let from = time_of_day(&mut reading, &key, value);
+                        self.look.light_from = from.unwrap_or(self.look.light_from);
+                    }
+                    "look.dark_from" => {
+                        let from = time_of_day(&mut reading, &key, value);
+                        self.look.dark_from = from.unwrap_or(self.look.dark_from);
+                    }
                     // Whether the theme names the colour is known when
                     // the theme is read (windowd-theme(5)).
                     "look.color" => match value.as_str().filter(|name| !name.is_empty()) {
@@ -1345,28 +1390,34 @@ impl Settings {
 
     /// Lays the files `files`, each a name, whose it is and what reading it
     /// gave, over these settings one after another. Returns what is wrong
-    /// in them. The tint's hours may have an end in each of two files, so
-    /// what is wrong of them is said once all are laid, of the last file
-    /// that set either end.
+    /// in them. The hours of the tint and of the theme may have an end in
+    /// each of two files, so what is wrong of them is said once all are
+    /// laid, of the last file that set either end.
     fn lay_each(
         &mut self,
         files: impl IntoIterator<Item = (String, Whose, io::Result<String>)>,
     ) -> Vec<String> {
         let mut wrong = Vec::new();
-        let mut hours_in = None;
+        let (mut tint_in, mut theme_in) = (None, None);
         for (name, whose, text) in files {
             match text {
                 Ok(text) => {
-                    let ends = (self.tint.from, self.tint.to);
+                    let tint = |of: &Settings| (of.tint.from, of.tint.to);
+                    let theme = |of: &Settings| (of.look.light_from, of.look.dark_from);
+                    let before = (tint(self), theme(self));
                     wrong.extend(self.lay(&name, &text, whose));
-                    if (self.tint.from, self.tint.to) != ends {
-                        hours_in = Some(name);
+                    if tint(self) != before.0 {
+                        tint_in = Some(name.clone());
+                    }
+                    if theme(self) != before.1 {
+                        theme_in = Some(name);
                     }
                 }
                 Err(error) => wrong.push(format!("{name}: {error}")),
             }
         }
-        if let Some((file, what)) = hours_in.zip(self.tint.wrong()) {
+        let of_hours = [tint_in.zip(self.tint.wrong()), theme_in.zip(self.look.wrong())];
+        for (file, what) in of_hours.into_iter().flatten() {
             wrong.push(format!("{file}: {what}"));
         }
         wrong
@@ -1412,7 +1463,7 @@ impl SignIn {
             settings.magnifier.on = true;
         }
         if self.high_contrast && !sets_theme {
-            settings.look.scheme = Scheme::HighContrast;
+            (settings.look.scheme, settings.look.by_time) = (Scheme::HighContrast, false);
         }
         if self.larger_text && !sets_size {
             settings.look.size = theme::Size::Larger;
@@ -1470,12 +1521,15 @@ pub struct Choice {
     pub key: String,
     /// What it is now.
     pub value: Value,
+    /// The layout of the screens that goes with it, for a scale that would
+    /// have them overlap or stand apart in the one there was.
+    pub layout: Option<Places>,
 }
 
 impl Choice {
     /// The setting `key` of `group` is `value` now.
     pub fn of(group: &'static str, key: &'static str, value: impl Into<Value>) -> Choice {
-        Choice { group, entry: None, key: key.to_owned(), value: value.into() }
+        Choice { group, entry: None, key: key.to_owned(), value: value.into(), layout: None }
     }
 
     /// The setting's name, as a mistake in it is named.
@@ -1496,7 +1550,35 @@ impl Choice {
 /// settings file is, and is not to be written over.
 pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String> {
     let within: Vec<&str> = [choice.group].into_iter().chain(choice.entry.as_deref()).collect();
-    with(text, &within, &choice.key, &choice.value)
+    let after = with(text, &within, &choice.key, &choice.value)?;
+    match &choice.layout {
+        Some(layout) => with_layout(&after, layout),
+        None => Ok(after),
+    }
+}
+
+/// The text of a settings file that had `text` once `layouts` has `layout`,
+/// in the place of the one for the same screens if it has one.
+fn with_layout(text: &str, layout: &Places) -> Result<String, String> {
+    let root: Value = serde_json::from_str(text).unwrap_or_default();
+    let mut layouts = match root.get("layouts") {
+        Some(Value::Array(layouts)) => layouts.clone(),
+        Some(_) => return Err("`layouts` is not a list".to_owned()),
+        None => Vec::new(),
+    };
+    let is_for_them = |entry: &&mut Value| {
+        let screens = entry.get("screens").and_then(Value::as_object);
+        screens.is_some_and(|screens| {
+            screens.len() == layout.len() && layout.keys().all(|key| screens.contains_key(key))
+        })
+    };
+    let new = json!({ "screens": layout });
+    // Of two for the same screens the last is in use.
+    match layouts.iter_mut().rev().find(is_for_them) {
+        Some(entry) => *entry = new,
+        None => layouts.push(new),
+    }
+    with(Some(text), &[], "layouts", &Value::Array(layouts))
 }
 
 #[cfg(test)]
@@ -1616,6 +1698,10 @@ mod tests {
             let (settings, wrong) = said(key, &takes.built());
             assert_eq!((settings, wrong), (come_to(Settings::default()), vec![]), "{key}");
             match *takes {
+                Takes::Time(_) => {
+                    accepted(json!("23:59"));
+                    refused(json!("24:00"));
+                }
                 Takes::Flag(built) => {
                     accepted(json!(!built));
                     refused(json!("yes"));
@@ -1898,6 +1984,42 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_goes_by_the_time_with_hours_as_built_until_a_file_chooses_one() {
+        let by_time = r#"{"look": {"theme": "by-time"}}"#;
+        let (settings, wrong) = laid(&[by_time]);
+        assert_eq!((settings.look.light_hours(), wrong), (Some((420, 1140)), vec![]));
+        // The hours are laid key by key, and kept while they are not used.
+        let set = r#"{"look": {"light_from": "06:30", "theme": "high-contrast"}}"#;
+        let (settings, wrong) = laid(&[by_time, set]);
+        assert_eq!((settings.look.light_hours(), wrong), (None, vec![]));
+        assert_eq!(settings.look.scheme, Scheme::HighContrast);
+        let (settings, wrong) = laid(&[set, by_time]);
+        assert_eq!((settings.look.light_hours(), wrong), (Some((390, 1140)), vec![]));
+        let (settings, wrong) = laid(&[by_time, r#"{"look": {"dark_from": "7 PM"}}"#]);
+        assert_eq!(settings.look.light_hours(), Some((420, 1140)));
+        let not = "not a time such as \"21:30\" (HH:MM, 24 hours)";
+        assert_eq!(wrong, [format!("personal: `look.dark_from` is \"7 PM\", {not}")]);
+        // An end in each file, at the same time.
+        let ends = [r#"{"look": {"light_from": "08:00"}}"#, r#"{"look": {"dark_from": "08:00"}}"#];
+        let same = "personal: `look.dark_from` is the time `look.light_from` is, so the theme \
+                    \"by-time\" is always the dark one";
+        assert_eq!(laid(&ends).1, [same]);
+    }
+
+    #[test]
+    fn high_contrast_at_the_sign_in_stays_where_the_systems_theme_goes_by_the_time() {
+        let on = SignIn { high_contrast: true, ..SignIn::default() };
+        let (mut settings, _) = laid(&[r#"{"look": {"theme": "by-time"}}"#]);
+        on.lay(&mut settings, None);
+        assert_eq!(settings.look.light_hours(), None);
+        assert_eq!(settings.look.scheme, Scheme::HighContrast);
+        let personal = r#"{"look": {"theme": "by-time"}}"#;
+        let (mut settings, _) = laid(&["{}", personal]);
+        on.lay(&mut settings, Some(personal));
+        assert_eq!(settings.look.light_hours(), Some((420, 1140)));
+    }
+
+    #[test]
     fn a_tint_with_one_end_only_has_no_hours_and_is_said_to_be_wrong() {
         let (settings, wrong) = laid(&[r#"{ "tint": { "on": true, "from": "21:00" } }"#]);
         assert_eq!(settings.tint.hours(), None);
@@ -1928,15 +2050,6 @@ mod tests {
             wrong,
             ["system: `tint.to` is the time `tint.from` is, so the tint never shows"]
         );
-    }
-
-    #[test]
-    fn a_time_of_day_is_two_digits_of_hours_and_two_of_minutes() {
-        assert_eq!(minute_of_day("00:00"), Some(0));
-        assert_eq!(minute_of_day("23:59"), Some(1439));
-        for wrong in ["", "9:00", "09:0", "24:00", "12:60", "12-30", "+1:00", "12:30:00", " 1:00"] {
-            assert_eq!(minute_of_day(wrong), None, "{wrong:?}");
-        }
     }
 
     #[test]
@@ -2276,7 +2389,8 @@ mod tests {
                 "personal: `look.name` is \"../plum\", not a theme's name: small letters, digits \
                  and hyphens",
                 "personal: `look.size` is \"huge\", not \"normal\", \"larger\" or \"largest\"",
-                "personal: `look.theme` is \"dusk\", not \"dark\", \"light\" or \"high-contrast\"",
+                "personal: `look.theme` is \"dusk\", not \"dark\", \"light\", \"high-contrast\" or \
+                 \"by-time\"",
             ]
         );
         let kept = Looks {

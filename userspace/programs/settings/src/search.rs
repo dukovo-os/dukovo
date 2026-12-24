@@ -5,7 +5,8 @@
 //! finds the pages.
 //!
 //! Every page and every row has words. A search finds what has each of its
-//! own words in them, the pages first.
+//! own words in them, the pages first; a row that the computer does not
+//! have is not found.
 //!
 //! The list for the desktop is `search.json`: `settings --search-list`
 //! prints it, a test holds the file to that, and it is installed as
@@ -20,6 +21,7 @@ use serde_json::json;
 
 use crate::pages::{PAGES, Page};
 use crate::rows::Row;
+use crate::store::Store;
 
 /// The most characters of a search that are looked at. A person types far
 /// fewer; what is pasted may be longer.
@@ -54,7 +56,7 @@ fn words_of(page: &Page) -> String {
 }
 
 /// What `asked` finds, the pages before the rows.
-pub(crate) fn found(asked: &str) -> Vec<Found> {
+pub(crate) fn found(asked: &str, store: &Store) -> Vec<Found> {
     let asked: String = asked.chars().take(ASKED_MOST).collect();
     let asked: Vec<&str> = asked.split_whitespace().collect();
     if asked.is_empty() {
@@ -68,7 +70,7 @@ pub(crate) fn found(asked: &str) -> Vec<Found> {
         icon: page.group.icon(),
     });
     let rows = PAGES.iter().flat_map(|page| {
-        let its = (page.rows)().into_iter();
+        let its = (page.rows)().into_iter().filter(|row| row.is_there(store));
         its.filter(|row| has(&joined(row.found_by()))).filter_map(|row| found_row(page, &row))
     });
     pages.chain(rows).collect()

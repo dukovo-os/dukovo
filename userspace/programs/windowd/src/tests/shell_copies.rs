@@ -330,6 +330,17 @@ fn while_the_session_is_locked_nothing_is_told_read_or_pasted() {
     assert_eq!(copies(&mut world, &desktopd), []);
     world.desktop.lock(false, now);
     assert_eq!(copies(&mut world, &desktopd), [held(2, "", copied::TEXT)]);
+    // Nor is a copy put back whose program ended before the lock.
+    world.ask(&watcher, |client| client.copy_watching("last").unwrap());
+    copies(&mut world, &desktopd);
+    drop(watcher);
+    assert_eq!(copies(&mut world, &desktopd), [ended(3)]);
+    world.desktop.lock(true, now);
+    offers(&mut world, &desktopd, Some(3), 0);
+    assert!(is_canceled(&mut world, &desktopd));
+    world.desktop.lock(false, now);
+    offers(&mut world, &desktopd, Some(3), 0);
+    assert!(!is_canceled(&mut world, &desktopd));
 }
 
 #[test]

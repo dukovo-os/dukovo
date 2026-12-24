@@ -76,6 +76,15 @@ fn open(stage: &mut Stage) {
     stage.asked();
 }
 
+/// [`opened`], with what the reader was told as it opened still to be heard.
+fn opened_heard() -> Stage {
+    let mut stage = filled();
+    stage.key(ShellKeyKind::Clipboard, 0);
+    stage.app.settle();
+    stage.app.window(1);
+    stage
+}
+
 fn opened() -> Stage {
     let mut stage = filled();
     open(&mut stage);
@@ -121,7 +130,7 @@ fn the_first_time_the_panel_says_what_it_is_and_turns_it_on() {
 
 #[test]
 fn what_is_off_for_everyone_has_no_button_to_turn_it_on() {
-    let fixed = r#"{"fixed": ["clipboard.history"]}"#;
+    let fixed = r##"{"fixed": ["clipboard.history"], "wallpaper": {"picture": "#102a4c"}}"##;
     let mut stage = Stage::made("{}", |home| {
         crate::first_time::shown(home).unwrap();
         fs::write(home.join("system.json"), fixed).unwrap();
@@ -242,8 +251,36 @@ fn typing_finds_the_copies_with_those_words_or_from_that_app() {
 }
 
 #[test]
-fn p_pins_and_delete_removes_while_nothing_is_typed() {
+fn a_search_can_begin_with_p() {
     let mut stage = opened();
+    stage.app.type_text("photos");
+    assert_eq!(stage.app.find(Role::SearchField, SEARCH).value(), "photos");
+    assert_eq!(rows(&mut stage), ["Picture"]);
+    stage.app.press("Ctrl+A");
+    stage.app.press("Delete");
+    assert_eq!(rows(&mut stage).len(), 4);
+    let names = stage.app.find(Role::Window, "org.dukovo.desktop").items();
+    assert!(names.iter().all(|name| !name.ends_with("pinned")), "{names:?}");
+}
+
+#[test]
+fn ctrl_p_pins_the_chosen_copy_whatever_is_typed_and_unpins_it_again() {
+    let mut stage = opened();
+    let pinned = "service restart sshd, from Terminal, 2 minutes ago, pinned";
+    stage.app.type_text("sshd");
+    stage.app.press("Ctrl+P");
+    assert_eq!(stage.said(), "Pinned");
+    stage.app.find(Role::ListItem, pinned);
+    stage.app.press("Ctrl+P");
+    assert_eq!(stage.said(), "Unpinned");
+    stage.app.expect_none(Role::ListItem, pinned);
+}
+
+#[test]
+fn p_pins_and_delete_removes_once_an_arrow_chose_a_copy() {
+    let mut stage = opened();
+    stage.app.press("Down");
+    stage.app.press("Up");
     stage.app.type_text("p");
     assert_eq!(stage.said(), "Pinned");
     assert_eq!(stage.app.find(Role::SearchField, SEARCH).value(), "");
@@ -260,6 +297,46 @@ fn p_pins_and_delete_removes_while_nothing_is_typed() {
     stage.app.press("Home");
     stage.app.press("Delete");
     assert_eq!(stage.app.find(Role::SearchField, SEARCH).value(), "p");
+}
+
+#[test]
+fn enter_on_clear_all_clears_and_pastes_nothing() {
+    let mut stage = opened();
+    stage.app.press("Tab");
+    assert!(stage.app.find(Role::Button, "Clear all").has_focus());
+    stage.app.press("Enter");
+    assert_eq!(rows(&mut stage), [""; 0]);
+    assert!(!stage.asked().iter().any(|asked| matches!(asked, ShellRequest::Paste(_))));
+    assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn the_reader_says_which_copy_enter_would_paste() {
+    let mut stage = opened_heard();
+    let latest = "service restart sshd, from Terminal, 2 minutes ago";
+    assert_eq!(stage.said(), latest);
+    stage.app.type_text("gate");
+    assert!(stage.said().starts_with("The gate code changes"));
+    stage.app.type_text("x");
+    assert_eq!(stage.said(), "No copy has these words.");
+    stage.app.press("Ctrl+A");
+    stage.app.press("Delete");
+    assert_eq!(stage.said(), latest);
+    stage.app.press("Delete");
+    let heard = stage.heard();
+    let [.., removed, next] = &heard[..] else { panic!("{heard:?}") };
+    assert!(removed == "Removed" && next.starts_with("The gate"), "{heard:?}");
+}
+
+#[test]
+fn a_paste_with_no_window_to_paste_into_says_that_the_copy_is_made() {
+    let mut stage = opened();
+    stage.app.press("Enter");
+    pasted(&mut stage);
+    answer(&mut stage, Pasted::NoWindow);
+    assert_eq!(stage.open(), 2, "the panel made room for the notice");
+    stage.app.window(1);
+    stage.app.expect(Role::Label, "The copy is made. Press Ctrl+V where you want it.");
 }
 
 #[test]

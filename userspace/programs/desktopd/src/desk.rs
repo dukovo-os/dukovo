@@ -19,7 +19,7 @@ use dukui::shell::{
     ShellList, ShellLook, ShellRequest, ShellSession,
 };
 use dukui::{Attributes, ModelCommands, Sender};
-use launchers::Launcher;
+use launchers::{Launcher, System};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
 use settings_file::windows::{self, Windows};
@@ -238,6 +238,8 @@ pub enum DeskCommand {
     Done(Result<(), Text>),
     /// The person has read what was said.
     Read,
+    /// It was kept that the first notice showed, or was not, and why.
+    Marked(Result<(), String>),
     /// Turn the dark theme on, or off when it is on.
     DarkTheme,
     /// The Super menu opened.
@@ -288,6 +290,7 @@ impl Commands for DeskCommand {
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
             DeskCommand::Read => "desk.read",
+            DeskCommand::Marked(_) => "desk.marked",
             DeskCommand::DarkTheme => "desk.dark-theme",
             DeskCommand::Opened(_) => "desk.opened",
             DeskCommand::Closed(_) => "desk.closed",
@@ -347,6 +350,10 @@ pub struct Desk {
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
     bundles: Option<Vec<Launcher>>,
+    /// The system's launchers, read as the desktop starts: they are part of
+    /// the system's image, which does not change under a session, and every
+    /// joining of the apps would else wait for the disk.
+    system: Vec<System>,
     own: Vec<launchers::own::Own>,
     own_wrong: Vec<String>,
     /// Whether they were read since the desktop started.
@@ -385,6 +392,9 @@ pub struct Desk {
     strips: HashMap<ScreenId, BTreeMap<u32, Strips>>,
     slides: Slides,
     said: Option<Said>,
+    /// The apps of the question what to open again, while another notice
+    /// stands in its place.
+    unanswered: Option<Vec<String>>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
     /// What came of removing a bundle, for the dialog that asked for it. The
@@ -434,12 +444,15 @@ impl Desk {
         let own = places.home.join(launchers::own::PERSONAL);
         preferences.watch_folder(&own);
         log_all(preferences.trouble());
-        let (runs, wrong) = Runs::new(&places.home, &places.commands);
+        let (mut runs, wrong) = Runs::new(&places.home, &places.commands);
         log_all(wrong);
+        let (system, wrong) = launchers::system(&places.launchers);
+        log_all(wrong);
+        runs.list(&system);
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
         log_all(wrong);
         let (startup, wrong) =
-            Startup::begin(&places.home, places.runtime.as_deref(), places.server);
+            Startup::begin(&places.home, places.runtime.as_deref(), places.started);
         log_all(wrong);
         let cache = Some(places.home.join(wallpaper::CACHE));
         let painter = Painter::new(places.wallpapers.clone(), cache);
@@ -458,6 +471,7 @@ impl Desk {
             settings_looked: None,
             preferences,
             bundles: None,
+            system,
             own: Vec::new(),
             own_wrong: Vec::new(),
             own_listed: false,
@@ -490,6 +504,7 @@ impl Desk {
             strips: HashMap::new(),
             slides: Slides::default(),
             said,
+            unanswered: None,
             super_menu: Err(None),
             openings: 0,
         };
@@ -512,10 +527,7 @@ impl Desk {
 
     /// Every app there is, with those of `bundles`.
     fn join(&mut self, bundles: &[Launcher]) -> apps::Changes {
-        let (system, wrong) = launchers::system(&self.places.launchers);
-        log_all(wrong);
-        self.runs.list(&system);
-        let joined = Apps::join(bundles, &system, &self.own, &self.language);
+        let joined = Apps::join(bundles, &self.system, &self.own, &self.language);
         let changes = apps::changes(&self.apps, &joined);
         self.apps = joined;
         self.index_anew();
@@ -794,6 +806,7 @@ impl Desk {
             ShellEvent::Session(session) => {
                 let shows = self.shows();
                 self.session = session;
+                self.session_leaves(session.signing_out);
                 if self.shows() && !shows {
                     cx.run_next(DeskCommand::Look);
                 }
@@ -820,17 +833,30 @@ impl Desk {
         }
     }
 
+    /// Says `said`. A question that was to be answered comes back when it
+    /// goes.
+    fn say(&mut self, said: Said) {
+        if let Some(Said::OpenAgain(open)) = self.said.replace(said) {
+            self.unanswered = Some(open);
+        }
+    }
+
     fn refused(&mut self, why: Text) {
-        self.said = Some(Said::Refused(why));
+        self.say(Said::Refused(why));
     }
 
     /// The person read what was said.
-    fn read(&mut self) {
-        if let Some(Said::First(_)) = self.said.take()
-            && let Err(why) = first_time::shown(&self.places.home)
-        {
-            log::say(&format!("the first notice will show again: {why}"));
+    fn read(&mut self, cx: &mut ModelCx<Desk>) {
+        if let Some(Said::First(_)) = self.said.take() {
+            let home = self.places.home.clone();
+            // The mark waits for the disk, which the thread that draws does
+            // not.
+            cx.spawn_blocking(
+                move || first_time::shown(&home).map_err(|why| why.to_string()),
+                DeskCommand::Marked,
+            );
         }
+        self.said = self.unanswered.take().map(Said::OpenAgain);
     }
 
     /// The keys that reach a taskbar's buttons by their number, and the
@@ -1014,9 +1040,6 @@ impl Desk {
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut ModelCx<Desk>) -> Result<(), Text> {
-        if matches!(ask, Ask::SignOut | Ask::Restart | Ask::ShutDown) {
-            self.startup.leave();
-        }
         let sender = cx.sender();
         let heard = move |answer| {
             sender.send(DeskCommand::Done(answer));
@@ -1062,10 +1085,16 @@ impl Desk {
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
         let mut wallpaper = settings.wallpaper.clone();
-        if let Some(picture) = self.slides.picture() {
+        // The person's own picture is kept for the next start; another of a
+        // slide show's is not.
+        let slide = self.slides.picture().filter(|slide| **slide != wallpaper.picture).cloned();
+        if let Some(picture) = &slide {
             wallpaper.picture = picture.clone();
         }
-        let shown = wallpaper::assign(&wallpaper, &screens);
+        let mut shown = wallpaper::assign(&wallpaper, &screens);
+        for shown in &mut shown {
+            shown.passing = slide.as_ref() == Some(&shown.picture);
+        }
         let mut wanted = Vec::new();
         for (screen, shown) in self.screens.iter().zip(shown) {
             // Only a picture with a side for each scheme is another then.
@@ -1351,12 +1380,14 @@ impl Model for Desk {
             DeskCommand::Startup(command) => self.startup_command(command, cx),
             DeskCommand::Done(done) => {
                 if let Err(why) = done {
-                    // A sign-out that was refused leaves the session.
-                    self.startup.stay();
                     self.refused(why);
                 }
             }
-            DeskCommand::Read => self.read(),
+            DeskCommand::Read => self.read(cx),
+            DeskCommand::Marked(Ok(())) => {}
+            DeskCommand::Marked(Err(why)) => {
+                log::say(&format!("the first notice will show again: {why}"));
+            }
             DeskCommand::DarkTheme => {
                 let (home, dark) = (self.places.home.clone(), !self.dark());
                 if self.windows.is_fixed("look.theme") {
@@ -1375,7 +1406,7 @@ impl Model for Desk {
                 // Who opens it knows the way. A question is still to be
                 // answered.
                 if !matches!(self.said, Some(Said::OpenAgain(_))) {
-                    self.read();
+                    self.read(cx);
                 }
             }
             DeskCommand::Closed(number) if number == self.openings => {
@@ -1387,6 +1418,7 @@ impl Model for Desk {
         if self.startup.finds() {
             self.sign_in();
         }
+        self.write_startup(cx);
         self.follow_slides();
     }
 
@@ -1479,7 +1511,7 @@ mod tests {
             programs: Vec::new(),
             commands: nowhere,
             runtime: None,
-            server: 1,
+            started: crate::startup::Started { session: 1, server: 1 },
         };
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };
@@ -1499,6 +1531,22 @@ mod tests {
         desk.join(&[bundle]);
         assert!(desk.icons.list(&desk.apps, &[], 1.0, &home.join("nowhere")).is_none());
         assert!(desk.plain, "the wallpaper is the system's");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn joining_the_apps_does_not_go_back_to_the_disk_for_the_systems_launchers() {
+        let home = crate::scratch::folder("launchers-once");
+        let folder = home.join("nowhere");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = "id = \"t\"\nname = \"T\"\nsummary = \"T\"\n\
+                    program = \"/system/commands/t\"\nicon = \"t.svg\"\n";
+        std::fs::write(folder.join("t.toml"), text).unwrap();
+        let mut desk = desk(&home);
+        assert!(desk.apps.get("t").is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+        desk.join(&[]);
+        assert!(desk.apps.get("t").is_some());
         std::fs::remove_dir_all(home).unwrap();
     }
 

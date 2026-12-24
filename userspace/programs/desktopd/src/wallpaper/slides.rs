@@ -5,7 +5,8 @@
 //! desktop.json(5)): which picture comes next ([`list`], [`Slides::listed`])
 //! and when. [`Slides`] has no timer of its own and reads no clock: the desk
 //! tells it the time, and waits for [`Slides::due`], which is none while
-//! there is no slide show or while it waits.
+//! there is no slide show or while it waits. A picture that the person
+//! chooses meanwhile shows at once.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -88,8 +89,15 @@ pub struct Slides {
     /// How long a picture stays and the folder they are from, while there is
     /// a slide show.
     show: Option<(Duration, Option<PathBuf>)>,
+    /// The person's picture as the settings last had it.
+    chosen: Option<Picture>,
     /// The picture that shows.
     current: Option<Picture>,
+    /// Whether the person chose it while the slide show went on: if it is
+    /// not in the set, the first of the set comes after it.
+    by_hand: bool,
+    /// Why there was no picture, as it was said last.
+    said: Option<String>,
     /// How long the picture still stays, while the slide show waits.
     left: Duration,
     /// When the next picture is due, while it goes on.
@@ -119,6 +127,12 @@ impl Slides {
                 (self.left, self.until) = (stays, None);
             }
             self.show = show;
+        }
+        let other = self.chosen.replace(settings.picture.clone());
+        if self.show.is_some() && other.is_some_and(|other| other != settings.picture) {
+            // A folder that is being read is for the picture before.
+            (self.current, self.by_hand) = (Some(settings.picture.clone()), true);
+            (self.left, self.until, self.asked) = (stays, None, false);
         }
         if self.show.is_none() || self.asked {
             return;
@@ -157,7 +171,9 @@ impl Slides {
         }
         self.left = stays;
         let good = |picture: &&Picture| !self.bad.contains(&picture.word());
+        let by_hand = std::mem::take(&mut self.by_hand);
         let next = match &self.current {
+            Some(current) if by_hand && !pictures.contains(current) => pictures.iter().find(good),
             Some(current) => {
                 let after = pictures.iter().filter(good).find(|p| p.word() > current.word());
                 after.or_else(|| pictures.iter().find(good))
@@ -168,6 +184,14 @@ impl Slides {
             }
         };
         self.current = next.cloned();
+    }
+
+    /// Whether `why` there is no picture is to be said: it is said once,
+    /// until there are pictures again or the folder is another.
+    pub fn says(&mut self, why: Option<&str>) -> bool {
+        let another = why.is_some() && why != self.said.as_deref();
+        self.said = why.map(str::to_owned);
+        another
     }
 
     /// `picture`, which shows, did not read: the next one is due at once.
@@ -270,6 +294,49 @@ mod tests {
         folder.slide_folder = Some("/pictures".into());
         slides.follow(&folder, false, later);
         assert_eq!((slides.due(), slides.picture()), (Some(later), None));
+    }
+
+    #[test]
+    fn a_picture_that_the_person_chooses_shows_at_once_and_the_show_goes_on_from_there() {
+        let (mut slides, start) = (Slides::default(), Instant::now());
+        let pictures = named(&["aurora", "tide", "twilight"]);
+        slides.follow(&show(5), false, start);
+        next(&mut slides, &pictures);
+        let later = start + Duration::from_secs(60);
+        let choose = |name: &str| Wallpaper { picture: Picture::Named(name.into()), ..show(5) };
+        for (chosen, after) in [("tide", "twilight"), ("ember", "aurora")] {
+            slides.follow(&choose(chosen), false, later);
+            assert_eq!(shown(&slides), chosen, "at once");
+            assert_eq!(slides.due(), Some(later + Duration::from_mins(5)));
+            // The same settings told again change nothing.
+            slides.follow(&choose(chosen), false, later);
+            assert_eq!(shown(&slides), chosen);
+            let due = slides.due().unwrap();
+            assert!(slides.ask(due).is_some());
+            slides.listed(&pictures, &choose(chosen).picture);
+            assert_eq!(shown(&slides), after, "after {chosen}");
+            slides.follow(&choose(chosen), false, later);
+        }
+    }
+
+    #[test]
+    fn a_picture_chosen_while_the_folder_is_read_is_not_taken_over_by_it() {
+        let (mut slides, start) = (Slides::default(), Instant::now());
+        slides.follow(&show(5), false, start);
+        assert!(slides.ask(start).is_some());
+        let tide = Wallpaper { picture: Picture::Named("tide".into()), ..show(5) };
+        slides.follow(&tide, false, start);
+        slides.listed(&named(&["aurora"]), &tide.picture);
+        assert_eq!(shown(&slides), "tide");
+    }
+
+    #[test]
+    fn why_there_is_no_picture_is_said_once() {
+        let mut slides = Slides::default();
+        assert!(slides.says(Some("no picture is in it")));
+        assert!(!slides.says(Some("no picture is in it")));
+        assert!(!slides.says(None));
+        assert!(slides.says(Some("no picture is in it")), "there were pictures between");
     }
 
     #[test]

@@ -112,7 +112,7 @@ where
     /// windows `changed` or not, how they are.
     pub(super) fn tell_desktop(&mut self, changed: bool) {
         let (locked, front) = (self.locked, self.screens.front());
-        self.shell.desktopd.session_is(locked, front);
+        self.shell.desktopd.session_is(locked, front, self.shell.sessions.leaves());
         self.shell.tell_copy();
         windows::settle(&mut self.shell, changed);
     }

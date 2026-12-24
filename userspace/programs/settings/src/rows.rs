@@ -65,6 +65,8 @@ pub struct Row {
     words: Vec<Text>,
     dimmed: Option<Why>,
     there: Option<fn(&Store) -> bool>,
+    /// Why one box of several is dimmed, and whose key that box has.
+    dimmed_one: Option<(Key, Why)>,
 }
 
 /// Why a row is dimmed, by the settings as they are.
@@ -151,7 +153,7 @@ struct Own {
 }
 
 fn row(kind: Kind) -> Row {
-    Row { label: None, kind, words: Vec::new(), dimmed: None, there: None }
+    Row { label: None, kind, words: Vec::new(), dimmed: None, there: None, dimmed_one: None }
 }
 
 /// The words over the rows of one matter.
@@ -301,6 +303,13 @@ impl Row {
         Row { dimmed: Some(why), ..self }
     }
 
+    /// With the box of `key`, one of [`word_ticks`], dimmed while `why`
+    /// gives a reason, which the row then says.
+    #[must_use]
+    pub fn dimmed_one(self, key: Key, why: fn(&Store) -> Option<Text>) -> Row {
+        Row { dimmed_one: Some((key, why)), ..self }
+    }
+
     /// A choice as round buttons under each other, for a few long answers.
     #[must_use]
     pub fn radio(self) -> Row {
@@ -311,6 +320,19 @@ impl Row {
     #[must_use]
     pub fn across(self) -> Row {
         self.chosen_as(Choose::Across)
+    }
+
+    /// Colors to choose one of, each with its name beside it.
+    #[must_use]
+    pub fn with_names(mut self) -> Row {
+        if let Kind::Faces { of, .. } = &mut self.kind {
+            for (.., sample) in of {
+                if let Sample::Swatch(color) = *sample {
+                    *sample = Sample::Named(color);
+                }
+            }
+        }
+        self
     }
 
     fn chosen_as(mut self, as_: Choose) -> Row {
@@ -532,13 +554,17 @@ impl Row {
             Kind::Faces { key, of, built } => {
                 self.shown_faces(*key, of, *built, store, why.as_ref())
             }
-            Kind::Words(flags) => shown_words(flags, store, why.as_ref()),
+            Kind::Words(flags) => {
+                let one = self.dimmed_one.and_then(|(key, why)| Some((key, why(store)?)));
+                shown_words(flags, store, why.as_ref(), one.as_ref())
+            }
             Kind::Slider(slide) => slide.shown(store, why.as_ref()),
         };
         // A key that is fixed says so under its control, not only in the
         // tip of what is dimmed.
         let fixed = self.keys().iter().any(|key| store.is_fixed(*key));
-        let said = if fixed { Some(t!("fixed")) } else { why };
+        let one = self.dimmed_one.and_then(|(_, why)| why(store));
+        let said = if fixed { Some(t!("fixed")) } else { why.or(one) };
         let control = match said {
             Some(why) => col![control, text(why).caption()].spacing(Space::Tight),
             None => control,
@@ -656,12 +682,14 @@ fn shown_words(
     flags: &[(Key, Text, &'static str, &'static str)],
     store: &Store,
     why: Option<&Text>,
+    one: Option<&(Key, Text)>,
 ) -> Element<WindowCommand> {
     let flags = flags.iter().map(|(key, words, on, off)| {
+        let one = one.filter(|(its, _)| its == key).map(|(_, why)| why);
         let changes = Changes {
             key: *key,
             label: words.clone(),
-            dimmed: why.cloned(),
+            dimmed: why.or(one).cloned(),
             value: Value::Null,
             percent: false,
             mirror: None,

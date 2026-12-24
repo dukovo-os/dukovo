@@ -52,7 +52,8 @@ fn who_is_no_administrator_is_offered_no_administrators_line() {
 #[test]
 fn fixed_pins_have_no_line_that_changes_them() {
     let mut stage = Stage::made("{}", |home| {
-        let fixed = r#"{"fixed": ["super_menu.pinned", "taskbar.pinned"]}"#;
+        let fixed = r##"{"fixed": ["super_menu.pinned", "taskbar.pinned"],
+            "wallpaper": {"picture": "#102a4c"}}"##;
         fs::write(home.join("system.json"), fixed).unwrap();
         crate::first_time::shown(home).unwrap();
     });

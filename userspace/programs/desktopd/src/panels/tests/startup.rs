@@ -68,6 +68,22 @@ fn after_a_session_without_a_sign_out_the_person_is_asked_first() {
 }
 
 #[test]
+fn another_notice_does_not_take_the_question_of_what_to_open_away() {
+    let mut stage = sign_in("{}", &["paint"], false);
+    stage.app.settle();
+    stage.app.run(DeskCommand::Done(Err(dukui::Text::verbatim("No."))));
+    stage.app.settle();
+    stage.app.window(1);
+    stage.app.expect(Role::Label, "No.");
+    stage.app.click(Role::Button, "Close");
+    stage.app.settle();
+    stage.app.window(1);
+    stage.app.click(Role::Button, "Open them");
+    assert_eq!(starts(&mut stage), quietly(&["paint"]));
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
 fn the_question_of_what_to_open_again() {
     pictures(
         "open-again",
@@ -76,6 +92,84 @@ fn the_question_of_what_to_open_again() {
             stage.app.window(1);
         },
     );
+}
+
+/// What the note says: whether the person signed out, and what was open.
+fn noted(stage: &mut Stage) -> (bool, Vec<String>) {
+    stage.app.settle();
+    let note = fs::read(stage.home.join(crate::startup::NOTE)).unwrap();
+    let note: serde_json::Value = serde_json::from_slice(&note).unwrap();
+    let open = serde_json::from_value(note["open"].clone()).unwrap();
+    (note["signed_out"] == true, open)
+}
+
+/// The window server says whether the session signs out.
+fn signs_out(stage: &mut Stage, signing_out: bool) {
+    let session = ShellSession { front: true, signing_out, ..Default::default() };
+    stage.app.tell_shell(ShellEvent::Session(session));
+}
+
+/// The windows come to be of these launchers.
+fn has(stage: &mut Stage, launchers: &[&str]) {
+    let windows = (1..).zip(launchers).map(|(id, launcher)| window(id, launcher));
+    stage.windows(windows.collect());
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|&id| id.to_owned()).collect()
+}
+
+#[test]
+fn a_sign_out_that_is_asked_for_and_canceled_leaves_the_next_one_to_note_what_is_open_then() {
+    let mut stage = sign_in("{}", &[], true);
+    let _asked = serve(&stage.home.join("sessiond"), |_| "ok\n".to_owned());
+    has(&mut stage, &["notes", "paint"]);
+    stage.key(ShellKeyKind::Leave, 0);
+    stage.app.window(1);
+    stage.app.click(Role::Button, "Shut down");
+    // sessiond says yes, and the window server's word is what counts.
+    assert_eq!(noted(&mut stage), (false, ids(&["notes", "paint"])));
+    signs_out(&mut stage, true);
+    has(&mut stage, &["notes"]);
+    assert_eq!(noted(&mut stage), (true, ids(&["notes", "paint"])));
+    // The window that is left holds it, and the person cancels.
+    signs_out(&mut stage, false);
+    assert_eq!(noted(&mut stage), (false, ids(&["notes"])));
+    has(&mut stage, &["notes", "web"]);
+    assert_eq!(noted(&mut stage), (false, ids(&["notes", "web"])));
+    signs_out(&mut stage, true);
+    has(&mut stage, &["web"]);
+    has(&mut stage, &[]);
+    assert_eq!(noted(&mut stage), (true, ids(&["notes", "web"])));
+}
+
+#[test]
+fn a_sign_out_from_the_secure_screen_is_noted_though_the_desktop_did_not_ask_for_it() {
+    let mut stage = sign_in("{}", &[], true);
+    has(&mut stage, &["notes", "paint"]);
+    // The secure screen has the machine's screens.
+    let session = ShellSession { signing_out: true, ..Default::default() };
+    stage.app.tell_shell(ShellEvent::Session(session));
+    has(&mut stage, &["paint"]);
+    has(&mut stage, &[]);
+    assert_eq!(noted(&mut stage), (true, ids(&["notes", "paint"])));
+}
+
+#[test]
+fn a_window_server_that_started_again_starts_no_startup_app_and_asks_about_the_open_ones() {
+    let note = serde_json::json!({ "open": ["paint"], "signed_out": false }).to_string();
+    let mut stage = Stage::made(STARTUP, |home| {
+        crate::first_time::shown(home).unwrap();
+        fs::create_dir_all(home.join(".run")).unwrap();
+        fs::write(home.join(crate::startup::NOTE), note).unwrap();
+        // The session is the stage's, and its window server was another.
+        fs::write(home.join(".run").join(crate::startup::MARK), "1 9").unwrap();
+    });
+    stage.apps(Vec::new());
+    assert_eq!(starts(&mut stage), []);
+    stage.app.window(1);
+    stage.app.click(Role::Button, "Open them");
+    assert_eq!(starts(&mut stage), quietly(&["paint"]));
 }
 
 #[test]
@@ -91,6 +185,7 @@ fn a_shut_down_has_the_switch_and_notes_that_the_person_left() {
     assert_eq!(stage.settings()["session"]["open_again"], false);
     stage.app.click(Role::Button, "Shut down");
     stage.app.settle();
+    signs_out(&mut stage, true);
     let note = fs::read_to_string(stage.home.join(crate::startup::NOTE)).unwrap();
     assert_eq!(note, r#"{"signed_out":true,"open":["notes"]}"#);
 }

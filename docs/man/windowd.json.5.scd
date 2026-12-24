@@ -146,7 +146,9 @@ by key (ADR 0725).
 	*Ctrl+Alt+Minus* change the scale of the screen the pointer is on
 	and write this key (*desktop*(1), *LARGER*): into the entry by the
 	monitor, or into the one by the screen's name if that sets a scale
-	already or the monitor says no maker and model.
+	already or the monitor says no maker and model. If a layout of
+	*layouts* is in use, they write it as well, with the screens moved to
+	each other's edges at the new size.
 
 *screens.*_key_*.turn*
 	How far the picture is turned, clockwise, for a monitor that stands
@@ -166,7 +168,18 @@ goes back is what was before the first. A change of a *scale*, of
 *layouts* or of the main screen is not tried, nor is what the files hold
 when the desktop starts. *Ctrl+Alt+Shift+R* puts the screens back as they
 were before the last change of *screens* or *layouts* at any time in the
-session.
+session; one that was undone by hand while its card showed leaves nothing
+to put back.
+
+A desktop that ends while the card shows, as when the computer loses its
+power, starts with the screens put back: until the card is answered, what
+goes back is kept in _~/.config/windowd-screens.json_.
+
+The desktop does not write the system's file. A change that came from
+there goes back on the screens alone, which the desktop says on its
+standard error with the file's name, and it is not tried again while the
+files hold the same screens. When the desktop next starts, it shows them
+as the files have them.
 
 *layouts* is a list of layouts, each for one set of screens: an object
 whose *screens* has, for each screen by one of its keys, the column
@@ -238,7 +251,18 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	The theme's scheme: *"dark"*, light words on dark frames;
 	*"light"*, dark words on pale frames; or *"high-contrast"*, black
 	and white with one accent, for a person who sees little contrast.
-	*"dark"* as built.
+	*"by-time"* is the light one in the hours below and the dark one in
+	the others. Every program is told the scheme that holds, never
+	*"by-time"*. *"dark"* as built.
+
+*look.light_from*, *look.dark_from*
+	When the theme *"by-time"* becomes the light one and when it becomes
+	the dark one, each as *"HH:MM"* on the 24-hour clock in the system's
+	time zone, as the hours of the tint are (*TINT*). *"07:00"* and
+	*"19:00"* as built. The dark one may be the first of the day: with
+	*"22:00"* and *"06:00"* it is light through the night. With the same
+	time in both the theme is always the dark one, which is said to be
+	wrong. Under another *look.theme* they are kept and not used.
 
 *look.color*
 	The window color, which the frames are turned to: one of the
@@ -621,8 +645,9 @@ which is applied first, and costs no more than the filter does:
 	without the other is said to be wrong and is ignored, and the tint
 	shows all day. With the same time in both the tint never shows, which
 	is said too. The desktop works the hours out again at each time they
-	begin or end, so a change of the clock for daylight saving time
-	holds from then on, and when the settings are read and the session
+	begin or end, with the clock's change to and from daylight saving
+	time counted in, when the settings are read, when the clock is set or
+	the time zone changed, when the computer wakes and when the session
 	is unlocked, and it wakes for nothing else.
 
 There is no key that turns the tint on; the Settings page does.
@@ -899,7 +924,7 @@ once, not at each change of another key:
 ```
 desktop: /users/ada/.config/windowd.json: `pointer.speed` is 3, not a number from -1 to 1
 desktop: /users/ada/.config/windowd.json: `screens.virtio0/1.scale` is 1.1, not a number from 1 to 4 in quarters
-desktop: /users/ada/.config/windowd.json: `look.theme` is "dusk", not "dark", "light" or "high-contrast"
+desktop: /users/ada/.config/windowd.json: `look.theme` is "dusk", not "dark", "light", "high-contrast" or "by-time"
 desktop: /users/ada/.config/windowd.json: `look.frame` is "ice", not "basic" or "glass"
 desktop: /users/ada/.config/windowd.json: `look.size` is fixed in /system/settings/windowd.json, and stays as it is there
 desktop: /users/ada/.config/windowd.json: `keys.changed.lock` is "Super+D", which `clear` has

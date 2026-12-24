@@ -28,7 +28,7 @@ use dukui::style::{Color, Gradient};
 pub use ground::{Ground, ground};
 pub use marks::{arrow, cross};
 pub use plate::{AppFace, Face, Plate, mark, plate};
-pub use spot::{Place, spot};
+pub use spot::{Asked, Place, asked, spot};
 pub use strokes::{Stroke, strokes};
 pub use toned::{Under, toned};
 pub use words::{Words, heading, link, small_heading, words};

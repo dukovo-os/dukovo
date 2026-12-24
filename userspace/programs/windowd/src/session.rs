@@ -6,7 +6,8 @@
 //!
 //! windowd is one thread that waits in poll(2) for the display layer,
 //! consoled, inputd, notifyd, each device, each program and the next
-//! frame's time. Nothing it does between two waits waits itself.
+//! frame's time. Nothing it does between two waits waits itself: what the
+//! person's settings file is to hold is written on a thread of its own.
 //!
 //! It goes on without consoled, inputd and notifyd, and asks each
 //! again when it is away (ADRs 0845 and 0849).
@@ -32,6 +33,7 @@
 //! (ADR 0847).
 
 mod desktopd;
+pub mod kept;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -58,6 +60,7 @@ use window_protocols::shell::How;
 
 use crate::app_list::AppList;
 use crate::apps;
+use crate::by_time::{ByTime, ClockSet};
 use crate::clients::{App, Serves, Who};
 use crate::consent::service::Service;
 use crate::desktop::Desktop;
@@ -139,6 +142,8 @@ struct Woke {
     settings: bool,
     /// bundled wrote.
     app_list: bool,
+    /// The clock was set.
+    clock: bool,
     inputd: bool,
     program_came: bool,
     notifyd: bool,
@@ -167,6 +172,10 @@ pub struct Session {
     pub files: Files,
     /// Where themes and fonts are read from.
     pub places: Places,
+    /// The theme, for one that goes by the time of day.
+    pub theme: ByTime,
+    /// What rings when the clock is set, if the system has such a timer.
+    pub clock: Option<ClockSet>,
     /// The connection to notifyd.
     pub notices: Notices,
     /// The desktop's screen reader.
@@ -242,6 +251,12 @@ impl Screen {
     /// that.
     fn tell(&mut self, locking: Locking, look: Look) {
         (self.locking, self.look) = (Some(locking), Some(look));
+        self.tell_news();
+    }
+
+    /// Tells sessiond that the desktop looks as `look` says from now on.
+    fn tell_look(&mut self, look: Look) {
+        self.look = Some(look);
         self.tell_news();
     }
 
@@ -321,6 +336,7 @@ impl Session {
     ///
     /// Why the desktop cannot go on, for the person to read.
     pub fn run(&mut self) -> Result<Ended, String> {
+        kept::put_left_trial_back(&mut self.desktop, &mut self.files);
         self.lay_settings(None)?;
         loop {
             for said in self.desktop.said() {
@@ -329,7 +345,7 @@ impl Session {
             if let Some(lights) = self.desktop.lights() {
                 self.devices.light(lights);
             }
-            self.keep_choices();
+            kept::keep(&mut self.desktop, &mut self.files);
             self.read_out();
             for chord in self.desktop.asked() {
                 match chord {
@@ -342,6 +358,9 @@ impl Session {
                 }
             }
             let now = time::monotonic_ns();
+            if self.theme.due().is_some_and(|due| due <= now) {
+                self.follow_time(now);
+            }
             self.start_apps();
             self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
@@ -371,6 +390,7 @@ impl Session {
                 self.screen.as_ref().and_then(Screen::due),
                 self.desktop.sign_out_due(),
                 self.files.due(),
+                self.theme.due(),
             ];
             let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -390,7 +410,9 @@ impl Session {
     fn lay_settings(&mut self, before: Option<OwnScreens>) -> Result<(), String> {
         let sign_in = self.screen.as_ref().and_then(|screen| screen.sign_in);
         let (settings, mut wrong) = self.files.read(sign_in, &|name| std::env::var(name).ok());
-        let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
+        let looks = self.theme.set(&settings, time::monotonic_ns());
+        let (dress, more) = self.desktop.dress().as_set(looks, &self.places);
+        let look = look_of(looks);
         wrong.extend(more);
         let (pointers, more) =
             Pointers::as_set(&settings.pointer, settings.look.still, &self.places.pointers);
@@ -401,36 +423,18 @@ impl Session {
         self.desktop.dress_in(dress);
         self.desktop.point_with(pointers);
         if let Some(screen) = &mut self.screen {
-            screen.tell(settings.session, look_of(&settings.look));
+            screen.tell(settings.session, look);
         }
         self.want_desktopd(settings.shell);
         self.devices.set(settings.pads, time::monotonic_ns(), &mut self.desktop);
         let laid = match before {
-            Some(own) => self.desktop.set_changed(&settings, own, time::monotonic_ns()),
+            Some(before) => {
+                let now = time::monotonic_ns();
+                kept::lay_changed(&mut self.desktop, &self.files, &settings, before, now)
+            }
             None => self.desktop.set(&settings),
         };
         laid.map_err(|err| err.to_string())
-    }
-
-    /// Keeps what the person chose, from a window's menu or by a key
-    /// of the desktop's, in their settings file. A choice that cannot
-    /// be kept holds until the settings are next read.
-    fn keep_choices(&mut self) {
-        if let Some(own) = self.desktop.screens_put_back()
-            && let Err(why) = self.files.put_screens_back(&own)
-        {
-            eprintln!("desktop: the screens are not put back in your file: {why}");
-        }
-        for (app, lets) in self.desktop.chosen() {
-            if let Err(why) = self.files.keep_app(&app, lets) {
-                eprintln!("desktop: the choice for {app} is not kept: {why}");
-            }
-        }
-        for choice in self.desktop.chose() {
-            if let Err(why) = self.files.keep_choice(&choice) {
-                eprintln!("desktop: `{}` is not kept: {why}", choice.name());
-            }
-        }
     }
 
     /// Asks consoled and inputd again, whichever is away and due to be
@@ -712,6 +716,9 @@ impl Session {
             PollFd::optional(self.clients_waited_on(now_ns), heard),
             PollFd::optional(self.files.waited_on(), heard),
             PollFd::optional(self.app_list.as_ref().and_then(AppList::waited_on), heard),
+            PollFd::optional(self.clock.as_ref().map(ClockSet::waited_on), heard),
+            // The next turn of the loop settles what was written.
+            PollFd::optional(self.files.writer_waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -741,10 +748,32 @@ impl Session {
             client_waits: spoke(&fds[7]),
             settings: spoke(&fds[8]),
             app_list: spoke(&fds[9]),
+            clock: spoke(&fds[10]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
         })
+    }
+
+    /// The wall clock came to read another time than it was thought to: the
+    /// hours of the tint and of the theme are looked at again.
+    fn clock_moved(&mut self) {
+        self.desktop.clock_moved();
+        self.follow_time(time::monotonic_ns());
+    }
+
+    /// Has the desktop show in the other theme if that holds at `now_ns`,
+    /// for a theme that goes by the time of day.
+    fn follow_time(&mut self, now_ns: u64) {
+        let Some(looks) = self.theme.look_again(now_ns) else { return };
+        let (dress, wrong) = self.desktop.dress().as_set(looks, &self.places);
+        if let Some(screen) = &mut self.screen {
+            screen.tell_look(look_of(looks));
+        }
+        self.desktop.dress_in(dress);
+        for wrong in self.files.news_beside(wrong) {
+            eprintln!("desktop: {wrong}");
+        }
     }
 
     /// The link to sessiond, to wait on, if there is one that is not
@@ -798,7 +827,10 @@ impl Session {
                     self.desktop.power(State { on_battery, saving });
                 }
                 Said::Sleep => self.desktop.sleeps(),
-                Said::Wake(seconds) => self.desktop.wakes(seconds),
+                Said::Wake(seconds) => {
+                    self.desktop.wakes(seconds);
+                    self.clock_moved();
+                }
                 // Only the built-in panel dark while another screen
                 // shows waits on a display driver that knows which is
                 // the panel (section 4.19).
@@ -870,8 +902,21 @@ impl Session {
         if AGAIN.take() {
             return Ok(Some(Ended::ToStartAgain));
         }
-        if RELOAD.take() || self.files.changed(woke.settings, time::monotonic_ns()) {
+        if RELOAD.take() {
+            self.files.read_again();
+        }
+        if self.files.changed(woke.settings, time::monotonic_ns()) {
             self.lay_settings(Some(self.files.own_screens()))?;
+        }
+        if woke.clock {
+            match self.clock.as_ref().map(ClockSet::heard) {
+                Some(Ok(true)) => self.clock_moved(),
+                Some(Err(err)) => {
+                    eprintln!("desktop: the clock's setting is not heard of: {err}");
+                    self.clock = None;
+                }
+                Some(Ok(false)) | None => {}
+            }
         }
         // A reader that ended is found by the next turn of the loop.
         CHILD.take();
@@ -993,13 +1038,14 @@ impl Session {
             // In the back there is nothing to give back.
             let _ = self.desktop.holder().give_back();
         }
-        // Last, as it may take a moment.
+        // Last, as each may take a moment.
         if let Some(service) = &mut self.service {
             service.end();
         }
         if let Some(desktopd) = &mut self.desktopd {
             desktopd.end();
         }
+        kept::finish(&mut self.desktop, &mut self.files);
     }
 }
 

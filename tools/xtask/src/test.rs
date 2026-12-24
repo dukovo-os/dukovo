@@ -676,6 +676,10 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
 const DESKTOP_RESTART_FILES: u8 = 75;
 
+/// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the scripts of the
+/// `desktop-yours` test ([`cases::desktop_yours::make_disk`]).
+const DESKTOP_YOURS_FILES: u8 = 76;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -2268,7 +2272,8 @@ fn needs_dukui_programs(case: &Case) -> bool {
     case.disks.iter().any(|disk| {
         matches!(
             disk.fat,
-            DUKUI_FILES
+            DESKTOP_YOURS_FILES
+                | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
                 | DUKUI_INPUT_FILES
@@ -2315,40 +2320,78 @@ fn cases_seconds(cases: &[&Case]) -> u32 {
 }
 
 /// The cases of shard `part` of `parts`, chosen so that every shard takes
-/// about as long: the slowest test goes first, each to the shard it would
-/// end soonest in by test/times.txt ("longest first", which ends within one
-/// test of even). A shard pays for each of [`PREPARATIONS`] once, with its
-/// first test that needs it, so the tests that need one tend to share a
-/// shard. Every shard's job works this out for itself, so it depends only
-/// on the cases and the times file; within a shard the cases keep their
-/// order in `cases`.
+/// about as long by test/times.txt ([`shards_of`]). Every shard's job works
+/// this out for itself, so it depends only on the cases and the times file;
+/// within a shard the cases keep their order in `cases`.
 fn in_shard(cases: Vec<&Case>, part: usize, parts: usize) -> Vec<&Case> {
-    let mut slowest_first: Vec<usize> = (0..cases.len()).collect();
-    // A stable sort: equal times stay in the cases' own order.
-    slowest_first.sort_by_key(|&i| std::cmp::Reverse(case_seconds(cases[i])));
+    let seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
+    let shard_of = shards_of(&cases, &seconds, parts);
+    let mine = cases.into_iter().zip(shard_of).filter(|&(_, shard)| shard == part - 1);
+    mine.map(|(case, _)| case).collect()
+}
+
+/// Which of `parts` shards, counted from 0, each of `cases` is in, which take
+/// `seconds` each: the longest of [`together`] goes first, each to the shard
+/// it would end soonest in ("longest first", which ends within one of them of
+/// even). A shard pays for each of [`PREPARATIONS`] once, with its first test
+/// that needs it.
+fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
+    let mut longest_first: Vec<(u32, Vec<usize>)> = together(cases, seconds, parts)
+        .into_iter()
+        .map(|tests| (tests.iter().map(|&i| seconds[i]).sum(), tests))
+        .collect();
+    // A stable sort: equal times stay in their own order.
+    longest_first.sort_by_key(|&(long, _)| std::cmp::Reverse(long));
     let mut busy = vec![0u32; parts];
     let mut prepared = vec![[false; PREPARATIONS.len()]; parts];
     let mut shard_of = vec![0usize; cases.len()];
-    for i in slowest_first {
-        let case = cases[i];
+    for (long, tests) in longest_first {
+        let needed = PREPARATIONS
+            .each_ref()
+            .map(|preparation| tests.iter().any(|&i| (preparation.needed)(cases[i])));
         let cost = |shard: usize| {
             let missing = PREPARATIONS
                 .iter()
-                .zip(prepared[shard])
-                .filter(|&(preparation, made)| !made && (preparation.needed)(case))
+                .zip(needed.iter().zip(prepared[shard]))
+                .filter(|&(_, (needed, made))| *needed && !made)
                 .map(|(preparation, _)| preparation.seconds);
-            case_seconds(case) + missing.sum::<u32>()
+            long + missing.sum::<u32>()
         };
         // The shard that would end soonest; of equals, the first.
         let shard = (0..parts).min_by_key(|&shard| (busy[shard] + cost(shard), shard)).unwrap_or(0);
         busy[shard] += cost(shard);
-        for (made, preparation) in prepared[shard].iter_mut().zip(&PREPARATIONS) {
-            *made |= (preparation.needed)(case);
+        for (made, needed) in prepared[shard].iter_mut().zip(needed) {
+            *made |= needed;
         }
-        shard_of[i] = shard;
+        for i in tests {
+            shard_of[i] = shard;
+        }
     }
-    let mine = cases.into_iter().enumerate().filter(|&(i, _)| shard_of[i] == part - 1);
-    mine.map(|(_, case)| case).collect()
+    shard_of
+}
+
+/// `cases`, by their places, as they are shared out between `parts` shards:
+/// those that need one of [`PREPARATIONS`] all together, and every other one
+/// alone. Shared out one by one, such tests would be split as soon as one of
+/// them ended sooner in a shard that makes the preparation once more than in
+/// the one that has it, by a time that is a few seconds longer. Where they
+/// take more than an even share of all the tests they are not kept together,
+/// as no other shard would then be as long as theirs.
+fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
+    let share = seconds.iter().sum::<u32>() / parts as u32;
+    let mut alone: Vec<usize> = (0..cases.len()).collect();
+    let mut shared_out = Vec::new();
+    for preparation in &PREPARATIONS {
+        let (need, others): (Vec<usize>, Vec<usize>) =
+            alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
+        let long = preparation.seconds + need.iter().map(|&i| seconds[i]).sum::<u32>();
+        if !need.is_empty() && long <= share {
+            shared_out.push(need);
+            alone = others;
+        }
+    }
+    shared_out.extend(alone.into_iter().map(|i| vec![i]));
+    shared_out
 }
 
 /// The boot tests, in the order they run. New ones of a phase built in
@@ -6370,6 +6413,11 @@ fn make_disks(
         }
         if disk.fat == DESKTOP_RESTART_FILES {
             cases::desktop_restart::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DESKTOP_YOURS_FILES {
+            cases::desktop_yours::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -14012,6 +14060,29 @@ mod tests {
             })
             .count();
         assert_eq!(building, 1);
+    }
+
+    #[test]
+    fn tests_that_build_the_same_programs_share_a_shard_whatever_one_of_them_takes() {
+        let cases: Vec<&Case> = all_cases().collect();
+        let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
+        let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
+        assert!(needs_dukui_programs(cases[place]));
+        for measured in 1..=300 {
+            seconds[place] = measured;
+            let shard_of = shards_of(&cases, &seconds, affected::MOST_PARTS);
+            let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);
+            let building: std::collections::BTreeSet<usize> =
+                cases.iter().zip(shard_of).filter(builds).map(|(_, shard)| shard).collect();
+            assert_eq!(building.len(), 1, "at {measured} s they are in the shards {building:?}");
+        }
+    }
+
+    #[test]
+    fn tests_that_take_more_than_their_share_of_the_machines_are_split_between_them() {
+        let cases: Vec<&Case> = all_cases().filter(|case| needs_dukui_programs(case)).collect();
+        let shards = [1, 2].map(|part| in_shard(cases.clone(), part, 2));
+        assert!(shards.iter().all(|shard| !shard.is_empty()));
     }
 
     #[test]

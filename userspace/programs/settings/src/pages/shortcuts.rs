@@ -7,12 +7,17 @@
 //! something has already are never taken unasked: the page says what has
 //! them, and one more press gives them here and leaves that with none.
 //!
+//! The screen reader is told when keys are waited for, and what came of it.
+//!
 //! While keys are waited for the window server gives this window its own too
 //! (windowd(1)), so that Super+E can be pressed here. What it never gives
 //! does what it does: Super+Esc, the consoles' keys and the secure key,
 //! which are the ones that cannot be changed.
 
-use desktop_keys::{Change, Group as Among, Row as Known};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use desktop_keys::{Change, Group as Among, Keys, Row as Known};
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::text::contains;
@@ -77,7 +82,7 @@ fn rows() -> Vec<Row> {
 
 /// What the person and their apps added are not how the page was built, so
 /// putting it back leaves them.
-fn stays(key: Key, _built: &Value, value: &Value) -> Option<Value> {
+fn stays(key: Key, _built: &Value, value: &Value, _plugged: Option<&[String]>) -> Option<Value> {
     (key == OWN || key == APPS).then(|| value.clone())
 }
 
@@ -90,6 +95,8 @@ enum ListCommand {
     Waits(What, bool),
     /// These came for it.
     Came(What, Pressed),
+    /// The waiting is over, after what came of it, if anything did.
+    Ended(What),
     /// Its keys are to be as they were built.
     AsBuilt(What),
     /// It is to have no keys.
@@ -106,7 +113,7 @@ enum ListCommand {
     Opens(Option<Opens>),
     /// The pane is done.
     Add,
-    /// The settings changed.
+    /// What the store has changed.
     Look,
 }
 
@@ -116,6 +123,7 @@ impl Commands for ListCommand {
             ListCommand::Asked(_) => "shortcuts.asked",
             ListCommand::Waits(..) => "shortcuts.waits",
             ListCommand::Came(..) => "shortcuts.came",
+            ListCommand::Ended(_) => "shortcuts.ended",
             ListCommand::AsBuilt(_) => "shortcuts.as-built",
             ListCommand::TurnOff(_) => "shortcuts.turn-off",
             ListCommand::Instead => "shortcuts.instead",
@@ -131,7 +139,9 @@ impl Commands for ListCommand {
     fn attributes(&self) -> Attributes {
         match self {
             // These are sent by what waits, and mean nothing by themselves.
-            ListCommand::Waits(..) | ListCommand::Came(..) => Attributes::new().internal(),
+            ListCommand::Waits(..) | ListCommand::Came(..) | ListCommand::Ended(_) => {
+                Attributes::new().internal()
+            }
             _ => Attributes::new(),
         }
     }
@@ -190,9 +200,13 @@ struct Adding {
 
 struct List {
     store: Shared<Store>,
-    given: Given,
+    /// What has keys, as it was read when the store stood at this stamp.
+    given: RefCell<Option<(u64, Rc<Given>)>>,
     asked: String,
     waits: Option<What>,
+    /// What waited last and when it stopped, while nothing is said of how
+    /// its waiting ended.
+    ending: Option<(What, DateTime)>,
     said: Option<Said>,
     adding: Option<Adding>,
 }
@@ -215,16 +229,43 @@ fn room(width: f64) -> Element<ListCommand> {
 
 impl List {
     fn new(store: Shared<Store>) -> List {
-        let given = Given::of(&store.get());
-        List { store, given, asked: String::new(), waits: None, said: None, adding: None }
+        List {
+            store,
+            given: RefCell::new(None),
+            asked: String::new(),
+            waits: None,
+            ending: None,
+            said: None,
+            adding: None,
+        }
     }
 
-    /// Whether the search finds `what`.
+    /// What has keys as the store is. It is read when it is asked for and not
+    /// when the page is made: the installed apps come later, and the page
+    /// hears of the store only while it shows.
+    fn given(&self) -> Rc<Given> {
+        let store = self.store.get();
+        let stamp = store.stamp();
+        let mut kept = self.given.borrow_mut();
+        match &*kept {
+            Some((read, given)) if *read == stamp => Rc::clone(given),
+            _ => {
+                let given = Rc::new(Given::of(&store));
+                *kept = Some((stamp, Rc::clone(&given)));
+                given
+            }
+        }
+    }
+
+    /// Whether the search finds `what`: by its words, or because what is
+    /// typed reads as keys that it has.
     fn is_asked(&self, what: &What) -> bool {
+        let given = self.given();
         // The words are in American English alone, which is what shows.
-        let name = self.given.name(what).in_english();
-        let keys = self.given.keys(what).unwrap_or_default();
+        let name = given.name(what).in_english();
+        let keys = given.keys(what).unwrap_or_default();
         finds(&self.asked, &[&name, &keys])
+            || Keys::read(&self.asked).is_some_and(|asked| given.holds(what, asked))
     }
 
     fn is_fixed(&self, what: &What) -> bool {
@@ -253,7 +294,7 @@ impl List {
     /// The link at the end of the row of `what`.
     fn end(&self, what: &What, name: &Text) -> Option<Element<ListCommand>> {
         let (words, called, command) = match what {
-            What::Row(row) if self.given.is_changed(row) => (
+            What::Row(row) if self.given().is_changed(row) => (
                 t!("shortcut-as-built"),
                 t!("shortcut-as-built-of", name = name.clone()),
                 ListCommand::AsBuilt(what.clone()),
@@ -269,7 +310,7 @@ impl List {
                 ListCommand::Remove(what.clone()),
             ),
             // One that has none has nothing to take away.
-            What::App(..) if self.given.keys(what).is_some() => (
+            What::App(..) if self.given().keys(what).is_some() => (
                 t!("shortcut-remove"),
                 t!("shortcut-remove-of", name = name.clone()),
                 ListCommand::Remove(what.clone()),
@@ -282,16 +323,16 @@ impl List {
     }
 
     fn row(&self, what: &What) -> Element<ListCommand> {
-        let name = self.given.name(what);
-        let changed = matches!(what, What::Row(row) if self.given.is_changed(row));
+        let name = self.given().name(what);
+        let changed = matches!(what, What::Row(row) if self.given().is_changed(row));
         let shows = if changed { Shows::Changed } else { Shows::Plain };
-        let words = match self.given.keys(what) {
+        let words = match self.given().keys(what) {
             Some(keys) => Text::data(&keys),
             None if *what == What::Reader => t!("keys-of-reader"),
             None => t!("shortcut-none"),
         };
-        let picture = self
-            .given
+        let given = self.given();
+        let picture = given
             .icon(what)
             .map(|icon| decorative(icon).width(Length::Fixed(ICONS)).height(Length::Fixed(19.0)));
         let row = row![
@@ -321,7 +362,7 @@ impl List {
         match &said.why {
             Why::Cannot(why) => text(why.clone()).caption().into_element(),
             Why::Taken(keys, by) => {
-                let by = listed(by.iter().map(|other| self.given.name(other)));
+                let by = listed(by.iter().map(|other| self.given().name(other)));
                 let taken = t!("shortcut-taken", keys = Text::data(keys), by = by);
                 wrap([
                     text(taken).caption().into_element(),
@@ -357,10 +398,10 @@ impl List {
         };
         let opens = match &adding.opens {
             Some(opens) => row![
-                decorative(self.given.icon_of(&opens.launcher))
+                decorative(self.given().icon_of(&opens.launcher))
                     .width(Length::Fixed(ICONS))
                     .height(Length::Fixed(19.0)),
-                text(self.given.opens(opens)),
+                text(self.given().opens(opens)),
                 button(ListCommand::Opens(None)),
             ]
             .spacing(BETWEEN)
@@ -395,10 +436,11 @@ impl List {
 
     /// What a key can open that is called by what was typed.
     fn offers(&self, seeks: &str) -> Element<ListCommand> {
-        let named = self.given.offers().into_iter().map(|opens| (self.given.opens(&opens), opens));
+        let named =
+            self.given().offers().into_iter().map(|opens| (self.given().opens(&opens), opens));
         let found = named.filter(|(name, _)| finds(seeks, &[&name.in_english()]));
         let found = found.take(OFFERS_MOST).map(|(name, opens)| {
-            let picture = decorative(self.given.icon_of(&opens.launcher));
+            let picture = decorative(self.given().icon_of(&opens.launcher));
             let inside = row![
                 picture.width(Length::Fixed(ICONS)).height(Length::Fixed(19.0)),
                 text(name.clone()).single_line().width(Length::Fill),
@@ -415,28 +457,51 @@ impl List {
 
     /// Takes in the keys `came` for `what`.
     fn came(&mut self, what: What, came: Pressed, cx: &mut Cx<List>) {
+        self.ending = None;
         let written = match came {
-            Pressed::Keep => return,
+            Pressed::Keep => return self.say_stays(&what, cx),
             Pressed::Without => String::new(),
             Pressed::Keys(keys) => Given::written(&what, keys),
             Pressed::NoKey => {
                 return self.say(what, None, Why::Cannot(t!("keys-no-key")), cx);
             }
         };
-        self.try_out(what, Some(written), cx);
+        if self.try_out(what.clone(), Some(written.clone()), cx) {
+            cx.announce(Given::shows(&what, &written));
+        }
+    }
+
+    /// Has the screen reader say that keys are waited for, and how to end
+    /// that without any.
+    fn say_waits(what: &What, cx: &mut Cx<List>) {
+        let hint =
+            if *what == What::New { t!("shortcut-new-hint") } else { t!("shortcut-press-hint") };
+        cx.announce(t!("shortcut-waits", press = t!("shortcut-press"), hint = hint));
+    }
+
+    /// Has the screen reader say that `what` has the keys it had.
+    fn say_stays(&self, what: &What, cx: &mut Cx<List>) {
+        let had = match what {
+            What::New => self.adding.as_ref().and_then(|adding| adding.keys.clone()),
+            _ => self.given().keys(what),
+        };
+        let had = had.map_or_else(|| t!("shortcut-none"), |keys| Text::data(&keys));
+        cx.announce(t!("shortcut-stays", keys = had));
     }
 
     /// Has `what` have the keys `written`, or for none those it is built
-    /// with, or says why it does not get them.
-    fn try_out(&mut self, what: What, written: Option<String>, cx: &mut Cx<List>) {
-        let shown = written.clone().unwrap_or_else(|| self.given.as_built(&what));
-        match self.given.others(&what, written.as_deref()) {
+    /// with, or says why it does not get them. Whether it got them.
+    fn try_out(&mut self, what: What, written: Option<String>, cx: &mut Cx<List>) -> bool {
+        let shown = written.clone().unwrap_or_else(|| self.given().as_built(&what));
+        match self.given().others(&what, written.as_deref()) {
             Err(why) => {
                 let why = Why::Cannot(given::why_not(why, &shown));
                 self.say(what, written, why, cx);
+                return false;
             }
             Ok(others) if !others.is_empty() => {
                 self.say(what, written, Why::Taken(shown, others), cx);
+                return false;
             }
             Ok(_) if what == What::New => {
                 if let Some(adding) = &mut self.adding {
@@ -444,9 +509,10 @@ impl List {
                 }
             }
             Ok(_) => {
-                cx.send(&self.store, self.given.give(&what, written.as_deref(), &[]));
+                cx.send(&self.store, self.given().give(&what, written.as_deref(), &[]));
             }
         }
+        true
     }
 
     fn say(&mut self, what: What, written: Option<String>, why: Why, cx: &mut Cx<List>) {
@@ -456,7 +522,7 @@ impl List {
         cx.announce(match &why {
             Why::Cannot(why) => why.clone(),
             Why::Taken(keys, by) => {
-                let by = listed(by.iter().map(|other| self.given.name(other)));
+                let by = listed(by.iter().map(|other| self.given().name(other)));
                 t!("shortcut-taken", keys = Text::data(keys), by = by)
             }
         });
@@ -467,14 +533,14 @@ impl List {
     /// all that has them by now.
     fn instead(&mut self, cx: &mut Cx<List>) {
         let Some(Said { what, written, .. }) = self.said.take() else { return };
-        let Ok(others) = self.given.others(&what, written.as_deref()) else { return };
+        let Ok(others) = self.given().others(&what, written.as_deref()) else { return };
         if what != What::New {
-            cx.send(&self.store, self.given.give(&what, written.as_deref(), &others));
+            cx.send(&self.store, self.given().give(&what, written.as_deref(), &others));
             return;
         }
         let opens = self.adding.take().and_then(|adding| adding.opens);
         if let (Some(opens), Some(written)) = (opens, written) {
-            cx.send(&self.store, self.given.add(&opens, &written, &others));
+            cx.send(&self.store, self.given().add(&opens, &written, &others));
         }
     }
 
@@ -484,7 +550,7 @@ impl List {
         if self.is_fixed(what) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
-        if *what == What::New && !self.given.has_room() {
+        if *what == What::New && !self.given().has_room() {
             let most = settings_file::windows::OWN_MOST;
             return CommandState::unavailable(t!("shortcut-full", most = most));
         }
@@ -516,8 +582,8 @@ impl Component for List {
         ];
         let rows = among.map(|(group, heading)| (heading, Given::rows(group).collect()));
         let added = [
-            (t!("shortcuts-own"), self.given.own().collect::<Vec<What>>()),
-            (t!("shortcuts-apps"), self.given.of_apps().collect()),
+            (t!("shortcuts-own"), self.given().own().collect::<Vec<What>>()),
+            (t!("shortcuts-apps"), self.given().of_apps().collect()),
         ];
         let sections: Vec<Element<ListCommand>> = rows
             .into_iter()
@@ -564,15 +630,31 @@ impl Component for List {
     }
 
     fn subscriptions(&self) -> Subscriptions<ListCommand> {
-        subscriptions![changes(&self.store, ListCommand::Look)]
+        subscriptions![
+            changes(&self.store, ListCommand::Look),
+            self.ending.clone().map(|(what, at)| {
+                subscription::at(at, move |_| ListCommand::Ended(what.clone()))
+            }),
+        ]
     }
 
     fn run(&mut self, command: ListCommand, cx: &mut Cx<List>) {
         match command {
             ListCommand::Asked(asked) => self.asked = asked,
-            ListCommand::Waits(what, true) => (self.waits, self.said) = (Some(what), None),
+            ListCommand::Waits(what, true) => {
+                Self::say_waits(&what, cx);
+                (self.waits, self.said, self.ending) = (Some(what), None, None);
+            }
             ListCommand::Waits(what, false) => {
                 self.waits.take_if(|waits| *waits == what);
+                // Keys that ended it come next, and say what came of them. A
+                // time that is up is heard of after them.
+                self.ending = Some((what, cx.now()));
+            }
+            ListCommand::Ended(what) => {
+                if self.ending.take_if(|(ending, _)| *ending == what).is_some() {
+                    self.say_stays(&what, cx);
+                }
             }
             ListCommand::Came(what, came) => self.came(what, came, cx),
             ListCommand::AsBuilt(what) => {
@@ -581,12 +663,12 @@ impl Component for List {
             }
             ListCommand::TurnOff(what) => {
                 self.said = None;
-                cx.send(&self.store, self.given.give(&what, Some(""), &[]));
+                cx.send(&self.store, self.given().give(&what, Some(""), &[]));
             }
             ListCommand::Instead => self.instead(cx),
             ListCommand::Remove(what) => {
                 self.said = None;
-                cx.send(&self.store, self.given.remove(&what));
+                cx.send(&self.store, self.given().remove(&what));
             }
             ListCommand::Adds(adds) => {
                 self.said = None;
@@ -609,10 +691,10 @@ impl Component for List {
                 let Some(Adding { opens: Some(opens), keys: Some(keys), .. }) = &self.adding else {
                     return;
                 };
-                cx.send(&self.store, self.given.add(opens, keys, &[]));
+                cx.send(&self.store, self.given().add(opens, keys, &[]));
                 self.adding = None;
             }
-            ListCommand::Look => self.given = Given::of(&self.store.get()),
+            ListCommand::Look => {}
         }
     }
 }

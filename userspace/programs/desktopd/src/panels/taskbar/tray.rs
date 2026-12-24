@@ -3,7 +3,8 @@
 
 //! The panel over the arrow of the notification area, with the icons that
 //! the person hid from the bar (`taskbar.hidden_icons`), each as it is in the
-//! area.
+//! area. A right press or the menu key on one has the line that chooses which
+//! icons show.
 
 use dukui::layout::Rect;
 use dukui::prelude::*;
@@ -12,11 +13,12 @@ use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
 use super::super::lay::{self, Over};
-use super::super::over;
+use super::super::{acts, lines, over};
 use super::area::{self, PLACE};
 use super::point;
 use crate::desk::{Desk, DeskCommand, Open};
 use crate::look::{Ground, Stroke, Under, ground, strokes};
+use crate::menus::{self, Line};
 
 /// The room around the icons and between two of them, and the room that
 /// what a battery holds takes beside its icon, in points of the screen.
@@ -26,11 +28,14 @@ const PERCENT: f64 = 40.0;
 
 /// What reaches the panel.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "a press of a person's sends one at a time")]
 pub(super) enum TrayCommand {
     /// The desktop's state changed.
     Look,
     /// It is to close.
     Close,
+    /// A line of the menu was chosen.
+    Act(Line),
 }
 
 impl Commands for TrayCommand {
@@ -38,6 +43,7 @@ impl Commands for TrayCommand {
         match self {
             TrayCommand::Look => "tray.look",
             TrayCommand::Close => "tray.close",
+            TrayCommand::Act(_) => "tray.act",
         }
     }
 
@@ -45,6 +51,14 @@ impl Commands for TrayCommand {
         match self {
             TrayCommand::Look => Attributes::new().internal(),
             TrayCommand::Close => Attributes::new().standard("app.close"),
+            TrayCommand::Act(line) => lines::attributes(line),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        match self {
+            TrayCommand::Act(line) => lines::message(line),
+            TrayCommand::Look | TrayCommand::Close => None,
         }
     }
 }
@@ -133,7 +147,11 @@ impl Component for Tray {
             .width(Length::Fill)
             .height(Length::Fill)
             .scheme(desk.on_frame());
-        let frame = ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill);
+        let menu = menus::hidden_icons(desk.rules());
+        let frame = ground(Ground::Frame, inside)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .context_menu(lines::menu(&desk, menu, TrayCommand::Act));
         let escape = Stroke { code: KeyCode::Escape, control: false, shift: false };
         let (icons, percent) = holds(&desk);
         strokes(vec![(escape, TrayCommand::Close)], frame)
@@ -152,6 +170,12 @@ impl Component for Tray {
                 }
             }
             TrayCommand::Close => self.close(cx),
+            TrayCommand::Act(line) => {
+                if let Some(action) = line.action {
+                    acts::act(action, self.screen, &self.desk, cx);
+                    self.close(cx);
+                }
+            }
         }
     }
 

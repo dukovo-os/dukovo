@@ -17,9 +17,12 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use manifest::bundle::launchers::{KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX};
+use manifest::bundle::launchers::{KEYWORD_MAX, KEYWORDS_MAX, SUMMARY_MAX};
 use serde_json::{Map, Value};
 use settings_file::Reading;
+
+/// The most characters of a launcher's name.
+pub use manifest::bundle::launchers::NAME_MAX;
 
 use crate::run::Command;
 use crate::{ICON_MAX, Launcher, check_launcher_id};

@@ -25,7 +25,8 @@
 //! A source the app offered stays its own until windowd cancels it,
 //! which it does to a source it refuses, and to the one it held when it
 //! takes another. So a selection windowd refuses leaves the one before
-//! selected.
+//! selected. A window server that cancels none does not have the app keep
+//! every text it ever selected: the oldest goes at the clipboard's bound.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -39,7 +40,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 use super::Told;
-use super::clipboard::{Kinds, flush};
+use super::clipboard::{Kinds, SOURCES_MOST, flush};
 use crate::PlatformError;
 use crate::clipboard::{self, Clipboard, Offer};
 
@@ -61,7 +62,8 @@ struct Held {
     selection: Option<zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1>,
     kinds: Vec<String>,
     /// The sources the app offered that windowd has not canceled, the
-    /// last offered last, with what each offers.
+    /// last offered last, with what each offers: [`SOURCES_MOST`] at the
+    /// most, as the clipboard's.
     sources: Vec<(zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, Arc<Offer>)>,
     /// What the app selected while a key or a button was held, to offer
     /// when one comes up.
@@ -86,6 +88,9 @@ impl Held {
             source.offer(kind);
         }
         device.set_selection(Some(&source), serial);
+        if self.sources.len() == SOURCES_MOST {
+            self.sources.remove(0).0.destroy();
+        }
         self.sources.push((source, Arc::new(offer)));
         Ok(())
     }
@@ -352,6 +357,33 @@ mod tests {
         assert_eq!(locked(&data.shared).serial, Some(41));
         data.note_input(42, Input::Button(0x110), false);
         assert_eq!(locked(&data.shared).serial, Some(42));
+    }
+
+    #[test]
+    fn no_more_sources_are_kept_than_a_window_server_has_word_of_and_the_oldest_goes() {
+        // The other end is a window server that answers nothing.
+        let (ours, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(ours).unwrap();
+        let queue = connection.new_event_queue::<Told>();
+        let handle = queue.handle();
+        let registry = connection.display().get_registry(&handle, ());
+        let seat = registry.bind(1, 1, &handle, ());
+        let mut data = Data { manager: Some(registry.bind(2, 1, &handle, ())), ..Data::default() };
+        data.open(Some(&seat), &handle);
+        let primary = data.handle(&connection).unwrap();
+        for serial in 0..40 {
+            data.note_input(serial, Input::Button(0x110), true);
+            data.note_input(serial, Input::Button(0x110), false);
+            primary.set(Offer::default()).unwrap();
+        }
+        let sources = |data: &Data| -> Vec<_> {
+            locked(&data.shared).sources.iter().map(|(source, _)| source.clone()).collect()
+        };
+        let kept = sources(&data);
+        assert_eq!(kept.len(), SOURCES_MOST);
+        primary.set(Offer::default()).unwrap();
+        assert_eq!(sources(&data)[..SOURCES_MOST - 1], kept[1..]);
+        assert!(!kept[0].is_alive() && kept[1].is_alive());
     }
 
     #[test]

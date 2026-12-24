@@ -143,12 +143,62 @@ fn of_three_screens_none_is_left_alone_by_a_drag() {
 
 #[test]
 fn an_arrow_puts_the_screen_at_that_side() {
-    let others = [rect(0, 0, 1000, 800)];
-    let right = rect(1000, 0, 500, 400);
-    assert_eq!(moved(&others, right, Side::Left), Some(rect(-500, 0, 500, 400)));
-    assert_eq!(moved(&others, right, Side::Below), Some(rect(0, 800, 500, 400)));
-    assert_eq!(moved(&others, right, Side::Above), Some(rect(0, -400, 500, 400)));
-    assert_eq!(moved(&others, right, Side::Right), None);
+    let areas = [rect(0, 0, 1000, 800), rect(1000, 0, 500, 400)];
+    let to = |way| stepped(&areas, 1, way).map(|all| cornered(&all)[1]);
+    let at = |x, y| {
+        let all = [areas[0], rect(x, y, 500, 400)];
+        Some(cornered(&all)[1])
+    };
+    assert_eq!(to(Side::Left), at(-500, 0));
+    assert_eq!(to(Side::Below), at(0, 800));
+    assert_eq!(to(Side::Above), at(0, -400));
+    assert_eq!(to(Side::Right), None);
+}
+
+/// Three screens of one size in a row, in the order of `numbers`.
+fn row(numbers: [usize; 3]) -> Vec<Area> {
+    let mut areas = vec![Area::default(); 3];
+    for (place, number) in (0..).zip(numbers) {
+        areas[number - 1] = rect(place * 800, 0, 800, 600);
+    }
+    areas
+}
+
+#[test]
+fn the_screen_in_the_middle_goes_to_an_end_with_one_drag_or_one_key() {
+    let start = row([1, 2, 3]);
+    let to = |all: Option<Vec<Area>>| cornered(&all.unwrap());
+    let right_of_all = rect(2500, 10, 800, 600);
+    assert_eq!(to(dropped(&start, 1, right_of_all, 30)), row([1, 3, 2]));
+    let left_of_all = rect(-900, 0, 800, 600);
+    assert_eq!(to(dropped(&start, 1, left_of_all, 30)), row([2, 1, 3]));
+    assert_eq!(to(stepped(&start, 1, Side::Right)), row([1, 3, 2]));
+    assert_eq!(to(stepped(&start, 1, Side::Left)), row([2, 1, 3]));
+    assert_eq!(stepped(&start, 2, Side::Right), None);
+    assert_eq!(stepped(&start, 0, Side::Left), None);
+}
+
+#[test]
+fn a_screen_dropped_between_two_moves_them_apart() {
+    let start = row([1, 2, 3]);
+    let to = |all: Option<Vec<Area>>| cornered(&all.unwrap());
+    // On the half of the second that is nearer the first.
+    let between = rect(700, 0, 800, 600);
+    assert_eq!(to(dropped(&start, 2, between, 30)), row([1, 3, 2]));
+    assert_eq!(to(stepped(&start, 2, Side::Left)), row([1, 3, 2]));
+    // Where it stood, it stays.
+    let barely = rect(1590, 5, 800, 600);
+    assert_eq!(to(dropped(&start, 2, barely, 30)), start);
+    let barely = rect(810, 0, 800, 600);
+    assert_eq!(to(dropped(&start, 1, barely, 30)), start);
+}
+
+#[test]
+fn screens_that_a_screen_no_longer_reaches_close_up() {
+    let apart = [rect(0, 0, 800, 600), rect(1600, 0, 800, 600)];
+    assert_eq!(joined(&apart), [apart[0], rect(800, 0, 800, 600)]);
+    let together = [rect(0, 0, 800, 600), rect(800, 100, 800, 600)];
+    assert_eq!(joined(&together), together);
 }
 
 #[test]

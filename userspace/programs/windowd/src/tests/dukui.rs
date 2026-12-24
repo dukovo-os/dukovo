@@ -703,6 +703,45 @@ fn a_selection_the_desktop_refuses_leaves_the_one_it_took_selected() {
 }
 
 #[test]
+fn a_copy_the_desktop_refuses_leaves_the_one_it_took_on_the_clipboard() {
+    let (mut world, app, _) = with_window();
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    let copy = |world: &mut World, text: &'static str| {
+        ask(world, &app, move |pump| {
+            pump.platform.clipboard().set(selected(text)).unwrap();
+            pump.send();
+        });
+        world.settle();
+        // The app hears what became of it.
+        ask(world, &app, |pump| pump.turn(Duration::ZERO));
+    };
+    copy(&mut world, "first");
+    // The person's key is too long ago for the next copies.
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
+    copy(&mut world, "second");
+    copy(&mut world, "third");
+    let reader = world.window_of(reader_kind(false), 8);
+    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(&app);
+    assert_eq!(world.pastes_own(&reader).as_deref(), Some("first"));
+    done.store(true, Ordering::Relaxed);
+    ask(&mut world, &app, |_| ());
+    // The next that it takes is the one that is read.
+    drop(reader);
+    world.settle();
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    copy(&mut world, "fourth");
+    let reader = world.window_of(reader_kind(false), 8);
+    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(&app);
+    assert_eq!(world.pastes_own(&reader).as_deref(), Some("fourth"));
+    done.store(true, Ordering::Relaxed);
+    ask(&mut world, &app, |_| ());
+}
+
+#[test]
 fn a_selection_made_while_a_key_is_held_is_taken_as_it_comes_up_however_long_after() {
     let (mut world, app, _) = with_window();
     world.middle_click_paste(true);
