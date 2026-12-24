@@ -67,6 +67,14 @@ impl Documents {
         self.sorts = sorts;
     }
     // ANCHOR_END: Sorts
+
+    // ANCHOR: table_copy
+    /// Copies the list, to paste as a table.
+    fn copy_list(&self, cx: &mut Cx<Self>) {
+        let rows = self.files.iter().map(|file| [file.name.to_owned(), file.size.to_string()]);
+        cx.copy(table_copy(rows));
+    }
+    // ANCHOR_END: table_copy
 }
 
 impl Component for Documents {
@@ -108,11 +116,7 @@ impl Component for Documents {
         match command {
             DocumentCommand::Sort(sorts) => self.sort(sorts),
             DocumentCommand::Layout(layout) => self.layout = layout,
-            // ANCHOR: table_copy
-            DocumentCommand::CopyList => {
-                let rows = self.files.iter().map(|f| [f.name.to_owned(), f.size.to_string()]);
-                cx.copy(table_copy(rows));
-            } // ANCHOR_END: table_copy
+            DocumentCommand::CopyList => self.copy_list(cx),
         }
     }
 }

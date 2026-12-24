@@ -3,6 +3,10 @@
 
 //! The guide to tasks and subscriptions, by a search through recipes.
 
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::thread;
+
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{TestApp, file_ref};
@@ -18,6 +22,8 @@ struct Cookbook {
     found: Vec<String>,
     notes: String,
     shared: Option<FileRef>,
+    /// The computer in the kitchen that sends the dish of the day.
+    server: Option<SocketAddr>,
     arrived: Vec<String>,
     offline: bool,
     refreshed: u32,
@@ -37,6 +43,10 @@ enum LookupCommand {
     Save,
     #[command(internal)]
     Saved(Result<(), FileError>),
+    /// Shows the dish of the day.
+    Dish,
+    #[command(internal)]
+    DishCame(Result<String, FileError>),
     #[command(internal)]
     Arrived(Result<FileRef, FileError>),
     #[command(internal)]
@@ -76,7 +86,7 @@ impl Component for Cookbook {
             col(self.arrived.iter().map(|name| text(Text::data(name)).key(name.clone()))),
             banner,
             self.problem.clone().map(|error| info_bar(InfoKind::Error, error.reason())),
-            button(LookupCommand::Save),
+            row![button(LookupCommand::Save), button(LookupCommand::Dish)].spacing(Space::Related),
         ]
         .spacing(Space::Related)
         .padding(Space::Margin)
@@ -88,6 +98,9 @@ impl Component for Cookbook {
             LookupCommand::Found(found) => self.found = found,
             LookupCommand::Save => self.save_notes(cx),
             LookupCommand::Saved(result) => self.problem = result.err(),
+            LookupCommand::Dish => self.ask_the_server(cx),
+            LookupCommand::DishCame(Ok(dish)) => self.found = vec![dish],
+            LookupCommand::DishCame(Err(error)) => self.problem = Some(error),
             LookupCommand::Arrived(file) => self.arrived.extend(file.ok().map(|file| file.name())),
             LookupCommand::Connection(connection) => {
                 self.offline = connection == Connection::Offline;
@@ -136,6 +149,18 @@ impl Cookbook {
         cx.spawn(save(folder, notes), LookupCommand::Saved).latest("notes");
     }
     // ANCHOR_END: save
+
+    // ANCHOR: server
+    fn ask_the_server(&self, cx: &mut Cx<Self>) {
+        let Some(server) = self.server else { return };
+        let ask = move || {
+            let mut dish = String::new();
+            TcpStream::connect(server)?.read_to_string(&mut dish)?;
+            Ok(dish)
+        };
+        cx.spawn_blocking(ask, LookupCommand::DishCame);
+    }
+    // ANCHOR_END: server
 }
 
 fn soups() -> Cookbook {
@@ -177,4 +202,19 @@ fn a_recipe_that_arrives_is_listed_and_notes_are_saved() {
     app.click(Role::Button, "Save notes");
     app.settle();
     assert_eq!(std::fs::read(folder.path().join("notes.txt")).unwrap(), b"Salt");
+}
+
+#[test]
+fn the_server_of_the_kitchen_says_the_dish_of_the_day() {
+    let kitchen = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = kitchen.local_addr().unwrap();
+    let cook = thread::spawn(move || {
+        let (mut caller, _) = kitchen.accept().unwrap();
+        caller.write_all(b"Plum cake").unwrap();
+    });
+    let mut app = TestApp::showing(Cookbook { server: Some(server), ..Cookbook::default() });
+    app.click(Role::Button, "Dish of the day");
+    app.settle();
+    cook.join().unwrap();
+    app.expect(Role::Label, "Plum cake");
 }

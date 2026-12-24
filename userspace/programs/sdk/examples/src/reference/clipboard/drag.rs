@@ -35,17 +35,13 @@ impl Component for Board {
             text(t!("board-todo", count = self.todo.len())),
             button(BoardCommand::MoveFirst),
             // ANCHOR: DragData
-            // ANCHOR: drag
             self.todo.first().map(|_| text(t!("board-first")).drag(Self::carry)),
-            // ANCHOR_END: drag
             // ANCHOR_END: DragData
-            // ANCHOR: drop
             text(t!("board-done", count = self.done.len()))
                 .drop(&[DataKind::own::<Task>()], |data| {
                     BoardCommand::Finish(Carried::new(data))
                 })
                 .accepts(Self::accept),
-            // ANCHOR_END: drop
         ]
         .spacing(Space::Related)
         .padding(Space::Margin)

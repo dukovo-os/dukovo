@@ -5,6 +5,7 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
+use dukui::serde::{Deserialize, Serialize};
 use dukui::testing::{TestApp, TestPower};
 
 use crate::shown;
@@ -84,3 +85,58 @@ fn the_shelf_holds_up_on_a_hard_day() {
     app.check_accessibility();
 }
 // ANCHOR_END: machine
+
+// ANCHOR: brings
+/// What the task brings once it has asked the shop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "dukui::serde")]
+struct Delivery {
+    jars: Vec<String>,
+}
+// ANCHOR_END: brings
+
+#[derive(Default)]
+struct Cart {
+    jars: Vec<String>,
+}
+
+#[derive(Commands)]
+enum CartCommand {
+    /// Gets what the shop has ready.
+    Fetch,
+    #[command(internal)]
+    Came(Delivery),
+}
+
+impl Component for Cart {
+    type Command = CartCommand;
+
+    fn view(&self) -> Element<CartCommand> {
+        let jars = self.jars.iter().map(|jar| text(Text::data(jar)).key(jar.clone()));
+        col![button(CartCommand::Fetch), col(jars)]
+    }
+
+    fn run(&mut self, command: CartCommand, cx: &mut Cx<Self>) {
+        match command {
+            CartCommand::Fetch => {
+                let ask = async { Delivery { jars: vec!["Plum jam".to_owned()] } };
+                cx.spawn(ask, CartCommand::Came);
+            }
+            CartCommand::Came(delivery) => self.jars = delivery.jars,
+        }
+    }
+}
+
+#[test]
+fn a_delivery_comes_again_as_the_recording_has_it() {
+    let mut app = TestApp::showing(Cart::default());
+    app.click(Role::Button, "Fetch");
+    app.settle();
+    let recording = app.recording();
+    drop(app); // one app runs at a time
+
+    let mut again = TestApp::showing(Cart::default());
+    let played = again.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    again.expect(Role::Label, "Plum jam");
+}

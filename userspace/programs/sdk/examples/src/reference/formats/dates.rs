@@ -4,7 +4,11 @@
 //! Days, times and lengths of time, by a flight.
 
 use dukui::access::Role;
-use dukui::format::{DurationStyle, date, duration, month_year, relative, time, weekday};
+use dukui::clipboard::ClipboardData;
+use dukui::format::{
+    DurationStyle, date, duration, in_words, month_day, month_year, relative, time,
+    time_with_seconds, weekday,
+};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
@@ -16,7 +20,19 @@ struct Flight {
 }
 
 #[derive(Commands)]
-enum FlightCommand {}
+enum FlightCommand {
+    /// Copies when the flight leaves.
+    CopyTime,
+}
+
+impl Flight {
+    // ANCHOR: in_words
+    /// The clipboard takes words, in the language of now.
+    fn copy_time(&self, cx: &mut Cx<Self>) {
+        cx.copy(ClipboardData::text(in_words(&time(self.leaves))));
+    }
+    // ANCHOR_END: in_words
+}
 
 impl Component for Flight {
     type Command = FlightCommand;
@@ -32,6 +48,9 @@ impl Component for Flight {
             text(date(self.day, DateStyle::Long)),
             // ANCHOR_END: DateStyle
             // ANCHOR_END: date
+            // ANCHOR: month_day
+            text(month_day(self.day)),
+            // ANCHOR_END: month_day
             // ANCHOR: weekday
             // ANCHOR: Width
             text(weekday(self.day.weekday(), Width::Long)),
@@ -40,6 +59,9 @@ impl Component for Flight {
             // ANCHOR: time
             text(time(self.leaves)),
             // ANCHOR_END: time
+            // ANCHOR: time_with_seconds
+            text(time_with_seconds(self.leaves)),
+            // ANCHOR_END: time_with_seconds
             // ANCHOR: duration
             // ANCHOR: DurationStyle
             text(duration(Duration::from_mins(135), DurationStyle::Spoken)),
@@ -48,13 +70,16 @@ impl Component for Flight {
             // ANCHOR: relative
             text(relative(landed, landed.plus(Duration::from_hours(3)))),
             // ANCHOR_END: relative
+            button(FlightCommand::CopyTime),
         ]
         .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
-    fn run(&mut self, command: FlightCommand, _cx: &mut Cx<Self>) {
-        match command {}
+    fn run(&mut self, command: FlightCommand, cx: &mut Cx<Self>) {
+        match command {
+            FlightCommand::CopyTime => self.copy_time(cx),
+        }
     }
 }
 
@@ -65,14 +90,16 @@ fn flight() -> Flight {
 
 #[dukui::preview]
 fn date_picture() -> App {
-    shown(flight, 280.0, 240.0)
+    shown(flight, 280.0, 320.0)
 }
 
 #[test]
 fn a_flight_says_when_in_the_person_s_words() {
     let mut app = TestApp::showing(flight());
     app.expect(Role::Label, "June 12, 2026");
+    app.expect(Role::Label, "Jun 12");
     app.expect(Role::Label, "Friday");
+    app.expect(Role::Label, "15:30:00");
     app.expect(Role::Label, "2 hours 15 minutes");
     app.expect(Role::Label, "3 hours ago");
 }

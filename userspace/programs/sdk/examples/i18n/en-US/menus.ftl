@@ -27,3 +27,6 @@ mail-unread = { $count ->
     [one] { $count } unread message
    *[other] { $count } unread messages
 }
+viewer-fit = Fit to window
+viewer-actual-size = Actual size
+viewer-album = Show album

@@ -13,3 +13,6 @@ sketch-undo = Undo
 address-postal-code = Postal code
 sketch-switch-tool = Switch tool
 address-find = Find
+controls-jump = Jump
+controls-space = Space
+controls-other = Another key

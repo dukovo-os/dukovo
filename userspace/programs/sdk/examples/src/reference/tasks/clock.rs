@@ -52,7 +52,7 @@ impl Component for Timer {
 
     // ANCHOR: at
     // ANCHOR: events
-    // ANCHOR: subscriptions!
+    // ANCHOR: subscriptions
     // ANCHOR: Subscriptions
     fn subscriptions(&self) -> Subscriptions<StopwatchCommand> {
         subscriptions![
@@ -62,7 +62,7 @@ impl Component for Timer {
         ]
     }
     // ANCHOR_END: Subscriptions
-    // ANCHOR_END: subscriptions!
+    // ANCHOR_END: subscriptions
     // ANCHOR_END: events
     // ANCHOR_END: at
 

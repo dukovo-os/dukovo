@@ -24,3 +24,6 @@ camera-upload = Photos are uploaded now
 camera-upload-later = Photos are uploaded later
 camera-missing = No camera is connected
 camera-language = Language: { $tag }
+egg-boil = Start timer
+egg-ready = The eggs are ready
+egg-enjoy = Enjoy your egg

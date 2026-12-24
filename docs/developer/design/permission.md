@@ -12,11 +12,10 @@ A person lets an app use their location, camera or files because they see why. A
 
 ## Declare it with a reason
 
-Name each permission in `bundle.toml` under `[permissions]`, with the reason people read:
+Name each permission in `bundle.toml` under `[permissions]`, with the reason people read. The sample Hello HTTP asks for one:
 
 ```toml
-[permissions]
-notifications = "Reminds you of a note on its day."
+{{#include ../../../userspace/programs/sdk/samples/hello-http/bundle.toml}}
 ```
 
 Write what the person gets, not what the program does. Ask for nothing the app does not use yet.

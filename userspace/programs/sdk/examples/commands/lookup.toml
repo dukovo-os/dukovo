@@ -10,11 +10,18 @@ value = "value"
 [commands.save]
 description = "Saves the cooking notes."
 
+[commands.dish]
+description = "Shows the dish of the day."
+
 [internal.found]
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"
 
 [internal.saved]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.dish-came]
 args = [{ name = "value", type = "native" }]
 value = "value"
 

@@ -127,12 +127,7 @@ says why. Three things keep a recording from fitting:
 - a command that was removed or takes something else since.
 
 ```rust
-/// What the task brings once it has read the folder.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(crate = "dukui::serde")]
-struct Library {
-    notes: Vec<Note>,
-}
+{{#include ../../../userspace/programs/sdk/examples/src/guides/testing.rs:brings}}
 ```
 
 That a type is missing the derives is said when a recording is played, not

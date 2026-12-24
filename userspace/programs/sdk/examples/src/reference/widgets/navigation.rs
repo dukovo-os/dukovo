@@ -8,8 +8,8 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{
-    Crumb, NavItem, Page, breadcrumb, disclosure, nav_item, nav_pane, nav_section, pages, tab,
-    tabs, text,
+    Crumb, NavItem, Page, breadcrumb, disclosure, nav_group, nav_item, nav_pane, nav_pane_within,
+    nav_section, pages, responsive, tab, tabs, text,
 };
 
 use crate::shown;
@@ -133,6 +133,84 @@ fn tabs_picture() -> App {
 #[dukui::preview]
 fn tab_picture() -> App {
     nav_pane_picture()
+}
+
+#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+enum Recipe {
+    Minestrone,
+    Gazpacho,
+    Focaccia,
+}
+
+struct Contents {
+    open: Recipe,
+}
+
+impl Default for Contents {
+    fn default() -> Contents {
+        Contents { open: Recipe::Gazpacho }
+    }
+}
+
+#[derive(Commands)]
+enum ContentsCommand {
+    /// Opens a recipe.
+    Open(Recipe),
+}
+
+impl Contents {
+    // ANCHOR: nav_group
+    fn chapters() -> [NavItem<Recipe>; 2] {
+        let recipe = |name, value| nav_item("x-office-document", name, value);
+        [
+            nav_group(
+                "folder",
+                t!("contents-soups"),
+                [
+                    recipe(t!("recipe-minestrone"), Recipe::Minestrone),
+                    recipe(t!("recipe-gazpacho"), Recipe::Gazpacho),
+                ],
+            ),
+            nav_group(
+                "folder",
+                t!("contents-breads"),
+                [recipe(t!("recipe-focaccia"), Recipe::Focaccia)],
+            ),
+        ]
+    }
+    // ANCHOR_END: nav_group
+
+    // ANCHOR: nav_pane_within
+    /// Shown by `responsive(Self::contents)`, which tells the room there is.
+    fn contents(&self, room: Room) -> Element<ContentsCommand> {
+        nav_pane_within(room.height(), &self.open, ContentsCommand::Open, Self::chapters())
+    }
+    // ANCHOR_END: nav_pane_within
+}
+
+impl Component for Contents {
+    type Command = ContentsCommand;
+
+    fn view(&self) -> Element<ContentsCommand> {
+        responsive(Self::contents).into_element()
+    }
+
+    fn run(&mut self, command: ContentsCommand, _cx: &mut Cx<Self>) {
+        match command {
+            ContentsCommand::Open(recipe) => self.open = recipe,
+        }
+    }
+}
+
+#[dukui::preview]
+fn nav_group_picture() -> App {
+    shown(Contents::default, 240.0, 220.0)
+}
+
+#[dukui::preview]
+fn nav_pane_within_picture() -> App {
+    // No room for all of them, so the breads are closed.
+    shown(Contents::default, 240.0, 130.0)
 }
 
 #[derive(CommandArg, Clone, Debug, PartialEq, Eq, Hash)]
@@ -309,4 +387,11 @@ fn the_details_close_again() {
     let mut app = TestApp::showing(Message { details: true });
     app.click(Role::Button, "Details");
     assert!(!app.find(Role::Button, "Details").is_expanded());
+}
+
+#[test]
+fn a_recipe_of_a_chapter_can_be_opened() {
+    let mut app = TestApp::new(shown(Contents::default, 240.0, 220.0));
+    app.click(Role::TreeItem, "Minestrone");
+    assert!(app.find(Role::TreeItem, "Minestrone").is_selected());
 }

@@ -40,11 +40,20 @@ pub(super) enum HouseworkCommand {
     Saved(()),
 }
 
+impl Chores {
+    // ANCHOR: span
+    /// `dukovo trace` shows how long the list took, as "chores".
+    fn list(&self) -> Element<HouseworkCommand> {
+        let _span = dukui::span!("chores");
+        col(self.chores.iter().map(|chore| text(chore).key(chore.clone())))
+    }
+    // ANCHOR_END: span
+}
+
 impl Component for Chores {
     type Command = HouseworkCommand;
 
     fn view(&self) -> Element<HouseworkCommand> {
-        let chores = self.chores.iter().map(|chore| text(chore).key(chore.clone()));
         col![
             row![
                 button(HouseworkCommand::Add),
@@ -58,7 +67,7 @@ impl Component for Chores {
                 button(HouseworkCommand::Save),
             ]
             .spacing(Space::Related),
-            col(chores),
+            self.list(),
         ]
         .spacing(Space::Related)
         .padding(Space::Margin)

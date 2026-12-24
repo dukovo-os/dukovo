@@ -9,3 +9,4 @@ cellar-count = { $count ->
    *[other] { $count } jars on the shelf
 }
 cellar-set-draft = Type a name
+cart-fetch = Fetch

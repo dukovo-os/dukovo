@@ -87,6 +87,9 @@ struct Public {
     /// The modules it is in, from the crate: the shortest that is not the
     /// prelude's.
     modules: Vec<String>,
+    /// The innermost module of each way to it, which tells it from another
+    /// of its name.
+    inside: BTreeSet<String>,
     in_prelude: bool,
 }
 
@@ -95,6 +98,7 @@ struct Subject {
     title: String,
     name: String,
     modules: Vec<String>,
+    inside: BTreeSet<String>,
     in_prelude: bool,
     /// What it is about, the first of which gives the page its words, and
     /// the type that its function makes.
@@ -208,9 +212,11 @@ fn publics(crates: &Crates, elsewhere: &[String], problems: &mut Vec<String>) ->
                 id,
                 name,
                 modules: modules.clone(),
+                inside: BTreeSet::new(),
                 in_prelude,
             });
             public.in_prelude |= in_prelude;
+            public.inside.extend(modules.last().cloned());
             if (modules.len(), &modules) < (public.modules.len(), &public.modules) {
                 public.modules = modules;
             }
@@ -263,6 +269,7 @@ fn subjects(
                 .map(|p| p.modules.clone())
                 .min_by_key(Vec::len)
                 .unwrap_or_default(),
+            inside: publics.iter().flat_map(|public| public.inside.clone()).collect(),
             in_prelude: publics.iter().any(|public| public.in_prelude),
             items: publics.iter().map(|public| public.id).collect(),
             makes,
@@ -379,8 +386,8 @@ fn give_addresses(
 
 /// The names an example of a subject may have, the plainest last.
 fn keys(subject: &Subject) -> Vec<String> {
-    let module = subject.modules.last().map(|module| format!("{module}-{}", subject.name));
-    module.into_iter().chain([subject.name.clone()]).collect()
+    let longer = subject.inside.iter().map(|module| format!("{module}-{}", subject.name));
+    longer.chain([subject.name.clone()]).collect()
 }
 
 /// The page of each name that a page may link to: `Button`, `row!`,
@@ -549,7 +556,9 @@ impl Book<'_> {
             (group.title.clone(), format!("reference/{}/index", group.at)),
         ];
         let first = subject.items[0];
-        let docs = self.docs(first);
+        // The example of a crate behind DukUI names that crate, which no app
+        // has.
+        let docs = words::without_code_of(&self.docs(first), &json::CRATES[1..]);
         let (intro, sections) = split_sections(&words::comment(&docs));
         page.text = format!("{intro}\n\n");
 
@@ -837,6 +846,22 @@ mod tests {
         types(&sig, &mut found);
         found.sort_unstable();
         assert_eq!(found, [3, 4, 5]);
+    }
+
+    #[test]
+    fn an_example_is_named_after_a_module_where_two_things_have_the_name() {
+        let subject = Subject {
+            title: "Edge".into(),
+            name: "Edge".into(),
+            modules: Vec::new(),
+            inside: ["widget".to_string()].into(),
+            in_prelude: true,
+            items: Vec::new(),
+            makes: None,
+            group: 0,
+            path: String::new(),
+        };
+        assert_eq!(keys(&subject), ["widget-Edge", "Edge"]);
     }
 
     #[test]

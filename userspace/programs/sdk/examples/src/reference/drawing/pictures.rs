@@ -14,6 +14,8 @@ use crate::shown;
 struct Album {
     cover: Image,
     photo: Option<FileRef>,
+    /// The icon that the album's own file names.
+    badge: String,
 }
 
 #[derive(Commands)]
@@ -54,6 +56,10 @@ impl Component for Album {
             ]
             .spacing(Space::Related),
             // ANCHOR_END: icon
+            // ANCHOR: decorative_or
+            // A name read from a file may be misspelled, so there is another.
+            icon::decorative_or(&self.badge, "folder-pictures"),
+            // ANCHOR_END: decorative_or
             photo,
         ]
         .spacing(Space::Related)
@@ -75,7 +81,8 @@ fn sea() -> Result<Image, ImageError> {
 }
 
 fn album() -> Album {
-    Album { cover: sea().expect("the pixels fill the picture"), photo: None }
+    let cover = sea().expect("the pixels fill the picture");
+    Album { cover, photo: None, badge: "summer".to_owned() }
 }
 
 #[dukui::preview]

@@ -44,9 +44,9 @@ impl Component for Shelf {
         let found = self.books.iter().filter(|book| contains(book, &self.search));
         // ANCHOR_END: contains
         let found = found.map(|book| text(book).into_element());
-        // ANCHOR: t!
+        // ANCHOR: t
         let count = text(t!("words-books", count = self.books.len()));
-        // ANCHOR_END: t!
+        // ANCHOR_END: t
         // ANCHOR: Text
         let title: Text = t!("words-shelf");
         let owner: Text = Text::data("Ada");

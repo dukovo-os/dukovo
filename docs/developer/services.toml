@@ -31,7 +31,7 @@ what = "The app's own files"
 code = ["dukui::data_folder"]
 since = "1.0"
 page = "../handbook/src/dukui-files.md"
-used-by = "userspace/programs/sdk/samples/notes/src/store.rs"
+used-by = "userspace/programs/sdk/samples/notes/src/main.rs"
 
 [[service]]
 what = "A person's folders, such as Documents, and the shared ones"
@@ -59,7 +59,7 @@ what = "The app's settings"
 code = ["#[settings]"]
 since = "1.0"
 page = "../handbook/src/dukui-settings.md"
-used-by = "userspace/programs/sdk/samples/preferences/src/main.rs"
+used-by = "userspace/programs/sdk/samples/preferences/src/prefs.rs"
 
 [[service]]
 what = "Secrets in the person's keyring"
@@ -93,7 +93,7 @@ permission = ["notifications.critical"]
 since = "1.0"
 note = "For what cannot wait, such as an alarm."
 page = "reference:Urgency"
-used-by = "userspace/programs/sdk/examples/src/reference/system/notifications.rs"
+used-by = "userspace/programs/sdk/examples/src/reference/system/alarm.rs"
 
 [[service]]
 what = "Sounds of the system"
@@ -124,7 +124,7 @@ code = ["std::net::TcpStream"]
 permission = ["network.outbound"]
 since = "1.0"
 page = "../handbook/src/dukui-subscriptions.md"
-used-by = "userspace/programs/sdk/examples/src/reference/app/start.rs"
+used-by = "userspace/programs/sdk/examples/src/guides/tasks.rs"
 
 [[service]]
 what = "A server that others connect to"
@@ -151,7 +151,7 @@ page = "../man/manifest.json.5.scd"
 what = "A serial port, or a USB serial device"
 permission = ["devices.serial"]
 since = "1.0"
-note = "It is a file in `/dev`, which `std::fs` opens."
+note = "It is a file in `/devices`, which `std::fs` opens."
 page = "../man/manifest.json.5.scd"
 
 [[service]]

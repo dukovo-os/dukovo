@@ -78,6 +78,13 @@ impl Playlist {
     }
     // ANCHOR_END: Place
     // ANCHOR_END: Move
+
+    // ANCHOR: Visible
+    /// Wants the covers of the songs in sight, and of those coming next.
+    fn want_covers(&mut self, visible: &Visible<u32>) {
+        self.covers_wanted = visible.keys().iter().chain(visible.ahead().iter()).copied().collect();
+    }
+    // ANCHOR_END: Visible
 }
 
 impl Component for Playlist {
@@ -105,11 +112,7 @@ impl Component for Playlist {
             SongCommand::Select(change) => self.selected.apply(change),
             // ANCHOR_END: SelectionChange
             SongCommand::Move(moved) => self.move_songs(moved),
-            // ANCHOR: Visible
-            SongCommand::Show(visible) => {
-                self.covers_wanted =
-                    visible.keys().iter().chain(visible.ahead().iter()).copied().collect();
-            } // ANCHOR_END: Visible
+            SongCommand::Show(visible) => self.want_covers(&visible),
         }
     }
 }

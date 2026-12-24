@@ -4,15 +4,16 @@
 //! What `ob docs developer --check` asks of the site beside its tests:
 //! that every link leads somewhere, every name of the SDK has a group and
 //! an example, code comes from files that are built, a command that a page
-//! types is one `dukovo` has, search finds each page by its name, and the
-//! front page and the index stay small.
+//! types is one `dukovo` has, search finds each page by its name and
+//! answers in a browser as in a terminal ([`alike`]), and the front page
+//! and the index stay small.
 
 use std::path::Path;
 
 use dev_pages::{Found, Index};
 
 use super::layout::Look;
-use super::{Page, Release, page, reference};
+use super::{Page, Release, alike, page, reference};
 use crate::site::{self, check};
 use crate::{Context, Ctx, Error, Result};
 
@@ -46,6 +47,7 @@ pub fn all(
         problems.extend(of_page(page, &commands));
     }
     problems.extend(not_found(index));
+    problems.extend(alike::problems(ctx, index, out)?);
     problems.extend(too_big(out, index)?);
     if problems.is_empty() {
         return Ok(());

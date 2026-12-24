@@ -13,6 +13,7 @@
 //! its HTML is made of it ([`page`], [`layout`]), and the search index and
 //! `llms.txt` are made of it as well. The same tree gives the same bytes.
 
+mod alike;
 mod apps;
 mod check;
 mod code;
@@ -321,13 +322,15 @@ pub fn previews(file: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `CommandState` and `new-note` as a function would be named.
+/// `CommandState`, `new-note` and `MOST_SORTS` as a function would be named.
 pub fn snake(name: &str) -> String {
     let mut out = String::new();
+    let mut after_capital = false;
     for c in name.chars() {
-        if c.is_uppercase() && !out.is_empty() && !out.ends_with('_') {
+        if c.is_uppercase() && !after_capital && !out.is_empty() && !out.ends_with('_') {
             out.push('_');
         }
+        after_capital = c.is_uppercase();
         if c.is_alphanumeric() { out.extend(c.to_lowercase()) } else { out.push('_') }
     }
     out
@@ -636,6 +639,14 @@ fn empty_but_numbers(out: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_the_function_that_takes_its_picture() {
+        assert_eq!(snake("CommandState"), "command_state");
+        assert_eq!(snake("new-note"), "new_note");
+        assert_eq!(snake("MOST_SORTS"), "most_sorts");
+        assert_eq!(snake("t"), "t");
+    }
 
     #[test]
     fn a_file_is_named_as_in_its_project() {

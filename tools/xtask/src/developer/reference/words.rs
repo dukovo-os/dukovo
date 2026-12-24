@@ -77,6 +77,29 @@ pub fn definitions(docs: &str) -> (String, Vec<(String, String)>) {
     (kept.join("\n"), found)
 }
 
+/// A comment without its blocks of code that use one of `crates`.
+pub fn without_code_of(docs: &str, crates: &[&str]) -> String {
+    let paths: Vec<String> =
+        crates.iter().map(|name| format!("{}::", name.replace('-', "_"))).collect();
+    let (mut kept, mut block) = (Vec::new(), Vec::new());
+    for line in docs.lines() {
+        let is_fence = line.trim_start().starts_with("```");
+        if block.is_empty() && !is_fence {
+            kept.push(line);
+            continue;
+        }
+        block.push(line);
+        if block.len() > 1 && is_fence {
+            if !block.iter().any(|line| paths.iter().any(|path| line.contains(path))) {
+                kept.append(&mut block);
+            }
+            block.clear();
+        }
+    }
+    kept.append(&mut block);
+    kept.join("\n")
+}
+
 /// A comment whose links of these words, `[words]` and `[..](words)`, lead
 /// to `address`. Without one the words stand alone: they name an item of the
 /// standard library, or one that is not public, and that says enough.
@@ -270,6 +293,14 @@ mod tests {
         );
         assert_eq!(linked(&docs, "`Space`", None), "A `Space` and [a b].\n");
         assert_eq!(linked("[words](Space)", "Space", Some("page:space")), "[words](page:space)");
+    }
+
+    #[test]
+    fn code_that_names_a_crate_behind_dukui_is_left_out() {
+        let ours = "```\nuse dukui::Color;\n```";
+        let docs = format!("A.\n\n```\nuse dukui_render::Color;\nx();\n```\n\nB.\n{ours}");
+        assert_eq!(without_code_of(&docs, &["dukui-render"]), format!("A.\n\n\nB.\n{ours}"));
+        assert_eq!(without_code_of("```\nopen", &["dukui-render"]), "```\nopen");
     }
 
     #[test]

@@ -16,6 +16,20 @@ description = "Sorts the photos."
 args = [{ name = "value", type = "photo-order" }]
 value = "value"
 
+[commands.fit]
+flags = ["view"]
+description = "Fits the photos to the window."
+
+[commands.actual-size]
+flags = ["view"]
+description = "Shows the photos in their own size."
+
+[commands.album]
+flags = ["view"]
+description = "Shows an album, by its place in the list."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
 [commands.remove]
 description = "Removes the last photo."
 

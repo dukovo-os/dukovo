@@ -89,6 +89,13 @@ Give back caches and previews, never anything the person made or chose.
 
 ## Network
 
+Talk to a server with `std::net`, or with a crate that builds on it, in a
+blocking task. Name the permission `network.outbound` in `bundle.toml`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/tasks.rs:server}}
+```
+
 `system::network()` gives `connectivity()`, `online()`, `metered()` and
 `constrained()`, and needs no permission. A view that reads it is built
 again when it changes, so a banner that says the computer is offline comes and

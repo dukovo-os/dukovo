@@ -1,0 +1,6 @@
+format = 1
+prefix = "control"
+
+[internal.jump]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -136,13 +136,17 @@ const COMMON: &[&str] = &[
 ];
 
 /// The words of `text` that a search looks for: without the common ones,
-/// unless it has no other.
+/// unless it has no other. A name of code such as `layout_of` keeps its own.
 #[must_use]
 pub fn telling_words(text: &str) -> Vec<String> {
-    let all: Vec<String> = words(text).collect();
-    let telling: Vec<String> =
-        all.iter().filter(|word| !COMMON.contains(&word.as_str())).cloned().collect();
-    if telling.is_empty() { all } else { telling }
+    let telling: Vec<String> = text
+        .split_whitespace()
+        .flat_map(|part| {
+            let is_name = part.contains('_');
+            words(part).filter(move |word| is_name || !COMMON.contains(&word.as_str()))
+        })
+        .collect();
+    if telling.is_empty() { words(text).collect() } else { telling }
 }
 
 /// The words of `text`, in small letters: runs of letters and digits, so
@@ -172,6 +176,13 @@ mod tests {
         };
         assert_eq!(Index::read(&index.write()), Ok(index));
         assert_eq!(Index::read(&Index::default().write()), Ok(Index::default()));
+    }
+
+    #[test]
+    fn common_words_are_left_out_but_not_of_a_name() {
+        assert_eq!(telling_words("how to save a file"), ["save", "file"]);
+        assert_eq!(telling_words("the layout_of a window"), ["layout", "of", "window"]);
+        assert_eq!(telling_words("what is it"), ["what", "is", "it"]);
     }
 
     #[test]

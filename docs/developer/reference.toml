@@ -251,4 +251,4 @@ from = [
     "dukui/dukui/src/recording",
     "dukui/dukui/src/chain/record.rs",
 ]
-also = ["test", "preview"]
+also = ["test", "preview", "span"]

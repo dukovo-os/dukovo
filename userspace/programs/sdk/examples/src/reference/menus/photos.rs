@@ -4,7 +4,7 @@
 //! The menu bar, context menu and popup buttons of a photo viewer.
 
 use dukui::access::Role;
-use dukui::menu::{ContextMenu, Entry, IntoEntries, Menu, MenuBar, PopupButton};
+use dukui::menu::{ContextMenu, Entry, IntoEntries, Menu, MenuBar, PopupButton, radio_items_of};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{context_menu, menu, menu_bar, submenu};
@@ -22,6 +22,15 @@ struct Viewer {
     photos: u32,
     captions: bool,
     order: Option<PhotoOrder>,
+    actual_size: bool,
+    /// The names of the person's albums.
+    albums: Vec<String>,
+    /// Which of them is shown.
+    album: u32,
+}
+
+fn viewer() -> Viewer {
+    Viewer { albums: vec!["Porto".to_owned(), "Garden".to_owned()], ..Viewer::default() }
 }
 
 #[derive(Commands)]
@@ -34,6 +43,15 @@ enum ViewerCommand {
     /// Sorts the photos.
     #[command(view)]
     Order(PhotoOrder),
+    /// Fits the photos to the window.
+    #[command(view)]
+    Fit,
+    /// Shows the photos in their own size.
+    #[command(view)]
+    ActualSize,
+    /// Shows an album, by its place in the list.
+    #[command(view)]
+    Album(u32),
     /// Removes the last photo.
     Remove,
 }
@@ -58,6 +76,9 @@ impl Component for Viewer {
             ViewerCommand::Import => self.photos += 1,
             ViewerCommand::Captions(shown) => self.captions = shown,
             ViewerCommand::Order(order) => self.order = Some(order),
+            ViewerCommand::Fit => self.actual_size = false,
+            ViewerCommand::ActualSize => self.actual_size = true,
+            ViewerCommand::Album(album) => self.album = album,
             ViewerCommand::Remove => self.photos = self.photos.saturating_sub(1),
         }
     }
@@ -70,7 +91,13 @@ impl Viewer {
     fn bar(&self) -> MenuBar<ViewerCommand> {
         menu_bar![
             self.file_menu(),
-            dukui::menu::view![check_item(self.captions, ViewerCommand::Captions)],
+            dukui::menu::view![
+                check_item(self.captions, ViewerCommand::Captions),
+                separator(),
+                self.sizes(),
+                separator(),
+                self.album_items(),
+            ],
         ]
     }
     // ANCHOR_END: menu
@@ -84,6 +111,24 @@ impl Viewer {
     }
     // ANCHOR_END: Entry
     // ANCHOR_END: Menu
+
+    // ANCHOR: radio_item
+    /// Two commands, of which one holds.
+    fn sizes(&self) -> Vec<Entry<ViewerCommand>> {
+        vec![
+            radio_item(!self.actual_size, ViewerCommand::Fit),
+            radio_item(self.actual_size, ViewerCommand::ActualSize),
+        ]
+    }
+    // ANCHOR_END: radio_item
+
+    // ANCHOR: radio_items_of
+    /// The albums are known only while the app runs.
+    fn album_items(&self) -> Entry<ViewerCommand> {
+        let named = (0..).zip(&self.albums).map(|(at, name)| (at, Text::data(name)));
+        radio_items_of(self.album, named, ViewerCommand::Album)
+    }
+    // ANCHOR_END: radio_items_of
 
     // ANCHOR: submenu
     // ANCHOR: IntoEntries
@@ -132,26 +177,36 @@ fn sort_items(order: PhotoOrder) -> impl IntoEntries<ViewerCommand> {
 
 #[dukui::preview]
 fn menu_bar_picture() -> App {
-    shown(Viewer::default, 360.0, 200.0)
+    shown(viewer, 360.0, 200.0)
 }
 
 #[dukui::preview]
 fn split_button_picture() -> App {
-    shown(Viewer::default, 360.0, 200.0)
+    shown(viewer, 360.0, 200.0)
 }
 
 #[dukui::preview]
 fn menu_button_picture() -> App {
-    shown(Viewer::default, 360.0, 200.0)
+    shown(viewer, 360.0, 200.0)
 }
 
 #[test]
 fn the_menus_reach_the_commands() {
-    let mut app = TestApp::showing(Viewer::default());
+    let mut app = TestApp::showing(viewer());
     app.click(Role::MenuItem, "Photo");
     app.click(Role::MenuItem, "Import photo");
     app.expect(Role::Label, "1 photo");
     app.right_click(Role::Label, "1 photo");
     app.click(Role::MenuItem, "Remove photo");
     app.expect(Role::Label, "No photos");
+}
+
+#[test]
+fn an_album_is_chosen_by_its_name() {
+    let mut app = TestApp::showing(viewer());
+    app.click(Role::MenuItem, "View");
+    app.click(Role::RadioMenuItem, "Garden");
+    app.click(Role::MenuItem, "View");
+    assert!(app.find(Role::RadioMenuItem, "Garden").is_checked());
+    assert!(app.find(Role::RadioMenuItem, "Fit to window").is_checked());
 }

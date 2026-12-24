@@ -73,6 +73,7 @@ pub fn page(ctx: &Ctx) -> Result<(Page, Vec<String>)> {
     );
     page.look = super::Look::Wide;
     page.source = Some(path.to_string_lossy().into_owned());
+    page.from = contents::FOLDER.into();
     page.names = vec!["services".into(), "permissions".into()];
     let rows: Vec<String> = services.service.iter().map(Service::row).collect();
     page.text = format!(

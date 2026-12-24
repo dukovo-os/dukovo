@@ -20,7 +20,8 @@ const PLACES = [[0, 60, 40], [4, 36, 24], [5, 16, 10], [3, 8, 5], [6, 4, 2]];
 const IS_THE_TITLE = 1000;
 const IS_A_NAME = 500;
 
-// Words that say nothing of what is looked for, in "how to save a file".
+// Words that say nothing of what is looked for, in "how to save a file". A
+// name of code such as `layout_of` keeps its own.
 const COMMON = new Set(
   ("a an and are as at be by can do does for from how i in is it its my of on or that the this to " +
     "what when with you your").split(" "),
@@ -28,9 +29,11 @@ const COMMON = new Set(
 
 const wordsOf = (text) => text.toLowerCase().split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
 const tellingWords = (text) => {
-  const all = wordsOf(text);
-  const telling = all.filter((word) => !COMMON.has(word));
-  return telling.length ? telling : all;
+  const telling = text.split(/\s+/).flatMap((part) => {
+    const words = wordsOf(part);
+    return part.includes("_") ? words : words.filter((word) => !COMMON.has(word));
+  });
+  return telling.length ? telling : wordsOf(text);
 };
 
 function weightIn(place, word, whole, begun) {
@@ -83,16 +86,19 @@ function find(pages, typed) {
   return { pages: near.slice(0, OFFERED).map(([, row]) => row), nothing: true };
 }
 
+// The rows of the index, each with the words of its parts.
+function readyToSearch(rows) {
+  const words = (part) => wordsOf([part].flat().join(" "));
+  return rows.map((row) => ({ row, words: row.map(words) }));
+}
+
 // The index is asked for when the reader first turns to the search box.
 let index;
 function pagesOfTheIndex() {
   index ??= new Promise((done, failed) => {
     const script = document.createElement("script");
     script.src = `${home}search-index.js`;
-    script.onload = () => {
-      const words = (part) => wordsOf([part].flat().join(" "));
-      done(PAGES.map((row) => ({ row, words: row.map(words) })));
-    };
+    script.onload = () => done(readyToSearch(PAGES));
     script.onerror = failed;
     document.head.append(script);
   });

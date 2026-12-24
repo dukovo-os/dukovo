@@ -58,7 +58,6 @@ fn key() -> NotificationKey {
 
 // ANCHOR: NotifyAt
 // ANCHOR: Recurrence
-// ANCHOR: Urgency
 // ANCHOR: LockScreen
 fn reminder(today: Date) -> Notification<PlantCommand> {
     let notification = Notification::new(t!("plant-title"))
@@ -70,7 +69,6 @@ fn reminder(today: Date) -> Notification<PlantCommand> {
     schedule(notification, NotifyAt::Local(today, Time::new(18, 0)))
 }
 // ANCHOR_END: LockScreen
-// ANCHOR_END: Urgency
 // ANCHOR_END: Recurrence
 
 fn schedule<C: Commands>(notification: Notification<C>, when: NotifyAt) -> Notification<C> {
