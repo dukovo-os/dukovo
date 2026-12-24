@@ -26,23 +26,30 @@ use parley::{
     Language, Layout, LayoutContext, LineHeight, OverflowWrap, StyleProperty,
 };
 
+use self::kept::{Kept, Shaping};
 use crate::cache::Key;
 use crate::fonts::{Fonts, Stack};
 use crate::laid::{Cell, Laid, Line};
-use crate::style::{Direction, Options, TextAlign, TextStyle, Truncate};
+use crate::style::{Direction, TextAlign, Truncate};
 use crate::trim::{self, Atom};
 
+mod kept;
+
+/// U+2026, which ends a text that is cut.
+const ELLIPSIS: &str = "\u{2026}";
+
 /// What one thread shapes with: Parley's font context, a clone of the
-/// shared collection, and its layout context, which keeps scratch space
-/// from one layout to the next.
+/// shared collection, its layout context, which keeps scratch space from
+/// one layout to the next, and what it shaped last.
 pub(crate) struct Context {
     fonts: FontContext,
     layout: LayoutContext<()>,
+    kept: Kept,
 }
 
 impl Context {
     pub(crate) fn new(fonts: &Fonts) -> Context {
-        Context { fonts: fonts.context(), layout: LayoutContext::new() }
+        Context { fonts: fonts.context(), layout: LayoutContext::new(), kept: Kept::default() }
     }
 }
 
@@ -64,10 +71,10 @@ struct Placed {
     /// A space or a line break, which hangs past a line's end and which an
     /// ellipsis does not stand next to.
     space: bool,
-    /// Each cluster's bytes and advance, left to right.
-    clusters: Vec<(Range<usize>, f32)>,
-    /// Its glyphs, from its left edge.
-    glyphs: Vec<parley::Glyph>,
+    /// Which of its line's clusters it has, left to right.
+    clusters: Range<usize>,
+    /// Which of its line's glyphs, whose places are from its left edge.
+    glyphs: Range<usize>,
     run: usize,
     advance: f32,
     /// Whether its run goes right to left.
@@ -75,6 +82,7 @@ struct Placed {
 }
 
 /// The ellipsis that ends a trimmed line.
+#[derive(Clone)]
 struct Ellipsis {
     run: RunFace,
     glyphs: Vec<parley::Glyph>,
@@ -95,6 +103,10 @@ struct SetLine {
     height: f32,
     /// The line's faces, which its atoms' `run` index.
     runs: Vec<RunFace>,
+    /// Each cluster's bytes and advance, an atom's next to each other.
+    clusters: Vec<(Range<usize>, f32)>,
+    /// The glyphs of the atoms, likewise.
+    glyphs: Vec<parley::Glyph>,
     placed: Vec<Placed>,
     ellipsis: Option<(usize, Ellipsis)>,
     /// Its width, without the spaces that hang past its end.
@@ -112,19 +124,29 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
     let text: Cow<'_, str> = if one_line { spaced(&key.text) } else { Cow::Borrowed(&key.text) };
     #[expect(clippy::cast_possible_truncation, reason = "a width in device pixels fits an f32")]
     let room = key.width().map(|width| (width * scale) as f32);
-    let mut layout = build(cx, &text, &stack.families, &key.style, options, scale);
-    break_lines(&mut layout, room, limit, one_line);
-    let dropped = layout.lines().last().is_some_and(|line| line.text_range().end < text.len());
-    let last = layout.len().saturating_sub(1);
-    let mut lines = Vec::with_capacity(layout.len());
-    for (at, line) in layout.lines().enumerate() {
-        let mut set_line = line_of(&line);
-        let overflows = room.is_some_and(|room| set_line.content > room);
-        if at == last && limit.is_some() && (dropped || overflows) {
-            trim_line(cx, fonts, stack, key, &mut set_line, room);
+    let shaping = Shaping {
+        text: &text,
+        families: &stack.families,
+        style: &key.style,
+        options,
+        scale,
+        generation: fonts.generation(),
+    };
+    let lines = kept::with_shaped(cx, shaping, |cx, layout| {
+        break_lines(layout, room, limit, one_line);
+        let dropped = layout.lines().last().is_some_and(|line| line.text_range().end < text.len());
+        let last = layout.len().saturating_sub(1);
+        let mut lines = Vec::with_capacity(layout.len());
+        for (at, line) in layout.lines().enumerate() {
+            let mut set_line = line_of(&line);
+            let overflows = room.is_some_and(|room| set_line.content > room);
+            if at == last && limit.is_some() && (dropped || overflows) {
+                trim_line(cx, fonts, shaping, options.truncate, &mut set_line, room);
+            }
+            lines.push(set_line);
         }
-        lines.push(set_line);
-    }
+        lines
+    });
     place(fonts, &key.text, &lines, key, scale)
 }
 
@@ -150,14 +172,8 @@ fn spaced(text: &str) -> Cow<'_, str> {
     Cow::Owned(spaced)
 }
 
-fn build(
-    cx: &mut Context,
-    text: &str,
-    families: &[Arc<str>],
-    style: &TextStyle,
-    options: &Options,
-    scale: f64,
-) -> Layout<()> {
+fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
+    let Shaping { text, families, style, options, scale, .. } = shaping;
     let names: Vec<FontFamilyName<'_>> =
         families.iter().map(|family| FontFamilyName::Named(Cow::Borrowed(&**family))).collect();
     let digits = if style.tabular() { b"tnum" } else { b"pnum" };
@@ -207,42 +223,45 @@ fn break_lines(layout: &mut Layout<()>, room: Option<f32>, limit: Option<usize>,
 fn line_of(line: &parley::Line<'_, ()>) -> SetLine {
     let metrics = line.metrics();
     let mut runs = Vec::new();
+    let mut clusters = Vec::new();
+    let mut glyphs: Vec<parley::Glyph> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
     for run in line.runs() {
         runs.push(run_face(&run));
-        let mut atoms: Vec<Placed> = Vec::new();
+        let first = placed.len();
         for cluster in run.clusters() {
             let space = cluster.is_space_or_nbsp() || cluster.is_hard_line_break();
-            if !cluster.is_ligature_continuation() || atoms.is_empty() {
-                atoms.push(Placed {
+            if !cluster.is_ligature_continuation() || placed.len() == first {
+                placed.push(Placed {
                     start: cluster.text_range().start,
                     space: true,
-                    clusters: Vec::new(),
-                    glyphs: Vec::new(),
+                    clusters: clusters.len()..clusters.len(),
+                    glyphs: glyphs.len()..glyphs.len(),
                     run: runs.len() - 1,
                     advance: 0.0,
                     rtl: run.is_rtl(),
                 });
             }
-            let atom = atoms.last_mut().expect("an atom was pushed for the first cluster");
+            let atom = placed.last_mut().expect("an atom was pushed for the first cluster");
             let mut pen = 0.0;
-            atom.glyphs.extend(cluster.glyphs().map(|mut glyph| {
+            glyphs.extend(cluster.glyphs().map(|mut glyph| {
                 glyph.x += pen;
                 pen += glyph.advance;
                 glyph
             }));
-            atom.clusters.push((cluster.text_range(), cluster.advance()));
+            atom.glyphs.end = glyphs.len();
+            clusters.push((cluster.text_range(), cluster.advance()));
+            atom.clusters.end = clusters.len();
             atom.advance += cluster.advance();
             atom.space &= space;
         }
         if run.is_rtl() {
             // Right to left, a ligature's first cluster is its rightmost.
-            atoms.reverse();
-            for atom in &mut atoms {
-                atom.clusters.reverse();
+            placed[first..].reverse();
+            for atom in &placed[first..] {
+                clusters[atom.clusters.clone()].reverse();
             }
         }
-        placed.extend(atoms);
     }
     let order = in_order(&placed);
     let hanging: f32 = order
@@ -259,6 +278,8 @@ fn line_of(line: &parley::Line<'_, ()>) -> SetLine {
         baseline: metrics.baseline,
         height: metrics.line_height,
         runs,
+        clusters,
+        glyphs,
         placed,
         ellipsis: None,
         content,
@@ -282,18 +303,17 @@ fn in_order(placed: &[Placed]) -> Vec<usize> {
     order
 }
 
-/// Trims `line` to `room` with an ellipsis at `key`'s truncation. The
+/// Trims `line`, of the text of `shaping`, to `room` with an ellipsis. The
 /// ellipsis takes the font of the atom it stands beside where the line
 /// would be cut without it.
 fn trim_line(
     cx: &mut Context,
     fonts: &Fonts,
-    stack: &Stack,
-    key: &Key,
+    shaping: Shaping<'_>,
+    truncate: Truncate,
     line: &mut SetLine,
     room: Option<f32>,
 ) {
-    let truncate = key.options.truncate;
     let room = room.unwrap_or(f32::INFINITY);
     let order = in_order(&line.placed);
     let atoms: Vec<Atom> = order
@@ -305,14 +325,14 @@ fn trim_line(
         let run = &line.runs[line.placed[order[atom]].run];
         fonts.painted(&[run.face]).pop().flatten().map(|painted| painted.family)
     });
-    let ellipsis = ellipsis(cx, family.as_deref(), stack, key);
+    let ellipsis = ellipsis(cx, family.as_deref(), shaping);
     let width = ellipsis.as_ref().map_or(0.0, |ellipsis| ellipsis.advance);
     let kept = trim::trim(&atoms, room - width, truncate);
     let mut keeps = vec![false; line.placed.len()];
     for (atom, &at) in order.iter().enumerate() {
         keeps[at] = kept.keeps(atom);
     }
-    let at = ellipsis_place(&keeps, truncate, key.options.direction);
+    let at = ellipsis_place(&keeps, truncate, shaping.options.direction);
     let placed = std::mem::take(&mut line.placed);
     line.placed =
         placed.into_iter().zip(&keeps).filter_map(|(atom, keep)| keep.then_some(atom)).collect();
@@ -352,38 +372,35 @@ fn ellipsis_place(keeps: &[bool], truncate: Truncate, direction: Direction) -> u
 /// The ellipsis in `family`, the font of the run beside it: U+2026, or
 /// three full stops where the font has no U+2026, or U+2026 in the first
 /// of the text's families that has it.
-fn ellipsis(cx: &mut Context, family: Option<&str>, stack: &Stack, key: &Key) -> Option<Ellipsis> {
-    let own: Vec<Arc<str>> = family.map(Arc::from).into_iter().collect();
-    let tries = [("\u{2026}", &own[..]), ("...", &own[..]), ("\u{2026}", &stack.families[..])];
-    let mut options = key.options.clone();
-    options.max_lines = None;
-    for (text, families) in tries {
-        if families.is_empty() {
-            continue;
-        }
-        let mut layout = build(cx, text, families, &key.style, &options, key.scale());
-        layout.break_all_lines(None);
-        let Some(line) = layout.lines().next() else {
-            continue;
-        };
-        let Some(run) = line.runs().next() else {
-            continue;
-        };
-        let mut glyphs = Vec::new();
-        let mut pen = 0.0;
-        for cluster in run.visual_clusters() {
-            glyphs.extend(cluster.glyphs().map(|mut glyph| {
-                glyph.x += pen;
-                pen += glyph.advance;
-                glyph
-            }));
-        }
-        if glyphs.is_empty() || glyphs.iter().any(|glyph| glyph.id == 0) {
-            continue;
-        }
-        return Some(Ellipsis { run: run_face(&run), glyphs, advance: run.advance() });
+fn ellipsis(cx: &mut Context, family: Option<&str>, line: Shaping<'_>) -> Option<Ellipsis> {
+    let line = Shaping { text: ELLIPSIS, ..line };
+    kept::ellipsis(cx, line, family, |cx| {
+        let own: Vec<Arc<str>> = family.map(Arc::from).into_iter().collect();
+        let tries = [(ELLIPSIS, &own[..]), ("...", &own[..]), (ELLIPSIS, line.families)];
+        tries.into_iter().find_map(|(text, families)| dots(cx, Shaping { text, families, ..line }))
+    })
+}
+
+/// The ellipsis that `dots` is, if its families have a font for it.
+fn dots(cx: &mut Context, dots: Shaping<'_>) -> Option<Ellipsis> {
+    if dots.families.is_empty() {
+        return None;
     }
-    None
+    let mut layout = build(cx, dots);
+    layout.break_all_lines(None);
+    let line = layout.lines().next()?;
+    let run = line.runs().next()?;
+    let mut glyphs = Vec::new();
+    let mut pen = 0.0;
+    for cluster in run.visual_clusters() {
+        glyphs.extend(cluster.glyphs().map(|mut glyph| {
+            glyph.x += pen;
+            pen += glyph.advance;
+            glyph
+        }));
+    }
+    let drawn = !glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.id != 0);
+    drawn.then(|| Ellipsis { run: run_face(&run), glyphs, advance: run.advance() })
 }
 
 /// Aligns the lines and gathers their glyph runs and clusters, in logical
@@ -417,7 +434,7 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
             let (run, glyphs, advance) = match item {
                 Item::Atom(atom) => {
                     let mut left = pen;
-                    for (range, advance) in &atom.clusters {
+                    for (range, advance) in &line.clusters[atom.clusters.clone()] {
                         laid.cells.push(Cell {
                             range: range.clone(),
                             line: number,
@@ -427,11 +444,11 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
                         });
                         left += advance;
                     }
-                    (&line.runs[atom.run], &atom.glyphs, atom.advance)
+                    (&line.runs[atom.run], &line.glyphs[atom.glyphs.clone()], atom.advance)
                 }
-                Item::Ellipsis(ellipsis) => (&ellipsis.run, &ellipsis.glyphs, ellipsis.advance),
+                Item::Ellipsis(ellipsis) => (&ellipsis.run, &ellipsis.glyphs[..], ellipsis.advance),
             };
-            let whole = matches!(item, Item::Atom(atom) if close_set(text, atom));
+            let whole = matches!(item, Item::Atom(atom) if close_set(text, line, atom));
             groups.add(run, glyphs, pen, whole);
             pen += advance;
         }
@@ -501,11 +518,13 @@ fn line_start(line: &SetLine, room: f32, align: TextAlign, direction: Direction)
     content_left - if right_to_left { line.hanging } else { 0.0 }
 }
 
-/// Whether `atom` is in Chinese, Japanese or Korean, whose glyphs are
+/// Whether `atom` of `line` is in Chinese, Japanese or Korean, whose glyphs are
 /// placed on whole pixels across.
-fn close_set(text: &str, atom: &Placed) -> bool {
+fn close_set(text: &str, line: &SetLine, atom: &Placed) -> bool {
     let of = CodePointMapData::<Script>::new();
-    let Some(first) = atom.clusters.first().and_then(|(range, _)| text.get(range.clone())) else {
+    let Some(first) =
+        line.clusters[atom.clusters.clone()].first().and_then(|(range, _)| text.get(range.clone()))
+    else {
         return false;
     };
     first.chars().any(|character| {

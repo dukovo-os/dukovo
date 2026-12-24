@@ -46,6 +46,16 @@ fn every_page_looks_as_pictured() {
 }
 
 #[test]
+fn every_view_of_files_looks_as_pictured() {
+    let mut app = TestApp::showing(Gallery::new(PageName::Files));
+    app.resize(800, 900);
+    for view in ["List", "Details", "Tiles", "Content"] {
+        app.click(Role::RadioButton, view);
+        app.snapshot(&format!("files-{}", view.to_lowercase()));
+    }
+}
+
+#[test]
 fn a_page_keeps_its_state() {
     let mut app = TestApp::showing(Gallery::new(PageName::Buttons));
     app.click(Role::Button, "Home");

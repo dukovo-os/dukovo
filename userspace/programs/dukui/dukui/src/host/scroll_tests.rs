@@ -336,7 +336,10 @@ fn heard_of_a_slow_drag(list: bool) -> Vec<Heard> {
     )
     .unwrap();
     host.turn().unwrap();
-    at(20, &mut host);
+    // A list describes the rows beside its view in its first frames.
+    for frame in 1..=8 {
+        at(10 + frame * 10, &mut host);
+    }
     HEARD.with_borrow_mut(Vec::clear);
     for step in 0..=100 {
         at(100 + step * 10, &mut host);

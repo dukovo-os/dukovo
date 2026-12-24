@@ -515,24 +515,26 @@ impl WindowTree {
         true
     }
 
-    /// Has the next paint draw everything anew, for a test of what is
-    /// drawn again as it was ([`drawings`]).
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn mark_whole(&mut self) {
-        if let Some(root) = &mut self.root {
-            mark_each(root, Dirty { paint: true, ..Dirty::default() });
-        }
-    }
-
     /// Records the window, its ground and its widgets, into a scene at the
     /// window's device scale.
     pub(crate) fn paint(&mut self) -> Scene {
+        self.paint_with(Some(&drawings::Stamps::default()))
+    }
+
+    /// Records the window as [`WindowTree::paint`] does with everything
+    /// drawn anew, for a test of what is drawn again ([`drawings`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn paint_anew(&mut self) -> Scene {
+        self.paint_with(None)
+    }
+
+    fn paint_with(&mut self, stamps: Option<&drawings::Stamps>) -> Scene {
         self.motion.start_leaving(self.motion.now);
         self.motion.keep_held_flat();
         if let Some(root) = &mut self.root {
             drawings::forget_changed(root);
         }
-        let (scene, layers, lifting, over_rows) = self.paint_walk();
+        let (scene, layers, lifting, over_rows) = self.paint_walk(stamps);
         let covered = lifting.covered();
         let (mut scene, layers, lifting, over_rows) = if covered.is_empty() {
             (scene, layers, lifting, over_rows)
@@ -542,7 +544,7 @@ impl WindowTree {
             // among the content, painted flat until its motion ends.
             self.motion.held_flat.extend(covered);
             drop(scene);
-            self.paint_walk()
+            self.paint_walk(stamps)
         };
         if let Some(root) = &mut self.root {
             clear(root, |dirty| dirty.paint = false);
@@ -576,6 +578,7 @@ impl WindowTree {
     /// draw over their rows.
     fn paint_walk(
         &self,
+        stamps: Option<&drawings::Stamps>,
     ) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting, Vec<ElementLayer>) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
@@ -605,7 +608,7 @@ impl WindowTree {
                 over: self.layered.then_some(&over),
                 motion: &self.motion,
                 over_frame: self.over_frame,
-                repeats: true,
+                stamps,
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }
