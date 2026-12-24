@@ -30,9 +30,13 @@ pub const TARGET_SPEC: &str = "userspace/targets/x86_64-radix-user.json";
 pub const TARGET_NAME: &str = "x86_64-radix-user";
 
 /// The target of programs on Rust's standard library, relative to the
-/// repository root (ADR 0070), and the name of its output directory.
+/// repository root (ADR 0070), and its name, which its output directory
+/// has. The compiler takes it by its name, and finds its description in
+/// the folder [`STD_TARGET_FOLDER`], which `RUST_TARGET_PATH` names
+/// (ADR 1241).
 pub const STD_TARGET_SPEC: &str = "userspace/targets/x86_64-unknown-radix.json";
 pub const STD_TARGET_NAME: &str = "x86_64-unknown-radix";
+pub const STD_TARGET_FOLDER: &str = "userspace/targets";
 
 /// Where the test image goes in a boot image, and the word on its module
 /// line that the kernel finds it by.
@@ -754,6 +758,7 @@ pub const HOST_TESTED: &[&str] = &[
     "actions",
     "actionsd",
     "aids",
+    "app-build",
     "audio",
     "authenticode",
     "catalog-repo",
@@ -767,6 +772,7 @@ pub const HOST_TESTED: &[&str] = &[
     "display-pattern",
     "display-test",
     "dkv",
+    "dukovo",
     "dukovo-install",
     "dukui",
     "dukui-driver",
@@ -803,6 +809,7 @@ pub const HOST_TESTED: &[&str] = &[
     "screen-check",
     "screen-colors",
     "screen-loan",
+    "sdk-index",
     "session-screens",
     "sessiond",
     "settings",
@@ -817,6 +824,7 @@ pub const HOST_TESTED: &[&str] = &[
     "system-release",
     "systools",
     "terminal",
+    "test-machine",
     "touchpad",
     "tuf",
     "volumes",
@@ -864,6 +872,28 @@ pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Result<C
         cmd.args(["-p", package]);
     }
     Ok(cmd)
+}
+
+/// Builds `packages`, `windowd` among them, optimised and with the window
+/// server's test input (ADR 1039), and gives the folder of the programs.
+/// They are not built where the images' own are: those have no test input,
+/// and it must not get into one. A boot test puts them on a disk of its
+/// own, and `ob sdk --machine` in the SDK's test machine (ADR 1243).
+///
+/// # Errors
+///
+/// If the ports' toolchain or a program does not build.
+pub fn with_test_input(ctx: &Ctx, packages: &[&str]) -> Result<PathBuf> {
+    let toolchain = ports::find_toolchain(ctx)?;
+    let target = ctx.target.join("programs-test-input");
+    forget_stale_programs_in(ctx, &toolchain, &target)?;
+    let mut cmd = std_cargo(ctx, "build", &toolchain)?;
+    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", "windowd/test-input"]);
+    for package in packages {
+        cmd.args(["-p", package]);
+    }
+    process::run(ctx, &mut cmd)?;
+    Ok(target.join(STD_TARGET_NAME).join("release"))
 }
 
 /// Builds the program `package` of the workspace of programs on Rust's

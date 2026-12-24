@@ -151,7 +151,7 @@ fn names_logins(user: &UserRef, slot: u32) -> Result<()> {
 }
 
 /// The process in the caller's slot `slot`, with the control right.
-fn process_in(user: &UserRef, slot: u32) -> Result<ProcessRef> {
+pub(super) fn process_in(user: &UserRef, slot: u32) -> Result<ProcessRef> {
     let (_, Object::Process(process)) =
         objects::lookup(user.cspace, slot, ObjectKind::Process, Rights::CONTROL)?
     else {

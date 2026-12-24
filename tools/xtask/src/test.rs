@@ -2286,6 +2286,12 @@ fn needs_dukui_programs(case: &Case) -> bool {
     })
 }
 
+/// Whether `case` starts the SDK's test machine, which [`build_for`] makes
+/// before any test runs: its image, and the host's `dukovo`.
+fn needs_test_machine(case: &Case) -> bool {
+    case.name == cases::sdk_machine::CASE.name
+}
+
 /// What a run makes once, for the first of its tests that needs it.
 struct Preparation {
     /// Whether a test needs it.
@@ -2296,11 +2302,12 @@ struct Preparation {
 
 /// The preparations test/times.txt leaves out of the lines of the tests
 /// that need them, as only the first test of a run waits for one.
-const PREPARATIONS: [Preparation; 2] = [
+const PREPARATIONS: [Preparation; 3] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
     Preparation { needed: needs_dukui_programs, seconds: 240 },
+    Preparation { needed: needs_test_machine, seconds: 240 },
 ];
 
 /// How long `cases` take on CI by test/times.txt, with what they need made
@@ -4204,8 +4211,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     Ok(())
 }
 
-/// Builds the kernel and the programs for `cases`, and packs the catalog's
-/// bundles if one of them installs them.
+/// Builds the kernel and the programs for `cases`, packs the catalog's
+/// bundles if one of them installs them, and makes the SDK's test machine
+/// if one starts it.
 fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Result<Built> {
     // Before anything is signed or built: the fixtures of the cases that
     // update from an old release trust keys that these builds must use.
@@ -4216,6 +4224,9 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
     let bytes = std::fs::metadata(archive).context(|| format!("reading {}", archive.display()))?;
     check_memory_beside_archive(bytes.len())?;
     pack_for(ctx, cases)?;
+    if cases.iter().any(|case| needs_test_machine(case)) {
+        cases::sdk_machine::make(ctx, profile)?;
+    }
     Ok(built)
 }
 
@@ -4489,6 +4500,7 @@ pub fn build_test_image(
         ctx,
         &ImageSpec {
             kind: name,
+            version: VERSION,
             kernel: &built.kernel,
             timeout: if kind == TestImage::LiveMenu { STICK_MENU_SECONDS } else { 0 },
             cmdline: &cmdline_slot(),
@@ -4526,6 +4538,7 @@ fn build_installed_test_image(
         ctx,
         &ImageSpec {
             kind: "dukovo-test-installed",
+            version: VERSION,
             kernel: &built.kernel,
             timeout: 0,
             cmdline: &cmdline_slot(),

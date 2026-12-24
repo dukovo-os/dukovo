@@ -14,8 +14,9 @@
 # ports' cache, which names the Clang that built them, the C library the
 # programs link and Rust's standard library for Radix; the pinned
 # toolchain; and the parts of ob that change a build without Cargo
-# seeing it, the rustc wrapper, its path maps and the making of the
-# crates the kernel patches. Everything else Cargo sees once `adopt` has
+# seeing it, the rustc wrapper and the identities it gives (app-build's
+# identity.rs), its path maps and the making of the crates the kernel
+# patches. Everything else Cargo sees once `adopt` has
 # set the times of what is unchanged since the build's commit.
 #
 # It first drops what the Rust cache brought back of these folders, as
@@ -43,7 +44,7 @@ runs:
       shell: bash
       env:
         PORTS_KEY: ${{ inputs.ports-key }}
-        TOOLS: ${{ hashFiles('rust-toolchain.toml', 'tools/xtask/src/rustc_wrapper.rs', 'tools/xtask/src/repro.rs', 'tools/xtask/src/patched.rs') }}
+        TOOLS: ${{ hashFiles('rust-toolchain.toml', 'tools/xtask/src/rustc_wrapper.rs', 'userspace/programs/sdk/app-build/src/identity.rs', 'tools/xtask/src/repro.rs', 'tools/xtask/src/patched.rs') }}
       run: |
         prefix="system-build-${TOOLS:0:16}-$PORTS_KEY-"
         {

@@ -1,0 +1,12 @@
+app-name = Clock
+clock-add-minute = Add a minute
+clock-start = Start
+clock-pause = Pause
+clock-reset = Reset
+clock-face = A clock that reads { $time }
+clock-timer = Timer: { $left }
+clock-time-up = Time is up.
+clock-full = The timer holds an hour at most.
+clock-running = The timer is running.
+clock-nothing = There is nothing on the timer.
+clock-not-running = The timer is not running.

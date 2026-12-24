@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/allocator.hpp>
 #include <mlibc/sigset.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
@@ -120,9 +121,12 @@ int exec_fd(int fd, const char *execfn, char *const argv[], char *const envp[]) 
 	size += strlen(cwd) + 1 + strlen(execfn) + 1;
 	if(size > RADIX_PROCESS_EXEC_MAX)
 		return E2BIG;
-	auto block = static_cast<char *>(malloc(size));
-	if(!block)
-		return ENOMEM;
+	// Not from the heap: POSIX lets a signal handler run a program, and the
+	// handler may have interrupted malloc().
+	void *memory;
+	if(int e = mlibc::sysdep<AnonAllocate>(size, &memory); e)
+		return e;
+	auto block = static_cast<char *>(memory);
 	uint32_t header[4] = {RADIX_PROCESS_EXEC_VERSION, static_cast<uint32_t>(args),
 			static_cast<uint32_t>(envs), 2};
 	memcpy(block, header, sizeof(header));
@@ -136,7 +140,7 @@ int exec_fd(int fd, const char *execfn, char *const argv[], char *const envp[]) 
 	put(block, size, &at, cwd);
 	put(block, size, &at, execfn);
 	uint64_t status = radix_process_exec(radix::SLOT_PROCESS, slot, block, at);
-	free(block);
+	mlibc::sysdep<AnonFree>(memory, size);
 	// POSIX's errno for a directory or other capability that is not a
 	// file to run.
 	if(RADIX_STATUS_DOMAIN(status) == RADIX_KERNEL_ERROR_DOMAIN
@@ -163,6 +167,9 @@ int Sysdeps<Fork>::operator()(pid_t *child) {
 	if(uint64_t status = radix_process_signal_mask(radix::SLOT_PROCESS, RADIX_MASK_HOW_BLOCK,
 			~uint64_t{0}, &before); status)
 		return radix::to_errno(status);
+	// Here and not in fork(), for every way to fork: vfork(), system(),
+	// popen(), posix_spawn() and forkpty() come here without it.
+	mlibc::ForkedHeap heap;
 	struct radix_process_fork_results r;
 	uint64_t status = radix_process_fork(radix::SLOT_PROCESS, &r);
 	if(!status && !r.child) {
@@ -172,6 +179,9 @@ int Sysdeps<Fork>::operator()(pid_t *child) {
 		// a handler could have run: pthread_kill(pthread_self()) is
 		// async-signal-safe.
 		__atomic_store_n(&mlibc::get_current_tcb()->tid, sysdep<FutexTid>(), __ATOMIC_RELAXED);
+		heap.finish_child();
+	} else {
+		heap.finish_parent();
 	}
 	// It cannot fail where blocking did not a moment ago: the child's
 	// SLOT_PROCESS holds its own process.

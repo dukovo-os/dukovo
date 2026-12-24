@@ -78,6 +78,7 @@ mod rootfs;
 mod rustc_wrapper;
 mod scaling;
 mod screen;
+mod sdk;
 mod secure_boot;
 mod secure_boot_cloud;
 mod secure_boot_objects;
@@ -122,6 +123,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "wheels",
         "Build Python packages for Dukovo as wheels, from their sources, and check what they link",
     ),
+    ("sdk", "Make the SDK's packages, which `dukovo` builds apps with"),
     ("app", "Build an app's folder for Dukovo, pack its bundle and open it in QEMU (dukui run)"),
     ("image", "Build the bootable USB image, an ISO or an installed system's disk"),
     ("boot", "Record the boot menu's voice with eSpeak NG, or check the recordings"),
@@ -183,6 +185,29 @@ aarch64-unknown-none target (CI checks the AArch64 HAL stubs) and the
 x86_64-unknown-uefi target (the boot manager and the stub), then runs
 `./ob doctor` and `./ob crates`, so that editors find the crates the kernel
 patches."
+        }
+        "sdk" => {
+            "Usage: ./ob sdk
+       ./ob sdk --machine
+       ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
+       ./ob sdk --local <folder> [--channel stable|beta]
+
+Makes the SDK's packages, which `dukovo` builds apps with where there is no
+source tree, in out/sdk/<number>, and packs each into a .tar.zst file beside
+its folder: rust (Rust's standard library for Dukovo, the C library, the
+crates Dukovo needs changed and DukUI) and dev (icons, fonts and manual
+pages).
+
+--machine makes the third package, machine: the disk of the test machine that
+`dukovo machine` starts, an installed system of this tree that signs the
+developer in with no password. It needs qemu-img. Never use it as a release.
+
+--index signs the list of what is packed, and of the programs of dukovo in
+out/sdk/programs, into out/sdk/repository, with the keys in the folder:
+root.json, signed by a person, and ROLE.key for each role whose secret is a
+file; --serial adds a YubiKey's release key. --local makes a repository in
+the folder signed with keys made for it, for trying things, and prints the
+variables that have dukovo use it."
         }
         "app" => {
             "Usage: ./ob app <folder> [--no-open] [--released]
@@ -1303,6 +1328,12 @@ impl fmt::Display for Error {
     }
 }
 
+impl From<app_build::Error> for Error {
+    fn from(error: app_build::Error) -> Self {
+        Self { message: error.message, hint: error.hint }
+    }
+}
+
 /// Result type used throughout the build tool.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -1558,6 +1589,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             .map(|_| ())
         }
         "app" => app::command(&ctx, &mut args),
+        "sdk" => sdk::command(&ctx, &mut args),
         "boot" => speech::command(&ctx, &mut args),
         "wheels" => wheels::run(&ctx, &mut args),
         "image" => {

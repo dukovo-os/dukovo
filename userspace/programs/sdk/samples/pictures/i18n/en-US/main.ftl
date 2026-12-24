@@ -1,0 +1,10 @@
+app-name = Pictures
+pictures-open = Open
+pictures-zoom-in = Zoom in
+pictures-zoom-out = Zoom out
+pictures-zoom-reset = Actual size
+pictures-none = No picture is open.
+pictures-zoom = { $percent }%
+pictures-largest = The picture is as large as it gets.
+pictures-smallest = The picture is as small as it gets.
+pictures-too-large = The file is too large to open.

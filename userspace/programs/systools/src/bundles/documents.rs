@@ -11,7 +11,7 @@
 
 use serde::Serialize;
 
-use super::protocol::{Flags, Hit, Listed, WithdrawnBy};
+use super::protocol::{DevelopedIn, Flags, Hit, Listed, WithdrawnBy};
 use super::registry::Place;
 
 /// The members of `bundle list --json` after `format`.
@@ -47,6 +47,25 @@ struct Bundle {
     /// The withdrawal that applies to this version, if one does.
     withdrawn: Option<Withdrawn>,
     flaws: Flaws,
+    /// The folder of the person's it runs from, when it is not installed
+    /// (ADR 1244).
+    developed: Option<InFolder>,
+}
+
+/// The folder an app runs from, as `bundle list --json` and `bundle info
+/// --json` say it: the desktop marks such an app wherever it shows one, and
+/// does not offer to start one whose folder is gone.
+#[derive(Serialize)]
+pub(crate) struct InFolder {
+    folder: String,
+    /// Whether the folder is there.
+    there: bool,
+}
+
+impl InFolder {
+    pub(crate) fn of(developed: DevelopedIn) -> InFolder {
+        InFolder { folder: developed.path, there: developed.there }
+    }
 }
 
 /// A catalog's or a feed's withdrawal of an installed version (ADR 0593),
@@ -142,6 +161,7 @@ impl List {
                 }),
                 withdrawn: row.withdrawn.map(|by| Withdrawn::of(*by)),
                 flaws: Flaws::of(row.flags),
+                developed: row.developed.map(InFolder::of),
             })
             .collect();
         List { bundles }
@@ -227,11 +247,12 @@ mod tests {
             update: None,
             tonight: None,
             withdrawn: None,
+            developed: None,
         }
     }
 
     #[test]
-    fn the_document_holds_each_bundle_with_its_catalog_hold_update_and_flaws() {
+    fn the_document_holds_each_bundle_with_its_catalog_hold_update_flaws_and_folder() {
         let rows = vec![
             Listed {
                 catalog: Some("dukovo".into()),
@@ -256,6 +277,12 @@ mod tests {
                     "1.2.0",
                     Flags::Known { count: 2, worst: Severity::High },
                 )
+            },
+            Listed {
+                name: "notes".into(),
+                folder: "notes-dev".into(),
+                developed: Some(DevelopedIn { path: "/users/alex/notes".into(), there: true }),
+                ..row(Place::User(1000), "org.example.notes.dev", "0.2.0", Flags::Unknown)
             },
             row(Place::User(1000), "org.example.notes", "0.1.0", Flags::Unknown),
             Listed {

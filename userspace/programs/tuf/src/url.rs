@@ -7,7 +7,9 @@
 //! Location is resolved against the URL it answered.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::updater::escape_path;
 
 /// A URL: `scheme://host[:port]/path[?query]`, without its fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,15 +166,37 @@ impl Url {
         }
     }
 
+    /// The file URL of `path`, which must be absolute: none for a
+    /// relative one, or one that is not text.
+    #[must_use]
+    pub fn from_file_path(path: &Path) -> Option<Url> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let text = path.to_str()?;
+        // Windows' `C:\a` is `/C:/a` in a URL.
+        let text =
+            if cfg!(windows) { format!("/{}", text.replace('\\', "/")) } else { text.to_string() };
+        Url::parse(&format!("file://{}", escape_path(&text))).ok()
+    }
+
     /// The path of a file URL on this computer.
     #[must_use]
     pub fn to_file_path(&self) -> Option<PathBuf> {
         if self.scheme != "file" || !(self.host.is_empty() || self.host == "localhost") {
             return None;
         }
-        let bytes = decode(self.path())?;
-        Some(PathBuf::from(std::ffi::OsString::from(String::from_utf8(bytes).ok()?)))
+        let text = String::from_utf8(decode(self.path())?).ok()?;
+        Some(PathBuf::from(if cfg!(windows) { windows_path(&text) } else { &text }))
     }
+}
+
+/// The path on Windows that `text`, a file URL's path, stands for: `/C:/a`
+/// is `C:/a`, and `///server/share`, a folder other computers share, is
+/// `//server/share`. Windows takes `/` between folders too.
+fn windows_path(text: &str) -> &str {
+    let drive = text.as_bytes().get(2) == Some(&b':');
+    if drive || text.starts_with("///") { &text[1..] } else { text }
 }
 
 /// `text` with its `%XX` escapes decoded; `None` for a malformed one.
@@ -229,6 +253,20 @@ mod tests {
         {
             assert!(Url::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_drive_and_a_shared_folder_of_windows_come_back_from_a_file_url() {
+        for (path, windows) in [
+            ("/C:/sdk/index", "C:/sdk/index"),
+            ("///server/share/sdk", "//server/share/sdk"),
+            ("/sdk", "/sdk"),
+        ] {
+            assert_eq!(windows_path(path), windows);
+        }
+        // The path keeps its slashes on the way through a URL.
+        let shared = Url::parse("file://///server/share/").unwrap();
+        assert_eq!(shared.resolve("index/").unwrap().path(), "///server/share/index/");
     }
 
     #[test]

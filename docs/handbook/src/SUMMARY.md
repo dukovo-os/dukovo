@@ -72,6 +72,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Lab tests](lab.md)
 - [Manual pages](man-pages.md)
 - [For developers](developers.md)
+  - [The SDK](sdk.md)
   - [Your first DukUI app](first-dukui-app.md)
   - [Files in DukUI apps](dukui-files.md)
   - [Permissions in DukUI apps](dukui-permissions.md)
