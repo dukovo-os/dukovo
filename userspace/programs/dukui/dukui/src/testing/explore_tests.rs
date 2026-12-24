@@ -131,7 +131,8 @@ fn left_recording(message: &str) -> Recording {
     let name = left::test().replace("::", "-") + "-1.recording";
     let file = left::folder(Kind::Recordings).join(&name);
     let (_, path) = message.split_once("\n`dukovo replay ").expect("the message names the file");
-    assert!(path.trim_end().ends_with(&format!("{name}` plays them.")), "{message}");
+    let line = path.lines().next().unwrap_or_default();
+    assert!(line.ends_with(&format!("{name}` plays its steps.")), "{message}");
     let recording = Recording::read(&file).unwrap();
     std::fs::remove_file(&file).unwrap();
     recording

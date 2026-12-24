@@ -26,12 +26,15 @@ const COMES: Duration = Duration::from_secs(60);
 enum Goes {
     /// It shows its window and runs until it is told to end.
     Well,
-    /// It says this of the recording it begins with, shows its window, and
-    /// leaves its own recording when it is told to end.
-    Plays(&'static str),
-    /// It says that it reads its words again when it is told to, shows its
-    /// window and runs until it is told to end.
+    /// It starts, as an app does that tells nothing of its window, and runs
+    /// until it is told to end.
+    Starts,
+    /// The same, and it says that it hears what it is told.
     Hears,
+    /// The same, after it said this of the recording it begins with.
+    Plays(&'static str),
+    /// It hears too, and says as it ends why its recording could not be left.
+    Loses(&'static str),
     /// It shows its window, and panics when it is told to end.
     PanicsAtItsEnd,
     /// It shows its window, and ends when it is told so for the second time.
@@ -59,6 +62,8 @@ struct Desk {
     told: AtomicUsize,
     /// Whether it cannot be told any more.
     gone: AtomicBool,
+    /// What each run was asked of its past.
+    asks: Mutex<Vec<String>>,
     running: AtomicBool,
     /// Where the latest run of the app is kept.
     turn: PathBuf,
@@ -91,6 +96,9 @@ impl Machine for Desk {
             self.told.fetch_add(1, Ordering::SeqCst);
             return Ok(i32::from(self.gone.load(Ordering::SeqCst)));
         }
+        if words[0] == "env" {
+            self.asks.lock().unwrap().push(words[1].clone());
+        }
         assert!(!self.running.swap(true, Ordering::SeqCst), "one run at a time");
         let goes = self.goes.lock().unwrap().pop_front().expect("no more runs than that");
         let mut say = |news: Said| hear(Stream::Out, format!("{}\n", news.line()).as_bytes());
@@ -109,22 +117,21 @@ impl Machine for Desk {
                 say(ended(143, None));
                 Ok(143)
             }
-            Goes::Plays(played) => {
-                say(started());
-                say(Said::Err { text: format!("dukovo-played: {played}\n") });
-                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
-                self.there.send(()).unwrap();
-                stop.blocking_recv();
-                say(ended(0, None));
-                Ok(0)
-            }
-            Goes::Hears => {
+            Goes::Starts | Goes::Hears | Goes::Plays(_) | Goes::Loses(_) => {
                 let Said::Started { id, name, version, .. } = started() else { unreachable!() };
                 say(Said::Started { id, name, version, process: Some(77) });
-                say(Said::Err { text: "dukovo-hears: SIGUSR1\n".into() });
-                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                if let Goes::Plays(played) = goes {
+                    say(Said::Err { text: format!("dukovo-played: {played}\n") });
+                }
+                if !matches!(goes, Goes::Starts) {
+                    say(Said::Err { text: "dukovo-hears: SIGUSR1\n".into() });
+                }
                 self.there.send(()).unwrap();
                 stop.blocking_recv();
+                if let Goes::Loses(why) = goes {
+                    let text = format!("dukovo-played: {{\"unkept\":\"{why}\"}}\n");
+                    say(Said::Err { text });
+                }
                 say(ended(0, None));
                 Ok(0)
             }
@@ -210,6 +217,12 @@ impl Hands {
         self.ends_well();
     }
 
+    /// Builds another program, in a folder that no run is being made of.
+    fn builds_another(&self) {
+        self.has("bin/counter", &format!("#!/bin/sh\n# {}\n", self.sent()));
+        self.builds(&["src/editor.rs"]);
+    }
+
     fn fails(&self, problems: Vec<Problem>) {
         self.news(News::Failed { problems, saved: SystemTime::now() });
     }
@@ -231,6 +244,11 @@ impl Hands {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
         pack::sign(&bundle, self.key.secret(), 0).unwrap();
+    }
+
+    /// What the runs so far were asked of their past.
+    fn asks(&self) -> Vec<String> {
+        self.desk.asks.lock().unwrap().clone()
     }
 
     /// Waits until the app was told `times` times to read its words again.
@@ -289,6 +307,7 @@ fn desk(bench: &Bench, goes: &[Goes]) -> (Arc<Desk>, mpsc::Receiver<()>) {
         sending: Mutex::new(()),
         told: AtomicUsize::new(0),
         gone: AtomicBool::new(false),
+        asks: Mutex::new(Vec::new()),
         running: AtomicBool::new(false),
         turn: bench.kept("latest-run-the-test-machine"),
     };
@@ -347,7 +366,7 @@ fn follow(
             }
         });
         hold(|| {
-            let options = Options::default();
+            let options = Options { watched: true, ..Options::default() };
             let machine = (!late).then_some(desk as Arc<dyn Machine>);
             let mut follower =
                 Follower::new(&bench.env, &options, folder, &mut stage, passes, heard, machine);
@@ -426,29 +445,94 @@ fn each_version_takes_the_place_of_the_one_before_and_all_are_one_run() {
 fn a_version_says_what_it_kept_of_where_the_one_before_it_stood() {
     let bench = Bench::new("watch-plays");
     let runs = [
-        Goes::Well,
+        Goes::Hears,
         Goes::Plays(r#"{"steps":230,"of":230}"#),
         Goes::Plays(r#"{"steps":214,"of":230,"why":"`AddNote` takes one thing more"}"#),
-        Goes::Plays(r#"{"error":"the disk is full"}"#),
+        Goes::Plays(r#"{"error":"it is of another app"}"#),
     ];
     let (code, said) = follow(&bench, Kind::App, false, &runs, |hands| {
         hands.builds(&[]);
         hands.runs();
         for _ in 1..runs.len() {
-            hands.builds(&["src/editor.rs"]);
+            hands.builds_another();
             hands.runs();
         }
+        let next = "DUKUI_RECORD=next";
+        assert_eq!(hands.asks(), ["DUKUI_RECORD=1", next, next, next]);
         hands.stop();
     });
     assert_eq!(code.unwrap(), None);
-    let said = &without_times(&said)[2..];
+    let said = &without_times(&said)[1..];
     assert_eq!(without_seconds(said[0]), "src/editor.rs      shown");
     assert!(said[0].ends_with(" s, everything kept"), "{said:?}");
     assert_eq!(said[1], "src/editor.rs      kept up to step 214 of 230:");
     assert_eq!(said[2].trim(), "`AddNote` takes one thing more");
     assert_eq!(said[3], "src/editor.rs      begun anew:");
-    assert_eq!(said[4].trim(), "the disk is full");
+    assert_eq!(said[4].trim(), "it is of another app");
     assert!(!said.iter().any(|line| line.contains("dukovo-played")), "{said:?}");
+}
+
+#[test]
+fn why_nothing_was_left_is_said_by_the_version_that_did_not_leave_it() {
+    let bench = Bench::new("watch-unkept");
+    let runs = [Goes::Loses("the disk is full"), Goes::Plays(r#"{"error":"nothing was left"}"#)];
+    let (code, said) = follow(&bench, Kind::App, false, &runs, |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        hands.builds_another();
+        hands.runs();
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    let said = &without_times(&said)[1..];
+    assert_eq!(said[0], "src/editor.rs      begun anew:");
+    assert_eq!(said[1].trim(), "the disk is full");
+}
+
+#[test]
+fn a_version_goes_on_where_one_stood_that_was_ended_for_it_and_only_there() {
+    let bench = Bench::new("watch-goes-on");
+    let runs = [
+        // It leaves its recording,
+        Goes::Hears,
+        // which this one has not taken before the next one comes.
+        Goes::Starts,
+        Goes::Hears,
+        // This one ends by itself, perhaps for what it was given to play.
+        Goes::Ends(101, Some("panicked: oh no")),
+        Goes::Hears,
+    ];
+    let (code, _) = follow(&bench, Kind::App, false, &runs, |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        for _ in 0..2 {
+            hands.builds_another();
+            hands.runs();
+        }
+        (0..2).for_each(|_| hands.run_ends());
+        hands.builds_another();
+        (0..2).for_each(|_| hands.run_ends());
+        hands.builds_another();
+        hands.runs();
+        let (first, next) = ("DUKUI_RECORD=1", "DUKUI_RECORD=next");
+        assert_eq!(hands.asks(), [first, next, next, next, first]);
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+}
+
+#[test]
+fn an_app_that_tells_nothing_of_its_window_is_said_to_have_started() {
+    let bench = Bench::new("watch-silent");
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::Starts; 2], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        hands.builds(&["src/editor.rs"]);
+        hands.runs();
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    assert_eq!(without_seconds(without_times(&said)[1]), "src/editor.rs      started");
 }
 
 #[test]
@@ -593,7 +677,7 @@ fn an_app_that_ends_says_why_and_starts_again_at_the_next_change() {
     let said = said.join("\n");
     assert!(said.contains("Counter 0.1.0 with code 101: panicked: no notes"), "{said}");
     assert!(said.contains("\nended    with code 0\nwaiting  for a change"), "{said}");
-    assert!(said.contains("src/main.rs        shown in "), "{said}");
+    assert!(said.contains("src/main.rs        started in "), "{said}");
     assert_eq!(bench.reports().len(), 1);
 }
 

@@ -97,7 +97,8 @@ fn test(env: &Env, given: &Given) -> Result<()> {
     pictures::forget(&pictures)?;
     let mut tests = ready.cargo().host("test");
     tests.envs([pictures.variable()]);
-    let explored = time.map(|_| explore::Explorers::new(&ready.cargo().folder())).transpose()?;
+    let keep = ready.cargo().folder();
+    let explored = time.map(|_| explore::Explorers::new(&keep)).transpose()?;
     if let Some(explored) = &explored {
         tests.envs([explored.variable()]);
     }
@@ -105,7 +106,7 @@ fn test(env: &Env, given: &Given) -> Result<()> {
         hear(env, results, line, "here");
     })?;
     if let (Some(time), Some(explored)) = (time, explored) {
-        explore::go_on(env, &pictures, explored.all()?, time, &mut results)?;
+        explore::go_on(env, &pictures, &keep, explored.all()?, time, &mut results)?;
     }
     let machine_tests: Vec<String> = results
         .cases

@@ -18,7 +18,7 @@ use serde_json::json;
 use crate::advice::Refusal;
 use crate::machine::Stream;
 use crate::outside::Lines;
-use crate::played::Played;
+use crate::played::{self, Played};
 use crate::run::advice;
 use crate::say::{Say, Tone, printable};
 use crate::times;
@@ -58,6 +58,10 @@ pub struct Outcome {
     pub log: Vec<String>,
     /// How far the app played the recording it began with.
     pub played: Option<Played>,
+    /// Why the app's next version cannot go on where it stood.
+    pub unkept: Option<String>,
+    /// Whether the app said that it hears what `dukovo` tells it.
+    pub heard: bool,
 }
 
 /// The app that is run, as far as showing its news goes.
@@ -70,6 +74,9 @@ pub struct Shown {
     /// Whether it is told elsewhere that the app starts, shows itself and
     /// goes on where another stood.
     pub told: bool,
+    /// Whether it was asked for its recording, or to begin with one: only
+    /// then does what it says of that count.
+    pub asked: bool,
 }
 
 /// Shows a run's news as it comes.
@@ -88,6 +95,7 @@ pub struct Log {
     shown: bool,
     end: Option<End>,
     played: Option<Played>,
+    unkept: Option<String>,
     /// The process that hands signals on to the app.
     process: Option<u32>,
     /// Whether the app says that it hears SIGUSR1.
@@ -111,6 +119,7 @@ impl Log {
             shown: false,
             end: None,
             played: None,
+            unkept: None,
             process: None,
             hears: false,
             kept: VecDeque::new(),
@@ -123,10 +132,11 @@ impl Log {
         self.started
     }
 
-    /// Whether the app's window has shown itself.
+    /// Whether the app's window is there, as far as somebody says so. An app
+    /// that hears what it is told has opened it.
     #[must_use]
     pub fn has_shown(&self) -> bool {
-        self.shown
+        self.shown || self.hears
     }
 
     /// How far the app played the recording it began with, once it said so.
@@ -173,6 +183,8 @@ impl Log {
             seen: self.seen,
             log: self.kept.into(),
             played: self.played,
+            unkept: self.unkept,
+            heard: self.hears,
         }
     }
 
@@ -184,6 +196,8 @@ impl Log {
         match news {
             News::Started { id, process, .. } => {
                 self.process = process;
+                // One that was started again by itself has yet to say so.
+                (self.hears, self.played) = (false, None);
                 self.on_started(&id);
             }
             News::Shown { after_ms, width, height } => self.on_shown(after_ms, width, height),
@@ -269,14 +283,15 @@ impl Log {
     /// Shows a line the app wrote.
     fn show(&mut self, stream: Stream, line: &str) {
         let line = plain_but_tabs(line);
-        if stream == Stream::Err && line == HEARS {
+        let of_the_past = self.app.asked && stream == Stream::Err;
+        if of_the_past && line == HEARS {
             self.hears = true;
             return;
         }
         let clock = times::clock(times::now());
         self.keep(format!("{clock}  {line}"));
         // Once: a second one is the app's own words.
-        if stream == Stream::Err
+        if of_the_past
             && self.played.is_none()
             && let Some(played) = Played::read(&line)
         {
@@ -284,6 +299,10 @@ impl Log {
                 played.say(self.say);
             }
             self.played = Some(played);
+            return;
+        }
+        if of_the_past && let Some(why) = played::unkept(&line) {
+            self.unkept = Some(why);
             return;
         }
         let kind = match stream {
@@ -343,7 +362,7 @@ mod tests {
     use crate::say::{Form, hold};
 
     fn app() -> Shown {
-        Shown { machine: "the test machine".into(), command: false, told: false }
+        Shown { machine: "the test machine".into(), command: false, told: false, asked: false }
     }
 
     fn seen() -> advice::Seen {

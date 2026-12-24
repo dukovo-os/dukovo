@@ -142,7 +142,10 @@ fn run_developed(
     bundle: Option<&Path>,
 ) -> std::result::Result<(), PlatformError> {
     match Told::hear(host.waker()) {
-        Ok(()) => eprintln!("{HEARS}"),
+        Ok(()) => {
+            past.is_past();
+            eprintln!("{HEARS}");
+        }
         Err(error) => {
             log::info(format_args!("the app begins afresh at each change: {error}"));
         }

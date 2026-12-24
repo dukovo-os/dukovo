@@ -9,16 +9,22 @@
 //! `--machine`, it runs from its bundle's folder as with `dukovo run`, which
 //! holds the recording then.
 
+use std::io::Read;
+use std::panic::resume_unwind;
 use std::path::PathBuf;
 use std::process::{Command as Program, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Instant;
 
 use app_build::bundle::{Bundle, Kind};
 use app_build::{Context, Error, Result};
 use app_watch::previews;
+use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
+use crate::machine::Stream;
 use crate::outside::each_line;
 use crate::played::{self, Played};
 use crate::run::{self, Begins};
@@ -28,6 +34,8 @@ use crate::work;
 /// The feature of DukUI's that has an app open its windows on a computer
 /// that is no Dukovo.
 const WINDOW: &str = "dukui/window";
+/// How many lines of the app's wait to be shown.
+const LINES: usize = 64;
 
 /// `dukovo replay`.
 pub const REPLAY: Command = Command {
@@ -73,9 +81,13 @@ fn replay(env: &Env, given: &Given) -> Result<()> {
 
 /// The recording that the line names.
 fn begins(env: &Env, given: &Given) -> Result<Begins> {
-    let recording: PathBuf = env.here.join(given.only_operand("FILE, the recording,")?);
+    let file = given.only_operand("FILE, the recording,")?;
+    let mut recording: PathBuf = env.here.join(file);
     if !recording.is_file() {
-        return Err(Error::new(format!("there is no recording {}", recording.display())));
+        // A test names what it left from its package's folder.
+        let of_the_app = work::app_folder(env).ok().map(|folder| folder.join(file));
+        let missing = || Error::new(format!("there is no recording {}", recording.display()));
+        recording = of_the_app.filter(|file| file.is_file()).ok_or_else(missing)?;
     }
     let to = given.value("to").map(|step| {
         let number = step.parse().ok().filter(|step| *step > 0);
@@ -85,21 +97,41 @@ fn begins(env: &Env, given: &Given) -> Result<Begins> {
 }
 
 /// Runs `app`, called `name`, until it ends, and says how far it played the
-/// recording.
+/// recording. What it writes to standard output is its own, but for a
+/// program that reads `dukovo`'s, for which each line of it is an object.
 fn follow(say: Say, mut app: Program, name: &str) -> Result<()> {
     let running = || format!("running {name}");
+    if say.is_json() {
+        app.stdout(Stdio::piped());
+    }
     let mut app = app.stderr(Stdio::piped()).spawn().context(running)?;
     let mut played = None;
-    if let Some(error) = app.stderr.take() {
-        let hear = |line: &str| match Played::read(line).filter(|_| played.is_none()) {
-            Some(now) => {
+    let out = app.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>);
+    let error = app.stderr.take().map(|error| Box::new(error) as Box<dyn Read + Send>);
+    let outputs = [(Stream::Out, out), (Stream::Err, error)];
+    let read = thread::scope(|scope| {
+        let (sender, lines) = mpsc::sync_channel(LINES);
+        let read = |(stream, output): (Stream, Option<Box<dyn Read + Send>>)| {
+            let sender = sender.clone();
+            // The lines are heard until the last sender is gone.
+            let send = move |line: &str| drop(sender.send((stream, line.to_owned())));
+            scope.spawn(move || output.map_or(Ok(()), |output| each_line(output, send)))
+        };
+        let readers = outputs.map(read);
+        drop(sender);
+        for (stream, line) in lines {
+            if stream == Stream::Out {
+                say.object(&json!({ "kind": "out", "text": say::printable(&line, usize::MAX) }));
+            } else if let Some(now) = Played::read(&line).filter(|_| played.is_none()) {
                 now.say(say);
                 played = Some(now);
+            } else {
+                say::pass_on(&line);
             }
-            None => say::pass_on(line),
-        };
-        each_line(error, hear).context(running)?;
-    }
+        }
+        readers.map(|reader| reader.join().unwrap_or_else(|why| resume_unwind(why)))
+    });
+    read.into_iter().collect::<std::io::Result<()>>().context(running)?;
     let status = app.wait().context(running)?;
     if status.success() || matches!(played, Some(Played::Not { .. })) {
         return played::check(played.as_ref());
@@ -127,6 +159,7 @@ mod tests {
     #[test]
     fn stands_in_for_an_app() {
         let Ok(line) = std::env::var(WRITES) else { return };
+        println!("to everybody");
         eprintln!("hello\n{line}");
         if line.contains("error") {
             std::process::exit(1);
@@ -135,10 +168,25 @@ mod tests {
     }
 
     fn followed(writes: &str) -> (Result<()>, Vec<String>) {
+        followed_for(Form::Lines, writes)
+    }
+
+    fn followed_for(form: Form, writes: &str) -> (Result<()>, Vec<String>) {
         let mut app = Program::new(std::env::current_exe().unwrap());
         app.args(["--exact", "replay::tests::stands_in_for_an_app", "--nocapture"]);
         app.env(WRITES, writes).stdout(Stdio::null());
-        hold(|| follow(Say::uncolored(Form::Lines), app, "notes"))
+        hold(|| follow(Say::uncolored(form), app, "notes"))
+    }
+
+    #[test]
+    fn for_a_program_each_line_the_app_writes_is_an_object() {
+        let (ended, said) = followed_for(Form::Json, r#"dukovo-played: {"steps":2,"of":2}"#);
+        ended.unwrap();
+        let objects: Vec<serde_json::Value> =
+            said.iter().map(|line| serde_json::from_str(line).expect("an object")).collect();
+        let text = json!({ "kind": "out", "text": "to everybody" });
+        assert!(objects.contains(&text), "{said:?}");
+        assert!(objects.iter().any(|object| object["kind"] == "played"), "{said:?}");
     }
 
     #[test]

@@ -6,8 +6,10 @@
 //! recording of what enters it, that it begins with one, and that it opens
 //! its inspector.
 //!
-//! An installed app is given none of it, whoever starts it with whatever
-//! environment: it would write down what its person does in it.
+//! The sandbox of an installed app is given none of it, whoever starts it
+//! with whatever environment: the app would write down what its person does
+//! in it. A command that runs with the person's access has no sandbox, and
+//! their whole environment.
 
 use std::path::Path;
 

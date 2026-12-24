@@ -105,8 +105,10 @@ app's name, version and SDK.
 	*--explore* goes on for _time_, such as *60s*, *5m* or *1h* and a day at
 	most, with the tests that use the app at random: each again and again
 	with another seed, all with as much of the time. A failure is said when
-	it happens, with its seed and the recording that *replay* plays. The
-	first seed is chosen by chance, or is that of _DUKUI_EXPLORE_SEED_.
+	it happens, with its seed and the recording that *replay* plays. One that
+	is still running when the time is up, long after the others of its test
+	ended, is a failure too. The first seed is chosen by chance, or is that
+	of _DUKUI_EXPLORE_SEED_.
 
 *test* *--accept* [_name_] [*--* _words_]
 	Runs the tests on this computer and takes the golden pictures that
@@ -130,7 +132,8 @@ app's name, version and SDK.
 	this computer, on a Dukovo as *run* starts it, with *--machine* on the
 	test machine, and with *--on* on a computer *machine add* kept or a test
 	machine of another name. A failed test that explores leaves such a file
-	in _target/dukovo/recordings/_.
+	in _target/dukovo/recordings/_, and _file_ may be a path from here or
+	from the app's folder.
 
 *words*
 	Says for each language of the app how many of the messages of

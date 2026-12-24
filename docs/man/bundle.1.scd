@@ -607,15 +607,15 @@ _.dev_ app has; a command that runs with your access has yours.
 	after *SIGTERM* and is then killed. *SIGUSR1* is the app's: the news
 	that it runs has in _process_ which process to send it to.
 
-Of your environment the app has what an installed one has, and four settings
-of a developer's, which no installed app is given. An app made with DukUI
-reads them:
+Of your environment an app in a sandbox has what an installed one has, and
+four settings of a developer's, which no sandbox of an installed app is
+given. An app made with DukUI reads them:
 
 *DUKUI_RECORD*=1
 	What enters the app is kept as a recording, which it leaves in its data
 	when it is asked to end by *SIGTERM*, as the next build of it asks.
 	With *next* in place of 1, the app plays what the last one left and
-	goes on from there. With either it reads its words and pictures again
+	goes on from there; with 1 it removes that. With either it reads its words and pictures again
 	at *SIGUSR1*, once it wrote *dukovo-hears: SIGUSR1* to its standard
 	error; before that, the signal ends it.
 

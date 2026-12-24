@@ -168,7 +168,8 @@ $ dukovo test --explore 10m
 
 After the other tests, each test that calls `explore` runs again and again
 with another seed, on every core, until the time is over. The tests share
-the time evenly, and one that fails is not run again. The last line says
+the time evenly, and one that fails is not run again. A run that does not
+end long after the others did is a failure too. The line `explored` says
 how many runs there were and with which seeds.
 
 ## Troubleshooting

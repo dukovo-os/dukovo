@@ -40,7 +40,7 @@ use crate::machine::{self, Machine, Wanted};
 use crate::pack::{self, For, Staged};
 use crate::packages::{self, Part};
 use crate::permissions::{self, Asked};
-use crate::played;
+use crate::played::{self, Played};
 use crate::say::{Held, Tone};
 use crate::times;
 use crate::work;
@@ -101,8 +101,17 @@ impl Where {
     /// computer that runs `system`.
     fn of(env: &Env, given: &Given, sdk: &str, system: &str) -> Result<Where> {
         let (here, on) = (given.has("here"), given.value("on"));
-        if here && on.is_some() {
-            return Err(Error::new("--here and --on name two places; give one of them"));
+        // Said by `dukovo replay`, which opens a window without it.
+        let machine = given.has("machine");
+        if let (true, Some(_)) = (here || machine, on) {
+            let other = if here { "here" } else { "machine" };
+            return Err(Error::new(format!(
+                "--{other} and --on name two places; give one of them"
+            )));
+        }
+        if machine && system == "radix" {
+            return Err(Error::new("there is no test machine on Dukovo")
+                .hint("Without --machine the app runs on this computer."));
         }
         let wanted = |name: Option<&str>| -> Result<Wanted> {
             Ok(Wanted {
@@ -251,11 +260,11 @@ impl<'a> Options<'a> {
     }
 
     /// What is asked of an app of the kind `kind` through its environment
-    /// (`dukui`'s `app::past`), as it runs for the `first` time or again.
-    fn asks(&self, kind: Kind, first: bool) -> Vec<String> {
+    /// (`dukui`'s `app::past`), which `goes_on` where another stood, or not.
+    fn asks(&self, kind: Kind, goes_on: bool) -> Vec<String> {
         let mut asks = Vec::new();
         if self.watched && kind == Kind::App {
-            asks.push(format!("DUKUI_RECORD={}", if first { "1" } else { "next" }));
+            asks.push(format!("DUKUI_RECORD={}", if goes_on { "next" } else { "1" }));
         }
         if let Some(begins) = self.begins {
             // As the app sees its own folder.
@@ -410,12 +419,15 @@ fn develop(
     options: &Options<'_>,
     making: File,
 ) -> Result<Option<u8>> {
-    let words = send(machine, app, options, true)?;
+    let asks = options.asks(app.kind, false);
+    let is_asked = !asks.is_empty();
+    let words = with(asks, send(machine, app, options, true)?);
     drop(making);
 
     let turn = Turn::take(&app.keep(), machine.name())?;
     let command = app.kind == Kind::Command;
-    let shown = Shown { machine: machine.name().to_string(), command, told: false };
+    let name = machine.name().to_string();
+    let shown = Shown { machine: name, command, told: false, asked: is_asked };
     let mut log = Log::new(env.say, shown, seen_before(env, app));
     let mut hear = |stream, bytes: &[u8]| log.hear(stream, bytes);
     let code = machine.run(&words, &mut hear, &mut machine::ctrl_c())?;
@@ -429,7 +441,9 @@ fn develop(
     if stopped {
         return Ok(None);
     }
-    if options.begins.is_some() {
+    let begins = options.begins.is_some();
+    if begins && matches!(outcome.played, Some(Played::Not { .. })) {
+        // For which it ended, and is not at fault.
         played::check(outcome.played.as_ref())?;
     }
     let ended = outcome.end.as_ref();
@@ -446,6 +460,9 @@ fn develop(
         say_bad_end(env, machine.name(), app, &outcome, code)?;
         return Ok(Some(exit_code(command, code)));
     }
+    if begins {
+        played::check(outcome.played.as_ref())?;
+    }
     Ok((code != 0).then(|| exit_code(command, code)))
 }
 
@@ -459,13 +476,7 @@ fn send(
 ) -> Result<Vec<String>> {
     let there = format!("{THERE}/{}", app.id);
     machine.send(&app.folder, &there)?;
-    let asks = options.asks(app.kind, first);
-    let mut words: Vec<String> = Vec::new();
-    if !asks.is_empty() {
-        words.push("env".into());
-        words.extend(asks);
-    }
-    words.extend(["bundle", "develop", &there, "--news"].map(String::from));
+    let mut words = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
     if options.fresh && first {
         words.push("--fresh".into());
     }
@@ -480,6 +491,14 @@ fn send(
         words.extend_from_slice(options.words);
     }
     Ok(words)
+}
+
+/// The words that run `words` with the settings `asks` in its environment.
+fn with(asks: Vec<String>, words: Vec<String>) -> Vec<String> {
+    if asks.is_empty() {
+        return words;
+    }
+    [vec!["env".to_string()], asks, words].concat()
 }
 
 /// What the runs before this one showed of the app's permissions, to go on

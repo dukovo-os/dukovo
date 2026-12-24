@@ -9,11 +9,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use app_build::project::ICON_AT;
 use app_build::{Context, Error, Result};
 use dkv::sums::{self, LIST};
 
 /// The folder of a bundle with the app's words.
 const WORDS: &str = "i18n";
+/// The folder with what AI clients read, not the app.
+const SKILLS: &str = "skills";
 /// The endings of the pictures DukUI reads.
 const PICTURES: [&str; 6] = ["svg", "png", "webp", "jpg", "jpeg", "gif"];
 
@@ -46,13 +49,15 @@ impl Files {
     }
 }
 
-/// Whether an app reads the file `name` of its bundle again. Its own icon
-/// beside the manifest is a picture that the desktop shows, not the app.
+/// Whether an app reads the file `name` of its bundle again. Its own icon is
+/// a picture too, which the desktop shows and learns of when the app starts.
 fn is_read_again(name: &str) -> bool {
-    let Some((folder, file)) = name.split_once('/') else { return false };
-    let ending = Path::new(file).extension().and_then(|ending| ending.to_str());
-    let is_picture = |ending: &str| PICTURES.iter().any(|known| ending.eq_ignore_ascii_case(known));
-    folder == WORDS || ending.is_some_and(is_picture)
+    let (Some((folder, _)), Some((path, ending))) = (name.split_once('/'), name.rsplit_once('.'))
+    else {
+        return false;
+    };
+    let is_picture = PICTURES.iter().any(|known| ending.eq_ignore_ascii_case(known));
+    folder == WORDS || (is_picture && folder != SKILLS && path != ICON_AT)
 }
 
 #[cfg(test)]
@@ -62,9 +67,9 @@ mod tests {
     const APP: [(&str, u8); 5] = [
         ("bin/notes", 1),
         ("i18n/de/main.ftl", 2),
-        ("icon.svg", 3),
-        ("manifest.json", 4),
-        ("pictures/empty.png", 5),
+        ("manifest.json", 3),
+        ("pictures/empty.png", 4),
+        ("resources/app.svg", 5),
     ];
 
     fn files(files: &[(&str, u8)]) -> Files {
@@ -91,7 +96,15 @@ mod tests {
     #[test]
     fn any_other_file_needs_one() {
         let app = files(&APP);
-        for name in ["bin/notes", "manifest.json", "icon.svg", "commands/main.toml", "data/a.txt"] {
+        for name in [
+            "bin/notes",
+            "manifest.json",
+            "logo.png",
+            "resources/app.svg",
+            "commands/main.toml",
+            "skills/notes/how.png",
+            "data/a.txt",
+        ] {
             assert!(!app.need_no_start(&with(name)), "{name}");
             assert!(!with(name).need_no_start(&app), "{name} as it was, or gone");
         }

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::say::{Say, Tone, printable};
 
-/// The start of the line in which an app says it. JSON follows.
+/// The start of a line in which an app says it. JSON follows.
 const SAYS: &str = "dukovo-played: ";
 /// The longest reason that is shown.
 const WHY_MOST: usize = 400;
@@ -103,6 +103,14 @@ impl Played {
     }
 }
 
+/// Why the next version cannot go on where the app stands that wrote `line`
+/// as it ended, if it says that.
+#[must_use]
+pub fn unkept(line: &str) -> Option<String> {
+    let said: Value = serde_json::from_str(line.strip_prefix(SAYS)?).ok()?;
+    Some(printable(said.get("unkept")?.as_str()?, WHY_MOST))
+}
+
 /// Checks that an app which was to begin with a recording, and has ended,
 /// did so.
 ///
@@ -140,6 +148,9 @@ mod tests {
         for other in ["played: {}", "dukovo-played: soon", " dukovo-played: {\"error\":\"x\"}"] {
             assert_eq!(Played::read(other), None);
         }
+        let ends = r#"dukovo-played: {"unkept":"the disk is full"}"#;
+        assert_eq!((Played::read(ends), unkept(ends).as_deref()), (None, Some("the disk is full")));
+        assert_eq!(unkept(r#"dukovo-played: {"error":"x"}"#), None);
     }
 
     #[test]

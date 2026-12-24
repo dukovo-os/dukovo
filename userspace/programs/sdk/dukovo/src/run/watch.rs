@@ -32,7 +32,7 @@ use super::log::Log;
 use super::reread::Files;
 use super::{
     App, Options, STARTED_BY_ANOTHER, Seen, Shown, Turn, Where, advise, app_of, making,
-    not_started, say_bad_end, seen_before, send,
+    not_started, say_bad_end, seen_before, send, with,
 };
 use crate::machine::{self, Machine, Stream};
 use crate::pack::Again;
@@ -252,6 +252,14 @@ struct Follower<'a> {
     seen: Option<Seen>,
     /// Whether one of them said how it ended.
     ended: bool,
+    /// Whether the next version goes on where the last one stood: that one
+    /// left its recording, as it was ended for the next.
+    goes_on: bool,
+    /// Why it cannot, if the last one said that.
+    unkept: Option<String>,
+    /// Whether a run said that its window is there. Of an app that never
+    /// does, that it started is what can be told.
+    shows: bool,
     /// Whether the last build failed.
     wrong: bool,
     /// The warnings of the last build, which are not said again.
@@ -290,6 +298,9 @@ impl<'a> Follower<'a> {
             run: None,
             seen: None,
             ended: false,
+            goes_on: false,
+            unkept: None,
+            shows: false,
             wrong: false,
             warned: Vec::new(),
             over: false,
@@ -543,10 +554,13 @@ impl<'a> Follower<'a> {
         let program = app.program.as_deref().unwrap_or(Path::new(""));
         seen.again(program, app.asked.as_deref().unwrap_or_default());
         let command = app.kind == Kind::Command;
-        let shown = Shown { machine: machine.name().to_string(), command, told: true };
+        let asks = self.options.asks(app.kind, self.goes_on);
+        let (name, asked) = (machine.name().to_string(), !asks.is_empty());
+        let words = with(asks, words.clone());
+        let shown = Shown { machine: name, command, told: true, asked };
         let log = Log::new(self.env.say, shown, seen);
         let (stop, mut stops) = tokio::sync::mpsc::channel(2);
-        let (machine, words, events) = (Arc::clone(machine), words.clone(), self.events.clone());
+        let (machine, words, events) = (Arc::clone(machine), words, self.events.clone());
         std::thread::Builder::new()
             .name("run".into())
             .spawn(move || {
@@ -570,6 +584,11 @@ impl<'a> Follower<'a> {
         let outcome = run.log.finish();
         self.ended |= outcome.end.is_some();
         self.seen = Some(outcome.seen.clone());
+        // One that was ended before it heard has left what it was to begin
+        // with. One that ended by itself is not gone back to, as its
+        // recording may be what ends it.
+        self.goes_on = run.stopped && (outcome.heard || self.goes_on);
+        self.unkept.clone_from(&outcome.unkept);
         let code = code?;
         let Some(machine) = self.machine.as_ref().filter(|_| !self.over) else { return Ok(()) };
         let (say, app) = (self.env.say, &*run.app);
@@ -616,7 +635,8 @@ impl<'a> Follower<'a> {
         else {
             return;
         };
-        let has_window = app.kind == Kind::App;
+        self.shows |= run.log.has_shown();
+        let has_window = app.kind == Kind::App && self.shows;
         let is_there = if has_window { run.log.has_shown() } else { run.log.has_started() };
         let is_first = run.change.saved.is_none();
         // That it runs is said of the first without waiting for its window.
@@ -637,7 +657,11 @@ impl<'a> Follower<'a> {
             return;
         }
         let word = if has_window { "shown" } else { "started" };
-        let (change, played) = (run.change.clone(), run.log.played().cloned());
+        let change = run.change.clone();
+        let played = run.log.played().cloned().map(|played| match (played, self.unkept.take()) {
+            (Played::Not { .. }, Some(error)) => Played::Not { error },
+            (played, _) => played,
+        });
         self.say_there(&change, word, played.as_ref());
     }
 

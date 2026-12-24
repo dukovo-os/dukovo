@@ -9,7 +9,9 @@
 //!   its data folder ([`LEFT`]).
 //! - `DUKUI_RECORD=next`: the same, and the app is that next version: it
 //!   plays what the last one left and goes on from there. Without the word it
-//!   is not played, since the data may be another's by now.
+//!   is not played, since the data may be another's by now. What was left goes
+//!   once the app hears that it is to end, and can leave its own: one that is
+//!   ended before leaves it for the version after.
 //! - `DUKUI_REPLAY=FILE`: the app begins with what `FILE` recorded, up to
 //!   the command of the number `DUKUI_REPLAY_TO`, if that is set.
 //!
@@ -39,7 +41,8 @@ const LEFT: &str = "recording.jsonl";
 
 /// The start of the line that says how far a recording was played. JSON
 /// follows: `steps`, `of`, and where there are any `why` and `differs`; or
-/// `error`, when nothing was played.
+/// `error`, when nothing was played. As the app ends, `unkept` says why its
+/// next version will find nothing to play.
 const SAYS: &str = "dukovo-played: ";
 
 /// What a developer asks of the app's past.
@@ -84,16 +87,17 @@ impl Asked {
             return Ok(Asked { plays: None, records, leaves: None });
         }
         let left = data.join(OWN).join(LEFT);
-        let recording = match is_next.then(|| Recording::of_app(id, &left)) {
-            Some(Err(why)) if left.exists() => {
-                eprintln!("{SAYS}{}", json!({ "error": why }));
-                None
-            }
-            read => read.and_then(Result::ok),
+        let recording = if !is_next {
+            let _ = fs::remove_file(&left);
+            None
+        } else if left.exists() {
+            let read = Recording::of_app(id, &left);
+            read.inspect_err(|why| eprintln!("{SAYS}{}", json!({ "error": why }))).ok()
+        } else {
+            let why = "the last version left nothing to go on with";
+            eprintln!("{SAYS}{}", json!({ "error": why }));
+            None
         };
-        // It is of this start alone: an app that it ends would find it at
-        // each start from then on.
-        let _ = fs::remove_file(&left);
         Ok(Asked {
             plays: recording.map(|recording| (recording, None)),
             records,
@@ -140,12 +144,21 @@ impl Asked {
         self.leaves.is_some()
     }
 
+    /// Removes what the last version left, once the app can leave its own.
+    pub(super) fn is_past(&self) {
+        if let Some(left) = &self.leaves {
+            let _ = fs::remove_file(left);
+        }
+    }
+
     /// Leaves the recording of the app of `host` for its next version.
     pub(super) fn leave<P: Platform>(&self, host: &mut AppHost<P>) {
         let (Some(left), Some(recording)) = (&self.leaves, host.recording()) else { return };
         let folder = left.parent().map_or(Ok(()), fs::create_dir_all);
         if let Err(error) = folder.and_then(|()| recording.save(left)) {
-            eprintln!("{SAYS}{}", json!({ "error": error.to_string() }));
+            eprintln!("{SAYS}{}", json!({ "unkept": error.to_string() }));
+            // A part of it is no recording.
+            let _ = fs::remove_file(left);
         }
     }
 }
@@ -228,18 +241,21 @@ mod tests {
     }
 
     #[test]
-    fn what_the_last_version_left_is_played_once() {
+    fn what_the_last_version_left_is_played_until_the_app_can_leave_its_own() {
         let data = Data::new("left");
         let next = [("DUKUI_RECORD", "next")];
         assert!(data.asks(&next).unwrap().plays.is_none(), "nothing was left");
         recording(ID).save(data.left()).unwrap();
+        let ended_too_soon = data.asks(&next).unwrap();
+        assert!(ended_too_soon.plays.is_some());
         let asked = data.asks(&next).unwrap();
         assert!(asked.plays.is_some() && asked.records && asked.leaves());
+        asked.is_past();
         assert!(data.asks(&next).unwrap().plays.is_none());
         // One that does not read does not stand in the way of the app.
         fs::write(data.left(), "{}").unwrap();
-        assert!(data.asks(&next).unwrap().plays.is_none());
-        assert!(!data.left().exists());
+        let asked = data.asks(&next).unwrap();
+        assert!(asked.plays.is_none() && asked.leaves());
     }
 
     #[test]
