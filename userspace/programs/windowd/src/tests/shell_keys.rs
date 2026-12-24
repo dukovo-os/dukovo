@@ -6,8 +6,9 @@
 //! is not there or hangs.
 
 use input::abi::{
-    KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_ESC, KEY_F4, KEY_GRAVE, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T, KEY_TAB, KEY_W, KEY_X,
+    KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_ESC, KEY_F4, KEY_GRAVE, KEY_LEFT,
+    KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T, KEY_TAB, KEY_W,
+    KEY_X,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::ShellTold as Told;
@@ -62,7 +63,7 @@ fn each_key_of_the_desktop_s_goes_to_desktopd_and_to_no_program() {
     let desktopd = Desktopd::on(&mut world);
     told(&mut world, &program);
     tap_super(&mut world);
-    for key in [KEY_S, KEY_X, KEY_1, KEY_9, KEY_T, KEY_B, KEY_N] {
+    for key in [KEY_S, KEY_X, KEY_1, KEY_9, KEY_T, KEY_B, KEY_N, KEY_E] {
         chord(&mut world, SUPER, key);
     }
     chord(&mut world, SUPER_SHIFT, KEY_1 + 1);

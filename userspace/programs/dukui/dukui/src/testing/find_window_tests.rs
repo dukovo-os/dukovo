@@ -3,6 +3,7 @@
 
 //! An app that says which program is in the way and shows it.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::TestApp;
@@ -21,7 +22,8 @@ const DAEMON: u64 = 7;
 /// What is said of a drive that cannot be taken out.
 #[derive(Default)]
 struct InUse {
-    has: Vec<(u64, bool)>,
+    /// By the process, since answers come in any order.
+    has: BTreeMap<u64, bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +82,9 @@ impl Component for InUse {
                     cx.find_window_of(process, move |has| InUseCommand::Found(process, has));
                 }
             }
-            InUseCommand::Found(process, has) => self.has.push((process, has)),
+            InUseCommand::Found(process, has) => {
+                self.has.insert(process, has);
+            }
             InUseCommand::Show(process) => cx.show_window_of(process),
             InUseCommand::Late => cx.show_window_of(SHELL),
         }
@@ -92,12 +96,11 @@ fn an_app_is_told_which_process_has_a_window_and_shows_the_person_that() {
     let mut app = TestApp::showing(InUse::default());
     app.click(Role::Button, "Ask");
     app.settle();
-    app.expect(Role::Label, &format!("Has [({SHELL}, false), ({DAEMON}, false)]"));
+    app.expect(Role::Label, &format!("Has {{{DAEMON}: false, {SHELL}: false}}"));
     app.give_windows_to([SHELL]);
     app.click(Role::Button, "Ask");
     app.settle();
-    let has = [(SHELL, false), (DAEMON, false), (SHELL, true), (DAEMON, false)];
-    app.expect(Role::Label, &format!("Has {has:?}"));
+    app.expect(Role::Label, &format!("Has {{{DAEMON}: false, {SHELL}: true}}"));
     app.click(Role::Button, "Show the daemon");
     app.click(Role::Button, "Show the shell");
     assert_eq!(app.windows_shown(), [SHELL]);
