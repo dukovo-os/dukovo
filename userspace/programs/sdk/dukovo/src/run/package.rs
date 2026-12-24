@@ -62,7 +62,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
     packages::need(env, &sdk, &place.parts(Kind::Files))?;
     let machine = place.open(env, &sdk)?;
     let app = App {
-        folder: &package.folder,
+        folder: package.folder,
         id: package.id,
         name: package.name,
         version: package.version,

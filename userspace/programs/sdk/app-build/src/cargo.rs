@@ -109,7 +109,10 @@ impl Profile {
         }
     }
 
-    /// The profile's settings, which stand before the project's own.
+    /// The profile's settings, which stand before the project's own. The
+    /// lines of the crates an app uses are left out: they are most of a
+    /// program, which is linked, signed and sent at each change, and what is
+    /// told of a run is where in the app's own code it was.
     fn settings(self) -> &'static [&'static str] {
         match self {
             Profile::Run => &[
@@ -123,6 +126,7 @@ impl Profile {
                 "codegen-units=256",
                 "incremental=true",
                 "package.\"*\".opt-level=3",
+                "package.\"*\".debug=false",
                 "package.\"*\".debug-assertions=false",
             ],
             // The app's own code is not made faster, which would take
@@ -133,6 +137,7 @@ impl Profile {
                 "debug=\"line-tables-only\"",
                 "incremental=true",
                 "package.\"*\".opt-level=3",
+                "package.\"*\".debug=false",
                 "build-override.opt-level=3",
             ],
             Profile::Release => &[],

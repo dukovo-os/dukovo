@@ -12,13 +12,15 @@
 //! When a run stops short, the last line it wrote says which step it was:
 //! `built`, `started` (the machine), `running` (the app). What `bundle
 //! develop` says on its standard error comes through as it is, and a bad
-//! end leaves a report in `target/dukovo/`.
+//! end leaves a report in `target/dukovo/`. With `--watch` all of it happens
+//! again at each change of the code ([`watch`]).
 
 mod advice;
 mod frames;
 mod log;
 mod package;
 mod report;
+mod watch;
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -41,6 +43,7 @@ use crate::say::{self, Tone};
 use crate::times;
 use crate::work;
 
+use self::advice::Seen;
 use self::log::{Log, Outcome, Shown};
 
 /// The folder of apps below the person's home on the machine. An app keeps
@@ -48,6 +51,8 @@ use self::log::{Log, Outcome, Shown};
 const THERE: &str = ".cache/dukovo";
 /// The files one run can hand to the app: more is a mistake in a script.
 const OPEN_MOST: usize = 32;
+/// What ended a run that a later one took the place of.
+const STARTED_BY_ANOTHER: &str = "another `dukovo run` of this app started it again";
 /// The options that only a test machine can do.
 const TEST_MACHINE_ONLY: [&str; 5] = ["release-id", "headless", "name", "memory", "cpus"];
 
@@ -61,6 +66,7 @@ pub const RUN: Command = Command {
            writes. What follows -- is given to the app. Ctrl+C stops it. With FILE.dkv,\n\
            runs that package instead, signed with your key.",
     flags: &[
+        flag("watch", None, "follow the code: build, send and start it again at each change"),
         flag("on", Some("MACHINE"), "a computer `machine add` kept, or another test machine"),
         flag("here", None, "run it on this computer, which is a Dukovo"),
         flag("fresh", None, "empty the app's data first"),
@@ -174,16 +180,16 @@ impl Where {
 
 /// An app that is ready to be run from its bundle folder.
 #[derive(Debug)]
-struct App<'a> {
+struct App {
     /// The bundle's folder, which is signed.
-    folder: &'a Path,
+    folder: PathBuf,
     id: String,
     name: String,
     version: String,
     sdk: String,
     kind: Kind,
     /// The program that was built here, with the lines of its code.
-    program: Option<&'a Path>,
+    program: Option<PathBuf>,
     /// Cargo's target folder of the app, or one that stands for it: advice
     /// and reports are kept in its `dukovo` folder.
     target: PathBuf,
@@ -192,7 +198,7 @@ struct App<'a> {
     asked: Option<Vec<Asked>>,
 }
 
-impl App<'_> {
+impl App {
     /// The folder of what `dukovo` keeps about the app.
     fn keep(&self) -> PathBuf {
         self.target.join("dukovo")
@@ -239,6 +245,9 @@ fn run(env: &Env, given: &Given) -> Result<()> {
 fn drive(env: &Env, given: &Given) -> Result<Option<u8>> {
     match given.operands.as_slice() {
         [] => project(env, given),
+        [_] if given.has("watch") => {
+            Err(Error::new("--watch follows the code of a project, and is given no file"))
+        }
         [file] if Path::new(file).extension().is_some_and(|e| e == dkv::EXTENSION) => {
             package::run(env, given, &env.here.join(file))
         }
@@ -261,15 +270,18 @@ fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
     // started.
     pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
     let options = Options::of(env, given)?;
-    let making = making(env, &bundle.id)?;
     // Both are needed before the two threads start, which then ask nothing
     // and make nothing twice.
     let key = key::get(env)?;
     packages::need(env, &bundle.sdk, &place.parts(bundle.kind))?;
+    if given.has("watch") {
+        return watch::run(env, &place, &folder, &bundle, &options, &key);
+    }
+    let making = making(env, &bundle.id)?;
     let (machine, staged) = build_and_open(env, &place, &bundle.sdk)?;
     pack::sign(&staged.folder, key.secret(), times::now())?;
     let asked = permissions::asked(&permissions::read_bundle(&folder)?);
-    let app = app_of(&staged, &bundle, asked)?;
+    let app = app_of(staged, &bundle, asked)?;
     develop(env, machine.as_ref(), &app, &options, making)
 }
 
@@ -295,16 +307,16 @@ fn making(env: &Env, id: &str) -> Result<File> {
 }
 
 /// The app `staged` is, with what it asks for.
-fn app_of<'a>(staged: &'a Staged, bundle: &Bundle, asked: Vec<Asked>) -> Result<App<'a>> {
+fn app_of(staged: Staged, bundle: &Bundle, asked: Vec<Asked>) -> Result<App> {
     let target = staged.builds.parent().unwrap_or(&staged.builds).to_path_buf();
     Ok(App {
-        folder: &staged.folder,
+        folder: staged.folder,
         id: bundle.id.clone(),
         name: bundle.name.clone(),
         version: staged.project.version()?.to_string(),
         sdk: bundle.sdk.clone(),
         kind: bundle.kind,
-        program: staged.program.as_deref(),
+        program: staged.program,
         target,
         asked: Some(asked),
     })
@@ -343,44 +355,26 @@ fn build_and_open(env: &Env, place: &Where, sdk: &str) -> Result<(Box<dyn Machin
 fn develop(
     env: &Env,
     machine: &dyn Machine,
-    app: &App<'_>,
+    app: &App,
     options: &Options<'_>,
     making: File,
 ) -> Result<Option<u8>> {
-    let there = format!("{THERE}/{}", app.id);
-    machine.send(app.folder, &there)?;
-    let mut words: Vec<String> = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
-    if options.fresh {
-        words.push("--fresh".into());
-    }
-    for file in send_files(machine, app, &there, &options.open)? {
-        words.extend(["--open".into(), file]);
-    }
+    let words = send(machine, app, options, true)?;
     drop(making);
-    if options.release_id {
-        words.push("--release-id".into());
-    }
-    if !options.words.is_empty() {
-        words.push("--".into());
-        words.extend_from_slice(options.words);
-    }
 
     let turn = Turn::take(&app.keep(), machine.name())?;
-    let before = Advice::read(Path::new("."), Some(&app.target)).unwrap_or_else(|why| {
-        env.say.news(Tone::Notice, "advice", &why.message, &[]);
-        None
-    });
     let command = app.kind == Kind::Command;
-    let shown = Shown { machine: machine.name(), command, program: app.program };
-    let mut log = Log::new(env.say, shown, before.unwrap_or_default());
-    let code = machine.run(&words, &mut |stream, bytes| log.hear(stream, bytes))?;
+    let shown = Shown { machine: machine.name().to_string(), command, told: false };
+    let mut log = Log::new(env.say, shown, seen_before(env, app));
+    let mut hear = |stream, bytes: &[u8]| log.hear(stream, bytes);
+    let code = machine.run(&words, &mut hear, &mut machine::ctrl_c())?;
     let outcome = log.finish();
 
     let stopped = machine.interrupted();
     if !outcome.started && !stopped && code != 0 {
-        return Err(Error::new(format!("the app did not start on {}", machine.name())));
+        return Err(not_started(machine.name()));
     }
-    advise(env, app, &outcome)?;
+    advise(env, app, outcome.end.is_some(), &outcome.seen.end())?;
     if stopped {
         return Ok(None);
     }
@@ -390,12 +384,7 @@ fn develop(
     // A run that was replaced ends by a signal, which says nothing is wrong
     // with the app.
     if why.is_none() && turn.was_taken() {
-        env.say.news(
-            Tone::Notice,
-            "ended",
-            "another `dukovo run` of this app started it again",
-            &[],
-        );
+        env.say.news(Tone::Notice, "ended", STARTED_BY_ANOTHER, &[]);
         return Ok(None);
     }
     // A command says by its code what it found, which is no bad end.
@@ -404,6 +393,49 @@ fn develop(
         return Ok(Some(exit_code(command, code)));
     }
     Ok((code != 0).then(|| exit_code(command, code)))
+}
+
+/// Sends the app and the files to open to `machine`, and gives the words
+/// that run it there: for the first time, or again.
+fn send(
+    machine: &dyn Machine,
+    app: &App,
+    options: &Options<'_>,
+    first: bool,
+) -> Result<Vec<String>> {
+    let there = format!("{THERE}/{}", app.id);
+    machine.send(&app.folder, &there)?;
+    let mut words: Vec<String> = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
+    if options.fresh && first {
+        words.push("--fresh".into());
+    }
+    for file in send_files(machine, app, &there, &options.open)? {
+        words.extend(["--open".into(), file]);
+    }
+    if options.release_id {
+        words.push("--release-id".into());
+    }
+    if !options.words.is_empty() {
+        words.push("--".into());
+        words.extend_from_slice(options.words);
+    }
+    Ok(words)
+}
+
+/// What the runs before this one showed of the app's permissions, to go on
+/// with.
+fn seen_before(env: &Env, app: &App) -> Seen {
+    let before = Advice::read(Path::new("."), Some(&app.target)).unwrap_or_else(|why| {
+        env.say.news(Tone::Notice, "advice", &why.message, &[]);
+        None
+    });
+    Seen::new(app.program.as_deref().unwrap_or(Path::new("")), before.unwrap_or_default())
+}
+
+/// Why nothing runs though `bundle develop` was asked to: it said that
+/// itself.
+fn not_started(machine: &str) -> Error {
+    Error::new(format!("the app did not start on {machine}"))
 }
 
 /// The exit code of `run` after the app ended badly or with `code`: that of
@@ -419,7 +451,7 @@ fn exit_code(command: bool, code: i32) -> u8 {
 /// gives their paths there.
 fn send_files(
     machine: &dyn Machine,
-    app: &App<'_>,
+    app: &App,
     there: &str,
     files: &[PathBuf],
 ) -> Result<Vec<String>> {
@@ -473,12 +505,12 @@ impl Turn {
     }
 }
 
-/// Keeps what the run showed of the app's permissions, and says it.
-fn advise(env: &Env, app: &App<'_>, outcome: &Outcome) -> Result<()> {
+/// Keeps what the runs of the app showed of its permissions, the last with
+/// them, and says it. `ended` is whether that one said how it ended.
+fn advise(env: &Env, app: &App, ended: bool, advice: &Advice) -> Result<()> {
     let Some(asked) = &app.asked else { return Ok(()) };
-    let advice = &outcome.advice;
     // A run that neither ended nor was refused anything shows nothing.
-    if outcome.end.is_none() && advice.refusals.is_empty() {
+    if !ended && advice.refusals.is_empty() {
         return Ok(());
     }
     let path = crate::advice::file(&app.target);
@@ -489,16 +521,10 @@ fn advise(env: &Env, app: &App<'_>, outcome: &Outcome) -> Result<()> {
 }
 
 /// Says that the app ended badly and where, and keeps the report.
-fn say_bad_end(
-    env: &Env,
-    machine: &str,
-    app: &App<'_>,
-    outcome: &Outcome,
-    code: i32,
-) -> Result<()> {
+fn say_bad_end(env: &Env, machine: &str, app: &App, outcome: &Outcome, code: i32) -> Result<()> {
     let end = outcome.end.as_ref();
     let why = end.and_then(|end| end.why.as_deref());
-    let places: Vec<String> = match (app.program, end) {
+    let places: Vec<String> = match (&app.program, end) {
         (Some(program), Some(end)) => frames::own(program, &end.frames)
             .into_iter()
             .map(|place| format!("{}:{}", place.file, place.line))

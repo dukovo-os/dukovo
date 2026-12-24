@@ -9,22 +9,22 @@ use super::*;
 use crate::cli;
 use crate::commands::COMMANDS;
 use crate::home::Home;
-use crate::machine::Stream;
 use crate::machine::testing::{Folder, Script, Server, client_of};
+use crate::machine::{Stop, Stream};
 use crate::say::{Form, Say, hold};
 
 const THERE_OF_APP: &str = ".cache/dukovo/org.example.counter";
 
 /// A developer's computer with a signed bundle folder and Cargo's target
 /// folder, and the server of the machine beside it.
-struct Bench {
-    folder: Folder,
-    env: Env,
+pub(super) struct Bench {
+    pub(super) folder: Folder,
+    pub(super) env: Env,
     server: Server,
 }
 
 impl Bench {
-    fn new(name: &str) -> Bench {
+    pub(super) fn new(name: &str) -> Bench {
         let folder = Folder::new(name);
         let env = Env {
             say: Say::uncolored(Form::Lines),
@@ -43,9 +43,9 @@ impl Bench {
         Bench { folder, env, server }
     }
 
-    fn app<'a>(&self, bundle: &'a Path, kind: Kind) -> App<'a> {
+    pub(super) fn app(&self, kind: Kind) -> App {
         App {
-            folder: bundle,
+            folder: self.folder.path().join("bundle"),
             id: "org.example.counter".into(),
             name: "Counter".into(),
             version: "0.1.0".into(),
@@ -67,23 +67,22 @@ impl Bench {
         script: Script,
     ) -> (Result<Option<u8>>, Vec<String>) {
         self.server.script(command, script);
-        let bundle = self.folder.path().join("bundle");
         let machine = machine::stand_in(client_of(&self.server, &self.folder), "alex@desk");
         hold(|| {
-            let app = self.app(&bundle, kind);
+            let app = self.app(kind);
             develop(&self.env, machine.as_ref(), &app, options, self.making())
         })
     }
 
-    fn making(&self) -> File {
+    pub(super) fn making(&self) -> File {
         making(&self.env, "org.example.counter").unwrap()
     }
 
-    fn kept(&self, name: &str) -> PathBuf {
+    pub(super) fn kept(&self, name: &str) -> PathBuf {
         self.folder.path().join("target/dukovo").join(name)
     }
 
-    fn reports(&self) -> Vec<String> {
+    pub(super) fn reports(&self) -> Vec<String> {
         let entries = std::fs::read_dir(self.kept("")).unwrap();
         let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
         names.filter(|name| name.starts_with("report-")).collect()
@@ -99,7 +98,7 @@ fn script(news: &[News], code: u32) -> Script {
     Script { out: out.into_bytes(), err: Vec::new(), code: Some(code) }
 }
 
-fn started() -> News {
+pub(super) fn started() -> News {
     News::Started {
         id: "org.example.counter.dev".into(),
         name: "Counter".into(),
@@ -107,7 +106,7 @@ fn started() -> News {
     }
 }
 
-fn ended(code: i32, why: Option<&str>) -> News {
+pub(super) fn ended(code: i32, why: Option<&str>) -> News {
     News::Ended {
         code,
         why: why.map(String::from),
@@ -117,7 +116,7 @@ fn ended(code: i32, why: Option<&str>) -> News {
     }
 }
 
-fn without_times(said: &[String]) -> Vec<&str> {
+pub(super) fn without_times(said: &[String]) -> Vec<&str> {
     let time = |line: &str| line.len() > 10 && line.as_bytes()[2] == b':';
     said.iter().map(|line| if time(line) { &line[10..] } else { line.as_str() }).collect()
 }
@@ -305,7 +304,7 @@ impl Machine for Scripted {
         Ok(0)
     }
 
-    fn run(&self, _: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+    fn run(&self, _: &[String], hear: &mut dyn FnMut(Stream, &[u8]), _: &mut Stop) -> Result<i32> {
         for news in &self.news {
             hear(Stream::Out, format!("{}\n", news.line()).as_bytes());
         }
@@ -333,8 +332,7 @@ fn ctrl_c_is_no_bad_end() {
         interrupted: true,
         meanwhile: Mutex::new(None),
     };
-    let bundle = bench.folder.path().join("bundle");
-    let app = bench.app(&bundle, Kind::App);
+    let app = bench.app(Kind::App);
     let (code, _) =
         hold(|| develop(&bench.env, &machine, &app, &Options::default(), bench.making()));
     assert_eq!(code.unwrap(), None);
@@ -353,8 +351,7 @@ fn a_run_whose_place_a_later_one_took_says_so_and_exits_with_0() {
             std::fs::write(turn, "another run").unwrap();
         }))),
     };
-    let bundle = bench.folder.path().join("bundle");
-    let app = bench.app(&bundle, Kind::App);
+    let app = bench.app(Kind::App);
     let (code, said) =
         hold(|| develop(&bench.env, &machine, &app, &Options::default(), bench.making()));
     assert_eq!(code.unwrap(), None);
@@ -419,6 +416,8 @@ fn files_have_nothing_to_run_and_a_word_that_is_no_package_is_named() {
     let bench = Bench::new("run-words");
     let why = drive(&bench.env, &given("run notes")).unwrap_err();
     assert_eq!(why.message, "`notes` is not a .dkv file");
+    let why = drive(&bench.env, &given("run --watch a.dkv")).unwrap_err();
+    assert!(why.message.starts_with("--watch follows the code"), "{why}");
     let why = drive(&bench.env, &given("run a.dkv b.dkv")).unwrap_err();
     assert_eq!(why.message, "`b.dkv` is one word too many");
     std::fs::write(

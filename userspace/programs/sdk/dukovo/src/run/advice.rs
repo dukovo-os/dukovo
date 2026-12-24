@@ -9,6 +9,7 @@
 //! app used. What it says crosses the network and is in part the app's own
 //! words, so it is cut to a length and shown without control characters.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use dkv::develop::{News, Refused};
@@ -24,8 +25,9 @@ const REFUSALS_MOST: usize = 64;
 /// The most permissions a run is told it used: there are fewer.
 const USED_MOST: usize = 128;
 
-/// What one run has shown so far.
-#[derive(Debug)]
+/// What one run has shown so far. An app that is started again and again
+/// while its code changes is one run, whose news [`Self::again`] parts.
+#[derive(Clone, Debug)]
 pub struct Seen {
     /// The program, whose lines the refusals are at.
     program: PathBuf,
@@ -33,12 +35,12 @@ pub struct Seen {
     before: Advice,
     /// What this run was refused, in the order it was said.
     refusals: Vec<Refusal>,
-    /// For each refusal in the news its place in `refusals`, as their
-    /// counts come in the order they were said; none for one that is no
-    /// finding.
+    /// For each refusal in the news since the app started its place in
+    /// `refusals`, as their counts come in the order they were said; none
+    /// for one that is no finding.
     said: Vec<Option<usize>>,
-    /// What this run used, once it has ended.
-    used: Option<Vec<String>>,
+    /// What this run used, once the app has ended.
+    used: Option<BTreeSet<String>>,
 }
 
 impl Seen {
@@ -54,6 +56,12 @@ impl Seen {
         }
     }
 
+    /// The app starts again, now as `program`.
+    pub fn again(&mut self, program: &Path) {
+        self.program = program.to_path_buf();
+        self.said.clear();
+    }
+
     /// Takes in a line of news. Gives what it says the app was refused, if
     /// that is a finding and the first word of it.
     pub fn hear(&mut self, news: &News) -> Option<&Refusal> {
@@ -62,11 +70,16 @@ impl Seen {
             News::Ended { refused, used, .. } => {
                 for (at, &count) in self.said.iter().zip(refused) {
                     if let Some(at) = at {
-                        self.refusals[*at].count = count.max(1);
+                        let known = &mut self.refusals[*at].count;
+                        *known = count.max(*known);
                     }
                 }
-                let used = used.iter().take(USED_MOST);
-                self.used = Some(used.map(|name| printable(name, WORDS_MOST)).collect());
+                let all = self.used.get_or_insert_default();
+                for name in used {
+                    if all.len() < USED_MOST {
+                        all.insert(printable(name, WORDS_MOST));
+                    }
+                }
                 None
             }
             _ => None,
@@ -84,13 +97,28 @@ impl Seen {
             self.said.push(None);
             return None;
         };
-        self.said.push(Some(self.refusals.len()));
-        self.refusals.push(Refusal {
+        let refusal = Refusal {
             permission: printable(permission, WORDS_MOST),
             words: printable(&refused.what, WORDS_MOST),
             count: 1,
             place: frames::own(&self.program, &refused.frames).into_iter().next(),
-        });
+        };
+        let is = |known: &Refusal| {
+            known.permission == refusal.permission && known.words == refusal.words
+        };
+        // Said when it happened before the app was started again. The code
+        // may be on another line by now.
+        if let Some(at) = self.refusals.iter().position(is) {
+            self.said.push(Some(at));
+            self.refusals[at].place = refusal.place;
+            return None;
+        }
+        if self.refusals.len() == REFUSALS_MOST {
+            self.said.push(None);
+            return None;
+        }
+        self.said.push(Some(self.refusals.len()));
+        self.refusals.push(refusal);
         self.refusals.last()
     }
 
@@ -98,11 +126,12 @@ impl Seen {
     /// [`RUNS_KEPT`] of them. A run that did not say what it used, as one
     /// whose machine went away, is not one of them.
     #[must_use]
-    pub fn end(self) -> Advice {
-        let mut runs = self.before.runs;
-        runs.extend(self.used.map(|used| Run { used }));
+    pub fn end(&self) -> Advice {
+        let mut runs = self.before.runs.clone();
+        let used = self.used.as_ref().map(|used| used.iter().cloned().collect());
+        runs.extend(used.map(|used| Run { used }));
         runs.drain(..runs.len().saturating_sub(RUNS_KEPT));
-        Advice { refusals: self.refusals, runs }
+        Advice { refusals: self.refusals.clone(), runs }
     }
 }
 
@@ -164,6 +193,26 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_starts_again_while_its_code_changes_is_one_run() {
+        let mut seen = seen(Advice::default());
+        let connect = refused(Some("network.outbound"), "connect to a", false);
+        assert!(seen.hear(&connect).is_some());
+        seen.hear(&ended(&[4], &["display", "audio"]));
+        seen.again(Path::new("next"));
+        assert_eq!(seen.hear(&connect), None, "it was said before");
+        assert!(seen.hear(&refused(Some("notifications"), "shown", false)).is_some());
+        seen.hear(&ended(&[2, 3], &["camera", "display"]));
+        seen.again(Path::new("last"));
+        // This one never said how it ended.
+        assert_eq!(seen.hear(&connect), None);
+        let advice = seen.end();
+        let counts: Vec<u32> = advice.refusals.iter().map(|refusal| refusal.count).collect();
+        assert_eq!(counts, [4, 3]);
+        assert_eq!(advice.runs.len(), 1);
+        assert_eq!(advice.runs[0].used, ["audio", "camera", "display"]);
+    }
+
+    #[test]
     fn a_run_that_did_not_say_what_it_used_is_no_run_without_use() {
         let before = Advice { refusals: Vec::new(), runs: vec![Run::default()] };
         let mut seen = seen(before.clone());
@@ -178,7 +227,8 @@ mod tests {
             let what = format!("{n}\u{1b}[2J{}", "a".repeat(WORDS_MOST));
             seen.hear(&refused(Some("network.outbound"), &what, false));
         }
-        let names = vec!["a\u{7}"; 2 * USED_MOST];
+        let names: Vec<String> = (0..2 * USED_MOST).map(|n| format!("{n:03}\u{7}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         // More counts than refusals, and fewer.
         seen.hear(&ended(&[7; 1000], &names));
         seen.hear(&ended(&[8], &names));
@@ -187,6 +237,9 @@ mod tests {
         assert!(advice.refusals[0].words.starts_with("0 [2J"));
         assert_eq!(advice.refusals[0].words.chars().count(), WORDS_MOST);
         assert_eq!((advice.refusals[0].count, advice.refusals[1].count), (8, 7));
-        assert_eq!((advice.runs[0].used.len(), advice.runs[0].used[0].as_str()), (USED_MOST, "a "));
+        assert_eq!(
+            (advice.runs[0].used.len(), advice.runs[0].used[0].as_str()),
+            (USED_MOST, "000 ")
+        );
     }
 }

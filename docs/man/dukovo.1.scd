@@ -54,7 +54,7 @@ app's name, version and SDK.
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
 	changes no file without a yes. The options are those of *new*.
 
-*run* [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
+*run* [*--watch*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
 	starts while Cargo builds, or on the one *--on* names: a computer
 	*machine add* kept, or a test machine of another name. *--here* runs it
@@ -69,6 +69,11 @@ app's name, version and SDK.
 	code and the end of the log in _target/dukovo/report-\*.txt_, of which
 	the last five are kept. A second *run* of an app takes its place on the
 	machine.
+
+	*--watch* follows the app's code and the files it reads: at each change
+	the app is built and sent while the last one runs, and starts again.
+	Code that does not build says what is wrong and leaves the app as it
+	is. Ctrl+C ends it, with what the app was refused in all its starts.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.
