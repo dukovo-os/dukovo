@@ -9,6 +9,7 @@
 //! read is said once in the system log, which `log` shows, and the search
 //! then finds no page.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -41,7 +42,7 @@ pub struct Page {
     pub title: String,
     /// The group of the tree it is in.
     pub group: String,
-    /// The words it is found by, besides its title.
+    /// The words it is found by, besides its title, each once.
     pub words: Vec<String>,
 }
 
@@ -77,6 +78,10 @@ fn page(entry: &Value) -> Option<Page> {
     };
     let words = entry.get("words")?.as_str()?.split_whitespace();
     let words = words.filter(|word| !word.chars().any(char::is_control));
+    // Its sentences share many, which each letter of a search would look at
+    // again.
+    let mut had = HashSet::new();
+    let words = words.filter(|word| had.insert(word.to_lowercase()));
     let cut = |word: &str| word.chars().take(NAME_MOST).collect();
     Some(Page {
         id: name("id")?,
@@ -93,7 +98,7 @@ mod tests {
     #[test]
     fn a_page_has_its_id_title_group_and_words() {
         let list = r#"[{"id": "taskbar", "title": "Taskbar", "group": "Personalize",
-            "words": "size  edge"}]"#;
+            "words": "size  edge Size edge"}]"#;
         let page = &pages(list).unwrap()[0];
         assert_eq!((page.id.as_str(), page.title.as_str()), ("taskbar", "Taskbar"));
         assert_eq!(
@@ -114,8 +119,9 @@ mod tests {
 
     #[test]
     fn the_pages_and_what_is_read_of_each_have_bounds() {
+        let words: Vec<String> = (0..2000).map(|at| format!("w{at}")).collect();
         let entry = serde_json::json!({
-            "id": "a", "title": "t".repeat(500), "group": "G", "words": "w ".repeat(2000),
+            "id": "a", "title": "t".repeat(500), "group": "G", "words": words.join(" "),
         });
         let pages = pages(&Value::from(vec![entry; 100]).to_string()).unwrap();
         assert_eq!(pages.len(), PAGES_MOST);

@@ -261,6 +261,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-build"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dkv",
+ "fluent-syntax 0.12.0",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "appendlist"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1756,10 +1769,12 @@ dependencies = [
  "manifest",
  "miniz_oxide 0.9.1",
  "ruzstd",
+ "scrypt 0.11.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "toml 0.9.12+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1796,6 +1811,38 @@ name = "drm-fourcc"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+
+[[package]]
+name = "dukovo"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "app-build",
+ "crossterm",
+ "dkv",
+ "fluent-syntax 0.12.0",
+ "futures-core",
+ "getrandom 0.4.3",
+ "gimli",
+ "jiff",
+ "manifest",
+ "object",
+ "russh",
+ "rustix",
+ "ruzstd",
+ "sdk-index",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "tar",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
+ "tuf",
+ "unic-langid",
+ "zeroize",
+]
 
 [[package]]
 name = "dukovo-install"
@@ -2013,6 +2060,7 @@ dependencies = [
 name = "dukui-tool"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "app-build",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -6161,6 +6209,9 @@ name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -6296,6 +6347,17 @@ dependencies = [
  "pbkdf2 0.13.0",
  "salsa20 0.11.0",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "sdk-index"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tar",
+ "tuf",
+ "zstd",
 ]
 
 [[package]]
@@ -7293,6 +7355,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7475,6 +7547,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -7651,6 +7724,7 @@ dependencies = [
  "base64 0.22.1",
  "ring",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
 ]

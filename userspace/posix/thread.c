@@ -3,9 +3,10 @@
 
 // POSIX threads: creating and joining them, mutexes and condition
 // variables, thread-local storage, detached threads, signals to a
-// thread, thread names, descriptors two threads open at once, the
-// memory of threads that have ended, which the process gets back, and a
-// process that exits while another of its threads spins.
+// thread, a heap that the child of a fork can use, thread names,
+// descriptors two threads open at once, the memory of threads that have
+// ended, which the process gets back, and a process that exits while
+// another of its threads spins.
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -190,6 +191,52 @@ static void forking(void) {
 	CHECK(pthread_create(&thread, NULL, forks, NULL) == 0);
 	void *result = NULL;
 	CHECK(pthread_join(thread, &result) == 0 && result == (void *)1);
+}
+
+enum { FORKS = 500, ALLOCATING = 2, HELD = 32, LARGEST = 8192 };
+
+// Allocates and frees blocks of many sizes until the test stops it.
+static void *allocates(void *argument) {
+	unsigned int random = (unsigned int)(intptr_t)argument;
+	// Volatile, or the compiler may leave out the blocks that nothing uses.
+	void *volatile held[HELD] = {NULL};
+	while(!atomic_load_explicit(&stop, memory_order_relaxed)) {
+		random = random * 1103515245 + 12345;
+		int slot = random >> 8 & (HELD - 1);
+		free(held[slot]);
+		held[slot] = malloc(1 + (random >> 13) % LARGEST);
+	}
+	for(int i = 0; i < HELD; i++)
+		free(held[i]);
+	return NULL;
+}
+
+// The child of a fork can allocate, whatever the other threads of the
+// program did with the heap at that moment, as it can with glibc and musl:
+// execvp allocates, and so do most programs that run another. A child that
+// waits for a thread it does not have is ended by its alarm.
+static void children_allocate(void) {
+	pthread_t threads[ALLOCATING];
+	for(intptr_t i = 0; i < ALLOCATING; i++)
+		CHECK(pthread_create(&threads[i], NULL, allocates, (void *)(i + 1)) == 0);
+	int before = check_failures;
+	for(int i = 0; i < FORKS && check_failures == before; i++) {
+		pid_t pid = check_fork();
+		if(pid == 0) {
+			alarm(10);
+			for(size_t size = 16; size <= 16 * LARGEST; size *= 2) {
+				void *volatile block = malloc(size);
+				CHECK(block != NULL);
+				free(block);
+			}
+			check_exit_child();
+		}
+		CHECK_CHILD(pid);
+	}
+	atomic_store(&stop, 1);
+	for(int i = 0; i < ALLOCATING; i++)
+		CHECK(pthread_join(threads[i], NULL) == 0);
+	atomic_store(&stop, 0);
 }
 
 static void *named(void *argument) {
@@ -439,6 +486,7 @@ int main(void) {
 	RUN(lives);
 	RUN(signals);
 	RUN(forking);
+	RUN(children_allocate);
 	RUN(names);
 	RUN(descriptors);
 	RUN(given_back);

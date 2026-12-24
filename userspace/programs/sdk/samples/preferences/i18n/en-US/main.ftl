@@ -1,0 +1,10 @@
+app-name = Preferences
+water-add = Add a glass
+water-start-again = Start again
+water-count = { $glasses } of { $goal } glasses
+water-reached = You reached the day's goal.
+water-none-yet = No glass is counted yet.
+prefs-goal = Glasses in a day
+prefs-show-bar = Show a progress bar
+prefs-title = Preferences
+prefs-window-use-usual = Use the usual

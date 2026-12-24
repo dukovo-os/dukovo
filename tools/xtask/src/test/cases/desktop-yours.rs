@@ -67,9 +67,11 @@ use crate::screen::Image;
 ///
 /// `waits` runs its words twice a second until they succeed, and gives up
 /// after a minute and a half by the clock, long before the host does, which
-/// hears by `FAILED` what did not come. The functions before it are what is waited
-/// for: `keyboard 1` is true while a window has the keyboard and `keyboard 0`
-/// while a panel of the desktop has it, whose tree the driver does not read.
+/// hears by `FAILED` what did not come. That is said last, since the machine
+/// ends with it, after what the windows, the keyboard and the window server
+/// were at. The functions before it are what is waited for: `keyboard 1` is
+/// true while a window has the keyboard and `keyboard 0` while a panel of the
+/// desktop has it, whose tree the driver does not read.
 /// `goes` has Settings search for words, whose first row gets the keyboard.
 ///
 /// `enters` and `closes` press their key again each time they are asked: the
@@ -86,7 +88,7 @@ HISTORY='Keep what you copy, to paste it again with Super+V'
 : >$O
 : >$O.why
 says() { echo "desktop-yours: $*" >$L; }
-failed() { says "FAILED: $*"; $D/dukui-driver windows >$L 2>&1; $D/dukui-driver focus >$L 2>&1; cat $O.why >$L; tail -n 5 $W >$L; exit 1; }
+failed() { $D/dukui-driver windows >$L 2>&1; $D/dukui-driver focus >$L 2>&1; cat $O.why >$L; tail -n 5 $W >$L; says "FAILED: $*"; exit 1; }
 keys() { $D/dukui-driver keys "$@" >$L 2>&1; }
 types() { $D/dukui-driver type "$@" >$L 2>&1; }
 clicks() { $D/dukui-driver click "$@" >$L 2>&1; }
@@ -668,7 +670,8 @@ mod tests {
         let (said, _) = ran("waits", &format!("{script}waits true\nsays 'over'\n"));
         assert_eq!(said, "desktop-yours: over\n");
         let (said, _) = ran("gives-up", &format!("{script}waits false\nsays 'over'\n"));
-        assert!(said.starts_with(&format!("{FAILED}no false\n")), "{said}");
+        // Last, since the machine ends with it.
+        assert!(said.ends_with(&format!("{FAILED}no false\n")), "{said}");
         assert!(!said.contains("over"), "{said}");
     }
 

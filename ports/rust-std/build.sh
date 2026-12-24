@@ -10,8 +10,13 @@
 # in Rust against, with the patched libc crate beside it, which Cargo for
 # Radix gives those programs in place of crates.io's, and what the license
 # manifest needs to list the crates such a program links. `ob` runs it (ob(1), PORTS) with PORT_SRC, PORT_BUILD,
-# TOOLCHAIN and RUST_TARGET set, and then checks the libc crate against
-# the C library's headers.
+# TOOLCHAIN, RUST_TARGET and RUST_TARGET_PATH set, and then checks the libc
+# crate against the C library's headers.
+#
+# The target goes by its name, which rustc finds in RUST_TARGET_PATH. Given
+# as a file, its description would become a part of each library's target,
+# and only a compiler given the same file could use them: the SDK's, whose
+# description names Rust's own linker, could not (ADR 1241).
 set -eu
 
 cd "$PORT_SRC"
@@ -45,11 +50,11 @@ done
 # programs that inline them carry those names, and must not differ between
 # machines.
 unset CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET CARGO_TARGET_DIR
-target=x86_64-unknown-radix
+target=$RUST_TARGET
 us=$(printf '\037')
-CARGO_ENCODED_RUSTFLAGS="-Zforce-unstable-if-unmarked${us}-Cembed-bitcode=yes${us}${REMAP_RUSTFLAGS:?}" \
+CARGO_ENCODED_RUSTFLAGS="-Zunstable-options${us}-Zforce-unstable-if-unmarked${us}-Cembed-bitcode=yes${us}${REMAP_RUSTFLAGS:?}" \
 	"${CARGO:-cargo}" build --offline --release \
-	-p sysroot --features backtrace --target "$RUST_TARGET" -Zjson-target-spec \
+	-p sysroot --features backtrace --target "$target" \
 	--target-dir "$PORT_BUILD/target" --jobs "$JOBS"
 
 sysroot="$TOOLCHAIN/rust"
@@ -78,8 +83,8 @@ EOF
 # The crates a program on it links, one "name vX.Y.Z (source)|license" line
 # each, and the notice files of those rust-src vendors, for the license
 # manifest (ADR 0021).
-RUSTFLAGS=-Zforce-unstable-if-unmarked "${CARGO:-cargo}" tree --offline -p std \
-	--features backtrace,panic-unwind -e normal --target "$RUST_TARGET" -Zjson-target-spec \
+RUSTFLAGS="-Zunstable-options -Zforce-unstable-if-unmarked" "${CARGO:-cargo}" tree --offline -p std \
+	--features backtrace,panic-unwind -e normal --target "$target" \
 	--prefix none --format '{p}|{l}' | sed 's/ (\*)$//' | sort -u >"$sysroot/crates.txt"
 sed -n 's/^\([^ ]*\) v\([^ |]*\)|.*/\1-\2/p' "$sysroot/crates.txt" | while read -r crate; do
 	[ -d "vendor/$crate" ] || continue

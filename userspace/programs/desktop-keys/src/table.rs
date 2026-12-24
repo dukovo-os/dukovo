@@ -4,6 +4,7 @@
 //! The table of the keys, and a person's changes laid over it.
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use window_protocols::shell;
 
@@ -301,10 +302,14 @@ pub struct Table {
     held: Vec<Held>,
 }
 
+/// The table as built. Who reads settings asks for it each time, and most
+/// people change none of its keys.
+static BUILT: LazyLock<Table> = LazyLock::new(|| Table::changed_by(&[]).0);
+
 impl Default for Table {
     /// The table as built.
     fn default() -> Table {
-        Table::new([]).0
+        BUILT.clone()
     }
 }
 
@@ -372,10 +377,19 @@ impl Table {
     /// have the keys they are built with, and those whose keys two rows are
     /// to have.
     pub fn new<'a>(changes: impl IntoIterator<Item = (&'a str, &'a str)>) -> (Table, Vec<Mistake>) {
+        let changes: Vec<_> = changes.into_iter().collect();
+        if changes.is_empty() {
+            return (Table::default(), Vec::new());
+        }
+        Table::changed_by(&changes)
+    }
+
+    /// As [`Table::new`], worked out.
+    fn changed_by(changes: &[(&str, &str)]) -> (Table, Vec<Mistake>) {
         let mut mistakes = Vec::new();
         let mut wanted: Vec<Wanted> = TABLE.iter().map(|row| (row, None, row.built())).collect();
         let mistake = |id: &str, keys: &str, why| Mistake { id: id.into(), keys: keys.into(), why };
-        for (id, written) in changes {
+        for &(id, written) in changes {
             let Some(entry) = wanted.iter_mut().find(|(row, ..)| row.id == id) else {
                 mistakes.push(mistake(id, written, Why::Unknown));
                 continue;

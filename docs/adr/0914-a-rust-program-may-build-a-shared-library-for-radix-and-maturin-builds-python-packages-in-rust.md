@@ -51,11 +51,14 @@ Two more things stand between a Rust package and a wheel (ADR 0913):
   with it every program in Rust, once.
 - **Cargo for Radix takes `--target`.** Given `--target
   x86_64-unknown-radix` (or `--target=`), as maturin gives it, the
-  wrapper builds for that target only, with no second `--target`, by the
-  target's file, which the name stands for: rustc finds the standard
-  library built for the target only through the file, and does not know
-  the target by its name. `cargo metadata --filter-platform` takes the
-  name the same way. The caller's own
+  wrapper builds for that target only, with no second `--target`. The
+  target goes by its name, with `-Zunstable-options` among its rustflags:
+  rustc finds a description by name in `RUST_TARGET_PATH`, which the
+  wrapper sets, or in the toolchain's own folder, as an SDK's toolchain
+  holds it (ADR 1241). The standard library is built by the name too, so
+  a compiler with another description of the target, such as the SDK's,
+  which names `rust-lld` as the linker, can use it. `cargo metadata
+  --filter-platform` takes the name. The caller's own
   `CARGO_ENCODED_RUSTFLAGS` follow the wrapper's flags, which is how
   maturin gives `-C target-feature=-crt-static`.
 - **target-lexicon 0.13.5 joins ports/rust-crates** (ADR 0080), with one

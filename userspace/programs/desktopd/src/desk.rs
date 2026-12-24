@@ -634,17 +634,25 @@ impl Desk {
     fn join(&mut self, bundles: &[Launcher]) -> apps::Changes {
         let joined = Apps::join(bundles, &self.system, &self.own, &self.language);
         let changes = apps::changes(&self.apps, &joined);
+        let opened_before = self.opens_settings();
         self.apps = joined;
-        self.index_anew();
+        self.index.set_apps(&self.apps);
+        if self.opens_settings() != opened_before {
+            self.index_pages();
+        }
         changes
     }
 
-    /// Prepares the search of what there is now. The pages of Settings are
-    /// found only where Settings is there to open them.
-    fn index_anew(&mut self) {
-        let settings = self.apps.get(crate::menus::SETTINGS).is_some();
-        let pages = if settings { &self.pages[..] } else { &[] };
-        self.index = Index::new(&self.apps, &self.language).with_pages(pages);
+    /// Whether Settings is there.
+    fn opens_settings(&self) -> bool {
+        self.apps.get(crate::menus::SETTINGS).is_some()
+    }
+
+    /// Prepares the search of the pages of Settings, which are found only
+    /// where Settings is there to open them.
+    fn index_pages(&mut self) {
+        let pages = if self.opens_settings() { &self.pages[..] } else { &[] };
+        self.index.set_pages(pages);
     }
 
     /// The page of Settings with the ID `id`.
@@ -814,11 +822,7 @@ impl Desk {
     #[must_use]
     pub fn rules(&self) -> Rules {
         let (administrator, uninstall) = (self.person.administrator, !self.person.guest);
-        Rules {
-            administrator,
-            uninstall,
-            settings: self.apps.get(crate::menus::SETTINGS).is_some(),
-        }
+        Rules { administrator, uninstall, settings: self.opens_settings() }
     }
 
     /// Whether `screen` has a taskbar, which the person can have on the main
@@ -1616,7 +1620,7 @@ impl Model for Desk {
             }
             DeskCommand::Pages(Ok(pages)) => {
                 self.pages = pages;
-                self.index_anew();
+                self.index_pages();
             }
             DeskCommand::Pages(Err(why)) => log::say(&why),
             DeskCommand::Icons(made) => {

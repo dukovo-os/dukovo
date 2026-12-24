@@ -1,0 +1,28 @@
+format = 1
+prefix = "task"
+owner = "model"
+
+[commands.add]
+description = "Adds a task."
+args = [{ name = "title", type = "string" }]
+
+[commands.finish]
+description = "Marks tasks as done."
+args = [{ name = "tasks", type = "keys", of = "u32" }]
+
+[commands.reopen]
+description = "Marks finished tasks as still to do."
+args = [{ name = "tasks", type = "keys", of = "u32" }]
+
+[commands.delete]
+standard = "Delete"
+description = "Deletes tasks. Undo puts them back."
+args = [{ name = "tasks", type = "keys", of = "u32" }]
+
+[commands.clear-finished]
+flags = ["destructive"]
+description = "Deletes every finished task. Undo puts them back."
+
+[internal.restore]
+args = [{ name = "value", type = "native" }]
+value = "value"

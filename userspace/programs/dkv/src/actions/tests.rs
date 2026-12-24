@@ -481,7 +481,7 @@ fn an_app_with_commands_and_no_file_of_them_is_warned_with_what_to_run() {
         let section = app.section();
         let rules: Vec<_> = section.findings.iter().map(|finding| finding.rule).collect();
         assert_eq!(rules, ["commands-not-recorded"]);
-        assert!(section.findings[0].to_string().contains("Run `cargo test`"));
+        assert!(section.findings[0].to_string().contains("Run `dukovo test`"));
     }
     // With a file the sources are not looked at.
     app.write("commands/note.toml", "format = 1\nprefix = \"note\"\n");

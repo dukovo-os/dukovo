@@ -14,6 +14,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use desktopd::taskbar::measure::Measures;
+use desktopd::taskbar::pinned_as_built;
 use desktopd::taskbar::titles::{BESIDE, GAP};
 use dukui::measure::Frame;
 use dukui_speed::motion::ANOTHER_KEYS;
@@ -322,7 +323,7 @@ fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Stri
         window = stage.new_window(MOVES, &before)?;
         stage.bring_forward(window)?;
     }
-    let button = second_button(stage, window)?;
+    let button = own_button(stage, window)?;
     stage.put_pointer_away()?;
     std::thread::sleep(SETTLE);
     wait_until(MEASURED_AT, MINUTE);
@@ -348,19 +349,18 @@ fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Stri
     Ok(())
 }
 
-/// The middle of the second app's button on the taskbar, which begins where
-/// `window` ends while it is as large as it can be. The first is Terminal's,
-/// which is pinned: it is the one of the apps pinned at first that the person
-/// of the rows has.
-fn second_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
+/// The middle of the button of the first app on the taskbar that is not
+/// pinned, which begins where `window` ends while it is as large as it can be.
+/// The person of the rows has every app that is pinned as it is built.
+fn own_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
     stage.press("Super+Up")?;
     std::thread::sleep(SETTLE);
     let area = stage.area(window)?;
     stage.press("Super+Down")?;
-    // The person of the rows has the taskbar as it is built.
     let bar = Measures::default();
     let [size, _] = bar.buttons().map(f64::from);
-    let along = f64::from(bar.orb_place()) + BESIDE + 1.5 * size + f64::from(GAP);
+    let before = pinned_as_built() as f64 * (size + f64::from(GAP));
+    let along = f64::from(bar.orb_place()) + BESIDE + before + size / 2.0;
     let y = area.corner.y + area.height + f64::from(bar.thick()) / 2.0;
     Ok(Place { x: area.corner.x + along, y })
 }

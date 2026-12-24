@@ -71,11 +71,11 @@ pub struct Apps {
 
 impl Apps {
     /// Joins bundled's list, the system's files and the person's `own`
-    /// launchers, sorted by name in `language` and then by ID. A bundle's launcher has its bundle in its
-    /// ID, so one without is passed over: it cannot take the place of an app
-    /// of the system's. Of two launchers with one ID the first counts. A
-    /// bundle's that is called as another app is shows with its publisher,
-    /// so that nobody takes it for the other.
+    /// launchers, sorted by name in `language` and then by ID. A bundle's
+    /// launcher has its bundle in its ID, so one without is passed over: it
+    /// cannot take the place of an app of the system's. Of two launchers with
+    /// one ID the first counts. A bundle's that is called as another app is
+    /// shows with its publisher, so that nobody takes it for the other.
     #[must_use]
     pub fn join(bundles: &[Launcher], system: &[System], own: &[Own], language: &Language) -> Apps {
         let app = |launcher: Launcher, systems| App { launcher, systems, own: None };

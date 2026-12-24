@@ -26,6 +26,8 @@
 //! [`TestApp::explore`] uses the app at random and checks it after each
 //! step (`explore.rs`), and [`TestApp::mcp_call`] calls it as an AI client
 //! does, with the person's cards for the test to answer (`service.rs`).
+//! A test that wants a real Dukovo drives the app there with [`MachineApp`]
+//! instead (`machine.rs`).
 //! The desktop's app has its screens and hears its window server from the
 //! test (`shell.rs`).
 //!
@@ -88,6 +90,7 @@ mod keys_tests;
 mod layout;
 #[cfg(test)]
 mod locale_tests;
+mod machine;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
@@ -177,6 +180,7 @@ pub use found::{Found, Moving, MovingKind};
 pub use input::Modifiers;
 pub use keyboard::KeyboardLayout;
 pub use layout::layout_of;
+pub use machine::{MachineApp, on_machine};
 pub use network::TestNetwork;
 pub use notes::ShownNote;
 pub use notifications::PostedNotification;
