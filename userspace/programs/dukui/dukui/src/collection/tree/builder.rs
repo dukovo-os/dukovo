@@ -343,8 +343,8 @@ where
         self
     }
 
-    /// Keeps the tree at its end as items come in, as long as the person
-    /// is there.
+    /// Keeps the tree at its end, or its start, as items come in, as long
+    /// as the person is there.
     #[must_use]
     pub fn anchor(mut self, edge: Edge) -> Self {
         self.scrolling.anchor = Some(edge);
