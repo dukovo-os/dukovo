@@ -242,7 +242,7 @@ mod as_administrator {
             }
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Administrator(home.path("documents/letters")));
         app.settle();
         app.expect(Role::Row, "secret");
@@ -335,7 +335,7 @@ mod gone {
             })],
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(format!("{letters}/old")));
         app.settle();
         app.expect(Role::Row, "1999.txt");
@@ -431,7 +431,7 @@ mod dropping {
             Ask::Do(_) => vec![done(None, Vec::new())],
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path(at)));
         // Room for two rows of the largest icons.
         app.resize(1400, 1200);
@@ -500,7 +500,7 @@ mod by_the_keys {
     fn a_folder_is_gone_to_and_one_is_made_there_and_named() {
         let home = home();
         let docd = Played::new(&home, makes);
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path("music")));
         app.press("ctrl+l");
         app.type_text("~/documents/work");

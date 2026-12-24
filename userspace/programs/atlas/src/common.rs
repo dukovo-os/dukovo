@@ -172,9 +172,10 @@ impl Common {
         }
     }
 
-    /// The same with another docd, one that a test plays.
-    #[cfg(test)]
-    pub(crate) fn with_docd(self, docd: Docd) -> Common {
+    /// The same with `docd` for the work on files, not the one of the
+    /// person that runs this.
+    #[must_use]
+    pub fn served_by(self, docd: Docd) -> Common {
         Common { docd, ..self }
     }
 
