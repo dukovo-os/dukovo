@@ -1488,6 +1488,7 @@ signin userspace/programs/systools/src/sessions.rs userspace/programs/systools/s
 signin userspace/programs/systools/src/last/
 slot-switch kernel/radix/src/pcie/ kernel/lib/hw/src/pcie/ kernel/radix/src/fs/disk/mod.rs
 slot-switch kernel/radix/src/fs/disk/nvme.rs kernel/radix/src/fs/sysfs/pci.rs
+slow-end kernel/radix/src/user/power.rs kernel/radix/src/fs/disk/queue.rs
 smap kernel/arch/
 smb kernel/net/ userspace/posix/smbtest.c userspace/programs/smb/ userspace/programs/smbd/
 smb userspace/programs/systools/src/modes.rs userspace/programs/systools/src/mount.rs
@@ -1528,6 +1529,7 @@ startup-trouble userspace/programs/consoled/
 storage kernel/drivers/virtio/ kernel/fs/block/ kernel/fs/fat/ userspace/storage/
 storage-4k kernel/drivers/nvme/ kernel/drivers/virtio/ kernel/fs/block/ kernel/fs/fat/
 storage-4k userspace/programs/systools/src/nvme.rs userspace/storage/
+stuck-end kernel/radix/src/user/power.rs kernel/radix/src/symbols.rs kernel/radix/src/watchdog.rs
 storage-ide kernel/drivers/ide/ kernel/fs/block/ userspace/storage/
 storage-ide kernel/radix/src/fs/disk/ide.rs
 storage-nvme kernel/drivers/nvme/ kernel/fs/block/ userspace/programs/systools/src/nvme.rs

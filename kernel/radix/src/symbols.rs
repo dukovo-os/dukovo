@@ -5,7 +5,7 @@
 
 use core::fmt;
 
-use radix_hal::{Cpu, PageTable, Platform, Smp};
+use radix_hal::{Cpu, PageTable, Platform, Smp, Threads};
 use radix_ksyms::{Location, Symbols};
 
 use crate::Arch;
@@ -67,6 +67,14 @@ impl Backtrace {
         let mut frames = [0; MAX_FRAMES];
         let len = Arch::stopped_trace(index, &mut frames);
         (len > 0).then_some(Backtrace { frames, len, exact_first: true })
+    }
+
+    /// The backtrace of a thread that is not on a CPU, from its saved
+    /// context; `None` for one that is.
+    pub fn of_context(context: &<Arch as Threads>::Context) -> Option<Backtrace> {
+        let mut frames = [0; MAX_FRAMES];
+        let len = Arch::context_backtrace(context, &mut frames);
+        (len > 0).then_some(Backtrace { frames, len, exact_first: false })
     }
 
     /// The backtrace of the caller.
