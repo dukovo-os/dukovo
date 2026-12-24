@@ -800,6 +800,16 @@ impl ListWidget {
         self.scroll_to_area(top - before, before + height - self.sideways.after + self.inset)
     }
 
+    /// Scrolls so `entry` is the first that shows, or as near to that as the
+    /// list's end allows.
+    pub(super) fn put_at_top(&mut self, entry: Entry) {
+        let Some(at) = self.entries.index_of(entry) else { return };
+        let before = self.pinned_height(entry).max(self.inset);
+        let wanted = self.entries.top(at) - before;
+        self.coasting.rested();
+        self.move_to(wanted.clamp(0.0, self.limit));
+    }
+
     /// Has the next layout move the list to `edge`, as `cx.scroll_to` asks.
     /// Returns whether the list scrolls along it.
     pub(crate) fn scroll_to(&mut self, edge: Edge) -> bool {

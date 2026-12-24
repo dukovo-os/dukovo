@@ -121,10 +121,16 @@ impl Listed {
         keys.iter().filter_map(|key| self.get(key).cloned()).collect()
     }
 
-    /// The last row that is on the screen.
+    /// The first row that is on the screen.
     #[must_use]
-    pub fn last_seen(&self) -> Option<&Name> {
-        self.seen.as_ref().and_then(Visible::last)
+    pub fn first_seen(&self) -> Option<&Name> {
+        self.seen.as_ref().and_then(Visible::first)
+    }
+
+    /// The first row that is chosen and on the screen.
+    #[must_use]
+    pub fn chosen_in_sight(&self) -> Option<&Name> {
+        self.seen.as_ref()?.keys().iter().find(|key| self.chosen.contains(key))
     }
 
     /// These rows are on the screen now.
