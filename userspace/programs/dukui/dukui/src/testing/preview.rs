@@ -56,6 +56,7 @@ pub struct Previewed {
 impl Previewed {
     /// The name of its test among those of its program, without the
     /// program's own name.
+    #[cfg(feature = "preview")]
     pub(crate) fn test(&self) -> String {
         let below = self.module.split_once("::").map_or(self.module, |(_, below)| below);
         format!("{below}::dukui_preview")

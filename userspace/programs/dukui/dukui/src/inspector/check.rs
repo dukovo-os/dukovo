@@ -131,6 +131,7 @@ pub(crate) enum Culprit {
     /// The element of this serial.
     Element(u64),
     /// The whole window.
+    #[cfg(feature = "preview")]
     Window,
 }
 
