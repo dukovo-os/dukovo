@@ -18,7 +18,7 @@ use dukui_platform::{
 use window_frame::{Bar, Button as Knob, Edge, Layout, Margins, Part, Shape};
 
 use super::{Server, now, pair, refused, size_of};
-use crate::desk::{Cursor, News, Side};
+use crate::desk::{Cursor, Dress, News, Side};
 
 /// How soon after another a press on a title bar makes the two a double
 /// one, and how far from it, in pixels.
@@ -343,7 +343,9 @@ impl Server {
             Knob::Maximize if held.shape == Shape::Maximized => self.fill(window, Shape::Normal),
             Knob::Maximize => self.fill(window, Shape::Maximized),
             Knob::Minimize => {
-                held.minimized = true;
+                // There is no wallpaper to bring it back where the first
+                // window fills the picture.
+                held.minimized = self.dress != Dress::Bare;
                 self.say(News::Minimized(true));
                 self.refocus();
                 self.moved();
@@ -359,11 +361,8 @@ impl Server {
             .filter(|(_, window)| window.minimized)
             .map(|(window, _)| *window)
             .collect();
-        for window in &minimized {
-            self.raise(*window);
-        }
-        if !minimized.is_empty() {
-            self.say(News::Minimized(false));
+        for window in minimized {
+            self.raise(window);
         }
     }
 

@@ -19,7 +19,7 @@ use vello_common::kurbo::{self, BezPath, Shape as _};
 use vello_common::peniko::Fill as FillRule;
 
 use crate::geometry::Rect;
-use crate::scene::{Brush, Fill, Geometry, Item, Scene};
+use crate::scene::{Bounds, Brush, Fill, Geometry, Item, Scene};
 
 /// Words that were drawn together: a text's, with its lines.
 #[derive(Clone, Debug)]
@@ -82,8 +82,14 @@ impl Scene {
                 (InPlace::Marks, Some(ink)) => Some(self.blocks(words, far_from(ink))),
             };
             // An item for each there was, so that groups end where they did.
-            for item in &mut scene.items[words.items.clone()] {
-                *item = Item::Fill(blocks.take().unwrap_or_else(nothing), item.bounds());
+            // The blocks are one, wherever the items they stand for are.
+            let items = &mut scene.items[words.items.clone()];
+            let all = items.iter().fold(Bounds::EMPTY, |all, item| all.union(item.bounds()));
+            for item in items {
+                *item = match blocks.take() {
+                    Some(blocks) => Item::Fill(blocks, all),
+                    None => Item::Fill(nothing(), item.bounds()),
+                };
             }
         }
         scene
@@ -143,9 +149,9 @@ mod tests {
         Rect::new(Point::new(x, y), Size::new(width, height))
     }
 
-    /// Draws a word whose letters are at 10,10 and 20 by 6, as an outline.
-    fn word(painter: &mut Painter<'_>) {
-        let words = |to_scene: &dyn Fn(Rect) -> Rect| Words {
+    /// A word whose letters are at 10,10 and 20 by 6.
+    fn of_a_word(to_scene: &dyn Fn(Rect) -> Rect) -> Words {
+        Words {
             whole: "word".into(),
             trimmed: None,
             lines: vec![to_scene(rect([10.0, 10.0, 20.0, 6.0]))],
@@ -155,8 +161,12 @@ mod tests {
             bold: false,
             by: 0,
             items: 0..0,
-        };
-        painter.words(words, |painter| painter.fill(&rect([10.0, 8.0, 20.0, 1.0]), INK));
+        }
+    }
+
+    /// Draws that word as an outline.
+    fn word(painter: &mut Painter<'_>) {
+        painter.words(of_a_word, |painter| painter.fill(&rect([10.0, 8.0, 20.0, 1.0]), INK));
     }
 
     /// 40 by 40 pixels on the ground, with what `draw` draws.
@@ -188,6 +198,27 @@ mod tests {
         assert_eq!(at(&without, 15, 8), [0x20, 0x30, 0x40, 0xFF], "the letters are gone");
         assert_eq!(at(&blocks, 15, 12), [0xF0, 0xF0, 0xF0, 0xFF]);
         assert_eq!(at(&blocks, 15, 8), [0x20, 0x30, 0x40, 0xFF]);
+    }
+
+    #[test]
+    fn the_lines_of_a_text_have_blocks_however_far_apart_they_are_drawn() {
+        let all = rect([0.0, 0.0, 40.0, 600.0]);
+        let mut scene = Scene::new(1.0);
+        let mut painter = Painter::new(&mut scene, all);
+        painter.fill(&all, GROUND);
+        let words = |to_scene: &dyn Fn(Rect) -> Rect| Words {
+            lines: [10.0, 590.0].map(|top| to_scene(rect([10.0, top, 20.0, 6.0]))).into(),
+            ..of_a_word(to_scene)
+        };
+        painter.words(words, |painter| {
+            for top in [8.0, 588.0] {
+                painter.fill(&rect([10.0, top, 20.0, 1.0]), INK);
+            }
+        });
+        let renderer = golden::scalar_renderer();
+        let scene = scene.with_words_as(InPlace::Blocks);
+        let blocks = golden::draw(&scene, 40.0, 600.0, &renderer, &CallingThread);
+        assert_eq!([12, 592].map(|y| at(&blocks, 15, y)), [[0xF0, 0xF0, 0xF0, 0xFF]; 2]);
     }
 
     #[test]

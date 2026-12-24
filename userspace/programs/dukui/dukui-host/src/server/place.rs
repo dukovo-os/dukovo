@@ -13,7 +13,7 @@ use dukui_platform::{Area, Event, Placement, Role, WindowId};
 use window_frame::{Bar, Layout, Margins, Rect, Shape};
 
 use super::{Server, pair, size_of};
-use crate::desk::Placed;
+use crate::desk::{News, Placed};
 
 /// How far each window is from the one before it, in points.
 const STEP: i32 = 32;
@@ -49,7 +49,7 @@ impl Server {
             self.windows.get(other).filter(|window| window.shape == Shape::Normal)
         });
         let at = match (window.role, last) {
-            (Role::Dialog { parent, .. }, _) if self.windows.contains_key(&parent) => {
+            (Role::Dialog { .. }, _) if let Some(parent) = self.holder(id) => {
                 let parent = &self.windows[&parent];
                 let (width, height) = around(parent.shape, parent.size);
                 middle(Rect::new(parent.at.0, parent.at.1, width, height))
@@ -75,7 +75,7 @@ impl Server {
     /// Places the popup as `placement` says and tells the app where it
     /// went, and its size when that is another.
     pub(super) fn place_popup(&mut self, id: WindowId, placement: &Placement) {
-        let Some(parent) = self.windows.get(&id).and_then(super::Window::parent) else { return };
+        let Some(parent) = self.holder(id) else { return };
         let surface = self.surface(parent);
         let points = |pixels: i32| (f64::from(pixels) / self.zoom.number()).round() as i32;
         let screen = Area {
@@ -114,8 +114,7 @@ impl Server {
     pub fn corner(&self, id: WindowId) -> (i32, i32) {
         let window = &self.windows[&id];
         let at = (self.zoom.pixels(window.at.0), self.zoom.pixels(window.at.1));
-        let parent = window.parent().filter(|parent| self.windows.contains_key(parent));
-        match parent {
+        match self.holder(id) {
             // A window's parent opened before it, so this ends.
             Some(parent) if window.popup() => {
                 let surface = self.surface(parent);
@@ -160,11 +159,14 @@ impl Server {
     /// that belong to it.
     pub(super) fn raise(&mut self, id: WindowId) {
         let mut holder = id;
-        while let Some(parent) = self.windows.get(&holder).and_then(super::Window::parent) {
+        while let Some(parent) = self.holder(holder) {
             holder = parent;
         }
         // Minimized is the window a dialog is of, never the dialog.
-        self.windows.entry(holder).and_modify(|window| window.minimized = false);
+        let minimized = self.windows.get_mut(&holder).map(|window| &mut window.minimized);
+        if minimized.is_some_and(std::mem::take) {
+            self.say(News::Minimized(false));
+        }
         for raised in [holder, id] {
             self.order.retain(|window| *window != raised);
             self.order.push(raised);
@@ -181,10 +183,7 @@ impl Server {
         let windows = &self.windows;
         self.order.sort_by_key(|id| windows[id].above);
         let mut sorted = Vec::with_capacity(self.order.len());
-        let own = |id: &&WindowId| {
-            windows[*id].parent().is_none_or(|parent| !windows.contains_key(&parent))
-        };
-        for id in self.order.iter().filter(own) {
+        for id in self.order.iter().filter(|id| self.holder(**id).is_none()) {
             self.sort_into(*id, &mut sorted);
         }
         self.order = sorted;
@@ -204,7 +203,7 @@ impl Server {
             let window = &self.windows[&id];
             Placed {
                 window: id,
-                parent: window.parent(),
+                parent: self.holder(id),
                 title: if window.popup() { String::new() } else { window.title.clone() },
                 area: area(self.surface(id)),
                 keyboard: self.keys == Some(id),

@@ -168,8 +168,10 @@ pub enum News {
     },
     /// The app has no window open.
     Empty,
-    /// The first window was minimized, or shows again. A press on the
-    /// wallpaper brings it back.
+    /// The person minimized a window, or it shows again: a press on the
+    /// wallpaper brings it back. With [`Dress::Bare`], which has none, the
+    /// window that shows the picture is to be minimized, and nothing says
+    /// when it is back.
     Minimized(bool),
     /// The pointer looks like this now.
     Cursor(Cursor),
@@ -279,11 +281,7 @@ impl Desk {
     /// read when the app had copied `since` times. What the app copied
     /// meanwhile is newer and stays. Returns whether the app has the offer.
     pub fn copied_elsewhere(&self, offer: Offer, since: u64) -> bool {
-        let newest = self.clipboard.put(offer.clone(), since);
-        if newest {
-            self.shared.with(|server| server.input(Input::Clipboard(offer)));
-        }
-        newest
+        self.clipboard.put(offer, since)
     }
 
     /// What changed since this was last asked, in its order.
@@ -319,7 +317,15 @@ mod tests {
         assert_eq!(stage.events(), [Event::Clipboard(vec!["image/png".into()])]);
         desk.input(Input::Clipboard(offer("text/html")));
         assert_eq!(stage.clipboard().kinds(), ["text/html"]);
+
+        // Nor does it bring back what the app took back meanwhile.
+        stage.clipboard().set(offer("text/plain")).unwrap();
+        let before = desk.copies();
+        stage.clipboard().clear();
+        assert!(!desk.copied_elsewhere(offer("text/plain"), before));
+        assert!(stage.clipboard().kinds().is_empty());
     }
+
     #[test]
     fn a_move_and_a_size_take_the_place_of_one_that_waits_and_nothing_else_does() {
         let modifiers = Modifiers::default();

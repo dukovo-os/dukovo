@@ -134,6 +134,8 @@ impl Program {
         let view = View::new(event_loop, window, self.desk.clone(), self.show.dress, fonts)?;
         let (size, zoom) = view.picture();
         reader.set_picture(size, zoom);
+        // The stage tells of a field once there is one.
+        option_types(&view, &mut self.keys, None);
         self.shown = Some(Shown { view, reader });
         if let Some(theme) = theme {
             self.follow(scheme::scheme_of(theme));
@@ -176,8 +178,8 @@ impl Program {
                 News::Empty => view.open(false),
                 News::Minimized(minimized) => {
                     // On the wallpaper there is a way back.
-                    if self.show.dress == Dress::Bare {
-                        view.window.set_minimized(minimized);
+                    if minimized && self.show.dress == Dress::Bare {
+                        view.window.set_minimized(true);
                     }
                 }
                 News::Cursor(cursor) => view.point(cursor),

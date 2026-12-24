@@ -18,7 +18,7 @@ use dukui_platform::{
     Waker, WindowId, WindowOptions,
 };
 
-use crate::desk::{Desk, Dress, Shared};
+use crate::desk::{Desk, Dress, Input, Shared};
 use crate::server::Server;
 
 /// A window server inside the app's process, which the app's UI thread has
@@ -63,8 +63,9 @@ impl Stage {
 #[derive(Debug)]
 pub(crate) struct Copies {
     memory: Memory,
-    /// How often the app copied something. It is held while the memory
-    /// changes, so that nobody puts there what an app's copy came after.
+    /// How often the app copied something, or took its copy back. It is held
+    /// while the memory changes and the app and the desk are told, so that
+    /// nobody puts there what an app's copy came after.
     copied: Mutex<u64>,
     shared: Arc<Shared>,
 }
@@ -82,7 +83,8 @@ impl Copies {
         let copied = self.copied();
         let newest = *copied == since;
         if newest {
-            self.memory.put(offer);
+            self.memory.put(offer.clone());
+            self.shared.with(|server| server.input(Input::Clipboard(offer)));
         }
         newest
     }
@@ -90,19 +92,19 @@ impl Copies {
 
 impl Clipboard for Copies {
     fn set(&self, offer: Offer) -> Result<(), PlatformError> {
-        {
-            let mut copied = self.copied();
-            self.memory.set(offer.clone())?;
-            *copied += 1;
-        }
+        let mut copied = self.copied();
+        self.memory.set(offer.clone())?;
+        *copied += 1;
         self.shared.with(|server| server.copied(offer));
         Ok(())
     }
 
     fn clear(&self) {
+        let mut copied = self.copied();
         let before = self.memory.contents();
         self.memory.clear();
         if self.memory.contents() != before {
+            *copied += 1;
             self.shared.with(|server| server.copied(Offer::default()));
         }
     }

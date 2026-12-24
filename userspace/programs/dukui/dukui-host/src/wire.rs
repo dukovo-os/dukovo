@@ -258,20 +258,21 @@ impl<W: Write> Sender<W> {
         self.to.flush()
     }
 
-    /// Tells the app `told`.
+    /// Tells the app `told`. What is longer than a message may be, which only
+    /// something copied is, is left out, and standard error says so.
     ///
     /// # Errors
     ///
-    /// When the other side is gone, or `told` is longer than a message may be.
+    /// When the other side is gone.
     pub fn tell(&mut self, told: &Tell) -> io::Result<()> {
         self.words(told)
     }
 
-    /// Says `said` to the window.
+    /// Says `said` to the window, as [`Sender::tell`] does.
     ///
     /// # Errors
     ///
-    /// As [`Sender::tell`].
+    /// When the other side is gone.
     pub fn say(&mut self, said: &Say) -> io::Result<()> {
         self.words(said)
     }
@@ -281,7 +282,8 @@ impl<W: Write> Sender<W> {
         serde_json::to_writer(&mut bytes, message)?;
         let length = bytes.len() - 4;
         if length > WORDS_MOST {
-            return Err(io::Error::other("a message of the preview is too long"));
+            eprintln!("What was copied is too large to go between the preview and its app.");
+            return Ok(());
         }
         bytes[..4].copy_from_slice(&word(length).to_le_bytes());
         bytes[4] = WORDS;

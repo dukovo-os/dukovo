@@ -144,3 +144,14 @@ fn a_length_no_message_has_asks_for_no_memory() {
     let error = Receiver::new(&bytes[..]).heard().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
 }
+
+#[test]
+fn what_is_too_long_for_a_message_is_left_out_and_the_next_goes_on() {
+    let bytes = written(|to| {
+        to.say(&Say::News(News::Link("a".repeat(WORDS_MOST))))?;
+        to.say(&Say::Saved { steps: 3 })
+    });
+    let mut from = Receiver::new(&bytes[..]);
+    assert_eq!(from.heard().unwrap(), Some(Heard::Said(Say::Saved { steps: 3 })));
+    assert_eq!(from.heard().unwrap(), None);
+}
