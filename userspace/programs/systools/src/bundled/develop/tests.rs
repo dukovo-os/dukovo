@@ -36,7 +36,7 @@ fn sent(folder: &Folder) -> File {
 
 /// Has the app in `folder` run from there, on a computer where nobody
 /// manages the account.
-fn runs_from(shared: &Shared, folder: &Folder) -> Result<Develops, String> {
+pub(in crate::bundled) fn runs_from(shared: &Shared, folder: &Folder) -> Result<Develops, String> {
     let ask = Ask { path: folder.path(), release_id: false, fresh: false };
     run_from(shared, own_uid(), &ask, &sent(folder), |_, _| Ok(()))
 }
@@ -49,7 +49,7 @@ fn refused(shared: &Shared, folder: &Folder) -> String {
 
 /// What a start of the app finds in its folder.
 fn starts_again(shared: &Shared) -> Result<Option<Developed>, String> {
-    again(shared, own_uid(), DEV, Files::Read)
+    Ok(again(shared, own_uid(), DEV, Files::Read)?.map(|(one, _)| one))
 }
 
 /// The app installed for `uid`, signed by a publisher's key.

@@ -2372,7 +2372,7 @@ fn find(
     find: &Find,
 ) -> Result<String, String> {
     if let Find::Id(id) = find
-        && let Some(one) = develop::again(shared, asker, id, develop::Files::Listed)?
+        && let Some((one, _)) = develop::again(shared, asker, id, develop::Files::Listed)?
     {
         let found = from_folder(shared, &shared.lock(), &one);
         return send_found(shared, connection, asker, found, &one.app);

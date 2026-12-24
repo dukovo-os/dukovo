@@ -568,8 +568,8 @@ pub(super) enum Files {
     Read,
 }
 
-/// The app `id` that `uid` runs from a folder, as that folder is now; none
-/// when they run no such app from one.
+/// The app `id` that `uid` runs from a folder, as that folder is now, and
+/// its manifest; none when they run no such app from one.
 ///
 /// # Errors
 ///
@@ -579,13 +579,13 @@ pub(super) fn again(
     uid: u32,
     id: &str,
     files: Files,
-) -> Result<Option<Developed>, String> {
+) -> Result<Option<(Developed, Manifest)>, String> {
     let read = read_again(shared, uid, id)?;
     let Some(app) = read else { return Ok(None) };
     if files == Files::Read {
         app.check(shared, uid).map_err(|why| not_from(id, &app.path, &why))?;
     }
-    Ok(Some(app.developed(uid, now())))
+    Ok(Some((app.developed(uid, now()), app.signed.manifest)))
 }
 
 /// What is said of the app `id`, which does not run from the folder at
@@ -942,4 +942,4 @@ pub(super) fn forget_person(shared: &Shared, uid: u32) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
