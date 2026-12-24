@@ -201,10 +201,15 @@ fn what_dukovo_or_an_app_keeps_is_copied_but_not_moved() {
     assert_eq!(line(&menu, &Does::Copy).refusal, None);
     assert_eq!(line(&menu, &Does::Rename).refusal, None, "after a question");
     assert_eq!(line(&menu, &Does::Open).refusal, None);
-    let window = Window::in_folder("/applications", [folder("org.dukovo.notes")]);
+    let window = Window::in_folder("/applications", [folder("notes")]);
     let menu = window.around().menu();
     assert_eq!(menu.name, "app-folder");
     assert!(has(&menu, &Does::Uninstall) && has(&menu, &Does::LookInside));
+    // Its key asks whether to uninstall it.
+    assert_eq!(window.around().refusal(&Does::Trash), None);
+    assert!(window.around().refusal(&Does::Cut).is_some());
+    let menu = Window::in_folder("/applications", [folder("commands")]).around().menu();
+    assert_eq!(menu.name, "folder", "it is bundled's own");
 }
 
 #[test]

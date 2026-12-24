@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dukui::{Text, t};
 use file_work::ask::Doing;
-use file_work::places::{Keeper, closed, in_the_way, keeper, names_apart};
+use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
 use file_work::plan::{Act, Item as Planned};
 
 use super::templates::Template;
@@ -124,14 +124,8 @@ impl<'a> Around<'a> {
     #[must_use]
     pub fn is_app(&self) -> bool {
         let [item] = self.chosen else { return false };
-        let home = self.places.home();
-        let is_of_app = |path: String| {
-            keeper(&path, home) == Some(Keeper::App)
-                && self.folder().is_some_and(|folder| {
-                    folder == "/applications" || folder == file_work::join(home, "applications")
-                })
-        };
-        item.is_folder() && self.paths().next().is_some_and(is_of_app)
+        let Some(folder) = self.folder() else { return false };
+        item.is_folder() && is_app(&item.path(folder), self.places.home())
     }
 
     /// Whether what is chosen is a favorite, for one thing.
@@ -220,6 +214,10 @@ impl<'a> Around<'a> {
         }
         if matches!(self.at, Where::Administrator(_)) && !matches!(act, Act::Look) {
             return Some(t!("file-kit-cannot-looking"));
+        }
+        // The question whether to uninstall it comes instead.
+        if matches!(does, Does::Trash | Does::DeleteForGood) && self.is_app() {
+            return None;
         }
         // What is in the Trash has a place of docd's own.
         if *self.at == Where::Trash {
