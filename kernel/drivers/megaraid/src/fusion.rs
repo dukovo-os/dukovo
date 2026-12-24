@@ -192,8 +192,9 @@ pub struct Fusion {
 }
 
 impl Fusion {
-    /// Brings the firmware to ready and gives it its queues. `msix`
-    /// says whether the host takes its interrupts through MSI-X vector 0.
+    /// Brings the firmware to ready and gives it its queues, which it has
+    /// once [`Fusion::started`] says so. `msix` says whether the host takes
+    /// its interrupts through MSI-X vector 0.
     pub fn new(
         regs: Registers,
         msix: bool,
@@ -304,12 +305,17 @@ impl Fusion {
         };
         let phys = fusion.state.phys() + init as u64;
         fusion.fire((phys as u32 & !0xff) | u32::from(descriptor::MFA) << 1, (phys >> 32) as u32);
+        Ok(fusion)
+    }
+
+    /// Waits for the firmware to take its queues.
+    pub fn started(&self, wait: &mut dyn FnMut(u32)) -> Result<(), Error> {
         let mut waited = 0;
         loop {
             device_barrier();
-            let (status, _) = frame::read_status(&fusion.state, init);
+            let (status, _) = frame::read_status(&self.state, state::INIT);
             if status == frame::status::OK {
-                return Ok(fusion);
+                return Ok(());
             }
             if status != frame::PENDING {
                 return Err(Error::Device("its firmware refused its queues"));
@@ -564,6 +570,11 @@ impl Fusion {
             answer.take_sense(&self.sense, usize::from(slot) * SENSE_STRIDE, SENSE_SIZE);
             return Some((slot, answer));
         }
+    }
+
+    /// Takes back a command in flight that will not end: its slot.
+    pub fn take_back(&mut self) -> Option<u16> {
+        self.slots.take_back()
     }
 
     /// Stops the controller and drops every command in flight.

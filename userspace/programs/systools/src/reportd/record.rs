@@ -45,8 +45,8 @@ pub struct Record {
     pub fp: u64,
     /// The program's path, if the kernel knew it whole.
     pub path: Option<String>,
-    /// The resource domain it ran in: a service's processes run in one
-    /// named after the service.
+    /// The path of the resource domain it ran in: `services/NAME` for a
+    /// service's process.
     pub domain: String,
     pub mappings: Vec<Mapping>,
     /// The stack's bytes from `sp` up.
@@ -253,7 +253,7 @@ mod tests {
             sp: 0x7fff_0000,
             fp: 0x7fff_0010,
             path: Some("/system/tests/report/crash-test".into()),
-            domain: "crash-test".into(),
+            domain: "services/crash-test".into(),
             mappings: vec![Mapping {
                 start: 0x10_0000,
                 end: 0x20_0000,

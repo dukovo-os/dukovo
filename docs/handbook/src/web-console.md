@@ -1612,10 +1612,11 @@ not as any change goes (see "Unlocking the console"):
 | **Run now** | The service has no process and is not stopping | `service NAME start` |
 | **Stop** | The service is running or starting | `service NAME stop` |
 | **Restart** | The service is running or starting | `service NAME restart` |
-| **Starts at boot** | Always, as a switch | Turning it on runs `service NAME enable`, and off `service NAME disable` |
+| **Starts at boot**, or **Started by its timer** for a service with a timer | Always, as a switch | Turning it on runs `service NAME enable`, and off `service NAME disable` |
 
 Turning **Starts at boot** on also starts the service now, and turning it off
-also stops it now, as the commands do. The page says so under the switch, and
+also stops it now, as the commands do. A service with a timer waits for its
+next time in place of starting now. The page says so under the switch, and
 a notice says what was done, **diskhealth no longer starts at boot, and is
 stopped.** While **Show commands** is on, each button has its command under
 it, which opens **Show command** when you press it (see "Showing the
@@ -5059,8 +5060,8 @@ passed (at hour 21,800)**, and a button for each:
 
 Each runs `hardware check disks --disk NAME` as a task, and the row says
 **Testing: 40%** while it runs. A locked administrator sees **Unlock to see the
-disks' own tests**, and anyone else **Administrators see the disks' own
-tests**. A disk that keeps no health record, as a virtual disk, says **This disk
+disks' own tests**, and anyone else **An administrator sees the disks'
+own tests.** A disk that keeps no health record, as a virtual disk, says **This disk
 does not report its health or its tests.**
 
 ### Testing the memory
@@ -5178,7 +5179,7 @@ what the card is; a card that says **in the mode the firmware set** cannot
 change its screen's mode. Each screen of the card is a row: **Screen**, the
 **Monitor** by its name, maker and size, the mode it **Shows**, as **1920x1080
 at 60 Hz**, the **Modes** the monitor offers with the one it prefers marked,
-its **Colour depth**, and whether it says it has **HDR** and **Variable
+its **Color depth**, and whether it says it has **HDR** and **Variable
 refresh**. A screen with no monitor says **Nothing plugged in**, and one whose
 card stopped drawing on it says **Stopped**. A monitor's serial number is not
 read. `hardware screens` prints the same list in a terminal (hardware(8)).

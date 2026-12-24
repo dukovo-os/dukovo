@@ -7,6 +7,8 @@
 
 use std::fmt::Write as _;
 
+use super::{Disk, Volume};
+
 /// The longest name a volume has.
 const NAME_MAX: usize = 15;
 
@@ -90,17 +92,47 @@ pub(crate) struct Schedule {
     pub(crate) next: Option<u32>,
 }
 
+/// A volume as the controller's files showed it. Its number may be another
+/// volume's by the time a person has typed its name, so the driver is told
+/// what it was, and refuses the change if it is not that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeenVolume {
+    target: u32,
+    name: Option<String>,
+    size: Option<u64>,
+}
+
+impl From<&Volume> for SeenVolume {
+    fn from(volume: &Volume) -> SeenVolume {
+        SeenVolume { target: volume.target, name: volume.name.clone(), size: volume.size }
+    }
+}
+
+/// A disk as the controller's files showed it: as [`SeenVolume`], since a
+/// new disk in a bay has the number of the one before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeenDisk {
+    id: u32,
+    serial: Option<String>,
+}
+
+impl From<&Disk> for SeenDisk {
+    fn from(disk: &Disk) -> SeenDisk {
+        SeenDisk { id: disk.id, serial: disk.serial.clone() }
+    }
+}
+
 /// One change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
     Blink { disks: Vec<u32>, on: bool },
     Create(Create),
-    Delete { volume: u32 },
+    Delete { volume: SeenVolume },
     Set { volume: u32, settings: Settings },
-    Spare { disk: u32, volume: Option<u32> },
-    Unspare { disk: u32 },
-    Disk { disk: u32, to: To },
-    Power { disk: u32, on: bool },
+    Spare { disk: SeenDisk, volume: Option<u32> },
+    Unspare { disk: SeenDisk },
+    Disk { disk: SeenDisk, to: To },
+    Power { disk: SeenDisk, on: bool },
     Patrol { on: bool },
     Schedule(Schedule),
     Import,
@@ -122,6 +154,12 @@ fn field(line: &mut String, key: &str, value: Option<impl std::fmt::Display>) {
         // Writing to a String cannot fail.
         let _ = write!(line, "\t{key}={value}");
     }
+}
+
+/// Adds the disk a change is about.
+fn disk_fields(line: &mut String, disk: &SeenDisk) {
+    field(line, "disk", Some(disk.id));
+    field(line, "serial", disk.serial.as_ref());
 }
 
 fn cache_fields(line: &mut String, write_back: Option<bool>, read_ahead: Option<bool>) {
@@ -152,7 +190,13 @@ impl Change {
                 format!("blink\tdisk={}\tto={}", list(disks), on_off(*on))
             }
             Change::Create(create) => create_line(create),
-            Change::Delete { volume } => format!("delete\tvolume={volume}"),
+            Change::Delete { volume } => {
+                let mut line = format!("delete\tvolume={}", volume.target);
+                field(&mut line, "size", volume.size);
+                // One without a name has the dash its file shows.
+                field(&mut line, "name", Some(volume.name.as_deref().unwrap_or("-")));
+                line
+            }
             Change::Set { volume, settings } => {
                 let mut line = format!("set\tvolume={volume}");
                 cache_fields(&mut line, settings.write_back, settings.read_ahead);
@@ -161,11 +205,16 @@ impl Change {
                 line
             }
             Change::Spare { disk, volume } => {
-                let mut line = format!("spare\tdisk={disk}");
+                let mut line = "spare".to_string();
+                disk_fields(&mut line, disk);
                 field(&mut line, "volume", *volume);
                 line
             }
-            Change::Unspare { disk } => format!("unspare\tdisk={disk}"),
+            Change::Unspare { disk } => {
+                let mut line = "unspare".to_string();
+                disk_fields(&mut line, disk);
+                line
+            }
             Change::Disk { disk, to } => {
                 let to = match to {
                     To::Offline => "offline",
@@ -174,9 +223,17 @@ impl Change {
                     To::Ready => "ready",
                     To::Jbod => "jbod",
                 };
-                format!("disk\tdisk={disk}\tto={to}")
+                let mut line = "disk".to_string();
+                disk_fields(&mut line, disk);
+                field(&mut line, "to", Some(to));
+                line
             }
-            Change::Power { disk, on } => format!("power\tdisk={disk}\tto={}", on_off(*on)),
+            Change::Power { disk, on } => {
+                let mut line = "power".to_string();
+                disk_fields(&mut line, disk);
+                field(&mut line, "to", Some(on_off(*on)));
+                line
+            }
             Change::Patrol { on } => {
                 format!("patrol\tto={}", if *on { "start" } else { "stop" })
             }
@@ -212,6 +269,7 @@ mod tests {
         };
         let settings =
             Settings { disk_cache: Some("off"), name: Some("n".into()), ..Settings::default() };
+        let disk = |serial: Option<&str>| SeenDisk { id: 7, serial: serial.map(str::to_string) };
         let cases = [
             (Change::Blink { disks: vec![4, 9], on: false }, "blink\tdisk=4,9\tto=off"),
             (
@@ -219,13 +277,25 @@ mod tests {
                 "create\tlevel=raid50\tdisks=0,1,2,3,4,5\tspans=2\tsize=1000000\tstripe=65536\t\
                  write=through\tread=none\tstart=full\tname=my data",
             ),
-            (Change::Delete { volume: 3 }, "delete\tvolume=3"),
+            (
+                Change::Delete { volume: SeenVolume { target: 3, name: None, size: Some(512) } },
+                "delete\tvolume=3\tsize=512\tname=-",
+            ),
             (Change::Set { volume: 0, settings }, "set\tvolume=0\tdisk-cache=off\tname=n"),
-            (Change::Spare { disk: 7, volume: None }, "spare\tdisk=7"),
-            (Change::Spare { disk: 7, volume: Some(1) }, "spare\tdisk=7\tvolume=1"),
-            (Change::Unspare { disk: 7 }, "unspare\tdisk=7"),
-            (Change::Disk { disk: 2, to: To::Jbod }, "disk\tdisk=2\tto=jbod"),
-            (Change::Power { disk: 2, on: false }, "power\tdisk=2\tto=off"),
+            (Change::Spare { disk: disk(None), volume: None }, "spare\tdisk=7"),
+            (
+                Change::Spare { disk: disk(Some("S 1")), volume: Some(1) },
+                "spare\tdisk=7\tserial=S 1\tvolume=1",
+            ),
+            (Change::Unspare { disk: disk(Some("S1")) }, "unspare\tdisk=7\tserial=S1"),
+            (
+                Change::Disk { disk: disk(Some("S1")), to: To::Jbod },
+                "disk\tdisk=7\tserial=S1\tto=jbod",
+            ),
+            (
+                Change::Power { disk: disk(Some("S1")), on: false },
+                "power\tdisk=7\tserial=S1\tto=off",
+            ),
             (Change::Patrol { on: true }, "patrol\tto=start"),
             (
                 Change::Schedule(Schedule { mode: "auto", every: Some(604_800), next: Some(60) }),

@@ -17,8 +17,10 @@
 //! holds no more than the service does, and never acts for root. One run
 //! is under way at a time.
 //!
-//! Its one caller is website(8), which has nginx check its settings as
-//! the account nginx, in nginx's view, before they are used.
+//! website(8) has nginx check its settings so, as the account nginx and in
+//! nginx's view, before they are used. containers(1) has Podman read the
+//! store of a container service with an account so: root's Podman would
+//! make files as root in folders the account may put links in.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -31,8 +33,9 @@ pub const VERB: &str = "run";
 pub const SECONDS: u64 = 30;
 
 /// How much of what the program writes is kept for the answer; the rest
-/// is read and dropped.
-pub const OUTPUT_MAX: usize = 16 * 1024;
+/// is read and dropped. What Podman says of a container with a long
+/// environment and many labels fits several times.
+pub const OUTPUT_MAX: usize = 256 * 1024;
 
 /// The longest request Spark reads, its line ended.
 pub const LINE_MAX: usize = 1024;

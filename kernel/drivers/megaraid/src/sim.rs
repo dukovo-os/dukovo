@@ -383,6 +383,8 @@ pub struct Inner {
     pub init_status: Option<u8>,
     /// Whether the INIT is never answered.
     pub ignore_init: bool,
+    /// Whether it may reach the host's memory: its function's bus mastering.
+    pub dma: bool,
 }
 
 impl Inner {
@@ -438,6 +440,7 @@ impl Inner {
             sense_next: None,
             init_status: None,
             ignore_init: false,
+            dma: true,
         }
     }
 
@@ -1252,6 +1255,12 @@ impl Sim {
     pub fn waiter(self: &Arc<Sim>) -> impl FnMut(u32) + use<> {
         let sim = self.clone();
         move |ms| sim.advance(ms)
+    }
+
+    /// The `stop_dma` closure of [`crate::MegaRaid::new`].
+    pub fn dma_stopper(self: &Arc<Sim>) -> impl FnMut() + use<> {
+        let sim = self.clone();
+        move || sim.lock().dma = false
     }
 
     /// Carries out up to `count` commands that were held, in order.

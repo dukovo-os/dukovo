@@ -254,6 +254,9 @@ where
     /// Whether a Super key is down and nothing else was pressed since:
     /// letting it go shows the list of windows.
     super_alone: bool,
+    /// Whether windowd kept a key that was pressed with Alt and no Ctrl,
+    /// since Alt went down.
+    alt_used: bool,
     /// The keys whose press was a chord of windowd's: their release
     /// reaches no program either.
     kept: Vec<u16>,
@@ -444,6 +447,7 @@ where
             pointer_picture: 0,
             curve: Curve::default(),
             super_alone: false,
+            alt_used: false,
             kept: Vec::new(),
             held: Vec::new(),
             down: Vec::new(),
@@ -2034,9 +2038,10 @@ where
         // XKB's codes are Linux's and 8.
         let xkb = (u32::from(code) + 8).into();
         let down = keyboard.pressed_keys();
-        let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
+        let is_down = |key: u16| down.contains(&(u32::from(key) + 8).into());
+        let secure = keys::secure(code, is_down);
         let (locks, marks) = (self.locks, self.picturing.marks());
-        let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
+        let left_shift = is_down(KEY_LEFTSHIFT);
         let dress = self.shell.windows.dress().clone();
         let own = |held: &ModifiersState, code: u16| {
             let ask = || keys::ask(held, code).map(Kept::Ask);
@@ -2106,6 +2111,23 @@ where
             });
         // What a switch has desktopd asked comes before the key.
         self.do_switch(switched, time_ns);
+        let other_alt =
+            [KEY_LEFTALT, KEY_RIGHTALT].into_iter().any(|key| key != code && is_down(key));
+        if keys::is_alt(code) && pressed && !other_alt {
+            self.alt_used = false;
+        }
+        // A program takes an Alt that goes down and up with nothing between
+        // as asking for its menu bar. It was not told of a key windowd kept
+        // meanwhile, so it loses the keyboard before Alt comes up, and hears
+        // of no Alt let go. One with a menu open keeps the keyboard while
+        // the menu holds it, and hears of it. A panel of desktopd's has no
+        // menu bar, and would close.
+        let had = keyboard.current_focus();
+        let used = keys::is_alt(code) && !pressed && std::mem::take(&mut self.alt_used);
+        let spent = used && self.shell.panel_with_keys().is_none();
+        if spent {
+            keyboard.set_focus(&mut self.shell, None, SERIAL_COUNTER.next_serial());
+        }
         let what = match what {
             FilterResult::Intercept(what) => what,
             // The key is the program's that has the keyboard.
@@ -2122,6 +2144,8 @@ where
         // menu, or the list.
         let tapped = !pressed && keys::is_super(code) && self.super_alone && !marks;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
+        let held = keyboard.modifier_state();
+        self.alt_used |= what.is_some() && held.alt && !held.ctrl;
         match what {
             Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
@@ -2145,7 +2169,12 @@ where
             Some(Kept::Marking { shift, ctrl }) => self.marking_key(time_ns, code, shift, ctrl),
             Some(Kept::Secure | Kept::BesideCard | Kept::Nobody) | None => {}
         }
+        let active = self.shell.active().cloned();
         self.end_held(keyboard.modifier_state(), (code, pressed), time_ns);
+        if spent && self.shell.active() == active.as_ref() && keyboard.current_focus().is_none() {
+            // The window the person works in is the same.
+            keyboard.set_focus(&mut self.shell, had, SERIAL_COUNTER.next_serial());
+        }
         self.manager.hint(&self.shell, time_ns);
         self.settle();
     }

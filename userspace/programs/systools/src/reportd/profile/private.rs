@@ -18,37 +18,47 @@ use crate::ip;
 use crate::reports::redact::{self, Lists, Redactor};
 
 /// The fewest letters and digits a serial number has to be looked for
-/// inside other texts: a shorter one is in too many of them.
+/// inside other texts: a shorter one is in too many of them, and is held
+/// against each whole text.
 const SECRET_MIN: usize = 5;
 
 /// What no text of a profile may have in it.
 pub struct Private {
     /// Finds the names, as whole words, and what looks like an address.
     redactor: Redactor,
-    /// The names in lowercase, for a text that is one and nothing else: a
-    /// name may be too short to be looked for as a word.
+    /// The names in lowercase, each looked for as a whole word however
+    /// short it is, as `Bo's PC` names Bo: a match by chance only leaves a
+    /// field of the profile empty.
     names: Vec<String>,
     /// The serial numbers and addresses, their letters and digits alone.
     secrets: Vec<String>,
+    /// The serial numbers too short to be looked for inside a text.
+    short: Vec<String>,
 }
 
 impl Private {
     /// What `lists` names, and the hardware addresses `addresses`.
     pub fn new(mut lists: Lists, addresses: &[String]) -> Private {
-        let secrets = lists.serials.iter().chain(&lists.machine).chain(addresses);
-        let secrets: Vec<String> =
-            secrets.map(|secret| squeezed(secret)).filter(|s| s.len() >= SECRET_MIN).collect();
+        let secrets = lists.serials.iter().chain(&lists.short_serials).chain(&lists.machine);
+        let (secrets, mut short): (Vec<String>, Vec<String>) = secrets
+            .chain(addresses)
+            .map(|secret| squeezed(secret))
+            .partition(|secret| secret.len() >= SECRET_MIN);
+        short.retain(|secret| !secret.is_empty());
         // `Liddell's tower` names Alice Liddell.
         let words: Vec<String> = lists
             .users
             .iter()
             .filter(|name| name.contains(' '))
-            .flat_map(|name| name.split_whitespace().map(str::to_string))
+            .flat_map(|name| name.split_whitespace())
+            // An initial is no name.
+            .filter(|word| word.trim_end_matches('.').chars().count() > 1)
+            .map(str::to_string)
             .collect();
         lists.users.extend(words);
         let names = lists.users.iter().chain(&lists.hosts).chain(&lists.wifi);
         let names = names.map(|name| name.to_lowercase()).collect();
-        Private { redactor: Redactor::new(lists), names, secrets }
+        Private { redactor: Redactor::new(lists), names, secrets, short }
     }
 
     /// This machine's.
@@ -69,13 +79,21 @@ impl Private {
         // A name is found as a whole word, and `_` joins words into one.
         let named = [text, &text.replace('_', " ")].iter().any(|text| {
             let found = redact::marks_in(&self.redactor.redact(text).0);
-            found.total() > found.ipv4
+            found.total() > found.ipv4 || self.has_a_name(&text.to_lowercase())
         });
-        let whole = text.trim().to_lowercase();
         let squeezed = squeezed(text);
         named
-            || self.names.contains(&whole)
+            || self.short.contains(&squeezed)
             || self.secrets.iter().any(|secret| squeezed.contains(secret))
+    }
+
+    /// Whether `lower` has one of the names as a whole word.
+    fn has_a_name(&self, lower: &str) -> bool {
+        self.names.iter().any(|name| {
+            lower
+                .match_indices(name.as_str())
+                .any(|(start, _)| redact::whole_word(lower, start, start + name.len()))
+        })
     }
 }
 
@@ -118,6 +136,7 @@ mod tests {
             hosts: vec!["pinetree".into(), "pinetree.example.org".into()],
             wifi: vec!["Lindenhof 7".into()],
             serials: vec!["7XK-19 Q2".into(), "44454c4c-3700-1058-804b-b7c04f4e4432".into()],
+            short_serials: vec!["A-42".into()],
             machine: Some("8c2f1e5a90d34b6f".into()),
         };
         Private::new(lists, &["52:54:00:12:34:56".into()])
@@ -153,10 +172,13 @@ mod tests {
             "Tower of liddell",
             "lindenhof 7 router",
             " BO ",
+            "Bo's PC",
+            "Bo 2",
+            "BO_TOWER",
         ] {
             assert!(private.is_in(text), "{text}");
         }
-        for text in ["Channel board", "Pinetrees", "Bo 2", "Lindenhof 70", "OptiPlex 7040"] {
+        for text in ["Channel board", "Pinetrees", "Bob", "Lindenhof 70", "OptiPlex 7040"] {
             assert!(!private.is_in(text), "{text}");
         }
     }
@@ -169,8 +191,13 @@ mod tests {
 
     #[test]
     fn a_short_serial_number_is_not_looked_for_inside_other_texts() {
-        let lists = Lists { serials: vec!["1-2".into()], ..Lists::default() };
-        assert!(!Private::new(lists, &[]).is_in("Model 512"));
+        let lists = Lists { short_serials: vec!["1-2".into()], ..Lists::default() };
+        let private = Private::new(lists, &[]);
+        assert!(!private.is_in("Model 512"));
+        // A text that is the serial number and nothing else is it all the same.
+        assert!(private.is_in("12"));
+        assert!(private.is_in(" 1 2 "));
+        assert!(self::private().is_in("a42"));
     }
 
     #[test]

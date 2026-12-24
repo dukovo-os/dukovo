@@ -58,7 +58,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_scsi::{Cdb, Data, Reply, Sense, Transport, TransportError};
 use radix_sync::SpinLock;
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Submitted, Volume};
 use super::{Entry, Ident, Name, Size, optical, partitions, register};
 use crate::Arch;
 use crate::ioports::IoWindow;
@@ -210,7 +210,7 @@ impl Controller for IdeChannel {
         self.flight.is_none() && self.done.is_none() && self.share.free()
     }
 
-    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<Submitted, Error> {
         let drive = u8::try_from(request.target).map_err(|_| Error::OutOfRange)?;
         let known = self.drives.get(usize::from(drive)).copied().unwrap_or_default();
         if !known.present {
@@ -222,7 +222,7 @@ impl Controller for IdeChannel {
             Op::Write | Op::WriteThrough => IdeOp::Write,
             Op::Flush if !known.flush => {
                 self.done = Some((slot, Outcome::Done));
-                return Ok(());
+                return Ok(Submitted::Started);
             }
             Op::Flush => IdeOp::Flush,
             Op::Discard(_)
@@ -259,7 +259,7 @@ impl Controller for IdeChannel {
             _ => Error::Io,
         })?;
         self.flight = Some(Flight { slot, bounced_read, pio });
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {

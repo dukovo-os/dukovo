@@ -10,15 +10,18 @@ import { search } from '../../lib/fuzzy.js';
 import { atBootOf, sinceOf as serviceSince, stateOf as serviceState } from '../services/model.js';
 import { serviceHref } from '../services/needs.js';
 import {
-  addressOf, healthOf, imageWords, inTrouble, isUp, sinceOf, stateOf,
+  addressOf, healthOf, imageWords, inTrouble, isUp, OWNERS, sinceOf, stateOf,
 } from './model.js';
 
-export const OWNER_CHOICES = Object.freeze([
+const OWNER_CHOICES = Object.freeze([
   { id: 'any', words: 'Any owner' },
   { id: 'mine', words: 'Yours' },
   { id: 'machine', words: 'The machine\'s' },
   { id: 'services', words: 'Services' },
 ]);
+
+/** Whose containers a person can choose: only an administrator can see the machine's. */
+export const ownerChoices = (admin) => (admin ? OWNER_CHOICES : OWNER_CHOICES.filter((choice) => choice.id !== OWNERS.machine.key));
 
 export const STATE_CHOICES = Object.freeze([
   { id: 'any', words: 'Any state' },
@@ -130,10 +133,10 @@ export function projectsOf(rows) {
     .map((key) => ({ project: key === '' ? null : key, rows: projects.get(key) }));
 }
 
-/** The filter in the address `params`: `{q, owner, state}`, a choice that is not one read as any. */
-export function queryOf(params) {
+/** The filter in the address `params`, for an administrator or not: `{q, owner, state}`, a choice that is not one read as any. */
+export function queryOf(params, admin) {
   const pick = (name, choices) => (choices.some((choice) => choice.id === params.get(name)) ? params.get(name) : 'any');
-  return { q: params.get('q') ?? '', owner: pick('owner', OWNER_CHOICES), state: pick('state', STATE_CHOICES) };
+  return { q: params.get('q') ?? '', owner: pick('owner', ownerChoices(admin)), state: pick('state', STATE_CHOICES) };
 }
 
 /** The address of the list with the filter in it, leaving out what is no filter. */

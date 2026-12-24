@@ -15,13 +15,10 @@
 //! [`WindowTree::access`] the AccessKit tree they make (`adapter`), whose
 //! nodes the screen reader's requests name ([`WindowTree::perform`]).
 //!
-//! The tree keeps what changed of the window's pixels since its last
-//! paint ([`WindowTree::take_damage`]): the places of the widgets whose
-//! own look changed, as their updates and events said, all of a child of
-//! the root that is laid out again or moves, and everything at another
-//! size or once the environment changes. The window's own pixels and
-//! each surface's are told apart by the root's child they are in, so a
-//! surface whose content did not change draws nothing.
+//! The tree keeps which parts of the window may look different since its
+//! last paint ([`WindowTree::take_damage`]), by the root's child they are
+//! in, so that a surface whose content did not change is not painted. Which
+//! of their pixels do, the host finds by comparing the scenes.
 //!
 //! Nodes are named by their path, the child indexes from the root. A part
 //! shows its own view where its holder's view places it: the launch puts
@@ -42,6 +39,7 @@ mod menus;
 pub(crate) mod motion;
 pub(crate) mod paint;
 pub(crate) mod pass;
+mod paths;
 mod preview;
 mod scrolls;
 mod surfaces;
@@ -54,7 +52,7 @@ pub(crate) use surfaces::{Declared, popover_surface};
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
@@ -90,6 +88,8 @@ use pass::Pass;
 pub(crate) struct WindowTree {
     env: Env,
     root: Option<Retained>,
+    /// Where `root` has the widgets asked for many times a frame.
+    paths: paths::Paths,
     /// The view `root` shows, which its widgets read again when the
     /// person's languages change.
     view: Option<Rc<Node>>,
@@ -108,11 +108,8 @@ pub(crate) struct WindowTree {
     /// What the window had the reader say, which a test reads back.
     #[cfg(feature = "testing")]
     said: Vec<(String, Politeness)>,
-    /// What changed of the window's pixels since its last paint.
-    damage: Damage,
-    /// Where moving elements were drawn, or are, since the last paint, each
-    /// with the root's child it is in, which `damage` does not hold.
-    moved: Vec<(Option<usize>, Rect)>,
+    /// What may look different since its last paint.
+    damaged: Damaged,
     /// What the widgets' events asked of the host beyond their commands,
     /// each with the serial of the widget that asked, in order.
     effects: Vec<(u64, Effect)>,
@@ -125,6 +122,9 @@ pub(crate) struct WindowTree {
     clear: bool,
     /// The layers the last paint's lists drew into.
     scroll_layers: Vec<crate::render::ScrollLayer>,
+    /// The lists and scrolls the last paint found something drawn over,
+    /// which draw into the window's scene.
+    flat_scrolls: HashSet<u64>,
     /// The layers the last paint lifted moving elements into.
     element_layers: Vec<crate::render::ElementLayer>,
     /// The first of the root's children that are drawn on surfaces of
@@ -174,51 +174,43 @@ pub(crate) struct WindowTree {
 /// between rows, an outline around a row or an element.
 pub(crate) const DROP_LINE: f64 = 2.0;
 
-/// What changed of a window's pixels.
-enum Damage {
-    /// The widgets at these paths look different where they are; a child
-    /// of the root alone (`[index]`) may look different anywhere.
-    Widgets(Vec<Vec<usize>>),
-    /// The whole window, and every surface, may.
-    All,
-}
-
-/// What changed of a window's pixels since its last paint, as
-/// [`WindowTree::take_damage`] took it: the window's own, and each of its
-/// surfaces', in the window's logical pixels.
+/// Which parts of a window may look different from its last paint, each to be
+/// painted again. Where they do, the scenes tell: `Scene::changes_from`.
+#[derive(Debug, Default)]
 pub(crate) struct Damaged {
-    /// Everything may have changed.
-    all: bool,
-    /// The first of the root's children drawn on surfaces of their own.
-    first: usize,
-    /// The root's children that may look different anywhere.
-    whole: Vec<usize>,
-    /// The places that changed, a little beyond each widget's, each with
-    /// the root's child it is in: none for the root's own look, which is
-    /// the window's ground.
-    places: Vec<(Option<usize>, Rect)>,
+    /// All of it, whatever it looked like: the render thread may have
+    /// nothing of it.
+    anew: bool,
+    /// The first of the root's children drawn on surfaces of their own, in
+    /// what [`WindowTree::take_damage`] took.
+    first: Option<usize>,
+    /// The root's children that something changed in: none for the root's
+    /// own look, which is the window's ground.
+    children: BTreeSet<Option<usize>>,
 }
 
 impl Damaged {
-    /// What changed of the window's own pixels, its surfaces' left out:
-    /// none for all of them.
-    pub(crate) fn window(&self) -> Option<Vec<Rect>> {
-        self.within(|child| child.is_none_or(|child| child < self.first))
+    /// Has the widget at `path` look different.
+    fn mark(&mut self, path: &[usize]) {
+        self.children.insert(path.first().copied());
     }
 
-    /// What changed of the surface drawn from the root's child `layer`:
-    /// none for all of it.
-    pub(crate) fn surface(&self, layer: usize) -> Option<Vec<Rect>> {
-        self.within(|child| child == Some(layer))
+    /// Whether all of it is to be drawn again, whatever it looked like.
+    pub(crate) fn anew(&self) -> bool {
+        self.anew
     }
 
-    fn within(&self, part: impl Fn(Option<usize>) -> bool) -> Option<Vec<Rect>> {
-        if self.all || self.whole.iter().any(|child| part(Some(*child))) {
-            return None;
-        }
-        Some(
-            self.places.iter().filter(|(child, _)| part(*child)).map(|(_, place)| *place).collect(),
-        )
+    /// Whether the window's own pixels may look different, its surfaces'
+    /// left out.
+    pub(crate) fn window(&self) -> bool {
+        let own =
+            |child: &Option<usize>| child.is_none() || self.first.is_none() || *child < self.first;
+        self.anew || self.children.iter().any(own)
+    }
+
+    /// Whether the surface drawn from the root's child `layer` may.
+    pub(crate) fn surface(&self, layer: usize) -> bool {
+        self.anew || self.children.contains(&Some(layer))
     }
 }
 
@@ -242,6 +234,7 @@ impl WindowTree {
         WindowTree {
             env,
             root: None,
+            paths: paths::Paths::default(),
             view: None,
             size: Size::default(),
             pass: 0,
@@ -251,13 +244,13 @@ impl WindowTree {
             adapter: Adapter::new(),
             #[cfg(feature = "testing")]
             said: Vec::new(),
-            damage: Damage::All,
-            moved: Vec::new(),
+            damaged: Damaged { anew: true, ..Damaged::default() },
             effects: Vec::new(),
             time: Duration::ZERO,
             layered: false,
             clear: false,
             scroll_layers: Vec::new(),
+            flat_scrolls: HashSet::new(),
             element_layers: Vec::new(),
             surfaces_from: None,
             modal: None,
@@ -291,8 +284,8 @@ impl WindowTree {
         // layout that follows shows them where they go at once.
         self.motion.instant = true;
         self.env = env;
+        self.damaged.anew = true;
         self.measured = None;
-        self.damage = Damage::All;
         let Some(root) = &mut self.root else { return };
         mark_all(root);
         if retranslated && let Some(view) = &self.view {
@@ -315,7 +308,7 @@ impl WindowTree {
     ) {
         self.env.set_access_keys(keys);
         if self.env.access_keys_shown() {
-            paths.iter().for_each(|path| self.damage_path(path.clone()));
+            paths.iter().for_each(|path| self.damage_path(path));
         }
     }
 
@@ -324,7 +317,7 @@ impl WindowTree {
     pub(crate) fn show_access_keys(&mut self, shown: bool, paths: &[Vec<usize>]) {
         if self.env.access_keys_shown() != shown {
             self.env.set_access_keys_shown(shown);
-            paths.iter().for_each(|path| self.damage_path(path.clone()));
+            paths.iter().for_each(|path| self.damage_path(path));
         }
     }
 
@@ -335,19 +328,19 @@ impl WindowTree {
 
     /// Has the window's lists draw their rows into layers of their own,
     /// which the render thread scrolls (`layered`), or into the window's
-    /// scene, as while an overlay is drawn over them.
+    /// scene.
     pub(crate) fn set_layered(&mut self, layered: bool) {
         if layered != self.layered {
             self.layered = layered;
             // The lists' rows leave the window's scene, or come back to it.
-            self.damage = Damage::All;
+            self.damaged.anew = true;
         }
     }
 
     /// Has the next frame draw the whole window, for a render thread that
     /// has nothing of it.
     pub(crate) fn draw_anew(&mut self) {
-        self.damage = Damage::All;
+        self.damaged.anew = true;
     }
 
     /// The layers the last paint's lists drew into, in paint order.
@@ -391,9 +384,8 @@ impl WindowTree {
         }
         let mut repainted = Vec::new();
         update(&mut retained, root, &self.env, &mut Vec::new(), &mut repainted, &mut self.effects);
-        if let Damage::Widgets(paths) = &mut self.damage {
-            paths.append(&mut repainted);
-        }
+        repainted.iter().for_each(|path| self.damaged.mark(path));
+        self.paths = paths::Paths::of(&mut retained);
         self.root = Some(retained);
         self.view = Some(Rc::clone(root));
         self.motion.leave(left, self.env.device_scale());
@@ -465,14 +457,11 @@ impl WindowTree {
         );
         self.motion.first_view = false;
         self.motion.instant = false;
-        if resized {
-            self.damage = Damage::All;
-        } else if let Damage::Widgets(paths) = &mut self.damage {
-            let moved =
-                root.children.iter().zip(kept).enumerate().filter(|(_, (child, kept))| {
-                    *kept != Some(arranged(child)) || !child.laid.placed
-                });
-            paths.extend(moved.map(|(index, _)| vec![index]));
+        self.damaged.anew |= resized;
+        for (index, (child, kept)) in root.children.iter().zip(kept).enumerate() {
+            if kept != Some(arranged(child)) || !child.laid.placed {
+                self.damaged.mark(&[index]);
+            }
         }
         true
     }
@@ -482,17 +471,18 @@ impl WindowTree {
     pub(crate) fn paint(&mut self) -> Scene {
         self.motion.start_leaving(self.motion.now);
         self.motion.keep_held_flat();
-        let (scene, layers, lifting) = self.paint_walk();
-        let covered = lifting.covered();
-        let (mut scene, layers, lifting) = if covered.is_empty() {
-            (scene, layers, lifting)
-        } else {
-            // A layer is drawn over all of the window's scene: an element
-            // that later content covers where it moves keeps its place
-            // among the content, painted flat until its motion ends.
-            self.motion.held_flat.extend(covered);
-            drop(scene);
-            self.paint_walk()
+        // A layer is drawn over all of the window's scene. An element that
+        // later content covers where it moves keeps its place among the
+        // content, painted flat until its motion ends, and a list or a
+        // scroll that something is drawn over does until nothing is.
+        let (mut scene, layers, lifting) = loop {
+            let (scene, layers, lifting) = self.paint_walk();
+            let (elements, scrolls) = (lifting.covered(), layers.covered());
+            if elements.is_empty() && scrolls == self.flat_scrolls {
+                break (scene, layers.into_layers(), lifting);
+            }
+            self.motion.held_flat.extend(elements);
+            self.flat_scrolls = scrolls;
         };
         if let Some(root) = &mut self.root {
             clear(root, |dirty| dirty.paint = false);
@@ -530,12 +520,15 @@ impl WindowTree {
 
     /// Records the window's ground, unless it has none, and its widgets: the scene, the scroll
     /// layers and the elements lifted into layers of their own.
-    fn paint_walk(&self) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting) {
+    fn paint_walk(&self) -> (Scene, paint::Scrolls, paint::Lifting) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
+        // A point past the edges: a window whose size is no whole number of
+        // pixels is shown in the next whole one, whose last pixel is covered.
         if !self.clear {
-            painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+            let ground = paint::color(self.env.tokens().color(Token::Background));
+            painter.fill(&window.outset(1.0), ground);
         }
         let ring = match (&self.root, self.focus()) {
             (Some(root), Some(path)) if self.ring_shown() => {
@@ -543,7 +536,7 @@ impl WindowTree {
             }
             _ => None,
         };
-        let layers = std::cell::RefCell::new(Vec::new());
+        let layers = paint::Scrolls::new(self.flat_scrolls.clone());
         let lifting = paint::Lifting::default();
         if let Some(root) = &self.root {
             let layers = self.layered.then_some(&layers);
@@ -556,7 +549,7 @@ impl WindowTree {
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }
-        (scene, layers.into_inner(), lifting)
+        (scene, layers, lifting)
     }
 
     /// Draws what shows over the window's content: what the inspector
@@ -581,34 +574,10 @@ impl WindowTree {
         self.paint_preview(painter);
     }
 
-    /// What changed of the window's pixels since the last paint, in its
-    /// logical pixels, a little beyond each widget's place for what it
-    /// draws around itself (a focus ring, a shadow's edge): the window's
-    /// own and each surface's. The next change is counted from here.
+    /// What may look different since the last paint. The next change is
+    /// counted from here.
     pub(crate) fn take_damage(&mut self) -> Damaged {
-        let taken = std::mem::replace(&mut self.damage, Damage::Widgets(Vec::new()));
-        let moved = std::mem::take(&mut self.moved);
-        let mut damaged = Damaged {
-            all: true,
-            first: self.surfaces_from.unwrap_or(usize::MAX),
-            whole: Vec::new(),
-            places: Vec::new(),
-        };
-        let (Damage::Widgets(paths), Some(root)) = (taken, self.root.as_ref()) else {
-            return damaged;
-        };
-        damaged.all = false;
-        damaged.places.extend(moved);
-        for path in paths {
-            match path[..] {
-                [child] => damaged.whole.push(child),
-                _ => {
-                    let Some(place) = window_place(root, &path) else { continue };
-                    damaged.places.push((path.first().copied(), place.outset(AROUND)));
-                }
-            }
-        }
-        damaged
+        Damaged { first: self.surfaces_from, ..std::mem::take(&mut self.damaged) }
     }
 
     /// The paths of the widgets under `point`, in the window's logical
@@ -1000,7 +969,7 @@ impl WindowTree {
         // as a list's rows, has the reader's focus on the part.
         let focus_path = self.focus_path();
         let focus = focus_path.as_deref().and_then(|path| focused(&nodes, path));
-        self.adapter.update(&nodes, title, focus, &self.env)
+        self.adapter.update(&nodes, (title, self.size), focus, &self.env)
     }
 
     /// Has the screen reader say `words`: why a key's command cannot run,
@@ -1232,7 +1201,7 @@ impl WindowTree {
     /// picture's next frame is due; nothing where it is gone.
     pub(crate) fn repaint_serial(&mut self, serial: u64) {
         if let Some(path) = self.path_of_serial(serial) {
-            self.damage_path(path);
+            self.damage_path(&path);
         }
     }
 
@@ -1327,11 +1296,8 @@ impl WindowTree {
         };
         self.effects.extend(effects.into_iter().map(|effect| (serial, effect)));
         mark_path(root, path, dirty);
-        if dirty.paint
-            && !dirty.layout
-            && let Damage::Widgets(paths) = &mut self.damage
-        {
-            paths.push(path.to_vec());
+        if dirty.paint && !dirty.layout {
+            self.damaged.mark(path);
         }
         handled
     }
@@ -1346,15 +1312,13 @@ impl WindowTree {
 
     /// Marks the widget at `path` to be painted again where it is, as when
     /// the focus ring comes to it or leaves it.
-    pub(crate) fn damage_path(&mut self, path: Vec<usize>) {
+    pub(crate) fn damage_path(&mut self, path: &[usize]) {
         let Some(root) = &mut self.root else { return };
-        if focus::node_at(root, &path).is_none() {
+        if focus::node_at(root, path).is_none() {
             return;
         }
-        mark_path(root, &path, Dirty { layout: false, paint: true, access: false });
-        if let Damage::Widgets(paths) = &mut self.damage {
-            paths.push(path);
-        }
+        mark_path(root, path, Dirty { layout: false, paint: true, access: false });
+        self.damaged.mark(path);
     }
 
     /// `point`, in the window, from the top-left corner of the content of
@@ -1512,8 +1476,12 @@ fn update(
         if passes_down(&node.modifiers) != passes_down(&element.modifiers) {
             node.children.iter_mut().for_each(mark_all);
         }
+        dirty.merge(if node.modifiers.looks_as(&element.modifiers) {
+            Dirty { layout: false, paint: false, access: true }
+        } else {
+            Dirty::ALL
+        });
         node.modifiers = Rc::clone(&element.modifiers);
-        dirty = Dirty::ALL;
     }
     node.made = element.made;
     if !same_offers(&node.offers, &element.offers) {
@@ -1550,10 +1518,6 @@ fn same_offers(kept: &[Act], offered: &[Act]) -> bool {
 /// The serial of the layer a drag's drop place and preview are drawn in,
 /// which no node has.
 const OVERLAY: u64 = u64::MAX;
-
-/// How far past a widget's place a change of its look may draw, in logical
-/// pixels: the spec's 2 px focus ring and its gap, and antialiasing.
-const AROUND: f64 = 4.0;
 
 /// Where the node at `path` is in the window after every transform, if the
 /// last layout placed it and every node above it.

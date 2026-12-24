@@ -1,0 +1,10 @@
+format = 1
+prefix = "editor"
+
+[internal.read]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.edit]
+args = [{ name = "value", type = "native" }]
+value = "value"

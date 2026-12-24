@@ -220,9 +220,22 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// Whether the window is to ask it after each layout: whether its kind
+    /// has a `surface`, a `menu_ask`, a `suggestions_ask` or a `due` of its
+    /// own. The window finds those that do once a view.
+    fn wants_window(&self) -> bool {
+        false
+    }
+
     /// The surface of its own it shows while it is open.
     fn surface(&self) -> Option<Surface> {
         None
+    }
+
+    /// Whether what it holds is drawn on a surface of its own and nothing
+    /// of it in the window, so that it covers nothing there.
+    fn apart(&self) -> bool {
+        false
     }
 
     /// Handles `event`, sending commands through `cx`.

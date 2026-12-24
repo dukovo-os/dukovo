@@ -19,14 +19,16 @@
 //! of `tests.rs`.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::Ipv4Addr;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
-use radix_abi::directory::{self, MakeViewFlags, OpenFlags};
+use radix_abi::directory::{self, FileKind, MakeViewFlags, OpenFlags};
 use radix_abi::errors::Kernel as KernelError;
 use radix_abi::network;
 use radix_abi::network_space::{self, SpaceProtocol};
@@ -52,9 +54,8 @@ use sysapi::deadline::Deadline;
 #[derive(Debug, Default)]
 pub struct Kernel {
     held: BTreeMap<u32, OwnedFd>,
-    /// The slot of linuxd's control socket, closed after a request on it
-    /// failed, until [`Kernel::take_failed_control`] takes it: a later
-    /// descriptor may have its number by then.
+    /// The slot of linuxd's control socket once a request on it failed, on
+    /// which nothing more is asked.
     failed_control: Option<u32>,
 }
 
@@ -73,6 +74,17 @@ const LINUXD_WAIT: Duration = Duration::from_secs(10);
 /// the state it describes is the state it adopts.
 const LINUXD_ANSWER_MAX: u64 = 1 << 27;
 
+/// The host address of a publication as the kernel takes it: the family, 4
+/// or 6, then 16 bytes of the address, zeros for all of the family's, and
+/// nothing for all addresses.
+fn publish_address(address: Option<IpAddr>) -> Vec<u8> {
+    match address {
+        None => Vec::new(),
+        Some(IpAddr::V4(ip)) => [4].into_iter().chain(ip.octets()).chain([0; 12]).collect(),
+        Some(IpAddr::V6(ip)) => [6].into_iter().chain(ip.octets()).collect(),
+    }
+}
+
 /// What a published port carries, as the kernel names it.
 fn protocol(kind: Protocol) -> SpaceProtocol {
     match kind {
@@ -84,6 +96,19 @@ fn protocol(kind: Protocol) -> SpaceProtocol {
 /// `what` failed with `status`, in the kernel's name for it.
 pub(crate) fn failed(what: &str) -> impl Fn(Status) -> Failed + '_ {
     move |status| format!("{what}: {}", status_name(status.0))
+}
+
+/// How a name that the container's programs may change is opened: a pipe's
+/// other end is not waited for, and a terminal does not become the one that
+/// controls this process.
+const WITHOUT_WAITING: OpenFlags =
+    OpenFlags(OpenFlags::NON_BLOCKING.bits() | OpenFlags::NO_TERMINAL.bits());
+
+/// Why a program does not run, as runc words it: "permission denied".
+fn runcs_words(error: &io::Error) -> Failed {
+    let words = strip_os_error(error);
+    let mut chars = words.chars();
+    chars.next().map_or(words.clone(), |c| c.to_lowercase().chain(chars).collect())
 }
 
 impl Kernel {
@@ -110,11 +135,11 @@ impl Kernel {
         slot
     }
 
-    /// The slot of linuxd's control socket that [`System::ask_linuxd`]
-    /// closed after a request on it failed, if it has since it was last
-    /// asked.
-    pub fn take_failed_control(&mut self) -> Option<u32> {
-        self.failed_control.take()
+    /// Whether a request on linuxd's control socket in slot `control` has
+    /// failed, after which [`System::ask_linuxd`] refuses every other.
+    #[must_use]
+    pub fn control_failed(&self, control: u32) -> bool {
+        self.failed_control == Some(control)
     }
 
     /// The descriptor of the capability in `slot`, which it holds.
@@ -223,7 +248,8 @@ impl Kernel {
         // A process that ended since the list was read has no file.
         let status = |number: &u64| {
             let folder = processes.dir_at(number.to_string()).ok()?;
-            folder.read("status", STATUS_MAX).ok().map(|(bytes, _)| proc::parse_status(&bytes))
+            let (bytes, _) = folder.read("status", STATUS_MAX).ok()?;
+            Some(proc::parse_status(*number, &bytes))
         };
         Ok(numbers.iter().filter_map(status).collect())
     }
@@ -252,7 +278,7 @@ impl Kernel {
             else {
                 continue;
             };
-            let files = Files { status: &status, threads: &threads, cmdline: &cmdline };
+            let files = Files { number, status: &status, threads: &threads, cmdline: &cmdline };
             records.extend(Record::read(&files, &local));
         }
         Ok(records)
@@ -300,14 +326,7 @@ impl Spaces for Kernel {
     }
 
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
-        // The family, 4 or 6, then 16 bytes of the address; empty for all.
-        let address: Vec<u8> = match port.address {
-            None => Vec::new(),
-            Some(std::net::IpAddr::V4(ip)) => {
-                [4].into_iter().chain(ip.octets()).chain([0; 12]).collect()
-            }
-            Some(std::net::IpAddr::V6(ip)) => [6].into_iter().chain(ip.octets()).collect(),
-        };
+        let address = publish_address(port.address);
         network_space::publish(
             &SYS,
             space,
@@ -323,8 +342,15 @@ impl Spaces for Kernel {
         )))
     }
 
-    fn unpublish(&mut self, space: u32, kind: Protocol, host: u16) -> Result<(), Failed> {
-        network_space::unpublish(&SYS, space, protocol(kind), u32::from(host))
+    fn unpublish(
+        &mut self,
+        space: u32,
+        kind: Protocol,
+        host: u16,
+        address: Option<IpAddr>,
+    ) -> Result<(), Failed> {
+        let address = publish_address(address);
+        network_space::unpublish(&SYS, space, protocol(kind), u32::from(host), &address)
             .map_err(failed(&format!("unpublishing {} port {host}", kind.name())))
     }
 
@@ -377,6 +403,8 @@ impl Spaces for Kernel {
 
     fn close(&mut self, slot: u32) {
         self.held.remove(&slot);
+        // A later descriptor may get its number.
+        self.failed_control.take_if(|failed| *failed == slot);
     }
 }
 
@@ -414,6 +442,14 @@ impl System for Kernel {
         }
     }
 
+    fn set_weight(&mut self, domain: u32, weight: u32) -> Result<(), Failed> {
+        resource_domain::set_weight(&SYS, domain, weight).map_err(failed("its CPU weight"))
+    }
+
+    fn set_memory_limit(&mut self, domain: u32, pages: u64) -> Result<(), Failed> {
+        resource_domain::set_limit(&SYS, domain, pages).map_err(failed("its memory limit"))
+    }
+
     fn set_threads(&mut self, domain: u32, limit: u32) -> Result<(), Failed> {
         resource_domain::set_threads(&SYS, domain, limit).map_err(failed("its thread limit"))
     }
@@ -422,6 +458,11 @@ impl System for Kernel {
         let [read_bps, write_bps, read_iops, write_iops] = rates;
         resource_domain::set_io(&SYS, domain, weight, read_bps, write_bps, read_iops, write_iops)
             .map_err(failed("its disk weight and rates"))
+    }
+
+    fn io(&mut self, domain: u32) -> Result<(u32, [u64; 4]), Failed> {
+        let now = resource_domain::io(&SYS, domain).map_err(failed("its disk weight and rates"))?;
+        Ok((now.weight, [now.read_bps, now.write_bps, now.read_iops, now.write_iops]))
     }
 
     fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed> {
@@ -512,8 +553,10 @@ impl System for Kernel {
         self.make("mapping the owners", |to| directory::map_owners(&SYS, tree, map, to))
     }
 
-    fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed> {
-        self.make("making a memory filesystem", |to| directory::memory_filesystem(&SYS, of, to))
+    fn memory_filesystem(&mut self, of: u32, size: u64, domain: u32) -> Result<u32, Failed> {
+        self.make("making a memory filesystem", |to| {
+            directory::memory_filesystem(&SYS, of, to, size, domain)
+        })
     }
 
     fn pts_instance(&mut self, of: u32) -> Result<u32, Failed> {
@@ -521,11 +564,11 @@ impl System for Kernel {
     }
 
     fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed> {
-        let flags = if folder {
-            OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits())
-        } else {
-            OpenFlags::NO_FOLLOW
-        };
+        // What was a file or a folder when the view was laid out may be a
+        // pipe by the time it is opened, and the open of one waits for its
+        // other end; attaching it fails.
+        let flags = if folder { OpenFlags::DIRECTORY } else { WITHOUT_WAITING };
+        let flags = OpenFlags(flags.bits() | OpenFlags::NO_FOLLOW.bits());
         let rights = if write { GIVEN } else { READ_ONLY };
         // The root folder itself has no name to open by.
         let relative = if relative(path).is_empty() { b".".as_slice() } else { relative(path) };
@@ -535,26 +578,33 @@ impl System for Kernel {
     }
 
     fn open_program(&mut self, from: u32, path: &str) -> Result<Option<u32>, Failed> {
+        // The container's programs may have put anything at the name.
+        let mut kind = None;
         let opened = new_descriptor(|to| {
-            directory::open(&SYS, from, relative(path), OpenFlags(0), READ_ONLY, to, 0).map(drop)
+            let opened =
+                directory::open(&SYS, from, relative(path), WITHOUT_WAITING, READ_ONLY, to, 0)?;
+            kind = Some(opened.kind);
+            Ok(())
         });
-        let fd = match opened {
-            Ok(fd) => fd,
+        let file = match opened {
+            Ok(fd) => File::from(fd),
             Err(status) => {
-                let errno = io_error(status).raw_os_error();
-                return if matches!(errno, Some(libc::ENOENT | libc::ENOTDIR)) {
+                let error = io_error(status);
+                return if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
                     Ok(None)
                 } else {
-                    Err(failed(path)(status))
+                    Err(runcs_words(&error))
                 };
             }
         };
-        let slot = slot_of(&fd);
-        if capability::info(&SYS, slot).is_ok_and(|info| info.kind == ObjectKind::Directory) {
+        if kind == Some(FileKind::Directory) {
             return Ok(None);
         }
-        self.held.insert(slot, fd);
-        Ok(Some(slot))
+        let mode = file.metadata().map_err(|error| runcs_words(&error))?.permissions().mode();
+        if kind != Some(FileKind::File) || mode & 0o111 == 0 {
+            return Err(runcs_words(&io::Error::from_raw_os_error(libc::EACCES)));
+        }
+        Ok(Some(self.hold(file.into())))
     }
 
     fn make_endpoint(&mut self) -> Result<u32, Failed> {
@@ -563,9 +613,9 @@ impl System for Kernel {
         })
     }
 
-    fn serve_fuse(&mut self, connection: u32) -> Result<u32, Failed> {
+    fn serve_fuse(&mut self, connection: u32, map: u32) -> Result<u32, Failed> {
         self.make("serving linuxd's filesystem", |to| {
-            directory::serve_fuse(&SYS, startup::SLOT_ROOT, connection, to)
+            directory::serve_fuse(&SYS, startup::SLOT_ROOT, connection, to, map)
         })
     }
 
@@ -584,8 +634,15 @@ impl System for Kernel {
             .map_err(failed(&format!("attaching /{at}")))
     }
 
-    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed> {
-        match directory::attach(&SYS, view, at.as_bytes(), what, true) {
+    fn attach_folder(
+        &mut self,
+        view: u32,
+        at: &str,
+        what: u32,
+        under: bool,
+    ) -> Result<bool, Failed> {
+        let attach = if under { directory::attach_under } else { directory::attach };
+        match attach(&SYS, view, at.as_bytes(), what, true) {
             Ok(()) => Ok(true),
             Err(status) if KernelError::from_status(status) == Some(KernelError::NotSupported) => {
                 Ok(false)
@@ -688,13 +745,20 @@ impl System for Kernel {
             .map_err(failed("its number in the container"))
     }
 
-    fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed> {
-        process::exec(&SYS, child, program, block).map_err(|status| {
-            // As runc words an exec that failed: "permission denied".
-            let words = strip_os_error(&io_error(status));
-            let mut chars = words.chars();
-            chars.next().map_or(words.clone(), |c| c.to_lowercase().chain(chars).collect())
-        })
+    fn exec(
+        &mut self,
+        child: u32,
+        program: u32,
+        block: &[u8],
+        umask: Option<u32>,
+    ) -> Result<(), Failed> {
+        let run = || process::exec(&SYS, child, program, block);
+        // The child takes the mask this process has as it starts.
+        let started = match umask {
+            Some(mask) => sysapi::process::with_umask(mask, run),
+            None => run(),
+        };
+        started.map_err(|status| runcs_words(&io_error(status)))
     }
 
     fn stop(&mut self, domain: u32) {
@@ -709,6 +773,9 @@ impl System for Kernel {
     }
 
     fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed> {
+        if self.control_failed(control) {
+            return Err("an earlier request on linuxd's control socket failed".into());
+        }
         let held = self.held(control).ok_or("linuxd's control socket is not open")?;
         let stream = held
             .try_clone_to_owned()
@@ -717,8 +784,8 @@ impl System for Kernel {
         if answered.is_err() {
             // linuxd may still answer, or read the rest of a request cut
             // short as the start of the next: the next request would take
-            // that for its own answer. Closed, every later one fails.
-            self.close(control);
+            // that for its own answer. The socket stays open: its end tells
+            // linuxd that the keeper has gone.
             self.failed_control = Some(control);
         }
         answered
@@ -750,10 +817,24 @@ fn exchange(stream: &UnixStream, request: &[u8]) -> Result<Vec<u8>, Failed> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unspecified_address_is_published_as_every_one_of_its_family() {
+        use super::{IpAddr, publish_address};
+
+        assert!(publish_address(None).is_empty());
+        for (all, family) in [("0.0.0.0", 4), ("::", 6)] {
+            let sent = publish_address(Some(all.parse::<IpAddr>().unwrap()));
+            assert_eq!((sent[0], &sent[1..]), (family, &[0; 16][..]), "{all}");
+        }
+        let one = publish_address(Some("10.0.0.1".parse().unwrap()));
+        assert_eq!(one[..5], [4, 10, 0, 0, 1]);
+        assert_eq!(one.len(), 17);
+    }
+
     use super::*;
 
     #[test]
-    fn an_answer_cut_short_closes_linuxds_control_socket_for_every_later_request() {
+    fn an_answer_cut_short_leaves_linuxds_control_socket_open_and_unused() {
         let mut kernel = Kernel::new();
         let (keeper, linuxd) = UnixStream::pair().unwrap();
         let control = kernel.hold(keeper.into());
@@ -767,11 +848,11 @@ mod tests {
         let why = kernel.ask_linuxd(control, br#"{"request":"describe"}"#).unwrap_err();
         assert_eq!(why, "linuxd closed its control socket before it answered");
         assert_eq!(ended.join().unwrap(), b"{\"request\":\"describe\"}\n");
-        assert!(kernel.held(control).is_none());
-        assert_eq!(kernel.take_failed_control(), Some(control));
-        assert_eq!(kernel.take_failed_control(), None);
+        assert!(kernel.held(control).is_some() && kernel.control_failed(control));
         let why = kernel.ask_linuxd(control, br#"{"request":"describe"}"#).unwrap_err();
-        assert_eq!(why, "linuxd's control socket is not open");
+        assert_eq!(why, "an earlier request on linuxd's control socket failed");
+        kernel.close(control);
+        assert!(!kernel.control_failed(control));
     }
 
     #[test]
@@ -791,6 +872,6 @@ mod tests {
             assert_eq!(kernel.ask_linuxd(control, b"{}").unwrap(), br#"{"ok":true}"#);
         }
         answered.join().unwrap();
-        assert!(kernel.held(control).is_some() && kernel.take_failed_control().is_none());
+        assert!(kernel.held(control).is_some() && !kernel.control_failed(control));
     }
 }

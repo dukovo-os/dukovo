@@ -53,6 +53,13 @@
 //! person, and what it makes is the account's. Its `/tmp`, the places it
 //! may change that Spark makes, its secrets and its certificates' copies
 //! are the account's.
+//!
+//! No place is opened through a link that somebody else may have made
+//! ([`crate::way`]): a place that a container mounts is opened through no
+//! link at all, and through no folder of an account other than root and
+//! the person its file names (`container.asker`), since that person's
+//! programs may change what its path leads to between two starts (ADR
+//! 1156).
 
 use alloc::format;
 use alloc::string::String;
@@ -60,16 +67,17 @@ use alloc::vec::Vec;
 
 use libradix::abi::capability::Rights;
 use libradix::abi::directory::{FileKind, FilesystemKind, MountFlags};
-use libradix::abi::errors::File as FileError;
 use libradix::abi::names as names_abi;
 use libradix::abi::resource_domain;
 use manifest::service::{self, ALWAYS, PROCESSES, Place};
-use radix_rt::fs::{Dir, File};
+use manifest::way::Rule;
+use radix_rt::fs::Dir;
 use radix_rt::{SYS, slots};
 use spark_api::root::{self as root_record, Root as RootRecord};
 
 use crate::println;
 use crate::services::{self, Spec};
+use crate::way;
 
 /// Where the services' own `/tmp` folders are.
 pub const TMP: &str = "system/live/spark/tmp";
@@ -175,11 +183,7 @@ pub fn build(
             .map_err(|err| format!("cannot open /{states} to search: {err}"))?;
     }
     for folder in &spec.folders {
-        let path = &folder[1..];
-        if root.stat(path).is_err() {
-            services::make_dirs(root, path)?;
-            own(root, account, path)?;
-        }
+        way::make(root, &folder[1..], account)?;
     }
     if spec.whole_tree {
         return Ok(View { root: Root::Spark, mounts: Vec::new() });
@@ -193,6 +197,7 @@ pub fn build(
         .map_err(|err| format!("cannot narrow the root: {err}"))?;
     let view = base.make_view().map_err(|err| format!("cannot make its view: {err}"))?;
     let mut attached: Vec<String> = Vec::new();
+    let rules = Rules::of(root, account, spec);
 
     // A class of /devices holds the devices every service has.
     let always = ALWAYS
@@ -202,20 +207,16 @@ pub fn build(
         .map(|&(path, write)| (Place { path: path.into(), write }, true));
     let declared = spec.places.iter().map(|place| (place.clone(), false));
     let places: Vec<(Place, bool)> = always.chain(declared).collect();
-    let folders = socket_folders(root, &places);
+    let folders = socket_folders(root, &places, &spec.mounted);
     for (place, optional) in places {
         let path = &place.path[1..];
-        if folders.iter().any(|folder| folder.holds(path)) {
+        let alone = opened_alone(&place.path, &spec.mounted);
+        if !alone && folders.iter().any(|folder| folder.holds(path)) {
             continue;
         }
         if let Err(err) = root.stat(path) {
             match when_missing(path, place.write, optional) {
-                Missing::Make => {
-                    services::make_dirs(root, path)?;
-                    if place.write {
-                        own(root, account, path)?;
-                    }
-                }
+                Missing::Make => way::make(root, path, account.filter(|_| place.write))?,
                 Missing::LeaveOut => {
                     if !optional {
                         let what = if within(path, "devices") {
@@ -233,14 +234,12 @@ pub fn build(
                 Missing::Refuse => return Err(format!("{}: {err}", place.path)),
             }
         }
-        attach(&base, &view, path, place.write)?;
+        attach_as(&base, &view, (path, path), place.write, rules.of_place(&place.path))?;
         attached.push(place.path);
     }
     for folder in &folders {
         let rights = if folder.write { GIVEN } else { READ_ONLY };
-        let dir = base
-            .open_dir(&folder.path, rights)
-            .map_err(|err| format!("/{}: {err}", folder.path))?;
+        let dir = way::open_dir(&base, &folder.path, rights, rules.service)?;
         let names: Vec<&str> = folder.names.iter().map(String::as_str).collect();
         view.attach_names(&folder.path, dir.slot(), &names).map_err(|err| {
             format!("cannot attach /{} with {}: {err}", folder.path, names.join(", "))
@@ -253,7 +252,7 @@ pub fn build(
     }
     if let Some((class, access)) = spec.device_class {
         let place = mount_class(root, class)?;
-        attach_as(&base, &view, &place, "devices", access.write())?;
+        attach_as(&base, &view, (&place, "devices"), access.write(), rules.service)?;
     }
     if !spec.root_subvolumes.is_empty() {
         attach_root_subvolumes(root, &base, &view, &spec.root_subvolumes)?;
@@ -261,7 +260,7 @@ pub fn build(
 
     // Its program, unless a place holds it already.
     if !attached.iter().any(|path| within(&spec.program, path)) {
-        attach(&base, &view, &spec.program[1..], false)?;
+        attach(&base, &view, &spec.program[1..], rules.service)?;
     }
 
     if !spec.secrets.is_empty() {
@@ -287,13 +286,13 @@ pub fn build(
                 give(&format!("{}/{secret}", &dir[1..]), 0o400)?;
             }
         }
-        attach(&base, &view, &dir[1..], false)?;
+        attach(&base, &view, &dir[1..], rules.service)?;
     }
 
     // Its copies of its certificates, which Spark made as it started,
     // read-only (ADR 0512).
     if !spec.certificates.is_empty() {
-        attach(&base, &view, &service::certificates_dir(&spec.name)[1..], false)?;
+        attach(&base, &view, &service::certificates_dir(&spec.name)[1..], rules.service)?;
     }
 
     let tmp = format!("{TMP}/{}", spec.name);
@@ -308,7 +307,8 @@ pub fn build(
     // so Hull keeps the service's containers in it, and Podman's cleanup,
     // which passes Hull no `--root`, finds them, as /tmp is its own above.
     if let Some(folder) = &spec.hull_state {
-        attach_as(&base, &view, &folder[1..], &service::HULL_STATE[1..], true)?;
+        let at = &service::HULL_STATE[1..];
+        attach_as(&base, &view, (&folder[1..], at), true, rules.service)?;
     }
 
     copy_links(root, &view, "");
@@ -318,14 +318,48 @@ pub fn build(
 
     let mut mounts = Vec::new();
     for path in &spec.mounts {
-        let place = base
-            .open_dir(&path[1..], GIVEN.union(Rights::CONTROL))
-            .map_err(|err| format!("{path}: {err}"))?;
-        mounts.push(place);
+        let rights = GIVEN.union(Rights::CONTROL);
+        mounts.push(way::open_dir(&base, &path[1..], rights, rules.of_place(path))?);
     }
     // Without the control right: nothing more can be attached to it.
     let given = view.derive(GIVEN).map_err(|err| format!("cannot narrow its view: {err}"))?;
     Ok(View { root: Root::View(given), mounts })
+}
+
+/// How the way to each place of a service may go.
+struct Rules<'a> {
+    /// For what its container mounts.
+    container: Rule,
+    /// The paths its container mounts.
+    mounted: &'a [String],
+    /// For every other place.
+    service: Rule,
+}
+
+impl<'a> Rules<'a> {
+    fn of(root: &Dir, account: Option<&Account>, spec: &'a Spec) -> Rules<'a> {
+        // A name that is no account's any more is nobody's: what only root
+        // may change is still given.
+        let number = |name: &String| {
+            let passwd = root.read_file(&service::PASSWD[1..]).unwrap_or_default();
+            let text = core::str::from_utf8(&passwd).unwrap_or_default();
+            service::account_numbers(text, name).map_or(0, |(user, _)| user)
+        };
+        Rules {
+            container: Rule::Container { asker: spec.asker.as_ref().map(number) },
+            mounted: &spec.mounted,
+            service: Rule::Service { user: account.map_or(0, |account| account.user) },
+        }
+    }
+
+    /// The rule for the way to the place `path`.
+    fn of_place(&self, path: &str) -> Rule {
+        if self.mounted.iter().any(|mounted| mounted == path) {
+            self.container
+        } else {
+            self.service
+        }
+    }
 }
 
 /// Gives the folder at `path` beneath `root` to `account`, if the service
@@ -411,7 +445,8 @@ fn attach_processes(
     let path = &PROCESSES[1..];
     let Some(domain) = domain else {
         // Where it is: a system may start without the processes' files.
-        return if base.stat(path).is_ok() { attach(base, view, path, false) } else { Ok(()) };
+        let rule = Rule::Service { user: account.map_or(0, |account| account.user) };
+        return if base.stat(path).is_ok() { attach(base, view, path, rule) } else { Ok(()) };
     };
     let slot = slots::take().ok_or("no free slot")?;
     if let Err(status) = resource_domain::processes(&SYS, domain, slot) {
@@ -473,6 +508,16 @@ impl SocketFolder {
     }
 }
 
+/// Whether the place `path` is attached only as itself, never through its
+/// folder: one that the service's container mounts, as `mounted` says, but
+/// for a device in the kernel's own `/devices`. A socket put where such a
+/// folder was would have the view hold the folder around it, in which its
+/// owner may put a link in its place at any time.
+fn opened_alone(path: &str, mounted: &[String]) -> bool {
+    let in_devices = path.rsplit_once('/').is_some_and(|(folder, _)| folder == "/devices");
+    !in_devices && mounted.iter().any(|mount| mount == path)
+}
+
 /// The folders of the sockets among `places` that are there, beneath
 /// `root`. A socket cannot be opened to be attached as a file is, so a
 /// service reaches one through its folder, attached with only the names
@@ -480,12 +525,15 @@ impl SocketFolder {
 /// that is no socket is written, since connecting writes nothing to the
 /// folder. A server that makes its socket again, as logd does when it
 /// restarts, is found at the same name. A device of [`OPENED_ANEW`] is
-/// reached the same way, so that each open of it is a new one.
-fn socket_folders(root: &Dir, places: &[(Place, bool)]) -> Vec<SocketFolder> {
+/// reached the same way, so that each open of it is a new one. A place
+/// that is [`opened_alone`] never is.
+fn socket_folders(root: &Dir, places: &[(Place, bool)], mounted: &[String]) -> Vec<SocketFolder> {
+    let places =
+        || places.iter().map(|(place, _)| place).filter(|p| !opened_alone(&p.path, mounted));
     let is_socket = |path: &str| root.stat(path).is_ok_and(|stat| stat.kind == FileKind::Socket);
     let by_name = |path: &str| OPENED_ANEW.contains(&path) || is_socket(path);
     let mut folders: Vec<SocketFolder> = Vec::new();
-    for (place, _) in places {
+    for place in places() {
         let path = &place.path[1..];
         if let Some((folder, _)) = path.rsplit_once('/')
             && by_name(path)
@@ -494,7 +542,7 @@ fn socket_folders(root: &Dir, places: &[(Place, bool)]) -> Vec<SocketFolder> {
             folders.push(SocketFolder { path: folder.into(), names: Vec::new(), write: false });
         }
     }
-    for (place, _) in places {
+    for place in places() {
         let path = &place.path[1..];
         let Some(folder) = folders.iter_mut().find(|folder| folder.holds(path)) else { continue };
         let Some((_, name)) = path.rsplit_once('/') else { continue };
@@ -530,47 +578,28 @@ pub fn root_record(root: &Dir) -> Option<RootRecord> {
 }
 
 /// Attaches the directory or file at `path` beneath `base` at the same
-/// path in `view`, read-only unless `write`.
-fn attach(base: &Dir, view: &Dir, path: &str, write: bool) -> Result<(), String> {
-    attach_as(base, view, path, path, write)
+/// path in `view`, read-only.
+fn attach(base: &Dir, view: &Dir, path: &str, rule: Rule) -> Result<(), String> {
+    attach_as(base, view, (path, path), false, rule)
 }
 
-/// Attaches the directory or file at `path` beneath `base` at `at` in
-/// `view`, read-only unless `write`.
-fn attach_as(base: &Dir, view: &Dir, path: &str, at: &str, write: bool) -> Result<(), String> {
-    let rights = if write { GIVEN } else { READ_ONLY };
-    let slot = match base.open_dir(path, rights) {
-        Ok(dir) => Held::Dir(dir),
-        Err(err) if err.is(FileError::NotDirectory) => {
-            let file = base
-                .open(path, libradix::abi::directory::OpenFlags::NONE, rights)
-                .map_err(|err| format!("/{path}: {err}"))?;
-            Held::File(file)
-        }
-        Err(err) => return Err(format!("/{path}: {err}")),
-    };
-    view.attach(at, slot.slot()).map_err(|err| {
+/// Attaches the directory or file at `path` beneath `base`, reached as
+/// `rule` says, at `at` in `view`, read-only unless `write`.
+fn attach_as(
+    base: &Dir,
+    view: &Dir,
+    (path, at): (&str, &str),
+    write: bool,
+    rule: Rule,
+) -> Result<(), String> {
+    let held = way::open(base, path, if write { GIVEN } else { READ_ONLY }, rule)?;
+    view.attach(at, held.slot()).map_err(|err| {
         if path == at {
             format!("cannot attach /{path}: {err}")
         } else {
             format!("cannot attach /{path} at /{at}: {err}")
         }
     })
-}
-
-/// A directory or a file, held while it is attached.
-enum Held {
-    Dir(Dir),
-    File(File),
-}
-
-impl Held {
-    fn slot(&self) -> u32 {
-        match self {
-            Held::Dir(dir) => dir.slot(),
-            Held::File(file) => file.slot(),
-        }
-    }
 }
 
 /// Copies the symbolic links of the directory `at`, which is `dir` of the

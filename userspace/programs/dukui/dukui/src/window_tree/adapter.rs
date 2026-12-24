@@ -36,6 +36,7 @@ use dukui_text::edit::is_break;
 use super::access::{AccessNode, Numbers};
 use super::env::Env;
 use crate::access::{Action, Politeness, Role, State, TextRun, joined};
+use crate::layout::{Point, Rect, Size};
 
 #[cfg(test)]
 mod tests;
@@ -111,18 +112,19 @@ impl Adapter {
     }
 
     /// The update of the tree that `nodes` make in a window titled
-    /// `title`, whose focus is on the node `focus`, or on the window's
+    /// `title`, `size` large, whose focus is on the node `focus`, or on the window's
     /// own: the whole tree after [`Adapter::restart`], or else what
     /// differs from what was sent, if anything does.
     pub(crate) fn update(
         &mut self,
         nodes: &[AccessNode],
-        title: &str,
+        (title, size): (&str, Size),
         focus: Option<u32>,
         env: &Env,
     ) -> Option<TreeUpdate> {
         let mut window = accesskit::Node::new(Kit::Window);
         window.set_label(title);
+        window.set_bounds(kit_rect(Rect::new(Point::new(0.0, 0.0), size)));
         window.set_children(nodes.iter().map(|node| NodeId(node.id.into())).collect::<Vec<_>>());
         let mut said = None;
         if let Some((words, politeness)) = &mut self.said {
@@ -583,7 +585,7 @@ fn run_node(
     node
 }
 
-fn kit_rect(rect: crate::layout::Rect) -> accesskit::Rect {
+fn kit_rect(rect: Rect) -> accesskit::Rect {
     accesskit::Rect { x0: rect.left(), y0: rect.top(), x1: rect.right(), y1: rect.bottom() }
 }
 

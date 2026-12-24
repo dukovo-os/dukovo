@@ -40,15 +40,22 @@ that it cannot be tied to what they sent before.
   its class, its driver and whether it works; each disk and monitor by
   its model. A new field takes a new number of the format and a change of
   this record.
-- **A second check runs on what the list gives.** A text that equals or
-  holds one of the machine's serial numbers, MAC addresses, host names,
-  account names or Wi-Fi networks, a word of an account's full name, or its
-  machine ID, is left out, and the person is told which field it was. Where
-  one of those lists cannot be read, nothing is drafted. The serial numbers are those of
-  the firmware's tables (the machine's, its board's, its memory's, its
-  power supplies' and batteries', with the asset tags), of the disks and
-  of the USB devices. The whole text is looked at, before it is cut to
-  64 characters.
+- **A second check runs on what the list gives.** A text that holds one of
+  the machine's serial numbers, MAC addresses or its machine ID, or has one
+  of its host names, account names or Wi-Fi networks, or a word of an
+  account's full name, in it as a word, is left out, and the person is told
+  which field it was. A serial number of fewer than 5 characters is in too
+  many texts to be looked for inside one, and leaves out a text that is it
+  and nothing else. A name is found only as a word of its own: one written
+  together with other letters, as in a script without spaces, is not found,
+  and the person, who reads every byte, is the last check. Where one of
+  those lists cannot be read, for any reason but that it is not there,
+  nothing is drafted. The serial numbers are those of the firmware's tables
+  (the machine's, its board's, its memory's, its power supplies' and
+  batteries', with the asset tags), of the disks, of the USB devices and of
+  the monitors. One that is a maker's name in the same tables, as some
+  firmware gives for an asset tag, is none. The whole text is looked at,
+  before it is cut to 64 characters.
 - **How many, where and in which slot are not told.** Parts that are the
   same in every field are listed once, and the count is shown to the person
   only (two of one card, one of which failed, are two lines): the number of one card says much about which machine it is and
@@ -81,22 +88,34 @@ that it cannot be tied to what they sent before.
 - **The machine keeps what it sent**, under
   `/system/state/reports/profiles`, for root alone: the server's ID, the
   key and the text, so that the person can read it again and delete it.
-  One the server did not take is tried for 30 days, as a report is. When
-  the answer to a try was lost, the server may have the profile: it is
-  marked so before each try goes out, and kept, past the 30 days too, until
-  it is deleted. Deleting it sends it once more with the same key, which the
-  server answers with the ID it has, and deletes that.
+  One the server did not take is tried for 30 days, with the waits of a
+  report. When the answer to a try was lost, the server may have the
+  profile: it is marked so before each try goes out, and kept, past the 30
+  days too, until it is deleted. Deleting it sends it once more with the
+  same key, which the server answers with the ID it has, and deletes that.
+- **A profile that waited goes at a time of its own.** After an outage,
+  everything that waits would else go out at once from one address, and tie
+  the profile to a problem report and its number, and to the machine's
+  other profiles. Each entry has a random time between 5 minutes and 3
+  hours, chosen once, that every try after the first is held by; one look
+  at the queue sends one profile at most, and none when it tried a report;
+  and a try whose time passed while nothing looked, as on a machine that
+  was off, is put off by 5 to 20 minutes. The first try, which the person asked for just now, is at once.
 - **A new profile is asked for only when there is something new in it**:
   once on a system that never shared one, and after an update that
   changed whether one of the devices in the last one works. The machine
   compares by itself; nothing is sent for it.
 - **The server keeps the fields and publishes totals.** It refuses what
   is not exactly the format, keeps the day a profile came and not the
-  time, keeps no address, and deletes a profile after 365 days. The
-  public totals are single facts, never two facts of one profile
-  together; they show nothing that fewer than 5 profiles share, are
-  rounded down to a multiple of 5, and move only once 5 new profiles
-  came, so that no one profile's arrival can be seen in them.
+  time, keeps no address, and deletes a profile after 365 days. Each row
+  of the public totals counts one thing: a device, a machine's model, a
+  processor. With a device it says in how many profiles it works and how
+  it fails where it does not, how many of them run each release and how
+  many of those say it works; with a machine's model, its kind. No row
+  joins one part of a machine with another. The totals show nothing that
+  fewer than 5 profiles share, are rounded down to a multiple of 5, and
+  move only once 5 new profiles came, so that no one profile's arrival can
+  be seen in them.
 - **The project never tries to find out whose a profile is.** It does not
   tie one to a person, a machine, a problem report or the update server's
   records, and gives single profiles to nobody. dukovo-privacy(7), the

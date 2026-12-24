@@ -253,6 +253,10 @@ int vdso_clock_getres(int clock, struct linux_timespec *res) {
 int vdso_getcpu(uint32_t *cpu, uint32_t *node, void *cache) {
 	uint64_t flags = FIELD(flags);
 	uint32_t number;
+	/* The kernel's index of the CPU says nothing of its memory node, which
+	   few callers ask for: the call gives both, of one CPU. */
+	if(node)
+		return (int)linux_call(SYS_GETCPU, (long)cpu, (long)node, (long)cache);
 	if(flags & DUKOVO_CLOCK_CPU_RDPID) {
 		uint64_t aux;
 		__asm__ volatile("rdpid %0" : "=r"(aux));
@@ -262,13 +266,10 @@ int vdso_getcpu(uint32_t *cpu, uint32_t *node, void *cache) {
 		__asm__ volatile("rdtscp" : "=a"(low), "=d"(high), "=c"(aux));
 		number = aux;
 	} else {
-		return (int)linux_call(SYS_GETCPU, (long)cpu, (long)node, (long)cache);
+		return (int)linux_call(SYS_GETCPU, (long)cpu, 0, (long)cache);
 	}
 	if(cpu)
 		*cpu = number;
-	/* The kernel has one memory node. */
-	if(node)
-		*node = 0;
 	return 0;
 }
 

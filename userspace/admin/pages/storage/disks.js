@@ -14,7 +14,7 @@ import { bar } from './use.js';
 
 /** One part of a bar. Its width is its share of the disk, as a flex ratio. */
 function partOf(part) {
-  const span = h('span', { class: part.kind, title: part.label }, part.number === null ? part.label : String(part.number));
+  const span = h('span', { class: part.kind, title: part.label }, h('span', {}, part.number === null ? part.label : String(part.number)));
   span.style.setProperty('flex-grow', part.percent.toFixed(3));
   return span;
 }
