@@ -80,7 +80,7 @@ use crate::CommandState;
 use crate::access;
 use crate::controls::menu;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
-use crate::element::{ElementKind, Node};
+use crate::element::{Act, ElementKind, Node};
 use crate::keep::Kept;
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
@@ -227,6 +227,13 @@ pub(crate) trait AnyWidget: Any {
 
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;
+
+    /// The command it sends for `size`, which the last layout gave it, at
+    /// `scale` device pixels to a logical pixel: none when it was asked
+    /// about both before. The window host asks after each layout.
+    fn sized(&mut self, _size: Size, _scale: f64) -> Option<Act> {
+        None
+    }
 
     /// Whether it takes `key` before the focused widget within it does.
     fn wants_first(&self, _key: &KeyEvent) -> bool {
