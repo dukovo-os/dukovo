@@ -71,6 +71,8 @@ pub enum Thing {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Held {
     thing: Thing,
+    /// The number of the desktop that `thing` is of, if it is of one.
+    desktop: Option<u32>,
     button: Button,
     from: At,
     at: At,
@@ -99,14 +101,25 @@ impl Pointer {
         }
     }
 
-    /// Lets go of what is not there any more.
+    /// Lets go of what is not there any more. A held desktop may have another
+    /// place in the row.
     pub(super) fn keep(&mut self, contents: &Contents) {
-        let there = |thing| match thing {
-            Thing::Window(id) | Thing::Shut(id) => contents.windows.iter().any(|e| e.id == id),
-            Thing::Desktop(at) | Thing::Name(at) | Thing::Cross(at) => at < contents.desktops.len(),
-            Thing::New | Thing::Ground => true,
-        };
-        self.held = self.held.filter(|held| there(held.thing));
+        self.held = self.held.take().and_then(|mut held| {
+            if let Some(number) = held.desktop {
+                let now = contents.desktops.iter().position(|d| d.number == number)?;
+                held.thing = match held.thing {
+                    Thing::Desktop(_) => Thing::Desktop(now),
+                    Thing::Name(_) => Thing::Name(now),
+                    Thing::Cross(_) => Thing::Cross(now),
+                    other => other,
+                };
+            }
+            let gone = match held.thing {
+                Thing::Window(id) | Thing::Shut(id) => !contents.windows.iter().any(|e| e.id == id),
+                _ => false,
+            };
+            (!gone).then_some(held)
+        });
         self.over = self.over.filter(|&at| at < contents.desktops.len());
     }
 }
@@ -202,7 +215,13 @@ impl Overview {
                 _ => Vec::new(),
             };
         }
-        self.pointer.held = Some(Held { thing, button, from: at, at, dragged: false });
+        let desktop = match thing {
+            Thing::Desktop(of) | Thing::Name(of) | Thing::Cross(of) => {
+                self.contents.desktops.get(of).map(|desktop| desktop.number)
+            }
+            _ => None,
+        };
+        self.pointer.held = Some(Held { thing, desktop, button, from: at, at, dragged: false });
         Vec::new()
     }
 

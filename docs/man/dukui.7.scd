@@ -31,7 +31,8 @@ A window has one focused element at a time, and keys go to it first.
   a list, a menu) is entered once. Tab lands on the item last focused in
   it, or on its first, and the arrow keys move among its items.
 - The focus ring is 2 pixels wide. It shows once a key has been used and
-  hides when the pointer or a finger is.
+  hides when the pointer or a finger is. It hides too while another
+  program has the keyboard.
 - When a window opens, the focus is on its first element that takes it,
   or on the one the app asked for.
 - When the focused element goes away, the focus moves to what took its
@@ -394,9 +395,16 @@ the commands and the screen reader's tree are the window's.
   window read from right to left), and _Escape_ closes it.
 - In a menu, _Up_ and _Down_ move among the items, _Home_ and _End_ go to
   its ends, typed letters go to the next item that starts with them, and
-  _Enter_ runs the item. An item that opens a submenu does so with _Right_
-  (_Left_ in a window read from right to left) and the submenu closes with
-  the opposite arrow. A submenu is built when it opens.
+  _Enter_ runs the item. They begin at the item that is lit, whether by
+  the keys or by the pointer. A menu that a press opened has none lit
+  until the pointer or a key chooses one: _Down_ takes its first item
+  then, _Up_ its last, and _Enter_ runs nothing. An item that opens a
+  submenu does so with _Right_ (_Left_ in a window read from right to
+  left) and the submenu closes with the opposite arrow. A submenu is
+  built when it opens.
+- A submenu opens under a pointer that rests on its item for 250 ms, and
+  closes when the pointer rests as long on another item; it takes longer
+  for a person who asked for more time in the accessibility settings.
 - An item that cannot run is shown dimmed and says why; one with a check
   mark or a dot shows what is on, and running it sets the other value.
 - The context menu of the focused element opens with the menu key or

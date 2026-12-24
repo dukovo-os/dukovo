@@ -169,6 +169,12 @@ impl Common {
         }
     }
 
+    /// The same with another docd, one that a test plays.
+    #[cfg(test)]
+    pub(crate) fn with_docd(self, docd: Docd) -> Common {
+        Common { docd, ..self }
+    }
+
     /// The names of folders.
     #[must_use]
     pub fn places(&self) -> &Places {

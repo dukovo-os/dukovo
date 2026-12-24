@@ -160,6 +160,9 @@ const MIRRORED: [Zone; 3] = [
 /// What is offered after a window was snapped.
 #[derive(Debug)]
 pub struct Offered<'a> {
+    /// The desktop it is offered on: its screen's name, and the number that
+    /// stays the desktop's own ([`super::desks::Row::numbers`]).
+    pub desk: (String, u32),
     /// The zones of the layout.
     pub layout: Vec<Zone>,
     /// Those nothing lies in, with their areas.
@@ -192,7 +195,9 @@ impl Windows {
         let free: Vec<_> = free.into_iter().map(|zone| (zone, splits.area(work, zone))).collect();
         let mut others = self.by_use();
         others.retain(|framed| here(framed) && taken(framed).is_none() && !framed.full);
-        (!free.is_empty() && !others.is_empty()).then_some(Offered { layout, free, others })
+        let desk = (name.clone(), *self.row(name).numbers().get(desk)?);
+        let any = !free.is_empty() && !others.is_empty();
+        any.then_some(Offered { desk, layout, free, others })
     }
 
     /// The area `zone` of `layout` has on the screen named `screen`, on

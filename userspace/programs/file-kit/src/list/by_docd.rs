@@ -260,7 +260,7 @@ fn in_trash(eye: &mut Eye, trashed: Vec<Trashed>) -> Vec<Item> {
 }
 
 /// The moment that `text`, `2026-12-23T17:04:09`, is by the clocks here.
-fn local_time(text: &str) -> Option<Moment> {
+pub(crate) fn local_time(text: &str) -> Option<Moment> {
     let (date, time) = text.split_once('T')?;
     let (date, time) = (date.parse::<Date>().ok()?, time.parse::<Time>().ok()?);
     Some(moment(date.at(time)))

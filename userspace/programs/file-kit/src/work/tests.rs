@@ -279,6 +279,22 @@ fn a_word_to_a_job_is_answered_and_what_it_left_comes_whole() {
 }
 
 #[test]
+fn docd_ends_a_look_with_the_last_view_that_shares_it() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let (around, beneath) = (docd.keep_look("/users/kim"), docd.keep_look("/users/kim/a"));
+    let elsewhere = docd.keep_look("/users/kimberly");
+    drop(around);
+    drop(elsewhere);
+    played.accept();
+    let folder = "/users/kimberly".to_owned();
+    assert_eq!(played.asked().ask, Ask::EndLook { folder });
+    drop(beneath);
+    let folder = "/users/kim/a".to_owned();
+    assert_eq!(played.asked().ask, Ask::EndLook { folder });
+}
+
+#[test]
 fn the_list_of_jobs_follows_and_says_how_far_all_are() {
     let mut jobs = Jobs::default();
     assert_eq!(jobs.progress(), None);

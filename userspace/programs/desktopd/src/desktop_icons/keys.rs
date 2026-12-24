@@ -35,13 +35,19 @@ pub enum Arrow {
 pub enum Key {
     /// An arrow.
     Arrow(Arrow),
+    /// Ctrl and an arrow: the keyboard goes and the choice stays.
+    Walk(Arrow),
+    /// Alt and an arrow, as DukUI's lists move a row.
+    Move(Arrow),
+    /// Ctrl+Z.
+    Undo,
     /// Home.
     Home,
     /// End.
     End,
     /// Letters that were typed.
     Letters(String),
-    /// Space.
+    /// Space, with Ctrl or without.
     Choose,
     /// Ctrl+A.
     All,
@@ -53,8 +59,6 @@ pub enum Key {
     Delete,
     /// Alt+Enter.
     Details,
-    /// The Menu key, or Shift+F10.
-    Menu,
 }
 
 /// The letters typed a moment ago.
@@ -66,7 +70,10 @@ fn order(icon: &Icon) -> (f64, f64) {
     (icon.placed.at.column(), icon.placed.at.row())
 }
 
-fn by_order(a: &Icon, b: &Icon) -> std::cmp::Ordering {
+/// The order of the grid, which the icons are read, chosen in a run and
+/// counted in.
+#[must_use]
+pub fn by_order(a: &Icon, b: &Icon) -> std::cmp::Ordering {
     let (a, b) = (order(a), order(b));
     a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
 }
@@ -150,11 +157,19 @@ impl Surface {
                 }
             }
             Key::All => self.chosen.extend(icons.iter().map(id)),
-            Key::Menu => {
-                let on = focused.map(id);
-                self.menu_at(on.as_deref());
-                return Some(Deed::Menu(on));
+            Key::Walk(arrow) => {
+                let to = focused.and_then(|from| toward(icons, from, *arrow)).map(id);
+                if let Some(to) = to.or_else(|| focused.is_none().then(|| first(icons)).flatten()) {
+                    self.focus = Some(to);
+                }
             }
+            Key::Move(arrow) => {
+                // The one with the keyboard goes alone unless it is chosen.
+                let on = focused.map(id)?;
+                let moved = if self.is_chosen(&on) { self.chosen(icons) } else { vec![on] };
+                return Some(Deed::Move(*arrow, moved));
+            }
+            Key::Undo => return Some(Deed::Undo),
             Key::Open | Key::Delete | Key::Rename | Key::Details => {
                 return self.act(key, focused.map(id), icons);
             }

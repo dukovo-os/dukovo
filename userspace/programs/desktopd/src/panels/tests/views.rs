@@ -119,7 +119,7 @@ fn minimized_private_and_stuck_windows_say_so() {
     let mut stage = with_windows(windows);
     alt_tab(&mut stage, 1);
     stage.app.window(2);
-    stage.app.expect(Role::ListItem, "Mosaic: medium, Paint");
+    stage.app.expect(Role::ListItem, "Mosaic: medium, Paint, contents hidden");
     stage.app.expect(Role::ListItem, "Suit Yourself, Notes, not answering");
     stage.app.expect(Role::ListItem, "Rubble Rebound, Photos, minimized");
     let pictured: Vec<_> = stage.app.window_pictures().iter().map(|p| p.of).collect();
@@ -448,4 +448,128 @@ fn a_long_title_leaves_its_label_no_wider_than_its_window() {
     stage.app.window(2);
     let [_, _, label, _] = stage.app.find(Role::Label, &title).place().expect("a label");
     assert!(label > 120 && label <= 416, "{label}");
+}
+
+/// [`seven`] with the windows of Paint and of Web private.
+fn open_private() -> Stage {
+    let mut windows = seven();
+    windows[1].state = state::PRIVATE;
+    windows[4].state = state::PRIVATE;
+    with_windows(windows)
+}
+
+#[test]
+fn a_private_window_in_spread_says_that_its_contents_are_hidden() {
+    let mut stage = open_private();
+    spread(&mut stage);
+    arrived(&mut stage);
+    stage.app.window(2);
+    stage.app.expect(Role::ListItem, "Meander, Web, contents hidden");
+    stage.app.expect(Role::ListItem, "Suit Yourself, Notes");
+    stage.app.advance(std::time::Duration::from_secs(1));
+    stage.app.settle();
+    stage.app.snapshot("spread-private");
+    stage.app.click(Role::ListItem, "Meander, Web, contents hidden");
+    assert!(requests(&mut stage).contains(&"Activate(5)".to_owned()));
+}
+
+#[test]
+fn shift_f10_opens_the_menu_of_the_chosen_window() {
+    let mut stage = open_seven();
+    spread(&mut stage);
+    requests(&mut stage);
+    stage.app.window(2);
+    stage.app.press("Shift+F10");
+    stage.app.settle();
+    let asked = stage.asked();
+    assert!(matches!(asked[..], [ShellRequest::OpenMenu(1, ScreenId(1), _)]), "{asked:?}");
+    drop(stage);
+    let mut stage = open_seven();
+    alt_tab(&mut stage, 1);
+    stage.app.window(2);
+    stage.app.press("Shift+F10");
+    stage.app.settle();
+    stage.app.window(2);
+    let area = stage.app.panel_area();
+    let asked = stage.asked();
+    let [ShellRequest::OpenMenu(2, ScreenId(1), (x, y))] = asked[..] else { panic!("{asked:?}") };
+    assert!(area.contains(dukui::layout::Point::new(f64::from(x), f64::from(y))));
+}
+
+#[test]
+fn typing_in_spread_says_how_many_match_and_which_enter_shows() {
+    let mut stage = open_seven();
+    spread(&mut stage);
+    stage.app.window(2);
+    stage.app.type_text("meander");
+    let said = stage.said();
+    assert!(said.contains("1 window") && said.contains("Meander, Web"), "{said}");
+    assert!(said.contains("Enter shows"), "{said}");
+}
+
+#[test]
+fn a_window_that_changes_while_something_is_typed_is_searched_again() {
+    let mut stage = open_seven();
+    spread(&mut stage);
+    arrived(&mut stage);
+    stage.app.window(2);
+    stage.app.type_text("meander");
+    stage.app.settle();
+    requests(&mut stage);
+    let mut windows = seven();
+    windows[2].title = "Meander notes".to_owned();
+    stage.windows(windows.clone());
+    stage.app.settle();
+    assert_eq!(requests(&mut stage), ["scene 1 of 6"]);
+    stage.app.window(2);
+    stage.app.click(Role::ListItem, "Meander notes, Notes");
+    assert!(requests(&mut stage).contains(&"Activate(3)".to_owned()), "it is not faded");
+}
+
+#[test]
+fn a_label_of_spread_gains_not_answering_while_it_is_open() {
+    let mut stage = open_seven();
+    spread(&mut stage);
+    arrived(&mut stage);
+    let mut windows = seven();
+    windows[2].state = state::STUCK;
+    stage.windows(windows);
+    stage.app.settle();
+    stage.app.window(2);
+    stage.app.expect(Role::ListItem, "Suit Yourself, Notes, not answering");
+}
+
+/// The screens 1 and 2, with one of the seven windows on the second.
+fn on_two_screens() -> Stage {
+    let mut stage = Stage::new(&[]);
+    stage.app.set_screens(vec![screen(1), screen(2)]);
+    let mut windows = seven();
+    windows[2].screen = Some(ScreenId(2));
+    stage.windows(windows);
+    stage.app.settle();
+    stage
+}
+
+#[test]
+fn spread_closes_when_the_screen_with_the_field_goes() {
+    let mut stage = on_two_screens();
+    spread(&mut stage);
+    requests(&mut stage);
+    stage.app.set_screens(vec![screen(2)]);
+    stage.app.tell_shell(ShellEvent::Screens(vec![screen(2)]));
+    stage.app.settle();
+    assert_eq!(requests(&mut stage), ["leave 2 200"]);
+}
+
+#[test]
+fn spread_lays_out_a_screen_that_changes_its_size_again() {
+    let mut stage = on_two_screens();
+    spread(&mut stage);
+    requests(&mut stage);
+    let mut smaller = screen(2);
+    smaller.size.width = 800;
+    smaller.size.height = 600;
+    stage.app.tell_shell(ShellEvent::Screens(vec![screen(1), smaller]));
+    stage.app.settle();
+    assert_eq!(requests(&mut stage), ["scene 2 of 1"]);
 }

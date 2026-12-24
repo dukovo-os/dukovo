@@ -38,7 +38,7 @@ use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Shown, Touch, from_start, in_the_middle, paint_icon, spoken, spoken_shortcut, underline,
+    Shown, Touch, drawn, first_shortcut, from_start, in_the_middle, paint_icon, spoken, underline,
 };
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
@@ -122,17 +122,15 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .zip(labels.iter().zip(keys))
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
-            let shortcut = match spec {
-                Spec::Command { act, keys, .. } => {
-                    keys.and_then(spoken).or_else(|| spoken_shortcut(&*act.command))
-                }
-                Spec::Standard { standard, .. } => spoken_shortcut(standard),
+            let keys = match spec {
+                Spec::Command { act, keys, .. } => keys.or_else(|| first_shortcut(&*act.command)),
+                Spec::Standard { standard, .. } => first_shortcut(standard),
                 _ => None,
             };
             let kind = ItemKind {
                 spec: spec.clone(),
                 label: label.clone(),
-                shortcut,
+                keys: keys.filter(|keys| spoken(keys).is_some()),
                 access,
                 index,
                 link: Rc::clone(link),
@@ -216,13 +214,16 @@ struct MenuWidget {
 }
 
 impl MenuWidget {
-    /// Moves the focus from the item `from` to the next one that can be
-    /// chosen, down or up, round the ends. A row of icons is one step, which
-    /// begins at its first.
-    fn step(&self, cx: &mut EventCx<'_>, from: usize, down: bool) {
+    /// Moves the focus from the item `lit` to the next one that can be
+    /// chosen, down or up, round the ends. With none lit, down is to the
+    /// first and up to the last. A row of icons is one step, which begins at
+    /// its first.
+    fn step(&self, cx: &mut EventCx<'_>, lit: Option<usize>, down: bool) {
         let slots = &self.kind.slots;
-        let (row, count) = (row_of(slots, from), slots.len());
-        let to = (1..count)
+        let count = slots.len();
+        let row = lit.map_or(0..0, |lit| row_of(slots, lit));
+        let from = lit.unwrap_or(if down { count - 1 } else { 0 });
+        let to = (1..=count)
             .map(|by| if down { from + by } else { from + count - by } % count)
             .find(|at| slots[*at].selectable && !row.contains(at));
         let first = to.and_then(|to| row_of(slots, to).find(|at| slots[*at].selectable));
@@ -232,21 +233,36 @@ impl MenuWidget {
     }
 
     /// Moves the focus along the row of icons that the item with the focus
-    /// is in. Answers false for one that is in none.
+    /// is in: from the one that is lit, or else to the end where a row
+    /// begins that way. Answers false for one that is in none.
     fn step_along(&self, cx: &mut EventCx<'_>, forward: bool) -> bool {
         let slots = &self.kind.slots;
-        let Some(from) = cx.via_child().filter(|from| slots[*from].tile) else { return false };
-        let row = row_of(slots, from);
-        let to = if forward {
-            (from + 1..row.end).find(|at| slots[*at].selectable)
-        } else {
-            (row.start..from).rfind(|at| slots[*at].selectable)
+        let Some(focused) = cx.via_child() else { return false };
+        let lit = lit(&self.kind.link, focused, cx);
+        let Some(from) = Some(lit.unwrap_or(focused)).filter(|from| slots[*from].tile) else {
+            return false;
         };
+        let row = row_of(slots, from);
+        let mut on = match (lit, forward) {
+            (Some(lit), true) => lit + 1..row.end,
+            (Some(lit), false) => row.start..lit,
+            (None, _) => row,
+        };
+        let is_free = |at: &usize| slots[*at].selectable;
+        let to = if forward { on.find(is_free) } else { on.rfind(is_free) };
         if let Some(to) = to {
             cx.focus_child(to);
         }
         true
     }
+}
+
+/// The item of the menu of `link` that is lit as a key comes: the one the
+/// pointer moved to since the last key, or else the one with the focus, if
+/// keys were used. A menu that a press opened has the focus on its first
+/// item, and nothing says so.
+fn lit(link: &Link, focused: usize, cx: &EventCx<'_>) -> Option<usize> {
+    link.pointed().map(|(on, _)| on).or(cx.ring_shown.then_some(focused))
 }
 
 impl AnyWidget for MenuWidget {
@@ -316,8 +332,8 @@ impl AnyWidget for MenuWidget {
                 let rtl = cx.direction() == Direction::RightToLeft;
                 match key.key() {
                     Key::Named(step @ (Named::Up | Named::Down)) => {
-                        let Some(from) = cx.via_child() else { return Handled::No };
-                        self.step(cx, from, *step == Named::Down);
+                        let Some(focused) = cx.via_child() else { return Handled::No };
+                        self.step(cx, lit(&self.kind.link, focused, cx), *step == Named::Down);
                     }
                     Key::Named(Named::Home) => {
                         if let Some(first) = self.kind.slots.iter().position(|slot| slot.selectable)
@@ -346,6 +362,16 @@ impl AnyWidget for MenuWidget {
                         }
                         cx.relayout();
                     }
+                    // The item with the focus took it if it is lit.
+                    Key::Named(Named::Enter | Named::Space) => {
+                        if let Some((on, _)) = self.kind.link.pointed()
+                            && self.kind.slots.get(on).is_some_and(|slot| slot.selectable)
+                            && key.phase() == KeyPhase::Down
+                        {
+                            cx.focus_child(on);
+                            cx.activate_child(on);
+                        }
+                    }
                     Key::Character(typed) if held.alt && !held.control && !held.logo => {
                         let Some(letter) = typed.chars().next().map(lower) else {
                             return Handled::No;
@@ -361,6 +387,9 @@ impl AnyWidget for MenuWidget {
                     }
                     _ => return Handled::No,
                 }
+                self.kind.link.keyed();
+                // The item the pointer is on is not lit any more.
+                cx.repaint();
                 Handled::Yes
             }
             // Its edge, a line or a heading; an item says so itself.
@@ -387,7 +416,8 @@ fn lower(letter: char) -> char {
 pub(crate) struct ItemKind {
     spec: Spec,
     label: String,
-    shortcut: Option<String>,
+    /// The keys at its end, as `#[command(shortcut = ..)]` writes them.
+    keys: Option<&'static str>,
     pub(crate) access: Option<AccessKey>,
     /// Where it is among the menu's items.
     index: usize,
@@ -428,7 +458,7 @@ impl ElementKind for ItemKind {
             _ => None,
         };
         let refusal = state.filter(|state| !state.is_available()).and_then(CommandState::reason);
-        let words = || match &self.shortcut {
+        let words = || match self.keys.and_then(drawn) {
             Some(keys) => format!("{} ({keys})", self.label),
             None => self.label.clone(),
         };
@@ -591,8 +621,8 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.kind.shortcut.as_deref().map(|keys| {
-            let hint = cx.line(keys, &TextStyle::body(), Some(MOST));
+        self.hint = self.kind.keys.and_then(drawn).map(|keys| {
+            let hint = cx.line(&keys, &TextStyle::caption(), Some(MOST));
             width += GAP + hint.size().width;
             hint
         });
@@ -623,7 +653,8 @@ impl AnyWidget for ItemWidget {
             painter.fill(&line, cx.color(Token::AreaBorder));
             return;
         }
-        let lit = self.shown.available && (self.touch.hovered || cx.ringed() || self.is_open());
+        let is_pointed = self.pointed_at().is_some();
+        let lit = self.shown.available && (is_pointed || cx.ringed() || self.is_open());
         if lit {
             let outline = RoundedRect::new(bounds, cx.token_size("corner.field"));
             painter.fill(&outline, cx.color_named("item.hover.1"));
@@ -782,7 +813,10 @@ impl AnyWidget for ItemWidget {
             let wanted = self.kind.link.type_ahead(typed, cx.now(), PAUSE).to_lowercase();
             return match self.kind.next_match(&wanted) {
                 Some(found) => {
+                    self.kind.link.keyed();
                     cx.focus_sibling(found);
+                    // Another item, which the pointer is on, is not lit now.
+                    cx.relayout();
                     Handled::Yes
                 }
                 None => Handled::No,
@@ -802,13 +836,27 @@ impl AnyWidget for ItemWidget {
                 return Handled::Yes;
             }
         }
+        // What the keys choose is what is lit.
+        if let Event::Key(key) = event
+            && matches!(key.key(), Key::Named(Named::Enter | Named::Space))
+            && !self.touch.pressed
+            && lit(&self.kind.link, self.kind.index, cx) != Some(self.kind.index)
+        {
+            return Handled::No;
+        }
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
         if let Event::Pointer(pointer) = event {
             // Only a pointer that moves chooses: a menu that opens under one
             // that lies still waits for it.
             match pointer.phase() {
                 PointerPhase::Move if self.touch.hovered => {
-                    self.kind.link.point(self.kind.index, cx.now());
+                    if self.kind.link.point(self.kind.index, cx.now()) {
+                        cx.repaint();
+                        // One item is lit, by the keys or by the pointer.
+                        if cx.ring_shown && self.shown.available {
+                            cx.focus_sibling(self.kind.index);
+                        }
+                    }
                 }
                 PointerPhase::Leave | PointerPhase::Cancel => self.kind.link.leave(self.kind.index),
                 _ => {}
@@ -856,8 +904,8 @@ impl AnyWidget for ItemWidget {
             _ => Role::MenuItem,
         });
         node.set_name(crate::Text::from(self.kind.label.clone()));
-        if let Some(keys) = &self.kind.shortcut {
-            node.set_shortcut(keys.clone());
+        if let Some(keys) = self.kind.keys.and_then(spoken) {
+            node.set_shortcut(keys);
         }
         if matches!(
             self.kind.spec,

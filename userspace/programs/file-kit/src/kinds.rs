@@ -115,9 +115,9 @@ macro_rules! kinds {
             pub fn icon(self) -> &'static str {
                 match self {
                     Kind::Folder | Kind::LinkToFolder => "folder",
-                    Kind::Link | Kind::BrokenLink => "emblem-symbolic-link",
+                    Kind::Link => "emblem-symbolic-link",
                     $(Kind::$kind => $icon,)*
-                    Kind::Ending(_) | Kind::File => "application-octet-stream",
+                    Kind::BrokenLink | Kind::Ending(_) | Kind::File => "application-octet-stream",
                     Kind::Special => "gear",
                 }
             }

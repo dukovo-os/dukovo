@@ -3,13 +3,14 @@
 
 //! The grid the icons stand on, in the lengths of a panel as large as the
 //! work area. Its cells are counted from the top start corner, down the
-//! first column and then the next, so that in a language read from the
-//! right the first column is at the right.
+//! first column and then the next. The desktop's layout mirrors the whole in
+//! a language read from the right, where the first column is at the right.
 
 use dukui::layout::{Point, Rect, Size, Vector};
 use settings_file::desktop::At;
 
 use super::edit::Change;
+use super::keys::Arrow;
 
 /// The height of a line of a name.
 pub const LINE: f64 = 16.0;
@@ -34,15 +35,12 @@ pub struct Grid {
     pitch: Size,
     columns: u32,
     rows: u32,
-    width: f64,
-    mirrored: bool,
 }
 
 impl Grid {
-    /// The grid of a work area of the size `area` for icons `icon` across,
-    /// read from the right if `mirrored`.
+    /// The grid of a work area of the size `area` for icons `icon` across.
     #[must_use]
-    pub fn new(area: Size, icon: u32, mirrored: bool) -> Grid {
+    pub fn new(area: Size, icon: u32) -> Grid {
         let icon = f64::from(icon);
         let cell = Size::new((icon + BESIDE).max(NARROWEST), icon + ABOVE + 2.0 * LINE);
         let pitch = Size::new(cell.width + BETWEEN, cell.height);
@@ -59,8 +57,6 @@ impl Grid {
             pitch,
             columns: many(area.width, cell.width, pitch.width),
             rows: many(area.height, cell.height, pitch.height),
-            width: area.width,
-            mirrored,
         }
     }
 
@@ -75,16 +71,14 @@ impl Grid {
     #[must_use]
     pub fn rect(&self, at: At) -> Rect {
         let at = self.held(at);
-        let across = MARGIN + at.column() * self.pitch.width;
-        let left = if self.mirrored { self.width - across - self.cell.width } else { across };
+        let left = MARGIN + at.column() * self.pitch.width;
         Rect::new(Point::new(left, MARGIN + at.row() * self.pitch.height), self.cell)
     }
 
     /// The place of an icon whose box has its corner at `corner`.
     #[must_use]
     pub fn at(&self, corner: Point) -> At {
-        let across = if self.mirrored { self.width - corner.x - self.cell.width } else { corner.x };
-        let column = (across - MARGIN) / self.pitch.width;
+        let column = (corner.x - MARGIN) / self.pitch.width;
         self.held(At::new(column, (corner.y - MARGIN) / self.pitch.height))
     }
 
@@ -141,17 +135,20 @@ impl Grid {
 
     /// Where each icon of a list stands, of which `own` has the places that
     /// the file has. Arranged by itself they are in order with no gaps.
-    /// Else one whose own place is on this screen has it, and every other
-    /// takes the first free cell.
+    /// Else one whose own place is on this screen has it, unless the icons
+    /// line up and an earlier one is in that cell, and every other takes the
+    /// first free cell.
     #[must_use]
-    pub fn place(&self, own: &[Option<At>], arrange: bool) -> Vec<At> {
-        if arrange {
+    pub fn place(&self, own: &[Option<At>], rules: Rules) -> Vec<At> {
+        if rules.arrange {
             return (0..own.len()).map(|at| self.numbered(at as u64)).collect();
         }
         let mut taken: Vec<At> = Vec::new();
         let mut placed: Vec<Option<At>> = vec![None; own.len()];
         for (place, own) in placed.iter_mut().zip(own) {
-            *place = own.filter(|&at| self.holds(at) && Grid::free(at, &taken));
+            // Off the grid a person lays one partly over another.
+            let may = |at| self.holds(at) && (!rules.grid || Grid::free(at, &taken));
+            *place = own.filter(|&at| may(at));
             taken.extend(*place);
         }
         let mut next = 0;
@@ -260,6 +257,84 @@ pub fn lined_up(grid: &Grid, placed: &[Placed]) -> Change {
         places.push((icon.launcher.clone(), at));
     }
     Change::Place(places)
+}
+
+/// Where the icons stand once those of `moved` have gone one place `way`:
+/// in the order where they arrange themselves, on a grid to the next place
+/// with room for all of them, and else one cell. None if they cannot go.
+#[must_use]
+pub fn stepped(
+    grid: &Grid,
+    rules: Rules,
+    placed: &[Placed],
+    moved: &[String],
+    way: Arrow,
+) -> Option<Vec<Placed>> {
+    let is_moved = |icon: &Placed| moved.contains(&icon.launcher);
+    if rules.arrange {
+        let held = placed.iter().position(is_moved)?;
+        let rows = grid.rows as isize;
+        let by = match way {
+            Arrow::Up => -1,
+            Arrow::Down => 1,
+            Arrow::Back => -rows,
+            Arrow::Ahead => rows,
+        };
+        let (block, mut order): (Vec<Placed>, Vec<Placed>) =
+            placed.iter().cloned().partition(is_moved);
+        let to = held.saturating_add_signed(by).min(order.len());
+        order.splice(to..to, block);
+        for (at, icon) in (0..).zip(&mut order) {
+            icon.at = grid.numbered(at);
+        }
+        let same = order.iter().map(|icon| &icon.launcher);
+        return (!same.eq(placed.iter().map(|icon| &icon.launcher))).then_some(order);
+    }
+    let (across, down) = match way {
+        Arrow::Up => (0.0, -1.0),
+        Arrow::Down => (0.0, 1.0),
+        Arrow::Back => (-1.0, 0.0),
+        Arrow::Ahead => (1.0, 0.0),
+    };
+    let stay: Vec<At> = placed.iter().filter(|icon| !is_moved(icon)).map(|icon| icon.at).collect();
+    let by = |icon: &Placed, cells: f64| {
+        At::new(icon.at.column() + across * cells, icon.at.row() + down * cells)
+    };
+    // A place past an edge is held at it, which ends the look for room.
+    let inside = |icon: &Placed, cells: f64| {
+        let (column, row) = (icon.at.column() + across * cells, icon.at.row() + down * cells);
+        column >= 0.0 && row >= 0.0 && grid.holds(At::new(column, row))
+    };
+    let cells = if rules.grid {
+        let most = grid.columns.max(grid.rows);
+        (1..=most).map(f64::from).find(|&cells| {
+            let fits = |icon: &Placed| inside(icon, cells) && Grid::free(by(icon, cells), &stay);
+            placed.iter().filter(|icon| is_moved(icon)).all(fits)
+        })?
+    } else {
+        placed.iter().filter(|icon| is_moved(icon)).all(|icon| inside(icon, 1.0)).then_some(1.0)?
+    };
+    let went = placed.iter().map(|icon| {
+        if is_moved(icon) {
+            Placed { at: by(icon, cells), drifts: false, ..icon.clone() }
+        } else {
+            icon.clone()
+        }
+    });
+    Some(went.collect())
+}
+
+/// What writes the places that [`stepped`] gave the icons of `moved`.
+#[must_use]
+pub fn step_change(rules: Rules, placed: &[Placed], moved: &[String]) -> Change {
+    let is_moved = |icon: &&Placed| moved.contains(&icon.launcher);
+    if rules.arrange {
+        let launchers = placed.iter().filter(is_moved).map(|icon| icon.launcher.clone()).collect();
+        let after = placed.iter().skip_while(|icon| !is_moved(icon)).find(|icon| !is_moved(icon));
+        return Change::Insert { launchers, before: after.map(|icon| icon.launcher.clone()) };
+    }
+    let went = placed.iter().filter(is_moved).map(|icon| (icon.launcher.clone(), icon.at));
+    Change::Place(went.chain(kept(placed, moved)).collect())
 }
 
 #[cfg(test)]

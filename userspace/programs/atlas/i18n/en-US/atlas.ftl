@@ -54,6 +54,19 @@ atlas-at-least = At least { $size } together
 atlas-free-label = Free
 atlas-free = { $free } of { $all }
 
+atlas-fact = { $fact }:
+atlas-you = You
+atlas-you-change = can change it
+atlas-you-read = can only read it
+atlas-you-closed = cannot open it
+
+# The tip of a file, a line for each of what is known of it.
+atlas-tip =
+    { $above }
+    { $below }
+atlas-tip-size = { $what }, { $size }
+atlas-tip-changed = Changed { $when }
+
 # What a column says.
 atlas-dash = —
 atlas-size-so-far = { $size }…
@@ -112,17 +125,37 @@ atlas-name-folder-there = There is already a folder with that name
 
 # The lines under the command bar.
 atlas-greeting = New here? Press a letter to jump to a name, F2 to rename, and Ctrl+? for every key
-atlas-administrator = You are looking as administrator. Here you can look, and copy out of it.
+atlas-administrator =
+    { $minutes ->
+        [one] You are looking as administrator. Nothing can be opened or changed from here. It ends in { $minutes } minute.
+       *[other] You are looking as administrator. Nothing can be opened or changed from here. It ends in { $minutes } minutes.
+    }
+atlas-end-now = End now
+atlas-title-administrator = { $name }, as administrator
 atlas-read = Close
 
 # A folder with nothing to show.
 atlas-empty = This folder is empty
+atlas-new-folder = New folder
 atlas-only-hidden = Only hidden files here
+atlas-only-hidden-count = { $count ->
+    [one] One name begins with a dot.
+   *[other] { $count } names begin with a dot.
+}
+atlas-show-them = Show them
 atlas-trash-empty = The Trash is empty
 atlas-closed = You may not look into this folder
-atlas-closed-whose = You may not look into this folder. It belongs to { $owner }
-atlas-look-as-administrator = Look as administrator
+atlas-closed-whose = It belongs to { $owner }.
+atlas-look-as-administrator = Look as administrator…
 atlas-gone = This folder was deleted or moved
+atlas-gone-thrown = This folder was deleted
+atlas-gone-in-trash = It is in the Trash.
+# $since is a time, for today, or a day.
+atlas-gone-since = It has been in the Trash since { $since }.
+atlas-put-it-back = Put it back
+atlas-go-to = Go to { $place }
+atlas-taken-out = { $drive } was taken out
+atlas-taken-out-why = Put it back in and this goes on by itself.
 atlas-not-a-folder = This is a file, not a folder
 atlas-unreadable = This folder could not be read
 atlas-waiting = This folder does not answer yet

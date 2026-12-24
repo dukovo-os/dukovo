@@ -111,6 +111,16 @@ impl Desk {
         icons.show && (icons.screens == IconScreens::All || self.main_screen() == Some(screen))
     }
 
+    /// The screen whose desktop takes the keyboard when it is asked for on
+    /// `screen`: that one, or the one that shows the icons if it has none.
+    #[must_use]
+    pub fn keyboard_desktop(&self, screen: ScreenId) -> ScreenId {
+        if self.icons_on(screen) {
+            return screen;
+        }
+        self.main_screen().filter(|&main| self.icons_on(main)).unwrap_or(screen)
+    }
+
     /// Whether the picture behind the windows of `screen` is too bright for
     /// white letters anywhere under `rect`, in the screen's points.
     #[must_use]

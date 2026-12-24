@@ -34,8 +34,10 @@ Press **Ctrl+L** to type where to go, such as `~/documents`, where `~`
 stands for your home. Typing a few letters of a name moves to it.
 
 The **Views** button changes how a folder looks: large pictures, a list,
-or one line for each file with its size and date. Press the name of a
-column to sort by it. Files whose names begin with a full stop are hidden;
+one line for each file with its size and date, or **Columns**, where each
+folder you open stands beside the last. Press the name of a column to sort
+by it. A small mark beside a name says something about it, such as that a
+link leads nowhere: hold the pointer over it to read what. Files whose names begin with a full stop are hidden;
 **Ctrl+H** shows them.
 
 **Ctrl+T** opens a **tab**, so that two folders are one press apart, and
@@ -101,13 +103,24 @@ A stick or a card that you plug in shows in the sidebar under **This
 computer**, by its name, with a bar that shows how full it is. Copy to it
 as to any folder.
 
-Before you pull it out, press the **Eject** button beside its name. Atlas
-says when it can be taken out, and what still uses it if it cannot. If one
+Before you pull it out, press the **Eject** button beside its name. A
+notification says when it can be taken out. Atlas says what still uses it
+if it cannot. If one
 is pulled out in the middle of a copy, the copy waits: plug the drive in
 again, and it goes on.
 
 A drive that is locked has **Unlock** in its menu, which asks for its
 password or recovery key.
+
+When a drive is nearly full, choose it in **This computer** and press **See
+what uses space**: its folders show with the largest first.
+
+## Apps
+
+**Applications** in your home folder has the apps that you installed. To
+remove one, choose **Uninstall** in its menu. You are asked first, and can
+say what becomes of its data. The files of an app are not moved or renamed
+by hand, as it would not start any more.
 
 ## Who may use it
 
@@ -144,6 +157,9 @@ keyboard, **Shift+F10**.
   file over 4 GB. Atlas says which it is.
 - **A drive cannot be ejected.** Something still has a file on it open.
   Atlas names the program; close it there and eject again.
-- **You may not look into a folder.** It belongs to another person.
+- **You may not look into a folder.** It belongs to another person. If you
+  are an administrator, press **Look as administrator** and give your
+  password. You can then see what is in it for five minutes, or until you
+  press **End now**, and change nothing.
 
 atlas(1) and files.json(5) say more.

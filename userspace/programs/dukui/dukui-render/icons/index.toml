@@ -237,6 +237,12 @@ keywords = ["notebook", "computer"]
 size = 48
 
 [[icon]]
+name = "details-pane"
+shows = "A window with a pane at its bottom"
+keywords = ["details", "layout"]
+size = 16
+
+[[icon]]
 name = "dialog-blocked"
 shows = "A red ball with a bar across it"
 keywords = ["blocked", "refused", "forbidden"]

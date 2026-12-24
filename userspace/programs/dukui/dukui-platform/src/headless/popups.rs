@@ -6,12 +6,13 @@
 //!
 //! A popup is placed by the rule of [`crate::placement`] against the
 //! screen a test sets, and told where it went ([`Event::Placed`]) before
-//! the configure that sizes it, as xdg-shell tells it. A press in another
-//! program takes the grab of every popup that grabs, the last opened
-//! first, as windowd's popup grab does; a press in the app's own windows
-//! takes nothing, so the app dismisses its popups on such a press itself.
-//! The roles windowd would refuse with a protocol error are refused here
-//! as an error, so a test finds the app's mistake.
+//! the configure that sizes it, as xdg-shell tells it. A popup that grabs
+//! has the keyboard until it closes. A press in another program takes the
+//! grab of every popup that grabs, the last opened first, as windowd's
+//! popup grab does; a press in the app's own windows takes nothing, so the
+//! app dismisses its popups on such a press itself. The roles windowd
+//! would refuse with a protocol error are refused here as an error, so a
+//! test finds the app's mistake.
 
 use super::panels::area_of;
 use super::{Headless, refused};
@@ -56,10 +57,33 @@ impl Headless {
             .filter(|(_, screenless)| matches!(screenless.role, Role::Popup { grab: true, .. }))
             .map(|(window, _)| *window)
             .collect();
+        if let Some(popup) = self.active.take_if(|active| grabbing.contains(active)) {
+            self.events.push_back(Event::Focus { window: popup, focused: false });
+        }
         for window in &grabbing {
             self.events.push_back(Event::Dismissed { window: *window });
         }
         grabbing.len()
+    }
+
+    /// The popup `window` takes the keyboard with its grab.
+    pub(super) fn grab_keyboard(&mut self, window: WindowId) {
+        if let Some(before) = self.active.replace(window) {
+            self.events.push_back(Event::Focus { window: before, focused: false });
+        }
+        self.events.push_back(Event::Focus { window, focused: true });
+    }
+
+    /// The window `window` closes: the keyboard a popup had goes back to
+    /// the window it was opened from, which is told.
+    pub(super) fn return_keyboard(&mut self, window: WindowId) {
+        let Some(Role::Popup { parent, .. }) = self.role(window) else { return };
+        if self.active.take_if(|active| *active == window).is_some()
+            && self.windows.contains_key(&parent)
+        {
+            self.active = Some(parent);
+            self.events.push_back(Event::Focus { window: parent, focused: true });
+        }
     }
 
     /// Refuses a role windowd refuses: a parent that is not open, a
@@ -143,7 +167,7 @@ fn clamped(value: i64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Edge, Platform, Size, WindowOptions};
+    use crate::{Claim, Edge, Platform, Size, WindowOptions};
 
     fn toplevel(platform: &mut Headless) -> WindowId {
         let size = Size { width: 400, height: 300 };
@@ -167,6 +191,32 @@ mod tests {
     }
 
     #[test]
+    fn a_popup_that_grabs_has_the_keyboard_until_it_closes_and_its_parent_hears_of_it() {
+        let focus = |window, focused| Event::Focus { window, focused };
+        let keyboard = |platform: &mut Headless| {
+            let told = platform.events().into_iter();
+            told.filter(|event| matches!(event, Event::Focus { .. })).collect::<Vec<_>>()
+        };
+        let mut platform = Headless::default();
+        let parent = toplevel(&mut platform);
+        platform.activate(parent, Claim::Person).unwrap();
+        platform.events();
+        let popup = platform.open(&menu(parent, 30, true)).unwrap();
+        assert_eq!(keyboard(&mut platform), [focus(parent, false), focus(popup, true)]);
+        platform.close(popup);
+        assert_eq!(keyboard(&mut platform), [focus(parent, true)]);
+
+        let popup = platform.open(&menu(parent, 30, true)).unwrap();
+        platform.events();
+        platform.press_elsewhere();
+        platform.close(popup);
+        assert_eq!(keyboard(&mut platform), [focus(popup, false)], "it went to another program");
+
+        platform.open(&menu(parent, 30, false)).unwrap();
+        assert_eq!(keyboard(&mut platform), [], "a popup that does not grab takes none");
+    }
+
+    #[test]
     fn a_popup_is_told_its_place_and_then_its_size() {
         let mut platform = Headless::default();
         let parent = toplevel(&mut platform);
@@ -184,6 +234,7 @@ mod tests {
                     scale: 1.0,
                     serial: None
                 },
+                Event::Focus { window: popup, focused: true },
             ]
         );
         assert_eq!(platform.place(popup), Some(rect));
@@ -233,7 +284,11 @@ mod tests {
         assert_eq!(platform.press_elsewhere(), 2);
         assert_eq!(
             platform.events(),
-            [Event::Dismissed { window: sub }, Event::Dismissed { window: menu_popup }]
+            [
+                Event::Focus { window: sub, focused: false },
+                Event::Dismissed { window: sub },
+                Event::Dismissed { window: menu_popup },
+            ]
         );
         assert_eq!(platform.role(tooltip), Some(menu(parent, 60, false).role));
     }

@@ -9,6 +9,7 @@ use dukui::menu;
 use dukui::prelude::*;
 use dukui::style::Token;
 use file_kit::menus::Does;
+use file_kit::places::Where;
 
 use super::{address, name_of};
 use crate::commands::{About, AtlasCommand, OnTab, Said};
@@ -55,7 +56,9 @@ pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
 
 fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let (name, icon) = name_of(tab.holds.used(), common.places());
+    let pane = tab.holds.used();
+    let (name, icon) = name_of(pane, common.places());
+    let icon = if matches!(pane.place(), Where::Administrator(_)) { "shield" } else { icon };
     let shown = tab.id == atlas.tabs.shown().id;
     let id = tab.id;
     // A pinned tab is its icon alone.
@@ -122,8 +125,8 @@ fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {
 /// Back or Forward. Its menu lists the places it goes to.
 fn ball(atlas: &Atlas, pane: &Pane, along: Along) -> Element<AtlasCommand> {
     let (does, icon) = match along {
-        Along::Back => (Does::Back, "go-previous"),
-        Along::Forward => (Does::Forward, "go-next"),
+        Along::Back => (Does::Back, "arrow-previous"),
+        Along::Forward => (Does::Forward, "arrow-next"),
     };
     let command = AtlasCommand::Key(does);
     let words = command.message().unwrap_or_else(words::none);

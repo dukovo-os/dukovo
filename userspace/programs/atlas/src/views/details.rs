@@ -18,6 +18,8 @@ use crate::words;
 
 /// How large the icon of a row is, in points.
 const ICON: f64 = 18.0;
+/// The least height of a row.
+const ROW: f64 = 24.0;
 /// The bar that shows a row's part of the whole.
 const BAR: (f64, f64) = (56.0, 6.0);
 
@@ -31,7 +33,8 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .sort(pane.view().order.sorts(), move |sorts| says(id, OnList::Sorted(sorts)))
         .single_sort()
         .columns(&layout, move |layout| says(id, OnList::Columns(layout)))
-        .column_menu();
+        .column_menu()
+        .quiet_header();
     let table = files!(table, atlas, pane).inset(Gap::from(4.0));
     grouped!(table, pane.own())
 }
@@ -55,7 +58,11 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, column: Column) -> Option<Element
     if column == Column::Name {
         let name = text(cells::name_of(atlas, id, item)).single_line();
         return Some(
-            row![cells::icon_of(atlas, id, item, ICON), name].spacing(6.0).align(Align::Center),
+            row![cells::icon_of(atlas, id, item, ICON), name]
+                .spacing(7.0)
+                .align(Align::Center)
+                .min_height(ROW)
+                .tooltip(cells::tip(atlas, id, item)),
         );
     }
     let common = atlas.common.get();

@@ -43,9 +43,7 @@ use crate::controls::look::{
     LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act,
     spoken_shortcut, two_stops,
 };
-use crate::controls::menu::{
-    Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button, flat_menu_button,
-};
+use crate::controls::menu::{Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
@@ -393,8 +391,12 @@ impl<C> IntoElement<C> for CommandBar<C> {
         }
         let overflow = Rc::new(Overflow::default());
         let source: Rc<dyn MenuSource> = Rc::new(OverflowSource { overflow: Rc::clone(&overflow) });
-        let more =
-            flat_menu_button::<C>(Text::message("dukui-bar-more"), MenuArg::from_source(source));
+        let more = bar_menu_button::<C>(
+            Text::message("dukui-bar-more"),
+            None,
+            false,
+            MenuArg::from_source(source),
+        );
         children.push(more.into_element());
         let kind = BarKind {
             known: Rc::new(known),

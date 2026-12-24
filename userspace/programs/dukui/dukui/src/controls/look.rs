@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
-use dukui_render::geometry::{Point, Rect, RoundedRect, Size, Vector};
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::gradient::Gradient;
 use dukui_render::painter::Shadow;
 use dukui_render::stroke::StrokeStyle;
@@ -372,7 +372,12 @@ impl Touch {
 /// The first of `command`'s shortcuts as the screen reader says it after
 /// a control's role ("Increment, button, Control+Up", section 5).
 pub(crate) fn spoken_shortcut(command: &dyn AnyCommand) -> Option<String> {
-    command.attributes().shortcuts.first().and_then(|keys| spoken(keys))
+    first_shortcut(command).and_then(spoken)
+}
+
+/// The first of `command`'s shortcuts, as it is written.
+pub(crate) fn first_shortcut(command: &dyn AnyCommand) -> Option<&'static str> {
+    command.attributes().shortcuts.first().copied()
 }
 
 /// One part of a shortcut: a modifier, by the short name a key cap shows
@@ -433,6 +438,13 @@ pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
 pub(crate) fn spoken(shortcut: &str) -> Option<String> {
     let parts = shortcut_parts(shortcut)?;
     Some(parts.iter().map(ShortcutPart::spoken).collect::<Vec<_>>().join("+"))
+}
+
+/// `shortcut` with each modifier by its short name, as a menu and a tooltip
+/// show it (`Ctrl+Up`).
+pub(crate) fn drawn(shortcut: &str) -> Option<String> {
+    let parts = shortcut_parts(shortcut)?;
+    Some(parts.iter().map(ShortcutPart::cap).collect::<Vec<_>>().join("+"))
 }
 
 /// `options` for text in a region that reads `reading`, in the person's
@@ -653,9 +665,26 @@ impl PaintCx<'_> {
     }
 }
 
+/// The size of [`paint_triangle`]'s sign, in logical pixels.
+pub(crate) const TRIANGLE: Size = Size::new(7.0, 4.5);
+
+/// The small filled triangle beside a word, with its middle at `center`: it
+/// points down for a menu that opens under the word and for a falling
+/// order, and `up` for a rising one.
+pub(crate) fn paint_triangle(painter: &mut Painter<'_>, center: Point, up: bool, ink: Color) {
+    let (wide, high) = (TRIANGLE.width / 2.0, TRIANGLE.height / 2.0);
+    let tip = if up { -high } else { high };
+    let mut path = Path::new();
+    path.move_to(Point::new(center.x - wide, center.y - tip));
+    path.line_to(Point::new(center.x + wide, center.y - tip));
+    path.line_to(Point::new(center.x, center.y + tip));
+    path.close();
+    painter.fill(&path, ink);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::spoken;
+    use super::{drawn, spoken};
 
     #[test]
     fn a_shortcut_is_said_with_whole_modifier_names_and_a_capital_letter() {
@@ -666,5 +695,12 @@ mod tests {
         assert_eq!(spoken("F5").as_deref(), Some("F5"));
         assert_eq!(spoken("Hyper+A"), None);
         assert_eq!(spoken(""), None);
+    }
+
+    #[test]
+    fn a_shortcut_is_shown_as_the_key_caps_have_it() {
+        assert_eq!(drawn("control+Shift+z").as_deref(), Some("Ctrl+Shift+Z"));
+        assert_eq!(drawn("Meta+Left").as_deref(), Some("Super+Left"));
+        assert_eq!(drawn("Hyper+A"), None);
     }
 }

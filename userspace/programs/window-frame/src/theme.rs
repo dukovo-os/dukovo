@@ -681,6 +681,9 @@ pub struct Theme {
     pub lightness: u8,
     /// The desktop where no window is.
     pub ground: Colour,
+    /// The plate in the place of a window whose contents are hidden, dark in
+    /// every scheme, as the words that desktopd puts on it are white.
+    pub hidden: Colour,
     /// The frame at the sides and the bottom of a window's content.
     pub border: i32,
     /// The frame above it: the title bar.

@@ -6,7 +6,7 @@
 
 use dukui::menu;
 use dukui::prelude::*;
-use file_kit::menus::{Does, Part};
+use file_kit::menus::{Does, Line, Part};
 use file_kit::places::Where;
 
 use super::address::{choices, first_places};
@@ -27,21 +27,31 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
     let around = atlas.around(&common, pane, &chosen, &[]);
     let about = About::Chosen;
     let places = sidebar_is_away.then(|| places(atlas).icon("sidebar-pane").icon_only());
-    let lines: Vec<_> = around.bar().iter().map(|part| entry(part, &about)).collect();
+    let lines: Vec<_> = around.bar().iter().map(|part| entry(&in_words(part), &about)).collect();
     let pictures = matches!(pane.place(), Where::Folder(_)).then_some(PICTURES);
     let pictures = pictures
         .into_iter()
         .flatten()
         .map(|does| entry(&Part::Line(around.line(does)), &about).icon_only());
     let pictures: Vec<_> = pictures.collect();
+    let details = Line { icon: Some("details-pane"), ..around.line(Does::Details) };
     let rule = (!pictures.is_empty()).then(separator);
     command_bar![places, lines, rule, pictures]
         .at_end(views(&around).icon("view-list-details").icon_only())
-        .at_end(
-            entry(&Part::Line(around.line(Does::Details)), &about).icon("preview-pane").icon_only(),
-        )
+        .at_end(entry(&Part::Line(details), &about).icon_only())
         .at_end(help(&around).icon("help-browser").icon_only())
         .into_element()
+}
+
+/// `part` with no picture: the words come first in the bar, and pictures
+/// alone behind them.
+fn in_words(part: &Part) -> Part {
+    let mut part = part.clone();
+    match &mut part {
+        Part::Line(Line { icon, .. }) | Part::More { icon, .. } => *icon = None,
+        Part::Rule => {}
+    }
+    part
 }
 
 /// The menu of views, with the slider for the sizes between them.

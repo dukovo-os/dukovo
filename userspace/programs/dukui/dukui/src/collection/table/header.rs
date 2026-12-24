@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_platform::{CursorShape, Key, Named};
+use dukui_render::color::Color;
 use dukui_render::geometry::Path;
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
@@ -65,6 +66,9 @@ const TO_PLACE: f64 = 2.0;
 /// The room from a title to its sort mark, in logical pixels.
 const TO_MARK: f64 = 4.0;
 
+/// The room above and below the title of a quiet header, in logical pixels.
+const QUIET_ROOM: f64 = 4.0;
+
 /// How far `x`, measured from the cell's left edge, is from its start
 /// edge, which is the right one where text runs from right to left.
 fn from_start(x: f64, width: f64, direction: Direction) -> f64 {
@@ -104,7 +108,8 @@ impl HeaderKind {
             mark: shared.mark(column),
             sortable: shared.sortable(column),
         };
-        let title = text(shared.columns[column].title.clone()).single_line().into_element();
+        let title = text(shared.columns[column].title.clone()).single_line();
+        let title = if shared.is_quiet() { title.caption() } else { title }.into_element();
         let header = Element::new(Kind::Widget(Rc::new(kind)), vec![title], false);
         // The key keeps the focus on the column as it moves.
         menu::offered(header, shared, column).key(column)
@@ -177,13 +182,11 @@ impl HeaderWidget {
         let start = self.mark_at;
         let arrow = look::from_start(bounds, direction, start, ARROW.width);
         let center = Point::new(arrow + ARROW.width / 2.0, bounds.center().y);
-        let (wide, high) = (ARROW.width / 2.0 - 1.0, ARROW.height / 2.0 - 1.0);
-        let tip = if mark.descending { high } else { -high };
-        let mut path = Path::new();
-        path.move_to(Point::new(center.x - wide, center.y - tip));
-        path.line_to(Point::new(center.x, center.y + tip));
-        path.line_to(Point::new(center.x + wide, center.y - tip));
-        painter.stroke(&path, cx.color(Token::Text), &StrokeStyle::new(1.5));
+        if self.shared.is_quiet() {
+            look::paint_triangle(painter, center, !mark.descending, cx.color(Token::Muted));
+        } else {
+            paint_chevron(painter, center, !mark.descending, cx.color(Token::Text));
+        }
         if let Some(place) = &self.place {
             let size = place.size();
             let left =
@@ -407,7 +410,8 @@ impl AnyWidget for HeaderWidget {
             Align::Start | Align::Stretch | Align::Baseline => padding,
         };
         self.mark_at = start + title.width + TO_MARK;
-        let height = title.height.max(cx.token_size("control-size.row"));
+        let around = if self.shared.is_quiet() { 2.0 * QUIET_ROOM } else { 0.0 };
+        let height = (title.height + around).max(cx.token_size("control-size.row"));
         cx.place(0, Point::new(start, ((height - title.height) / 2.0).round()), title);
         room.fit(Size::new(width, height))
     }
@@ -453,4 +457,16 @@ impl AnyWidget for HeaderWidget {
             node.add_action(Action::Default);
         }
     }
+}
+
+/// The mark of a sorted column with its middle at `center`: it points `up`
+/// for a rising order.
+fn paint_chevron(painter: &mut Painter<'_>, center: Point, up: bool, ink: Color) {
+    let (wide, high) = (ARROW.width / 2.0 - 1.0, ARROW.height / 2.0 - 1.0);
+    let tip = if up { -high } else { high };
+    let mut path = Path::new();
+    path.move_to(Point::new(center.x - wide, center.y - tip));
+    path.line_to(Point::new(center.x, center.y + tip));
+    path.line_to(Point::new(center.x + wide, center.y - tip));
+    painter.stroke(&path, ink, &StrokeStyle::new(1.5));
 }

@@ -132,6 +132,12 @@ impl Desk {
 
     /// Follows the list of windows, which a card may have left.
     pub(super) fn preview_windows(&mut self, cx: &mut ModelCx<Desk>) {
+        // A pinned app's button stays when its last window goes, and would
+        // open previews with nothing in them.
+        let resting = self.previews.resting();
+        if resting.is_some_and(|(screen, key)| self.cards(screen, key).is_empty()) {
+            self.previews.stop_resting();
+        }
         let cards = self.open_cards();
         if self.previews().is_some() {
             let requests = self.previews.keep(&cards, self.now);

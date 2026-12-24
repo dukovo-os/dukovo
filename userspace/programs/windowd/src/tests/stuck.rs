@@ -12,8 +12,8 @@
 use std::os::unix::net::UnixStream;
 
 use input::abi::{
-    BTN_LEFT, KEY_A, KEY_ENTER, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHT,
-    KEY_SPACE, KEY_TAB,
+    BTN_LEFT, KEY_A, KEY_ENTER, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB,
 };
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::{Button, Look};
@@ -22,7 +22,9 @@ use window_test::Heard;
 
 use super::desktopd::{Desktopd, titled};
 use super::managed::on;
+use super::screens::to_second;
 use super::shell_windows::told;
+use super::snap::{RIGHT_HALF, arrow, shows_offer};
 use super::{PERSON, Program, World, framed, look, middle};
 use crate::answers::PATIENCE_NS;
 use crate::clients::{Kind, Serves, Who};
@@ -126,6 +128,20 @@ fn a_window_says_that_its_program_does_not_answer_until_it_does() {
     world.pongs(&program);
     world.shows_frame(&layout, corner, &look(true));
     world.shows_own(&layout, corner, 7);
+}
+
+#[test]
+fn the_tile_of_a_window_that_is_offered_after_a_snap_says_it_too() {
+    let (mut world, program) = stuck();
+    let other = world.program();
+    world.show(&other, SIZE, 8);
+    arrow(&mut world, &other, KEY_LEFT, 9);
+    shows_offer(&mut world, RIGHT_HALF, &["window-test (not answering)"], Some(0));
+    world.tap(KEY_ESC);
+    world.pongs(&program);
+    world.chord(KEY_LEFTMETA, KEY_RIGHT);
+    world.settle();
+    shows_offer(&mut world, ((0, 0), (512, 768)), &["window-test"], Some(0));
 }
 
 #[test]
@@ -303,6 +319,33 @@ fn the_box_goes_with_its_window_and_when_the_screen_locks() {
     program.ends(&mut world);
     assert!(world.desktop.stuck_box().is_none());
     assert_eq!(world.desktop.due(world.now()), None);
+}
+
+#[test]
+fn the_box_lies_over_its_window_wherever_other_screens_leave_that() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    to_second(&mut world);
+    let program = shows_as(&mut world, Kind::Own);
+    let window = world.desktop.shell_mut().windows.opened()[0].window.clone();
+    let frame =
+        |world: &mut World| world.desktop.shell_mut().windows.framed(&window).unwrap().frame();
+    // It is asked to close, and answers nothing.
+    world.chord(KEY_LEFTALT, KEY_F4);
+    passes(&mut world, PATIENCE_NS + SECOND / 5);
+    world.chord(KEY_LEFTALT, KEY_F4);
+    assert!(world.desktop.stuck_box().unwrap().area().loc.x >= 1024);
+    for (screen, on_first) in [(None, true), (Some((800, 600)), false)] {
+        world.kernel.borrow_mut().found(1, screen);
+        world.settle();
+        let center = |area: Rectangle<i32, Logical>| area.loc + area.size.downscale(2).to_point();
+        let lies = frame(&mut world);
+        assert_eq!(center(lies).x < 1024, on_first);
+        let apart = center(world.desktop.stuck_box().expect("no box shows").area()) - center(lies);
+        assert!(apart.x.abs() <= 1 && apart.y.abs() <= 1, "{on_first} {apart:?}");
+    }
+    world.tap(KEY_ENTER);
+    assert!(world.desktop.stuck_box().is_none());
+    drop(program);
 }
 
 #[test]

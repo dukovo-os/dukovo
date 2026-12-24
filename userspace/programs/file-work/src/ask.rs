@@ -111,6 +111,14 @@ pub enum Ask {
         /// The folder.
         folder: String,
     },
+    /// The person looks as an administrator no longer into this folder and
+    /// those around and beneath it that the same prompt let them look into:
+    /// the next [`Ask::Look`] there has a prompt again. Answered with
+    /// [`Answer::Ok`], also when no look goes on.
+    EndLook {
+        /// The folder.
+        folder: String,
+    },
     /// The request with this number is over: a job goes on without it.
     Close,
 }
@@ -419,6 +427,9 @@ mod tests {
             line(Ask::Say(super::Say { job: 3, say: Saying::Again { administrator: true } })),
             r#"{"id":7,"ask":{"say":{"job":3,"say":{"again":{"administrator":true}}}}}"#
         );
+        let folder = "/users/dana".to_owned();
+        let said = r#"{"id":7,"ask":{"end-look":{"folder":"/users/dana"}}}"#;
+        assert_eq!(line(Ask::EndLook { folder }), said);
         let answer = |answer| serde_json::to_string(&Answered { id: 7, answer }).unwrap();
         assert_eq!(answer(Answer::Job(3)), r#"{"id":7,"answer":{"job":3}}"#);
         assert_eq!(

@@ -4,77 +4,24 @@
 //! The window, driven without a window server over files in a folder of its
 //! own, with a docd that the test plays on a thread.
 
-use std::io::{BufReader, Write};
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
-use std::{fs, thread};
 
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use file_kit::work::Docd;
-use file_work::ask::{Answer, Answered, Ask, Asked, End, Hello, Say, Saying, Work};
-use file_work::lines;
+use file_work::ask::{Answer, Ask, End, Say, Saying, Work};
 use file_work::plan::{Act, May, Rights, Whom};
 use file_work::said::{Checked, Ended, How, Left, Why};
 
 use super::rights::PropertiesLevel;
 use super::{Accounts, Of, Properties, PropertiesCommand};
 use crate::common::Common;
-use crate::scratch::Scratch;
+use crate::scratch::{Played, Scratch};
 
-/// How long a test waits for what is to come, however busy the machine is.
-const PATIENCE: Duration = Duration::from_secs(20);
 /// The person who looks, in the files of the accounts.
 const ME: u32 = 1000;
-
-/// A docd that answers each request as `script` says, and hands on what was
-/// asked.
-struct Played {
-    socket: String,
-    asked: Receiver<Ask>,
-}
-
-impl Played {
-    fn new(
-        scratch: &Scratch,
-        mut script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
-    ) -> Played {
-        let socket = scratch.path("docd");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (sender, asked) = channel();
-        thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else { return };
-            let mut to: UnixStream = stream.try_clone().unwrap();
-            let mut from = BufReader::new(stream);
-            let hello: Hello = lines::read(&mut from).unwrap().unwrap();
-            lines::write(&mut to, &hello).unwrap();
-            while let Ok(Some(Asked { id, ask })) = lines::read::<Asked>(&mut from) {
-                let answers = script(&ask);
-                if sender.send(ask).is_err() {
-                    return;
-                }
-                for answer in answers {
-                    lines::write(&mut to, &Answered { id, answer }).unwrap();
-                }
-                to.flush().unwrap();
-            }
-        });
-        Played { socket, asked }
-    }
-
-    /// What was asked next.
-    fn asked(&self) -> Ask {
-        self.asked.recv_timeout(PATIENCE).expect("nothing was asked of docd")
-    }
-
-    /// Whether nothing was asked.
-    fn was_left_alone(&self) -> bool {
-        self.asked.try_recv().is_err()
-    }
-}
 
 fn ended(left: Vec<Left>) -> Answer {
     let ended = Ended {

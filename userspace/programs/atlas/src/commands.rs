@@ -26,7 +26,7 @@ use file_kit::names::Name;
 use file_kit::order::Column;
 use file_kit::places::{Places, Where};
 use file_kit::views;
-use file_kit::work::{Failure, Step};
+use file_kit::work::{Failure, Step, Thrown};
 use file_work::plan::Act;
 use settings_file::files::{Files, Look};
 use uninstall::Data;
@@ -200,6 +200,14 @@ pub enum Said {
     Walk(Along, usize),
     /// The folder does not answer, and the person waits no longer.
     Stop,
+    /// The folder with this path, which is gone, is this in the Trash.
+    Thrown(Option<(String, Thrown)>),
+    /// The folder that is gone is to be put back out of the Trash.
+    PutBack,
+    /// It is this late while it looks as administrator.
+    LookedUntil(DateTime),
+    /// The person looks as administrator no longer.
+    StopLooking,
     /// Its address is to be written, or was.
     Address(OnAddress),
 }
@@ -361,7 +369,11 @@ impl Commands for AtlasCommand {
         }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
-        let attributes = match does.icon() {
+        let icon = match self {
+            AtlasCommand::Line(line, _) => line.icon,
+            _ => does.icon(),
+        };
+        let attributes = match icon {
             Some(icon) => attributes.icon(icon),
             None => attributes,
         };
@@ -384,6 +396,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
+            AtlasCommand::Pane(_, Said::StopLooking) => Some(t!("atlas-end-now")),
             _ => None,
         }
     }

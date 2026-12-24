@@ -16,6 +16,7 @@
 //! shows where that is and never what it holds.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use dukui_platform::shell::{PictureOf, WHOLE};
@@ -78,14 +79,24 @@ impl ElementKind for WindowPicture {
         "window_picture"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(PictureWidget { shows: *self })
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        let held = Rc::clone(&cx.env.picture_widgets);
+        held.set(held.get() + 1);
+        Box::new(PictureWidget { shows: *self, held })
     }
 }
 
 /// The widget half.
 struct PictureWidget {
     shows: WindowPicture,
+    /// How many there are in the tree, this one among them.
+    held: Rc<Cell<usize>>,
+}
+
+impl Drop for PictureWidget {
+    fn drop(&mut self) {
+        self.held.set(self.held.get().saturating_sub(1));
+    }
 }
 
 impl AnyWidget for PictureWidget {
@@ -140,9 +151,14 @@ impl WindowTree {
     /// holds, in view order.
     pub(crate) fn pictures(&self) -> Vec<Shown> {
         let mut shown = Vec::new();
+        // Asked after each turn of the loop: most panels have none, and
+        // their trees are not walked.
+        if self.env().picture_widgets.get() == 0 {
+            return shown;
+        }
         self.each_widget(&mut |widget, path| {
             let widget: &dyn Any = widget;
-            if let Some(PictureWidget { shows }) = widget.downcast_ref()
+            if let Some(PictureWidget { shows, .. }) = widget.downcast_ref()
                 && let Some(place) = self.window_place(path)
             {
                 shown.push(Shown { of: shows.of, place, strength: shows.strength });

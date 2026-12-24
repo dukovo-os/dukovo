@@ -12,8 +12,10 @@ use window_test::panels::Paper;
 
 use super::desks::SUPER_CTRL;
 use super::desktopd::{Desktopd, started};
+use super::direct::fills;
 use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, pass, press, window_at};
 use super::{Program, World};
+use crate::screens::BACKGROUND;
 
 /// Where the windows' frames have their corners.
 const AT: (i32, i32) = (352, 268);
@@ -162,6 +164,59 @@ fn a_change_in_the_middle_of_another_starts_from_where_the_desktops_are() {
     let (shots, took) = frames(&mut world);
     assert!(took < 190, "{took}");
     assert_eq!(shots.last(), Some(&first), "the first desktop is not as it was");
+}
+
+#[test]
+fn fingers_that_catch_the_desktops_as_they_slide_move_them_on_from_where_they_are() {
+    let mut world = World::one_screen();
+    let _programs = two_desks(&mut world);
+    world.motion(true);
+    let second = |shot: &Shot| (-1072..=1072).find(|by| has_moved(shot, *by, 8)).unwrap();
+    press(&mut world, &SUPER_CTRL, KEY_RIGHT);
+    pass(&mut world, 60);
+    let before = second(&Shot::of(&mut world, 0));
+    assert!(before > 200, "{before}");
+    // A frame or two later they have hold of it.
+    let caught = second(&follow(&mut world, 0.0));
+    assert!((before - 200..=before).contains(&caught), "from {before} to {caught}");
+    pass(&mut world, 100);
+    assert_eq!(second(&Shot::of(&mut world, 0)), caught);
+    // Back to the first desktop, and on past the second, which is the last.
+    let back = second(&follow(&mut world, -0.1));
+    assert!((caught + 1..=caught + 107).contains(&back), "from {caught} to {back}");
+    let on = second(&follow(&mut world, 0.1));
+    assert!((caught - 107..caught).contains(&on), "from {caught} to {on}");
+    let screen = screen(&mut world);
+    world.desktop.shell().let_go_of_desks(&screen, false);
+    let (shots, _) = frames(&mut world);
+    assert_eq!(second(shots.last().unwrap()), 0);
+    is_at_rest(&mut world);
+}
+
+#[test]
+fn a_window_that_fills_the_screen_fades_with_its_desktop_and_shows_nothing_under_it() {
+    let mut world = World::one_screen();
+    let _under = window_at(&mut world, AT, 7);
+    let program = world.program();
+    fills(&mut world, &program, 8);
+    world.ask(&program, |client| client.repaint(200)).unwrap();
+    press(&mut world, &SUPER_CTRL, KEY_D);
+    press(&mut world, &SUPER_CTRL, KEY_LEFT);
+    is_at_rest(&mut world);
+    for (key, ends) in [(KEY_RIGHT, BACKGROUND), (KEY_LEFT, [200; 3])] {
+        press(&mut world, &SUPER_CTRL, key);
+        let (shots, took) = frames(&mut world);
+        assert!(is_about(took, 100), "{took}");
+        // One color, which is less of the one desktop's with each frame.
+        let shades: Vec<[u8; 3]> = shots.iter().map(|shot| shot.at(AT.0 + 50, AT.1 + 50)).collect();
+        for (shot, shade) in shots.iter().zip(&shades) {
+            assert_eq!(shot.count(*shade), 1024 * 768, "{shades:?}");
+        }
+        assert_eq!(shades.last(), Some(&ends));
+        let between = |shade: &[u8; 3]| BACKGROUND[0] < shade[0] && shade[0] < 200;
+        assert!(shades.iter().filter(|shade| between(shade)).count() > 2, "{shades:?}");
+        is_at_rest(&mut world);
+    }
 }
 
 #[test]

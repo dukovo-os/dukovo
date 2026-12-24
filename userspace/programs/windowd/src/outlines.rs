@@ -174,6 +174,12 @@ impl<W: Clone + PartialEq> Outlines<W> {
         self.screens.iter().filter(move |(_, fade)| peeks(fade)).map(|(screen, _)| screen)
     }
 
+    /// The screens that have outlines, or where they come or go, by their
+    /// names.
+    pub fn screens(&self) -> impl Iterator<Item = &String> {
+        self.screens.keys()
+    }
+
     /// Whether any screen has outlines, or they come or go there.
     pub fn any(&self) -> bool {
         !self.screens.is_empty()

@@ -87,3 +87,36 @@ fn a_name_holds_no_control_character_and_at_most_64_bytes() {
     names.rename(ScreenId(1), 1, " ");
     assert_eq!(names.name(ScreenId(1), 1), "");
 }
+
+#[test]
+fn names_another_writes_into_the_file_are_taken_by_their_places() {
+    let mut names = Names::default();
+    heard(&mut names, &[1, 2], &Kept::new());
+    names.rename(ScreenId(1), 1, "Work");
+    heard(&mut names, &[1, 2], &Kept::new());
+    heard(&mut names, &[1, 2], &kept(&["Work"]));
+    let (asked, written) = heard(&mut names, &[1, 2], &kept(&["Mail", "Play", "Music"]));
+    assert_eq!(asked, ["add", "0=Mail", "1=Play"]);
+    assert!(written.is_empty(), "{written:?}");
+    let (asked, written) = heard(&mut names, &[1, 2, 3], &kept(&["Mail", "Play", "Music"]));
+    assert_eq!((asked[2].as_str(), written), ("2=Music", Vec::new()));
+    let (asked, written) = heard(&mut names, &[1, 2, 3], &kept(&[]));
+    assert_eq!((asked, written), (vec!["0=".into(), "1=".into(), "2=".into()], Vec::new()));
+}
+
+#[test]
+fn a_write_that_did_not_reach_the_file_is_asked_again_only_after_a_change() {
+    let mut names = Names::default();
+    heard(&mut names, &[1], &Kept::new());
+    names.rename(ScreenId(1), 1, "Work");
+    let (_, written) = heard(&mut names, &[1], &Kept::new());
+    assert_eq!(written, ["DP-1: Work"]);
+    // The file has what it had, and the name holds for the session.
+    for _ in 0..3 {
+        assert_eq!(heard(&mut names, &[1], &Kept::new()), (Vec::new(), Vec::new()));
+    }
+    names.retry();
+    assert_eq!(heard(&mut names, &[1], &Kept::new()).1, ["DP-1: Work"]);
+    names.rename(ScreenId(1), 1, "Play");
+    assert_eq!(heard(&mut names, &[1], &Kept::new()).1, ["DP-1: Play"]);
+}

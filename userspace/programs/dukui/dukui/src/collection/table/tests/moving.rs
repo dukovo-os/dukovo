@@ -14,10 +14,12 @@ use crate::widget::Length;
 const OPTIONS: Options = Options {
     app_layout: true,
     single_sort: false,
+    quiet_header: false,
     sections: false,
     many: false,
     aids: false,
     leaves: false,
+    starts: false,
 };
 
 /// The headers that show, from the left.

@@ -194,8 +194,6 @@ impl<T: Component, I> TableColumn<T, I> {
 pub struct Table<T: Component, I, K = I, S = ()> {
     list: List<T, I, K, S>,
     shared: Rc<Shared>,
-    /// The name `cx.focus` finds the rows by, apart from the headers.
-    rows_name: Option<&'static str>,
 }
 
 /// A table of the items `items` gives, one row for each, laid out in
@@ -232,7 +230,7 @@ where
         let shared = Rc::clone(&shared);
         move |component: &T, item: &I| describe_row(&shared, &cells, component, item)
     };
-    Table { list: list(items, row), shared, rows_name: None }
+    Table { list: list(items, row), shared }
 }
 
 /// The row of `item`: a cell for each column that shows.
@@ -326,6 +324,14 @@ where
         self
     }
 
+    /// Makes the header small and muted, for a table whose rows are what the
+    /// person looks at and not its columns, such as the files of a folder.
+    #[must_use]
+    pub fn quiet_header(self) -> Table<T, I, K, S> {
+        self.shared.quiet_header();
+        self
+    }
+
     /// Opens the menu of columns with a secondary press on a header, or the
     /// menu key while a header has the focus: every column with a mark
     /// beside those that show, a way to fit the one pressed or all of them
@@ -356,13 +362,6 @@ where
         Table { list: self.list.reorder(make), ..self }
     }
 
-    /// Names the rows, so that `cx.focus` puts the focus on them and not
-    /// on a header, which the table's own `.id` would.
-    pub(crate) fn rows_id(mut self, name: &'static str) -> Table<T, I, K, S> {
-        self.rows_name = Some(name);
-        self
-    }
-
     /// Lets `.reorder`'s moves cross sections.
     #[must_use]
     pub fn reorder_across_sections(self) -> Table<T, I, K, S> {
@@ -370,7 +369,7 @@ where
     }
 }
 
-list_options!(Table { shared, rows_name });
+list_options!(Table { shared });
 
 /// The act that sends `command` to the component whose view holds the
 /// table.
@@ -392,10 +391,7 @@ where
         let parts = self.list.into_parts();
         self.shared.leave_room(parts.look.inset);
         let source: Rc<dyn ListSource> = Rc::new(Rows { list: parts.source });
-        let mut rows = Parts { source, ..parts }.element();
-        if let Some(name) = self.rows_name {
-            rows = rows.id(name);
-        }
+        let rows = Parts { source, ..parts }.element();
         let cells = self
             .shared
             .arrange()

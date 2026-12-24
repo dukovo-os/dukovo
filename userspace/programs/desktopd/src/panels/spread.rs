@@ -15,7 +15,7 @@ use dukui::{Attributes, Commands};
 use super::views::parts::{
     Acts, Backing, Face, GLOW, Lie, Spot, Takes, at, backed, list, pill, spot, surface,
 };
-use super::views::{icon, spoken, title};
+use super::views::{icon, on_plate, spoken, title};
 use super::{beside, over};
 use crate::desk::{Desk, DeskCommand, SpreadInput, ViewCommand};
 use crate::look::{cross, words};
@@ -63,6 +63,8 @@ pub(super) enum SpreadCommand {
     Shut(u64),
     /// Its menu is asked for, at a point of it.
     Menu(u64, (i32, i32), bool),
+    /// The menu of the chosen window is asked for by a key.
+    MenuKey,
     /// The desktop's state changed.
     Look,
 }
@@ -80,6 +82,7 @@ impl Commands for SpreadCommand {
             SpreadCommand::Press(_) => "spread.press",
             SpreadCommand::Shut(_) => "spread.shut",
             SpreadCommand::Menu(..) => "spread.menu",
+            SpreadCommand::MenuKey => "spread.menu-key",
             SpreadCommand::Look => "spread.look",
         }
     }
@@ -208,11 +211,11 @@ impl SpreadPanel {
                     menu: Some(SpreadCommand::Menu),
                 },
             };
-            let inside = spacer().width(Length::Fill).height(Length::Fill);
-            spots.push((window, Lie::Fill, spot(shown, inside).key(entry.id)));
             let matches = self.shown.matches(entry.id);
-            let (place, lie, element) = label(&desk, entry, window);
             let strength = if matches { 1.0 } else { FADED };
+            let inside = faded(on_plate(&desk, entry, window.size), board.arrived(), strength);
+            spots.push((window, Lie::Fill, spot(shown, inside).key(entry.id)));
+            let (place, lie, element) = label(&desk, entry, window);
             above.push((place, lie, faded(element, board.arrived(), strength)));
             if is_chosen && matches {
                 let around = window.inset(-GLOW);
@@ -256,6 +259,8 @@ impl SpreadPanel {
             (KeyCode::ArrowDown, false, SpreadCommand::Arrow(Direction::Down)),
             (KeyCode::Enter, false, SpreadCommand::Enter),
             (KeyCode::Escape, false, SpreadCommand::Escape),
+            (KeyCode::ContextMenu, false, SpreadCommand::MenuKey),
+            (KeyCode::F10, true, SpreadCommand::MenuKey),
         ];
         // With something typed, Delete is the field's.
         if self.query.is_empty() {
@@ -289,6 +294,21 @@ impl SpreadPanel {
         cx.send(&self.desk, DeskCommand::View(ViewCommand::Spread(input)));
     }
 
+    /// Opens the menu of the chosen window, which may be on another screen,
+    /// in the middle of it.
+    fn menu(&self, cx: &mut Cx<SpreadPanel>) {
+        let Some(id) = self.shown.chosen().map(|entry| entry.id) else { return };
+        let found = self.shown.boards().iter().find_map(|board| {
+            let (_, window) = board.windows().find(|(entry, _)| entry.id == id)?;
+            Some((board.screen, window.center()))
+        });
+        let Some((screen, middle)) = found else { return };
+        let text = system::accessibility().text_size();
+        let points = |lengths: f64| (lengths * text).round() as i32;
+        let menu = ViewCommand::Menu(id, screen, (points(middle.x), points(middle.y)));
+        cx.send(&self.desk, DeskCommand::View(menu));
+    }
+
     /// Has the reader say how many windows were found, or what is chosen.
     fn announce(&mut self, cx: &mut Cx<SpreadPanel>) {
         if self.screen != self.shown.screen() {
@@ -298,7 +318,13 @@ impl SpreadPanel {
         if self.counted != self.shown.query() {
             self.counted = self.shown.query().to_owned();
             self.said = chosen.map(|entry| entry.id);
-            cx.announce(t!("spread-found", count = self.shown.count().0));
+            let found = t!("spread-found", count = self.shown.count().0);
+            match chosen {
+                Some(entry) => {
+                    cx.announce(t!("spread-chosen", found = found, window = spoken(entry)));
+                }
+                None => cx.announce(found),
+            }
         } else if let Some(entry) = chosen
             && self.said != Some(entry.id)
         {
@@ -389,6 +415,7 @@ impl Component for SpreadPanel {
                     cx.send(&self.desk, DeskCommand::View(menu));
                 }
             }
+            SpreadCommand::MenuKey => self.menu(cx),
             SpreadCommand::Look => self.look(cx),
         }
     }

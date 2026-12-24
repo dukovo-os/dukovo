@@ -51,6 +51,17 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
     }
 }
 
+/// What the person may do with `item`, once that is known.
+#[must_use]
+pub fn may(item: &Item) -> Option<Text> {
+    let may = item.access()?.may;
+    Some(match (may.open, may.change) {
+        (false, _) => t!("atlas-you-closed"),
+        (true, false) => t!("atlas-you-read"),
+        (true, true) => t!("atlas-you-change"),
+    })
+}
+
 /// The kind of `item`, and of a link where it leads.
 #[must_use]
 pub fn kind(item: &Item, common: &Common) -> Text {

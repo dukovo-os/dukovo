@@ -9,6 +9,9 @@
 
 mod look;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dukui::prelude::*;
 use dukui::shell::{ScreenId, desktop_picture};
 use dukui::widget::KeyCode;
@@ -16,7 +19,7 @@ use dukui::{Attributes, Commands};
 
 use self::look::{Decor, Item, Kind, decor, item, pointed};
 use super::views::parts::{Backing, GLOW, Lie, Takes, at, backed, list, surface};
-use super::views::spoken;
+use super::views::{on_plate, spoken};
 use super::{lines, over, spread};
 use crate::desk::{Desk, DeskCommand, ViewCommand};
 use crate::look::{cross, words};
@@ -97,16 +100,25 @@ pub(super) struct OverviewPanel {
     shown: Overview,
     /// What the field holds, which is ahead of the desk's.
     typed: Option<String>,
-    /// The choice that the screen reader was last told of.
-    said: Choice,
+    /// What the screen reader was last told of the choice.
+    said: Option<Text>,
+    /// Whether the row is read from the right, as it was last drawn.
+    mirrored: Arc<AtomicBool>,
 }
 
 /// The panel of `overview`, which is view `number` of `desk`.
 pub(super) fn on(overview: Overview, number: u64, desk: &Shared<Desk>) -> Window<OverviewPanel> {
     let screen = overview.screen();
     let typed = overview.naming().map(|(_, naming)| naming.text.clone());
-    let said = overview.choice();
-    let panel = OverviewPanel { desk: desk.clone(), screen, number, shown: overview, typed, said };
+    let panel = OverviewPanel {
+        desk: desk.clone(),
+        screen,
+        number,
+        shown: overview,
+        typed,
+        said: None,
+        mirrored: Arc::default(),
+    };
     Window::new(panel).panel(over(screen, "overview", spread::place()))
 }
 
@@ -155,8 +167,11 @@ impl OverviewPanel {
                 kind: Kind::Listed(at_place + 1, count, is_chosen),
                 press: OverviewCommand::Do(Input::Press(Thing::Window(entry.id))),
             };
-            let inside = spacer().width(Length::Fill).height(Length::Fill);
-            spots.push((window, Lie::Fill, item(shown, inside).key(entry.id)));
+            let lies = self.shown.lies(entry.id, window);
+            let inside = on_plate(&self.desk.get(), entry, lies.size);
+            let inside = inside.opacity(if self.shown.arrived() { 1.0 } else { 0.0 });
+            let element = item(shown, inside.animate(Motion::Short)).key(entry.id);
+            spots.push((lies, Lie::Fill, element));
             if is_chosen {
                 let (around, lie, ring) = ember(window);
                 let ring = ring.opacity(if self.shown.arrived() { 1.0 } else { 0.0 });
@@ -182,8 +197,7 @@ impl OverviewPanel {
         let present = place == self.shown.contents().shown;
         let chosen = self.shown.choice() == Choice::Desktop(place);
         let called = self.desk.get().desktop_name(self.screen, place);
-        let spoken = t!("desktop-item", name = called.clone(), count = desktop.windows);
-        let spoken = if present { t!("desktop-present", desktop = spoken) } else { spoken };
+        let spoken = self.desktop_said(&self.shown, place);
         let picture = desktop_picture(position(place)).into_element();
         let mut inside = vec![(within(whole, tile), Lie::Fill, picture)];
         if self.shown.naming().is_none_or(|(at, _)| at != place) {
@@ -199,6 +213,7 @@ impl OverviewPanel {
             self.screen,
             position(place),
             position(self.shown.contents().desktops.len()),
+            self.mirrored.load(Ordering::Relaxed),
         );
         let element = item(shown, at(whole.size, false, inside))
             .context_menu(lines::menu(&self.desk.get(), menu, OverviewCommand::Act))
@@ -344,22 +359,43 @@ impl OverviewPanel {
         }
     }
 
-    /// Has the reader say what is chosen.
-    fn announce(&mut self, cx: &mut Cx<OverviewPanel>) {
-        let choice = self.shown.choice();
-        if self.said == choice {
-            return;
-        }
-        self.said = choice;
-        match choice {
+    /// What the screen reader calls the desktop at `place` of `shown`: its
+    /// name, how many windows it has and whether it is the one that shows.
+    fn desktop_said(&self, shown: &Overview, place: usize) -> Text {
+        let name = self.desk.get().desktop_name(self.screen, place);
+        let windows = shown.contents().desktops.get(place).map_or(0, |desktop| desktop.windows);
+        let said = t!("desktop-item", name = name, count = windows);
+        let present = place == shown.contents().shown;
+        if present { t!("desktop-present", desktop = said) } else { said }
+    }
+
+    /// What the screen reader says of what is chosen.
+    fn choice_said(&self) -> Option<Text> {
+        match self.shown.choice() {
             Choice::Window(id) => {
                 let entry = self.shown.windows().find(|(entry, _)| entry.id == id);
-                if let Some((entry, _)) = entry {
-                    cx.announce(spoken(entry));
-                }
+                entry.map(|(entry, _)| spoken(entry))
             }
-            Choice::Desktop(at) => cx.announce(self.desk.get().desktop_name(self.screen, at)),
-            Choice::New => cx.announce(t!("new-desktop")),
+            Choice::Desktop(at) => Some(self.desktop_said(&self.shown, at)),
+            Choice::New => Some(t!("new-desktop")),
+        }
+    }
+
+    /// Has the reader say what is chosen, once that would be said otherwise,
+    /// or else the desktop that the row gained since it had those of `had`.
+    fn announce(&mut self, had: &[u32], cx: &mut Cx<OverviewPanel>) {
+        let now = self.choice_said();
+        if self.said != now {
+            self.said.clone_from(&now);
+            if let Some(said) = now {
+                cx.announce(said);
+            }
+        } else if !had.is_empty() {
+            let desktops = &self.shown.contents().desktops;
+            let gained = desktops.iter().position(|desktop| !had.contains(&desktop.number));
+            if let Some(at) = gained {
+                cx.announce(self.desktop_said(&self.shown, at));
+            }
         }
     }
 
@@ -385,8 +421,11 @@ impl OverviewPanel {
                         cx.focus(Part::Field);
                     }
                 }
+                // Nothing is gained by the first that the reader hears of.
+                let desktops = self.shown.contents().desktops.iter();
+                let had: Vec<u32> = desktops.map(|desktop| desktop.number).collect();
                 self.shown = overview;
-                self.announce(cx);
+                self.announce(&had, cx);
             }
             None if opened >= self.number => cx.close_window(),
             // The desk has not heard of this one yet.
@@ -420,7 +459,7 @@ impl Component for OverviewPanel {
             .width(Length::Fill)
             .height(Length::Fill)
             .scheme(frame);
-        let content = pointed(OverviewCommand::Do, content);
+        let content = pointed(OverviewCommand::Do, Arc::clone(&self.mirrored), content);
         let element = surface(takes, content).panel_place(spread::place());
         if self.shown.naming().is_none() { element.initial_focus() } else { element }
     }

@@ -577,6 +577,23 @@ pub(in super::super) struct Takes<C> {
     pub over: Option<(C, C)>,
 }
 
+/// Whether a held `key` asks again and again. Only keys that move the choice
+/// do: a held Delete would close one window after another, as the choice goes
+/// on to the next each time.
+fn repeats(key: KeyCode) -> bool {
+    matches!(
+        key,
+        KeyCode::ArrowLeft
+            | KeyCode::ArrowRight
+            | KeyCode::ArrowUp
+            | KeyCode::ArrowDown
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Tab
+            | KeyCode::Backquote
+    )
+}
+
 /// `child`, whose keys and wheel `takes` has, whatever in it has the focus.
 pub(in super::super) fn surface<C: Commands>(takes: Takes<C>, child: Element<C>) -> Element<C> {
     Surfaced::element_with(takes, [child])
@@ -615,10 +632,12 @@ impl<C: Commands> Surfaced<C> {
         } else {
             self.scrolled = moved.signum() * NOTCH;
         }
-        while self.scrolled.abs() >= NOTCH {
-            let step = self.scrolled.signum();
-            cx.send(wheel(step as i32));
-            self.scrolled -= step * NOTCH;
+        // All the steps of one event go together: the window server grants one
+        // request for what the person did, so a second step would be lost.
+        let steps = (self.scrolled / NOTCH).trunc();
+        if steps != 0.0 {
+            cx.send(wheel(steps as i32));
+            self.scrolled -= steps * NOTCH;
         }
         Handled::Yes
     }
@@ -663,7 +682,8 @@ impl<C: Commands> Widget<C> for Surfaced<C> {
                 };
                 // Its release is the panel's too, or the field would hear of
                 // a key that it never saw go down.
-                if matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat) {
+                let held = key.phase() == KeyPhase::Repeat && repeats(key.code());
+                if held || key.phase() == KeyPhase::Down {
                     cx.send(command);
                 }
                 Handled::Yes
@@ -700,4 +720,20 @@ impl<C: Commands> Widget<C> for Surfaced<C> {
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut Node) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_key_asks_again_only_where_it_moves_the_choice() {
+        for key in [KeyCode::Tab, KeyCode::Backquote, KeyCode::ArrowLeft, KeyCode::PageDown] {
+            assert!(repeats(key), "{key:?}");
+        }
+        let once = [KeyCode::Delete, KeyCode::Enter, KeyCode::F2, KeyCode::Escape, KeyCode::F10];
+        for key in once {
+            assert!(!repeats(key), "{key:?}");
+        }
+    }
 }
