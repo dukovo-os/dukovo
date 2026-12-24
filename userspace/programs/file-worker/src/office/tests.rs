@@ -155,6 +155,29 @@ fn a_sheet_is_cells_with_tabs_between() {
 }
 
 #[test]
+fn a_sheet_s_dates_and_truths_are_shown_as_it_shows_them() {
+    let types = types("spreadsheetml.sheet", "xl/workbook.xml");
+    let file = package(&[
+        ("[Content_Types].xml", &types),
+        (
+            "xl/workbook.xml",
+            b"<w><workbookPr date1904=\"1\"/><sheets><sheet name=\"One\" r:id=\"r1\"/></sheets></w>",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            b"<r><Relationship Id=\"r1\" Target=\"s.xml\"/></r>",
+        ),
+        ("xl/styles.xml", b"<s><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/></cellXfs></s>"),
+        (
+            "xl/s.xml",
+            b"<w><row><c s=\"1\"><v>44918</v></c><c t=\"b\"><v>1</v></c><c t=\"b\"><v>0</v></c>\
+              <c t=\"str\" s=\"1\"><v>5</v></c><c t=\"n\"><v>0.30000000000000004</v></c></row></w>",
+        ),
+    ]);
+    assert_eq!(lines("a.xlsx", &file).0, "One\n2026-12-24\tTRUE\tFALSE\t5\t0.3");
+}
+
+#[test]
 fn slides_open_documents_books_and_rtf_give_their_text() {
     let (text, parts) = lines("a.pptx", &slides());
     assert_eq!(text, "Top\nstrong");

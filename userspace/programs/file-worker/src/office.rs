@@ -16,6 +16,7 @@ use crate::given::Given;
 use crate::pictures;
 
 mod epub;
+mod numbers;
 mod open_document;
 mod open_xml;
 mod rtf;
