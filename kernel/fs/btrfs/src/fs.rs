@@ -47,6 +47,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use radix_block::{DeviceRef, PAGE_SIZE};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
+use radix_vfs::unwritten::Held;
 use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding};
 
 use crate::chunk::{Profiles, kind};
@@ -65,8 +66,8 @@ use crate::volume::Volume;
 /// durable: Linux's default `commit=30`.
 pub const COMMIT_NS: u64 = 30_000_000_000;
 
-/// How many pages may wait to be written before the writeback thread
-/// commits early: 64 MiB.
+/// How many pages of files, or as many bytes of what is kept beside them,
+/// may wait to be written before the writeback thread commits early: 64 MiB.
 pub const DIRTY_PAGES_MAX: usize = 16_384;
 
 /// The running transaction of a writable mount, and what changing files
@@ -125,6 +126,18 @@ struct Kept {
     closed: bool,
 }
 
+/// The nodes whose data or inode waits for the next sync.
+struct Waiting {
+    nodes: KVec<KArc<BtrfsNode>>,
+    /// The bytes of the nodes themselves, which stay in memory for the sync
+    /// alone when nobody has them open. The pages of their files are
+    /// counted by their caches.
+    held: Held,
+}
+
+/// The bytes a node takes in memory, with the counts of its references.
+const NODE_BYTES: usize = size_of::<BtrfsNode>() + 2 * size_of::<usize>();
+
 /// What a filesystem's nodes share.
 pub(crate) struct Inner {
     pub(crate) volume: KBox<Volume>,
@@ -158,7 +171,7 @@ pub(crate) struct Inner {
     /// (see Locks above).
     syncing: Mutex<()>,
     /// The nodes whose data or inode waits for the next sync.
-    dirty: Mutex<KVec<KArc<BtrfsNode>>>,
+    dirty: Mutex<Waiting>,
     /// Inodes removed while open and since closed, by subvolume and
     /// number: their items go at the next sync.
     reap: Mutex<KVec<(u64, u64)>>,
@@ -325,6 +338,14 @@ impl BtrfsFs {
     pub fn volume(&self) -> &Volume {
         &self.inner.volume
     }
+
+    /// The bytes that the changes no disk has yet take beside the pages of
+    /// files: the trees' blocks of the running transaction, and the nodes
+    /// kept for the next sync.
+    pub(crate) fn held(&self) -> usize {
+        let nodes = self.inner.dirty.lock().held.bytes();
+        nodes + self.inner.volume.blocks().unwritten()
+    }
 }
 
 /// The subvolume mounted when none is asked for: the one the root tree's
@@ -434,7 +455,7 @@ impl Inner {
             packers: Mutex::new(mem::vec()),
             tx,
             syncing: Mutex::new(()),
-            dirty: Mutex::new(mem::vec()),
+            dirty: Mutex::new(Waiting { nodes: mem::vec(), held: Held::new() }),
             reap: Mutex::new(mem::vec()),
             sockets: Mutex::new(mem::vec()),
             since: AtomicU64::new(0),
@@ -561,10 +582,11 @@ impl Inner {
     pub(crate) fn pin(&self, node: KArc<BtrfsNode>) -> core::result::Result<(), KArc<BtrfsNode>> {
         self.touch();
         let mut dirty = self.dirty.lock();
-        if dirty.try_reserve(1).is_err() {
+        if dirty.nodes.try_reserve(1).is_err() {
             return Err(node);
         }
-        let _ = dirty.push_within_capacity(node);
+        let _ = dirty.nodes.push_within_capacity(node);
+        dirty.held.add(NODE_BYTES);
         Ok(())
     }
 
@@ -580,11 +602,12 @@ impl Inner {
         if KArc::strong_count(node) != 2 {
             return false;
         }
-        let Some(i) = dirty.iter().rposition(|kept| KArc::ptr_eq(kept, node)) else {
+        let Some(i) = dirty.nodes.iter().rposition(|kept| KArc::ptr_eq(kept, node)) else {
             return false;
         };
         // The caller's reference stays, so this drops nothing.
-        drop(dirty.remove(i));
+        drop(dirty.nodes.remove(i));
+        dirty.held.less(NODE_BYTES);
         node.unpinned();
         true
     }
@@ -777,7 +800,10 @@ impl Inner {
         // be writing them still: a snapshot taken when this returned would
         // then hold those files without their data.
         let _syncing = self.syncing.lock();
-        let pinned = core::mem::replace(&mut *self.dirty.lock(), mem::vec());
+        let (pinned, held) = {
+            let mut dirty = self.dirty.lock();
+            (core::mem::replace(&mut dirty.nodes, mem::vec()), dirty.held.take())
+        };
         let mut failed = None;
         for node in &pinned {
             node.unpinned();
@@ -789,6 +815,7 @@ impl Inner {
         }
         // Nodes go here, with no lock held: a removed one is reaped.
         drop(pinned);
+        drop(held);
         let reap = core::mem::replace(&mut *self.reap.lock(), mem::vec());
         {
             let mut txn = tx.lock();
@@ -835,7 +862,7 @@ impl Inner {
         // write the pages that wait, so taking the time anew at each would
         // keep them from the disk as long as such commits came within
         // [`COMMIT_NS`] of each other.
-        let waiting = !self.dirty.lock().is_empty() || !self.reap.lock().is_empty();
+        let waiting = !self.dirty.lock().nodes.is_empty() || !self.reap.lock().is_empty();
         if waiting {
             self.touch();
         } else {
@@ -1114,12 +1141,13 @@ impl FileSystem for BtrfsFs {
     fn is_dirty(&self) -> bool {
         self.inner.since.load(Ordering::Acquire) != 0
             || self.inner.data_reserved.load(Ordering::Acquire) != 0
-            || !self.inner.dirty.lock().is_empty()
+            || !self.inner.dirty.lock().nodes.is_empty()
             || !self.inner.reap.lock().is_empty()
     }
 
     /// Whether a commit is due: the oldest change the disk lacks is
-    /// [`COMMIT_NS`] old, or more than [`DIRTY_PAGES_MAX`] pages wait.
+    /// [`COMMIT_NS`] old, or more than [`DIRTY_PAGES_MAX`] pages wait, of
+    /// files or of what is kept beside them.
     fn is_due(&self) -> bool {
         let since = self.inner.since.load(Ordering::Acquire);
         if since == 0 {
@@ -1133,7 +1161,8 @@ impl FileSystem for BtrfsFs {
         // list's lock took each file's state after the list, which a sync
         // takes in the other order (the file's state, the transaction,
         // then the list).
-        self.inner.data_reserved.load(Ordering::Acquire) > (DIRTY_PAGES_MAX * PAGE_SIZE) as u64
+        let most = DIRTY_PAGES_MAX * PAGE_SIZE;
+        self.inner.data_reserved.load(Ordering::Acquire) > most as u64 || self.held() > most
     }
 
     fn label(&self, out: &mut dyn fmt::Write) -> fmt::Result {

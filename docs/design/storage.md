@@ -808,12 +808,15 @@ whose lock is held rather than wait for it (ADR 0547).
 Dirty pages cannot be dropped, so writers are held to a limit of them
 (ADR 0547). Each file's cache adds the pages of a file on a disk that it
 makes dirty to one count, `radix_vfs::cache::dirty_pages`, and takes them
-out as they are written or go. After each write to a file, with no lock
-held, `writeback::throttle` looks at it: over a tenth of memory it asks
+out as they are written or go. A filesystem counts what it holds for changes
+beside them, as a Btrfs does the tree blocks of its running transaction and
+the nodes kept for the next sync, in a `radix_vfs::unwritten::Held`
+(ADR 1261). After each write to a file, and each change of names or nodes,
+with no lock held, `writeback::throttle` looks at the sum: over a tenth of memory it asks
 the thread for an immediate `Vfs::sync_all`, and over a fifth the writer
 waits for the thread in 100 ms slices until the count is under, or until
 30 seconds have gone with no page written. `/processes/meminfo` shows
-the count as `dirty`. Each time the caches have grown by a 256th of
+the pages of files as `dirty`. Each time the caches have grown by a 256th of
 memory, the writer also looks at free memory, and when it is short waits
 for the reclaim thread: a writer that fills the caches with what it
 wrote would otherwise run memory out while it holds its file's cache,

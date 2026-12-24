@@ -2204,6 +2204,30 @@ fn dirty_pages_of_files_on_disks_are_counted_until_written() {
     assert_eq!(tmpfs.counted_pages(), 0);
 }
 
+/// What a filesystem holds beside the pages of files counts from when it is
+/// added until it is written, or until its list goes.
+#[test]
+fn what_filesystems_hold_beside_pages_is_counted_until_it_goes() {
+    use crate::unwritten::{Held, held_pages, pages};
+    const MANY: usize = 1 << 40;
+    // Other tests' filesystems count too, but never this much.
+    let mut held = Held::new();
+    held.add(MANY);
+    held.add(MANY);
+    assert_eq!(held.bytes(), 2 * MANY);
+    assert!(held_pages() >= 2 * MANY / 4096 && pages() >= held_pages());
+    held.less(MANY);
+    let taken = held.take();
+    assert_eq!((held.bytes(), taken.bytes()), (0, MANY));
+    let left = held_pages();
+    assert!((MANY / 4096..2 * MANY / 4096).contains(&left), "taken out, it still counts");
+    // Nothing takes out more than there is.
+    held.less(MANY);
+    assert!(held_pages() >= MANY / 4096);
+    drop(taken);
+    assert!(held_pages() < MANY / 4096);
+}
+
 /// What was forgotten is read from the disk again, and what the disk does
 /// not have is not forgotten.
 #[test]
