@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Atlas on a machine's own disk, card and keyboard: the lab account signs
+# in at the graphical sign-in, as in graphical-sign-in, Super+E opens
+# Atlas, and a folder of 1,000 files is copied, thrown away and taken back
+# there. docd(8) runs from the sign-in on, as the desktop follows it, and
+# each piece of work is a file-job(8). What a key does in every place, the
+# administrator's prompt and a power cut are the boot test's: atlas-files.
+about = "Atlas, the file manager, on the machine's screens (ADRs 1220, 1224): the lab account signs in there and docd runs for it; Super+E opens Atlas; a folder of 1,000 files copied in it is the same as its source, thrown away it is gone from its folder at once, and an undo brings it back whole. Check the screenshot atlas by hand: the sidebar, the address, and the copied folder in the view"
+time = "13m"
+fresh = true
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/graphical-sign-in.sh {machine} {machine-port:22}"
+expect = "copied: graphical-sign-in.sh"
+[[step]]
+run = "sh /users/lab/graphical-sign-in.sh on"
+root = true
+expect = "graphical sign-in: on"
+[[step]]
+run = "sh -c 'rm -rf ~/lab-atlas && mkdir -p ~/lab-atlas/from/many ~/lab-atlas/to && for i in $(seq 1000); do echo file $i > ~/lab-atlas/from/many/$i.txt; done && ls ~/lab-atlas/from/many | wc -l'"
+expect = "1000"
+[[step]]
+run = "sync"
+[[step]]
+power = "reset"
+
+[[step]]
+serial = "sessiond: the screens show the name and password"
+[[step]]
+wait = "ready"
+[[step]]
+type = "lab"
+[[step]]
+keys = ["tab"]
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "desktopd drew the desktop within "
+[[step]]
+run = "ps -C docd -o user=,comm="
+expect = ["lab", "docd"]
+
+[[step]]
+keys = ["meta_l-e"]
+[[step]]
+wait = "5s"
+[[step]]
+run = "ps -C atlas -o user=,comm="
+expect = ["lab", "atlas"]
+
+# The folder is chosen by its name and copied.
+[[step]]
+keys = ["ctrl-l"]
+[[step]]
+type = "~/lab-atlas/from\n"
+[[step]]
+wait = "3s"
+[[step]]
+type = "many"
+[[step]]
+keys = ["ctrl-c"]
+[[step]]
+keys = ["ctrl-l"]
+[[step]]
+type = "~/lab-atlas/to\n"
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["ctrl-v"]
+[[step]]
+wait = "10s"
+[[step]]
+screenshot = "atlas"
+[[step]]
+run = "sh -c 'diff -r ~/lab-atlas/from ~/lab-atlas/to && echo the same'"
+expect = "the same"
+
+# To the Trash, and back.
+[[step]]
+keys = ["ctrl-a"]
+[[step]]
+keys = ["delete"]
+[[step]]
+wait = "2s"
+[[step]]
+run = "sh -c 'ls -A ~/lab-atlas/to | wc -l'"
+expect = "0"
+[[step]]
+keys = ["ctrl-z"]
+[[step]]
+wait = "5s"
+[[step]]
+run = "sh -c 'diff -r ~/lab-atlas/from ~/lab-atlas/to && echo still the same'"
+expect = "still the same"
+
+# Every file-job has ended with its work.
+[[step]]
+run = "sh -c 'pgrep -x file-job || echo no file-job'"
+expect = "no file-job"
+[[step]]
+run = "rm -rf /users/lab/lab-atlas"
+
+# Off again: the next start is the text console's.
+[[step]]
+run = "sh /users/lab/graphical-sign-in.sh off"
+root = true
+expect = "graphical sign-in: off"
+[[step]]
+run = "sync"
+[[step]]
+power = "reset"
+[[step]]
+screen = "Name:"
+[[step]]
+wait = "ready"
