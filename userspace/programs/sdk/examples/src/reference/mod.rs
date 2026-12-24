@@ -8,13 +8,6 @@
 //! and a test uses it as a person would. An item without an example of its
 //! own is shown in the shortest one that has its name in it.
 
-mod access;
-mod ai_clients;
-mod app;
-mod clipboard;
-mod commands;
-mod menus;
-mod system;
 #![allow(
     clippy::needless_pass_by_value,
     clippy::ptr_arg,
@@ -23,18 +16,24 @@ mod system;
     reason = "DukUI's builders take methods and functions of these shapes"
 )]
 
-mod input;
-mod layout;
-mod lists;
-mod motion;
-mod style;
-mod widgets;
-mod windows;
+mod access;
+mod ai_clients;
+mod app;
+mod clipboard;
+mod commands;
 mod drawing;
 mod files;
 mod formats;
+mod input;
+mod layout;
+mod lists;
+mod menus;
+mod motion;
+mod style;
+mod system;
 mod tasks;
 mod testing;
 mod time;
 mod widgets;
+mod windows;
 mod words;

@@ -1,0 +1,10 @@
+format = 1
+prefix = "bookcase"
+
+[commands.folder]
+description = "Opens a folder of the path."
+args = [{ name = "value", type = "list", of = "folder" }]
+value = "value"
+
+[types.folder]
+type = "string"

@@ -80,7 +80,7 @@ fn random_use_breaks_nothing() {
     let mut app = TestApp::showing(Chores::default());
     // ANCHOR: Explore
     // ANCHOR: Step
-    app.explore(Explore::steps(50).seed(7).skip("chore.sign-in").skip("chore.help"));
+    app.explore(Explore::steps(50).seed(7).skip("housework.sign-in").skip("housework.help"));
     // The steps of a failure, as it prints them, run again.
     app.explore(Explore::steps(1).replay([Step::Press("Tab".to_owned())]));
     // ANCHOR_END: Step
