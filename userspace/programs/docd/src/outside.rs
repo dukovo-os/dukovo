@@ -25,6 +25,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+use file_inside::Workers;
 use file_job::files::{Files, reach};
 use file_job::system::System;
 use file_work::allow::{self, Refused, Running, Socket, Told};
