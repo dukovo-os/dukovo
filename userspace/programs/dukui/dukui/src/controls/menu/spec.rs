@@ -79,14 +79,13 @@ impl Group {
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    /// `keys` are those that do the same where the menu is, for a command
-    /// that has none of its own.
+    /// `keys` shows in place of the command's shortcut.
     Command {
         act: Act,
         label: Option<Text>,
         check: Check,
-        keys: Option<&'static str>,
         state: Option<CommandState>,
+        keys: Option<Rc<str>>,
     },
     /// A standard command, which goes to the nearest offer. `state` and
     /// `label` are what the window answered; none while it is not asked.

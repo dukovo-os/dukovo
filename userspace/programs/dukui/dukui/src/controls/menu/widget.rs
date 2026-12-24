@@ -36,7 +36,8 @@ use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Shown, Touch, from_start, in_the_middle, paint_icon, spoken, spoken_shortcut, underline,
+    Shown, Touch, from_start, in_the_middle, paint_icon, shown, shown_shortcut, spoken,
+    spoken_shortcut, underline,
 };
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
@@ -114,16 +115,20 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .zip(labels.iter().zip(keys))
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
-            let shortcut = match spec {
-                Spec::Command { act, keys, .. } => {
-                    keys.and_then(spoken).or_else(|| spoken_shortcut(&*act.command))
+            let (keys, shortcut) = match spec {
+                Spec::Command { keys: Some(keys), .. } => (shown(keys), spoken(keys)),
+                Spec::Command { act, .. } => {
+                    (shown_shortcut(&*act.command), spoken_shortcut(&*act.command))
                 }
-                Spec::Standard { standard, .. } => spoken_shortcut(standard),
-                _ => None,
+                Spec::Standard { standard, .. } => {
+                    (shown_shortcut(standard), spoken_shortcut(standard))
+                }
+                _ => (None, None),
             };
             let kind = ItemKind {
                 spec: spec.clone(),
                 label: label.clone(),
+                keys,
                 shortcut,
                 access,
                 index,
@@ -133,11 +138,12 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             let (name, words) = identity(spec, label);
             let occurrence = seen.entry((name, words.clone())).or_insert(0_usize);
             *occurrence += 1;
-            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).key((
-                name,
-                words,
-                *occurrence,
-            ))
+            // An item with the focus is lit, as the one under the pointer is.
+            // A ring around it would lie over its neighbors and the menu's
+            // edge.
+            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                .modified(|m| m.own_ring = true)
+                .key((name, words, *occurrence))
         })
         .collect();
     let kind = MenuKind { link: Rc::clone(link), top, slots };
@@ -339,6 +345,9 @@ fn lower(letter: char) -> char {
 pub(crate) struct ItemKind {
     spec: Spec,
     label: String,
+    /// Its shortcut as it is drawn, with the short names of the modifiers.
+    keys: Option<String>,
+    /// Its shortcut as the screen reader says it.
     shortcut: Option<String>,
     pub(crate) access: Option<AccessKey>,
     /// Where it is among the menu's items.
@@ -525,7 +534,7 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.kind.shortcut.as_deref().map(|keys| {
+        self.hint = self.kind.keys.as_deref().map(|keys| {
             let hint = cx.line(keys, &TextStyle::body(), Some(MOST));
             width += GAP + hint.size().width;
             hint

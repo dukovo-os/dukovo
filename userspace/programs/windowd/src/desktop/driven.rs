@@ -52,7 +52,13 @@ where
             }
             let now = monotonic_ns();
             match input {
-                Input::Key { code, pressed } => self.key(now, code, pressed),
+                Input::Key { code, pressed } => {
+                    // No picture is taken for it: one is the person's to
+                    // ask for.
+                    self.picturing.driven = true;
+                    self.key(now, code, pressed);
+                    self.picturing.driven = false;
+                }
                 Input::Text(text) => {
                     if !self.type_text(now, &object, &text) {
                         ended.push(object);
@@ -80,6 +86,10 @@ where
                     self.scroll_stopped(now, AxisSource::Finger);
                 }
                 Input::Fingers { dx, dy } => self.scrolled(now, AxisSource::Finger, dx, dy),
+                Input::Frames => {
+                    let tally = self.screens.take_tally();
+                    self.shell.test_input.say_frames(&object, tally);
+                }
             }
         }
     }

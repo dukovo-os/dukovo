@@ -118,6 +118,8 @@ struct Small {
     commit: CommitCounter,
     /// Its pixels and its size, once it was drawn.
     drawn: Option<(PixmanTexture, Size<i32, Physical>)>,
+    /// Whether a window of an elevated program shows in those.
+    elevated: bool,
     /// What there was to draw it from when that was last looked at.
     told: Option<Told>,
     rhythm: Rhythm,
@@ -135,6 +137,7 @@ impl Small {
             id: Id::new(),
             commit: CommitCounter::default(),
             drawn: None,
+            elevated: false,
             told: None,
             rhythm: Rhythm::default(),
             wakes_ns: None,
@@ -181,6 +184,7 @@ impl Small {
         let plan = if changes { self.plan.rough() } else { self.plan };
         let pieces = sources.pieces(renderer, &self.asked, &plan)?;
         let ground = sources.ground(&self.asked.of);
+        self.elevated = sources.elevated(&self.asked);
         self.drawn = Some((plan.draw(renderer, &pieces, ground)?, plan.size));
         self.commit.increment();
         self.rhythm.drawn(now_ns, plan != self.plan);
@@ -304,15 +308,21 @@ impl Copies {
     /// that is `onto` there: whole, in the middle of the box, and cut to
     /// `within`. `strength` is how much of it shows, of 1. `None` if it was
     /// not asked for before the frame ([`Copies::renew`]), if there is
-    /// nothing to show of it, or if it comes with a later frame.
+    /// nothing to show of it, or if it comes with a later frame. In a
+    /// picture of the screen, which is `pictured`, there is none of an
+    /// elevated window, nor of a desktop with one: it leaves those out
+    /// ([`crate::screen_picture::taking::hides`]).
     pub fn piece(
         &self,
         asked: &Asked,
         onto: Rectangle<i32, Physical>,
         within: Rectangle<i32, Physical>,
-        strength: f32,
+        (strength, pictured): (f32, bool),
     ) -> Option<Piece> {
         let small = self.kept.iter().find(|small| small.asked == *asked)?;
+        if pictured && small.elevated {
+            return None;
+        }
         let (texture, size) = small.drawn.as_ref()?;
         let laid = Laid {
             texture: texture.clone(),

@@ -21,6 +21,11 @@ description = "Shows or hides the details."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[commands.place]
+description = "Goes to a page of the pane of groups."
+args = [{ name = "value", type = "side" }]
+value = "value"
+
 [commands.locked-open]
 description = "Shows an unavailable disclosure."
 args = [{ name = "value", type = "bool" }]

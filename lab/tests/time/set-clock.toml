@@ -7,10 +7,17 @@ time = "3m"
 [[step]]
 run = "timedatectl set-time '2026-11-12 12:00:00'"
 exit = 1
-expect = "setting the clock: Operation not permitted"
-# timed would put the clock right again: it stops for the test.
+expect = "timed keeps the clock from the network; `service timed stop` first"
+# timed stops for the test: while it runs the clock is its own.
 [[step]]
-run = "sh -c 'service timed stop && timedatectl set-time \"2031-06-15 08:30:00\" && date -u \"+%Y-%m-%d %H:%M\" && timedatectl'"
+run = "service timed stop"
+root = true
+[[step]]
+run = "timedatectl set-time '2026-11-12 12:00:00'"
+exit = 1
+expect = "setting the clock: Operation not permitted"
+[[step]]
+run = "sh -c 'timedatectl set-time \"2031-06-15 08:30:00\" && date -u \"+%Y-%m-%d %H:%M\" && timedatectl'"
 root = true
 expect = ["2031-06-15 08:3", "Universal time: Sun 2031-06-15 08:3", "RTC time: Sun 2031-06-15 08:3"]
 [[step]]

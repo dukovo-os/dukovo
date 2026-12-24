@@ -24,6 +24,12 @@ pub const TEXT_MAX: usize = 4000;
 /// The most columns of a text screen for a braille display.
 pub const COLUMNS_MAX: u32 = 400;
 
+/// The columns of a text screen come in steps of this many. BRLTTY moves a
+/// program's cursor to a routing key letter by letter, and gives up where the
+/// screen has another size at the next letter: so a cursor that moves back
+/// from the end of the widest row must not make the screen narrower.
+const COLUMNS_STEP: usize = 40;
+
 /// The most rows of a text screen for a braille display.
 pub const ROWS_MAX: u32 = 100;
 
@@ -327,9 +333,10 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// A screen of `rows`, as wide as its widest, with its cursor at
-    /// column `x` of row `y`. What is over the most a screen holds is
-    /// left off, and a screen of no rows has one blank row.
+    /// A screen of `rows` with its cursor at column `x` of row `y`, wide
+    /// enough for the widest row and for a cursor after its last letter,
+    /// in steps of [`COLUMNS_STEP`]. What is over the most a screen holds
+    /// is left off, and a screen of no rows has one blank row.
     pub fn of(rows: &[String], x: usize, y: usize) -> Screen {
         let rows: Vec<String> = rows
             .iter()
@@ -337,13 +344,15 @@ impl Screen {
             .map(|row| carried(row).chars().take(COLUMNS_MAX as usize).collect())
             .collect();
         let rows = if rows.is_empty() { vec![String::new()] } else { rows };
-        let widest = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0).max(1);
+        let widest = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0);
+        let most = COLUMNS_MAX as usize;
+        let columns = (widest.max(x.min(most)) + 1).next_multiple_of(COLUMNS_STEP).min(most);
         // Both are within the most a screen holds.
         let fit = |cells: usize| u32::try_from(cells).unwrap_or(u32::MAX);
         let shape = Shape {
-            columns: fit(widest),
+            columns: fit(columns),
             rows: fit(rows.len()),
-            x: fit(x.min(widest - 1)),
+            x: fit(x.min(columns - 1)),
             y: fit(y.min(rows.len() - 1)),
         };
         Screen { shape, rows }
@@ -477,17 +486,27 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_is_made_as_wide_as_its_widest_row() {
+    fn a_screen_has_room_for_its_widest_row_and_a_cursor_after_it() {
         let rows = ["Terminal".to_owned(), "# ls -l".to_owned(), String::new()];
         let screen = Screen::of(&rows, 7, 1);
-        assert_eq!(screen.shape, Shape { columns: 8, rows: 3, x: 7, y: 1 });
+        assert_eq!(screen.shape, Shape { columns: 40, rows: 3, x: 7, y: 1 });
         assert_eq!(screen.rows, rows);
-        // A cursor past the screen is kept on it, and no rows are one.
-        assert_eq!(Screen::of(&rows, 80, 9).shape, Shape { columns: 8, rows: 3, x: 7, y: 2 });
-        let blank = Screen::of(&[], 3, 3);
-        assert_eq!((blank.shape, blank.rows.len()), (Shape { columns: 1, rows: 1, x: 0, y: 0 }, 1));
-        let wide = Screen::of(&["x".repeat(500)], 0, 0);
-        assert_eq!(wide.shape.columns, COLUMNS_MAX);
+        // A cursor may stand after blanks that the row does not name; one
+        // past the screen is kept on it, and no rows are one.
+        assert_eq!(Screen::of(&rows, 80, 9).shape, Shape { columns: 120, rows: 3, x: 80, y: 2 });
+        let blank = Screen::of(&[], 0, 3);
+        let shape = Shape { columns: 40, rows: 1, x: 0, y: 0 };
+        assert_eq!((blank.shape, blank.rows.len()), (shape, 1));
+        let wide = Screen::of(&["x".repeat(500)], 500, 0);
+        assert_eq!((wide.shape.columns, wide.shape.x), (COLUMNS_MAX, COLUMNS_MAX - 1));
+    }
+
+    #[test]
+    fn a_cursor_that_moves_along_the_widest_row_keeps_the_screen_s_size() {
+        let row = ["% logger dukovo-braille".to_owned()];
+        let shapes = [23, 22, 9].map(|x| Screen::of(&row, x, 0).shape);
+        assert_eq!(shapes.map(|shape| shape.x), [23, 22, 9]);
+        assert_eq!(shapes.map(|shape| shape.columns), [40; 3]);
     }
 
     #[test]

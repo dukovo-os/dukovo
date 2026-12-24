@@ -111,6 +111,27 @@ impl Shell {
         Some(self.opens(first?, &program.id(), monotonic_ns()))
     }
 
+    /// Whether a sign-in brought `window`, which has not shown yet, to a
+    /// desktop as the person left it: its program was started quietly, they
+    /// have used none of its windows since, and it names no token that
+    /// answers their input.
+    pub fn comes_with_sign_in(&self, window: &Window) -> bool {
+        let program = window.wl_surface().and_then(|surface| surface.client());
+        let Some(program) = program.filter(|_| self.places.desks_stayed()) else { return false };
+        let peer = Peer::of(&program);
+        let quiet = match &peer.who.kind {
+            Kind::App(app) => app.quiet,
+            _ => self.desktopd.owners.started.is_quiet(peer.who.process),
+        };
+        let named = window.user_data().get::<Named>().map(|named| named.0.borrow());
+        let answers = |data: &XdgActivationTokenData| {
+            data.user_data.get::<Made>().is_some_and(|made| made.answers)
+        };
+        let asked =
+            named.is_some_and(|named| named.as_ref().is_some_and(|(data, _)| answers(data)));
+        quiet && !peer.was_used() && !asked
+    }
+
     /// Where the first window of `program` opens at `now_ns`, which was
     /// started as `first` says.
     fn opens(&self, first: First, program: &ClientId, now_ns: u64) -> Forward {

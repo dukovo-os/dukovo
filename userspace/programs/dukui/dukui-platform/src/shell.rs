@@ -13,19 +13,21 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use window_protocols::client::{
-    Lies as PanelPlace, PictureOf, Pictured, SceneTarget, SceneTold, ShellDesktops, ShellList,
-    ShellSession, ShellWindow,
+    Lies as PanelPlace, PictureOf, Pictured, SceneTarget, SceneTold, ShellCaret, ShellCopy,
+    ShellDesktops, ShellList, ShellSession, ShellWindow,
 };
 pub use window_protocols::shell::{
-    Backdrop, EVERY_DESKTOP, How, Key as ShellKeyKind, Keyboard as PanelKeyboard, LENGTH_MOST,
-    Layer, Layout as WindowLayout, MOVE_MOST_MS, PICTURES_MOST, Phase as ShellKeyPhase, Progress,
-    SceneKind, ScreenId, WHOLE, edge, state,
+    BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
+    Keyboard as PanelKeyboard, LENGTH_MOST, Layer, Layout as WindowLayout, MOVE_MOST_MS,
+    PICTURES_MOST, Pasted, Phase as ShellKeyPhase, Progress, SceneKind, ScreenId, Shot, WHOLE,
+    copied, edge, state,
 };
 
-use crate::{PlatformError, Scheme, Size};
+use crate::{Offer, PlatformError, Scheme, Size};
 
 /// A screen of the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +73,27 @@ pub struct Panel {
     /// Whether the app is told ([`Event::Dismissed`](crate::Event)) when the
     /// person presses elsewhere, presses Alt+F4, or goes on in a window.
     pub dismiss: bool,
+    /// Whether a press on it only lends it the keyboard, which goes back to
+    /// the window the person works in once the buttons are up, nothing that
+    /// the press opened takes input and no field in the panel is typed in.
+    pub lent: bool,
+}
+
+/// What a panel can change of itself while it shows, beside its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelManner {
+    /// How much of the blur there is behind a panel of glass, up to
+    /// [`BLUR_WHOLE`].
+    pub blur: u32,
+    /// Whether it slides off the edge it lies along while nobody needs it,
+    /// and comes back when the pointer rests there.
+    pub hides: bool,
+}
+
+impl Default for PanelManner {
+    fn default() -> PanelManner {
+        PanelManner { blur: BLUR_WHOLE, hides: false }
+    }
 }
 
 /// What of the person's look the pictures that the desktop makes itself
@@ -100,14 +123,60 @@ pub enum ShellEvent {
     /// What became of the scene of a screen. One that is told
     /// [`SceneTold::Left`] or [`SceneTold::Closed`] is over.
     Scene(ScreenId, SceneTold),
-    /// What became of a [`ShellRequest::Launch`].
+    /// What became of a [`ShellRequest::Launch`] or a [`ShellRequest::Run`].
     Launched {
         /// The request's token.
         token: u32,
         /// Why it was not started, for the person, if it was not.
         refused: Option<String>,
     },
+    /// What a program copied last, when the app starts and at each change.
+    Copy(ShellCopy),
+    /// What became of a [`ShellRequest::Paste`].
+    Pasted(Pasted),
+    /// Where the person types, before the key [`ShellKeyKind::Clipboard`]:
+    /// none when the window does not say.
+    Caret(Option<ShellCaret>),
+    /// The answer to [`ShellRequest::Notifications`]: a connection to
+    /// notifyd(8), or none while it does not run.
+    Notifications(Option<Handed>),
+    /// The AI clients that act for the person now, when the app starts and
+    /// at each change.
+    Acting {
+        /// Their names, the one that began last first.
+        names: Vec<String>,
+        /// How many more there are than fit.
+        more: u32,
+    },
 }
+
+/// A connection that the window server hands over, for the first who takes
+/// it.
+#[derive(Clone, Debug)]
+pub struct Handed(Arc<Mutex<Option<OwnedFd>>>);
+
+impl Handed {
+    /// Hands `connection` over.
+    #[must_use]
+    pub fn new(connection: OwnedFd) -> Handed {
+        Handed(Arc::new(Mutex::new(Some(connection))))
+    }
+
+    /// The connection, for the first who asks.
+    #[must_use]
+    pub fn take(&self) -> Option<OwnedFd> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl PartialEq for Handed {
+    /// Whether they are the same connection.
+    fn eq(&self, other: &Handed) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Handed {}
 
 /// A key of the desktop's own that was pressed, in whatever program has
 /// the keyboard.
@@ -199,12 +268,68 @@ pub enum ShellRequest {
         launcher: String,
         /// The ID of the launcher's task, or none for the app itself.
         task: Option<String>,
+        /// The folder that a program of the system's starts in, an absolute
+        /// path of at most [`FOLDER_MOST`] bytes; an app starts in none.
+        folder: Option<PathBuf>,
         /// As whom.
         how: How,
     },
+    /// Starts a command of the person's own.
+    Run {
+        /// What [`ShellEvent::Launched`] names it by.
+        token: u32,
+        /// The command, in a memory file sealed against every change.
+        command: Arc<OwnedFd>,
+        /// The ID of the person's own launcher it is started for, or empty.
+        launcher: String,
+        /// Whether it runs in a terminal that stays once it ended.
+        terminal: bool,
+        /// As whom.
+        how: How,
+    },
+    /// Has what a program copied written into a pipe, whose end is the end
+    /// of the bytes. The program takes as long as it likes.
+    ReadCopy {
+        /// The copy, by its [`ShellCopy::number`].
+        number: u32,
+        /// What to read it as, one bit of [`copied`].
+        kind: u32,
+        /// The pipe's end to write to.
+        into: Arc<OwnedFd>,
+    },
+    /// Holds a copy, as a program does that copied something.
+    OfferCopy {
+        /// The copy.
+        offer: Arc<Offer>,
+        /// The copy whose program ended, which this is in the place of, or
+        /// none for one that the person chose.
+        instead: Option<u32>,
+    },
+    /// Holds a copy as [`ShellRequest::OfferCopy`] does for the person, and
+    /// presses Paste once in the window they work in, when the panel that
+    /// has the keyboard gave it back. [`ShellEvent::Pasted`] answers it.
+    Paste(Arc<Offer>),
+    /// Lets go of the copy that the app holds, which leaves none. One that
+    /// a program made since stays.
+    DropCopy,
     /// Has the screen reader say this, whatever has the keyboard: the
     /// reader reads the window that does, which a panel may not.
     Say(String),
+    /// Has the screen reader say this at once, in place of what waits to be
+    /// said: what cannot wait, such as a battery that runs out.
+    SayNow(String),
+    /// Asks for a connection to notifyd(8) that speaks for the account and
+    /// its session: [`ShellEvent::Notifications`] answers.
+    Notifications,
+    /// Says that the AI clients' mark shows in the panels of this name, or in
+    /// none. While none of them is to be seen the window server shows its
+    /// own.
+    Mark(Option<&'static str>),
+    /// Opens the window server's list of what the AI clients do.
+    ShowClients,
+    /// Has a picture of the screen taken, which the window server saves and
+    /// says so in a notification.
+    TakePicture(Shot),
     /// Gives the picture behind the windows.
     Wallpaper {
         /// The screen.
@@ -229,8 +354,19 @@ impl ShellRequest {
             ShellRequest::Clear | ShellRequest::ShowDesktop(..) | ShellRequest::ShowGroup(_) => {
                 Some("only the person clears the desk, shows a group and goes to another desktop")
             }
+            // What starts quietly takes no serial: the window server opens
+            // it behind the windows.
+            ShellRequest::Launch { how: How::Quiet, .. }
+            | ShellRequest::Run { how: How::Quiet, .. } => None,
+            ShellRequest::Launch { .. } | ShellRequest::Run { .. } => {
+                Some("only the person starts apps from the desktop")
+            }
+            ShellRequest::Paste(_) | ShellRequest::OfferCopy { instead: None, .. } => {
+                Some("only the person chooses what was copied last")
+            }
             ShellRequest::OpenMenu(..) => Some("only the person opens a window's menu"),
-            ShellRequest::Launch { .. } => Some("only the person starts apps from the desktop"),
+            ShellRequest::ShowClients => Some("only the person opens the list of the AI clients"),
+            ShellRequest::TakePicture(_) => Some("only the person takes pictures of the screen"),
             _ => None,
         }
     }
@@ -238,14 +374,29 @@ impl ShellRequest {
     /// Refuses, when it is not for the person, what only they may ask for:
     /// the window server passes it over without their serial, and one of
     /// theirs is not to be spent on what they did not ask for.
+    ///
+    /// Refuses also a folder that no path of the protocol is: the window
+    /// server ends the desktop for one, and a disk's name can hold anything.
     pub(crate) fn check(&self, by_person: bool) -> Result<(), PlatformError> {
-        match self.only_theirs().filter(|_| !by_person) {
-            Some(only) => {
-                Err(PlatformError::Io(io::Error::new(io::ErrorKind::PermissionDenied, only)))
+        let refused = |kind, why| Err(PlatformError::Io(io::Error::new(kind, why)));
+        if let Some(only) = self.only_theirs().filter(|_| !by_person) {
+            return refused(io::ErrorKind::PermissionDenied, only);
+        }
+        match self {
+            ShellRequest::Launch { folder: Some(folder), .. } if !is_folder(folder) => {
+                refused(io::ErrorKind::InvalidInput, "no app starts in a folder of that name")
             }
-            None => Ok(()),
+            _ => Ok(()),
         }
     }
+}
+
+/// Whether the window server takes `folder` for one a program starts in.
+fn is_folder(folder: &Path) -> bool {
+    folder.is_absolute()
+        && folder.to_str().is_some_and(|folder| {
+            folder.len() <= FOLDER_MOST && !folder.chars().any(char::is_control)
+        })
 }
 
 /// Refuses a place that the window server ends the desktop for: with a
@@ -297,11 +448,38 @@ mod tests {
     }
 
     #[test]
+    fn an_app_starts_in_no_folder_that_the_window_server_ends_the_desktop_for() {
+        let starts_in = |folder: &str| {
+            let launch = ShellRequest::Launch {
+                token: 1,
+                launcher: "terminal".into(),
+                task: None,
+                folder: Some(folder.into()),
+                how: How::Person,
+            };
+            launch.check(true).is_ok()
+        };
+        let longest = "/f".repeat(FOLDER_MOST / 2);
+        assert!(starts_in("/volumes/My stick") && starts_in("/") && starts_in(&longest));
+        for folder in ["", "home", "/a\nb", "/a\u{1b}[2J", &format!("{longest}/")] {
+            assert!(!starts_in(folder), "{folder:?}");
+        }
+    }
+
+    #[test]
     fn only_what_is_for_the_person_raises_closes_and_starts() {
         let launch = ShellRequest::Launch {
             token: 1,
             launcher: "org.dukovo.notes".into(),
             task: None,
+            folder: None,
+            how: How::Person,
+        };
+        let run = ShellRequest::Run {
+            token: 2,
+            command: Arc::new(std::fs::File::open(sysapi::fd::NULL_DEVICE).unwrap().into()),
+            launcher: String::new(),
+            terminal: false,
             how: How::Person,
         };
         let theirs = [
@@ -312,6 +490,9 @@ mod tests {
             ShellRequest::ShowGroup(1),
             ShellRequest::OpenMenu(1, ScreenId(1), (0, 0)),
             launch,
+            run,
+            ShellRequest::Paste(Arc::default()),
+            ShellRequest::OfferCopy { offer: Arc::default(), instead: None },
         ];
         for request in &theirs {
             assert!(request.check(true).is_ok(), "{request:?}");
@@ -321,6 +502,8 @@ mod tests {
             ShellRequest::Minimize(1),
             ShellRequest::Maximize(1, true),
             ShellRequest::ShowEverywhere(1, true),
+            ShellRequest::OfferCopy { offer: Arc::default(), instead: Some(1) },
+            ShellRequest::DropCopy,
             ShellRequest::Peek(1, true),
             ShellRequest::Arrange(ScreenId(1), Some(WindowLayout::Halves)),
             ShellRequest::LeaveScene(ScreenId(1), 0),

@@ -6,10 +6,10 @@
 ## The taskbar
 
 super-menu = Super menu
-super-menu-tip = { super-menu }, Super
+# What a tip names, with the keys that do it, such as Super+D.
+with-keys = { $name }, { $keys }
 more-apps = More apps
 show-desktop = Show the desktop
-show-desktop-tip = { show-desktop }, Super+D
 
 # The button of an app that runs as the administrator.
 app-elevated = { $app } as administrator
@@ -18,6 +18,8 @@ app-windows = { $count ->
    *[other] { $app }, { $count } windows
 }
 app-starting = { $app }, starting
+# The button of one window, where each has its own.
+app-window = { $title }, { $app }
 app-attention = { $app }, wants your attention
 app-progress = { $app }, { $percent } percent done
 app-paused = { $app }, paused at { $percent } percent
@@ -32,10 +34,15 @@ window-group = { $count ->
     [one] { $names }, group of { $count } window
    *[other] { $names }, group of { $count } windows
 }
-# Its tip, with the keys that press it.
-app-tip = { $app }, Super+{ $number }
 # A program that gave itself no name.
 a-program = Program
+# The menu of an empty part of it.
+lock-taskbar = Lock the taskbar
+hide-taskbar = Hide it until I need it
+taskbar-settings = Taskbar settings
+choose-icons = Choose which icons show...
+settings = Settings
+super-menu-settings = Super menu settings
 
 ## The notification area
 
@@ -50,11 +57,24 @@ volume-muted = Sound muted
 # What the screen reader calls it: "9:41 AM, Wednesday, December 23, 2026".
 clock = { $time }, { $date }
 clock-tip = { $date }, week { $week }
+# Its menu.
+show-date = Show the date
+show-seconds = Show seconds
+copy-time = Copy the date and time
+
+## The signs' menus
+
+address-copy = Copy the address
+network-status = Network status
+play-on = Play sound on
+what-uses-power = What uses power
+hidden-signs = Hidden icons
+only-says = This line says how it is.
 
 ## The Super menu
 
 search = Search
-search-hint = Type to search apps and windows
+search-hint = Type to search apps, settings and windows
 search-stays = Searching only this computer. Nothing leaves it.
 all-apps = All apps
 back = Back
@@ -129,6 +149,7 @@ clear-list = Clear the list
 show-pinned = Show pinned
 show-recent = Show recent
 show-all = Show all apps
+add-program = Add a program...
 show-window = Show
 close-windows = { $count ->
     [one] Close window
@@ -143,6 +164,68 @@ terminal-as-administrator = Terminal as administrator
 desktop = Desktop
 leave = Shut down or sign out
 
+power-options = Power options
+run-line = Run...
+change = Change...
+remove = Remove
+
+## The Run box
+
+run = Run
+# What the screen reader calls its field, and what is in it while it is empty.
+run-field = Command
+run-hint = Type a command, an app or a folder
+run-in-terminal = Run in a terminal
+add-to-menu = Add to Super menu
+added = Added.
+change-it = Change it
+run-not-there = There is no program called { $program }.
+run-not-elevated = { $app } cannot run as administrator.
+run-own-window = { $app } opens its own window, and does not run in a terminal.
+run-open = A { $quote } is not closed.
+run-shell = This box starts one program, and gives it the words behind its name. For |, >, $ and the like, open a terminal.
+
+## What was copied
+
+copies-field = Find a copy
+copies-paste = Paste
+copies-paste-plain = Paste as plain text
+copies-copy = Copy
+copies-pin = Pin
+copies-unpin = Unpin
+copies-remove = Remove
+copies-clear = Clear all
+copies-keys = Enter pastes · Ctrl+Enter as plain text · Ctrl+P pins · Delete removes
+copies-pinned = Pinned until you sign out
+copies-left-out = Something was left out: it is secret
+copies-left-out-why = It was marked secret, as a password is, or was copied in a program that runs as the administrator.
+# Under a copy: the app it is from, or what it is, and when.
+copies-from = { $app } · { $when }
+copies-rich = Text with a layout
+copies-picture = Picture, { $width } × { $height }
+copies-unseen = This picture cannot be shown.
+copies-files = { $more ->
+    [0] Files: { $names }
+   *[other] Files: { $names } and { $more } more
+}
+copies-more = and { $count } more
+# What the screen reader says of a copy.
+copies-row = { $what }, from { $app }, { $when }
+copies-row-plain = { $what }, { $when }
+copies-row-pinned = { $row }, pinned
+copies-is-pinned = Pinned
+copies-is-unpinned = Unpinned
+copies-is-removed = Removed
+copies-none = What you copy from now on shows here.
+copies-not-found = No copy has these words.
+copies-first = Paste what you copied before
+copies-first-says = This desktop can keep a list of what you copy, for you to pick from here.
+copies-first-stays = The list is in memory only. It is gone when you sign out, it is never written to the disk and never sent. What is marked secret, such as a password, never gets into it.
+copies-turn-on = Turn it on
+copies-fixed = It is turned off for everyone on this computer.
+copies-elevated = The copy is made, but nothing is pasted for you into a window of the administrator. Press Ctrl+V to paste it there.
+copies-no-window = The copy is made. Press Ctrl+V where you want it.
+
 ## The dialogs
 
 cancel = Cancel
@@ -151,6 +234,7 @@ close = Close
 # Before everyone's work ends.
 shut-down-asks = Shut down this computer?
 restart-asks = Restart this computer?
+update-restart-asks = Update and restart this computer?
 leave-says = Your apps are asked to save first. Nothing is lost without asking you.
 
 uninstall = Uninstall
@@ -172,6 +256,8 @@ removed = { $app } was removed
 notice-of = Dukovo
 begin = Press the Super key to begin
 begin-says = It is between Ctrl and Alt. The round button in the corner opens the same menu.
+# For who has no Super key that opens the menu.
+begin-button = Press the round button in the corner to begin
 key-control = Ctrl
 key-alt = Alt
 moved = Your desktop has a taskbar and a menu now
@@ -181,8 +267,10 @@ moved-overview = shows every window side by side.
 moved-rest = Everything you set is as it was.
 see-keys = See every key
 not-done = That did not work
+own-removed = It is no longer in the Super menu or on the taskbar.
+undo = Undo
 # What the screen reader says after a notice: what gives it the keyboard.
-notice-key = Super+B goes to this notice.
+notice-key = { $keys } goes to this notice.
 
 ## Alt+Tab and Spread
 
@@ -195,6 +283,7 @@ window-stuck-title = { $title } (not answering)
 window-private = { $name }, contents hidden
 # What stands in place of a window's picture.
 minimized = Minimized
+window-on-desktop = { $window }, { $desktop }
 contents-hidden = Contents hidden
 spread-field = Type to find a window
 spread-count = { $found } of { $all }
@@ -224,11 +313,11 @@ desktop-present = { $desktop }, present
 desktop-name-field = Name of the desktop
 go-to-it = Go to it
 name-it = Name it...
+change-its-wallpaper = Change its wallpaper...
 move-left = Move it left
 move-right = Move it right
 close-it = Close it
 # The taskbar's desktops button and its menu.
-desktops-tip = { $name }, Super+Tab
 desktops-of = { $shown } of { $count }
 name-this-one = Name this one...
 close-this-one = Close this one
@@ -255,6 +344,7 @@ administrator-not-asked = The administrator could not be asked: { $why }.
 administrator-refused = The administrator did not allow it.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
+own-full = No more than { $most } launchers of your own are kept.
 pins-full = No more than { $most } apps can be pinned there.
 icons-full = No more than { $most } apps can be on the desktop.
 
@@ -276,13 +366,167 @@ sort-by-kind = Kind
 new-on-desktop = New
 app-or-program = App or program...
 open-in-terminal = Open in Terminal
+change-wallpaper = Change wallpaper...
+display-settings = Display settings
+desktop-settings = Desktop settings
+look-through = Rest here to look through
+notification-settings = Notification settings
 desktop-list = Desktop
 removed-from-desktop = Removed from the desktop
 removed-said = Removed from the desktop. Press Ctrl+Z to undo.
-undo = Undo
 choose-an-app = Choose an app
 type-to-find-an-app = Type to find an app
 on-the-desktop = On the desktop
 add = Add
 name-of-icon = Name
 app-on-the-desktop = { $app }, on the desktop
+
+## The quick settings
+
+do-not-disturb = Do not disturb
+night-light = Night light
+night-light-at = At { $time }
+dark-theme = Dark theme
+accessibility = Accessibility
+options = Options
+power-mode = Power mode
+power-saver = Saver
+power-balanced = Balanced
+power-full = Full speed
+power-managed = An administrator chose { $profile }.
+high-contrast = High contrast
+larger-text = Larger text
+sticky-keys = Sticky keys
+magnifier = Magnifier
+color-filters = Color filters
+on = On
+off = Off
+connected = Connected
+not-connected = Not connected
+sound-volume = Volume
+brightness = Brightness
+mute = Mute
+output = Output
+network-change = Changes are made in the terminal, with: network
+warmth = Warmth
+warmth-less = Less
+warmth-medium = Medium
+warmth-more = More
+night-hours = From { $from } to { $to }
+night-no-hours = On until you turn it off
+reader-change = The screen reader is turned on with: reader on
+choose-tiles = Choose tiles...
+tiles-title = Choose tiles
+take-tile-off = Take this tile off
+move-up = Move { $name } up
+move-down = Move { $name } down
+more-of = { $name }: more
+card-up = Connected
+card-down = Not connected
+tunnel-name = WireGuard { $name }
+using-power = Using the most power
+counting = Counting...
+copy-date = Copy the date
+show-week-numbers = Show week numbers
+go-to-today-line = Go to today
+week-of-year = Week { $week }
+
+## Volumes
+
+usb = Sticks and cards
+eject = Eject
+volume-room = { $free } free of { $all }
+
+## The AI clients' mark
+
+ai-acting = { $count ->
+    [one] { $name } is acting
+   *[other] { $name } and others are acting, { $count } in all
+}
+output-is = Output: { $name }
+percent = { $percent }%
+go-to-today = { $month }, back to today
+month-before = The month before
+month-after = The month after
+unmute = Unmute
+list-open = Open
+open-volume = Open { $name }
+eject-volume = Eject { $name }
+
+# The banners and the center.
+notifications = Notifications
+keep-asks = Keep these?
+keep = Keep
+quietly = Quietly
+turn-off = Turn off
+from-app = From { $app }
+from-system = From the system
+show-banners = Show banners
+show-quietly = Quietly, in the center only
+remove-note = Remove
+remove-all-of-app = Remove all from this app
+clear-all = Clear all
+no-new = No new notifications
+dismiss = Dismiss
+dismiss-of = Dismiss { $title }
+send = Send
+reply-to = Reply
+and-more = and { $count } more
+quiet-over = { $count ->
+    [one] One notification came while you were not to be disturbed
+   *[other] { $count } notifications came while you were not to be disturbed
+}
+when-now = now
+when-minutes = { $count } min
+when-hours = { $count } h
+when-yesterday = Yesterday
+group-folded = { $app } · { $count }
+quiet-hour = For an hour
+quiet-tomorrow = Until tomorrow morning
+quiet-on = Until I turn it off
+quiet-off = Turn it off
+quiet-until = On until { $time }
+quiet-without-end = On until you turn it off
+quiet-by-schedule = On by its schedule, until { $time }
+quiet-full-screen = On while a window fills the screen
+quiet-schedule = Comes on by itself from { $from } to { $to } on { $days }
+quiet-days = { $before }, { $day }
+quiet-schedule-daily = Comes on by itself every day from { $from } to { $to }
+bell = { $count ->
+    [0] Notifications
+    [one] Notifications, one not seen
+   *[other] Notifications, { $count } not seen
+}
+bell-quiet = { $bell }, do not disturb is on
+eject-gone = The drive could not be ejected.
+
+## What starts at a sign-in
+
+# A line of an app's menu, ticked when it is so.
+start-at-sign-in = Start it when I sign in
+startup-full = No more than { $most } apps start when you sign in.
+# A switch of the dialogs that shut down and start again.
+open-again-switch = Open my apps again
+# The notice after a session that ended without a sign-out.
+open-again-asks = Open your apps again?
+open-again-says = The desktop ended before you signed out. These apps were open: { $apps }.
+open-them = Open them
+not-now = Not now
+
+## Places of the Super menu, and what Settings has in its search
+
+remove-from-menu = Remove from Super menu
+choose-places = Choose places...
+settings-heading = SETTINGS
+# What the screen reader calls a page of Settings that a search found.
+result-setting = { $name }, in Settings
+
+## Edit this menu
+
+edit-menu = Edit this menu
+# One line that stands for the tasks of whichever app.
+own-tasks = The app's own tasks
+line-shown = shown
+line-hidden = hidden
+put-back = Put back
+done = Done

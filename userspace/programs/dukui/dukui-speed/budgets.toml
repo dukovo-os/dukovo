@@ -3,15 +3,30 @@
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
 # fails when a count is more than 2 percent over the one here (10 percent for
-# the row `clocks`), which one wake-up over none is. `window` is what the app
-# and the window server take for a step and `machine` what the whole machine
-# does, both in instructions; memory is in KiB, `program` and `read` are in
-# bytes and `wakes` are times.
+# the row `clocks`), which one wake-up over none is. `window` is what the app,
+# the window server and the row's desktop, if it has one, take for a step,
+# `desktop` the desktop's part of it and `machine` what the whole machine does,
+# all in instructions; memory is in KiB, `program` and `read` are in bytes and
+# `wakes` are times.
 #
 # `ob bench --dukui --bless --why TEXT` writes this file. Do not edit it by
 # hand, and settle a conflict in it by blessing again.
 
 qemu = "8.2.2"
+
+[rows.alt_tab]
+why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh; the taskbar beside it draws its words light or dark for what is behind them, and has menus that edit what they are of"
+[rows.alt_tab.counted]
+desktop = 4_141_533
+machine = 18_391_745
+window = 18_190_358
+
+[rows.center]
+why = "The taskbar stands on any edge, draws its words light or dark for what is behind them, and has menus that edit what they are of"
+[rows.center.counted]
+desktop = 24_381_117
+machine = 29_285_446
+window = 29_046_286
 
 [rows.clocks]
 [rows.clocks.counted]
@@ -20,6 +35,39 @@ wakes = 1_189
 wakes_1 = 505
 wakes_2 = 518
 window = 117_574_105
+
+[rows.desktop_rest]
+why = "The highest of its counts, which differ with when the minute's steps fall together; the taskbar draws its words light or dark for what is behind them, and has menus that edit what they are of"
+[rows.desktop_rest.counted]
+desktop = 6_353_421
+machine = 10_548_906
+private = 25_712
+private_used = 28_892
+program = 10_940
+program_used = 11_728
+window = 6_763_604
+windows = 4_216
+windows_used = 4_216
+
+[rows.desktop_start]
+why = "The desktop reads the pages of Settings, the person's own launchers, what starts with a session and the tones of their wallpaper as it starts"
+[rows.desktop_start.counted]
+desktop = 1_149_839_179
+machine = 1_199_339_555
+read = 1_059_464
+window = 1_193_075_333
+
+[rows.desktop_title]
+why = "The taskbar stands on any edge, draws its words light or dark for what is behind them, and has menus that edit what they are of"
+[rows.desktop_title.counted]
+desktop = 2_334_917
+machine = 6_089_870
+window = 5_999_150
+
+[rows.desktop_window]
+why = "The taskbar stands on any edge, draws its words light or dark for what is behind them, and has menus that edit what they are of"
+[rows.desktop_window.counted]
+desktop = 4_157_120
 
 [rows.full_screen]
 [rows.full_screen.counted]
@@ -86,6 +134,12 @@ program = 29_877_344
 read = 20_685_389
 window = 529_963_626
 
+[rows.previews]
+why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh"
+[rows.previews.counted]
+machine = 95_240_283
+window = 95_219_400
+
 [rows.redraw_split]
 [rows.redraw_split.counted]
 machine = 9_703_111
@@ -102,6 +156,20 @@ why = "The first desktop of Phase 25 in DukUI and the window server, and lists t
 machine = 6_550_716
 window = 6_524_519
 
+[rows.search]
+why = "The Super menu has Settings and the Run box among its places, which the person puts in order, and pages of Settings among its results"
+[rows.search.counted]
+desktop = 25_661_390
+machine = 27_642_698
+window = 27_453_711
+
+[rows.spread]
+why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh; the taskbar beside it draws its words light or dark for what is behind them"
+[rows.spread.counted]
+desktop = 47_482_910
+machine = 220_340_197
+window = 219_927_904
+
 [rows.start_counter]
 [rows.start_counter.counted]
 machine = 83_259_946
@@ -115,6 +183,20 @@ machine = 176_751_249
 program = 29_877_344
 read = 1_685_389
 window = 168_946_561
+
+[rows.super_menu]
+why = "The Super menu has Settings and the Run box among its places, which the person puts in order, and pages of Settings among its results"
+[rows.super_menu.counted]
+desktop = 27_417_059
+machine = 32_616_404
+window = 32_424_698
+
+[rows.super_menu_first]
+why = "The Super menu has Settings and the Run box among its places, which the person puts in order, and pages of Settings among its results"
+[rows.super_menu_first.counted]
+desktop = 95_941_994
+machine = 106_272_617
+window = 102_457_303
 
 [rows.tabs]
 [rows.tabs.counted]

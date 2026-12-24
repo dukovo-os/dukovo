@@ -12,7 +12,7 @@ use dukui::prelude::*;
 use dukui::shell::{ScreenId, ShellKey, ShellKeyKind, ShellKeyPhase};
 
 use self::parts::{Lie, at};
-use super::{app_icon, overview as overview_panel, spread as spread_panel, switcher};
+use super::{app_icon, lay, overview as overview_panel, spread as spread_panel, switcher};
 use crate::desk::{Desk, DeskCommand, SpreadInput, ViewCommand};
 use crate::icons::Side;
 use crate::look::{Words, words};
@@ -36,12 +36,14 @@ pub(super) fn open<T: Component>(key: ShellKey, desk: &Shared<Desk>, cx: &mut Cx
     }
 }
 
-/// The size of the screen `id` in the lengths of a panel, which the person's
-/// text size makes larger.
+/// What there is of the screen `id` for a panel over the windows, in its
+/// lengths, which the person's text size makes larger: the taskbar's rows
+/// too, but not the columns of one at a side.
 fn room(desk: &Desk, id: ScreenId) -> Option<Size> {
     let text = system::accessibility().text_size();
-    let screen = desk.screen(id)?;
-    Some(Size::new(f64::from(screen.size.width) / text, f64::from(screen.size.height) / text))
+    let height = desk.screen(id)?.size.height;
+    let (width, _) = lay::work_area(desk, id).size();
+    Some(Size::new(f64::from(width) / text, f64::from(height) / text))
 }
 
 /// Opens Alt+Tab's panel, if there is something for it to list.

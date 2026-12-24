@@ -114,8 +114,8 @@ impl Panel {
             let from: Point<i32, Physical> = pictured.at.loc.to_physical_precise_round(zoom);
             let room = pictured.at.size.to_physical_precise_round(zoom);
             let asked = Asked::on(&self.screen, pictured.of.clone(), pictured.at.size);
-            let onto = Rectangle::new(corner + from, room);
-            copies.piece(&asked, onto, surface, pictured.strength)
+            let lies = Rectangle::new(corner + from, room);
+            copies.piece(&asked, lies, surface, (pictured.strength, onto.pictured()))
         }));
     }
 }

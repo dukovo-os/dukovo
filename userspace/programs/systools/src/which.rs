@@ -3,7 +3,7 @@
 
 //! which(1): where in PATH each command is.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ fn executable(path: &Path) -> bool {
 
 /// Where `name` is: itself if it has a slash, else the first (or with
 /// `all` every) directory of PATH that has it.
-fn find(name: &OsString, path: &OsString, all: bool) -> Vec<PathBuf> {
+pub(crate) fn find(name: &OsStr, path: &OsStr, all: bool) -> Vec<PathBuf> {
     if name.as_bytes().contains(&b'/') {
         let p = PathBuf::from(name);
         return if executable(&p) { vec![p] } else { Vec::new() };

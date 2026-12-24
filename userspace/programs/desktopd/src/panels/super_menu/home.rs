@@ -5,7 +5,7 @@
 //! "Pinned" over the lines of "Recent", and "All apps" by its letters.
 
 use super::*;
-use crate::look::{heading, link};
+use crate::look::{Way, heading, link};
 use crate::super_menu::Section;
 
 /// How high a tile is.
@@ -71,7 +71,7 @@ impl SuperMenu {
         let model = self.menu.model();
         let mut all = model.all_button.then(|| {
             let inside =
-                row![beside(4.0), link(t!("all-apps")), beside(5.0), arrow(false, Token::Link)];
+                row![beside(4.0), link(t!("all-apps")), beside(5.0), arrow(Way::On, Token::Link)];
             self.plate(Face::Item, &Item::AllApps, t!("all-apps"))
                 .holds([inside.spacing(0.0).align(Align::Center)])
                 .height(Length::Fixed(24.0))

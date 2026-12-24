@@ -17,7 +17,7 @@ use crate::tests::{World, middle};
 const SIZE: (u32, u32) = (120, 200);
 
 #[test]
-fn a_popup_of_a_panel_is_kept_to_what_the_panels_leave_and_shows_right_over_its_panel() {
+fn a_popup_of_a_panel_is_kept_to_what_the_panels_leave_and_shows_over_every_panel() {
     let mut world = World::one_screen();
     let window = world.program();
     world.show(&window, (320, 200), 5);
@@ -25,15 +25,29 @@ fn a_popup_of_a_panel_is_kept_to_what_the_panels_leave_and_shows_right_over_its_
     let bar = desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
     let popup =
         move |client: &mut window_test::Client| client.panel_popup(bar, SIZE, (1000, 5), 8, false);
-    // It slides up over the taskbar and in from the screen's right.
-    assert_eq!(desk.does(&mut world, popup), (904, -200, 120, 200));
-    assert_eq!(world.colour(904, 520), pattern::colour(8, 0, 0));
-    assert_eq!(world.colour(1023, 719), pattern::colour(8, 119, 199));
+    // It slides up over the taskbar, two points from it, and in from the
+    // screen's right.
+    assert_eq!(desk.does(&mut world, popup), (904, -202, 120, 200));
+    assert_eq!(world.colour(904, 518), pattern::colour(8, 0, 0));
+    assert_eq!(world.colour(1023, 717), pattern::colour(8, 119, 199));
     assert_eq!(world.colour(1023, 720), pattern::colour(2, 1023, 0));
-    // A panel made later is over the panel and its popup.
+    // A panel made later is over the panel, and the popup is over both,
+    // also where the other has the layer over it.
     let over = Lies { size: (100, 700), edges: 8, margin: [0; 4], reserve: 0 };
-    desk.shows(&mut world, Layer::Panel, over, Ink::Pattern(3));
-    assert_eq!(world.colour(1023, 600), pattern::colour(3, 99, 590));
+    for (layer, ink) in [(Layer::Panel, 3), (Layer::Top, 4)] {
+        desk.shows(&mut world, layer, over, Ink::Pattern(ink));
+        assert_eq!(world.colour(1023, 100), pattern::colour(ink, 99, 90));
+        assert_eq!(world.colour(1023, 600), pattern::colour(8, 119, 82));
+        assert_eq!(world.colour(904, 518), pattern::colour(8, 0, 0));
+    }
+    // A press there is the popup's.
+    desk.does(&mut world, |client| Ok(client.take_heard()));
+    world.click(1000, 600);
+    let said = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        Ok(client.take_heard())
+    });
+    assert!(said.contains(&Heard::Enter(96.5, 82.5)), "{said:?}");
     world.ask(&desk.program, window_test::Client::end_popup).unwrap();
     world.settle();
     assert_eq!(world.colour(904, 520), crate::screens::BACKGROUND);

@@ -80,6 +80,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="new" value="4"
              summary="the person signed in, and the window server did not
                       start again in a session that went on"/>
+      <entry name="signing_out" value="8"
+             summary="the session signs out: told before any window is asked
+                      to close, whoever asked for it, and taken back when
+                      the sign-out is canceled"/>
     </enum>
 
     <enum name="scene">
@@ -97,6 +101,55 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="person" value="0" summary="as the person"/>
       <entry name="administrator" value="1"
              summary="as the administrator, which asks for a password"/>
+      <entry name="quiet" value="2"
+             summary="as the person, behind the windows, with no serial: what
+                      starts at a sign-in"/>
+    </enum>
+
+    <enum name="copy">
+      <description summary="how what a program copied last is">
+        What a program that runs as the administrator copied, and what
+        its program marked as secret with the kind
+        `x-kde-passwordManagerHint`, is hidden: the desktop is told that
+        there is one and nothing else of it.
+      </description>
+      <entry name="cleared" value="0"
+             summary="there is none: its program took it back"/>
+      <entry name="held" value="1" summary="its program holds it"/>
+      <entry name="hidden" value="2"
+             summary="its program holds it, and it is not to be kept"/>
+      <entry name="program_ended" value="3"
+             summary="its program ended, and nobody holds it"/>
+    </enum>
+
+    <enum name="copied" bitfield="true">
+      <description summary="what a copy can be read as"/>
+      <entry name="text" value="1" summary="plain text in UTF-8"/>
+      <entry name="rich" value="2" summary="text with its looks, in HTML"/>
+      <entry name="picture" value="4" summary="a picture, in PNG"/>
+      <entry name="files" value="8" summary="a list of files, as URIs"/>
+    </enum>
+
+    <enum name="pasted">
+      <description summary="what became of a paste"/>
+      <entry name="pressed" value="0"
+             summary="the window was given the press of Paste"/>
+      <entry name="elevated" value="1"
+             summary="the window is of a program that runs as the
+                      administrator: the copy was made, and the person
+                      pastes it"/>
+      <entry name="no_window" value="2"
+             summary="no window had the keyboard: the copy was made"/>
+      <entry name="refused" value="3"
+             summary="the serial was not a person's: nothing was done"/>
+    </enum>
+
+    <enum name="shot">
+      <entry name="part" value="0"
+             summary="a part of the screens that the person marks"/>
+      <entry name="window" value="1" summary="the window worked in"/>
+      <entry name="screen" value="2"
+             summary="the screen the pointer is on"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -137,6 +190,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="id" type="new_id" interface="dukovo_shell_keys_v1"/>
     </request>
 
+    <request name="get_area">
+      <description summary="have the notification area">
+        Until it is made, and after it is destroyed, the window server
+        shows notifications and the mark of the AI clients itself. A
+        second one while the first lives is the error `already`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_area_v1"/>
+    </request>
+
     <request name="set_wallpaper">
       <description summary="give the picture behind the windows">
         The picture of one desktop of a screen, by the desktop's number
@@ -170,10 +232,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         the same token, which is the desktop's to choose. Without a
         person's serial an app starts behind the windows, and nothing is
         started as the administrator.
+
+        A program of the system's starts in `folder`, an absolute path of
+        at most 1024 bytes, or where it always does if that is empty. One
+        that the person may not enter is their home folder instead, and
+        an app in its sandbox is not started in a folder.
       </description>
       <arg name="token" type="uint"/>
       <arg name="launcher" type="string"/>
       <arg name="task" type="string"/>
+      <arg name="folder" type="string"/>
       <arg name="how" type="uint" enum="how"/>
       <arg name="serial" type="uint"/>
     </request>
@@ -189,11 +257,24 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="have the screen reader say something">
         The reader reads the window with the keyboard, which most of the
         desktop's surfaces do not have when something in them changes. It
-        says these words whatever has the keyboard, after what it is
-        saying. They have at most 512 bytes, and go nowhere while no
-        reader listens.
+        says these words whatever has the keyboard: after what it is
+        saying, or where "now" is not 0 at once and in place of what
+        waits, for what cannot wait. They have at most 512 bytes, and go
+        nowhere while no reader listens.
       </description>
       <arg name="words" type="string"/>
+      <arg name="now" type="uint"/>
+    </request>
+
+    <request name="take_picture">
+      <description summary="take a picture of the screen">
+        As the person does with Print, Alt+Print or Super+Print. The
+        window server takes it, saves it as the person and says so in a
+        notification: the desktop never has it. Passed over without a
+        person's serial.
+      </description>
+      <arg name="of" type="uint" enum="shot"/>
+      <arg name="serial" type="uint"/>
     </request>
 
     <request name="get_scene">
@@ -206,6 +287,70 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="id" type="new_id" interface="dukovo_shell_scene_v1"/>
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="kind" type="uint" enum="scene"/>
+    </request>
+
+    <request name="run">
+      <description summary="start a command of the person's own">
+        Has a program started that the person typed or that a launcher of
+        their own names (launchers(5)). `command` is a memory file sealed
+        against every change that holds the folder it starts in, empty
+        for the person's home, and then the program and its arguments,
+        each ended by a zero byte: at most 256 words and 32 KiB. No shell
+        reads them. `launcher` is the ID of the person's own launcher the
+        window belongs to, or empty for none. With `terminal` 1 it runs
+        in a terminal that stays once it ended. The answer is `launched`
+        or `not_launched` with the same token. Nothing is started without
+        a person's serial, or while the session is locked. The one
+        exception is `how` quiet, which starts only what the person's
+        launcher `launcher` itself says: the command, its folder and
+        whether it has a terminal have to be those of its file.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="command" type="fd"/>
+      <arg name="launcher" type="string"/>
+      <arg name="terminal" type="uint"/>
+      <arg name="how" type="uint" enum="how"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="read_copy">
+      <description summary="read what a program copied">
+        Has the program of the copy `copy` write it into `pipe` as the
+        one kind `kind`. The pipe is closed with nothing written unless
+        that copy is still the last one and `held`, has that kind, and the
+        session is not locked. How much comes and how long it takes is
+        the program's doing.
+      </description>
+      <arg name="copy" type="uint"/>
+      <arg name="kind" type="uint" enum="copied"/>
+      <arg name="pipe" type="fd"/>
+    </request>
+
+    <request name="offer_copy">
+      <description summary="hold a copy">
+        Makes `source`, which the desktop made and gave its kinds, what
+        the person copied last. With `copy` the number of the copy whose
+        program ended it takes that one's place, for no serial, as long
+        as nothing was copied since. With `copy` 0 it is what the person
+        chose, and takes their serial. In any other case the source is
+        canceled. The desktop is told of none of its own that it offers
+        so.
+      </description>
+      <arg name="source" type="object" interface="wl_data_source"/>
+      <arg name="copy" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="paste">
+      <description summary="paste a copy into the person's window">
+        Makes `source` what the person copied last, as `offer_copy` does
+        for their serial, and gives the window they work in one press of
+        the Paste key, once the panel that has the keyboard gave it back.
+        A window of a program that runs as the administrator is never
+        given it. The answer is `pasted`.
+      </description>
+      <arg name="source" type="object" interface="wl_data_source"/>
+      <arg name="serial" type="uint"/>
     </request>
 
     <event name="ping">
@@ -240,6 +385,39 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="token" type="uint"/>
       <arg name="words" type="string"/>
+    </event>
+
+    <event name="copy">
+      <description summary="what a program copied last">
+        Sent once the global is bound, unless nothing was copied, and at
+        each change, but not while the session is locked: how it is then
+        is said once it is not.
+        `copy` is the copy's number, from 1, `app` the ID of its app's
+        launcher or empty, and `kinds` what of it can be read. A `hidden`
+        copy has none of the three, and one that is `cleared` neither. The
+        bytes are read with `read_copy`.
+      </description>
+      <arg name="state" type="uint" enum="copy"/>
+      <arg name="copy" type="uint"/>
+      <arg name="app" type="string"/>
+      <arg name="kinds" type="uint" enum="copied"/>
+    </event>
+
+    <event name="pasted">
+      <description summary="the answer to paste"/>
+      <arg name="outcome" type="uint" enum="pasted"/>
+    </event>
+
+    <event name="caret">
+      <description summary="where the person types">
+        Sent before the key `clipboard`: the place of the text cursor on
+        the key's screen, in the window the person works in. All four are
+        0 when the window does not say where it is.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
     </event>
   </interface>
 
@@ -428,6 +606,33 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
       <arg name="strength" type="uint"/>
+    </request>
+
+    <request name="set_blur">
+      <description summary="say how much of the glass's blur there is">
+        How far what lies behind a surface of glass is blurred, in
+        thousandths of what the look has: 1000, which a surface has until
+        it says otherwise, down to 0, with which it shows as it is. More
+        is the error `bad_value`.
+      </description>
+      <arg name="permille" type="uint"/>
+    </request>
+
+    <request name="set_auto_hide">
+      <description summary="slide away until it is needed">
+        With 1, a surface that lies along one edge slides off the screen
+        there while nobody needs it, and back. It comes when the pointer
+        rests in the two rows or columns at the edge for a tenth of a
+        second with no button held, and when it is given the keyboard. It
+        stays while it, a popup of it, or a surface of `top` on its
+        screen has the pointer or the keyboard, and while one of `top`
+        that asked for `dismissed` shows. The one that has the keyboard for
+        a `switch` brings nothing with it. It does not come while a window
+        fills the screen. A way takes 150 milliseconds, and none where the
+        person has motion off. It reserves nothing, whatever `set_reserve`
+        says, and while it is away it is `suspended`.
+      </description>
+      <arg name="hide" type="uint"/>
     </request>
 
     <event name="configure">
@@ -791,6 +996,72 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </event>
   </interface>
 
+  <interface name="dukovo_shell_area_v1" version="1">
+    <description summary="what the notification area shows for the system">
+      While the desktop has this object and answers `ping`, the window
+      server leaves the notifications to it, and the mark of the AI
+      clients as `set_mark` says.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the window server show them again"/>
+    </request>
+
+    <request name="get_notifications">
+      <description summary="ask for the account's notifications">
+        The answer is `notifications` or `no_notifications`. The desktop
+        asks once it starts, and again when the connection it was given
+        has ended.
+      </description>
+    </request>
+
+    <request name="set_mark">
+      <description summary="say where the AI clients' mark shows">
+        The mark that says which AI clients act for the person is on the
+        desktop's shell surfaces of this name, or on none for an empty
+        one. While none of them is to be seen, as under a window that
+        fills the screen, the window server shows a mark of its own, so
+        that a client never acts without one. The name has at most 64
+        bytes.
+      </description>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="show_clients">
+      <description summary="show what the AI clients do">
+        Opens the window server's list of them, as Super+A does. Passed
+        over without a person's serial.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="notifications">
+      <description summary="a connection to the notifications service">
+        A connection to notifyd(8) that speaks for the account and its
+        session, and that nobody else has. Lines of JSON go over it.
+      </description>
+      <arg name="connection" type="fd"/>
+    </event>
+
+    <event name="no_notifications">
+      <description summary="there is no connection for now">
+        The notifications service does not run. The desktop asks again
+        after a while.
+      </description>
+    </event>
+
+    <event name="acting">
+      <description summary="which AI clients act for the person">
+        Their names, one to a line, the one that began last first; empty
+        when none acts. Sent once the object is made and at each change.
+        It has at most 1024 bytes, and names that do not fit are counted
+        in `more`.
+      </description>
+      <arg name="names" type="string"/>
+      <arg name="more" type="uint"/>
+    </event>
+  </interface>
+
   <interface name="dukovo_shell_scene_v1" version="1">
     <description summary="where the windows of a screen go for a view">
       Made with a target for each window that shows in the view, and a
@@ -885,6 +1156,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <description summary="the keys that are the desktop's own"/>
 
     <enum name="kind">
+      <description summary="what a key is for">
+        Beside each kind stand the keys it has as built. A person may
+        have given it others (windowd.json(5)).
+      </description>
       <entry name="menu" value="0"
              summary="the Super menu: Super alone, and Super+S"/>
       <entry name="orb_menu" value="1"
@@ -918,6 +1193,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="desk" value="12"
              summary="the keyboard to what lies on the desktop, as Super+D
                       cleared it"/>
+      <entry name="center" value="13"
+             summary="the center, with quick settings and notifications:
+                      Super+N, and a tap of four fingers"/>
+      <entry name="run" value="14" summary="the Run box: Super+R"/>
+      <entry name="own" value="15"
+             summary="one of the person's own, by its place in their list,
+                      from 1: keys.own in windowd.json(5)"/>
+      <entry name="settings" value="16" summary="Settings: Super+I"/>
+      <entry name="clipboard" value="17" summary="the copies: Super+V"/>
     </enum>
 
     <enum name="phase">
@@ -949,9 +1233,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="key">
       <description summary="a key of the desktop's was pressed">
-        The number is a button's, or for a kind that chooses how many
-        steps on from the present window the first choice is, less than 0
-        for steps back; it is 0 for the other kinds. The screen is the one
+        The number is a button's, the place in the list for one of the
+        person's own, or for a kind that chooses how many steps on from
+        the present window the first choice is, less than 0 for steps
+        back; it is 0 for the other kinds. The screen is the one
         with the window that has the keyboard, or with the pointer when
         none has. The serial is a person's.
       </description>

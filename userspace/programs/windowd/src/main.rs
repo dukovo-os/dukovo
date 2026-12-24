@@ -39,6 +39,7 @@ mod app_list;
 mod appearance;
 mod apps;
 mod banners;
+mod by_time;
 mod came_up;
 mod cards;
 mod clients;
@@ -52,10 +53,12 @@ mod desktop_program;
 mod devices;
 mod drives;
 mod frame_clock;
+mod given_keys;
 mod global_shortcuts;
 mod handed;
 mod handoff;
 mod hints;
+mod hot_corner;
 mod keeper;
 mod key_aids;
 mod keys;
@@ -69,6 +72,7 @@ mod motion;
 mod mouse_keys;
 mod near;
 mod notices;
+mod numbers;
 mod offers;
 mod osd;
 mod outlines;
@@ -83,6 +87,7 @@ mod reader;
 mod scene;
 mod scenes;
 mod screen_link;
+mod screen_picture;
 mod screens;
 mod session;
 mod session_protocol;
@@ -104,7 +109,6 @@ mod terminal;
 #[cfg(feature = "test-input")]
 mod test_input;
 mod text_input;
-mod tinting;
 mod tips;
 mod titlebar;
 #[cfg(feature = "test-input")]
@@ -121,12 +125,13 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use display::Holder;
 use sysapi::{fd, process, signal, time};
 
+use by_time::{ByTime, ClockSet};
 use consent::service::{self, Service};
 use desktop::Desktop;
 use desktop_program::Program;
@@ -366,7 +371,8 @@ fn serve_on(
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
     let (borrowed, holder, says_up, screen, service) = match lent {
         Lent::ByConsoled { says_up } => {
-            let (borrowed, holder) = Borrowed::ask("desktop").map_err(|unlent| match unlent {
+            let ask = if again { Borrowed::ask_after_another } else { Borrowed::ask };
+            let (borrowed, holder) = ask("desktop").map_err(|unlent| match unlent {
                 Unlent::Refused => "the desktop is started by root, or from the console that \
                                     shows on the screens"
                     .to_owned(),
@@ -377,7 +383,10 @@ fn serve_on(
         Lent::BySessiond { holder, link, clients } => {
             let link =
                 ScreenLink::new(link).map_err(|err| format!("the link to sessiond: {err}"))?;
-            let screen = Screen::new(link, !again);
+            let mut screen = Screen::new(link, !again);
+            if again {
+                screen.ask_launchers(time::monotonic_ns());
+            }
             let service = Service::new(clients, service::PROGRAM.into());
             (Borrowed::none(), holder, None, Some(screen), Some(service))
         }
@@ -385,8 +394,13 @@ fn serve_on(
     let card = Card::new(holder).map_err(|err| format!("the display layer: {err}"))?;
     let devices = Devices::ask(card.as_fd()).map_err(|err| format!("inputd: {err}"))?;
     let mut desktop = Desktop::new(Holder::new(card), &layout).map_err(|err| err.to_string())?;
-    if let Some(file) = places::personal() {
-        desktop.keep_places(file, again.then(time::monotonic_ns));
+    if let Some([places, trial]) = places::personal() {
+        // The desktops are there before anything shows, and so before the
+        // rest of the settings is laid, whose mistakes are said then.
+        let (system, own) = (Path::new(settings::SYSTEM), settings::personal());
+        let (set, _) = settings::Settings::read(system, own.as_deref());
+        desktop.keep_places(places, again.then(time::monotonic_ns), set.keep_desktops);
+        desktop.keep_trial(trial);
     }
     if screen.is_some() {
         desktop.serve_a_screen_session();
@@ -409,15 +423,23 @@ fn serve_on(
         woken,
         files: settings::Files::new(settings::personal()),
         places: Places::installed(),
+        theme: ByTime::default(),
+        clock: ClockSet::new()
+            .inspect_err(|err| eprintln!("desktop: the clock's setting is not heard of: {err}"))
+            .ok(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
         service,
-        desktopd: (screen.is_some() || tests_desktopd())
-            .then(|| Program::new(desktop_program::PROGRAM.into())),
+        desktopd: screen
+            .is_some()
+            .then(|| desktop_program::PROGRAM.into())
+            .or_else(test_desktopd)
+            .map(Program::new),
         app_list: None,
         says_shown: None,
         up,
         screen,
+        saver: None,
     };
     // The desktop is up: `desktop` starts the person's command in it, and
     // sessiond lends the screens, which it is told once desktopd has drawn
@@ -435,12 +457,15 @@ fn serve_on(
     })
 }
 
-/// Whether a desktop started at a console has desktopd all the same, which
+/// The desktopd that a desktop started at a console has all the same, which
 /// a test image's window server is told by `WINDOWD_TEST_DESKTOPD`: the
+/// installed one for `1`, or else the program at that path. The
 /// desktop-restart test ends desktopd, and nothing outside a screen session
-/// can send a signal into it.
-fn tests_desktopd() -> bool {
-    cfg!(feature = "test-input") && std::env::var_os("WINDOWD_TEST_DESKTOPD").is_some()
+/// can send a signal into it; dukui-speed brings one of its own.
+fn test_desktopd() -> Option<PathBuf> {
+    let said = std::env::var_os("WINDOWD_TEST_DESKTOPD");
+    let said = said.filter(|_| cfg!(feature = "test-input"))?;
+    Some(if said == "1" { desktop_program::PROGRAM.into() } else { said.into() })
 }
 
 /// A command's words on one line, for the person to read.

@@ -7,6 +7,7 @@
 //! A check that fails gives nothing, so that the caller leaves the key as
 //! it was.
 
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::ops::RangeInclusive;
 
@@ -126,6 +127,33 @@ impl<'a> Reading<'a> {
             self.complain(key, format_args!("is {value}, not true or false"));
         }
         flag
+    }
+
+    /// `value`, which is to be a file's `fixed`: a list of keys that
+    /// `is_key` knows, one of which is `example`.
+    pub fn fixed(
+        &mut self,
+        value: &Value,
+        is_key: impl Fn(&str) -> bool,
+        example: &str,
+    ) -> BTreeSet<String> {
+        let Some(list) = value.as_array() else {
+            self.complain("fixed", format_args!("is {value}, not a list of keys"));
+            return BTreeSet::new();
+        };
+        let mut keys = BTreeSet::new();
+        for entry in list {
+            match entry.as_str().filter(|key| is_key(key)) {
+                Some(key) => {
+                    keys.insert(key.to_owned());
+                }
+                None => self.complain(
+                    "fixed",
+                    format_args!("has {entry}, not a key such as \"{example}\""),
+                ),
+            }
+        }
+        keys
     }
 
     /// `value`, which is to be one of `words`, with what each stands

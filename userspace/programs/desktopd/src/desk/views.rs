@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use dukui::layout::Size;
 use dukui::prelude::*;
 use dukui::shell::{
-    SceneTold, ScreenId, ShellDesktops, ShellKey, ShellKeyKind, ShellKeyPhase, ShellRequest,
-    ShellWindow, state,
+    SceneTold, Screen, ScreenId, ShellDesktops, ShellKey, ShellKeyKind, ShellKeyPhase,
+    ShellRequest, ShellWindow, state,
 };
 
 use super::Desk;
@@ -20,8 +20,7 @@ use crate::search::Target;
 use crate::spread::Spread;
 use crate::spread::places::Direction;
 use crate::switcher::{self, Switcher};
-use crate::taskbar;
-use crate::views::{Entry, View, entries};
+use crate::views::{Area, Entry, View, entries, switched};
 
 /// What the person does in a view.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +91,28 @@ impl Desk {
         entries(&self.list.windows, &self.list.desktops, &self.apps)
     }
 
+    /// The windows that Alt+Tab's panel on `screen` has.
+    fn switched(&self, screen: ScreenId) -> Vec<Entry> {
+        let rule = &self.settings().switcher;
+        switched(&self.list.windows, &self.list.desktops, &self.apps, rule, screen)
+    }
+
+    /// `screen` as the views lay the windows out on it, at the text size
+    /// `text` as a factor.
+    fn area(&self, screen: &Screen, text: f64) -> Area {
+        Area {
+            screen: screen.id,
+            at: screen.place,
+            size: (screen.size.width, screen.size.height),
+            free: self.work_area(screen.id, text),
+        }
+    }
+
+    /// Every screen, as [`Desk::area`].
+    fn areas(&self, text: f64) -> Vec<Area> {
+        self.screens.iter().map(|screen| self.area(screen, text)).collect()
+    }
+
     /// Alt+Tab's panel for `key`, on a screen of the size `room` in lengths,
     /// if a panel opens for it: not while one is open, nor with no window.
     #[must_use]
@@ -100,7 +121,7 @@ impl Desk {
         if matches!(self.view, Some(View::Switcher(_))) {
             return None;
         }
-        Switcher::open(key.screen, room, self.view_entries(), only_app, key.number)
+        Switcher::open(key.screen, room, self.switched(key.screen), only_app, key.number)
     }
 
     /// Spread for `key`, at the text size `text` as a factor; none while it
@@ -112,8 +133,9 @@ impl Desk {
         }
         let only_app = key.kind == ShellKeyKind::SpreadApp;
         let entries = self.view_entries();
-        let sizes = (text, taskbar::HEIGHT);
-        Some(Spread::open(key.screen, &self.screens, &entries, only_app, sizes))
+        let mut spread = Spread::open(key.screen, &self.areas(text), &entries, only_app, text);
+        spread.set_minimized(self.settings().spread.minimized, &entries);
+        Some(spread)
     }
 
     /// The desktops of `screen`, once the window server told of them.
@@ -161,8 +183,8 @@ impl Desk {
         if matches!(&self.view, Some(View::Overview(open)) if !open.closing()) {
             return None;
         }
-        let sizes = (text, taskbar::HEIGHT);
-        let mut overview = Overview::open(self.screen(screen)?, self.contents(screen)?, sizes);
+        let area = self.area(self.screen(screen)?, text);
+        let mut overview = Overview::open(area, self.contents(screen)?, text);
         if let Some(at) = naming {
             overview.name(at);
         }
@@ -348,13 +370,21 @@ impl Desk {
             Some(View::Spread(spread)) => self.windows_found(spread.query(), cx.now()),
             _ => HashSet::new(),
         };
+        let switched = match &self.view {
+            Some(View::Switcher(switcher)) => self.switched(switcher.screen()),
+            _ => Vec::new(),
+        };
+        let minimized = self.settings().spread.minimized;
         let contents = match &self.view {
             Some(View::Overview(overview)) => self.contents(overview.screen()),
             _ => None,
         };
         match &mut self.view {
-            Some(View::Switcher(switcher)) => switcher.refresh(entries),
-            Some(View::Spread(spread)) => Desk::asks(spread.refresh(&entries, found), cx),
+            Some(View::Switcher(switcher)) => switcher.refresh(switched),
+            Some(View::Spread(spread)) => {
+                Desk::asks(spread.follow_minimized(minimized, &entries), cx);
+                Desk::asks(spread.refresh(&entries, found), cx);
+            }
             Some(View::Overview(overview)) => {
                 if let Some(contents) = contents {
                     Desk::asks(overview.refresh(contents), cx);
@@ -368,24 +398,30 @@ impl Desk {
     /// The screens changed: a view has no panel on one that is gone, and
     /// lays its windows out again on one that has another size.
     pub(super) fn view_screens(&mut self, cx: &mut ModelCx<Desk>) {
+        let text = match &self.view {
+            Some(View::Spread(spread)) => spread.text(),
+            Some(View::Overview(overview)) => overview.text(),
+            Some(View::Switcher(_)) | None => 1.0,
+        };
+        let areas = self.areas(text);
+        let of = |screen: ScreenId| areas.iter().copied().find(|area| area.screen == screen);
         let requests = match &mut self.view {
-            Some(View::Spread(spread)) => spread.screens(&self.screens),
-            Some(View::Switcher(switcher))
-                if !self.screens.iter().any(|screen| screen.id == switcher.screen()) =>
-            {
-                switcher.cancel();
+            Some(View::Spread(spread)) => spread.screens(&areas),
+            Some(View::Switcher(switcher)) => {
+                if of(switcher.screen()).is_none() {
+                    switcher.cancel();
+                }
                 Vec::new()
             }
             Some(View::Overview(overview)) => {
-                match self.screens.iter().find(|screen| screen.id == overview.screen()) {
-                    Some(screen) => overview.resize(screen),
-                    None => {
-                        self.view = None;
-                        Vec::new()
-                    }
+                if let Some(area) = of(overview.screen()) {
+                    overview.resize(area)
+                } else {
+                    self.view = None;
+                    Vec::new()
                 }
             }
-            Some(View::Switcher(_)) | None => Vec::new(),
+            None => Vec::new(),
         };
         Desk::asks(requests, cx);
         self.drop_view_when_over();

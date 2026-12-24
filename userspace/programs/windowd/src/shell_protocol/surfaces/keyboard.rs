@@ -29,7 +29,7 @@ use smithay::input::keyboard::{KeyboardTarget, Keycode, ModifiersState};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, SERIAL_COUNTER};
 use smithay::wayland::seat::WaylandFocus;
-use window_protocols::shell::{Layer, surface};
+use window_protocols::shell::surface;
 
 use super::super::HANGS_NS;
 use super::super::send;
@@ -89,10 +89,6 @@ struct Hold {
 pub struct Keys {
     /// The panel that has it.
     has: Option<WlSurface>,
-    /// Whether it has it from a press alone and stays when the person is
-    /// done with it, as the taskbar does: it has it no longer than the menu
-    /// that the press opened.
-    pressed: bool,
     /// The panel that is to have it once it shows, and until when it may.
     asked: Option<(WlSurface, u64)>,
     /// The panel of the switch between the windows, from when it has the
@@ -106,6 +102,12 @@ impl Keys {
     fn are_due(&self, now_ns: u64) -> bool {
         let is_time = |hold: &Hold| hold.until_ns.is_some_and(|until| until <= now_ns);
         self.hold.as_ref().is_some_and(|hold| hold.over || is_time(hold))
+    }
+
+    /// Whether the panel of `surface` has the keyboard, or is to have it.
+    pub(super) fn are_for(&self, surface: &WlSurface) -> bool {
+        let asked = self.asked.as_ref().map(|(asked, _)| asked);
+        [self.has.as_ref(), asked].contains(&Some(surface))
     }
 
     /// When keys that are held go, if any are.
@@ -284,7 +286,11 @@ impl Shell {
         {
             self.keys_to(surface);
             if self.drives.switch.is_for_panel() {
-                self.desktopd.surfaces.keys.switcher = Some(surface.clone());
+                let surfaces = &mut self.desktopd.surfaces;
+                surfaces.keys.switcher = Some(surface.clone());
+                if let Some(panel) = surfaces.of_mut(surface) {
+                    panel.switches = true;
+                }
             }
         }
     }
@@ -292,7 +298,7 @@ impl Shell {
     /// Gives the keyboard to the panel of `surface`.
     fn keys_to(&mut self, surface: &WlSurface) {
         let keys = &mut self.desktopd.surfaces.keys;
-        (keys.asked, keys.pressed) = (None, false);
+        keys.asked = None;
         self.held_keys_go();
         if self.panel_with_keys() == Some(surface) {
             return;
@@ -312,6 +318,14 @@ impl Shell {
         if self.desktopd.surfaces.keys.has.take_if(|has| has == surface).is_some() {
             let window = self.active().and_then(|window| window.wl_surface().map(Cow::into_owned));
             self.keyboard_with(window);
+        }
+    }
+
+    /// The panel that has the keyboard gives it back to the window the
+    /// person works in, which is to have a key.
+    pub(in crate::shell_protocol) fn panel_gives_back_keys(&mut self) {
+        if let Some(panel) = self.panel_with_keys().cloned() {
+            self.keys_from(&panel);
         }
     }
 
@@ -335,13 +349,8 @@ impl Shell {
 
     /// The popups that had the keyboard, which are of `root`, are gone, and
     /// it goes to that if they had it until then: a panel that does not have
-    /// it is not left with it, nor is one that the person only pressed to
-    /// open them. What they type next is the window's.
+    /// it is not left with it.
     pub fn popups_ended(&mut self, root: WlSurface, had_keys: bool) {
-        if self.panel_with_keys() == Some(&root) && self.desktopd.surfaces.keys.pressed {
-            self.keys_from(&root);
-            return;
-        }
         let focus = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
         if root.alive() && (had_keys || focus.as_ref() == Some(&root)) {
             let to = self.after_popups_of(root);
@@ -371,13 +380,8 @@ impl Shell {
         };
         self.dismiss_but(on);
         let Some(on) = on else { return };
-        let Some(panel) = self.desktopd.surfaces.of(on).filter(|panel| panel.takes_keys()) else {
-            return;
-        };
-        let stays = panel.layer == Layer::Panel && !panel.now.dismiss;
-        if self.panel_with_keys() != Some(on) {
+        if self.desktopd.surfaces.of(on).is_some_and(super::Panel::takes_keys) {
             self.keys_to(on);
-            self.desktopd.surfaces.keys.pressed = stays;
         }
     }
 

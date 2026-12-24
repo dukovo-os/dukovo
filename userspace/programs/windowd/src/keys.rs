@@ -10,74 +10,50 @@
 //! `intl`. A layout of a person's own (_/system/settings/keymaps_) has
 //! no XKB twin, and the programs get `us`.
 //!
-//! Some chords never reach a program. Ctrl+Alt+F1 to F12 shows the
-//! console of that number, as it does at a console (consoled(8)).
-//! Ctrl+Alt+Backspace ends the desktop. Ctrl+Alt+T starts a terminal in
-//! the desktop. Ctrl+Alt+Delete is the secure
-//! key (ADR 0708): the kernel keeps it from every program and puts
-//! consoled in front, so windowd seldom reads it at all. Where it does,
-//! as while no consoled runs, it asks nothing and still reaches no
-//! program: one that never reads the key cannot tell when to draw what
-//! the key brings up. The window manager's own are
-//! Alt+Tab and Alt+Shift+Tab for the list of windows, Alt+F4 to close
-//! a window, Alt+Space for its menu, and the Super key: with an arrow
-//! to snap a window to a side of its screen or a part of one, to
-//! maximize, restore or minimize it; with Shift and the left or the
-//! right arrow to carry it to the next screen; with Ctrl and D, F4 or
-//! an arrow for the screen's desktops; with D alone to clear the desk of
-//! windows, and to bring them back; and with Z alone to show the
-//! layouts to snap into. Super pressed and let go alone shows the list.
-//! Super+L asks for the screen to lock, which only a screen session's
-//! window server acts on.
+//! Which chords are the desktop's, and so reach no program, is the table of
+//! the crate `desktop-keys` (ADR 1213), with the person's changes over it.
+//! [`Table`] has it by the keys of the keyboard, and [`does`] says what
+//! windowd does for each row that is its own: a [`Chord`] is `main`'s to
+//! see to, an [`Ask`] the window manager's, an [`Aid`] one of the aids
+//! for seeing and typing, which work whatever else shows, and a [`Shot`] a
+//! picture of the screen ([`crate::screen_picture`]). The keys named here
+//! are those the table is built with.
 //!
-//! While desktopd takes them ([`crate::shell_protocol::keys`]), some are
-//! its own: Super alone or with S for the Super menu, Super+X for the
-//! menu of its button, Super+1 to 9 for the taskbar's buttons, by the
-//! place of the key and with Shift for a new window, Super+T and Super+B
-//! for the keyboard to go to the taskbar, and Alt+F4 while no window has
-//! the keyboard. Alt+Tab, and Alt with the key above Tab for the windows of
-//! one app, are its own once they are held, with Shift the other way round
-//! ([`crate::drives::switching`]); Super+W shows every window side by side,
-//! with Shift those of one app, and Super+Tab the desktops. Super+Space
-//! held looks through the windows, which windowd does itself. While desktopd
-//! takes no keys, Super alone and Alt+Tab show the list, and the others are
-//! keys like any; while it hangs, so does Super+W, and what else opens a
-//! view does nothing. A window that fills its screen and has the pointer to
-//! itself has all to itself: Super+W, Super+Tab and Super+Space do nothing.
+//! The other rows are desktopd's ([`crate::shell_protocol::keys`]) while it
+//! takes them, and keys like any while it does not. Alt+Tab, and Alt with
+//! the key above Tab for the windows of one app, are desktopd's too once they
+//! are held ([`crate::drives::switching`]). Super+Space held looks through
+//! the windows ([`crate::drives::looking`]), which windowd does itself, and
+//! only beside a desktopd that draws the desktop that is seen. Where there is
+//! none, Super alone and Alt+Tab show the list of windows. While it hangs, so
+//! does Super+W, and what else opens a view does nothing. A window that
+//! fills its screen and has the pointer to itself has all to itself:
+//! Super+W, Super+Tab and Super+Space do nothing.
 //!
-//! The desktop's aids have keys too, which work whatever else shows:
-//! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
-//! turns the magnifier on and enlarges more, Super+Minus less, and
-//! Super+Esc turns it off; Super+Ctrl+M makes it a lens or the whole
-//! screen. With `pointer.locate` on, Ctrl pressed and let go alone
-//! shows where the pointer is ([`crate::locator`]), which no program
-//! is kept from: the key reaches the program as ever. Plus and Minus
-//! are the keys that type them unshifted in the layout *us*, and those
-//! of the number pad. Ctrl+Alt+Plus and
-//! Ctrl+Alt+Minus make everything on a screen larger and smaller, and
-//! Alt+Left Shift+Num Lock gives the number pad to the pointer, or
-//! back. Super+N has the screen reader say the notifications that
-//! show, and Super+Shift+N closes them.
+//! Three things are no rows' to say. Ctrl+Alt+Delete is the secure key (ADR
+//! 0708): the kernel keeps it from every program and puts consoled in
+//! front, so windowd seldom reads it at all. Where it does, as while no
+//! consoled runs, it asks nothing and still reaches no program: one that
+//! never reads the key cannot tell when to draw what the key brings up
+//! ([`secure`]). Alt+F4 closes a window, and is desktopd's while none has
+//! the keyboard. And with `pointer.locate` on, Ctrl pressed and let go alone
+//! shows where the pointer is ([`crate::locator`]), which no program is kept
+//! from: the key reaches the program as ever.
 
 use input::abi::{
-    KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN,
-    KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_GRAVE, KEY_KPDOT,
-    KEY_KPMINUS, KEY_KPPLUS, KEY_L, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
-    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB,
-    KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_W, KEY_X, KEY_Z,
+    KEY_CAPSLOCK, KEY_DELETE, KEY_KPDOT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
+    KEY_NUMLOCK, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK,
 };
 use keymap::{Keymap, Sym};
-use smithay::input::keyboard::{LedState, ModifiersState};
-use window_protocols::shell::Key;
+use smithay::input::keyboard::LedState;
+use window_protocols::shell::{Key, Shot};
 
-use crate::screen_link::Step;
+use crate::screen_link::{Step, VolumeKey};
 use crate::windows::zones::Arrow;
 
-/// The key F21, Linux's code: what most laptops' touchpad key sends,
-/// which Linux's keymaps take as the touchpad's key. Kept here, as
-/// windowd alone has a use for it.
-const KEY_F21: u16 = 191;
+mod table;
+
+pub use table::Table;
 
 /// The XKB layout and variant of the consoles' layout `name`.
 pub fn xkb_names(name: &str) -> (&str, &str) {
@@ -124,35 +100,14 @@ pub enum Chord {
     Terminal,
     /// A brightness key: sessiond is asked for the step (ADR 1135).
     Brightness(Step),
+    /// A volume key: sessiond is asked for the change (ADR 1209).
+    Volume(VolumeKey),
     /// The sleep key: sessiond is asked to put the machine to sleep (ADR
     /// 1183).
     Sleep,
-}
-
-/// What pressing the key of Linux code `code` asks of windowd while the
-/// modifiers are `held`, if it is a chord.
-pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
-    // Whatever is held.
-    if let Some(step) = Step::of_key(code) {
-        return Some(Chord::Brightness(step));
-    }
-    if code == KEY_SLEEP {
-        return Some(Chord::Sleep);
-    }
-    if code == KEY_L && held.logo && !held.ctrl && !held.alt && !held.shift {
-        return Some(Chord::Lock);
-    }
-    if !held.ctrl || !held.alt || held.shift || held.logo {
-        return None;
-    }
-    match code {
-        KEY_F1..=KEY_F10 => Some(Chord::Console(u32::from(code - KEY_F1) + 1)),
-        KEY_F11 => Some(Chord::Console(11)),
-        KEY_F12 => Some(Chord::Console(12)),
-        KEY_BACKSPACE => Some(Chord::End),
-        KEY_T => Some(Chord::Terminal),
-        _ => None,
-    }
+    /// The screen reader is to go on, or off if it is on (Super+Ctrl+S):
+    /// sessiond is asked, as for the same keys at its own screens.
+    Reader,
 }
 
 /// What a key asks of the desktop's aids for seeing and for typing.
@@ -168,6 +123,9 @@ pub enum Aid {
     },
     /// The magnifier is to go off.
     MagnifyOff,
+    /// Puts the screens back as they were before the last change
+    /// (windowd.json(5), SCREENS).
+    ScreensBack,
     /// The magnifier is to be a lens, or the whole screen if it is a
     /// lens.
     Lens,
@@ -179,51 +137,13 @@ pub enum Aid {
     },
     /// Mouse keys are to go on, or off if they are on.
     MouseKeys,
-    /// The notifications that show are to be said by the screen
-    /// reader; or to go, for `close`.
-    Notices {
-        /// Whether they are to go.
-        close: bool,
-    },
+    /// The notifications that windowd shows are to go.
+    CloseNotices,
     /// The touchpads are to be heard no more, or again.
     Touchpads,
     /// The keyboard is to go to the card that asks the person, or back to
     /// the window it came from (ADR 1048).
     Card,
-}
-
-/// What pressing the key of Linux code `code` asks of the desktop's
-/// aids while the modifiers are `held`, if anything.
-pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
-    let super_ctrl = held.logo && held.ctrl && !held.alt && !held.shift;
-    // Plus is typed with Shift in many layouts.
-    let super_only = held.logo && !held.ctrl && !held.alt;
-    // The consoles' keys for their text's size (consoled(8)).
-    let ctrl_alt = held.ctrl && held.alt && !held.logo;
-    match code {
-        KEY_EQUAL | KEY_KPPLUS if ctrl_alt => Some(Aid::Scale { down: false }),
-        KEY_MINUS | KEY_KPMINUS if ctrl_alt && !held.shift => Some(Aid::Scale { down: true }),
-        KEY_C if super_ctrl => Some(Aid::Colors),
-        KEY_M if super_ctrl => Some(Aid::Lens),
-        KEY_EQUAL | KEY_KPPLUS if super_only => Some(Aid::Magnify { out: false }),
-        KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
-        KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
-        KEY_N if super_only => Some(Aid::Notices { close: held.shift }),
-        KEY_A if super_only && !held.shift => Some(Aid::Card),
-        // A laptop's touchpad key, as Linux's keymaps and Windows'
-        // touchpad drivers have it sent.
-        KEY_TOUCHPAD_TOGGLE | KEY_F21 => Some(Aid::Touchpads),
-        KEY_F24 if super_ctrl => Some(Aid::Touchpads),
-        _ => None,
-    }
-}
-
-/// Whether pressing the key of Linux code `code` turns mouse keys on
-/// or off while the modifiers are `held` (ADR 0893): Num Lock with Alt
-/// and the left Shift, the chord other systems have for it.
-/// `left_shift` is whether that key is down.
-pub fn turns_mouse_keys(held: &ModifiersState, code: u16, left_shift: bool) -> bool {
-    code == KEY_NUMLOCK && left_shift && held.alt && held.shift && !held.ctrl && !held.logo
 }
 
 /// Whether pressing the key of Linux code `code` is the secure key
@@ -283,79 +203,90 @@ pub enum Ask {
     Layouts,
 }
 
-/// What pressing the key of Linux code `code` asks of the window
-/// manager while the modifiers are `held`, if anything.
-pub fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
-    let alt_alone = held.alt && !held.ctrl && !held.logo;
-    let super_alone = held.logo && !held.ctrl && !held.alt && !held.shift;
-    let super_shift = held.logo && held.shift && !held.ctrl && !held.alt;
-    let super_ctrl = held.logo && held.ctrl && !held.alt;
-    match code {
-        KEY_TAB if alt_alone && held.shift => Some(Ask::Previous),
-        KEY_TAB if alt_alone => Some(Ask::Next),
-        KEY_F4 if alt_alone && !held.shift => Some(Ask::Close),
-        KEY_SPACE if alt_alone && !held.shift => Some(Ask::Menu),
-        KEY_UP if super_alone => Some(Ask::Arrow(Arrow::Up)),
-        KEY_DOWN if super_alone => Some(Ask::Arrow(Arrow::Down)),
-        KEY_LEFT if super_alone => Some(Ask::Arrow(Arrow::Left)),
-        KEY_RIGHT if super_alone => Some(Ask::Arrow(Arrow::Right)),
-        KEY_D if super_alone => Some(Ask::Clear),
-        KEY_Z if super_alone => Some(Ask::Layouts),
-        KEY_D if super_ctrl && !held.shift => Some(Ask::DeskNew),
-        KEY_F4 if super_ctrl && !held.shift => Some(Ask::DeskClose),
-        KEY_LEFT if super_ctrl => Some(Ask::DeskStep { back: true, along: held.shift }),
-        KEY_RIGHT if super_ctrl => Some(Ask::DeskStep { back: false, along: held.shift }),
-        KEY_LEFT if super_shift => Some(Ask::ToScreen { back: true }),
-        KEY_RIGHT if super_shift => Some(Ask::ToScreen { back: false }),
-        _ => None,
-    }
+/// What a row of the table is to windowd.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// `main` sees to it. A console's number is the key's in its row.
+    Chord(Chord),
+    /// The window manager does.
+    Ask(Ask),
+    /// The desktop's aids do.
+    Aid(Aid),
+    /// desktopd is sent this key.
+    Desktop(Key),
+    /// A switch between the windows of the app worked in, which is desktopd's
+    /// ([`Key::SwitchApp`]).
+    SwitchApp {
+        /// Whether to the one used longest ago.
+        back: bool,
+    },
+    /// The windows are looked through while it is held.
+    Look,
+    /// A picture is taken of this.
+    Picture(Shot),
+    /// Super alone: the Super menu, or the list of windows.
+    Super,
+    /// The secure key ([`secure`]).
+    Secure,
 }
 
-/// What pressing the key of Linux code `code` is to desktopd while the
-/// modifiers are `held`, if it is one of its keys, with the number of the
-/// button of the taskbar, or for a switch between the windows how many it
-/// goes on, or 0 for a key that is for none. `rests` is whether no window has
-/// the keyboard. The digits and the key above Tab are the row's keys by their
-/// place, whatever the layout types with them, and never the number pad's.
-pub fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, i32)> {
-    if held.ctrl || held.logo == held.alt {
-        return None;
-    }
-    let on = if held.shift { -1 } else { 1 };
-    if held.alt {
-        return match code {
-            KEY_TAB => Some((Key::Switch, on)),
-            KEY_GRAVE => Some((Key::SwitchApp, on)),
-            KEY_F4 if !held.shift && rests => Some((Key::Leave, 0)),
-            _ => None,
-        };
-    }
-    match code {
-        KEY_1..=KEY_9 => {
-            let key = if held.shift { Key::NewWindow } else { Key::App };
-            Some((key, i32::from(code - KEY_1) + 1))
-        }
-        KEY_W if held.shift => Some((Key::SpreadApp, 0)),
-        _ if held.shift => None,
-        KEY_W => Some((Key::Spread, 0)),
-        KEY_TAB => Some((Key::Overview, 0)),
-        KEY_S => Some((Key::Menu, 0)),
-        KEY_X => Some((Key::OrbMenu, 0)),
-        KEY_T => Some((Key::Taskbar, 0)),
-        KEY_B => Some((Key::Area, 0)),
-        _ => None,
-    }
-}
-
-/// Whether pressing the key of Linux code `code` while the modifiers are
-/// `held` begins a look through the windows: Super and Space.
-pub fn looks(held: &ModifiersState, code: u16) -> bool {
-    is_space(code) && held.logo && !held.ctrl && !held.alt && !held.shift
-}
-
-/// Whether the key of Linux code `code` is Space.
-pub fn is_space(code: u16) -> bool {
-    code == KEY_SPACE
+/// What windowd does for the row `id` of the desktop's table, if the row is
+/// one that windowd acts on itself.
+fn does(id: &str) -> Option<Does> {
+    Some(match id {
+        "switch" => Does::Ask(Ask::Next),
+        "switch_back" => Does::Ask(Ask::Previous),
+        "switch_app" => Does::SwitchApp { back: false },
+        "switch_app_back" => Does::SwitchApp { back: true },
+        "look_through" => Does::Look,
+        "close" => Does::Ask(Ask::Close),
+        "window_menu" => Does::Ask(Ask::Menu),
+        "layouts" => Does::Ask(Ask::Layouts),
+        "snap_left" => Does::Ask(Ask::Arrow(Arrow::Left)),
+        "snap_right" => Does::Ask(Ask::Arrow(Arrow::Right)),
+        "snap_up" => Does::Ask(Ask::Arrow(Arrow::Up)),
+        "snap_down" => Does::Ask(Ask::Arrow(Arrow::Down)),
+        "screen_before" => Does::Ask(Ask::ToScreen { back: true }),
+        "screen_after" => Does::Ask(Ask::ToScreen { back: false }),
+        "clear" => Does::Ask(Ask::Clear),
+        "desktop_new" => Does::Ask(Ask::DeskNew),
+        "desktop_close" => Does::Ask(Ask::DeskClose),
+        "desktop_before" => Does::Ask(Ask::DeskStep { back: true, along: false }),
+        "desktop_after" => Does::Ask(Ask::DeskStep { back: false, along: false }),
+        "carry_before" => Does::Ask(Ask::DeskStep { back: true, along: true }),
+        "carry_after" => Does::Ask(Ask::DeskStep { back: false, along: true }),
+        "super_menu" => Does::Super,
+        "notices_close" => Does::Aid(Aid::CloseNotices),
+        "card" => Does::Aid(Aid::Card),
+        "terminal" => Does::Chord(Chord::Terminal),
+        "lock" => Does::Chord(Chord::Lock),
+        "sleep" => Does::Chord(Chord::Sleep),
+        "end" => Does::Chord(Chord::End),
+        "secure" => Does::Secure,
+        "console" => Does::Chord(Chord::Console(1)),
+        "picture_part" => Does::Picture(Shot::Part),
+        "picture_window" => Does::Picture(Shot::Window),
+        "picture_screen" => Does::Picture(Shot::Screen),
+        "magnify" => Does::Aid(Aid::Magnify { out: false }),
+        "magnify_less" => Does::Aid(Aid::Magnify { out: true }),
+        "magnify_off" => Does::Aid(Aid::MagnifyOff),
+        "screens_back" => Does::Aid(Aid::ScreensBack),
+        "lens" => Does::Aid(Aid::Lens),
+        "colors" => Does::Aid(Aid::Colors),
+        "larger" => Does::Aid(Aid::Scale { down: false }),
+        "smaller" => Does::Aid(Aid::Scale { down: true }),
+        "mouse_keys" => Does::Aid(Aid::MouseKeys),
+        "touchpad" => Does::Aid(Aid::Touchpads),
+        "reader" => Does::Chord(Chord::Reader),
+        "brighter" => Does::Chord(Chord::Brightness(Step::Up)),
+        "darker" => Does::Chord(Chord::Brightness(Step::Down)),
+        "brightness_next" => Does::Chord(Chord::Brightness(Step::Cycle)),
+        "darkest" => Does::Chord(Chord::Brightness(Step::Least)),
+        "louder" => Does::Chord(Chord::Volume(VolumeKey::Up)),
+        "quieter" => Does::Chord(Chord::Volume(VolumeKey::Down)),
+        "mute" => Does::Chord(Chord::Volume(VolumeKey::Mute)),
+        _ => return None,
+    })
 }
 
 /// Whether the key of Linux code `code` is one that changes what other
@@ -399,7 +330,45 @@ pub fn light_bits(lights: LedState) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use input::abi::{
+        KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_D, KEY_DOWN, KEY_EQUAL, KEY_ESC,
+        KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_GRAVE, KEY_KPMINUS, KEY_KPPLUS,
+        KEY_L, KEY_LEFT, KEY_M, KEY_MINUS, KEY_N, KEY_R, KEY_RIGHT, KEY_S, KEY_SLEEP, KEY_SPACE,
+        KEY_SYSRQ, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_W, KEY_X, KEY_Z,
+    };
+    use smithay::input::keyboard::ModifiersState;
+
+    use super::table::KEY_F21;
     use super::*;
+
+    /// The keys as built, in the layout *us*.
+    static BUILT: LazyLock<Table> = LazyLock::new(|| Table::built(&typing("us")));
+
+    fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
+        BUILT.chord(held, code)
+    }
+
+    fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
+        BUILT.aid(held, code)
+    }
+
+    fn turns_mouse_keys(held: &ModifiersState, code: u16, left_shift: bool) -> bool {
+        BUILT.turns_mouse_keys(held, code, left_shift)
+    }
+
+    fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
+        BUILT.ask(held, code)
+    }
+
+    fn looks(held: &ModifiersState, code: u16) -> bool {
+        BUILT.looks(held, code)
+    }
+
+    fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, i32)> {
+        BUILT.desktop(held, code, rests)
+    }
 
     #[test]
     fn the_secure_key_is_delete_with_a_ctrl_and_an_alt_whatever_else_is_held() {
@@ -471,7 +440,12 @@ mod tests {
         assert_eq!(chord(&held(true, true, true), input::abi::KEY_BRIGHTNESSUP), up);
         let least = Some(Chord::Brightness(Step::Least));
         assert_eq!(chord(&held(false, false, false), input::abi::KEY_BRIGHTNESS_ZERO), least);
-        // So does the sleep key.
+        // So do the volume keys and the sleep key.
+        let louder = Some(Chord::Volume(VolumeKey::Up));
+        assert_eq!(chord(&held(false, false, false), input::abi::KEY_VOLUMEUP), louder);
+        assert_eq!(chord(&held(true, true, true), input::abi::KEY_VOLUMEUP), louder);
+        let mute = Some(Chord::Volume(VolumeKey::Mute));
+        assert_eq!(chord(&held(false, false, false), input::abi::KEY_MUTE), mute);
         assert_eq!(chord(&held(false, false, false), KEY_SLEEP), Some(Chord::Sleep));
         assert_eq!(chord(&held(true, true, true), KEY_SLEEP), Some(Chord::Sleep));
     }
@@ -491,6 +465,13 @@ mod tests {
         assert_eq!(chord(&held(false, false, true), KEY_L), None);
         let without_super = ModifiersState::default();
         assert_eq!(chord(&without_super, KEY_L), None);
+    }
+
+    #[test]
+    fn the_screen_reader_has_the_keys_it_has_at_the_sign_in() {
+        let held = |ctrl| ModifiersState { logo: true, ctrl, ..ModifiersState::default() };
+        assert_eq!(chord(&held(true), KEY_S), Some(Chord::Reader));
+        assert_ne!(chord(&held(false), KEY_S), Some(Chord::Reader));
     }
 
     #[test]
@@ -547,16 +528,16 @@ mod tests {
     }
 
     #[test]
-    fn super_and_n_is_the_notifications_and_with_shift_closes_them() {
+    fn super_shift_and_n_closes_the_notifications_and_without_shift_is_the_desktop_s() {
         let held = |logo, shift| ModifiersState { logo, shift, ..Default::default() };
         assert_eq!(aid(&held(true, false), KEY_A), Some(Aid::Card));
         assert_eq!(aid(&held(true, true), KEY_A), None);
         assert_eq!(aid(&held(false, false), KEY_A), None);
-        assert_eq!(aid(&held(true, false), KEY_N), Some(Aid::Notices { close: false }));
-        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::Notices { close: true }));
+        assert_eq!(aid(&held(true, false), KEY_N), None);
+        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::CloseNotices));
         assert_eq!(aid(&held(false, false), KEY_N), None);
         assert_eq!(aid(&held(false, true), KEY_N), None);
-        let more = ModifiersState { ctrl: true, ..held(true, false) };
+        let more = ModifiersState { ctrl: true, ..held(true, true) };
         assert_eq!(aid(&more, KEY_N), None);
     }
 
@@ -638,6 +619,8 @@ mod tests {
         assert_eq!(plain(KEY_X), Some((Key::OrbMenu, 0)));
         assert_eq!(plain(KEY_T), Some((Key::Taskbar, 0)));
         assert_eq!(plain(KEY_B), Some((Key::Area, 0)));
+        assert_eq!(plain(KEY_N), Some((Key::Center, 0)));
+        assert_eq!(plain(KEY_R), Some((Key::Run, 0)));
         assert_eq!(plain(KEY_1), Some((Key::App, 1)));
         assert_eq!(plain(KEY_9), Some((Key::App, 9)));
         assert_eq!(desktop(&held(true), KEY_1 + 2, false), Some((Key::NewWindow, 3)));
@@ -647,7 +630,7 @@ mod tests {
         for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4, KEY_GRAVE, KEY_SPACE] {
             assert_eq!(plain(code), None, "{code}");
         }
-        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_TAB, KEY_GRAVE] {
+        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_N, KEY_R, KEY_TAB, KEY_GRAVE] {
             assert_eq!(desktop(&held(true), code, false), None, "{code}");
         }
         for more in [
@@ -685,6 +668,19 @@ mod tests {
         let held = |shift| ModifiersState { logo: true, shift, ..Default::default() };
         assert!(looks(&held(false), KEY_SPACE) && !looks(&held(true), KEY_SPACE));
         assert!(!looks(&held(false), KEY_S) && !looks(&ModifiersState::default(), KEY_SPACE));
+    }
+
+    #[test]
+    fn print_takes_a_picture_of_a_part_of_the_window_or_of_the_screen() {
+        let held = |alt, logo| ModifiersState { alt, logo, ..Default::default() };
+        let picture = |held: ModifiersState| BUILT.picture(&held, KEY_SYSRQ);
+        assert_eq!(picture(held(false, false)), Some(Shot::Part));
+        assert_eq!(picture(held(true, false)), Some(Shot::Window));
+        assert_eq!(picture(held(false, true)), Some(Shot::Screen));
+        assert_eq!(picture(held(true, true)), None);
+        assert_eq!(picture(ModifiersState { ctrl: true, ..Default::default() }), None);
+        assert_eq!(picture(ModifiersState { shift: true, ..Default::default() }), None);
+        assert_eq!(BUILT.picture(&held(false, false), KEY_S), None);
     }
 
     #[test]

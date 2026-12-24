@@ -12,7 +12,7 @@ use dukui::{Attributes, Commands};
 
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
 use super::views::{hidden, icon, instead, spoken, title};
-use super::{over, points};
+use super::{lay, over, points};
 use crate::desk::{Desk, DeskCommand, SwitcherInput, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::switcher::{Arrangement, INSET, Key, PICTURE, Switcher, TITLE, UNDER_TITLE};
@@ -98,19 +98,21 @@ pub(super) fn on(
 }
 
 /// Where the panel's box lies on its screen, in points: its corner and its
-/// size.
+/// size. It is in the middle, but for a taskbar at a side, beside which it
+/// has the middle of the rest.
 fn boxed(switcher: &Switcher, desk: &Desk) -> ((i32, i32), (u32, u32)) {
     let size = switcher.arrangement().size;
     let size = (points(size.width), points(size.height));
-    let screen = desk.screen(switcher.screen());
-    let whole = screen.map_or((0, 0), |screen| (screen.size.width, screen.size.height));
+    let free = lay::work_area(desk, switcher.screen());
+    let high = desk.screen(switcher.screen()).map_or(0, |screen| screen.size.height);
     let middle = |all: u32, part: u32| (all.saturating_sub(part) / 2) as i32;
-    ((middle(whole.0, size.0), middle(whole.1, size.1)), size)
+    ((free.left + middle(free.size().0, size.0), middle(high, size.1)), size)
 }
 
 /// In the middle of the screen, the taskbar's rows with it.
 fn place(switcher: &Switcher, desk: &Desk) -> PanelPlace {
     let ((_, top), size) = boxed(switcher, desk);
+    let top = (top - lay::work_area(desk, switcher.screen()).top).max(0);
     PanelPlace { size, edges: edge::TOP, margin: [top, 0, 0, 0], reserve: 0 }
 }
 
@@ -149,25 +151,49 @@ fn close_button(entry: &Entry) -> Element<SwitcherCommand> {
         .height(Length::Fixed(CLOSE.height))
 }
 
+/// The name of the desktop that the window of `entry` is on, where that is
+/// not the one that shows.
+fn elsewhere(desk: &Desk, entry: &Entry) -> Option<Text> {
+    let place = usize::try_from(entry.elsewhere?).ok()?;
+    Some(desk.desktop_name(entry.screen, place))
+}
+
+/// What the screen reader says of `entry`: as [`spoken`], with its desktop.
+fn said_of(desk: &Desk, entry: &Entry) -> Text {
+    match elsewhere(desk, entry) {
+        Some(on) => t!("window-on-desktop", window = spoken(entry), desktop = on),
+        None => spoken(entry),
+    }
+}
+
+/// How high the line with a desktop's name in a picture is.
+const CAPTION: f64 = 18.0;
+
 /// The icon and title over a card's picture, with its close button while it
 /// is chosen.
 fn card(desk: &Desk, entry: &Entry, size: Size) -> Element<SwitcherCommand> {
     let inner = size.width - 2.0 * INSET;
     let title_left = INSET + SMALL_ICON + 6.0;
     let title_width = inner - SMALL_ICON - 12.0 - CLOSE.width;
-    let parts = vec![
-        (rect(INSET, INSET, SMALL_ICON, TITLE), Lie::Middle, icon(desk, entry, SMALL_ICON)),
+    let mut parts = vec![
+        (rect(INSET, INSET, SMALL_ICON, TITLE), Lie::Middle, icon(desk, entry, SMALL_ICON).key(0)),
         (
             rect(title_left, INSET, title_width, TITLE),
             Lie::Start,
-            words(title(entry)).into_element(),
+            words(title(entry)).into_element().key(1),
         ),
         (
             rect(INSET, INSET + TITLE + UNDER_TITLE, inner, PICTURE),
             Lie::Fill,
-            picture(desk, entry, Size::new(inner, PICTURE)),
+            picture(desk, entry, Size::new(inner, PICTURE)).key(2),
         ),
     ];
+    if let Some(name) = elsewhere(desk, entry) {
+        let under = INSET + TITLE + UNDER_TITLE + PICTURE - CAPTION - 3.0;
+        let name = words(name).style(TextStyle::caption()).centered().into_element();
+        let line = backed(Backing::Pill, col![name].align(Align::Center).width(Length::Fill));
+        parts.push((rect(INSET + 3.0, under, inner - 6.0, CAPTION), Lie::Fill, line.key(3)));
+    }
     at(size, true, parts)
 }
 
@@ -184,13 +210,14 @@ fn close_place(whole: Rect, cards: bool) -> Rect {
 fn line(desk: &Desk, entry: &Entry, size: Size) -> Element<SwitcherCommand> {
     let title_left = 8.0 + SMALL_ICON + 8.0;
     let title_width = size.width - title_left - CLOSE.width - 12.0;
+    // A line has no picture for the desktop's name to stand in.
+    let shown = match elsewhere(desk, entry) {
+        Some(on) => t!("window-on-desktop", window = title(entry), desktop = on),
+        None => title(entry),
+    };
     let parts = vec![
         (rect(8.0, 0.0, SMALL_ICON, size.height), Lie::Middle, icon(desk, entry, SMALL_ICON)),
-        (
-            rect(title_left, 0.0, title_width, size.height),
-            Lie::Start,
-            words(title(entry)).into_element(),
-        ),
+        (rect(title_left, 0.0, title_width, size.height), Lie::Start, words(shown).into_element()),
     ];
     at(size, true, parts)
 }
@@ -216,7 +243,7 @@ impl SwitcherPanel {
             let shown = Spot {
                 window: entry.id,
                 face,
-                name: spoken(entry),
+                name: said_of(&desk, entry),
                 chosen,
                 position: Some((place + 1, entries.len())),
                 acts: Acts {
@@ -272,7 +299,8 @@ impl SwitcherPanel {
         let Some(entry) = self.shown.chosen() else { return };
         if self.said != Some(entry.id) {
             self.said = Some(entry.id);
-            cx.announce(spoken(entry));
+            let said = said_of(&self.desk.get(), entry);
+            cx.announce(said);
         }
     }
 

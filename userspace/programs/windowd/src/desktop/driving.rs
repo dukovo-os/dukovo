@@ -23,8 +23,9 @@ use window_protocols::shell::{Key, Phase as Pressed, SceneKind};
 
 use super::{Desktop, Kept};
 use crate::constraints::{Held, Kind};
+use crate::drives::HeldBy;
 use crate::drives::swiping::{self, Found};
-use crate::drives::switching::{self, By};
+use crate::drives::switching;
 use crate::keys::{self, Ask};
 use crate::link::Link;
 use crate::shell_protocol::HANGS_NS;
@@ -45,26 +46,18 @@ where
     }
 
     /// Whether nobody sees the desktop: nothing opens on it.
-    fn is_unseen(&self) -> bool {
+    pub(super) fn is_unseen(&self) -> bool {
         self.locked || !self.screens.front()
     }
 
     /// `key` is pressed at `now_ns` for a switch between the windows, which
     /// `by` holds, `steps` on from the present one.
-    pub(super) fn switch_begins(&mut self, (key, by): (Key, By), steps: i32, now_ns: u64) {
+    fn switch_begins(&mut self, (key, by): (Key, Option<HeldBy>), steps: i32, now_ns: u64) {
         self.finish_switch();
         let listed = self.shell.switched(key == Key::SwitchApp);
         let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
         self.shell.drives.switch.reads_from_the_right(mirrored);
         self.shell.drives.switch.begin((key, by), listed, steps, now_ns);
-    }
-
-    /// The Alt key was let go at `now_ns`.
-    pub(super) fn switch_let_go(&mut self, now_ns: u64) {
-        if self.shell.drives.switch.is_held_by(By::Alt) {
-            let done = self.shell.drives.switch.let_go();
-            self.do_switch(done, now_ns);
-        }
     }
 
     /// How things are for the keys that are desktopd's, if it has any, which
@@ -77,13 +70,27 @@ where
         })
     }
 
-    /// The key `key`, which is desktopd's, is pressed at `now_ns` for the
-    /// screen `output` if desktopd takes keys: a switch between the windows
-    /// is held from here, and the others are sent.
-    pub(super) fn desktop_key(&mut self, key: (Key, i32), output: Option<ObjectId>, now_ns: u64) {
+    /// The key `key`, which is desktopd's, is pressed at `now_ns` with the
+    /// modifiers `held`, for the screen `output` if desktopd takes keys: a
+    /// switch between the windows is held from here, and the others are sent.
+    pub(super) fn desktop_key(
+        &mut self,
+        key: (Key, i32),
+        held: &ModifiersState,
+        output: Option<ObjectId>,
+        now_ns: u64,
+    ) {
         match key {
             (key @ (Key::Switch | Key::SwitchApp), steps) => {
-                self.switch_begins((key, By::Alt), steps, now_ns);
+                let by = HeldBy::keys(held);
+                self.switch_begins((key, by), steps, now_ns);
+                if by.is_none() {
+                    // Nothing is let go of that would end it. windowd's list
+                    // stays until a window is chosen, as desktopd's panel,
+                    // which has no key for that, could not.
+                    let done = self.shell.drives.switch.list();
+                    self.do_switch(done, now_ns);
+                }
             }
             (key, number) => {
                 self.shell.drives.swipe.asked_otherwise();
@@ -101,13 +108,13 @@ where
         (code, pressed): (u16, bool),
         now_ns: u64,
     ) {
-        if !held.alt {
-            self.manager.alt_let_go(&mut self.shell);
-            self.switch_let_go(now_ns);
+        self.manager.keys_let_go(&mut self.shell, &held);
+        let by = self.shell.drives.switch.held_by();
+        if by.is_some_and(|by| !by.holds(&held)) {
+            let done = self.shell.drives.switch.let_go();
+            self.do_switch(done, now_ns);
         }
-        // Any other key that goes down is for something else, as for a view of
-        // the windows themselves.
-        if !held.logo || pressed != keys::is_space(code) {
+        if !self.shell.drives.look.stays(&held, code, pressed) {
             self.end_look();
         }
     }
@@ -128,11 +135,11 @@ where
                 }
                 switching::Do::Cancel(key) => self.cancel_switch(key),
                 switching::Do::Show(window) => self.show_chosen(&window),
-                switching::Do::List(windows, at) => {
+                switching::Do::List(windows, at, by) => {
                     let pointer = self.shell.pointer_at();
                     self.shell.end_popups(None);
                     self.manager.put_away_offer(&mut self.shell);
-                    self.manager.list_of(&mut self.shell, pointer, (windows, at), true);
+                    self.manager.list_of(&mut self.shell, pointer, (windows, at), by);
                 }
             }
         }
@@ -231,10 +238,12 @@ where
         self.end_look();
     }
 
-    /// Every key and button but those that are down `since` counts as let go
-    /// at `now_ns`, and so do the fingers.
-    pub(super) fn drives_let_go(&mut self, alt_since: bool, now_ns: u64) {
-        if !alt_since || self.shell.drives.switch.is_held_by(By::Fingers) {
+    /// Every key and button but those that went down since counts as let go
+    /// at `now_ns`, which leaves the modifiers `held` held, and so do the
+    /// fingers.
+    pub(super) fn drives_let_go(&mut self, held: &ModifiersState, now_ns: u64) {
+        let by = self.shell.drives.switch.held_by();
+        if by.is_none_or(|by| by == HeldBy::Fingers || !by.holds(held)) {
             self.end_switch();
         }
         let done = self.shell.drives.swipe.forget(now_ns);
@@ -417,7 +426,7 @@ where
                 swiping::Do::LetGoOfDesks(screen, on) => self.shell.let_go_of_desks(&screen, on),
                 swiping::Do::StepDesk { back } => {
                     let at = self.shell.pointer_at();
-                    self.ask(Ask::DeskStep { back, along: false }, at);
+                    self.ask(Ask::DeskStep { back, along: false }, at, None);
                 }
             }
         }
@@ -468,15 +477,17 @@ where
     ) {
         let on = if toward == Toward::Right { 1 } else { -1 };
         let begin = |desktop: &mut Desktop<L>| {
-            desktop.switch_begins((Key::Switch, By::Fingers), on, now_ns);
+            desktop.switch_begins((Key::Switch, Some(HeldBy::Fingers)), on, now_ns);
             desktop.shell.drives.swipe.chose();
         };
+        let held =
+            |desktop: &Desktop<L>| desktop.shell.drives.switch.held_by() == Some(HeldBy::Fingers);
         let done = match phase {
             Phase::Armed => {
                 begin(self);
                 self.shell.drives.switch.ask(now_ns)
             }
-            Phase::Step { back } if self.shell.drives.switch.is_held_by(By::Fingers) => {
+            Phase::Step { back } if held(self) => {
                 self.shell.drives.switch.step(if back { -on } else { on }, now_ns)
             }
             Phase::Step { .. } => Vec::new(),
@@ -485,14 +496,10 @@ where
                 if !began {
                     begin(self);
                 }
-                if self.shell.drives.switch.is_held_by(By::Fingers) {
-                    self.shell.drives.switch.let_go()
-                } else {
-                    Vec::new()
-                }
+                if held(self) { self.shell.drives.switch.let_go() } else { Vec::new() }
             }
             Phase::Canceled => {
-                if self.shell.drives.switch.is_held_by(By::Fingers) {
+                if held(self) {
                     self.end_switch();
                 }
                 Vec::new()
@@ -527,16 +534,28 @@ pub(super) struct DesktopKeys {
 
 impl DesktopKeys {
     /// What becomes of the key of `code`, pressed with `held` down, if it is
-    /// one of them.
-    pub(super) fn kept(self, held: &ModifiersState, code: u16) -> Option<Kept> {
-        let DesktopKeys { does, rests, has_all } = self;
-        match keys::desktop(held, code, rests) {
-            Some((key, _)) if has_all && is_view(key) => Some(Kept::Nobody),
-            Some((key, number)) if does => Some(Kept::Desktop(key, number)),
-            Some((Key::Spread, _)) => Some(Kept::Ask(Ask::List)),
-            Some((key, _)) if is_view(key) => Some(Kept::Nobody),
-            None if keys::looks(held, code) && (has_all || !does) => Some(Kept::Nobody),
-            None if keys::looks(held, code) => Some(Kept::Look),
+    /// one of them in `table`.
+    pub(super) fn kept(
+        self,
+        table: &keys::Table,
+        held: &ModifiersState,
+        code: u16,
+    ) -> Option<Kept> {
+        match table.desktop(held, code, self.rests) {
+            Some(key) => self.becomes(key),
+            None if table.looks(held, code) && (self.has_all || !self.does) => Some(Kept::Nobody),
+            None if table.looks(held, code) => Some(Kept::Look),
+            None => None,
+        }
+    }
+
+    /// What becomes of `key`, which is one of them, with its number.
+    pub(super) fn becomes(self, (key, number): (Key, i32)) -> Option<Kept> {
+        match key {
+            key if self.has_all && is_view(key) => Some(Kept::Nobody),
+            key if self.does => Some(Kept::Desktop(key, number)),
+            Key::Spread => Some(Kept::Ask(Ask::List)),
+            key if is_view(key) => Some(Kept::Nobody),
             _ => None,
         }
     }

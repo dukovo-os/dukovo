@@ -137,7 +137,7 @@ pub(super) fn on(
     Window::new(panel).panel(over(screen, "spread", place()))
 }
 
-/// All of the screen but the taskbar's rows.
+/// All of the screen but the taskbar.
 pub(super) fn place() -> PanelPlace {
     PanelPlace {
         size: (0, 0),
@@ -215,8 +215,10 @@ impl SpreadPanel {
             let strength = if matches { 1.0 } else { FADED };
             let inside = faded(on_plate(&desk, entry, window.size), board.arrived(), strength);
             spots.push((window, Lie::Fill, spot(shown, inside).key(entry.id)));
-            let (place, lie, element) = label(&desk, entry, window);
-            above.push((place, lie, faded(element, board.arrived(), strength)));
+            if desk.settings().spread.titles {
+                let (place, lie, element) = label(&desk, entry, window);
+                above.push((place, lie, faded(element, board.arrived(), strength)));
+            }
             if is_chosen && matches {
                 let around = window.inset(-GLOW);
                 let ring = backed(Backing::Ember, spacer().width(Length::Fill));
@@ -300,12 +302,11 @@ impl SpreadPanel {
         let Some(id) = self.shown.chosen().map(|entry| entry.id) else { return };
         let found = self.shown.boards().iter().find_map(|board| {
             let (_, window) = board.windows().find(|(entry, _)| entry.id == id)?;
-            Some((board.screen, window.center()))
+            Some((board.screen, board.on_screen(window, self.shown.text()).center()))
         });
         let Some((screen, middle)) = found else { return };
-        let text = system::accessibility().text_size();
-        let points = |lengths: f64| (lengths * text).round() as i32;
-        let menu = ViewCommand::Menu(id, screen, (points(middle.x), points(middle.y)));
+        let at = (middle.x.round() as i32, middle.y.round() as i32);
+        let menu = ViewCommand::Menu(id, screen, at);
         cx.send(&self.desk, DeskCommand::View(menu));
     }
 
@@ -363,9 +364,9 @@ impl SpreadPanel {
         // The places are not mirrored, but the point in one is.
         let x =
             if right_to_left { window.width() - f64::from(point.0) } else { f64::from(point.0) };
-        let text = system::accessibility().text_size();
-        let points = |lengths: f64| (lengths * text).round() as i32;
-        Some((points(window.left() + x), points(window.top() + f64::from(point.1))))
+        let at = Point::new(window.left() + x, window.top() + f64::from(point.1));
+        let on = board.on_screen(Rect::new(at, Size::new(0.0, 0.0)), self.shown.text());
+        Some((on.left().round() as i32, on.top().round() as i32))
     }
 }
 

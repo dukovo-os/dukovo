@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A switch between the windows while it is held: by Alt after Tab or the key
-//! above it, or by three fingers that went sideways.
+//! above it, or by three fingers that went sideways. A person who gave it
+//! another key holds it by the modifiers of that.
 //!
 //! The first press chooses a window at once and shows nothing. A switch that
 //! is let go of within [`SHOWS_AFTER_NS`] is windowd's to do, which knows the
@@ -26,25 +27,22 @@
 //!
 //! What the pointer chooses in the panel and what Up and Down come to in its
 //! rows are the panel's alone, and not counted.
+//!
+//! The panel knows the keys as they are built, with Alt held or nothing. A
+//! step by a key that the person chose is made here, as one of the fingers is,
+//! and desktopd is told where the choice is. So is each step of a switch that
+//! Ctrl or Super holds, with which the panel hears no key.
 
 use input::abi::{KEY_END, KEY_ESC, KEY_GRAVE, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_TAB};
 use window_protocols::shell::Key;
 
+use super::HeldBy;
 use crate::shell_protocol::HANGS_NS;
 
 /// How long a switch is held before its panel is asked for, in nanoseconds:
 /// longer than Alt+Tab takes a hand that knows where it goes, and short
 /// enough that one who looks for a window does not wait.
 pub const SHOWS_AFTER_NS: u64 = 150_000_000;
-
-/// What holds a switch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum By {
-    /// The Alt key.
-    Alt,
-    /// Three fingers on a touchpad.
-    Fingers,
-}
 
 /// What is to be done for a switch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,9 +57,9 @@ pub enum Do<W> {
     Cancel(Key),
     /// windowd shows this window itself.
     Show(W),
-    /// windowd's own list of these windows shows until the switch is let go,
-    /// with the one at this place chosen.
-    List(Vec<W>, usize),
+    /// windowd's own list of these windows shows until this lets go, with the
+    /// one at this place chosen. With nothing that holds it, it stays.
+    List(Vec<W>, usize, Option<HeldBy>),
 }
 
 /// How far a switch is.
@@ -81,7 +79,8 @@ enum Stage {
 #[derive(Debug)]
 struct Held<W> {
     key: Key,
-    by: By,
+    /// What holds it: nothing for a key that is pressed alone.
+    by: Option<HeldBy>,
     /// The windows to choose from, in the order of the panel: at least one,
     /// and no more than there are windows.
     windows: Vec<W>,
@@ -114,6 +113,12 @@ impl<W> Held<W> {
         if self.present.is_none() && self.steps == 0 {
             self.steps = by.signum();
         }
+    }
+
+    /// Whether the panel hears the keys: it has no use for one with Ctrl or
+    /// Super held.
+    fn is_heard(&self) -> bool {
+        !matches!(self.by, Some(HeldBy::Keys { ctrl, logo, .. }) if ctrl || logo)
     }
 
     /// The window at `at` is chosen.
@@ -152,7 +157,7 @@ impl<W: Clone + PartialEq> Switch<W> {
     /// among `windows`. With no window there is nothing to hold.
     pub fn begin(
         &mut self,
-        (key, by): (Key, By),
+        (key, by): (Key, Option<HeldBy>),
         (windows, present): (Vec<W>, Option<usize>),
         steps: i32,
         now_ns: u64,
@@ -163,9 +168,9 @@ impl<W: Clone + PartialEq> Switch<W> {
         self.held = Some(held).filter(|held| !held.windows.is_empty());
     }
 
-    /// Whether `by` holds a switch.
-    pub fn is_held_by(&self, by: By) -> bool {
-        self.held.as_ref().is_some_and(|held| held.by == by)
+    /// What holds the switch, if one is held.
+    pub fn held_by(&self) -> Option<HeldBy> {
+        self.held.as_ref().and_then(|held| held.by)
     }
 
     /// Whether a switch is held.
@@ -208,32 +213,48 @@ impl<W: Clone + PartialEq> Switch<W> {
         vec![Do::Hold(held.key, held.steps)]
     }
 
-    /// The fingers have the choice `by` windows further on. desktopd hears of
-    /// it once its panel is there: it opens one for each time it is asked
-    /// before.
+    /// The fingers have the choice `by` windows further on, or a key that the
+    /// person chose has.
     pub fn step(&mut self, by: i32, now_ns: u64) -> Vec<Do<W>> {
         let Some(held) = &mut self.held else { return Vec::new() };
         held.step(by);
+        self.tell(now_ns)
+    }
+
+    /// desktopd is told of the choice, once its panel is there: it opens one
+    /// for each time it is asked before.
+    fn tell(&mut self, now_ns: u64) -> Vec<Do<W>> {
+        let Some(held) = &mut self.held else { return Vec::new() };
         match held.stage {
             Stage::Waits(_) => self.ask(now_ns),
-            Stage::Asked(_) => Vec::new(),
-            Stage::Shows => {
+            Stage::Shows if held.said != held.steps => {
                 held.said = held.steps;
                 vec![Do::Hold(held.key, held.steps)]
             }
+            Stage::Asked(_) | Stage::Shows => Vec::new(),
         }
     }
 
     /// The key of Linux code `code`, which is no modifier, went down at
-    /// `now_ns`, with Shift held or not, while the keys are the switch's.
-    /// Returns whether it is the panel's, and what is to be done before the
-    /// panel has it.
-    pub fn key(&mut self, code: u16, shift: bool, now_ns: u64) -> (bool, Vec<Do<W>>) {
+    /// `now_ns`, with Shift held or not, while the keys are the switch's. As
+    /// one that switches between the windows it goes `on` as many. Returns
+    /// whether it is the panel's, and what is to be done before the panel has
+    /// it.
+    pub fn key(
+        &mut self,
+        (code, shift): (u16, bool),
+        on: Option<i32>,
+        now_ns: u64,
+    ) -> (bool, Vec<Do<W>>) {
         let Some(held) = &mut self.held else { return (false, Vec::new()) };
-        let waits = matches!(held.stage, Stage::Waits(_));
+        let (waits, heard) = (matches!(held.stage, Stage::Waits(_)), held.is_heard());
+        let tab = matches!(code, KEY_TAB | KEY_GRAVE);
+        if let Some(on) = on.filter(|_| !(heard && tab)) {
+            return (false, self.step(on, now_ns));
+        }
         if code == KEY_ESC {
             // The panel closes by itself, if it is there to have the key.
-            let shows = held.stage == Stage::Shows;
+            let shows = heard && held.stage == Stage::Shows;
             let done = self.cancel();
             let done = done.filter(|_| !shows).map(Do::Cancel);
             return (shows, done.into_iter().collect());
@@ -248,9 +269,9 @@ impl<W: Clone + PartialEq> Switch<W> {
             KEY_END => held.choose(held.windows.len() - 1),
             _ => {}
         }
-        if waits && matches!(code, KEY_TAB | KEY_GRAVE) {
-            // The panel opens with that step made.
-            return (false, self.ask(now_ns));
+        if waits && tab || !heard {
+            // The panel opens with that step made, or is told of it.
+            return (false, self.tell(now_ns));
         }
         let done = if waits {
             held.stage = Stage::Asked(now_ns.saturating_add(HANGS_NS));
@@ -303,15 +324,21 @@ impl<W: Clone + PartialEq> Switch<W> {
         self.held = None;
     }
 
+    /// windowd's list has the switch from here on.
+    pub fn list(&mut self) -> Vec<Do<W>> {
+        let Some(held) = self.held.take() else { return Vec::new() };
+        let at = held.place();
+        vec![Do::List(held.windows, at, held.by)]
+    }
+
     /// desktopd does not answer, or is gone: windowd's list goes on for it if
     /// the panel was asked for.
     pub fn lost(&mut self) -> Vec<Do<W>> {
-        if !self.is_for_panel() {
-            return Vec::new();
-        }
-        let Some(held) = self.held.take() else { return Vec::new() };
-        let at = held.place();
-        vec![Do::Cancel(held.key), Do::List(held.windows, at)]
+        let asked = self.held.as_ref().filter(|_| self.is_for_panel()).map(|held| held.key);
+        let Some(key) = asked else { return Vec::new() };
+        let mut done = vec![Do::Cancel(key)];
+        done.extend(self.list());
+        done
     }
 
     /// When something is due of it, on the monotonic clock: the panel is

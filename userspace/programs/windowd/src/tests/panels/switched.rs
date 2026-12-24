@@ -7,8 +7,8 @@
 //! switch that ends, or that desktopd ends or hangs in the middle of.
 
 use input::abi::{
-    BTN_LEFT, KEY_A, KEY_B, KEY_ESC, KEY_GRAVE, KEY_LEFT, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHT,
-    KEY_TAB,
+    BTN_LEFT, KEY_A, KEY_B, KEY_ESC, KEY_GRAVE, KEY_J, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_RIGHT, KEY_TAB,
 };
 use smithay::desktop::Window;
 use window_protocols::client::ShellWindow;
@@ -19,6 +19,7 @@ use super::driven::{Driven, heard_by};
 use crate::settings::{Locale, Settings};
 use crate::tests::World;
 use crate::tests::desks::SUPER_CTRL;
+use crate::tests::laid::settings;
 use crate::tests::moving::press;
 
 const SWITCH: Key = Key::Switch;
@@ -343,6 +344,44 @@ fn a_switch_right_after_one_that_desktopd_did_not_do_yet_goes_on_from_its_window
     driven.windows.activate(second, serial).unwrap();
     driven.answers();
     assert_eq!(driven.works_in(), Some(2));
+}
+
+#[test]
+fn a_switch_is_held_by_the_keys_that_the_person_chose_for_it() {
+    let mut driven = with_three();
+    let changed = r#"{"keys": {"changed": {"switch": "Super+J", "switch_app": "Super+Shift+J"}}}"#;
+    driven.world.desktop.set(&settings(changed)).unwrap();
+    // Nobody hears of a quick one, and the Super let go after it is none
+    // pressed alone.
+    press(&mut driven.world, &[KEY_LEFTMETA], KEY_J);
+    assert_eq!(driven.works_in(), Some(1));
+    assert_eq!(driven.sent(), []);
+    driven.world.key(KEY_LEFTMETA, true);
+    driven.world.tap(KEY_J);
+    driven.pass(160);
+    let held = driven.pressed();
+    let [held] = &held[..] else { panic!("{held:?}") };
+    assert_eq!((held.key, held.phase, held.number), (SWITCH, Phase::Held, 1));
+    let serial = held.serial;
+    driven.answers();
+    driven.shows_panel(serial);
+    // The panel hears no key with Super down, so it is told of each step.
+    driven.world.tap(KEY_J);
+    assert_eq!(driven.sent(), [(SWITCH, Phase::Held, 2)]);
+    driven.world.tap(KEY_LEFTALT);
+    assert_eq!(driven.sent(), [], "Alt holds it no more");
+    driven.world.key(KEY_LEFTMETA, false);
+    let let_go = driven.pressed().remove(0);
+    assert_eq!((let_go.key, let_go.phase), (SWITCH, Phase::LetGo));
+    let first = driven.number(0);
+    driven.windows.activate(first, let_go.serial).unwrap();
+    driven.answers();
+    assert_eq!(driven.works_in(), Some(0));
+    // The keys before are the window's.
+    driven.typed(0);
+    press(&mut driven.world, &[KEY_LEFTALT], KEY_TAB);
+    assert!(driven.typed(0).contains(&(KEY_TAB, true)));
+    assert_eq!(driven.works_in(), Some(0));
 }
 
 /// What `ends` a switch that is held, with the panel there or not, before Alt

@@ -9,8 +9,9 @@
 //! first, which also leaves no row waiting for a disk.
 //!
 //! The desktop has a home folder of its own, so that nobody's settings make
-//! the numbers theirs. The one thing set there is the screens' scale, when
-//! it is asked for.
+//! the numbers theirs. What is set there is the screens' scale, when it is
+//! asked for, and that no desktopd runs: a row that has one says so
+//! ([`crate::shell`]).
 
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
@@ -18,6 +19,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
+
+use dukui_speed::places;
+use serde_json::{Map, Value, json};
+
+use crate::shell;
 
 /// The window server's file beside this program.
 const WINDOW_SERVER: &str = "windowd";
@@ -51,11 +57,12 @@ pub fn scale<'a, 'w>(words: &'a [&'w str]) -> Result<(Option<u8>, &'a [&'w str])
 
 /// Runs this program again with `args` inside a desktop of its own, whose
 /// screens draw at `scale` if one is given, and waits until both have ended.
+/// A row's desktopd is the one of the folder `apps`.
 ///
 /// # Errors
 ///
 /// When the files cannot be copied, or the desktop does not start.
-pub fn run(args: &[&str], scale: Option<u8>) -> Result<ExitStatus, String> {
+pub fn run(args: &[&str], scale: Option<u8>, apps: &str) -> Result<ExitStatus, String> {
     let itself = std::env::current_exe().map_err(|why| format!("this program's path: {why}"))?;
     let (from, file) =
         itself.parent().zip(itself.file_name()).ok_or("this program is in no folder")?;
@@ -64,9 +71,7 @@ pub fn run(args: &[&str], scale: Option<u8>) -> Result<ExitStatus, String> {
         wait_for(Path::new(display::loan::SOCKET))?;
         let home = to.join("home");
         fs::create_dir(&home).map_err(|why| at(&home, &why))?;
-        if let Some(scale) = scale {
-            set_scale(&home, scale)?;
-        }
+        write_settings(&home, scale)?;
         let server = to.join(WINDOW_SERVER);
         let status = Command::new(&server)
             .arg(to.join(file))
@@ -74,6 +79,10 @@ pub fn run(args: &[&str], scale: Option<u8>) -> Result<ExitStatus, String> {
             // Settings of a person's own would make the numbers theirs.
             .env("HOME", &home)
             .env_remove("XDG_CONFIG_HOME")
+            .env(shell::PROGRAM_IS, shell::program(&to.join(apps)))
+            // For the desktop, which the window server starts; the apps
+            // are each told their own.
+            .env("DUKUI_MEASURE", places::frames(&home))
             .status();
         status.map_err(|why| at(&server, &why))
     });
@@ -82,21 +91,26 @@ pub fn run(args: &[&str], scale: Option<u8>) -> Result<ExitStatus, String> {
     ran
 }
 
-/// Writes the windowd.json(5) of the home folder `home` that gives every
-/// screen with a monitor the scale `scale`.
-fn set_scale(home: &Path, scale: u8) -> Result<(), String> {
-    let state = fs::read_to_string(SCREENS).map_err(|why| format!("{SCREENS}: {why}"))?;
-    let settings = scaled(&state, scale).ok_or_else(|| format!("{SCREENS} names no screen"))?;
+/// Writes the windowd.json(5) of the home folder `home`: no desktopd, and
+/// for every screen with a monitor the scale `scale`, if one is given.
+fn write_settings(home: &Path, scale: Option<u8>) -> Result<(), String> {
+    let (part, hidden) = shell::part(false);
+    let mut settings = Map::from_iter([(part.to_owned(), hidden)]);
+    if let Some(scale) = scale {
+        let state = fs::read_to_string(SCREENS).map_err(|why| format!("{SCREENS}: {why}"))?;
+        let screens = scaled(&state, scale).ok_or_else(|| format!("{SCREENS} names no screen"))?;
+        settings.insert("screens".to_owned(), screens);
+    }
     let folder = home.join(".config");
     fs::create_dir(&folder).map_err(|why| at(&folder, &why))?;
     let file = folder.join("windowd.json");
-    fs::write(&file, settings).map_err(|why| at(&file, &why))
+    fs::write(&file, Value::Object(settings).to_string()).map_err(|why| at(&file, &why))
 }
 
-/// The settings that give each plugged screen of `state` the scale `scale`.
-/// A screen is called by its card's name and its place on the card, as
-/// `virtio0/0`. None without a screen.
-fn scaled(state: &str, scale: u8) -> Option<String> {
+/// The settings' `screens` that give each plugged screen of `state` the
+/// scale `scale`. A screen is called by its card's name and its place on the
+/// card, as `virtio0/0`. None without a screen.
+fn scaled(state: &str, scale: u8) -> Option<Value> {
     let word = |line: &'_ str, key: &str| -> Option<String> {
         line.split(' ')
             .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
@@ -106,15 +120,15 @@ fn scaled(state: &str, scale: u8) -> Option<String> {
         let of_card = |line: &&str| line.starts_with(&format!("card {number} "));
         word(state.lines().find(of_card)?, "name")
     };
-    let screens: Vec<String> = state
+    let screens: Map<String, Value> = state
         .lines()
         .filter(|line| line.starts_with("screen ") && word(line, "plugged").as_deref() == Some("1"))
         .filter_map(|line| {
             let (card, index) = (word(line, "card")?, word(line, "index")?);
-            Some(format!("\"{}/{index}\": {{\"scale\": {scale}}}", card_name(&card)?))
+            Some((format!("{}/{index}", card_name(&card)?), json!({ "scale": scale })))
         })
         .collect();
-    (!screens.is_empty()).then(|| format!("{{\"screens\": {{{}}}}}\n", screens.join(", ")))
+    (!screens.is_empty()).then_some(Value::Object(screens))
 }
 
 /// Copies every file of the folder `from` and of the folders in it to the
@@ -172,8 +186,7 @@ mod tests {
             card 5 name=virtio0 kind=virtio model=Virtio graphics card\n\
             screen 8 card=5 index=0 plugged=1 pipe=6 maker=RHT name=QEMU Monitor\n\
             screen 9 card=5 index=1 plugged=0 pipe=0 maker= name=\n";
-        let settings = "{\"screens\": {\"virtio0/0\": {\"scale\": 2}}}\n";
-        assert_eq!(scaled(state, 2).as_deref(), Some(settings));
+        assert_eq!(scaled(state, 2), Some(json!({ "virtio0/0": { "scale": 2 } })));
         assert_eq!(scaled("front log\n", 2), None);
     }
 

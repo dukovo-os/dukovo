@@ -106,6 +106,35 @@ pub fn desktops_over(old: Option<&Value>, names: &[String]) -> Value {
     Value::Array(list)
 }
 
+/// Where the desktop at `place` of a row is, from 0, once the desktops went
+/// as `goes` says: each is at the place there now, or was closed. One that
+/// was not there is still to come, and keeps its place.
+#[must_use]
+pub fn place_now(goes: &[Option<u32>], place: u32) -> Option<u32> {
+    let went = usize::try_from(place).ok().and_then(|at| goes.get(at));
+    went.copied().unwrap_or(Some(place))
+}
+
+/// The object `wallpaper.screens` with the picture of each desktop of
+/// `screen` where [`place_now`] has the desktop, written over the file's
+/// `old`.
+#[must_use]
+pub fn screens_over(old: Option<&Value>, screen: &str, goes: &[Option<u32>]) -> Value {
+    let mut screens = old.cloned().unwrap_or_else(|| Value::Object(Map::new()));
+    let its = screens.get_mut(screen).and_then(|its| its.get_mut("desktops"));
+    let Some(desktops) = its.and_then(Value::as_object_mut) else { return screens };
+    let went = std::mem::take(desktops).into_iter().filter_map(|(key, its)| {
+        // The file counts from 1. An entry whose key is no such number is a
+        // mistake, and stays.
+        let Some(place) = key.parse::<u32>().ok().and_then(|number| number.checked_sub(1)) else {
+            return Some((key, its));
+        };
+        Some(((place_now(goes, place)? + 1).to_string(), its))
+    });
+    desktops.extend(went);
+    screens
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -161,5 +190,24 @@ mod tests {
         let written = desktops_over(Some(&old), &[]);
         assert_eq!(written, json!([{"color": "red"}, "Play", {"name": 7}, {"tint": 1}]));
         assert_eq!(desktops_over(None, &names(&["", "a"])), json!([{}, {"name": "a"}]));
+    }
+
+    #[test]
+    fn a_picture_goes_with_its_desktop_and_one_that_waits_stays() {
+        let old = json!({
+            "a/0": {"fit": "tile", "desktops": {"1": "tide", "3": "ember", "7": "aurora", "x": 1}},
+            "b/0": {"picture": "tide"}
+        });
+        // The third of three went first, and the second was closed.
+        let goes = [Some(1), None, Some(0)];
+        let expected = json!({
+            "a/0": {"fit": "tile", "desktops": {"2": "tide", "1": "ember", "7": "aurora", "x": 1}},
+            "b/0": {"picture": "tide"}
+        });
+        assert_eq!(screens_over(Some(&old), "a/0", &goes), expected);
+        assert_eq!(screens_over(Some(&old), "b/0", &goes), old);
+        assert_eq!(screens_over(Some(&old), "c/0", &goes), old);
+        assert_eq!(screens_over(None, "a/0", &goes), json!({}));
+        assert_eq!([1, 2, 3].map(|place| place_now(&goes, place)), [None, Some(0), Some(3)]);
     }
 }

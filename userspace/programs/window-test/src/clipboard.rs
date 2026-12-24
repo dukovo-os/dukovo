@@ -203,6 +203,33 @@ impl Client {
         self.connection.flush().map_err(|err| err.to_string())
     }
 
+    /// As [`Client::copy`], in the kinds `kinds` alone, each of which is
+    /// written as `text`. Returns what it copied with.
+    ///
+    /// # Errors
+    ///
+    /// When the window server offers no clipboard, or is gone.
+    pub fn copy_as(&mut self, kinds: &[&str], text: &str) -> Outcome<wl_data_source::WlDataSource> {
+        self.use_clipboard()?;
+        let source = self.source_as(kinds, text)?;
+        let device = self.told.clipboard.device.as_ref().ok_or("no clipboard")?;
+        device.set_selection(Some(&source), self.told.input_serial.unwrap_or(0));
+        self.sent()?;
+        Ok(source)
+    }
+
+    /// Empties the clipboard, as the program with the keyboard may.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not use the clipboard
+    /// ([`Client::use_clipboard`]), or the window server is gone.
+    pub fn clear_clipboard(&mut self) -> Outcome {
+        let device = self.told.clipboard.device.as_ref().ok_or("no clipboard")?;
+        device.set_selection(None, self.told.input_serial.unwrap_or(0));
+        self.sent()
+    }
+
     /// Starts a drag of `text` out of the window, to be copied or
     /// moved, with the serial of the last press of a button the program
     /// was sent. The program takes the drag over each of its windows,
@@ -298,11 +325,43 @@ impl Client {
     /// What the program copies or drags with, which says that it has
     /// `text` in each of [`KINDS`].
     fn source(&mut self, text: &str) -> Outcome<wl_data_source::WlDataSource> {
+        self.source_as(&KINDS, text)
+    }
+
+    /// Makes what holds `text` in each of [`KINDS`], for a desktopd to have
+    /// the window server take it as a copy, and returns its object.
+    ///
+    /// # Errors
+    ///
+    /// When the window server offers no clipboard, or is gone.
+    pub fn makes_copy(&mut self, text: &str) -> Outcome<ObjectId> {
+        let source = self.source(text)?;
+        self.sent()?;
+        Ok(source.id())
+    }
+
+    /// Has the window the person works in paste `text`, as a desktopd does
+    /// for the last input the program was sent.
+    ///
+    /// # Errors
+    ///
+    /// When the program is no desktopd ([`Client::be_the_desktop`]), was sent
+    /// no input, or the window server is gone.
+    pub fn pastes_for_the_person(&mut self, text: &str) -> Outcome {
+        let source = self.makes_copy(text)?;
+        let serial = self.told.input_serial.ok_or("the program was sent no input")?;
+        self.desk()?.paste(&source, serial)?;
+        self.sent()
+    }
+
+    /// What the program copies or drags with, which says that it has
+    /// `text` in each of `kinds`.
+    fn source_as(&mut self, kinds: &[&str], text: &str) -> Outcome<wl_data_source::WlDataSource> {
         let handle = self.queue.handle();
         let copies = self.told.clipboard.copies.as_ref().ok_or("no clipboard")?;
         let source = copies.create_data_source(&handle, ());
-        for kind in KINDS {
-            source.offer(kind.to_owned());
+        for kind in kinds {
+            source.offer((*kind).to_owned());
         }
         self.told.clipboard.texts.push((source.id(), text.to_owned()));
         Ok(source)

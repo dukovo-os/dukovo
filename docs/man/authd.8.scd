@@ -554,17 +554,41 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator* _name_ [_task_]
+*screen-program* _N_ *person*|*administrator* _name_ [_task_ [_folder_]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
 	asker names a launcher and never a command. One that runs in a
 	terminal is started in one. As *administrator* the command runs through
-	*elevate*(8), which has the secure screen ask for a password. The
-	answer is *ok* and the process number, with the word *terminal* after
-	the number of a terminal, and the start is in the audit log. Refused
+	*elevate*(8), which has the secure screen ask for a password. It
+	starts in _folder_, an absolute path of at most 1024 bytes, which is
+	entered with the person's own rights, and in their home folder without
+	one or where they may not enter it. The answer is *ok* and the process
+	number, with the word *terminal* after the number of a terminal, and
+	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask.
+
+*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _folder_ _words_
+	Starts a command that the person typed on the desktop, or one of the
+	launchers they made (*launchers*(5)), in session _N_: the program that
+	the first of the _words_ names, found on the person's _PATH_ when it is
+	no path, with the others as its arguments, and no shell in between. It
+	starts in _folder_, a whole path, or in the person's home when that is
+	empty. The program is looked for and the folder entered as the person,
+	never as root, by *login --run* (*login*(1)). With *terminal* it runs
+	in a terminal's window that stays once it ended (*terminal --stay*);
+	as *administrator* it runs there too, through *elevate*(8), which has
+	the secure screen ask for a password. The folder and the words have at
+	most 32768 bytes together, and there are at most 256 words. The answer
+	is *ok* and the process number, with the word *terminal* after the
+	number of a terminal, or why it did not start: that there is no such
+	program, or that the folder cannot be opened. It comes once that is
+	known, and authd answers others meanwhile; a command that has not said
+	why it does not start within 10 seconds, as in a folder on a share that
+	does not answer, counts as started. The start is in the audit
+	log with the program's name and without its arguments, which can hold a
+	secret. Refused as *screen-terminal* is. Only *sessiond* may ask.
 
 *end-program* _N_ _process_
 	Ends the program that _process_ is of, in session _N_: its window
@@ -585,6 +609,14 @@ closes the connection, but for a session (below):
 	the person, and a connection to *bundled*(8) that authd opened for
 	them. authd makes both anew for each start. Refused for a session
 	that is not ready or is ending. Only *sessiond* may ask.
+
+*screen-notifications* _N_
+	A connection to *notifyd*(8) for the desktop of session _N_: the
+	answer *ok* comes with one descriptor, on which authd has said, as
+	root, which account and session it speaks for. The desktop needs no
+	right of its own to show and answer the person's notifications.
+	Refused as *screen-ai-service* is, and while notifyd does not run.
+	Only *sessiond* may ask.
 
 *run-app* _id_ _display_
 	Runs the app _id_ for the person who asks, or the guest, with four
@@ -642,6 +674,11 @@ closes the connection, but for a session (below):
 	(1 to 240), made at the time-up
 	lock of their screen session with their own password, as *ask-time*
 	does from them (ADR 1111). Only *sessiond* may ask.
+	Each ask reaches the managers as a notification from "Family". A
+	press of its *Allow*, which *notifyd*(8) tells authd of, is the
+	manager's own *answer-ask* with *yes*, from the session they pressed
+	in, where the secure screen asks for their password for that ask
+	alone.
 
 *end-screen-session* _N_ *asked*|*forced*
 	Ends session _N_: with *asked* its processes are hung up, with
@@ -655,9 +692,10 @@ closes the connection, but for a session (below):
 	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
 	(its keeper ended, SES-102); *guest-wiping*, as the guest's last
 	session is being erased and the guest cannot sign in;
-	*frozen* _N_ _until_ and *thawed* _N_, as a managed person's programs
-	are paused at the end of their hours, until the Unix time _until_,
-	and run again (ADR 1111); and *guest-ready*, once the guest may
+	*pausing* _N_, *frozen* _N_ _until_ and *thawed* _N_, as a managed
+	person's programs are to be paused at the end of their hours two
+	seconds from then, are paused until the Unix time _until_, and run
+	again (ADR 1111); and *guest-ready*, once the guest may
 	sign in again, or went off or on, when the tiles are to be asked
 	again (GUEST). A guest session ended as authd
 	started is told as *ended* _N_ *forced* on the first such
@@ -1278,8 +1316,9 @@ the guest's sign-in meanwhile (SES-103), telling *sessiond*
   goes on answering;
 . it drops the keyring and the notices for the guest, removes the
   number's sign-in records (the machine's own keep their lines) and its
-  grants file, has *bundled*(8) forget its grants (*forget-person*), and
-  removes the number's shared memory objects in _/devices/shm_;
+  grants file, has *bundled*(8) forget its grants (*forget-person*) and
+  *notifyd*(8) its notifications, and removes the number's shared memory
+  objects in _/devices/shm_;
 . it gives the account the next number of the block and a fresh home,
   or, when the guest is turned off, removes the account; and tells
   *sessiond* *guest-ready*.

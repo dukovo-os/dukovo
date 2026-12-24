@@ -9,7 +9,7 @@
 //! batteries together as one charge, which `battery`, the sign-in screen
 //! of sessiond(8) and the desktop show; [`estimate`] turns the power
 //! drawn into a time left that does not jump about; [`words`] says all of
-//! it. Where the files come from is the caller's: a folder like
+//! it. [`mode`] is the power mode the desktop offers. Where the files come from is the caller's: a folder like
 //! [`POWER_SUPPLY`], so the host tests read a folder they make.
 //!
 //! When a battery shows nothing or the wrong thing, read the files of its
@@ -20,6 +20,7 @@
 
 mod charge;
 mod estimate;
+pub mod mode;
 mod power;
 pub mod words;
 

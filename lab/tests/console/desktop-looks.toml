@@ -41,6 +41,11 @@ screen = ["window-test: passed", "desktop ended: 0"]
 type = "echo \"console letters\"\": $(grep -Fc 'words are written in' looks.said)\"; rm looks.said\n"
 [[step]]
 screen = "console letters: 0"
+# The pages where the person chooses all this in Settings, by its command.
+[[step]]
+type = "settings --list\n"
+[[step]]
+screen = "super-menu  Super menu"
 [[step]]
 type = "exit\n"
 [[step]]

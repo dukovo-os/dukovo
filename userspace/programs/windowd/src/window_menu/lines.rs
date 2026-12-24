@@ -47,6 +47,8 @@ pub enum Does {
     Hide(bool),
     /// Has its application share the title bar, or not.
     SharesBar(bool),
+    /// Takes a picture of it, with its contents.
+    Picture,
     /// Closes it.
     Close,
     /// Moves it to the desktop at this place of its screen.
@@ -78,10 +80,10 @@ pub(super) enum Item {
 pub(super) type Lines = Vec<(Item, Row)>;
 
 /// A line that `does` something.
-fn line(words: &str, key: &'static str, does: Does, off: bool) -> (Item, Row) {
+fn line(words: &str, does: Does, off: bool) -> (Item, Row) {
     let row = Row::Choice {
         words: words.to_owned(),
-        key,
+        key: String::new(),
         icon: None,
         check: Check::None,
         opens: false,
@@ -92,7 +94,15 @@ fn line(words: &str, key: &'static str, does: Does, off: bool) -> (Item, Row) {
 
 /// A line that turns something on or off, which is `on` now.
 fn turns(words: &str, on: bool, does: fn(bool) -> Does, off: bool) -> (Item, Row) {
-    checked(line(words, "", does(!on), off), if on { Check::On } else { Check::None })
+    checked(line(words, does(!on), off), if on { Check::On } else { Check::None })
+}
+
+/// `line` with `keys`, which do the same, if there are such.
+fn with_keys((item, mut row): (Item, Row), keys: Option<String>) -> (Item, Row) {
+    if let Row::Choice { key, .. } = &mut row {
+        *key = keys.unwrap_or_default();
+    }
+    (item, row)
 }
 
 /// `line` with `mark` at its left.
@@ -115,7 +125,7 @@ fn with_icon((item, mut row): (Item, Row), picture: Icon) -> (Item, Row) {
 fn opening(words: &str, picture: Icon, which: Opens, off: bool) -> (Item, Row) {
     let row = Row::Choice {
         words: words.to_owned(),
-        key: "",
+        key: String::new(),
         icon: Some(picture),
         check: Check::None,
         opens: true,
@@ -141,14 +151,17 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
     let shows = shell.windows.showing(window);
     let free = fills == Fills::Nothing;
     let full = fills == Fills::Screen;
+    let keys = |row, built| shell.shortcuts.own.words(row, built);
+    let least = line("Minimize", Does::Minimize, minimized);
+    let most = line("Maximize", Does::Maximize, minimized || full || fills == Fills::All);
     let mut lines = vec![
-        line("Restore", "", Does::Restore, free && !minimized),
+        line("Restore", Does::Restore, free && !minimized),
         // A window that fills a zone or the screen is restored first to be
         // moved or resized.
-        line("Move", "", Does::Move, !free || !shows),
-        line("Size", "", Does::Size, !free || !shows || framed.fixed()),
-        line("Minimize", "Super+Down", Does::Minimize, minimized),
-        line("Maximize", "Super+Up", Does::Maximize, minimized || full || fills == Fills::All),
+        line("Move", Does::Move, !free || !shows),
+        line("Size", Does::Size, !free || !shows || framed.fixed()),
+        with_keys(least, keys("snap_down", "Super+Down")),
+        with_keys(most, keys("snap_up", "Super+Up")),
         gap(),
         opening(LAYOUTS, Icon::Layouts, Opens::Layouts, full || !shows),
         // A window that is on all desktops has none to be moved to.
@@ -174,7 +187,15 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         let shares = |full: bool| Does::SharesBar(!full);
         lines.push(turns("Full title bar for this app", full, shares, false));
     }
-    lines.extend([gap(), with_icon(line("Close", "Alt+F4", Does::Close, false), Icon::Close)]);
+    // An elevated window is in no picture, and one that hides its contents
+    // is taken from here alone.
+    if !elevated(window) {
+        let its = (!hides && !own).then(|| keys("picture_window", "Alt+Print")).flatten();
+        let picture = line("Take a picture of it", Does::Picture, false);
+        lines.push(with_keys(with_icon(picture, Icon::Picture), its));
+    }
+    let close = with_icon(line("Close", Does::Close, false), Icon::Close);
+    lines.extend([gap(), with_keys(close, keys("close", "Alt+F4"))]);
     lines
 }
 
@@ -186,10 +207,10 @@ pub(super) fn desktops(shell: &Shell, framed: &Framed) -> Lines {
     let one = |desk: usize| {
         let its = desk == framed.desk();
         // The dot says which it is on: to choose that one changes nothing.
-        let line = line(&all.name(screen, desk), "", Does::ToDesk(desk), false);
+        let line = line(&all.name(screen, desk), Does::ToDesk(desk), false);
         checked(line, if its { Check::One } else { Check::None })
     };
-    let more = line("A new desktop", "", Does::ToNewDesk, count >= desks::MOST);
+    let more = line("A new desktop", Does::ToNewDesk, count >= desks::MOST);
     (0..count).map(one).chain([gap(), with_icon(more, Icon::More)]).collect()
 }
 
@@ -210,7 +231,7 @@ pub(super) fn screens(shell: &Shell, own: &str) -> Lines {
     let one = |(name, words): &(String, String)| {
         let alike = all.iter().filter(|(_, other)| other == words).count() > 1;
         let words = if alike { format!("{words} ({name})") } else { words.clone() };
-        line(&words, "", Does::ToScreen(name.clone()), false)
+        line(&words, Does::ToScreen(name.clone()), false)
     };
     others.map(one).collect()
 }

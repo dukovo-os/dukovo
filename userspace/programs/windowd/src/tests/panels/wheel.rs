@@ -87,7 +87,7 @@ fn a_step_of_the_wheel_raises_closes_clears_and_starts_nothing_for_the_person() 
     driven.windows.activate(window, NO_SERIAL).unwrap();
     driven.windows.close(window, NO_SERIAL).unwrap();
     driven.desk.does(&mut driven.world, |client| {
-        Ok(client.desktop()?.launch(1, NOTES, "", How::Person, NO_SERIAL)?)
+        Ok(client.desktop()?.launch(1, NOTES, "", "", How::Person, NO_SERIAL)?)
     });
     driven.answers();
     let list = driven.windows.list();

@@ -173,7 +173,8 @@ choices, after an administrator's password.
 # NOTIFICATIONS
 
 consoled shows the notifications *notifyd*(8) passes on, such as
-*notify-send*(1)'s, on the bottom line of the screen, over the shown
+*notify-send*(1)'s, that the settings of the account they are for let show
+as a banner (*notifications*(1)), on the bottom line of the screen, over the shown
 console's last line: the name of the program that sent it, its title
 and its body on one line, cut with *...* if it is too long, in white on
 blue, or in red for a critical one and grey for a low one (ADR 0212). It
@@ -187,8 +188,9 @@ A console shows whoever is signed in on it their own notifications and
 the system's, those that root's programs send (ADR 1210), and root every
 account's. While a console asks for a name it shows the system's alone.
 Another account's never takes one off the line. consoled logs *showing
-notifications from notifyd* when it finds notifyd, and tries again every
-5 seconds while it is not running.
+notifications from notifyd* when it finds notifyd. While it is not
+running consoled tries again: after a tenth of a second, then after twice
+as long each time, up to 5 seconds.
 
 # PASSWORDS
 
@@ -441,7 +443,8 @@ that was not writes none:
 	A text screen for the braille display, with its cursor at column
 	_x_ of row _y_, both from 0. It is followed by _rows_ lines of
 	*row* _text_, one for each row, and shows once the last is
-	there.
+	there. Its size stays the same while only the cursor moves:
+	a routing key's way to a letter ends where the size changes.
 
 consoled passes them on while the borrower has the screens: the words
 to readerd as any program's, never after the trusted sound, and the
@@ -537,8 +540,8 @@ first (*RECALL*), so that an unlocked desktop is never one key away while
 menu as before.
 
 *sessiond* has the screens as any borrower does, on the connection it
-asked for them on (*LENDING THE SCREENS*), and on it consoled takes three
-more lines from it, and from the graphical borrower only:
+asked for them on (*LENDING THE SCREENS*), and on it consoled takes these
+lines more, from the graphical borrower only:
 
 *show*
 	Shows the graphical console, as the key of console _n_ does.
@@ -549,6 +552,10 @@ more lines from it, and from the graphical borrower only:
 	Runs *poweroff*(8) or *reboot*(8) as consoled's own menu does.
 	*sessiond* checks the policy and the administrator's password
 	first (*session.toml*(5), *power-at-sign-in*); consoled does not.
+
+*reader on*, *reader off*
+	Starts or stops *readerd*(8), as the person at the screen turned the
+	screen reader on or off. sessiond has checked that they are.
 
 When *sessiond* ends, its loan's hang-up tells consoled, which takes the
 screens back from whatever stands over them. If the person was at the
@@ -752,6 +759,9 @@ _/system/live/authd/socket_
 
 _/system/live/readerd/socket_
 	readerd's socket, which consoled tells what to say.
+
+_/system/live/readerd/asked_
+	What consoled makes for *reader on*, which has readerd run.
 
 _/system/live/consoled/braille_
 	The socket a braille display's BRLTTY reads the consoles on.

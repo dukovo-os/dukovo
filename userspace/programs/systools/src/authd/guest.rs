@@ -243,6 +243,8 @@ pub(super) enum Step {
     RemoveFile(String),
     /// Have bundled forget its grants for the last number.
     ForgetGrants,
+    /// Have notifyd forget the notifications of the last number.
+    ForgetNotifications,
     /// Drop authd's notices for the guest.
     ForgetNotices,
     /// Remove the shared memory objects of the last number.
@@ -273,6 +275,7 @@ pub(super) fn plan(old: u32, next: Option<u32>, time: i64, leftovers: &[u64]) ->
         Step::RemoveFile(format!("{}/{old}", grants::FOLDER)),
         Step::RemoveFile(accounts::picture_of(old).to_string_lossy().into_owned()),
         Step::ForgetGrants,
+        Step::ForgetNotifications,
         Step::ForgetNotices,
         Step::RemoveSharedMemory,
         next.map_or(Step::RemoveAccount, Step::Renumber),
@@ -450,6 +453,19 @@ fn forget_grants(uid: u32) {
     });
     if let Err(err) = sent {
         eprintln!("authd: bundled was not asked to forget the grants of user {uid}: {err}");
+    }
+}
+
+/// Has notifyd forget the notifications of `uid`, from a thread of its own,
+/// so that authd waits for no service.
+pub(super) fn forget_notifications(uid: u32) {
+    let sent = std::thread::Builder::new().name("forget-notes".into()).spawn(move || {
+        if let Err(Fail { message, .. }) = crate::notifyd::forget(uid) {
+            eprintln!("authd: notifyd did not forget the notifications of user {uid}: {message}");
+        }
+    });
+    if let Err(err) = sent {
+        eprintln!("authd: notifyd was not asked to forget the notifications of user {uid}: {err}");
     }
 }
 
@@ -831,6 +847,7 @@ impl Authd {
             }
             Step::RemoveFile(path) => remove_file(path),
             Step::ForgetGrants => forget_grants(old),
+            Step::ForgetNotifications => forget_notifications(old),
             Step::ForgetNotices => forget_notices(),
             Step::RemoveSharedMemory => {
                 let removed = remove_owned(Path::new(SHARED_MEMORY), old);
@@ -1156,6 +1173,7 @@ pub(super) mod tests {
                 Step::RemoveFile("/system/state/grants/59001".into()),
                 Step::RemoveFile("/system/state/pictures/59001".into()),
                 Step::ForgetGrants,
+                Step::ForgetNotifications,
                 Step::ForgetNotices,
                 Step::RemoveSharedMemory,
                 Step::Renumber(GUEST + 1),

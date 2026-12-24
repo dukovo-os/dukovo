@@ -219,7 +219,9 @@ impl System for Machine<'_> {
         let numbers: Vec<String> = processes.iter().map(u64::to_string).collect();
         let mut command = vec![KILL, "-KILL"];
         command.extend(numbers.iter().map(String::as_str));
-        self.authd.start_in_screen(self.files, self.number, self.user, &command).map(|_| ())
+        let started =
+            self.authd.start_in_screen(self.files, self.number, self.user, &command, None);
+        started.map(|_| ())
     }
 
     fn pause(&mut self) {

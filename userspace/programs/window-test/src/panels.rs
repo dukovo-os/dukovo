@@ -18,7 +18,8 @@ use wayland_client::{Proxy, delegate_noop};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use window_protocols::client::{
-    Accessible, FrameClock, Shell, ShellSurface, ShellWindows, Wallpaper, request,
+    Accessible, FrameClock, Shell, ShellArea, ShellSurface, ShellTold, ShellWindows, Wallpaper,
+    request,
 };
 use window_protocols::shell::{MANAGER, manager};
 
@@ -148,9 +149,49 @@ impl Client {
         self.desk()
     }
 
+    /// Takes the notification area from the window server, until what this
+    /// returns is dropped.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn take_area(&mut self) -> Outcome<ShellArea> {
+        self.be_the_desktop()?;
+        let area = self.desk()?.area()?;
+        self.caught_up()?;
+        Ok(area)
+    }
+
+    /// Answers each ping that came, as a desktopd that runs does.
+    ///
+    /// # Errors
+    ///
+    /// When the program is not the desktop, or the window server is gone.
+    pub fn answer_pings(&mut self) -> Outcome {
+        self.caught_up()?;
+        let desk = self.desk()?;
+        for told in desk.told() {
+            if let ShellTold::Ping(serial) = told {
+                desk.pong(serial)?;
+            }
+        }
+        self.caught_up()
+    }
+
     /// desktopd's manager, once it is bound.
-    fn desk(&self) -> Outcome<&Shell> {
+    pub(crate) fn desk(&self) -> Outcome<&Shell> {
         self.desk.desk.as_deref().ok_or_else(|| "the desktop's manager is not bound".into())
+    }
+
+    /// What the window server told desktopd of the session and of what it
+    /// asked for, since this was last asked.
+    ///
+    /// # Errors
+    ///
+    /// When the program is no desktopd, or the window server is gone.
+    pub fn desktop_told(&mut self) -> Outcome<Vec<ShellTold>> {
+        self.caught_up()?;
+        Ok(self.desk()?.told())
     }
 
     /// The object of the screen at place `screen`.
@@ -245,6 +286,17 @@ impl Client {
         dismiss: bool,
     ) -> Outcome {
         Ok(self.panel_object(number)?.behave(keyboard, backdrop, dismiss)?)
+    }
+
+    /// Says from the next commit of the panel `number` how much of the
+    /// blur there is behind it, in thousandths, and whether it slides away
+    /// while nobody needs it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::lay_panel`].
+    pub fn panel_manner(&mut self, number: usize, blur: u32, hides: bool) -> Outcome {
+        Ok(self.panel_object(number)?.manner(blur, hides)?)
     }
 
     /// Commits the panel `number` with nothing drawn.
@@ -540,8 +592,8 @@ impl Client {
     /// # Errors
     ///
     /// When the program is not desktopd.
-    pub fn has_said(&mut self, words: &str) -> Outcome {
-        self.desk()?.say(words)?;
+    pub fn has_said(&mut self, words: &str, now: bool) -> Outcome {
+        self.desk()?.say(words, now)?;
         self.sent()
     }
 

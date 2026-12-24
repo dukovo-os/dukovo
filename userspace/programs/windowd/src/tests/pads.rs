@@ -323,9 +323,9 @@ fn what_is_offered_or_picked_for_a_window_goes_with_its_desktop() {
         press(&mut world, &[KEY_LEFTMETA], opens);
         world.settle();
         assert!(world.desktop.shows_a_panel());
-        let windows = &mut world.desktop.shell_mut().windows;
-        let screen = windows.screens()[0].0.clone();
-        windows.show_desk(&screen, 1);
+        let shell = world.desktop.shell_mut();
+        let screen = shell.windows.screens()[0].0.clone();
+        shell.show_desk(&screen, 1);
         world.settle();
         assert!(!world.desktop.shows_a_panel(), "{opens}");
     }

@@ -216,6 +216,27 @@ fn what_is_behind_a_panel_of_glass_is_blurred_where_the_look_has_transparency() 
     assert!(blurred.0 < 120 && blurred.1 > 20 && blurred.0 > blurred.1, "{blurred:?}");
 }
 
+/// How much of the blur there is behind a panel is what desktopd says.
+#[test]
+fn a_panel_of_glass_blurs_as_much_as_it_says_and_with_none_what_is_behind_is_sharp() {
+    let lies = Lies { size: (400, 100), edges: TOP, margin: [0; 4], reserve: 0 };
+    let (mut world, desk, panel) = half_white(lies);
+    desk.does(&mut world, move |client| client.draw_panel(panel, Ink::Shade(0, 128)));
+    let mut beside = |blur| {
+        desk.does(&mut world, move |client| {
+            client.panel_manner(panel, blur, false)?;
+            client.commit_panel(panel)
+        });
+        (world.colour(501, 50)[0], world.colour(521, 50)[0])
+    };
+    let whole = beside(1000);
+    assert_eq!(whole, shades_beside_the_line(true, Backdrop::Glass));
+    let some = beside(400);
+    assert!(whole.0 < some.0 && some.1 < whole.1, "{whole:?} {some:?}");
+    assert_eq!(beside(0), shades_beside_the_line(true, Backdrop::None));
+    assert_eq!(beside(1000), whole);
+}
+
 /// A desktop with glass, whose ground is white at the left of the line in
 /// its middle, and what makes a panel of glass that `lies` in it.
 fn half_white(lies: Lies) -> (World, Desk, usize) {

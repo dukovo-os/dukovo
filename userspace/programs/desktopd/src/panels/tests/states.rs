@@ -52,7 +52,8 @@ fn who_is_no_administrator_is_offered_no_administrators_line() {
 #[test]
 fn fixed_pins_have_no_line_that_changes_them() {
     let mut stage = Stage::made("{}", |home| {
-        let fixed = r#"{"fixed": ["super_menu.pinned", "taskbar.pinned"]}"#;
+        let fixed = r##"{"fixed": ["super_menu.pinned", "taskbar.pinned"],
+            "wallpaper": {"picture": "#102a4c"}}"##;
         fs::write(home.join("system.json"), fixed).unwrap();
         crate::first_time::shown(home).unwrap();
     });
@@ -73,9 +74,9 @@ fn a_second_screen_shows_its_own_windows_and_a_clock_but_no_area() {
     stage.app.window(2);
     stage.app.expect(Role::Button, "Web, 1 window");
     stage.app.expect_none(Role::Button, "Notes, 1 window");
-    stage.app.expect(Role::Image, "12:00, Saturday, December 12, 2026");
-    stage.app.expect_none(Role::Image, "Volume 60%");
+    stage.app.expect(Role::PopupButton, "12:00, Saturday, December 12, 2026");
+    stage.app.expect_none(Role::Button, "Volume 60%");
     stage.app.window(0);
     stage.app.expect(Role::Button, "Notes, 1 window");
-    stage.app.expect(Role::Image, "Volume 60%");
+    stage.app.expect(Role::Button, "Volume 60%");
 }

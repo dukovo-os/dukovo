@@ -8,6 +8,7 @@ use smithay::desktop::Window;
 
 use super::Does;
 use super::lines::named_app;
+use crate::screen_picture;
 use crate::settings::Choice as Kept;
 use crate::shell::Shell;
 use crate::windows::Framed;
@@ -18,7 +19,7 @@ use crate::windows::desks::Desk;
 fn bring_back(shell: &mut Shell, window: &Window) {
     let Some(framed) = shell.windows.framed(window) else { return };
     let (screen, desk) = (framed.screen().to_owned(), framed.desk());
-    shell.windows.show_desk(&screen, desk);
+    shell.show_desk(&screen, desk);
     shell.focus(Some(window));
 }
 
@@ -52,7 +53,8 @@ fn hide(shell: &mut Shell, app: String, hides: bool) {
         shell.windows.hidden.remove(&app);
     }
     let entry = Some("hidden".to_owned());
-    shell.chose.push(Kept { group: "previews", entry, key: app, value: hides.into() });
+    let value = hides.into();
+    shell.chose.push(Kept { group: "previews", entry, key: app, value, layout: None });
 }
 
 /// Does what the person chose for `window`, but for what the manager itself
@@ -79,6 +81,9 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
             if let Some(app) = named_app(window) {
                 share_bar(shell, app, shares);
             }
+        }
+        Does::Picture => {
+            shell.picture_asked = Some(screen_picture::Asked::Window(window.clone()));
         }
         Does::ToDesk(desk) => {
             let screen = shell.windows.framed(window).map(|framed| framed.screen().to_owned());

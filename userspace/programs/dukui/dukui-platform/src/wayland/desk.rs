@@ -3,10 +3,12 @@
 
 //! The desktop's side of the window server (`dukovo_shell_v1`, ADR 1202),
 //! on the one connection that is offered it: its panels, the screens, the
-//! windows, the keys that are its own, and what it asks for.
+//! windows, the keys that are its own, the notification area, and what it
+//! asks for.
 //!
-//! The screens are told of only here: an app has no use for them yet, and
-//! binds none. Every length is in points.
+//! What the screens are is told of only here: any other app binds none, and
+//! hears no more than that one came or went ([`Event::ScreensChanged`]).
+//! Every length is in points.
 //!
 //! What works a window or starts an app is done for the person alone, so
 //! such a request names the last thing they did, by the serial of its
@@ -21,22 +23,25 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::fd::AsFd;
+use std::path::Path;
+use std::sync::Arc;
 
 use wayland_client::backend::Backend;
 use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
-    Global, NotSent, SceneTold, Shell, ShellKeys, ShellPressed, ShellScene, ShellSurface,
-    ShellTold, ShellWindows, SurfaceTold, Wallpaper,
+    Global, NotSent, SceneTold, Shell, ShellArea, ShellAreaTold, ShellKeys, ShellPressed, ShellRun,
+    ShellScene, ShellSurface, ShellTold, ShellWindows, SurfaceTold, Wallpaper,
 };
+use window_protocols::shell::How;
 
 use super::Told;
 use super::access::not_sent;
 use super::window::refused;
 use crate::shell::{
-    Panel, PanelPlace, Pictured, SceneKind, SceneStep, Screen, ScreenId, ShellEvent, ShellKey,
-    ShellRequest, check_place,
+    Handed, Panel, PanelManner, PanelPlace, Pictured, SceneKind, SceneStep, Screen, ScreenId,
+    ShellEvent, ShellKey, ShellRequest, check_place,
 };
 use crate::{Claim, Event, PlatformError, PointerEvent, PointerKind, Size, WindowId, WindowState};
 
@@ -60,6 +65,7 @@ pub(super) struct Desk {
     shell: Shell,
     windows: ShellWindows,
     keys: ShellKeys,
+    area: ShellArea,
     /// How many batches of the windows were taken as events.
     listed: u64,
     did: Did,
@@ -125,6 +131,9 @@ pub(super) struct Screens {
     outputs: BTreeMap<u32, Output>,
     /// Something of them changed that was not told yet.
     changed: bool,
+    /// The screens that were there as the link came up were offered: one
+    /// that comes or goes from here on is a change.
+    pub(super) listed: bool,
 }
 
 /// A screen, as the window server tells it.
@@ -164,17 +173,18 @@ impl Drop for Output {
 }
 
 impl Desk {
-    /// Binds the desktop's object from `global`, and asks for its windows
-    /// and its keys: from then on the keys are the app's to answer.
+    /// Binds the desktop's object from `global`, and asks for its windows,
+    /// its keys and the notification area: from then on the keys and the
+    /// notifications are the app's to answer and to show.
     pub(super) fn bind(
         backend: &Backend,
         registry: &wl_registry::WlRegistry,
         global: Global,
     ) -> Result<Desk, NotSent> {
         let shell = Shell::bind(backend, &registry.id(), global)?;
-        let (windows, keys) = (shell.windows()?, shell.keys()?);
+        let (windows, keys, area) = (shell.windows()?, shell.keys()?, shell.area()?);
         let (listed, did, scenes) = (0, Did::default(), BTreeMap::new());
-        Ok(Desk { shell, windows, keys, listed, did, scenes })
+        Ok(Desk { shell, windows, keys, area, listed, did, scenes })
     }
 
     /// Moves the windows of `screen`, whose `wl_output` is `output`, as
@@ -217,6 +227,7 @@ impl Told {
     pub(super) fn screen_offered(&mut self, global: Global) {
         if self.screens.offered.len() + self.screens.outputs.len() < SCREENS_MOST {
             self.screens.offered.push(global);
+            self.screens_changed();
         }
     }
 
@@ -228,8 +239,20 @@ impl Told {
     /// The window server no longer offers the global `name`, which may be a
     /// screen's.
     pub(super) fn screen_gone(&mut self, name: u32) {
+        let offered = self.screens.offered.len();
         self.screens.offered.retain(|(offered, _)| *offered != name);
-        self.screens.changed |= self.screens.outputs.remove(&name).is_some();
+        let bound = self.screens.outputs.remove(&name).is_some();
+        self.screens.changed |= bound;
+        if bound || offered != self.screens.offered.len() {
+            self.screens_changed();
+        }
+    }
+
+    /// Tells the app that the screens are other ones than before.
+    fn screens_changed(&mut self) {
+        if self.screens.listed {
+            self.events.push_back(Event::ScreensChanged);
+        }
     }
 
     /// Binds the screens that were offered, once this is known to be the
@@ -283,6 +306,20 @@ impl Told {
         check_place(&place)?;
         let _turn = window.take_turn();
         panel.lie(place).map_err(not_sent)?;
+        window.surface.commit();
+        Ok(())
+    }
+
+    /// Has the panel `id` be as `manner` says.
+    pub(super) fn set_manner(
+        &self,
+        id: WindowId,
+        manner: PanelManner,
+    ) -> Result<(), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let panel = window.panel().ok_or(PlatformError::Lacks("a panel's manner for a window"))?;
+        let _turn = window.take_turn();
+        panel.manner(manner.blur, manner.hides).map_err(not_sent)?;
         window.surface.commit();
         Ok(())
     }
@@ -354,7 +391,10 @@ impl Told {
         request.check(by_person)?;
         let asked = match self.ask_scene(request)? {
             Some(asked) => asked,
-            None => self.ask_windows(request)?,
+            None => match self.ask_copies(request)? {
+                Some(asked) => asked,
+                None => self.ask_windows(request)?,
+            },
         };
         match asked {
             Ok(()) => Ok(()),
@@ -365,6 +405,40 @@ impl Told {
                 Err(refused("the ID of an app or of its task is none that there is"))
             }
         }
+    }
+
+    /// Sends `request` if it is of what was copied, which the app's own
+    /// data takes part in.
+    fn ask_copies(
+        &mut self,
+        request: &ShellRequest,
+    ) -> Result<Option<Result<(), NotSent>>, PlatformError> {
+        let serial = self.person_serial();
+        let Some(Desk { shell, .. }) = &self.desk else { return Ok(None) };
+        Ok(Some(match request {
+            ShellRequest::ReadCopy { number, kind, into } => {
+                shell.read_copy(*number, *kind, into.as_fd())
+            }
+            ShellRequest::OfferCopy { offer, instead } => {
+                let mut sent = Ok(());
+                self.data.offer(Arc::clone(offer), |source| {
+                    sent = shell.offer_copy(&source.id(), *instead, serial);
+                })?;
+                sent
+            }
+            ShellRequest::Paste(offer) => {
+                let mut sent = Ok(());
+                self.data.offer(Arc::clone(offer), |source| {
+                    sent = shell.paste(&source.id(), serial);
+                })?;
+                sent
+            }
+            ShellRequest::DropCopy => {
+                self.data.let_go();
+                Ok(())
+            }
+            _ => return Ok(None),
+        }))
     }
 
     /// Sends `request` if it is of a scene.
@@ -395,7 +469,7 @@ impl Told {
 
     /// Sends `request`, which is of the windows, the desktops or an app.
     fn ask_windows(&self, request: &ShellRequest) -> Result<Result<(), NotSent>, PlatformError> {
-        let Desk { shell, windows, .. } = self.desk()?;
+        let Desk { shell, windows, area, .. } = self.desk()?;
         let serial = self.person_serial();
         let output = |screen: &ScreenId| Ok::<_, PlatformError>(self.output(*screen)?.id());
         Ok(match request {
@@ -428,11 +502,24 @@ impl Told {
             ShellRequest::NameDesktop(screen, desktop, name) => {
                 windows.name_desktop(&output(screen)?, *desktop, name)
             }
-            ShellRequest::Launch { token, launcher, task, how } => {
+            ShellRequest::Launch { token, launcher, task, folder, how } => {
                 let task = task.as_deref().unwrap_or_default();
-                shell.launch(*token, launcher, task, *how, serial)
+                let folder = folder.as_deref().and_then(Path::to_str).unwrap_or_default();
+                let serial = if *how == How::Quiet { 0 } else { serial };
+                shell.launch(*token, launcher, task, folder, *how, serial)
             }
-            ShellRequest::Say(words) => shell.say(words),
+            ShellRequest::Run { token, command, launcher, terminal, how } => {
+                let command = command.as_fd();
+                let run = ShellRun { command, launcher, terminal: *terminal, how: *how };
+                let serial = if *how == How::Quiet { 0 } else { serial };
+                shell.run(*token, run, serial)
+            }
+            ShellRequest::Say(words) => shell.say(words, false),
+            ShellRequest::SayNow(words) => shell.say(words, true),
+            ShellRequest::Notifications => area.get_notifications(),
+            ShellRequest::Mark(name) => area.set_mark(name.unwrap_or_default()),
+            ShellRequest::ShowClients => area.show_clients(serial),
+            ShellRequest::TakePicture(of) => shell.take_picture(*of, serial),
             ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
                 let wallpaper = Wallpaper {
                     file: picture.file.as_fd(),
@@ -441,10 +528,14 @@ impl Told {
                 };
                 shell.set_wallpaper(&output(screen)?, *desktop, wallpaper, *fade_ms)
             }
-            // `ask_scene` sent them.
-            ShellRequest::Scene(..) | ShellRequest::LeaveScene(..) | ShellRequest::EndScene(_) => {
-                Ok(())
-            }
+            // `ask_scene` and `ask_copies` sent them.
+            ShellRequest::Scene(..)
+            | ShellRequest::LeaveScene(..)
+            | ShellRequest::EndScene(_)
+            | ShellRequest::ReadCopy { .. }
+            | ShellRequest::OfferCopy { .. }
+            | ShellRequest::Paste(_)
+            | ShellRequest::DropCopy => Ok(()),
         })
     }
 
@@ -464,6 +555,19 @@ impl Told {
                 ShellTold::NotLaunched { token, why } => {
                     ShellEvent::Launched { token, refused: Some(why) }
                 }
+                ShellTold::Copy(copy) => ShellEvent::Copy(copy),
+                ShellTold::Pasted(outcome) => ShellEvent::Pasted(outcome),
+                ShellTold::Caret(caret) => ShellEvent::Caret(caret),
+            };
+            self.events.push_back(Event::Shell(event));
+        }
+        for told in desk.area.told() {
+            let event = match told {
+                ShellAreaTold::Notifications(connection) => {
+                    ShellEvent::Notifications(Some(Handed::new(connection)))
+                }
+                ShellAreaTold::NoNotifications => ShellEvent::Notifications(None),
+                ShellAreaTold::Acting { names, more } => ShellEvent::Acting { names, more },
             };
             self.events.push_back(Event::Shell(event));
         }
@@ -621,6 +725,20 @@ mod tests {
         assert_eq!(screen_name("HDMI-A-1"), "HDMI-A-1");
         assert_eq!(screen_name("DP\n-\u{1b}1"), "DP-1");
         assert_eq!(screen_name(&"é".repeat(4000)), "é".repeat(SCREEN_NAME_MOST));
+    }
+
+    #[test]
+    fn a_screen_that_comes_or_goes_after_the_link_is_up_is_told_of() {
+        let mut told = Told::default();
+        told.screen_offered((1, OUTPUT));
+        assert!(told.events.is_empty(), "a screen that was there is no change");
+        told.screens.listed = true;
+        told.screen_offered((2, OUTPUT));
+        told.screen_gone(1);
+        // A global that is no screen's.
+        told.screen_gone(9);
+        let changes = told.events.iter().filter(|event| **event == Event::ScreensChanged);
+        assert_eq!((changes.count(), told.events.len()), (2, 2));
     }
 
     #[test]

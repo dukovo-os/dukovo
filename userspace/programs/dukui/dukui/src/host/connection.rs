@@ -301,6 +301,7 @@ impl WindowHost {
         self.resized = true;
         self.spots = (self.id, Spots::default());
         self.typing.untold();
+        self.keys.held_in = None;
         if self.mods.progress.is_some() {
             // The view says what it said before, so no change would send it.
             taskbar::said(app.platform.set_progress(self.id, self.mods.progress));

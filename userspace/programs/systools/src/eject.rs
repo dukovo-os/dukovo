@@ -24,7 +24,7 @@ use crate::args::{Arg, Args};
 use crate::blockdev;
 use crate::df;
 use crate::probe;
-use crate::proc::Mount;
+use crate::proc::{self, Mount};
 use crate::sys;
 use crate::util::{self, Fail, usage};
 use crate::volumed;
@@ -85,16 +85,32 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     let Some(what) = what else { return Err(usage("no volume given".into())) };
-    let mounts = volumed::volume_mounts().map_err(|e| util::failed(&"/processes/mounts", e))?;
-    let mut chosen = named(&mounts, &what);
+    let mut out = io::stdout().lock();
+    take_out(&what, &mut |line| {
+        if verbose {
+            // Nothing is lost when a line of what is done cannot be shown.
+            let _ = writeln!(out, "eject: {line}");
+        }
+    })
+    .map_err(|(_, why)| util::fail(why))?;
+    Ok(0)
+}
+
+/// Unmounts the volumes `what` names, and ejects the media of those on
+/// drives, telling `said` of each step. An error has the place of the
+/// volume that could not be unmounted, if that is what failed.
+fn take_out(what: &str, said: &mut dyn FnMut(String)) -> Result<(), (Option<PathBuf>, String)> {
+    let mounts = volumed::volume_mounts()
+        .map_err(|e| (None, format!("/processes/mounts: {}", util::strip_os_error(&e))))?;
+    let mut chosen = named(&mounts, what);
     let mut disks: Vec<&str> = chosen.iter().map(|mount| disk_of(&mount.source)).collect();
     // A drive named with nothing of it mounted is ejected all the same.
-    let device = what.strip_prefix("/devices/").unwrap_or(&what);
+    let device = what.strip_prefix("/devices/").unwrap_or(what);
     if chosen.is_empty() && is_drive(device) {
         disks.push(device);
     }
     if disks.is_empty() {
-        return Err(util::fail(format!("{what}: no volume at /volumes")));
+        return Err((None, format!("{what}: no volume at /volumes")));
     }
     disks.sort_unstable();
     disks.dedup();
@@ -106,20 +122,109 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             chosen.push(mount);
         }
     }
-    let mut out = io::stdout().lock();
     for mount in chosen {
         let path = df::mount_path(mount);
-        if verbose {
-            writeln!(out, "eject: unmounting {} (/devices/{})", path.display(), mount.source)?;
+        said(format!("unmounting {} (/devices/{})", path.display(), mount.source));
+        if let Err(why) = volumed::unmount(&path) {
+            let why = format!("{}: cannot unmount: {why}", path.display());
+            return Err((Some(path), why));
         }
-        volumed::unmount(&path)
-            .map_err(|why| util::fail(format!("{}: cannot unmount: {why}", path.display())))?;
     }
     for drive in drives {
-        if verbose {
-            writeln!(out, "eject: ejecting the medium of /devices/{drive}")?;
-        }
-        eject(drive).map_err(|why| util::fail(format!("{drive}: cannot eject: {why}")))?;
+        said(format!("ejecting the medium of /devices/{drive}"));
+        eject(drive).map_err(|why| (None, format!("{drive}: cannot eject: {why}")))?;
     }
-    Ok(0)
+    Ok(())
+}
+
+/// The names of the programs that have something beneath `place` open, or
+/// work in a folder there: the app's name of each where `app` knows one,
+/// else the process's.
+fn holders(place: &Path, app: impl Fn(u64) -> Option<String>) -> Vec<String> {
+    let beneath = |path: &Option<std::ffi::OsString>| {
+        path.as_ref().is_some_and(|path| Path::new(path).starts_with(place))
+    };
+    let mut names: Vec<String> = proc::processes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            beneath(&p.directory)
+                || proc::files(p.number).unwrap_or_default().iter().any(|h| beneath(&h.path))
+        })
+        .map(|p| app(p.number).unwrap_or(p.name))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// That the programs `names` still use the volume `volume`: the first two,
+/// and how many more.
+pub(crate) fn still_use(names: &[String], volume: &str) -> String {
+    let titled: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let mut letters = name.chars().filter(|c| !c.is_control());
+            letters.next().map_or_default(|c| c.to_uppercase().chain(letters).collect())
+        })
+        .collect();
+    match titled.as_slice() {
+        [one] => format!("{one} still uses {volume}."),
+        [one, two] => format!("{one} and {two} still use {volume}."),
+        [one, two, more @ ..] => {
+            format!("{one}, {two} and {} more still use {volume}.", more.len())
+        }
+        [] => format!("{volume} is still in use."),
+    }
+}
+
+/// Why a volume cannot be pulled out yet.
+pub(crate) enum Unpulled {
+    /// The programs of these names still use it.
+    Busy(Vec<String>),
+    /// Another reason, in words.
+    Other(String),
+}
+
+impl Unpulled {
+    /// What to say of the volume `name`.
+    pub(crate) fn words(self, name: &str) -> String {
+        match self {
+            Unpulled::Busy(programs) => still_use(&programs, name),
+            Unpulled::Other(why) => why,
+        }
+    }
+}
+
+/// Ejects the volume `name` of volumed's list, for the desktop (ADR
+/// 1209). `app` gives a process's app's name, if it is one's.
+pub(crate) fn for_desktop(name: &str, app: impl Fn(u64) -> Option<String>) -> Result<(), Unpulled> {
+    let listed = std::fs::read_to_string(volumes::PATH)
+        .ok()
+        .and_then(|text| volumes::read(&text).ok())
+        .unwrap_or_default();
+    let Some(volume) = listed.iter().find(|volume| volume.name == name) else {
+        return Err(Unpulled::Other("there is no such volume to pull out".to_string()));
+    };
+    take_out(&volume.place(), &mut |_| {}).map_err(|(busy, why)| match busy {
+        Some(place) => Unpulled::Busy(holders(&place, app)),
+        None => Unpulled::Other(why),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_in_use_names_two_programs_and_counts_the_rest() {
+        let say = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            still_use(&names, "HOLIDAY")
+        };
+        assert_eq!(say(&["terminal"]), "Terminal still uses HOLIDAY.");
+        assert_eq!(say(&["cat", "terminal"]), "Cat and Terminal still use HOLIDAY.");
+        assert_eq!(say(&["a", "b", "c", "d", "e"]), "A, B and 3 more still use HOLIDAY.");
+        assert_eq!(say(&[]), "HOLIDAY is still in use.");
+    }
 }

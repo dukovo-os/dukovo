@@ -135,9 +135,13 @@ When you have snapped a window and part of the screen is still free,
 the desktop shows your other windows as tiles in the free part. Click
 one, or choose it with the arrow keys and Enter, and it fills that part;
 Esc puts the tiles away. Two windows side by side are two keys and Enter.
+If you would rather have no tiles, set `windows.assist` to `false` in
+windowd.json(5); `windows.picker` does the same for the layouts under the
+maximize button.
 
 Windows that lie side by side belong together: one more card in the
-previews over the taskbar's button brings all of them back at once.
+previews over the taskbar's button brings all of them back at once. With
+`windows.groups` set to `false` each window is by itself.
 
 Drag the edge two snapped windows share and both follow: the one
 grows as the other shrinks. Each desktop of each screen keeps its own
@@ -199,8 +203,19 @@ The keys act on the screen the pointer is on:
 | Super+Ctrl+Left, Super+Ctrl+Right | Show the desktop before or after it. With Shift held too, the window you work in goes along. |
 | Super+Ctrl+F4 | Closes the desktop that shows. Its windows go to the one before it. The last desktop of a screen does not close. |
 
-A row has at most 16 desktops. The list of windows, and Alt+Tab, have
-the windows of the desktops that show.
+A row has at most 16 desktops. Alt+Tab has the windows of the desktops
+that show, or of all desktops if you set `switcher.desktops` to `"all"` in
+desktop.json(5): choosing a window then takes you to its desktop.
+
+The desktops are there again when you next sign in, and the apps that the
+sign-in opens are on the ones they were on. If you would rather begin
+with one desktop on each screen, set `windows.keep_desktops` to `false`
+in windowd.json(5). To have all monitors change their desktops at once, set
+`windows.desktops_together` to `true`.
+
+With `windows.corner` you push the pointer into the top left corner of a
+screen, and hold it there for a moment, to see all windows (`"spread"`), to
+see the desktops (`"overview"`) or to get at the desktop (`"desktop"`).
 
 ## Its keys
 
@@ -224,10 +239,15 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Plus, Super+Minus, Super+Esc | Turn the magnifier on or make it larger, make it smaller, and turn it off ([Colors and the magnifier](#colors-and-the-magnifier)). Super with the mouse's wheel does the first two. |
 | Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
 | Super+Ctrl+C | Turns the color filter you chose on and off. |
-| Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
+| Super+Ctrl+S | Turns the screen reader on and off, in a desktop you signed in to at the screen ([The screen reader and braille](#the-screen-reader-and-braille)). |
+| Super+N | With the taskbar, opens the center with the notifications and puts it away. So does a tap of four fingers on the touchpad. |
+| Super+Shift+N | Closes the notifications that the desktop shows itself ([Notifications](#notifications)). |
 | Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
+| Print | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
+| Alt+Print, Super+Print | Take a picture of the window you work in, or of the screen the pointer is on. |
+| The volume keys | In a graphical session, louder or quieter by 5 in a hundred, and mute, with the level shown on the screen. |
 | Ctrl+Alt+T | Opens a terminal in the desktop. It does nothing while the screen is locked. |
 | Ctrl+Alt+F1 to Ctrl+Alt+F12 | Show the console of that number. The desktop stays in the console you started it at: that console's key shows it again, as it was, and its programs go on meanwhile. |
 | Ctrl+Alt+Backspace | Ends the desktop. Its program is asked to end. |
@@ -251,6 +271,26 @@ and a half times as far, so that a wide screen is crossed in one
 stroke.
 
 ## Settings
+
+The **Settings** app, in the Super menu, changes them a page at a
+time, and what you change there shows at once (settings(1)). Its pages
+for the desktop's icons and desktops, the window layouts and the
+notifications are under **Personalize** and **System**. **Put this page
+back as it was built**, at the foot of a page, undoes all that you chose
+there.
+
+| To | Do this |
+| --- | --- |
+| Run a command | Press Super+R and type it. **Add to Super menu** in the same box keeps it as an app, whose name, icon and keys are on the page **Added by you**. |
+| Paste something you copied before | Turn the history on under **Clipboard**. From then on Super+V lists what you copied, until you sign out. It is never written to the disk. |
+| Give one desktop a picture of its own | Press Super+Tab, press the desktop with the right button and choose **Change wallpaper...**. |
+| Put the taskbar at another edge, or change its size | Choose both under **Taskbar**, with how much of the wallpaper shows through it. |
+| Change the keys | Choose the row under **Shortcuts** and press the new keys. Keys of your own can open any app or command. |
+| Find out which screen is which | Choose **Show the numbers** under **Display**. |
+
+A new resolution, a turned screen or a screen that is no longer used is
+undone after 15 seconds unless you keep it, so a choice that leaves you
+with no picture mends itself.
 
 How fast the pointer moves, how quick a double click has to be, how a
 held key repeats, which programs may share their title bars and how
@@ -809,7 +849,15 @@ type it` until then (prompt.toml(5)).
 ## Notifications
 
 A notification a program sends, as with `notify-send`, shows as a
-banner in the top right corner of the screen the pointer is on: an
+banner. With the taskbar, banners stand at the bottom right beside the
+notification area, at most three, for six seconds unless the program asked
+for another time or you set one. A banner can have buttons and a field to
+reply in. Its ✕ puts it into the center, where it waits for you. The first
+notifications of an app ask whether to keep them: *Keep*, *Quietly* (in the
+center only) or *Turn off*.
+
+Without the taskbar, or while it has stopped, a banner shows in the top
+right corner of the screen the pointer is on: an
 icon, the program's name, the title and a few lines of the text.
 
 - A banner goes by itself after five seconds, or after the time its
@@ -831,14 +879,51 @@ Where and for how long they show is yours to set:
 {
   "notifications": {
     "position": "bottom-right",
-    "timeout_seconds": 10,
-    "do_not_disturb": false
+    "timeout_seconds": 10
   }
 }
 ```
 
-With `do_not_disturb` set to `true`, only critical notifications
-show.
+The corner is for a desktop with no taskbar, and for one whose taskbar has
+stopped. The seconds count with the taskbar too.
+
+## The center and quick settings
+
+The clock, the bell, the marks of the network, sound and battery, Super+N
+and a tap of four fingers open the center beside the screen's edge.
+
+- At the top are the quick settings: do not disturb, night light, dark
+  theme, accessibility, power mode and network, then the volume and the
+  output it plays on, the brightness and the battery. The gear chooses the
+  tiles and their order.
+- Below them are your notifications, grouped by sender. More than three of
+  one are folded into one line. *Clear all* removes them.
+- At the foot is the month.
+
+A right press on a mark is the short way to what you change most: the
+output that plays, the power mode, an hour of quiet, the address of the
+computer. *Choose which icons show...* there hides the marks you do not need
+behind a small arrow, and a right press on the clock adds the seconds or
+takes the date away.
+
+Do not disturb can be on for an hour, until tomorrow morning or until you
+turn it off; `notifications set schedule` gives it hours (notifications(1)).
+
+## Sticks and cards
+
+A USB stick or a memory card you put in is mounted, and a notification says
+so, with *Open* and *Eject*. While it is there, a sign in the notification
+area lists it with its free room. Eject it before you pull it out. If a
+program still uses it, you are told which.
+
+## Pictures of the screen
+
+Press Print. The screens stand still and dim: drag to mark a part, click a
+window, or press Enter for the whole screen. Esc leaves, and *In 5 seconds*
+gives you time to open a menu. The picture is saved in
+`~/pictures/screenshots` and copied, and a notification shows it. A window
+that hides its contents, and one that runs as the administrator, are a plain
+plate in it. No program can take a picture of the screen.
 
 ## Cards that ask you
 
@@ -874,10 +959,9 @@ may do is yours to say ([What AI clients may do](ai-clients.md)).
 With the screen reader on, or a braille display plugged in, the
 desktop is read to you: the window that has the keyboard, the thing in
 it the keyboard is on, what a terminal's programs write, and each
-notification. Nothing is set in the desktop for it; `reader on` is
-enough ([The screen reader](screen-reader.md),
-[Braille displays](braille-displays.md)). Super+N has the reader
-say the notifications that show.
+notification. Super+Ctrl+S turns the reader on and off, and `reader on`
+has it start with the computer ([The screen reader](screen-reader.md),
+[Braille displays](braille-displays.md)).
 
 ## Copy and paste
 

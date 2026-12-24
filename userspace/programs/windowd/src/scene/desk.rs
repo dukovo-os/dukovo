@@ -27,6 +27,7 @@ use crate::copies::{Asked, Of};
 use crate::motion::Pose;
 use crate::picture::Picture;
 use crate::plates;
+use crate::screen_picture::taking::Plate;
 use crate::windows::views::{Placed, Stack};
 use crate::windows::zones::Fills;
 use crate::windows::{Framed, Windows, glaze};
@@ -56,7 +57,7 @@ impl Onto {
         let at: Point<i32, Physical> =
             (corner - self.corner.to_f64()).to_physical_precise_round(self.zoom);
         let shift = self.shift - at;
-        Onto { corner: frame.loc, zoom: self.zoom * by, shift, strength, scaled: true }
+        Onto { corner: frame.loc, zoom: self.zoom * by, shift, strength, scaled: true, ..self }
     }
 }
 
@@ -84,6 +85,8 @@ pub struct Desk<'a> {
     pub preview: Option<Preview<'a>>,
     /// What lies behind them all.
     pub behind: Behind<'a>,
+    /// What stands in the place of the windows that are left out.
+    pub plates: &'a [Plate],
 }
 
 impl Desk<'_> {
@@ -129,6 +132,11 @@ impl Desk<'_> {
     ) -> Result<(), PixmanError> {
         let (framed, theme) = (placed.framed, self.windows.theme());
         let there = onto.posed(framed.frame(), placed.pose);
+        if let Some(plate) = self.plates.iter().find(|plate| plate.window == framed.window) {
+            let on = (there.place(framed.at()), there.zoom);
+            pieces.push(Piece::Own(plate.picture.laid_faint(renderer, on, there.strength)?));
+            return Ok(());
+        }
         if placed.plate && !placed.private {
             title(renderer, framed, (onto, there), pieces)?;
         }
@@ -147,7 +155,12 @@ impl Desk<'_> {
         let asked = self.windows.output_of(screen).and_then(|screen| at_rest(screen, placed));
         let copy = asked.and_then(|asked| {
             let lies = asked.lies(there.place(framed.frame().loc), onto.zoom);
-            let copy = self.behind.panels.copies.piece(&asked, lies, lies, there.strength)?;
+            let copy = self.behind.panels.copies.piece(
+                &asked,
+                lies,
+                lies,
+                (there.strength, onto.pictured),
+            )?;
             Some((copy, lies))
         });
         let Some((copy, lies)) = copy else { return window(renderer, framed, there, line, pieces) };
@@ -198,7 +211,8 @@ impl Desk<'_> {
         onto: Onto,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        let before = stack.before.filter(|_| stack.over.is_empty());
+        // How the screen was shows the windows that a picture leaves out.
+        let before = stack.before.filter(|_| stack.over.is_empty() && !onto.pictured);
         pieces.extend(over_all(renderer, before, (screen, onto))?);
         self.stack(renderer, &stack.peeked, (screen, onto), pieces)?;
         pieces.extend(over_all(renderer, stack.outlines, (screen, onto))?);
@@ -337,7 +351,8 @@ impl super::Scene<'_> {
     /// The windows, and what lies behind them.
     pub(super) fn desk(&self) -> Desk<'_> {
         let behind = Behind { panels: self.panels, wallpapers: self.wallpapers };
-        Desk { windows: self.windows, preview: self.preview, behind }
+        let plates = self.plates.unwrap_or_default();
+        Desk { windows: self.windows, preview: self.preview, behind, plates }
     }
 
     /// Adds to `pieces` what lies under the panels of `layer` on

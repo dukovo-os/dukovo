@@ -22,7 +22,7 @@ use crate::controls::Picture;
 use crate::{FileErrorKind, FileRef, Reason, Text};
 
 mod animation;
-mod pictures;
+pub(crate) mod pictures;
 
 pub(crate) use animation::{Animation, Play};
 pub(crate) use pictures::{DEFAULT_BUDGET, Failure, Lookup, Nearness, Pictures, Shown};

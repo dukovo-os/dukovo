@@ -148,6 +148,9 @@ fn own(press: &Press<'_>, tab: Tab) -> Option<Action> {
         sym::KEY_End | sym::KEY_KP_End if ctrl_shift => Some(Action::ToEnd),
         sym::KEY_Insert | sym::KEY_KP_Insert if only_shift => Some(Action::Paste),
         sym::KEY_Insert | sym::KEY_KP_Insert if only_ctrl => Some(Action::Copy),
+        // A key of its own on some keyboards, which the desktop presses
+        // where the person picks one of their copies.
+        sym::KEY_XF86Paste => Some(Action::Paste),
         // Ctrl with `+` is Ctrl+Shift+`=` on the layouts that have
         // `+` over `=`, so Shift is not asked about.
         sym::KEY_plus | sym::KEY_equal | sym::KEY_KP_Add if ctrl && !alt => Some(Action::Larger),
@@ -343,6 +346,7 @@ mod tests {
             (key(sym::KEY_End, CTRL_SHIFT), Action::ToEnd),
             (key(sym::KEY_Insert, SHIFT), Action::Paste),
             (key(sym::KEY_Insert, CTRL), Action::Copy),
+            (key(sym::KEY_XF86Paste, NONE), Action::Paste),
             (key(sym::KEY_plus, CTRL_SHIFT), Action::Larger),
             (key(sym::KEY_equal, CTRL), Action::Larger),
             (key(sym::KEY_KP_Add, CTRL), Action::Larger),

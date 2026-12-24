@@ -37,6 +37,28 @@ opens (ADR 0760).
 - **authd starts them.** The desktop asks authd to open a launcher by its
   ID, and authd starts the app, as it starts every app of a session
   (ADR 1098), so that no program of the desktop's makes an app's process.
+- **A person has launchers of their own, for commands of theirs.** They are
+  files in `~/.local/share/launchers`, which the person or Settings writes,
+  and a line in the Run box is a command as well. No list of the system's can
+  hold what a person may run, so these go the whole way as a command:
+  desktopd names it, windowd and sessiond pass it on, authd has it started.
+  It gains nothing by that, since it runs as the person, who can run it in a
+  terminal. What must not happen is that something other than the person has
+  it started, or that it becomes another on the way:
+  - windowd takes the request from the desktopd that it started alone
+    (ADR 1201), and only with the serial of the person's own press or key.
+    What starts at a sign-in has no serial: windowd reads the launcher's file
+    itself then, and starts only what stands there.
+  - The command is in a memory file sealed against every change, with bounds
+    that each reader checks again, so that what was looked at is what starts.
+  - windowd, and sessiond after it, start it only in the session that shows
+    and is not locked. authd takes the request from sessiond alone.
+  - `login --run` becomes the command, as the person and in their session: it
+    enters the folder and finds the program with their rights and never with
+    root's. No shell reads the words. The administrator's rights come from
+    elevate(8) alone, which has the secure screen ask.
+  - An app in a sandbox writes none of the files that such a command comes
+    from, with the permission `files.home` either (ADR 1214).
 
 ## Consequences
 
@@ -45,3 +67,5 @@ opens (ADR 0760).
   refuses the reserved name.
 - A launcher's words are in one language: the list is asked for by an
   account, which names no language.
+- A program that the person runs outside a sandbox can write a launcher of
+  theirs, as it can write their shell's start-up files.

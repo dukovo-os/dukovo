@@ -28,7 +28,7 @@ use super::{Asked, Of};
 use crate::scene::{self, Onto, Piece};
 use crate::shell_protocol::wallpaper::Wallpapers;
 use crate::windows::glaze::solid;
-use crate::windows::{Framed, Windows};
+use crate::windows::{Framed, Windows, elevated};
 
 /// What the copies are drawn from.
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +110,18 @@ impl Sources<'_> {
             }
         };
         Some((subject, Plan::of(shows, (asked.room, zoom))?))
+    }
+
+    /// Whether a window of an elevated program shows in the copy `asked`
+    /// for.
+    pub fn elevated(self, asked: &Asked) -> bool {
+        match &asked.of {
+            Of::Window(window) => elevated(window),
+            Of::Desktop(desk) => {
+                let its = self.windows.of_desk(&asked.screen.name(), *desk);
+                its.iter().any(|framed| elevated(&framed.window))
+            }
+        }
     }
 
     /// What there is to draw the copy `asked` for from as `plan` says.

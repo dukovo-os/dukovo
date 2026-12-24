@@ -13,6 +13,10 @@
 //! file with what it held, so a file written as it was is no change, and
 //! nor is one the program itself wrote ([`Watched::wrote`]).
 //!
+//! A folder whose every file counts, as that of a person's own launchers, is
+//! followed as one ([`Watched::watch_folder`]): it holds something else when a
+//! file in it is made, goes or is written.
+//!
 //! A look waits until the changes have been quiet for a moment, so that a
 //! burst of them is one and a file is not read while it is half written.
 //! [`Watched::due`] is when, for the program's poll: with nothing to look
@@ -23,6 +27,7 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use sysapi::watch::{Changed, Watch, Watched as Node};
@@ -52,23 +57,60 @@ enum Held {
     Unreadable(io::ErrorKind),
 }
 
-/// A file that is watched, or a link for where it leads.
+/// The most files of a folder that are looked at, twice as many as a program
+/// reads of one.
+const FOLDER_MOST: usize = 512;
+
+/// What of a path is watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    /// What the file there holds.
+    File,
+    /// Where the link there leads, and not what the file there holds.
+    Link,
+    /// Which files the folder there has, and when each was written.
+    Folder,
+}
+
+/// What is watched.
 #[derive(Debug)]
 struct Followed {
     path: PathBuf,
-    /// Whether it is a link that is watched for where it leads, and not
-    /// for what the file there holds.
-    link: bool,
+    what: What,
     held: Held,
+}
+
+/// The files of the folder `path`, but for those a program hides, with what
+/// tells that one was written: a line each, in the order of their names.
+fn listed(path: &Path) -> io::Result<Vec<u8>> {
+    let mut files: Vec<(OsString, String)> = Vec::new();
+    for entry in fs::read_dir(path)?.flatten().take(FOLDER_MOST) {
+        let name = entry.file_name();
+        // One that is gone since is in no list, and one that is on its way
+        // to another's place starts with a dot.
+        if let Ok(file) = fs::metadata(entry.path())
+            && !name.as_bytes().starts_with(b".")
+        {
+            let written = (file.ino(), file.len(), file.mtime(), file.mtime_nsec());
+            files.push((name, format!("{written:?}")));
+        }
+    }
+    files.sort();
+    Ok(files
+        .iter()
+        .flat_map(|(name, written)| [name.as_bytes(), written.as_bytes()].join(&b'/'))
+        .collect())
 }
 
 impl Followed {
     /// What it holds now.
     fn look(&self) -> Held {
-        let found = if self.link {
-            fs::read_link(&self.path).map(|to| Some(to.as_os_str().as_bytes().to_vec()))
-        } else {
-            read(&self.path).map(|text| text.map(String::into_bytes))
+        let found = match self.what {
+            What::Link => {
+                fs::read_link(&self.path).map(|to| Some(to.as_os_str().as_bytes().to_vec()))
+            }
+            What::File => read(&self.path).map(|text| text.map(String::into_bytes)),
+            What::Folder => listed(&self.path).map(Some),
         };
         match found {
             Ok(Some(this)) => Held::This(this),
@@ -96,7 +138,7 @@ impl Followed {
                 let missing = folder.ancestors().take_while(|above| !above.is_dir());
                 names.extend(missing.last().and_then(name_of));
             }
-            if self.link {
+            if self.what == What::Link {
                 break;
             }
             let Ok(target) = fs::read_link(&at) else { break };
@@ -112,14 +154,22 @@ struct Heard {
     watch: Watch,
     /// The names that matter in each folder that is watched.
     folders: Vec<(Node, Vec<OsString>)>,
+    /// The folders in which every name matters.
+    whole: Vec<Node>,
 }
 
 impl Heard {
     /// Watches for every change to `followed`, and adds each folder that
     /// cannot be watched to `refused`.
     fn of(followed: &[Followed], refused: &mut Vec<String>) -> io::Result<Heard> {
-        let mut heard = Heard { watch: Watch::new()?, folders: Vec::new() };
+        let mut heard = Heard { watch: Watch::new()?, folders: Vec::new(), whole: Vec::new() };
         for followed in followed {
+            if followed.what == What::Folder && followed.path.is_dir() {
+                match heard.watch.folder(&followed.path) {
+                    Ok(node) => heard.whole.push(node),
+                    Err(error) => refused.push(format!("{}: {error}", followed.path.display())),
+                }
+            }
             for (folder, name) in followed.names() {
                 let node = match heard.watch.folder(&folder) {
                     Ok(node) => node,
@@ -141,8 +191,15 @@ impl Heard {
     /// Watches for writes to the files of `followed` that are there. One
     /// that is not, or that may not be read, is heard of in its folder.
     fn hear_writes(&self, followed: &[Followed]) {
-        for followed in followed.iter().filter(|followed| !followed.link) {
-            let _ = self.watch.file(&followed.path);
+        for followed in followed {
+            match followed.what {
+                What::Link => {}
+                What::File => drop(self.watch.file(&followed.path)),
+                What::Folder => {
+                    let files = fs::read_dir(&followed.path).into_iter().flatten().flatten();
+                    files.take(FOLDER_MOST).for_each(|file| drop(self.watch.file(&file.path())));
+                }
+            }
         }
     }
 
@@ -150,6 +207,7 @@ impl Heard {
     /// last asked.
     fn anything(&self, followed: &[Followed]) -> io::Result<bool> {
         let matters = |change: &Changed| match change {
+            Changed::Of(node, Some(_)) if self.whole.contains(node) => true,
             Changed::Of(node, Some(name)) => {
                 let names = self.folders.iter().find(|(folder, _)| folder == node);
                 names.is_none_or(|(_, names)| names.contains(name))
@@ -190,14 +248,22 @@ impl Watched {
         files: impl IntoIterator<Item = &'a Path>,
         links: impl IntoIterator<Item = &'a Path>,
     ) -> Watched {
-        let follow = |link: bool| {
-            move |path: &Path| Followed { path: path.to_owned(), link, held: Held::Nothing }
+        let follow = |what: What| {
+            move |path: &Path| Followed { path: path.to_owned(), what, held: Held::Nothing }
         };
-        let files = files.into_iter().map(follow(false));
-        let followed = files.chain(links.into_iter().map(follow(true))).collect();
+        let files = files.into_iter().map(follow(What::File));
+        let followed = files.chain(links.into_iter().map(follow(What::Link))).collect();
         let mut watched = Watched { followed, heard: None, since: None, trouble: None };
         watched.look();
         watched
+    }
+
+    /// Watches the folder `folder` as well, which need not be there, for the
+    /// files in it. [`Watched::changed`] tells it by its own path.
+    pub fn watch_folder(&mut self, folder: &Path) {
+        let (path, what) = (folder.to_owned(), What::Folder);
+        self.followed.push(Followed { path, what, held: Held::Nothing });
+        self.look();
     }
 
     /// The descriptor to wait on until it can be read, if the files are

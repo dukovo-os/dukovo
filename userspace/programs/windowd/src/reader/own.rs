@@ -111,14 +111,14 @@ fn node(id: u32, role: Role, name: &str, children: Vec<u32>) -> Node {
 
 /// What the row `row` of a panel says, the key beside that and its states,
 /// or none for a gap. The menu that the row opens is `open` or not.
-fn read_row(row: &Row, open: bool) -> Option<(Cow<'_, str>, &'static str, Vec<State>)> {
+fn read_row(row: &Row, open: bool) -> Option<(Cow<'_, str>, &str, Vec<State>)> {
     let (words, key, off, ticked, opens) = match row {
         Row::Line { words, key, mark, off } => {
             (Cow::from(words), *key, *off, *mark == Mark::Tick, false)
         }
         // A dot is on the one that is so, as a tick is.
         Row::Choice { words, key, check, off, opens, .. } => {
-            (Cow::from(words), *key, *off, *check != Check::None, *opens)
+            (Cow::from(words), key.as_str(), *off, *check != Check::None, *opens)
         }
         Row::Says(words) => (Cow::from(words), "", false, false, false),
         Row::Client { name, doing } => {
@@ -170,27 +170,37 @@ impl Own {
         own
     }
 
-    /// And the mark `status` of the clients that act, if one does, of which
-    /// `consents` knows.
-    pub fn with_clients(mut self, consents: &Consents, status: Option<&Status>) -> Own {
-        let Some(status) = status else { return self };
+    /// And the clients that act, of which `consents` knows, unless the
+    /// session is `locked`; and windowd's own mark of them, `status`, where
+    /// one shows, with the `keys` that open the list of them.
+    pub fn with_clients(
+        mut self,
+        consents: &Consents,
+        status: Option<&Status>,
+        locked: bool,
+        keys: Option<&str>,
+    ) -> Own {
+        if locked {
+            return self;
+        }
         let clients = consents.acting.clients();
         self.acting = clients.map(|client| (client.number, client.name.to_owned())).collect();
+        let Some(status) = status else { return self };
         let names: Vec<&str> = self.acting.iter().map(|(_, name)| name.as_str()).collect();
         let name = format!("{HEADING}: {}", names.join(", "));
         self.on_desktop(Node {
             at: at(status.area()),
-            hint: "Super+A".to_owned(),
+            hint: keys.unwrap_or_default().to_owned(),
             ..node(STATUS, Role::Status, &name, Vec::new())
         });
         self
     }
 
     /// And the card `reads`, if one shows, with the keys where they are on
-    /// it.
-    pub fn with_card(mut self, reads: Option<Reads>) -> Own {
+    /// it. `keys` take the keyboard there, if there are any.
+    pub fn with_card(mut self, reads: Option<Reads>, keys: Option<&str>) -> Own {
         let Some(reads) = reads else { return self };
-        let said = reads.said();
+        let said = reads.said(keys);
         self.card = Some(Asking { id: reads.id, sheet: reads.sheet, said });
         let (mut children, mut apps) = (Vec::new(), Vec::new());
         for (id, piece) in (PIECES..).zip(reads.pieces) {
@@ -476,7 +486,7 @@ mod tests {
         let (banners, windows) = (Banners::default(), Windows::default());
         let opens = Row::Choice {
             words: "Move to desktop".to_owned(),
-            key: "",
+            key: String::new(),
             icon: None,
             check: Check::None,
             opens: true,
@@ -497,6 +507,7 @@ mod tests {
         let mut banners = Banners::default();
         banners.on(&dress, screen());
         let notice = Notice {
+            id: None,
             from: "backup".to_owned(),
             title: "Backup done".to_owned(),
             body: "12 files\nNo errors".to_owned(),

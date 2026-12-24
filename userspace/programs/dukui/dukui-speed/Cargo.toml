@@ -11,16 +11,25 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# `speed-desktop`, which is built apart from the apps: the system's desktop
+# has DukUI's parts for a desktop, which no app is to carry for it.
+desktop = ["dep:desktopd"]
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
-measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:wire-times"]
+measure = ["desktop", "dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
 
 [[bin]]
 name = "dukui-speed"
 path = "src/main.rs"
 required-features = ["measure"]
 
+[[bin]]
+name = "speed-desktop"
+required-features = ["desktop"]
+
 [dependencies]
+# The system's desktop, which `speed-desktop` runs with the rows' apps.
+desktopd = { path = "../../desktopd", optional = true }
 # Where the console lends its screen to a window server.
 display = { path = "../../display", optional = true }
 dukui = { path = "../dukui" }
@@ -30,6 +39,12 @@ dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
 dukui-driver = { path = "../dukui-driver", optional = true }
 # The Notes app, which `speed-notes` opens over a million notes.
 dukui-notes = { path = "../dukui-notes" }
+# The times of the notifications kept.
+jiff = { version = "0.2.43", default-features = false, features = ["std"], optional = true }
+# The list of the apps as bundled(8) tells it to the desktop.
+launchers = { path = "../../launchers", optional = true }
+# The notifications as notifyd(8) tells them to the desktop.
+notifications = { path = "../../notifications", optional = true }
 # The clock the frames' times are on.
 sysapi = { path = "../../sysapi" }
 # The signal that has the window server read its settings again.

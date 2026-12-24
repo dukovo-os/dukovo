@@ -29,6 +29,7 @@ mod battery;
 mod brightness;
 mod decode;
 mod display;
+mod eject;
 mod follow;
 mod idle;
 mod input;
@@ -36,7 +37,9 @@ mod launch;
 mod link;
 mod pictures;
 mod power;
+mod power_mode;
 mod prompts;
+mod read_out;
 mod saving;
 mod sessions;
 mod settings;
@@ -46,6 +49,7 @@ mod spark;
 #[cfg(test)]
 mod testing;
 mod ui;
+mod volume;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -65,11 +69,13 @@ use ::display::screen_link::{
 };
 use accounts::request::{self, Answer, Prompted, Request};
 use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
+use launchers::run::Command;
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
 use session_screens::backdrop::Backdrop;
 use session_screens::view::{Aid, Control, PowerItem};
 use session_screens::{draw, magnify, spoken};
+use settings_file::region::LOCALTIME;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
 use sysapi::{fd, time};
@@ -90,12 +96,14 @@ use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::power::{Asked, Going, Open};
 use crate::prompts::{Asked as Prompt, Key, Named, Naming, Prompts, Step as NamingStep, What};
+use crate::read_out::{ReadOut, Whose};
 use crate::saving::Saving;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
 use crate::sleep::Sleeping;
 use crate::socket::{Arrived, Brighten, Listening, Peer, Request as Asking};
 use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
+use crate::volume::{Asker, Audiod};
 
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
@@ -132,6 +140,8 @@ const WRONG_PASSWORD: &str = "That password is not right.";
 
 /// What a request that needs consoled answers while it is away.
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
+/// No command came with a `run` line.
+const NO_COMMAND: Result<Command, &str> = Err("The command could not be read.");
 const NOT_ADMINISTRATOR: &str = "That account is not an administrator's.";
 const BUSY: &str = "Another sign-in is being checked. Try again in a moment.";
 /// Made at sessiond's first start since the boot, in its live folder.
@@ -239,6 +249,7 @@ struct Ready {
     consoled: bool,
     authd: bool,
     requests: bool,
+    audiod: bool,
     screens: bool,
     /// The count of the supplies' changes moved.
     battery: bool,
@@ -247,6 +258,8 @@ struct Ready {
     spark: bool,
     /// The sessions whose links are ready.
     links: Vec<Number>,
+    /// The sessions whose screen readers wrote.
+    aloud: Vec<Number>,
     /// The places of the ready ones among the devices' descriptors.
     input: Vec<usize>,
 }
@@ -259,6 +272,7 @@ struct Sessiond {
     /// The input layer's control file, while it opens.
     input_control: Option<File>,
     authd: Authd,
+    audiod: Audiod,
     sessions: Sessions,
     /// Each session's link and holder.
     links: BTreeMap<Number, Link>,
@@ -273,6 +287,10 @@ struct Sessiond {
     screens: Listening,
     settings: Settings,
     aids: access::Aids,
+    /// The screen reader's service, which consoled starts and stops.
+    voice: access::Voice,
+    /// Whether the reader reads here, and whose screens.
+    read_out: ReadOut,
     letters: Box<dyn Letters>,
     pointer: window_pointers::Picture,
     /// The controls on the screen with the panel, as last drawn, and the
@@ -303,6 +321,9 @@ struct Sessiond {
     prompts: Prompts,
     /// The wait of the prompt about to show for its app's name.
     naming: Naming,
+    /// The command that came with the `run` line being acted on, or why
+    /// there is none.
+    command: Result<Command, &'static str>,
     /// The sessions told that a prompt waits for them, whose window
     /// servers show the banner of `secure-key = "required"`.
     told_waiting: BTreeSet<Number>,
@@ -315,6 +336,8 @@ struct Sessiond {
     /// The sessions whose people's hours are over, each with the Unix
     /// second their hours start again, 0 for none today (ADR 1111).
     frozen: BTreeMap<Number, u64>,
+    /// The sessions whose programs were told that they pause, and when.
+    pausing: BTreeMap<Number, u64>,
     /// The password typed at a frozen session's lock, kept while its
     /// time-up lock shows, for Ask for more time; wiped when it goes.
     kept: Option<(Number, Password)>,
@@ -368,6 +391,7 @@ impl Sessiond {
             devices,
             input_control,
             authd: Authd::new(),
+            audiod: volume::Audiod::new(),
             sessions: Sessions::default(),
             links: BTreeMap::new(),
             opened: BTreeMap::new(),
@@ -379,6 +403,8 @@ impl Sessiond {
             screens,
             settings,
             aids: [false; 5],
+            voice: access::Voice::default(),
+            read_out: ReadOut::default(),
             letters,
             pointer,
             controls: Vec::new(),
@@ -394,10 +420,12 @@ impl Sessiond {
             going: None,
             prompts: Prompts::default(),
             naming: Naming::default(),
+            command: NO_COMMAND,
             told_waiting: BTreeSet::new(),
             backdrop: None,
             confirmed: BTreeMap::new(),
             frozen: BTreeMap::new(),
+            pausing: BTreeMap::new(),
             kept: None,
             pictures: Pictures::new(),
             followers: Followers::default(),
@@ -468,6 +496,9 @@ impl Sessiond {
             if ready.requests || self.requests.due().is_some_and(|at| at <= now) {
                 self.heard_requests(now);
             }
+            if ready.audiod || self.audiod.due().is_some_and(|at| at <= now) {
+                self.heard_audiod(now);
+            }
             if ready.screens || self.screens.due().is_some_and(|at| at <= now) {
                 self.heard_screens(now);
             }
@@ -484,15 +515,25 @@ impl Sessiond {
             for number in ready.links {
                 self.heard_link(number, now);
             }
+            for number in ready.aloud {
+                self.heard_aloud(number);
+            }
             if !ready.input.is_empty() {
                 let heard = self.devices.heard(&ready.input, now);
                 self.heard_input(heard, now);
             }
             self.tick(now);
+            // The volume keys are sessiond's while a session's window
+            // server has them, and audiod's on every other screen.
+            let front = self.sessions.front();
+            let served = front.and_then(|n| self.links.get(&n)).is_some_and(|l| !l.is_gone());
+            self.audiod.hold_keys(served, now);
             self.offer_prompts(now);
             self.borrowed.write();
+            let readers = self.borrowed.readers();
             for link in self.links.values_mut() {
                 link.write();
+                link.read_by(readers);
             }
             self.ready_to_sleep(now);
             self.speak(now);
@@ -509,6 +550,7 @@ impl Sessiond {
         [
             self.sessions.due(),
             self.authd.due(),
+            self.audiod.due(),
             self.requests.due(),
             self.screens.due(),
             self.devices.due(),
@@ -541,6 +583,7 @@ impl Sessiond {
         ];
         let authd = added(&mut fds, reading(self.authd.waited_on()));
         let requests = added(&mut fds, reading(self.requests.waited_on()));
+        let audiod = added(&mut fds, reading(self.audiod.waited_on()));
         let screens = added(&mut fds, reading(self.screens.waited_on()));
         let battery = added(&mut fds, reading(self.battery.waited_on().into_iter().collect()));
         let saving = added(&mut fds, reading(self.saving.waited_on().into_iter().collect()));
@@ -552,6 +595,10 @@ impl Sessiond {
                 .values()
                 .map(|link| PollFd::optional(link.waited_on(), wanted(link.writes()))),
         );
+        let aloud = added(
+            &mut fds,
+            self.links.values().map(|link| PollFd::optional(link.aloud_waited_on(), read)),
+        );
         let input = added(&mut fds, reading(self.devices.waited_on()));
         match poll::poll(&mut fds, timeout) {
             Ok(_) => {}
@@ -559,6 +606,10 @@ impl Sessiond {
             Err(err) => return Err(err),
         }
         let hit = |at: usize| fds[at].revents() != 0;
+        // The sessions whose places in `range` are ready.
+        let of = |range: std::ops::Range<usize>| {
+            range.zip(&numbers).filter(|&(at, _)| hit(at)).map(|(_, &number)| number).collect()
+        };
         let any = |range: std::ops::Range<usize>| range.into_iter().any(hit);
         Ok(Ready {
             signal: hit(0),
@@ -566,11 +617,13 @@ impl Sessiond {
             consoled: hit(2),
             authd: any(authd),
             requests: any(requests),
+            audiod: any(audiod),
             screens: any(screens),
             battery: any(battery),
             saving: any(saving),
             spark: any(spark),
-            links: links.zip(numbers).filter(|&(at, _)| hit(at)).map(|(_, n)| n).collect(),
+            links: of(links),
+            aloud: of(aloud),
             input: input.clone().filter(|&at| hit(at)).map(|at| at - input.start).collect(),
         })
     }
@@ -649,9 +702,11 @@ impl Sessiond {
                 Do::Ready(number, terminal) => {
                     let request = Request::ScreenReady { number, terminal };
                     self.authd.ask(request, &[], For::Ready(number), now);
-                    // What was on at the sign-in turns on in the session.
+                    // What was on at the sign-in turns on in the session,
+                    // but for the reader, which `read_by` tells of.
+                    let on = |aid: &Aid| self.aids[aid.index()] && *aid != Aid::ScreenReader;
                     if let Some(link) = self.links.get_mut(&number) {
-                        for aid in Aid::ALL.into_iter().filter(|aid| self.aids[aid.index()]) {
+                        for aid in Aid::ALL.into_iter().filter(on) {
                             link.say(&Said::Access { aid: aid.word().to_owned(), on: true });
                         }
                     }
@@ -678,12 +733,23 @@ impl Sessiond {
                         Opens::Nothing => request::Opens::Nothing,
                     };
                     let request = Request::ScreenApp { number, id, opens, launched: None };
-                    self.authd.ask(request, &[], For::App(number, serial), now);
+                    self.authd.ask(request, &[], For::App(number, serial, None), now);
                 }
-                Do::Launch { number, serial, launcher, task, how } => {
-                    match launch::request(number, &launcher, task, how) {
+                Do::Launch { number, serial, launcher, task, folder, how } => {
+                    match launch::request(number, &launcher, task, folder, how) {
                         Ok(request) => {
-                            self.authd.ask(request, &[], For::App(number, serial), now);
+                            let asked = For::App(number, serial, Some(launcher));
+                            self.authd.ask(request, &[], asked, now);
+                        }
+                        Err(why) => self.app_started(number, serial, Err(why.to_owned())),
+                    }
+                }
+                Do::Run { number, serial, terminal, administrator, launcher } => {
+                    match std::mem::replace(&mut self.command, NO_COMMAND) {
+                        Ok(command) => {
+                            let request = launch::run(number, command, terminal, administrator);
+                            let asked = For::App(number, serial, launcher);
+                            self.authd.ask(request, &[], asked, now);
                         }
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
@@ -695,6 +761,10 @@ impl Sessiond {
                 Do::AiService(number) => {
                     let request = Request::ScreenAiService { number };
                     self.authd.ask(request, &[], For::AiService(number), now);
+                }
+                Do::Notifications(number) => {
+                    let request = Request::ScreenNotifications { number };
+                    self.authd.ask(request, &[], For::Notifications(number), now);
                 }
                 Do::AiActions(number, serial, client) => match self.account_of(number) {
                     Some(account) => {
@@ -744,17 +814,17 @@ impl Sessiond {
         }
     }
 
-    /// Hands the window server of session `number` what authd gave for the
-    /// service that answers AI clients, or says that nothing came.
-    fn ai_service(&mut self, number: Number) {
-        let given = self.authd.given(number);
+    /// Hands the window server of session `number` what authd gave for
+    /// `asked`, with the line `said` makes, or says that nothing came.
+    fn hand(&mut self, asked: &For, number: Number, said: impl Fn(bool) -> Said) {
+        let given = self.authd.given(asked);
         let Some(link) = self.links.get_mut(&number) else { return };
         let handed = given.is_some_and(|given| {
-            let fds = given.each_ref().map(AsFd::as_fd);
-            link.say_with(&Said::AiService { comes: true }, &fds)
+            let fds: Vec<BorrowedFd<'_>> = given.iter().map(AsFd::as_fd).collect();
+            link.say_with(&said(true), &fds)
         });
         if !handed {
-            link.say(&Said::AiService { comes: false });
+            link.say(&said(false));
         }
     }
 
@@ -924,15 +994,75 @@ impl Sessiond {
     /// What consoled told.
     fn heard_consoled(&mut self, now: u64) {
         for told in self.borrowed.hear(now) {
-            match told {
-                Told::Console(console) if self.sessions.shows_own() && !self.sessions.raised() => {
+            match (told, Whose::of(&self.sessions)) {
+                (Told::Reader(readers), _) => {
+                    self.read_out.told(readers, now);
+                    self.ui.set_aid(Aid::ScreenReader, self.read_out.is_on());
+                    self.dirty = true;
+                }
+                // As with the keyboard, the key that turns the screens on
+                // does nothing else.
+                (Told::Key(_) | Told::Console(_), _) if self.sessions.dark() => {
+                    eprintln!("sessiond: a braille display turns the screens on");
+                    self.last_input = self.last_input.max(now);
+                    self.screens_on(now);
+                }
+                (told @ (Told::Key(_) | Told::Console(_)), Whose::Session(number)) => {
+                    // The kernel counts no input for them.
+                    self.last_input = self.last_input.max(now);
+                    self.undim(now);
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.pass(told);
+                    }
+                }
+                (Told::Console(console), Whose::Own) if !self.sessions.raised() => {
                     self.leave_for(console, now);
                 }
-                // consoled's own prompts are answered at its own console;
-                // the braille display's keys type in the session, not on
-                // these screens; who reads is kept by the loan.
-                Told::Console(_) | Told::Prompt(_) | Told::Key(_) | Told::Reader(_) => {}
+                // A braille display types on these screens as a keyboard
+                // does.
+                (Told::Key(typed), Whose::Own) => {
+                    let press = input::of_braille(typed).map(Input::Press);
+                    self.heard_input(press.into_iter().collect(), now);
+                }
+                // consoled's own prompts are answered at its own console.
+                (Told::Console(_) | Told::Prompt(_) | Told::Key(_), _) => {}
             }
+        }
+    }
+
+    /// What the screen reader of session `number` has said and shown in
+    /// braille, which the person hears while the session is in front.
+    fn heard_aloud(&mut self, number: Number) {
+        let Some(link) = self.links.get_mut(&number) else { return };
+        let heard = link.hear_aloud(number);
+        self.read_the_front();
+        if !self.read_out.hears(number) {
+            return;
+        }
+        for speech in heard.speech {
+            self.borrowed.say(speech);
+        }
+        if heard.shows
+            && let Some(screen) = self.links.get(&number).and_then(Link::text_screen)
+        {
+            self.borrowed.show(screen);
+        }
+    }
+
+    /// Has what is read follow the front. What was still to be said of these
+    /// screens, or of a session, ends when another comes to the front. A
+    /// session that comes has its text screen shown again, and an empty one
+    /// until it has any, so that nothing of who was there before stays.
+    fn read_the_front(&mut self) {
+        let whose = Whose::of(&self.sessions);
+        if !self.read_out.is_for(whose) {
+            return;
+        }
+        self.borrowed.say(Speech::Stop);
+        if let Whose::Session(number) = whose {
+            let empty = Screen::of(&[String::new()], 0, 0);
+            let kept = self.links.get(&number).and_then(Link::text_screen);
+            self.borrowed.show(kept.unwrap_or(&empty));
         }
     }
 
@@ -957,7 +1087,21 @@ impl Sessiond {
                 authd::Heard::Event(ScreenEvent::Frozen { number, until }) => {
                     self.frozen_at(number, until, now);
                 }
+                // To a program its pause is a sleep of the machine's: it saves
+                // what it holds before, and looks at the clock again after.
+                authd::Heard::Event(ScreenEvent::Pausing { number }) => {
+                    self.pausing.insert(number, now);
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.say(&Said::Sleep);
+                    }
+                }
                 authd::Heard::Event(ScreenEvent::Thawed { number }) => {
+                    // One paused before sessiond started again has no time.
+                    let since = self.pausing.remove(&number).unwrap_or(now);
+                    let seconds = u32::try_from((now - since) / SECOND).unwrap_or(u32::MAX);
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.say(&Said::Wake(seconds));
+                    }
                     if self.frozen.remove(&number).is_some() {
                         eprintln!("sessiond: session {number} has time again");
                     }
@@ -1061,16 +1205,20 @@ impl Sessiond {
             (For::Terminal(number), Answer::Refused(words)) => {
                 eprintln!("sessiond: session {number}'s terminal did not start: {words}");
             }
-            (For::App(number, serial), Answer::Done(answer)) => {
+            (For::App(number, serial, launcher), Answer::Done(answer)) => {
                 let started = launch::started(&answer);
                 if matches!(started, Some((_, true))) {
                     self.has_terminal(number, &answer, now);
                 }
                 let process = started.map(|(process, _)| process);
+                if let Some((process, launcher)) = process.zip(launcher) {
+                    self.sessions.forget_ended(number, runs);
+                    self.sessions.launched(number, process, &launcher);
+                }
                 let process = process.ok_or_else(|| "authd did not say its process".to_owned());
                 self.app_started(number, serial, process);
             }
-            (For::App(number, serial), Answer::Refused(words)) => {
+            (For::App(number, serial, _), Answer::Refused(words)) => {
                 self.app_started(number, serial, Err(refusal_words(&words)));
             }
             (For::EndProgram(number, process), Answer::Done(_)) => {
@@ -1083,10 +1231,19 @@ impl Sessiond {
                     link.say(&Said::NotEnded { process, why });
                 }
             }
-            (For::AiService(number), Answer::Done(_)) => self.ai_service(number),
-            (For::AiService(number), Answer::Refused(words)) => {
-                eprintln!("sessiond: session {number} starts no service for AI clients: {words}");
-                self.ai_service(number);
+            (For::AiService(number), answer) => {
+                if let Answer::Refused(why) = answer {
+                    eprintln!("sessiond: session {number} starts no service for AI clients: {why}");
+                }
+                self.hand(&For::AiService(number), number, |comes| Said::AiService { comes });
+            }
+            (For::Notifications(number), answer) => {
+                if let Answer::Refused(why) = answer {
+                    eprintln!("sessiond: session {number}'s desktop has no notifications: {why}");
+                }
+                self.hand(&For::Notifications(number), number, |comes| Said::Notifications {
+                    comes,
+                });
             }
             (For::AiActions(number, serial), Answer::Done(rule)) => {
                 let rule = AiRule::of(rule.trim()).unwrap_or(AiRule::Unknown);
@@ -1122,6 +1279,7 @@ impl Sessiond {
                 }
             }
             (For::Check(name), answer) => self.checked(&name, &answer, now),
+            (For::Desktop(client), answer) => self.requests.answer(client, &answer),
             (For::Passwd(name), answer) => {
                 if self.ui.checking() != Some(Checking::ChangePassword(&name)) {
                     return;
@@ -1203,8 +1361,10 @@ impl Sessiond {
             };
             let Some(adopting) = adopting else { continue };
             match Link::new(number, OwnedFd::from(adopting.stream), adopting.holder) {
-                Ok(link) => {
+                Ok(mut link) => {
                     eprintln!("sessiond: took back session {number} of {}, locked", adopting.name);
+                    // It said that it serves as it connected.
+                    link.served();
                     self.links.insert(number, link);
                     let done = self.sessions.adopted(number, &adopting.name, &kept.terminals, now);
                     self.perform(done, now);
@@ -1230,6 +1390,7 @@ impl Sessiond {
         self.told_waiting.remove(&number);
         self.backdrop = self.backdrop.take().filter(|(of, _)| *of != number);
         self.frozen.remove(&number);
+        self.pausing.remove(&number);
         self.kept = self.kept.take().filter(|(of, _)| *of != number);
         let done = self.sessions.ended(number, now);
         self.perform(done, now);
@@ -1339,6 +1500,52 @@ impl Sessiond {
                 refused("only root and the person in front may ask that")
             }
             Asking::Brightness(change) => self.brightness(change, now),
+            Asking::Reader(_)
+                if !peer.is_root() && (own.is_none() || own != self.sessions.front()) =>
+            {
+                refused("only root and the person in front may ask that")
+            }
+            Asking::Reader(change) => {
+                if let Some(on) = change {
+                    eprintln!("sessiond: the screen reader is turned {}", on_or_off(on));
+                    self.turn(Aid::ScreenReader, on, true);
+                }
+                Answer::Done(on_or_off(self.read_out.is_on()).to_owned())
+            }
+            // Anyone in a session may read the power mode.
+            Asking::PowerMode(None) if own.is_some() || peer.is_root() => self.power_mode_line(own),
+            Asking::Volume(_) | Asking::PowerMode(_)
+                if !self.is_front_or_administrator(&peer, own) =>
+            {
+                refused("only the person in front may ask that")
+            }
+            Asking::Volume(None) => volume::answer(),
+            Asking::Volume(Some(line)) => {
+                self.audiod.ask(&line, Asker::Client(id), now);
+                return None;
+            }
+            Asking::PowerMode(Some(mode)) => {
+                if !self.may_change_power_mode(own) {
+                    return Some(refused("only an administrator may change the power mode"));
+                }
+                let request = Request::PowerMode { profile: mode.profile().to_owned() };
+                self.authd.ask(request, &[], For::Desktop(id), now);
+                return None;
+            }
+            Asking::PowerMode(None) => refused("only a program in a screen session may ask that"),
+            Asking::Eject(_) if own.is_none() || own != self.sessions.front() => {
+                refused("only the person in front may ask that")
+            }
+            Asking::Eject(name) if !eject::is_listed(&name) => {
+                refused("there is no such volume to pull out")
+            }
+            Asking::Eject(name) => {
+                let session = own.and_then(|number| self.sessions.get(number));
+                let account = session.map_or_default(|session| session.name.clone());
+                let request = Request::EjectVolume { name, account };
+                self.authd.ask(request, &[], For::Desktop(id), now);
+                return None;
+            }
             Asking::List
             | Asking::End(_)
             | Asking::Start { .. }
@@ -1404,6 +1611,30 @@ impl Sessiond {
         Some(answer)
     }
 
+    /// Whether `peer`, in screen session `own`, may change what is the
+    /// machine's from the desktop: the person in front, and an
+    /// administrator in a screen session or as root.
+    fn is_front_or_administrator(&self, peer: &Peer, own: Option<Number>) -> bool {
+        peer.is_root() || (own.is_some() && own == self.sessions.front())
+    }
+
+    /// Whether session.toml lets the person of session `own` change the
+    /// power mode.
+    fn may_change_power_mode(&self, own: Option<Number>) -> bool {
+        !self.settings.power_mode_for_administrators
+            || own
+                .and_then(|number| self.sessions.get(number))
+                .is_none_or(|session| is_administrator(&session.name))
+    }
+
+    /// Answers `power-mode`.
+    fn power_mode_line(&self, own: Option<Number>) -> Answer {
+        match power_mode::line(self.may_change_power_mode(own)) {
+            Some(line) => Answer::Done(line),
+            None => Answer::Refused("tune(8) says no profile".to_owned()),
+        }
+    }
+
     /// Reads the settings again at `now` and takes those that a change of
     /// takes nothing from anyone: the idle times, what the lid, the power
     /// button and the battery do, and who may shut down. How the screens
@@ -1415,6 +1646,7 @@ impl Sessiond {
         }
         eprintln!("sessiond: the settings were read again");
         self.settings.power_at_sign_in = settings.power_at_sign_in;
+        self.settings.power_mode_for_administrators = settings.power_mode_for_administrators;
         self.settings.idle = settings.idle;
         self.settings.power = settings.power;
         self.sleeping.set_button(settings.power.button, now);
@@ -1508,11 +1740,17 @@ impl Sessiond {
         let Some(link) = self.links.get_mut(&number) else { return };
         let heard = link.hear(number);
         let gone = link.is_gone();
+        // The reader's keys turn it over each time, once for all of them.
+        if heard.iter().filter(|says| matches!(says, Says::Reader)).count() % 2 == 1 {
+            self.reader_key(number);
+        }
         for says in heard {
             match says {
                 Says::Picture => self.picture_drawn(number),
                 Says::Brightness(step) => self.brighten(number, step, now),
+                Says::Volume(key) => self.volume_key(number, key, now),
                 Says::Sleep => self.sleep_key(number, now),
+                Says::Reader => {}
                 Says::WhoAsked { serial, app, client } => {
                     let said = Named { app, client };
                     if !self.naming.answer(number, serial, said, now) {
@@ -1526,12 +1764,27 @@ impl Sessiond {
                     self.verify(number, id, what, now);
                 }
                 says => {
-                    if matches!(says, Says::Up { .. }) {
-                        self.tell_battery(number, now);
+                    if matches!(says, Says::Run { .. }) {
+                        // Taken whether or not it is to run, so that the next
+                        // such line has its own.
+                        let link = self.links.get_mut(&number);
+                        self.command = link.map_or(NO_COMMAND, Link::take_command);
+                    }
+                    if says == Says::Launchers {
+                        self.sessions.forget_ended(number, runs);
                     }
                     self.going = self.going.and_then(|going| going.heard(number, &says, now));
+                    let serves = matches!(says, Says::Up { .. });
                     match self.sessions.said(number, says, now) {
-                        Ok(done) => self.perform(done, now),
+                        Ok(done) => {
+                            if serves {
+                                if let Some(link) = self.links.get_mut(&number) {
+                                    link.served();
+                                }
+                                self.tell_battery(number, now);
+                            }
+                            self.perform(done, now);
+                        }
                         Err(why) => {
                             eprintln!(
                                 "sessiond: session {number} said a line out of turn: {}",
@@ -1583,8 +1836,7 @@ impl Sessiond {
                     Vec::new()
                 }
                 Input::Reader => {
-                    let on = !self.aids[Aid::ScreenReader.index()];
-                    self.turn(Aid::ScreenReader, on, true);
+                    self.turn(Aid::ScreenReader, !self.read_out.is_on(), true);
                     Vec::new()
                 }
                 Input::CapsLock(on) => {
@@ -2178,24 +2430,38 @@ impl Sessiond {
         }
         match aid {
             Aid::StickyKeys => self.devices.set_sticky_keys(on),
-            Aid::ScreenReader if !on => self.borrowed.say(Speech::Stop),
-            Aid::ScreenReader => self.speak_page(),
+            // These screens are read when consoled tells that readerd
+            // listens.
+            Aid::ScreenReader => {
+                self.read_out.turn(on, time::monotonic_ns());
+                self.voice.ask(on);
+                if !on {
+                    self.borrowed.say(Speech::Stop);
+                }
+            }
             Aid::Magnifier | Aid::HighContrast | Aid::LargerText => {}
         }
         self.dirty = true;
     }
 
-    /// Has the screen reader say the page whole.
-    fn speak_page(&mut self) {
-        let view = self.ui.view(time::monotonic_ns(), "", "");
-        self.borrowed.say(Speech::Now(spoken::page(&view)));
+    /// The window server of session `number` heard the screen reader's
+    /// keys, which count while that session is in front.
+    fn reader_key(&mut self, number: Number) {
+        if self.sessions.front() == Some(number) {
+            self.turn(Aid::ScreenReader, !self.read_out.is_on(), true);
+        } else {
+            eprintln!("sessiond: session {number} pressed the screen reader's keys while behind");
+        }
     }
 
-    /// Has the screen reader say what changed, if it is on, and a
-    /// braille display show it.
+    /// Has the screen reader say what changed on sessiond's own screens, if
+    /// it is on, and a braille display show it: the page whole as they come
+    /// to the front. What changes while they are not there is not said.
     fn speak(&mut self, now: u64) {
-        let spoken = self.ui.take_spoken();
-        if spoken.is_empty() {
+        self.read_the_front();
+        let changed = self.ui.take_spoken();
+        let spoken = if self.read_out.take_page() { vec![Speak::Page] } else { changed };
+        if spoken.is_empty() || !self.read_out.reads_own() {
             return;
         }
         let (time, date) = clock(unix_seconds());
@@ -2207,11 +2473,12 @@ impl Sessiond {
             None => spoken::page(&view),
         };
         self.borrowed.show(&Screen::of(&[row], 0, 0));
-        if !self.aids[Aid::ScreenReader.index()] {
+        if !self.read_out.is_on() {
             return;
         }
         for speak in spoken {
             let said = match (speak, view.focus) {
+                (Speak::Typed, _) => continue,
                 (Speak::Page, _) | (Speak::Lines, None) => Speech::Now(spoken::page(&view)),
                 (Speak::Focus(control), _) => Speech::Now(spoken::control(&view, control)),
                 (Speak::Lines, Some(focus)) => Speech::Say(spoken::control(&view, focus)),
@@ -2262,8 +2529,9 @@ impl Sessiond {
         if let Some(backlight) = &mut self.backlight {
             backlight.save_if_due(Path::new(brightness::STATE), now);
         }
-        let Sessiond { borrowed, display, devices, .. } = self;
+        let Sessiond { borrowed, display, devices, voice, .. } = self;
         borrowed.stand_again(now, || display.lendable());
+        voice.settle(|ask| borrowed.tell(ask));
         devices.tick(now, display.waited_on());
         let minute = unix_seconds().div_euclid(60);
         if minute != self.minute && self.sessions.shows_own() {
@@ -2367,6 +2635,36 @@ impl Sessiond {
         }
     }
 
+    /// Session `number`'s window server heard a volume key at `now`: the
+    /// sound changes while that session is in front.
+    fn volume_key(&mut self, number: Number, key: screen_link::VolumeKey, now: u64) {
+        if self.sessions.front() != Some(number) {
+            eprintln!("sessiond: session {number} asked for a volume key while behind");
+            return;
+        }
+        self.audiod.ask(volume::key_line(key), Asker::Key(number), now);
+    }
+
+    /// What audiod answered by `now`: a key's level is shown, a request's
+    /// answered.
+    fn heard_audiod(&mut self, now: u64) {
+        for (asker, answer) in self.audiod.heard(now) {
+            match asker {
+                Asker::Client(client) => self.requests.answer(client, &answer),
+                Asker::Key(number) => {
+                    if let Answer::Refused(why) = &answer {
+                        eprintln!("sessiond: a volume key did nothing: {why}");
+                    }
+                    if let (Some(said), Some(link)) =
+                        (volume::level(&answer), self.links.get_mut(&number))
+                    {
+                        link.say(&said);
+                    }
+                }
+            }
+        }
+    }
+
     /// Answers a `brightness` request at `now`, changing the brightness
     /// as `change` asks: `PERCENT NAME TYPE`.
     fn brightness(&mut self, change: Option<Brighten>, now: u64) -> Answer {
@@ -2452,7 +2750,7 @@ impl Sessiond {
     /// screen reader say `spoken` if it is on.
     fn show_level(&mut self, level: Level, spoken: String, now: u64) {
         self.ui.show_level(level, now);
-        if self.aids[Aid::ScreenReader.index()] {
+        if self.read_out.is_on() {
             self.borrowed.say(Speech::Now(spoken));
         }
         self.dirty = true;
@@ -2584,8 +2882,10 @@ impl Sessiond {
     /// whose screen shows, or the machine's, with the aids over it.
     fn theme(&self) -> Theme {
         let person = self.ui.person().and_then(|name| self.sessions.of_name(name));
-        let look = person.and_then(|session| session.look.as_ref()).unwrap_or(&self.settings.look);
-        theme_of(look, self.aids)
+        match person.and_then(|session| session.look.as_ref()) {
+            Some(look) => theme_of(look, self.aids),
+            None => theme_of(&self.settings.look_now(Path::new(LOCALTIME)), self.aids),
+        }
     }
 }
 
@@ -2728,6 +3028,11 @@ fn again_words(until: u64, now: i64) -> String {
     }
 }
 
+/// The word for a switch that is `on`, or not.
+fn on_or_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
 /// The time now, in Unix seconds.
 fn unix_seconds() -> i64 {
     SystemTime::now()
@@ -2816,6 +3121,11 @@ impl Status {
         }
         status
     }
+}
+
+/// Whether the process `number` runs, as far as `/processes` says.
+fn runs(number: u64) -> bool {
+    Status::of(number).is_some()
 }
 
 /// Why confirming the person of `session`, whose tile is `tile`, is

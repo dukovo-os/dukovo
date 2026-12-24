@@ -22,12 +22,13 @@ fn apps() -> Apps {
         program: "/system/commands/x".into(),
         arguments: vec![],
         task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
     };
-    Apps::join(&[launcher("a/x", "Alpha")], &[terminal], &Language::new("en"))
+    Apps::join(&[launcher("a/x", "Alpha")], &[terminal], &[], &Language::new("en"))
 }
 
 fn rules() -> Rules {
-    Rules { administrator: true, uninstall: true }
+    Rules { administrator: true, uninstall: true, settings: true }
 }
 
 fn words(menu: &[Entry]) -> Vec<String> {
@@ -100,8 +101,11 @@ fn a_menu_of_several_icons_opens_pins_and_removes_them() {
 
 #[test]
 fn the_empty_desktops_menu_has_view_sort_new_and_the_terminal() {
-    let menu = ground(&apps(), &Desktop::default());
-    assert_eq!(words(&menu), ["View", "Sort by", "-", "New", "-", "Open in Terminal"]);
+    let menu = ground(&apps(), &Desktop::default(), rules());
+    let own = ["View", "Sort by", "-", "New", "-", "Open in Terminal", "-"];
+    let pages =
+        ["Change wallpaper...", "Display settings", "Desktop settings", "-", "Edit this menu"];
+    assert_eq!(words(&menu), [&own[..], &pages].concat());
     assert_eq!(
         words(under(&menu, "view")),
         [
@@ -128,8 +132,9 @@ fn the_empty_desktops_menu_has_view_sort_new_and_the_terminal() {
 #[test]
 fn what_a_fixed_key_decides_has_no_line() {
     let fixed = fixing(&["icons.items", "icons.size", "icons.grid"]);
-    let menu = ground(&apps(), &fixed);
-    assert_eq!(words(&menu), ["View", "-", "Open in Terminal"]);
+    let without = Rules { settings: false, ..rules() };
+    let menu = ground(&apps(), &fixed, without);
+    assert_eq!(words(&menu), ["View", "-", "Open in Terminal", "-", "Edit this menu"]);
     assert_eq!(
         words(under(&menu, "view")),
         ["Arrange by itself", "-", "Show icons on the desktop"]
@@ -143,5 +148,6 @@ fn what_a_fixed_key_decides_has_no_line() {
     assert!(add_line("a/x", &fixed).is_none());
     let all = ["items", "size", "grid", "arrange", "show", "sort"].map(|k| format!("icons.{k}"));
     let all = fixing(&all.each_ref().map(String::as_str));
-    assert_eq!(words(&ground(&apps(), &all)), ["Open in Terminal"]);
+    let menu = ground(&apps(), &all, without);
+    assert_eq!(words(&menu), ["Open in Terminal", "-", "Edit this menu"]);
 }

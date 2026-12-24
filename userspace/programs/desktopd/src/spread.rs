@@ -16,13 +16,13 @@ pub mod places;
 
 use std::collections::HashSet;
 
-use dukui::layout::{Point, Rect, Size};
-use dukui::shell::{SceneKind, SceneStep, SceneTarget, SceneTold, Screen, ShellRequest, WHOLE};
+use dukui::layout::{Point, Rect, Size, Vector};
+use dukui::shell::{SceneKind, SceneStep, SceneTarget, SceneTold, ShellRequest, WHOLE};
 use window_protocols::shell::ScreenId;
 
 use self::places::{Direction, Shape, next, places};
 use crate::taskbar;
-use crate::views::{Entry, present};
+use crate::views::{Area, Entry, present};
 
 /// The most windows that one screen shows, the last used: more are too small
 /// to tell apart.
@@ -30,6 +30,9 @@ const SPREAD_MOST: usize = 64;
 
 /// How much of the picture behind the windows shows, of [`WHOLE`].
 const GROUND: u32 = 350;
+
+/// How much of a minimized window shows, as dimmed as its card in Alt+Tab.
+const DIMMED: u32 = 600;
 
 /// How much of a window shows that does not match what is typed.
 const FADED: u32 = 120;
@@ -46,10 +49,8 @@ const EDGE: f64 = 24.0;
 pub struct Board {
     /// The screen.
     pub screen: ScreenId,
-    /// Its corner among the screens, in points.
-    at: (i32, i32),
-    /// Its size in points.
-    size: Size,
+    /// As the windows are laid out on it.
+    area: Area,
     /// The windows on it that are not minimized.
     entries: Vec<Entry>,
     /// Where each of them goes, in lengths.
@@ -69,8 +70,6 @@ pub struct Spread {
     only: Option<taskbar::Key>,
     /// The person's text size, as a factor.
     text: f64,
-    /// The height of the taskbar, in points.
-    bar: f64,
     boards: Vec<Board>,
     query: String,
     /// The windows that match the query, if something is typed.
@@ -79,13 +78,20 @@ pub struct Spread {
     rest: Option<(u64, (i32, i32))>,
     moved: bool,
     closing: bool,
+    /// Whether minimized windows are among them (`spread.minimized`).
+    minimized: bool,
 }
 
 /// The windows of `entries` that the board of `screen` shows.
-fn on_board(entries: &[Entry], screen: ScreenId, only: Option<&taskbar::Key>) -> Vec<Entry> {
+fn on_board(
+    entries: &[Entry],
+    screen: ScreenId,
+    only: Option<&taskbar::Key>,
+    minimized: bool,
+) -> Vec<Entry> {
     entries
         .iter()
-        .filter(|entry| entry.screen == screen && !entry.minimized)
+        .filter(|entry| entry.screen == screen && (minimized || !entry.minimized))
         .filter(|entry| only.is_none_or(|key| entry.key == *key))
         .take(SPREAD_MOST)
         .cloned()
@@ -109,25 +115,30 @@ pub(crate) fn arranged_places(room: Rect, entries: &[Entry], text: f64) -> Vec<R
 }
 
 /// What of `entry` moves a place, a label or what is over the window.
-fn shown(entry: &Entry) -> (u64, &str, &str, Rect, bool, bool) {
-    (entry.id, &entry.title, &entry.app, entry.place, entry.stuck, entry.private)
+fn shown(entry: &Entry) -> (u64, &str, &str, Rect, bool, bool, bool) {
+    let Entry { id, title, app, place, stuck, private, minimized, .. } = entry;
+    (*id, title, app, *place, *stuck, *private, *minimized)
 }
 
 impl Board {
     /// The room that the windows lie in, in lengths: the screen less the
     /// taskbar, the field's row and the edges.
-    fn room(&self, text: f64, bar: f64) -> Rect {
-        let top = FIELD_ROW + EDGE;
-        let size = Size::new(
-            self.size.width / text - 2.0 * EDGE,
-            (self.size.height - bar) / text - top - EDGE,
-        );
+    fn room(&self, text: f64) -> Rect {
+        let (top, whole) = (FIELD_ROW + EDGE, self.area.room(text));
+        let size = Size::new(whole.width - 2.0 * EDGE, whole.height - top - EDGE);
         Rect::new(Point::new(EDGE, top), size)
     }
 
-    fn set_entries(&mut self, entries: Vec<Entry>, text: f64, bar: f64) {
-        self.places = arranged_places(self.room(text, bar), &entries, text);
+    fn set_entries(&mut self, entries: Vec<Entry>, text: f64) {
+        self.places = arranged_places(self.room(text), &entries, text);
         self.entries = entries;
+    }
+
+    /// Where on the screen `place` of its panel lies, at the text size
+    /// `text` as a factor.
+    #[must_use]
+    pub fn on_screen(&self, place: Rect, text: f64) -> Rect {
+        self.area.on_screen(place, text)
     }
 
     /// Its windows, each with its place in the panel, in lengths.
@@ -144,33 +155,31 @@ impl Board {
 }
 
 impl Spread {
-    /// Spread over `screens`, with the field on `screen`, of the windows of
+    /// Spread over `areas`, with the field on `screen`, of the windows of
     /// `entries`, or with `only_app` those of the app of the present window.
-    /// `text` is the person's text size as a factor and `bar` the taskbar's
-    /// height in points.
+    /// `text` is the person's text size as a factor.
     #[must_use]
     pub fn open(
         screen: ScreenId,
-        screens: &[Screen],
+        areas: &[Area],
         entries: &[Entry],
         only_app: bool,
-        (text, bar): (f64, f64),
+        text: f64,
     ) -> Spread {
         let present = present(entries).map(|at| &entries[at]);
         let only = present.filter(|_| only_app).map(|entry| entry.key.clone());
-        let boards = screens
+        let boards = areas
             .iter()
-            .map(|s| {
+            .map(|&area| {
                 let mut board = Board {
-                    screen: s.id,
-                    at: s.place,
-                    size: Size::new(f64::from(s.size.width), f64::from(s.size.height)),
+                    screen: area.screen,
+                    area,
                     entries: Vec::new(),
                     places: Vec::new(),
                     scene: false,
                     arrived: false,
                 };
-                board.set_entries(on_board(entries, s.id, only.as_ref()), text, bar);
+                board.set_entries(on_board(entries, area.screen, only.as_ref(), false), text);
                 board
             })
             .collect();
@@ -179,7 +188,6 @@ impl Spread {
             screen,
             only,
             text,
-            bar,
             boards,
             query: String::new(),
             found: None,
@@ -187,9 +195,31 @@ impl Spread {
             rest: None,
             moved: false,
             closing: false,
+            minimized: false,
         };
         spread.keep_choice();
         spread
+    }
+
+    /// Has minimized windows among them or not, of `entries`, before the
+    /// scenes begin.
+    pub fn set_minimized(&mut self, minimized: bool, entries: &[Entry]) {
+        self.minimized = minimized;
+        for board in &mut self.boards {
+            let now = on_board(entries, board.screen, self.only.as_ref(), minimized);
+            board.set_entries(now, self.text);
+        }
+        self.keep_choice();
+    }
+
+    /// The setting of the minimized windows is `minimized` while it is open:
+    /// the screens whose windows it changes are laid out again.
+    pub fn follow_minimized(&mut self, minimized: bool, entries: &[Entry]) -> Vec<ShellRequest> {
+        if self.closing || minimized == self.minimized {
+            return Vec::new();
+        }
+        self.set_minimized(minimized, entries);
+        self.commit(|_| true)
     }
 
     /// The screen with the field and the keyboard.
@@ -269,18 +299,14 @@ impl Spread {
 
     /// The step that moves the windows of `board` to their places.
     fn step(&self, board: &Board) -> SceneStep {
-        let targets = board.windows().map(|(entry, place)| {
-            let points = |length: f64| (length * self.text).round();
-            SceneTarget {
-                window: entry.id,
-                place: (
-                    points(place.left()) as i32,
-                    points(place.top()) as i32,
-                    points(place.width()) as u32,
-                    points(place.height()) as u32,
-                ),
-                strength: if self.matches(entry.id) { WHOLE } else { FADED },
-            }
+        let targets = board.windows().map(|(entry, place)| SceneTarget {
+            window: entry.id,
+            place: board.area.target(place, self.text),
+            strength: match (self.matches(entry.id), entry.minimized) {
+                (false, _) => FADED,
+                (true, true) => DIMMED,
+                (true, false) => WHOLE,
+            },
         });
         SceneStep { targets: targets.collect(), front: None, ground: GROUND, duration_ms: MOVE_MS }
     }
@@ -327,12 +353,10 @@ impl Spread {
             .iter()
             .flat_map(|board| {
                 board.windows().map(move |(entry, place)| {
-                    let at = Point::new(
-                        f64::from(board.at.0) + place.left() * self.text,
-                        f64::from(board.at.1) + place.top() * self.text,
-                    );
-                    let size = Size::new(place.width() * self.text, place.height() * self.text);
-                    (entry.id, Rect::new(at, size))
+                    let (left, top) = board.area.at;
+                    let place = board.on_screen(place, self.text);
+                    let among = Vector::new(f64::from(left), f64::from(top));
+                    (entry.id, Rect::new(place.origin + among, place.size))
                 })
             })
             .filter(|(id, _)| self.matches(*id))
@@ -449,11 +473,11 @@ impl Spread {
         if self.found.is_some() {
             self.found = Some(found);
         }
-        let (only, text, bar) = (self.only.clone(), self.text, self.bar);
+        let (only, text) = (self.only.clone(), self.text);
         let mut changed = Vec::new();
         for at in 0..self.boards.len() {
             let board = &self.boards[at];
-            let now = on_board(entries, board.screen, only.as_ref());
+            let now = on_board(entries, board.screen, only.as_ref(), self.minimized);
             let same = now.len() == board.entries.len()
                 && now.iter().all(|e| board.entries.iter().any(|old| shown(old) == shown(e)));
             let found_before = |id| before.as_ref().is_none_or(|found| found.contains(&id));
@@ -462,32 +486,37 @@ impl Spread {
                 continue;
             }
             changed.push(board.screen);
-            self.boards[at].set_entries(now, text, bar);
+            self.boards[at].set_entries(now, text);
         }
         self.keep_choice();
         self.commit(|board| changed.contains(&board.screen))
     }
 
-    /// The screens are now `screens`. One that is gone is done, one of
+    /// The person's text size, as a factor.
+    #[must_use]
+    pub fn text(&self) -> f64 {
+        self.text
+    }
+
+    /// The screens are now `areas`. One that is gone is done, one of
     /// another size has its windows laid out again, and Spread closes where
     /// the screen with the field is gone: no other panel has the keyboard.
-    pub fn screens(&mut self, screens: &[Screen]) -> Vec<ShellRequest> {
-        self.boards.retain(|board| screens.iter().any(|screen| screen.id == board.screen));
-        if !screens.iter().any(|screen| screen.id == self.screen) {
+    pub fn screens(&mut self, areas: &[Area]) -> Vec<ShellRequest> {
+        self.boards.retain(|board| areas.iter().any(|area| area.screen == board.screen));
+        if !areas.iter().any(|area| area.screen == self.screen) {
             return self.close();
         }
         let mut changed = Vec::new();
         for board in &mut self.boards {
-            let Some(screen) = screens.iter().find(|screen| screen.id == board.screen) else {
+            let Some(area) = areas.iter().find(|area| area.screen == board.screen) else {
                 continue;
             };
-            let size = Size::new(f64::from(screen.size.width), f64::from(screen.size.height));
-            if (board.at, board.size) == (screen.place, size) {
+            if board.area == *area {
                 continue;
             }
-            (board.at, board.size) = (screen.place, size);
+            board.area = *area;
             let entries = std::mem::take(&mut board.entries);
-            board.set_entries(entries, self.text, self.bar);
+            board.set_entries(entries, self.text);
             changed.push(board.screen);
         }
         if self.closing {

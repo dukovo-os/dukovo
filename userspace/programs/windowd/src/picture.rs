@@ -26,6 +26,7 @@ use smithay::backend::renderer::pixman::{PixmanError, PixmanFrame, PixmanRendere
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
+use window_frame::canvas::PIXEL;
 use window_frame::{Canvas, Rect, Zoom};
 
 /// Where what was drawn for the pixels of a screen at one zoom lies on
@@ -108,6 +109,16 @@ impl Picture {
         let mut picture = Picture::default();
         picture.draw(zoom, rect, draw);
         picture
+    }
+
+    /// The picture of a whole screen of `size` pixels at `zoom`: `bytes`
+    /// has each blue, green, red and a last byte that says it covers all.
+    pub fn of_screen(zoom: Zoom, size: (i32, i32), bytes: &[u8]) -> Picture {
+        let rect = Rect::new(0, 0, size.0, size.1);
+        let format = Fourcc::Argb8888;
+        let buffer =
+            MemoryRenderBuffer::from_slice(bytes, format, size, 1, Transform::Normal, None);
+        Picture { rect, zoom, opaque: vec![rect], buffer }
     }
 
     /// The picture of `pixels`, which fill `rect` of a screen at `zoom`, a
@@ -195,10 +206,36 @@ impl Picture {
         })
     }
 
+    /// The pixels of `part` of the picture, a row after another from the
+    /// top, each blue, green, red and how much it covers: `part` is in the
+    /// pixels the picture was drawn for, and whole in it.
+    pub fn part(&self, part: Rect) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(Canvas::bytes_of(&part));
+        let (from, row) = (part.x - self.rect.x, self.rect.w as usize * PIXEL);
+        // A clone is of the same pixels.
+        let mut buffer = self.buffer.clone();
+        let read = buffer.render().draw(|pixels| {
+            for y in part.y..part.bottom() {
+                let at = (y - self.rect.y) as usize * row + from as usize * PIXEL;
+                bytes.extend_from_slice(&pixels[at..at + part.w as usize * PIXEL]);
+            }
+            Ok::<_, Infallible>(Vec::new())
+        });
+        let Ok(()) = read;
+        bytes
+    }
+
     /// How many pixels of a screen whose zoom is `screen` it fills, wide and
     /// high.
     pub fn size_on(&self, screen: f64) -> Size<i32, Physical> {
         Fit::new(Point::default(), self.zoom, screen).rect(self.rect).size
+    }
+
+    /// The part of the desktop that it covers when the corner of what it is
+    /// a picture of is at `at`.
+    pub fn lies(&self, at: Point<i32, Logical>) -> Rectangle<i32, Logical> {
+        let Rectangle { loc, size } = Fit::new(Point::default(), self.zoom, 1.0).rect(self.rect);
+        Rectangle::new(at + Point::from((loc.x, loc.y)), (size.w, size.h).into())
     }
 
     /// Where the pixels lie from the corner of what they are a picture

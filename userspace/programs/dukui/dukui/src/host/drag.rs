@@ -52,7 +52,7 @@ use crate::drag::{
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
-use crate::layout::{Point, Size};
+use crate::layout::{Axis, Point, Size};
 use crate::pool::{self, BlockingKind};
 use crate::widget::Event;
 use crate::window_tree::NodeRef;
@@ -412,9 +412,9 @@ impl WindowHost {
             (State::Dragging(session), _) if session.carrier == Carrier::Desktop => false,
             (State::Pressed(press), PointerKind::Move) => {
                 let (dx, dy) = (at.x - press.at.x, at.y - press.at.y);
-                let steep = dy.abs() > dx.abs();
+                let along = if dy.abs() > dx.abs() { Axis::Down } else { Axis::Across };
                 dx.hypot(dy) >= START
-                    && !(steep && self.drags_sideways_only(&press.source))
+                    && self.drags_only(&press.source).is_none_or(|only| only == along)
                     && self.start_drag(app, event, at, widget_event)
             }
             (
@@ -501,12 +501,11 @@ impl WindowHost {
         true
     }
 
-    /// Whether the element at `source` drags only to a side.
-    fn drags_sideways_only(&self, source: &NodeRef) -> bool {
+    /// The one way that the element at `source` drags along, if it has one.
+    fn drags_only(&self, source: &NodeRef) -> Option<Axis> {
         let found = self.tree.find(source);
         let view = self.view.as_ref().zip(found);
-        view.and_then(|(view, path)| dragging_at(view, &path))
-            .is_some_and(|dragging| dragging.sideways)
+        view.and_then(|(view, path)| dragging_at(view, &path)).and_then(|dragging| dragging.only)
     }
 
     /// Begins the drag the press noted: the source's method gives what it

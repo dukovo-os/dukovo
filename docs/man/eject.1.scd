@@ -75,6 +75,14 @@ $ eject CAMERA
 $ eject mmcblk0
 ```
 
+The person in front of a graphical session ejects a volume of *volumed*(8)'s
+list without being an administrator, by the desktop or by *eject* _NAME_
+on *sessiond*(8)'s socket (ADR 1209), which has *authd*(8) do as eject
+does. The answer is _NAME_ *can be pulled out.*, or, where it is in use,
+which programs use it, as _Terminal_ *still uses* _NAME_*.* A
+notification says the same, and where the volume is in use offers *Eject
+again*. A program is named by its app's name, or else by its process's.
+
 # OPTIONS
 
 *-v*, *--verbose*
@@ -93,5 +101,5 @@ line.
 
 # SEE ALSO
 
-*volumed*(8), *remount*(8), *findmnt*(8), *lsblk*(8), *floppy*(1), *burn*(1),
+*volumed*(8), *sessiond*(8), *remount*(8), *findmnt*(8), *lsblk*(8), *floppy*(1), *burn*(1),
 *radix-block*(2), *systools*(1)

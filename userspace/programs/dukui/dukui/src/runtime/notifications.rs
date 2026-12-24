@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::{Address, Runtime};
 use crate::chain::Chain;
 use crate::command::AnyCommand;
-use crate::notification::{Notice, NotifyCall};
+use crate::notification::{Notice, NotifyCall, UNNAMED};
 use crate::{DateTime, Origin, log};
 
 /// The most notifications kept that have shown; past it, the oldest is
@@ -38,13 +38,24 @@ pub(crate) struct Kept {
     /// Its number in the order posted, which tells two of one key, or of
     /// none, apart.
     pub(crate) number: u64,
+    /// The key notifyd keeps it by: the app's, or one DukUI made up for
+    /// one that answers can come to.
+    pub(crate) wire: Option<String>,
+}
+
+/// What waits to be told to notifyd, in order.
+pub(crate) enum Outgoing {
+    /// The notification of this number.
+    Post(u64),
+    /// The withdrawal of this key.
+    Withdraw(String),
 }
 
 #[derive(Default)]
 pub(crate) struct Notifications {
     pub(crate) kept: Vec<Kept>,
-    /// Those whose time has come since the host last asked, by number.
-    due: Vec<u64>,
+    /// What the host has not told notifyd yet, `MOST_WAITING` at most.
+    outgoing: Vec<Outgoing>,
     posted: u64,
 }
 
@@ -61,6 +72,7 @@ impl Runtime {
                 NotifyCall::Post(notice) => self.post(owner, chain, *notice),
                 NotifyCall::Withdraw(key) => {
                     self.notifications.kept.retain(|kept| kept.notice.key.as_ref() != Some(&key));
+                    self.notifications.tell(Outgoing::Withdraw(key.wire()));
                 }
             }
         }
@@ -74,7 +86,16 @@ impl Runtime {
         }
         notifications.posted += 1;
         let number = notifications.posted;
-        notifications.kept.push(Kept { notice, owner, origin, shown: false, number });
+        let answerable =
+            !notice.buttons.is_empty() || notice.default_action.is_some() || notice.reply.is_some();
+        let wire = notice.key.as_ref().map(crate::NotificationKey::wire).or_else(|| {
+            // The process and the instant keep it from taking the place of
+            // one of an earlier run.
+            let run = format!("{}:{}", std::process::id(), self.now);
+            answerable.then(|| format!("{UNNAMED}{run}:{number}"))
+        });
+        notifications.kept.push(Kept { notice, owner, origin, shown: false, number, wire });
+        notifications.tell(Outgoing::Post(number));
         self.show_due_notifications();
         self.forget_oldest(true, MOST_SHOWN);
         self.forget_oldest(false, MOST_WAITING);
@@ -123,19 +144,21 @@ impl Runtime {
     /// Marks as shown each notification whose time has come.
     pub(super) fn show_due_notifications(&mut self) {
         let now: DateTime = self.now;
-        let notifications = &mut self.notifications;
-        for kept in notifications.kept.iter_mut().filter(|kept| !kept.shown) {
+        for kept in self.notifications.kept.iter_mut().filter(|kept| !kept.shown) {
             if kept.notice.at.instant().is_none_or(|at| at <= now) {
                 kept.shown = true;
-                notifications.due.push(kept.number);
             }
         }
     }
 
-    /// The notifications whose time has come since this was last asked.
-    pub(crate) fn take_due_notifications(&mut self) -> Vec<&Kept> {
-        let due = std::mem::take(&mut self.notifications.due);
-        self.notifications.kept.iter().filter(|kept| due.contains(&kept.number)).collect()
+    /// What was posted and withdrawn since this was last asked.
+    pub(crate) fn take_outgoing_notifications(&mut self) -> Vec<Outgoing> {
+        std::mem::take(&mut self.notifications.outgoing)
+    }
+
+    /// The kept notification of this number.
+    pub(crate) fn notification(&self, number: u64) -> Option<&Kept> {
+        self.notifications.kept.iter().find(|kept| kept.number == number)
     }
 
     /// How long until the next notification's time, for the loop's sleep.
@@ -170,7 +193,7 @@ impl Runtime {
         let mut kept = std::mem::take(&mut self.notifications.kept);
         for entry in kept.iter_mut().filter(|entry| entry.owner == gone) {
             let alive = |command: &dyn AnyCommand| self.taker(gone, command).is_some();
-            entry.notice.buttons.retain(|(_, command)| alive(&**command));
+            entry.notice.buttons.retain(|button| alive(&*button.command));
             entry.notice.default_action.take_if(|command| !alive(&**command));
             // A reply's command is not made yet, so only a living poster
             // takes one.
@@ -179,41 +202,68 @@ impl Runtime {
         self.notifications.kept = kept;
     }
 
-    /// The person presses the notification numbered `number`: its `button`,
-    /// or itself. It is over then. Returns whether that sent a command.
+    /// Forgets the notification of `key`, which the person closed.
     #[cfg(feature = "testing")]
-    pub(crate) fn press_notification(&mut self, number: u64, button: Option<usize>) -> bool {
-        let Some(at) = self.notifications.kept.iter().position(|kept| kept.number == number) else {
-            return false;
-        };
-        let mut kept = self.notifications.kept.remove(at);
-        let command = match button {
-            Some(button) if button < kept.notice.buttons.len() => {
-                Some(kept.notice.buttons.remove(button).1)
-            }
-            Some(_) => None,
-            None => kept.notice.default_action.take(),
-        };
-        self.send_of_person(kept.owner, command)
+    pub(crate) fn forget_notification(&mut self, key: &crate::NotificationKey) {
+        self.notifications.kept.retain(|kept| kept.notice.key.as_ref() != Some(key));
     }
 
-    /// The person answers the notification numbered `number` with `text`.
-    /// Returns whether it took a reply.
-    #[cfg(feature = "testing")]
-    pub(crate) fn reply_to_notification(&mut self, number: u64, text: String) -> bool {
-        let Some(at) = self.notifications.kept.iter().position(|kept| kept.number == number) else {
-            return false;
+    /// The person pressed the notification notifyd keeps by `wire`: its
+    /// button `action`, or with none itself. It is over then, unless it
+    /// repeats. Returns whether that sent a command.
+    pub(crate) fn press_notification(&mut self, wire: &str, action: Option<&str>) -> bool {
+        let Some(at) = self.kept_by(wire) else { return false };
+        let kept = &self.notifications.kept[at].notice;
+        let command = match action {
+            Some(action) => kept.buttons.iter().find(|button| button.id == action),
+            None => None,
         };
-        let kept = self.notifications.kept.remove(at);
-        let command = kept.notice.reply.map(|make| make(text));
-        self.send_of_person(kept.owner, command)
-    }
-
-    #[cfg(feature = "testing")]
-    fn send_of_person(&mut self, owner: Address, command: Option<Box<dyn AnyCommand>>) -> bool {
+        let command = match action {
+            Some(_) => command.map(|button| button.command.clone_command()),
+            None => kept.default_action.as_ref().map(|command| command.clone_command()),
+        };
         let Some(command) = command else { return false };
+        let owner = self.done_with(at);
+        self.send_of_person(owner, command)
+    }
+
+    /// The person answered the notification notifyd keeps by `wire` with
+    /// `text`. Returns whether that sent a command.
+    pub(crate) fn reply_to_notification(&mut self, wire: &str, text: &str) -> bool {
+        let Some(at) = self.kept_by(wire) else { return false };
+        let Some(make) = self.notifications.kept[at].notice.reply.take() else { return false };
+        let owner = self.done_with(at);
+        self.send_of_person(owner, make(text.to_owned()))
+    }
+
+    fn kept_by(&self, wire: &str) -> Option<usize> {
+        self.notifications.kept.iter().position(|kept| kept.wire.as_deref() == Some(wire))
+    }
+
+    /// Forgets the notification at `at`, unless it repeats, and returns who
+    /// posted it.
+    fn done_with(&mut self, at: usize) -> Address {
+        let owner = self.notifications.kept[at].owner;
+        if self.notifications.kept[at].notice.repeat.is_none() {
+            self.notifications.kept.remove(at);
+        }
+        owner
+    }
+
+    fn send_of_person(&mut self, owner: Address, command: Box<dyn AnyCommand>) -> bool {
         let Some(to) = self.taker(owner, &*command) else { return false };
         self.send(to, command, Origin::Person);
         true
+    }
+}
+
+impl Notifications {
+    fn tell(&mut self, what: Outgoing) {
+        // Without a way to notifyd, as before an app has a window, the
+        // oldest makes room.
+        if self.outgoing.len() == MOST_WAITING {
+            self.outgoing.remove(0);
+        }
+        self.outgoing.push(what);
     }
 }

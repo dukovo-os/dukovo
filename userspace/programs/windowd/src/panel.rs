@@ -37,7 +37,7 @@ pub enum Row {
     /// A line of a window's menu, as [`menu::Choice`] has it.
     Choice {
         words: String,
-        key: &'static str,
+        key: String,
         icon: Option<Icon>,
         check: Check,
         /// Whether it opens another menu.

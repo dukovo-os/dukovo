@@ -74,7 +74,7 @@ where
         for (screen, area, zoom) in self.shell.windows.wanting_before() {
             let desktopd = &self.shell.desktopd;
             let behind = Behind { panels: &desktopd.surfaces, wallpapers: &desktopd.wallpapers };
-            let desk = Desk { windows: &self.shell.windows, preview: None, behind };
+            let desk = Desk { windows: &self.shell.windows, preview: None, behind, plates: &[] };
             // As the screen's own frames have it, or its windows would look
             // otherwise as the picture fades.
             let filter = desk.smoothing(&screen.name(), glaze::smoothing(zoom));
@@ -128,18 +128,52 @@ impl Shell {
     /// Fingers have the desktops of the screen named `screen` off their
     /// place by `share` of its width, from -1 to 1: over 0 the next comes in
     /// from the right, and under 0 the one before from the left. They move
-    /// nothing while the desktop has a view there.
+    /// nothing while the desktop has a view there. The other screens'
+    /// desktops come along where they go together.
     pub fn follow_desks(&mut self, screen: &str, share: f64) {
-        let windows = &mut self.windows;
-        if windows.views.scenes.lives(screen) {
+        if self.windows.views.scenes.lives(screen) {
             return;
         }
-        let (row, still) = (windows.desks().row(screen), windows.still);
+        let row = self.windows.desks().row(screen);
         let beside = if share < 0.0 { row.shown().checked_sub(1) } else { Some(row.shown() + 1) };
+        let beside = beside.filter(|place| *place < row.count());
+        self.hold_desks(screen, share, beside);
+        if self.windows.together {
+            for (other, _) in self.windows.screens() {
+                if other != screen {
+                    self.follow_along(&other, share, beside);
+                }
+            }
+        }
+        self.changed.windows = true;
+    }
+
+    /// The desktops of the screen named `other` come along with those of the
+    /// one that fingers have off its place by `share`, on its way to the
+    /// desktop at `to`, if it has one there: they go to the same place, or to
+    /// their last.
+    fn follow_along(&mut self, other: &str, share: f64, to: Option<usize>) {
+        if self.windows.views.scenes.lives(other) {
+            return;
+        }
+        let row = self.windows.desks().row(other);
+        match to.map(|to| row.nearest(to)).filter(|to| *to != row.shown()) {
+            Some(to) => {
+                let share = if to > row.shown() { share.abs() } else { -share.abs() };
+                self.hold_desks(other, share, Some(to));
+            }
+            None => self.windows.views.slides.go_back(other),
+        }
+    }
+
+    /// Fingers have the desktops of the screen named `screen` off their
+    /// place by `share`, on the way to the one at `beside`, if there is one.
+    fn hold_desks(&mut self, screen: &str, share: f64, beside: Option<usize>) {
+        let windows = &mut self.windows;
+        let (row, still) = (windows.desks().row(screen), windows.still);
         let beside = beside.and_then(|place| row.numbers().get(place).copied());
         let (shown, stays) = (row.numbers()[row.shown()], windows.everywhere_on(screen));
         windows.views.slides.follow(screen, (share, still), (shown, beside), stays);
-        self.changed.windows = true;
     }
 
     /// They let go of them: the desktop that came in shows, or `on` not, the
@@ -147,9 +181,14 @@ impl Shell {
     pub fn let_go_of_desks(&mut self, screen: &str, on: bool) {
         let row = self.windows.desks().row(screen);
         let coming = self.windows.views.slides.coming(screen).filter(|_| on);
-        match coming.and_then(|coming| row.place_of(coming)) {
-            Some(coming) => self.change_desks(screen, Change::Show(coming), None),
-            None => self.windows.views.slides.go_back(screen),
+        if let Some(coming) = coming.and_then(|coming| row.place_of(coming)) {
+            self.change_desks(screen, Change::Show(coming), None);
+        }
+        // Every screen whose desktops went on goes by itself by now. Any that
+        // is still held goes back, also one whose desktops came along until
+        // the person had them go alone.
+        for (screen, _) in self.windows.screens() {
+            self.windows.views.slides.go_back(&screen);
         }
         self.changed.windows = true;
     }

@@ -674,6 +674,22 @@ impl TestApp {
     /// its `range`, and when `command_state` refuses the command, naming
     /// the reason: no sender's command is run then.
     pub fn run<C: Commands>(&mut self, command: C) {
+        self.run_from(crate::Origin::Person, command);
+    }
+
+    /// As [`TestApp::run`], for a command that the app sends by itself, as
+    /// when another program told it something: a panel that opens from it is
+    /// not given the keyboard.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::run`].
+    #[cfg(any(test, feature = "shell"))]
+    pub fn run_unasked<C: Commands>(&mut self, command: C) {
+        self.run_from(crate::Origin::App, command);
+    }
+
+    fn run_from<C: Commands>(&mut self, origin: crate::Origin, command: C) {
         self.start();
         let engine = self.engine_mut();
         let root = engine.host.shown().root();
@@ -701,7 +717,7 @@ impl TestApp {
                 );
             }
         }
-        engine.host.runtime_mut().send(to, Box::new(command), crate::Origin::Person);
+        engine.host.runtime_mut().send(to, Box::new(command), origin);
         self.show();
     }
 
@@ -1101,6 +1117,15 @@ impl TestWindow<'_> {
     /// Puts it in sight again.
     pub fn show(&mut self) {
         self.set_hidden(false);
+    }
+
+    /// Gives it the keyboard, or takes the keyboard from it, as the person
+    /// does by going to another program's window and back.
+    pub fn set_focused(&mut self, focused: bool) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().push(Event::Focus { window, focused });
+        self.app.settle_work();
     }
 
     fn set_hidden(&mut self, suspended: bool) {

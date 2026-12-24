@@ -129,10 +129,10 @@ fn a_tap_is_a_click_at_179_ms_and_none_at_181() {
 }
 
 #[test]
-fn two_fingers_tapped_are_the_right_button_three_the_middle_four_nothing() {
+fn two_fingers_tapped_are_the_right_button_three_the_middle_and_more_none() {
     let mut pad = Pad::dell();
     for (fingers, code, ms) in
-        [(2, Some(BTN_RIGHT), 0), (3, Some(BTN_MIDDLE), 1000), (4, None, 2000)]
+        [(2, Some(BTN_RIGHT), 0), (3, Some(BTN_MIDDLE), 1000), (4, None, 2000), (5, None, 3000)]
     {
         tap(&mut pad, ms, fingers, 100);
         pad.wait_until((ms + 500) * MS);
@@ -145,6 +145,26 @@ fn two_fingers_tapped_are_the_right_button_three_the_middle_four_nothing() {
     tap(&mut pad, 0, 3, 100);
     pad.wait_until(MS * 1000);
     assert_eq!(pad.buttons(), []);
+}
+
+#[test]
+fn four_fingers_tapped_are_told_as_that_once_and_no_other_touch_is() {
+    let four = |pad: &mut Pad| pad.take().iter().filter(|act| **act == Act::FourTap).count();
+    let mut pad = Pad::dell();
+    for (fingers, held_ms, told, ms) in
+        [(4, 100, 1, 0), (3, 100, 0, 2000), (5, 100, 0, 4000), (4, 900, 0, 6000)]
+    {
+        tap(&mut pad, ms, fingers, held_ms);
+        pad.wait_until((ms + 1500) * MS);
+        assert_eq!(four(&mut pad), told, "{fingers} fingers for {held_ms} ms");
+    }
+    swipe(&mut pad, 8000, 4, (-55.0, 0.0), 20);
+    pad.wait_until(10_000 * MS);
+    assert_eq!(four(&mut pad), 0, "they swiped");
+    let mut pad = Pad::new(dell(), Settings { tap: false, ..Settings::default() });
+    tap(&mut pad, 0, 4, 100);
+    pad.wait_until(1000 * MS);
+    assert_eq!(four(&mut pad), 0, "tapping is off");
 }
 
 #[test]

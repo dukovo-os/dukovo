@@ -37,10 +37,10 @@ fn the_reader_says_which_apps_are_open_active_and_want_attention() {
 #[test]
 fn the_reader_names_the_notification_area_and_the_clock() {
     let mut stage = Stage::new(&[]);
-    stage.app.expect(Role::Image, "Connected by cable, 192.168.1.20");
-    stage.app.expect(Role::Image, "Volume 60%");
-    stage.app.expect(Role::Image, "On battery, 82%, about 4 h left");
-    stage.app.expect(Role::Image, "12:00, Saturday, December 12, 2026");
+    stage.app.expect(Role::Button, "Connected by cable, 192.168.1.20");
+    stage.app.expect(Role::Button, "Volume 60%");
+    stage.app.expect(Role::Button, "On battery, 82%, about 4 h left");
+    stage.app.expect(Role::PopupButton, "12:00, Saturday, December 12, 2026");
 }
 
 #[test]
