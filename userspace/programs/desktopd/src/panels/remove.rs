@@ -112,7 +112,7 @@ pub(super) fn open<T: Component>(
     let Some(app) = held.apps().get(&id) else { return };
     let folder = app.launcher.developed.as_ref().map(|its| its.folder.as_str());
     let from_home = |folder| launchers::from_home(folder, &held.places().home);
-    let developed = app.is_developed().then(|| folder.map(from_home).unwrap_or_default());
+    let developed = app.is_developed().then(|| folder.map_or_default(from_home));
     let remove = Remove {
         desk: desk.clone(),
         name: app.launcher.name.clone(),

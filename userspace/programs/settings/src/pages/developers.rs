@@ -65,7 +65,11 @@ pub(super) const PAGE: Page = Page {
 };
 
 fn rows() -> Vec<Row> {
-    vec![own("developers", [], Developers::new).words(t!("dev-allowed-here")).words(t!("dev-key"))]
+    vec![
+        own("developers", [], |store| Developers::of(&store.get()))
+            .words(t!("dev-allowed-here"))
+            .words(t!("dev-key")),
+    ]
 }
 
 /// What the computer said, which is itself alone, and after how many changes
@@ -344,8 +348,7 @@ fn key_rows(key: &Key) -> Element<DevelopersCommand> {
 }
 
 impl Developers {
-    fn new(store: Shared<Store>) -> Developers {
-        let store = store.get();
+    fn of(store: &Store) -> Developers {
         Developers {
             sources: Sources::of(store.computer(), store.bundled(), store.home()),
             elevate: store.computer().elevate.clone(),
@@ -646,7 +649,7 @@ impl Component for Developers {
             DevelopersCommand::Password(password) => self.password = password,
             DevelopersCommand::Again(again) => self.again = again,
             DevelopersCommand::SaveIt | DevelopersCommand::UseIt | DevelopersCommand::RemoveIt => {
-                self.go(cx)
+                self.go(cx);
             }
             DevelopersCommand::Close => {
                 self.asks = None;

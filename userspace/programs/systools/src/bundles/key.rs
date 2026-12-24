@@ -130,7 +130,7 @@ impl Said {
 /// `bundle key --json`, which makes no key.
 pub(super) fn show_json() -> Result<i32, Fail> {
     let key = Key::read(&folder()?).map_err(fail)?;
-    json::print(&key.as_ref().map(Said::of).unwrap_or_default())?;
+    json::print(&key.as_ref().map_or_default(Said::of))?;
     Ok(0)
 }
 
