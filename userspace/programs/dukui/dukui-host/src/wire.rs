@@ -84,6 +84,31 @@ pub enum Tell {
     /// comes before the first [`Tell::Shown`]. It answers [`Say::Played`] and
     /// waits.
     Play(PathBuf),
+    /// The app is to play the recording in this file up to this step and
+    /// show how it was then, and do nothing else: it is a copy, beside the
+    /// app that asked for it ([`Say::Past`]). This comes before the first
+    /// [`Tell::Shown`], in place of [`Tell::Play`]. It answers
+    /// [`Say::Played`] once it shows, and waits for nobody.
+    Past {
+        /// The recording.
+        file: PathBuf,
+        /// The step it stands after.
+        step: u64,
+    },
+    /// The copy the app asked for ([`Say::Past`]) shows, and how far it was
+    /// played, as in its [`Say::Played`].
+    PastShows {
+        /// How many steps were played.
+        kept: u64,
+        /// Why no more were.
+        stopped: Option<String>,
+        /// The step after which it is known to have gone another way.
+        differs: Option<u64>,
+    },
+    /// The person closed the copy.
+    PastClosed,
+    /// The copy could not be shown, and why, as a sentence with no period.
+    PastFailed(String),
     /// The one before it has ended: the app that played its recording takes
     /// over its files as they are, and shows.
     TakeOver,
@@ -142,6 +167,27 @@ pub enum Say {
         /// The step after which the app is known to have gone another way
         /// than it did then.
         differs: Option<u64>,
+    },
+    /// Its inspector asks for a copy of the app that shows how it was after
+    /// this step of the recording in this file ([`Tell::Past`]), in a window
+    /// of its own. It takes the place of the one there is once it shows; of
+    /// several asked for meanwhile, the last counts.
+    Past {
+        /// The recording, which may have more steps by the time it is read.
+        file: PathBuf,
+        /// The step.
+        step: u64,
+    },
+    /// The copy is asked for no more.
+    PastEnd,
+    /// Its inspector asks for a test in the app's project that plays the
+    /// recording in this file.
+    Test {
+        /// The recording, up to the step and no further. It is another once
+        /// the next test is asked for.
+        file: PathBuf,
+        /// The step it ends with.
+        step: u64,
     },
 }
 

@@ -5,6 +5,8 @@
 //! the same state again by what was written down, and says so where it
 //! cannot be.
 
+mod past;
+
 use std::cell::Cell;
 use std::pin::Pin;
 use std::task::{Context, Poll};

@@ -147,6 +147,9 @@ fn frames_clock() -> u64 {
 pub struct TestApp {
     /// The app, until it starts.
     pub(super) waiting: Option<App>,
+    /// Whether it stands still at the end of the recording it plays.
+    #[cfg(test)]
+    pub(super) stands: bool,
     /// What the app is to start with, for a test that opens files with it.
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.
@@ -227,6 +230,8 @@ impl TestApp {
         let clock = Rc::new(Cell::new(fixed_clock()));
         TestApp {
             waiting: Some(app),
+            #[cfg(test)]
+            stands: false,
             asked: None,
             streams: Vec::new(),
             engine: None,
@@ -865,6 +870,15 @@ impl TestApp {
         }
         let mut played = None;
         let opened = match windows {
+            #[cfg(test)]
+            Some(windows)
+                if self.stands
+                    && let Some(recording) = &recording =>
+            {
+                let rehearsed = host.play(windows, recording);
+                played = Some(rehearsed.played.clone());
+                host.show_past(rehearsed)
+            }
             Some(windows) if let Some(recording) = &recording => {
                 let rehearsed = host.play(windows, recording);
                 host.take_over(rehearsed).map(|how| played = Some(how))

@@ -35,6 +35,7 @@
 //! render thread's frame timeline beside `plan`.
 
 #[cfg(feature = "testing")]
+mod beside;
 mod chooser;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
@@ -69,6 +70,7 @@ mod notices;
 mod notifications;
 mod opening;
 mod palette;
+mod past;
 mod plan;
 mod playing;
 mod popup;
@@ -140,6 +142,7 @@ use crate::{CommandState, DateTime, Text};
 use plan::Planner;
 use sizes::Sizes;
 
+pub(crate) use beside::{Beside, News, PlayedFile, message as beside_message, test_text};
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 pub(crate) use desktop::MakePanel;
@@ -199,6 +202,9 @@ pub(crate) struct Common<P: Platform> {
     preferences: bool,
     /// The root of the inspector's window, while it is open.
     inspector: Option<InstanceId>,
+    /// The step of the app's past that its windows show, when that is all
+    /// it does.
+    past: Option<past::PastShown>,
     /// What the inspector's switches are turned to.
     switches: Switches,
     /// The machine as it is under them.
@@ -251,6 +257,11 @@ pub(crate) struct AppHost<P: Platform> {
     service: service::Service,
     /// The inspector, while it is open.
     inspecting: Option<inspecting::Inspecting>,
+    /// Who shows the app as it was, for the inspector's line of time.
+    beside: Option<Box<dyn Beside>>,
+    /// How far an app that shows its past was played, until its windows
+    /// show.
+    past_played: Option<crate::recording::Played>,
     /// When the hidden windows' views were last read for what they say
     /// of their windows, which is at most once a second (section 7.3).
     peeked: u64,
@@ -699,6 +710,9 @@ impl WindowHost {
     /// widgets asked beyond their commands, and what the focus leaving a
     /// widget ends.
     pub(crate) fn handle<P: Platform>(&mut self, app: &mut Common<P>, event: Event) {
+        if self.passes_over(app, &event) {
+            return;
+        }
         if let Some(event) = self.surface_event(app, event) {
             self.handle_event(app, event);
         }
@@ -877,6 +891,10 @@ impl WindowHost {
             None => {
                 app::name_in(&app.shared.translations).unwrap_or_else(|| self.opened_title.clone())
             }
+        };
+        let title = match app.past_in(self.root) {
+            Some(past) => self.tree.env().text(&past.title(&title)),
+            None => title,
         };
         if title == self.title {
             return;

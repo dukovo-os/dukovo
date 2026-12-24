@@ -10,6 +10,10 @@
 //! one play it ([`Tell::Play`]), which waits until this one has ended
 //! ([`Tell::TakeOver`]) before it touches a file or shows.
 //!
+//! The inspector's line of time asks the window for a copy of the app that
+//! shows how it was after a step ([`Say::Past`]): this program once more,
+//! which is told so ([`Tell::Past`]) and stands still there.
+//!
 //! Three threads run beside the app's UI thread: DukUI's render thread, one
 //! that paints the stage and sends the pictures, and one that hears the
 //! window. What the person does goes to the stage at once. What else the
@@ -29,10 +33,11 @@ use dukui_host::wire::{Receiver, Say, Sender, Tell};
 use dukui_host::{Desk, Dress, Input, Stage};
 use dukui_platform::WindowOptions;
 
+use super::past::Copies;
 use super::stay::Stay;
 use super::{allow, catalog, named_fonts, shared};
 use crate::app::{App, Begin, Folders};
-use crate::host::{AppHost, OwnWindows};
+use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
 use crate::permission::{PermissionKind, PermissionState};
 use crate::recording::{Played, Recording};
@@ -58,7 +63,15 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
     let stage = Stage::new(Dress::Dukovo, first.shown.look());
     let desk = stage.desk();
     let painting = serve::paint_into(&desk, named_fonts(), to)?;
-    let recording = match first.plays.take().map(|file| Recording::of_app(app.id(), &file)) {
+    let (plays, to) = first.plays.take().unzip();
+    let to = to.flatten();
+    let recording = match plays.map(|file| Recording::of_app(app.id(), &file)) {
+        Some(Err(why)) if to.is_some() => {
+            // There is nothing to show, which the window tells the app.
+            let stopped = Some(why);
+            painting.voice().say(Say::Played { kept: 0, steps: 0, stopped, differs: None });
+            return Ok(());
+        }
         Some(Err(why)) => {
             // It starts afresh, from the files as the one before leaves them.
             let stopped = Some(why);
@@ -80,7 +93,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
     desk.input(Input::Size(first.shown.size));
     let (tells, told) = mpsc::channel();
     app.begin = match &recording {
-        Some(recording) => Begin::Played(recording.clone(), None),
+        Some(recording) => Begin::Played(recording.clone(), to),
         None => Begin::Recorded,
     };
     let started = start(app, stage, &first.shown, &stay);
@@ -92,10 +105,12 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
             waker.wake();
         }
     })?;
+    let (past, heard_past) = mpsc::channel();
     let mut alive = Alive {
         desk,
         voice: painting.voice(),
         told,
+        past,
         shown: first.shown,
         clock,
         question: 0,
@@ -103,6 +118,10 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
         ended: false,
     };
     let opened = match recording {
+        Some(recording) if to.is_some() => {
+            let rehearsed = host.play(windows, &recording);
+            host.show_past(rehearsed)
+        }
         Some(recording) => {
             let rehearsed = host.play(windows, &recording);
             alive.voice.say(said(&rehearsed.played));
@@ -114,6 +133,9 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
         None => host.open_first(windows, Request::default()),
     };
     opened.map_err(io::Error::other)?;
+    if to.is_none() {
+        host.shows_beside(Copies::new(&stay.data(), painting.voice(), heard_past));
+    }
     host.set_direction(direction(&alive.shown));
     host.run_with(|host| alive.turn(host)).map_err(io::Error::other)
 }
@@ -125,8 +147,9 @@ struct First {
     inputs: Vec<Input>,
     /// It has room for a picture.
     room: bool,
-    /// The recording the app begins with.
-    plays: Option<PathBuf>,
+    /// The recording the app begins with, and for a copy that shows how it
+    /// was the step it stands after.
+    plays: Option<(PathBuf, Option<usize>)>,
 }
 
 impl First {
@@ -143,7 +166,10 @@ impl First {
                 Tell::Shown(shown) => self.shown = *shown,
                 Tell::Input(input) => self.inputs.push(input),
                 Tell::Painted => self.room = true,
-                Tell::Play(file) => self.plays = Some(file),
+                Tell::Play(file) => self.plays = Some((file, None)),
+                Tell::Past { file, step } => {
+                    self.plays = Some((file, Some(usize::try_from(step).unwrap_or(usize::MAX))));
+                }
                 Tell::End => return Ok(false),
                 _ if is_last => {}
                 other => log::info(format_args!("told too early: {other:?}")),
@@ -234,6 +260,9 @@ struct Alive {
     desk: Desk,
     voice: Voice,
     told: mpsc::Receiver<Tell>,
+    /// What the copy of the app that shows how it was came to, for the
+    /// inspector.
+    past: mpsc::Sender<News>,
     shown: Shown,
     clock: Rc<Cell<Reading>>,
     /// The number of the last permission question, and whether it is open.
@@ -261,6 +290,9 @@ impl Alive {
     fn turn(&mut self, host: &mut AppHost<Stage>) -> bool {
         while let Ok(tell) = self.told.try_recv() {
             self.hear(host, tell);
+        }
+        if let Some(played) = host.take_past_shown() {
+            self.voice.say(said(&played));
         }
         if !self.asked
             && let Some((permission, reason)) = host.permission_asked()
@@ -299,8 +331,21 @@ impl Alive {
                 },
                 None => Say::NotSaved("the app keeps no recording".to_owned()),
             }),
+            Tell::PastShows { kept, stopped, differs } => {
+                self.hear_of_past(host, News::shown(kept, stopped.as_deref(), differs));
+            }
+            Tell::PastClosed => self.hear_of_past(host, News::Closed),
+            Tell::PastFailed(why) => self.hear_of_past(host, News::not_started(&why)),
             // Each is told once, before the app shows.
-            Tell::Play(_) | Tell::TakeOver => {}
+            Tell::Play(_) | Tell::Past { .. } | Tell::TakeOver => {}
+        }
+    }
+
+    fn hear_of_past(&self, host: &AppHost<Stage>, news: News) {
+        // An app that is a copy itself asks for none, and takes none.
+        if self.past.send(news).is_ok() {
+            // The host asks for it in its next turn, which is now.
+            host.waker().wake();
         }
     }
 

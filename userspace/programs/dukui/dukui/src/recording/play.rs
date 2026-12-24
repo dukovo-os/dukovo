@@ -16,6 +16,9 @@ pub(crate) struct Player {
     /// The first check number the app did not come to, by the count of
     /// commands it stands after.
     pub(crate) differs: Option<usize>,
+    /// The playing ended, and the app stays as it was then
+    /// ([`Runtime::stand_still`](crate::runtime::Runtime::stand_still)).
+    pub(crate) stands: bool,
 }
 
 /// What of a recording does not fit the app as it is now, which ends the

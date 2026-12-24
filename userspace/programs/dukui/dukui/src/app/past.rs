@@ -4,18 +4,23 @@
 //! What a developer asks of an app's past through its environment (section
 //! 24.4 of the design), as `dukovo run --watch` and `dukovo replay` do:
 //!
-//! - `DUKUI_RECORD=1`: what enters the app is written down. When the app is
-//!   told to end for its next version (SIGTERM), it leaves its recording in
-//!   its data folder ([`LEFT`]), and the next one that starts so plays it and
-//!   goes on from there.
+//! - `DUKUI_RECORD=1`: when the app is told to end for its next version
+//!   (SIGTERM), it leaves its recording in its data folder ([`LEFT`]), and
+//!   the next one that starts so plays it and goes on from there.
 //! - `DUKUI_REPLAY=FILE`: the app begins with what `FILE` recorded, up to
 //!   the command of the number `DUKUI_REPLAY_TO`, if that is set.
+//! - `DUKUI_PAST=1`: it plays `DUKUI_REPLAY` and stands still there. The app
+//!   starts itself again so for the inspector's line of time (`beside.rs`).
 //!
 //! How far it was played is said on standard error, in a line for `dukovo`
-//! to read ([`SAYS`]).
+//! to read ([`SAYS`]); an app that stands still says it on its standard
+//! output, to the app that started it.
 //!
-//! Only code built with debug assertions writes its commands down, so the
-//! recording of an app that people have holds none of them.
+//! What enters an app is written down where the inspector may be opened on
+//! it, so that its line of time is there when it opens, unless
+//! `DUKUI_RECORD=0` says otherwise. Only code built with debug assertions
+//! writes its commands down, so the recording of an app that people have
+//! holds none of them.
 
 use std::ffi::OsString;
 use std::fs;
@@ -27,6 +32,7 @@ use serde_json::json;
 use super::{App, Begin, Folders, OwnWindows};
 use crate::error::{Error, Result};
 use crate::host::AppHost;
+use crate::inspector;
 use crate::launch::Request;
 use crate::recording::{Played, Recording};
 use crate::stored::store::OWN;
@@ -35,10 +41,13 @@ use crate::stored::store::OWN;
 /// DukUI's own folder of its data.
 const LEFT: &str = "recording.jsonl";
 
+/// What has the app stand still at the end of what it plays.
+pub(super) const PAST: &str = "DUKUI_PAST";
+
 /// The start of the line that says how far a recording was played. JSON
 /// follows: `steps`, `of`, and where there are any `why` and `differs`; or
 /// `error`, when nothing was played.
-const SAYS: &str = "dukovo-played: ";
+pub(super) const SAYS: &str = "dukovo-played: ";
 
 /// What a developer asks of the app's past.
 pub(super) struct Asked {
@@ -49,6 +58,8 @@ pub(super) struct Asked {
     /// The file it leaves its recording in when it ends for its next
     /// version, if it does.
     leaves: Option<PathBuf>,
+    /// Whether it shows what it played and nothing more.
+    stands: bool,
 }
 
 impl Asked {
@@ -58,11 +69,22 @@ impl Asked {
     ///
     /// When it asks for a recording that cannot be played.
     pub(super) fn of(app: &App, folders: &Folders) -> Result<Asked> {
-        Asked::from(&app.id, &folders.data, |name| std::env::var_os(name))
+        let given = |name: &str| std::env::var_os(name);
+        Asked::from(&app.id, &folders.data, inspector::allowed(), given)
     }
 
-    fn from(id: &str, data: &Path, given: impl Fn(&str) -> Option<OsString>) -> Result<Asked> {
-        let records = given("DUKUI_RECORD").is_some_and(|value| value == "1");
+    /// What `given` asks of the app `id`, with its files in `data`, on which
+    /// the inspector may be opened if it is `inspected`.
+    fn from(
+        id: &str,
+        data: &Path,
+        inspected: bool,
+        given: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Asked> {
+        let is_on = |name| given(name).map(|value| value == "1");
+        let asked = is_on("DUKUI_RECORD");
+        let records = asked.unwrap_or(inspected);
+        let plain = Asked { plays: None, records, leaves: None, stands: false };
         if let Some(file) = given("DUKUI_REPLAY") {
             let to = given("DUKUI_REPLAY_TO").map(|to| to.to_str().and_then(|to| to.parse().ok()));
             let recording = match to {
@@ -74,10 +96,11 @@ impl Asked {
                 let file = file.display();
                 Error::new(format!("{id} could not start from the recording {file}"), why)
             })?;
-            return Ok(Asked { plays: Some((recording, to.flatten())), records, leaves: None });
+            let stands = is_on(PAST) == Some(true);
+            return Ok(Asked { plays: Some((recording, to.flatten())), stands, ..plain });
         }
-        if !records {
-            return Ok(Asked { plays: None, records, leaves: None });
+        if asked != Some(true) {
+            return Ok(plain);
         }
         let left = data.join(OWN).join(LEFT);
         let recording = match Recording::of_app(id, &left) {
@@ -91,11 +114,14 @@ impl Asked {
         // It is of this start alone: an app that it ends would find it at
         // each start from then on.
         let _ = fs::remove_file(&left);
-        Ok(Asked {
-            plays: recording.map(|recording| (recording, None)),
-            records,
-            leaves: Some(left),
-        })
+        let plays = recording.map(|recording| (recording, None));
+        Ok(Asked { plays, leaves: Some(left), ..plain })
+    }
+
+    /// Whether this process is to show the app as it was, beside the app
+    /// itself.
+    pub(super) fn is_past() -> bool {
+        std::env::var_os(PAST).is_some_and(|value| value == "1")
     }
 
     /// Has `app` begin so.
@@ -127,9 +153,18 @@ impl Asked {
             return host.open_first(windows, request);
         };
         let rehearsed = host.play(windows, recording);
+        if self.stands {
+            // It says how far it came once it shows.
+            return host.show_past(rehearsed);
+        }
         let played = host.take_over(rehearsed)?;
         eprintln!("{SAYS}{}", line(&played));
         Ok(())
+    }
+
+    /// Whether what enters the app is written down.
+    pub(super) fn records(&self) -> bool {
+        self.records
     }
 
     /// Whether the app leaves its recording for its next version.
@@ -148,7 +183,7 @@ impl Asked {
 }
 
 /// How far a recording was played, for `dukovo`.
-fn line(played: &Played) -> serde_json::Value {
+pub(super) fn line(played: &Played) -> serde_json::Value {
     let mut line = json!({ "steps": played.steps(), "of": played.of });
     if let Some(why) = played.misfit() {
         line["why"] = why.into();
@@ -186,7 +221,7 @@ mod tests {
         /// What `given` asks of the app with these files.
         fn asks(&self, given: &[(&str, &str)]) -> Result<Asked> {
             let value = |name: &str| given.iter().find(|(its, _)| *its == name);
-            Asked::from(ID, &self.0, |name| value(name).map(|(_, value)| value.into()))
+            Asked::from(ID, &self.0, false, |name| value(name).map(|(_, value)| value.into()))
         }
     }
 
@@ -222,6 +257,13 @@ mod tests {
             assert!(asked.plays.is_none() && !asked.records && !asked.leaves(), "{given:?}");
         }
         assert!(data.left().exists(), "it is no file of such an app's");
+        // One the inspector may be opened on is written down, and leaves
+        // nothing.
+        let nothing = |_: &str| None;
+        let inspected = Asked::from(ID, &data.0, true, nothing).unwrap();
+        assert!(inspected.records && inspected.plays.is_none() && !inspected.leaves());
+        let not = |name: &str| (name == "DUKUI_RECORD").then(|| "0".into());
+        assert!(!Asked::from(ID, &data.0, true, not).unwrap().records);
     }
 
     #[test]
@@ -249,6 +291,9 @@ mod tests {
         assert_eq!((whole.app(), to), (ID, None));
         let part = [("DUKUI_REPLAY", name), ("DUKUI_REPLAY_TO", "12")];
         assert_eq!(data.asks(&part).unwrap().plays.unwrap().1, Some(12));
+        assert!(!data.asks(&part).unwrap().stands);
+        let past = [("DUKUI_REPLAY", name), ("DUKUI_PAST", "1")];
+        assert!(data.asks(&past).unwrap().stands);
         let bad = [("DUKUI_REPLAY", name), ("DUKUI_REPLAY_TO", "all")];
         assert!(data.asks(&bad).is_err());
         recording("org.example.other").save(&file).unwrap();
