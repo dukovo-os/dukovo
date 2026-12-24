@@ -476,7 +476,6 @@ where
 
     /// Lets the person zoom out, with Zoom Out (Ctrl+Minus), to see only
     /// the sections' headers as a grid, and pick one to zoom back in at.
-    /// A pinch does the same once gestures arrive (Phase 26).
     #[must_use]
     pub fn sections_zoom(mut self) -> Self {
         if self.source.sections.is_none() {

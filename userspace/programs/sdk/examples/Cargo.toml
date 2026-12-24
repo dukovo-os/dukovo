@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-examples"
+description = "The examples of DukUI's reference and design pages on developer.dukovo.org, built and tested (ADR 1254)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+dukui = { path = "../../dukui/dukui", features = ["preview"] }
+
+[lints]
+workspace = true

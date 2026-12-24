@@ -2088,6 +2088,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev-pages"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2395,6 +2402,13 @@ dependencies = [
  "sysapi",
  "wayland-client",
  "window-protocols",
+]
+
+[[package]]
+name = "dukui-examples"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
 ]
 
 [[package]]

@@ -702,8 +702,8 @@ pub struct Attributes {
     /// `icon_only` button shows.
     pub icon: Option<&'static str>,
     /// The key it proposes to reach it from anywhere, while another app is
-    /// in front (`#[command(global_shortcut = ..)]`, section 9.9): the
-    /// person accepts it, picks another or refuses it.
+    /// in front (`#[command(global_shortcut = ..)]`): the person accepts
+    /// it, picks another or refuses it.
     pub global_shortcut: Option<&'static str>,
     /// Its game controller buttons (`#[command(gamepad = ..)]`, section
     /// 16.8), as its shortcuts are its keyboard's.

@@ -11,8 +11,8 @@ use super::{Currency, Number};
 use crate::log;
 use crate::{Reason, Text};
 
-/// How a number is written for the person. The set grows with the units
-/// of Phase 27, so a `match` on it has a wildcard arm.
+/// How a number is written for the person. The set grows, so a `match` on
+/// it has a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NumberStyle {

@@ -209,9 +209,10 @@ pub fn size_class() -> SizeClass {
     WINDOW.with(|window| window.get().0)
 }
 
-/// How the person uses the machine: at a desk, which is every machine
-/// until the game session of Phase 45, or from the couch. A view that
-/// reads it is built again when it changes.
+/// How the person uses the machine: at a desk or from the couch. Every
+/// machine is at a desk for now, but in a test, which chooses with
+/// `TestApp::set_idiom`. A view that reads it is built again when it
+/// changes.
 #[must_use]
 pub fn idiom() -> Idiom {
     READ.with(|read| read.set(true));

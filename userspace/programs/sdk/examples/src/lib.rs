@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The code and the pictures of developer.dukovo.org that are not a
+//! sample's (ADR 1254): the examples of the reference, the code of the
+//! guides, and the right and the wrong of the design pages. `ob docs
+//! developer` takes them into the pages by name.
+//!
+//! An example is short, does one thing, and uses the words of an app that
+//! someone could have.
+
+#![cfg(test)]
+#![forbid(unsafe_code)]
+
+use dukui::prelude::*;
+
+mod reference;
+
+/// An app that is one window of `component`, `width` by `height` points, for
+/// a picture.
+fn shown<C: Component>(component: fn() -> C, width: f64, height: f64) -> App {
+    App::new("org.example.app").window(move || Window::new(component()).size(width, height))
+}

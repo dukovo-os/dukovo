@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The pages of developer.dukovo.org that a person writes, in the order they
+# are read (ADR 1254). `./ob docs developer` makes the site from them, from
+# the SDK's doc comments (reference.toml), the list of what an app can use
+# of the system (services.toml) and the samples.
+#
+# A page's file is docs/developer/<at>.md unless `from` names another, such
+# as a chapter of the handbook.
+
+icons = ["paint", "computer", "shield", "system-software-update"]
+
+[[alone]]
+title = "News"
+at = "news"
+
+[[tree]]
+
+[[tree.group]]
+title = "Begin"
+kind = "Guide"
+tab = "Learn"
+
+[[tree.group.page]]
+title = "Your first app"
+at = "start/your-first-app"
+from = "docs/handbook/src/first-dukui-app.md"
+tab = "Start"

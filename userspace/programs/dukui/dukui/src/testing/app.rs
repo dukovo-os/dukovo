@@ -608,7 +608,7 @@ impl TestApp {
     }
 
     /// Has the person use the machine as `idiom`: the couch shows text at
-    /// 175 percent, as section 11.7 of the design says.
+    /// 175 percent.
     pub fn set_idiom(&mut self, idiom: crate::Idiom) {
         crate::system::choose_idiom(idiom);
         self.look.text_size = if idiom == crate::Idiom::Couch { 175 } else { 100 };

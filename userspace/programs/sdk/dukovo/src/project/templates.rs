@@ -4,10 +4,11 @@
 //! The text of every file a new project has.
 //!
 //! The text of a template is in `templates/`, with `{id}`, `{title}` and the
-//! like where the project's own words go, and that of a sample is in
-//! `userspace/programs/sdk/samples/`, a project that builds by itself. Both
-//! are built into the command, so it needs nothing from the disk to write
-//! them. `dukui new`, the tree's own tool, reads the app's templates from
+//! like where the project's own words go, but for the app's code, which is
+//! the app `org.example.counter`, Counter, and is built as it stands for the
+//! developer site. That of a sample is in `userspace/programs/sdk/samples/`,
+//! a project that builds by itself. Both are built into the command, so it
+//! needs nothing from the disk to write them. `dukui new`, the tree's own tool, reads the app's templates from
 //! here too.
 //!
 //! The list of the samples' files is written by hand; a test holds it to
@@ -23,9 +24,9 @@ use crate::cli::nearest;
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 const APP_CARGO: &str = include_str!("../../templates/app/Cargo.toml.in");
-const APP_MAIN: &str = include_str!("../../templates/app/main.rs.in");
-const APP_WORDS: &str = include_str!("../../templates/app/main.ftl.in");
-const APP_COMMANDS: &str = include_str!("../../templates/app/counter.toml");
+const APP_MAIN: &str = include_str!("../../templates/app/src/main.rs");
+const APP_WORDS: &str = include_str!("../../templates/app/i18n/en-US/main.ftl");
+const APP_COMMANDS: &str = include_str!("../../templates/app/commands/counter.toml");
 const COMMAND_CARGO: &str = include_str!("../../templates/command/Cargo.toml.in");
 const COMMAND_MAIN: &str = include_str!("../../templates/command/main.rs.in");
 const WALLPAPER: &str = include_str!("../../templates/files/wallpaper.svg");
@@ -306,8 +307,11 @@ fn app(words: &Words) -> Vec<(String, String)> {
         ("README.md", readme(&title, "An app with a window: a counter.", PROGRAM_COMMANDS)),
         ("bundle.toml", bundle(Kind::App, words)),
         ("commands/counter.toml", APP_COMMANDS.to_string()),
-        ("i18n/en-US/main.ftl", fill(APP_WORDS, &[("title", &title)])),
-        ("src/main.rs", fill(APP_MAIN, &[("id", &words.id)])),
+        (
+            "i18n/en-US/main.ftl",
+            APP_WORDS.replace("app-name = Counter", &format!("app-name = {title}")),
+        ),
+        ("src/main.rs", APP_MAIN.replace("org.example.counter", &words.id)),
     ]
     .map(|(path, text)| (path.to_string(), text))
     .into()

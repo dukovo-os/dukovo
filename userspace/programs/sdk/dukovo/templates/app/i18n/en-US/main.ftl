@@ -1,4 +1,4 @@
-app-name = {title}
+app-name = Counter
 counter-count = Count: { $count }
 counter-increment = Increment
     .tooltip = Add one to the count

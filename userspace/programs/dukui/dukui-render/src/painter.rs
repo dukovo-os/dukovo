@@ -193,7 +193,7 @@ impl<'a> Painter<'a> {
     /// Draws `run` in `color`, each glyph's origin where the painter's space
     /// puts it. Where the transform only moves and scales evenly, the
     /// glyphs come from the cache of rasterized coverage, smoothed by
-    /// `antialias` (LCD only where it can be right, section 36.2);
+    /// `antialias` (LCD only where it can be right);
     /// elsewhere, and for glyphs too large to cache, each glyph's outline is
     /// filled, in gray.
     pub fn glyphs(&mut self, run: &GlyphRun, color: Color, antialias: Antialias) {

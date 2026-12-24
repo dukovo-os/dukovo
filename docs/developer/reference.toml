@@ -1,0 +1,225 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The groups of the reference on developer.dukovo.org (ADR 1254). A group
+# takes the public names of the files in `from`, the longest path first,
+# and those in `also`, wherever they are written. The words of each name
+# are its doc comment, and its example is the part of
+# userspace/programs/sdk/examples that is named after it.
+
+# Names of other crates that DukUI gives out, which have pages there.
+elsewhere = ["serde", "json", "Duration"]
+
+# Names that no app writes: what a builder or an iterator is on its way, and
+# traits that only DukUI's own types have. Their pages say what gives them,
+# and need no example.
+unwritten = [
+    "Chunks", "Enumerate", "Filter", "FilterMap", "FlatMapIter",
+    "IndexedParallelIterator", "IntoParallelIterator", "Map",
+    "ParallelIterator", "ParallelSlice", "ParallelSliceMut", "RangeIter",
+    "SliceIter", "WithMinLen", "Zip",
+]
+
+words = """
+Every public name of the SDK, with what it does, an example and how it is
+declared. Search finds each by its name, and by the name of anything on its page.
+"""
+
+[[group]]
+title = "Apps and components"
+at = "app"
+words = "What an app is made of: its windows, its components, their state, and what a component can ask for while it runs."
+from = [
+    "dukui/dukui/src/app.rs",
+    "dukui/dukui/src/component.rs",
+    "dukui/dukui/src/cx.rs",
+    "dukui/dukui/src/element.rs",
+    "dukui/dukui/src/error.rs",
+    "dukui/dukui/src/gates.rs",
+    "dukui/dukui/src/memory.rs",
+    "dukui/dukui/src/model.rs",
+    "dukui/dukui/src/opened.rs",
+    "dukui/dukui/src/origin.rs",
+    "dukui/dukui/src/part.rs",
+    "dukui/dukui/src/restore.rs",
+    "dukui/dukui/src/stored.rs",
+]
+also = ["Stored", "Settings", "library", "allow"]
+
+[[group]]
+title = "Commands"
+at = "commands"
+words = "What a person can do in an app, written once for its buttons, menus, shortcuts, undo and the clients that act for them."
+from = [
+    "dukui/dukui/src/command.rs",
+    "dukui/dukui/src/arg.rs",
+    "dukui/dukui/src/actions/",
+    "dukui/dukui/src/standard.rs",
+    "dukui/dukui/src/changed.rs",
+    "dukui/dukui/src/dynamic.rs",
+    "dukui/dukui/src/encoding/",
+    "dukui/dukui-macros/",
+]
+
+[[group]]
+title = "Widgets"
+at = "widgets"
+words = "What a person presses, types in, chooses from and reads."
+from = ["dukui/dukui/src/controls/", "dukui/dukui/src/popover.rs"]
+
+[[group]]
+title = "Menus and bars"
+at = "menus"
+words = "Where an app's commands are shown beside its content: menus, command bars and what a window says of itself."
+from = ["dukui/dukui/src/controls/menu/", "dukui/dukui/src/controls/bars/"]
+
+[[group]]
+title = "Lists, tables and trees"
+at = "lists"
+words = "Many things of one kind, with what is chosen among them, sorted, moved and shown only as far as they are seen."
+from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/"]
+
+[[group]]
+title = "Layout"
+at = "layout"
+words = "Where things go in a window, and how that changes with its size."
+from = [
+    "dukui/dukui/src/layout.rs",
+    "dukui/dukui/src/layout/",
+    "dukui/dukui/src/widget/constraints.rs",
+    "dukui/dukui-render/src/geometry",
+]
+
+[[group]]
+title = "Windows and dialogs"
+at = "windows"
+words = "An app's windows, the questions it asks in them, and the system's own dialogs."
+from = ["dukui/dukui/src/window.rs", "dukui/dukui/src/dialog/", "dukui/dukui/src/chooser.rs"]
+
+[[group]]
+title = "Words and languages"
+at = "words"
+words = "The app's words in each person's language, and names in their order."
+from = [
+    "dukui/dukui/src/text.rs",
+    "dukui/dukui/src/i18n",
+    "dukui/dukui/src/collate.rs",
+    "dukui/dukui-text/",
+    "dukui/dukui/src/window_tree/env",
+]
+also = ["t", "Reason"]
+
+[[group]]
+title = "Numbers and formats"
+at = "formats"
+words = "Numbers, money, sizes, names and dates as each person writes them."
+from = ["dukui/dukui/src/format", "dukui/dukui/src/number/"]
+
+[[group]]
+title = "Dates and times"
+at = "time"
+words = "Days, times and time zones, and how the person has them shown."
+from = ["dukui/dukui/src/time"]
+
+[[group]]
+title = "Colors and style"
+at = "style"
+words = "The desktop's colors by their purpose, in every theme, and the few choices a widget has."
+from = [
+    "dukui/dukui/src/style/",
+    "dukui/dukui-tokens/",
+    "dukui/dukui-render/src/color",
+    "dukui/dukui-render/src/gradient",
+]
+also = ["Scheme"]
+
+[[group]]
+title = "Pictures and drawing"
+at = "drawing"
+words = "Pictures, icons, and a canvas for what no widget draws."
+from = [
+    "dukui/dukui/src/image",
+    "dukui/dukui/src/icon.rs",
+    "dukui/dukui/src/render/",
+    "dukui/dukui/src/controls/canvas.rs",
+    "dukui/dukui/src/controls/picture.rs",
+    "dukui/dukui-render/",
+]
+
+[[group]]
+title = "Motion and feedback"
+at = "motion"
+words = "How things move from one state to the next, and what a person hears and feels."
+from = [
+    "dukui/dukui/src/motion.rs",
+    "dukui/dukui/src/feedback.rs",
+    "dukui/dukui-render/src/motion.rs",
+]
+
+[[group]]
+title = "Keys, pointers and touch"
+at = "input"
+words = "What a person does with a keyboard, a mouse, a pen, a touch screen and a pad, for a widget that no command covers."
+from = [
+    "dukui/dukui/src/keys/",
+    "dukui/dukui/src/widget",
+    "dukui/dukui-platform/",
+]
+
+[[group]]
+title = "Accessibility"
+at = "access"
+words = "What a screen reader and other aids are told of a window."
+from = ["dukui/dukui/src/access.rs"]
+
+[[group]]
+title = "Files and documents"
+at = "files"
+words = "The files a person gives an app, and a text document that keeps its undo."
+from = ["dukui/dukui/src/file", "dukui/dukui/src/document/", "dukui/dukui/src/restore/"]
+
+[[group]]
+title = "Clipboard and dragging"
+at = "clipboard"
+words = "What a person copies, pastes and drags, within an app and between apps."
+from = ["dukui/dukui/src/clipboard.rs", "dukui/dukui/src/drag.rs", "dukui/dukui/src/carried.rs"]
+
+[[group]]
+title = "The system"
+at = "system"
+words = "What an app asks of the computer it runs on: permissions, notifications, power, the network and the person's settings."
+from = [
+    "dukui/dukui/src/system",
+    "dukui/dukui/src/permission.rs",
+    "dukui/dukui/src/power.rs",
+    "dukui/dukui/src/network.rs",
+    "dukui/dukui/src/notification.rs",
+    "dukui/dukui/src/secret.rs",
+    "dukui/dukui/src/sign_in.rs",
+    "dukui/dukui/src/url.rs",
+    "dukui/dukui/src/deferred.rs",
+]
+
+[[group]]
+title = "Tasks and subscriptions"
+at = "tasks"
+words = "Work beside the window's thread, and news that comes by itself: timers, files, streams and other processors."
+from = ["dukui/dukui/src/task/", "dukui/dukui/src/subscription", "dukui/dukui/src/par/"]
+
+[[group]]
+title = "AI clients"
+at = "ai-clients"
+words = "What a client may ask an app that acts for a person, beside its commands."
+from = ["dukui/dukui/src/query.rs", "dukui/dukui/src/outbound.rs"]
+also = ["queries", "prompts", "QueryValue"]
+
+[[group]]
+title = "Testing"
+at = "testing"
+words = "An app opened without a screen, used as a person uses it, and what it did."
+from = [
+    "dukui/dukui/src/testing/",
+    "dukui/dukui/src/recording",
+    "dukui/dukui/src/chain/record.rs",
+]
+also = ["test", "preview"]

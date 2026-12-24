@@ -1,0 +1,8 @@
+format = 1
+prefix = "note"
+
+[commands.new]
+description = "Adds an empty note."
+
+[commands.delete]
+description = "Deletes the last note."

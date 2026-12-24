@@ -32,10 +32,12 @@ impl Component for Counter {
 
     fn view(&self) -> Element<CounterCommand> {
         col![
+            spacer(),
             text(t!("counter-count", count = self.count)).heading(),
             row![button(CounterCommand::Decrement), button(CounterCommand::Increment)],
+            spacer(),
         ]
-        .padding(Space::Margin)
+        .align(Align::Center)
     }
 
     fn run(&mut self, command: CounterCommand, _cx: &mut Cx<Self>) {

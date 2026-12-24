@@ -107,7 +107,7 @@ impl<C: Commands> Effects<C> {
     }
 
     /// The inverses the step holds, in the order recorded (an undo runs
-    /// them in reverse, section 9.10); empty when nothing was recorded.
+    /// them in reverse); empty when nothing was recorded.
     #[must_use]
     pub fn undo_step(&self) -> &[C] {
         &self.undo

@@ -3140,6 +3140,39 @@ _target/userspace/_).
 		The release the pages describe, which their header shows (the
 		default is this tree's version).
 
+*docs developer* [*--check*] [*--out* _folder_]
+	Build the site for people who write apps, developer.dukovo.org, into
+	_out/docs/developer/_, or into _folder_ (ADR 1254). Its pages are the
+	ones that _docs/developer/contents.toml_ lists, which are files of
+	_docs/developer/_ and chapters of the handbook; a reference made of
+	the doc comments of the SDK's public names, in the groups of
+	_docs/developer/reference.toml_; what an app can use of the system,
+	from _docs/developer/services.toml_ and the list of permissions; the
+	samples of _userspace/programs/sdk/samples/_; and the manual pages of
+	the SDK's commands. The code that a page shows is a part of a file
+	that is built: a sample, a state of the tutorial's app, or
+	_userspace/programs/sdk/examples/_. A picture is what a
+	*#[dukui::preview]* function of such a file draws.
+
+	The pages describe the SDK's version. _folder_ keeps a folder for each
+	version that was built into it, and the newest is also at its top.
+	Each page is there as Markdown too, at the same address with _.md_,
+	and _llms.txt_ lists them. The pages load nothing from elsewhere and
+	set no cookie, and all but the search and the choice of the theme work
+	without JavaScript.
+
+	*--check*
+		Also run the tests of the code that the pages show, and fail
+		when a link leads nowhere, when a public name has no group or
+		no example, when a page shows code that is not built or a
+		command that *dukovo* does not have, when a permission has no
+		row among what an app can use, when a search for a page's name
+		does not show the page, or when the front page or the search
+		index is larger than it may be.
+
+	*--out* _folder_
+		The folder to write the site into.
+
 *lint*
 	Check formatting with rustfmt; check that every crate outside the
 	trusted computing base starts each of its targets with
