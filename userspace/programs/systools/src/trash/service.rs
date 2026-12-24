@@ -101,7 +101,8 @@ impl Service {
                     if !group.more {
                         let rows = Vec::new();
                         let others = Choice::LeaveOut;
-                        let answer = Choices { rows, others, leave_same: false };
+                        let answer =
+                            Choices { rows, unchosen: Vec::new(), others, leave_same: false };
                         self.say(shows.job, Saying::Answer(answer))?;
                     }
                 }

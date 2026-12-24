@@ -112,7 +112,12 @@ fn a_name_that_is_taken_stays_in_the_trash() {
     let side =
         |path: &str| Side { path: path.into(), folder: false, size: 1, modified: Moment(0, 0) };
     let clash = Clash { id: 1, from: side("/t/a"), to: side("/a"), trash: true };
-    let answer = Choices { rows: Vec::new(), others: Choice::LeaveOut, leave_same: false };
+    let answer = Choices {
+        rows: Vec::new(),
+        unchosen: Vec::new(),
+        others: Choice::LeaveOut,
+        leave_same: false,
+    };
     let (mut service, plays) = played(vec![
         (throws("/a"), vec![Answer::Job(7)]),
         // Another job is none of this one's business.
