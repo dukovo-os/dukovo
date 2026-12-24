@@ -17,6 +17,8 @@
 //! and End go to the first and the last, and Ctrl+Tab, Ctrl+Shift+Tab,
 //! Ctrl+Page Down and Ctrl+Page Up pick the next and the previous tab
 //! from anywhere in the tabs, the page included, going round at the ends.
+//! A drag that rests on a tab picks it, so that what is dragged can be
+//! dropped in another page.
 //! For the screen reader the strip is a `TabList`, each tab a `Tab` with
 //! its place among the others and the selected state, and the page a
 //! `TabPanel` named by its tab. When the tabs misbehave, compare the nodes
@@ -38,6 +40,7 @@ use super::look::{Shown, Touch, button_face, control_height, from_start, same_ac
 use crate::Choices;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
+use crate::drag::springs;
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::text::Text;
@@ -140,8 +143,9 @@ where
             index,
             count,
         };
+        let item = Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false);
+        strip.push(if on { item } else { springs(item, &act) });
         acts.push(act);
-        strip.push(Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false));
     }
     let list = Element::new(
         Kind::Widget(Rc::new(ListKind { gate: gate.clone(), count, chosen })),
@@ -629,6 +633,9 @@ impl AnyWidget for PanelWidget {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;
+
+#[cfg(all(test, feature = "testing"))]
+mod drag_tests;
 
 #[cfg(all(test, feature = "testing"))]
 mod golden;
