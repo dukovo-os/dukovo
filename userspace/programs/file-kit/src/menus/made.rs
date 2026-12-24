@@ -77,13 +77,8 @@ impl Around<'_> {
         }
         let mut parts = Vec::new();
         let name = if item.is_folder() {
-            parts.extend(self.parts([
-                Does::Open,
-                Does::OpenInTab,
-                Does::OpenInWindow,
-                Does::OpenBeside,
-                Does::OpenInTerminal,
-            ]));
+            parts.extend(self.opens_folder());
+            parts.extend(self.parts([Does::OpenBeside, Does::OpenInTerminal]));
             "folder"
         } else if item.runs() {
             parts.extend(self.parts([Does::Run, Does::OpenInTerminal]));
@@ -404,6 +399,17 @@ impl Around<'_> {
         Part::More { id: "organize", words: t!("file-kit-line-organize"), icon: None, parts }
     }
 
+    /// Opens the folder that is chosen, here or, as goes without saying
+    /// again, in a tab or a window of its own.
+    fn opens_folder(&self) -> [Part; 3] {
+        let there = |does, words| Part::Line(Line { words, ..self.line(does) });
+        [
+            self.part(Does::Open),
+            there(Does::OpenInTab, t!("file-kit-line-in-tab")),
+            there(Does::OpenInWindow, t!("file-kit-line-in-window")),
+        ]
+    }
+
     /// "Open" of the command bar: for a folder, where.
     fn opens(&self) -> Part {
         match self.chosen {
@@ -411,12 +417,7 @@ impl Around<'_> {
                 id: "open",
                 words: t!("file-kit-line-open"),
                 icon: Does::Open.icon(),
-                parts: self.parts([
-                    Does::Open,
-                    Does::OpenInTab,
-                    Does::OpenInWindow,
-                    Does::OpenBeside,
-                ]),
+                parts: self.opens_folder().into(),
             },
             [item] if item.runs() => self.part(Does::Run),
             _ => self.part(Does::Open),
