@@ -188,6 +188,22 @@ static void failures(void) {
 	CHECK(getpid() > 0);
 }
 
+// As many of the shortest arguments as sysconf says fit, less the room
+// that xargs leaves for the environment and what else exec passes.
+static void many(void) {
+	long most = sysconf(_SC_ARG_MAX);
+	CHECK(most == 256 * 1024);
+	size_t count = (most - 4096) / 2;
+	char **argv = malloc((count + 1) * sizeof(*argv));
+	argv[0] = HELPER;
+	argv[1] = "many";
+	for(size_t i = 2; i < count; i++)
+		argv[i] = "x";
+	argv[count] = NULL;
+	run(argv);
+	free(argv);
+}
+
 // How many pages this process has read from files at a fault, from its
 // status in /processes; -1 if it cannot tell.
 static long major_faults(void) {
@@ -257,6 +273,7 @@ int main(void) {
 	RUN(alone);
 	RUN(scripts);
 	RUN(failures);
+	RUN(many);
 	RUN(shared_pages);
 	return check_end();
 }
