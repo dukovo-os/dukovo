@@ -52,7 +52,10 @@ any other computer.
   `dukovo`, which gives each crate an identity made of what is compiled
   and of nothing that says where (ADR 0535), and writes the folders that
   differ between computers under names: `/app`, `/dukovo-sdk`, `/cargo`
-  and `/app-target`. Flags for C and settings of Cargo's profiles that the
+  and `/app-target`. On Windows it asks rustc for the sources that a crate
+  names by paths of its own, and has every source written with `/`. The
+  linker's note of its version leaves out where it was built from. Flags
+  for C and settings of Cargo's profiles that the
   developer's environment holds for their own computer do not reach what
   is packed. A job of the pull requests builds the same app on
   Linux, macOS and Windows and compares the packed files.

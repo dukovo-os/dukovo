@@ -35,6 +35,9 @@ const WORDS_MOST: usize = 5;
 /// How many folders of one process are tried before there is no place for
 /// another.
 const FOLDERS_MOST: u32 = 1000;
+/// The variables that name the folder for what is temporary: Unix has the
+/// first, and Windows looks for the others in turn.
+const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 
 /// A program of an app's for this computer, mostly a test program.
 #[derive(Clone, Debug)]
@@ -59,6 +62,9 @@ pub struct Question {
     pub pictures: bool,
     /// What is wrong in each variant is wanted.
     pub findings: bool,
+    /// One is shown after the other, so that the times they take to open
+    /// are their own.
+    pub in_turn: bool,
 }
 
 /// A preview's answer.
@@ -118,12 +124,14 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
     let mut previews = Vec::new();
     let heard = |line: &str| {
         let Some(listed) = Listed::read(line) else { return false };
-        if previews.len() < PREVIEWS_MOST {
+        // One that lists without end is as one that says nothing.
+        let has_room = previews.len() < PREVIEWS_MOST;
+        if has_room {
             previews.push(listed);
         }
-        true
+        has_room
     };
-    match program.previews(report::LIST.into(), cores(), stop, SILENT_MOST, heard)? {
+    match program.previews(report::LIST.into(), None, cores(), stop, SILENT_MOST, heard)? {
         End::Ended { good: true, .. } => {}
         End::Ended { good: false, said } => {
             return Err(io::Error::other(format!(
@@ -136,8 +144,17 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
         }
         End::Stopped => return Ok(None),
     }
-    previews.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    // Two that a macro makes are at one line.
+    previews.sort_by(|a, b| (&a.file, a.line, &a.test).cmp(&(&b.file, b.line, &b.test)));
     Ok(Some(previews))
+}
+
+/// Whether the person means `preview` with `name`: as they read it, or as
+/// its function is called.
+#[must_use]
+pub fn is_called(preview: &Listed, name: &str) -> bool {
+    let function = preview.test.rsplit("::").nth(1);
+    preview.name.eq_ignore_ascii_case(name) || function == Some(name)
 }
 
 /// Has `program` show `previews` as `question` says, and calls `seen` with
@@ -256,20 +273,22 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
         for (preview, variant) in left {
             previews.entry(self.previews[*preview].test.clone()).or_default().push(*variant);
         }
-        let threads = previews.len().min(cores());
+        let cores = if self.question.in_turn { 1 } else { cores() };
+        let threads = previews.len().min(cores);
         let ask = Ask {
             out: self.folder.to_path_buf(),
             variants: self.question.variants.clone(),
             previews,
             pictures: self.question.pictures,
             findings: self.question.findings,
-            at_once: cores().div_ceil(threads),
+            at_once: cores.div_ceil(threads),
         };
         let file = self.folder.join("ask.json");
         ask.write(&file)?;
         let mut begun = BTreeSet::new();
         let (program, stop, silent_most) = (self.program, self.stop, self.silent_most);
-        let end = program.previews(file.into(), threads, stop, silent_most, |line| {
+        let temp = Some(self.folder);
+        let end = program.previews(file.into(), temp, threads, stop, silent_most, |line| {
             let Some(told) = Told::read(line) else { return false };
             let (test, variant) = match &told {
                 Told::Begins { test, variant } => (test, variant),
@@ -278,10 +297,13 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
             let Some(which) = self.which(test, variant).filter(|which| left.contains(which)) else {
                 return false;
             };
+            // What is told twice is no answer, or one that tells the same for
+            // ever would never be stopped.
+            if self.there.contains_key(&which) {
+                return false;
+            }
             match told {
-                Told::Begins { .. } => {
-                    begun.insert(which);
-                }
+                Told::Begins { .. } => return begun.insert(which),
                 Told::Seen { mut seen, .. } => {
                     seen.picture = seen.picture.map(|picture| self.folder.join(picture));
                     begun.remove(&which);
@@ -313,6 +335,7 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
                 picture: None,
                 findings: Vec::new(),
                 failed: Some(why.to_owned()),
+                opened: Duration::ZERO,
             };
             self.is_there(*which, seen);
         }
@@ -372,17 +395,24 @@ impl Program {
     }
 
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
-    /// what they are to do, as [`Self::run`] does.
+    /// what they are to do, as [`Self::run`] does. What the program keeps for
+    /// a while goes to the folder `temp`, if there is one: a preview that is
+    /// ended leaves the home it was given.
     fn previews(
         &self,
         mode: OsString,
+        temp: Option<&Path>,
         threads: usize,
         stop: &Stop,
         silent_most: Duration,
         heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
         let words = [report::TEST, "--nocapture", "--test-threads", &threads.to_string()];
-        self.run(&words, &[(report::MODE, mode)], silent_most, stop, heard)
+        let mut variables = vec![(report::MODE, mode)];
+        if let Some(temp) = temp {
+            variables.extend(TEMP.map(|name| (name, temp.into())));
+        }
+        self.run(&words, &variables, silent_most, stop, heard)
     }
 
     /// Runs the tests that `words` name with `variables` set, until the

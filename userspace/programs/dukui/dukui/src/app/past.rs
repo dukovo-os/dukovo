@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use dukui_platform::{Platform, PlatformError};
 use serde_json::json;
 
-use super::{App, Begin, Folders, OwnWindows};
+use super::{App, Begin, OwnWindows};
 use crate::error::{Error, Result};
 use crate::host::AppHost;
 use crate::inspector;
@@ -84,7 +84,7 @@ pub(super) fn is_followed() -> bool {
 }
 
 /// What a developer asks of the app's past.
-pub(super) struct Asked {
+pub(crate) struct Asked {
     /// The recording it begins with, up to this command.
     plays: Option<(Recording, Option<usize>)>,
     /// Whether what enters it is written down.
@@ -97,14 +97,14 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    /// What the environment asks of `app`, whose files are in `folders`.
+    /// What the environment asks of `app`, whose own files are in `data`.
     ///
     /// # Errors
     ///
     /// When it asks for a recording that cannot be played.
-    pub(super) fn of(app: &App, folders: &Folders) -> Result<Asked> {
+    pub(crate) fn of(app: &App, data: &Path) -> Result<Asked> {
         let given = |name: &str| std::env::var_os(name);
-        Asked::from(&app.id, &folders.data, inspector::allowed(), given)
+        Asked::from(&app.id, data, inspector::allowed(), given)
     }
 
     /// What `given` asks of the app `id`, with its files in `data`, on which
@@ -155,12 +155,12 @@ impl Asked {
 
     /// Whether this process is to show the app as it was, beside the app
     /// itself.
-    pub(super) fn is_past() -> bool {
+    pub(crate) fn is_past() -> bool {
         std::env::var_os(PAST).is_some_and(|value| value == "1")
     }
 
     /// Has `app` begin so.
-    pub(super) fn begins(&self, app: &mut App) {
+    pub(crate) fn begins(&self, app: &mut App) {
         app.begin = match &self.plays {
             Some((recording, to)) => Begin::Played(recording.clone(), *to),
             None if self.records => Begin::Recorded,
@@ -174,7 +174,7 @@ impl Asked {
     /// # Errors
     ///
     /// When the window server lacks what a window needs.
-    pub(super) fn opens<P: Platform>(
+    pub(crate) fn opens<P: Platform>(
         &self,
         host: &mut AppHost<P>,
         windows: OwnWindows,
@@ -198,11 +198,15 @@ impl Asked {
     }
 
     /// Whether what enters the app is written down.
-    pub(super) fn records(&self) -> bool {
+    pub(crate) fn records(&self) -> bool {
         self.records
     }
 
     /// Whether the app leaves its recording for its next version.
+    #[cfg_attr(
+        not(any(target_os = "radix", feature = "wayland", test)),
+        expect(dead_code, reason = "only an app on Dukovo is told that its next version comes")
+    )]
     pub(super) fn leaves(&self) -> bool {
         self.leaves.is_some()
     }
@@ -215,6 +219,10 @@ impl Asked {
     }
 
     /// Leaves the recording of the app of `host` for its next version.
+    #[cfg_attr(
+        not(any(target_os = "radix", feature = "wayland", test)),
+        expect(dead_code, reason = "only an app on Dukovo is told that its next version comes")
+    )]
     pub(super) fn leave<P: Platform>(&self, host: &mut AppHost<P>) {
         let (Some(left), Some(recording)) = (&self.leaves, host.recording()) else { return };
         let folder = left.parent().map_or(Ok(()), fs::create_dir_all);

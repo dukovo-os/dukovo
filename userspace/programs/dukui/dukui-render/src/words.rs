@@ -36,7 +36,7 @@ pub struct Words {
     pub clip: Option<Rect>,
     /// Where the clips end that who drew them opened.
     pub own_clip: Option<Rect>,
-    /// How large they are, in logical pixels an em.
+    /// How large they are drawn, in logical pixels an em of the scene.
     pub size: f64,
     /// Whether they are bold.
     pub bold: bool,
@@ -45,7 +45,7 @@ pub struct Words {
     /// [`Painter::drawn_by`]: crate::painter::Painter::drawn_by
     pub by: u64,
     /// The items of the scene that draw them, which [`Painter::words`] sets,
-    /// as it does `by` and the clips.
+    /// as it does `by` and the clips. It makes `size` the scene's too.
     ///
     /// [`Painter::words`]: crate::painter::Painter::words
     pub items: Range<usize>,
@@ -233,6 +233,17 @@ mod tests {
         });
         let drawn: Vec<_> = scene.words().iter().map(|words| (words.by, words.lines[0])).collect();
         assert_eq!(drawn, [(8, rect([10.0, 10.0, 20.0, 6.0])), (7, rect([15.0, 12.0, 20.0, 6.0]))]);
+    }
+
+    #[test]
+    fn words_are_as_large_as_they_are_drawn() {
+        let scene = scene(|painter| {
+            word(painter);
+            painter.transform(Transform::scale(0.5), word);
+            painter.transform(Transform::rotate(0.5), word);
+        });
+        let sizes: Vec<f64> = scene.words().iter().map(|words| words.size.round()).collect();
+        assert_eq!(sizes, [13.0, 7.0, 13.0]);
     }
 
     #[test]

@@ -27,8 +27,6 @@ use std::sync::Arc;
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
-#[cfg(feature = "testing")]
-use crate::runtime::Asking;
 use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
 use crate::system_event::SystemEvent;
@@ -453,7 +451,7 @@ impl Runtime {
         self.permissions.waiting = kept;
         for ask in answered {
             let command = ask.chain.making(|| (ask.make)(state));
-            self.note_answer(Asking::Permission(kind), ask.to, &*command);
+            self.note_answer(crate::runtime::Asking::Permission(kind), ask.to, &*command);
             self.send_answer(ask.to, command, ask.chain);
         }
         // The question of another kind that is open stays the open one.

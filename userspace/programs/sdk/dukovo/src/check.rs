@@ -3,19 +3,22 @@
 
 //! `dukovo check`: what a run of an app does not show.
 //!
-//! It is done in two parts. [`of_project`] reads the project alone:
+//! It is done in three parts. [`of_project`] reads the project alone:
 //! `bundle.toml`, `Cargo.toml`, what the `commands/` folder offers (two
 //! commands with one prefix, a shortcut used twice, as dukui-commands(5)
 //! lists under THE BUNDLE BUILD) and the words a person sees. [`of_program`]
 //! reads the built program too: a permission the code uses that
 //! `bundle.toml` does not ask for, and a command of the last packed version
 //! that is gone or takes something else while the major version is the
-//! same. An [`Level::Error`] keeps `dukovo pack` from packing; advice does
-//! not.
+//! same. [`closer`] is for an app that is handed out: it shows the app's
+//! previews on this computer and holds what is drawn to rules, and reads what
+//! the licenses of its crates ask for. An [`Level::Error`] keeps `dukovo pack` from
+//! packing; advice does not.
 //!
 //! What a macro already refuses at compile time is not checked again: `t!`
 //! holds that a message is in the English files and is given its arguments.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -34,7 +37,14 @@ use crate::pack;
 use crate::say::{Tone, printable};
 use crate::{outside, work};
 
+mod allowed;
+mod licenses;
+mod previews;
 mod takes;
+mod weight;
+
+pub use previews::Looked;
+pub use weight::{Openings, Weight, computer, grown, in_words, slower};
 
 /// The most source files that are read for places, and the biggest of them:
 /// more than any app has, so that a folder cannot take all of the memory.
@@ -89,7 +99,9 @@ pub const CHECK: Command = Command {
     help: "Reads the project and builds it, and says what is wrong or could be better:\n\
            a permission the code uses and bundle.toml does not ask for, a command that\n\
            the last packed version had and this one lacks, a shortcut used twice, words\n\
-           that are not translated. Errors end it with 1; advice does not.",
+           that are not translated. Then it shows every preview in each theme, size and\n\
+           language, and says what a person could not read, reach or make out. Errors\n\
+           end it with 1; advice does not. dukovo-check(7) has every rule.",
     flags: &[
         flag("fix", None, "change what has one sure change"),
         flag("sarif", Some("FILE"), "also write the findings as SARIF 2.1.0"),
@@ -116,7 +128,7 @@ impl Level {
     }
 }
 
-/// A change `--fix` makes: a word of one line.
+/// A change `--fix` makes: a word of one line, or the whole line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     /// The file, below the project's folder.
@@ -125,7 +137,7 @@ pub struct Edit {
     pub at: At,
     /// What is there.
     pub from: String,
-    /// What is put there.
+    /// What is put there. A line that has nothing left goes too.
     pub to: String,
 }
 
@@ -135,7 +147,7 @@ pub struct Finding {
     /// Whether it keeps the app from being packed.
     pub level: Level,
     /// The name of the rule.
-    pub rule: &'static str,
+    pub rule: Cow<'static, str>,
     /// What is wrong.
     pub message: String,
     /// Where, if it is in one place.
@@ -148,19 +160,37 @@ pub struct Finding {
     pub fix: Option<String>,
     /// The change `--fix` makes, when there is one sure one.
     pub edit: Option<Edit>,
+    /// Where it was seen, if a preview shows it.
+    pub shows: Option<Shows>,
+}
+
+/// The previews that show what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shows {
+    /// Their names.
+    pub previews: Vec<String>,
+    /// The names of the variants they show it in.
+    pub variants: Vec<String>,
+    /// Both as a sentence.
+    pub words: String,
 }
 
 impl Finding {
-    fn new(level: Level, rule: &'static str, message: impl Into<String>) -> Finding {
+    fn new(
+        level: Level,
+        rule: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+    ) -> Finding {
         Finding {
             level,
-            rule,
+            rule: rule.into(),
             message: printable(&message.into(), MESSAGE_MAX),
             place: None,
             column: None,
             code: None,
             fix: None,
             edit: None,
+            shows: None,
         }
     }
 
@@ -193,6 +223,8 @@ impl Finding {
             "line": place.map(|p| p.line),
             "column": self.column,
             "fix": self.fix,
+            "previews": self.shows.as_ref().map(|shows| &shows.previews),
+            "variants": self.shows.as_ref().map(|shows| &shows.variants),
         })
     }
 }
@@ -249,11 +281,17 @@ pub fn of_project(folder: &Path) -> Result<Read> {
     if project.cargo.is_some() && project.bundle.version.is_some() {
         let spot = spot_in(&text, Path::new(bundle::FILE), project.bundle.at("version"));
         let what = "the version is Cargo.toml's, and this line is not read";
-        findings.push(
-            Finding::new(Level::Advice, "project", what)
-                .found_at(spot)
-                .fixed_by("Take the line away."),
-        );
+        let mut finding = Finding::new(Level::Advice, "project", what)
+            .found_at(spot)
+            .fixed_by("Take the line away.");
+        let at = project.bundle.at("version");
+        let line = text.lines().nth(at.line - 1).unwrap_or_default();
+        // A comment in it is somebody's, who may want it elsewhere.
+        if at.column == 1 && !line.contains('#') {
+            let (file, from) = (bundle::FILE.into(), line.to_string());
+            finding.edit = sure(&text, Edit { file, at, from, to: String::new() });
+        }
+        findings.push(finding);
     }
     match project.made(&defaults()) {
         Ok(manifest) => {
@@ -294,12 +332,13 @@ fn of_problem(text: &str, problem: &bundle::Problem) -> Finding {
     let mut finding = Finding::new(Level::Error, "bundle", problem.message.clone()).found_at(spot);
     if let Some(suggestion) = &problem.suggestion {
         finding = finding.fixed_by(format!("Did you mean `{}`?", suggestion.meant));
-        finding.edit = Some(Edit {
+        let edit = Edit {
             file: bundle::FILE.into(),
             at: problem.at,
             from: suggestion.written.clone(),
             to: suggestion.meant.clone(),
-        });
+        };
+        finding.edit = sure(text, edit);
     }
     finding
 }
@@ -551,6 +590,22 @@ pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
     Some(of_wrong(&project.folder, "icon", &wrong))
 }
 
+/// What there is to say of the app of `read` before it is handed out, and that
+/// a run does not wait for: what its previews show, with `timed` how long they
+/// take to open, and what the licenses of its crates ask for. `ready` has
+/// built it.
+///
+/// # Errors
+///
+/// If something of the SDK cannot be had, or a program cannot be run.
+pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Result<Looked> {
+    let Some(project) = &read.project else { return Ok(Looked::default()) };
+    let mut looked = previews::look(env, project, ready, timed)?;
+    looked.findings.extend(licenses::look(read, ready)?);
+    cut(&mut looked.findings);
+    Ok(looked)
+}
+
 /// What `used` is of, to end "does not ask for ...".
 const fn of(used: Use) -> &'static str {
     match used {
@@ -698,22 +753,27 @@ pub fn print(env: &Env, findings: &[Finding]) {
     }
 }
 
-/// A finding as a person reads it.
+/// A finding as a person reads it, with the name of its rule: `#[dukui::allow]`
+/// and dukovo-check(7) have it by that.
 fn shown(env: &Env, finding: &Finding) -> String {
     let tone = match finding.level {
         Level::Error => Tone::Bad,
         Level::Advice => Tone::Notice,
     };
-    let mut text = format!("{}: {}", env.say.tone(tone, finding.level.word()), finding.message);
+    let level = format!("{}[{}]", finding.level.word(), finding.rule);
+    let mut text = format!("{}: {}", env.say.tone(tone, &level), finding.message);
     if let Some(place) = &finding.place {
-        let at = format!("{}:{}", place.file, place.line);
+        let at = printable(&format!("{}:{}", place.file, place.line), MESSAGE_MAX);
         text.push_str(&format!("\n  {}", env.say.tone(Tone::Place, &at)));
         if let Some(code) = &finding.code {
             text.push_str(&format!("    {code}"));
         }
     }
+    if let Some(shows) = &finding.shows {
+        text.push_str(&format!("\n  {}", shows.words));
+    }
     for line in finding.fix.iter().flat_map(|fix| fix.lines()) {
-        text.push_str(&format!("\n  {line}"));
+        text.push_str(&format!("\n  {}", printable(line, MESSAGE_MAX)));
     }
     text
 }
@@ -732,11 +792,15 @@ fn sarif(findings: &[Finding], below: &str) -> Value {
             if let Some(column) = finding.column {
                 region["startColumn"] = column.into();
             }
-            let uri = uri(&format!("{below}{}", place.file));
+            let uri = uri(&within(below, &place.file));
+            let mut message = finding.message.clone();
+            if let Some(shows) = &finding.shows {
+                message.push_str(&format!(". {}", shows.words));
+            }
             json!({
                 "ruleId": finding.rule,
                 "level": match finding.level { Level::Error => "error", Level::Advice => "note" },
-                "message": { "text": finding.message },
+                "message": { "text": message },
                 "locations": [{ "physicalLocation": {
                     "artifactLocation": { "uri": uri },
                     "region": region,
@@ -744,7 +808,7 @@ fn sarif(findings: &[Finding], below: &str) -> Value {
             })
         })
         .collect();
-    let rules: BTreeSet<&str> = findings.iter().map(|finding| finding.rule).collect();
+    let rules: BTreeSet<&str> = findings.iter().map(|finding| &*finding.rule).collect();
     let rules: Vec<Value> = rules.into_iter().map(|id| json!({ "id": id })).collect();
     json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -755,6 +819,20 @@ fn sarif(findings: &[Finding], below: &str) -> Value {
             "results": results,
         }],
     })
+}
+
+/// The path of `file` in the repository that `below` is a folder of, where
+/// `file` begins in that folder and may leave it with `..`.
+fn within(below: &str, file: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in below.split('/').chain(file.split('/')).filter(|part| !part.is_empty()) {
+        if part == ".." {
+            parts.pop();
+        } else {
+            parts.push(part);
+        }
+    }
+    parts.join("/")
 }
 
 /// `path`, with `/` between its parts, as a relative URI: every byte that is
@@ -786,14 +864,35 @@ fn apply(folder: &Path, findings: &[Finding], say: &dyn Fn(&Edit)) -> Result<usi
     let mut made = 0;
     for edit in findings.iter().filter_map(|finding| finding.edit.as_ref()) {
         let path = folder.join(&edit.file);
+        // What a link leads to may be no file of the project's.
+        if path.is_symlink() {
+            continue;
+        }
         let text = outside::read(&path, SOURCE_MAX)?;
-        let Some(range) = place_of(&text, edit) else { continue };
+        let Some(changed) = changed(&text, edit) else { continue };
         say(edit);
-        let (before, after) = (&text[..range.start], &text[range.end..]);
-        outside::replace(&path, [before, &edit.to, after].concat().as_bytes())?;
+        outside::replace(&path, changed.as_bytes())?;
         made += 1;
     }
     Ok(made)
+}
+
+/// `edit`, unless `text`, the TOML it is of, would not read any more: the
+/// key that was meant may be there too, and a text may go on in the next
+/// line.
+fn sure(text: &str, edit: Edit) -> Option<Edit> {
+    changed(text, &edit)?.parse::<toml::Table>().is_ok().then_some(edit)
+}
+
+/// `text` with `edit` made, if what it changes is there.
+fn changed(text: &str, edit: &Edit) -> Option<String> {
+    let range = place_of(text, edit)?;
+    let (before, mut after) = (&text[..range.start], &text[range.end..]);
+    if edit.to.is_empty() && (before.is_empty() || before.ends_with('\n')) {
+        let rest = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n'));
+        after = rest.unwrap_or(after);
+    }
+    Some([before, &edit.to, after].concat())
 }
 
 /// Where in `text` the word is that `edit` changes: the first on its line
@@ -825,7 +924,8 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     if given.has("fix") {
         let say = |edit: &Edit| {
             let place = Place::new(&edit.file, edit.at.line);
-            let text = format!("{}:{}: `{}` to `{}`", place.file, place.line, edit.from, edit.to);
+            let to = if edit.to.is_empty() { "nothing".into() } else { format!("`{}`", edit.to) };
+            let text = format!("{}:{}: `{}` to {to}", place.file, place.line, edit.from);
             env.say.done("changing", &text);
         };
         let mut made = 0;
@@ -835,9 +935,25 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         }
     }
     let mut findings = read.findings.clone();
+    let mut previews = 0;
     if let Some(project) = read.project.as_ref().filter(|_| errors(&findings) == 0) {
-        findings.extend(pack::build(env, project, Profile::Run)?.look(env, &read)?.0);
+        let built = pack::build(env, project, Profile::Run)?;
+        findings.extend(built.look(env, &read)?.0);
+        let last = Weight::last(built.builds(), &project.bundle.id);
+        // A time is worth something only beside another of this computer.
+        let timed = match &last {
+            Some(last) if !last.openings.is_empty() => last.computer == computer(env)?,
+            _ => false,
+        };
+        let looked = built.closer(env, &read, timed)?;
+        findings.extend(looked.findings);
+        previews = looked.count;
+        if let Some(last) = last {
+            findings.extend(grown(&last, &Weight::of_files(project), false));
+            findings.extend(slower(&last, &looked.openings));
+        }
     }
+    cut(&mut findings);
     print(env, &findings);
     if let Some(file) = given.value("sarif") {
         let path = env.here.join(file);
@@ -849,13 +965,23 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         return Err(Error::new(format!("{wrong} to fix before the app can be packed")));
     }
     let advice = findings.len();
-    let text = if advice == 0 {
-        "nothing to fix".to_string()
-    } else {
-        format!("no errors, {advice} to think about")
-    };
-    env.say.news(Tone::Good, "checked", &text, &[("advice", json!(advice))]);
+    let fields = [("advice", json!(advice)), ("previews", json!(previews))];
+    env.say.news(Tone::Good, "checked", &outcome(advice, previews), &fields);
     Ok(())
+}
+
+/// How a check without errors went, that looked at `previews` and has
+/// `advice` things to say.
+fn outcome(advice: usize, previews: usize) -> String {
+    let looked_at = match previews {
+        0 => String::new(),
+        1 => " in 1 preview".to_string(),
+        many => format!(" in {many} previews"),
+    };
+    match advice {
+        0 => format!("nothing found{looked_at}"),
+        _ => format!("no errors{looked_at}, {advice} to think about"),
+    }
 }
 
 #[cfg(test)]

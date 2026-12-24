@@ -17,7 +17,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, BufRead as _, BufReader, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::{fs, thread};
@@ -26,7 +26,8 @@ use dukui_platform::{Platform, PlatformError, Waker};
 use serde_json::{Value as Json, json};
 
 use super::past::{PAST, SAYS, is_followed, line};
-use crate::host::{AppHost, Beside, News, PlayedFile, beside_message, test_text};
+use crate::host::AppHost;
+use crate::host::beside::{Beside, News, PlayedFile, message, test_text};
 use crate::recording::Recording;
 use crate::{Text, log};
 
@@ -35,11 +36,14 @@ use crate::{Text, log};
 /// text.
 const TEST: &str = "dukovo-test: ";
 
+/// A variable of the environment, and the folder it names.
+type Home = (&'static str, PathBuf);
+
 /// Starts a copy that plays the recording of a file up to a step.
 type Start = dyn FnMut(&Path, usize) -> io::Result<Child>;
 
 /// The copies of the app that show it as it was.
-pub(super) struct Copies {
+pub(crate) struct Copies {
     played: PlayedFile,
     /// Starts one that plays that file up to a step.
     start: Box<Start>,
@@ -84,9 +88,11 @@ enum Heard {
 
 impl Copies {
     /// Copies of this program, whose data is in `data`, for the loop that
-    /// `waker` wakes.
-    pub(super) fn of_this_program(data: &Path, waker: Waker) -> Copies {
-        Copies::new(data, waker, is_followed(), start_again_at)
+    /// `waker` wakes. Where the app's folders are made for the run, `home`
+    /// is the variable of the environment that names them, and their folder.
+    pub(crate) fn of_this_program(data: &Path, waker: Waker, home: Option<Home>) -> Copies {
+        let start = move |file: &Path, step| start_again_at(file, step, home.as_ref());
+        Copies::new(data, waker, is_followed(), start)
     }
 
     fn new(
@@ -161,7 +167,7 @@ impl Copies {
                     // The one before is of another step than the last asked
                     // for.
                     (self.wants, self.shows) = (None, None);
-                    return Some(News::Failed(beside_message("ended")));
+                    return Some(News::Failed(message("ended")));
                 }
                 self.shows.take_if(is)?;
                 // One that comes shows the app again.
@@ -215,14 +221,16 @@ impl Drop for Copies {
     }
 }
 
-/// Starts this program again, to play `file` up to `step`.
-fn start_again_at(file: &Path, step: usize) -> io::Result<Child> {
+/// Starts this program again, to play `file` up to `step`, with its files
+/// where `home` says.
+fn start_again_at(file: &Path, step: usize, home: Option<&Home>) -> io::Result<Child> {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     Command::new(std::env::current_exe()?)
         .args(arguments)
         .env(PAST, "1")
         .env("DUKUI_REPLAY", file)
         .env("DUKUI_REPLAY_TO", step.to_string())
+        .envs(home.map(|(name, folder)| (name, folder)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -234,7 +242,7 @@ fn start_again_at(file: &Path, step: usize) -> io::Result<Child> {
 /// # Errors
 ///
 /// As [`AppHost::run`]'s.
-pub(super) fn run_past<P: Platform>(
+pub(crate) fn run_past<P: Platform>(
     host: &mut AppHost<P>,
     mut to: fs::File,
 ) -> Result<(), PlatformError> {
@@ -261,7 +269,6 @@ pub(super) fn run_past<P: Platform>(
 #[cfg(all(test, unix))]
 mod tests {
     use std::cell::RefCell;
-    use std::path::PathBuf;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
@@ -386,7 +393,7 @@ mod tests {
         }
         assert_eq!(news, [News::Shown { trouble: None }, News::Closed]);
         stage.copies.go(&recording, 2);
-        assert_eq!(stage.news(), [News::Failed(beside_message("ended"))]);
+        assert_eq!(stage.news(), [News::Failed(message("ended"))]);
     }
 
     #[test]

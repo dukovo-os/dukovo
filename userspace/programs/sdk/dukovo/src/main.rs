@@ -31,6 +31,8 @@ mod pack;
 mod packages;
 mod permissions;
 mod played;
+mod preview;
+mod problems;
 mod project;
 mod replay;
 mod run;

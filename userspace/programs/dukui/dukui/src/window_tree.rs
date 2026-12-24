@@ -1535,6 +1535,12 @@ fn window_place(root: &Retained, path: &[usize]) -> Option<Rect> {
 /// Where the rectangle `rect` gives of the node at `path` is in the window,
 /// as [`window_place`].
 fn window_rect(root: &Retained, path: &[usize], rect: fn(&Retained) -> Rect) -> Option<Rect> {
+    let (to_window, node) = placed(root, path)?;
+    Some(access::bounds(to_window, rect(node)))
+}
+
+/// The node at `path`, if it shows, and what moves its place to the window.
+fn placed<'a>(root: &'a Retained, path: &[usize]) -> Option<(geometry::Transform, &'a Retained)> {
     let mut node = root;
     let mut to_window = geometry::Transform::identity();
     for &index in path {
@@ -1542,8 +1548,7 @@ fn window_rect(root: &Retained, path: &[usize], rect: fn(&Retained) -> Rect) -> 
         to_window = node.turn.map_or(own, |turn| turn.then(&own));
         node = node.children.get(index).filter(|child| child.laid.placed)?;
     }
-    let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
-    Some(access::bounds(own, rect(node)))
+    Some((node.transform.map_or(to_window, |transform| transform.then(&to_window)), node))
 }
 
 /// Where the widget the event for `path` was meant for is, from the corner

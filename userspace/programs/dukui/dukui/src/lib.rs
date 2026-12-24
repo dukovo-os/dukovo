@@ -196,8 +196,8 @@ pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{
-    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, preview, prompts, queries,
-    t, test,
+    CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
+    queries, t, test,
 };
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
@@ -224,6 +224,9 @@ pub use permission::{
 };
 pub use popover::{PopoverButton, popover_button};
 pub use power::{Power, PowerSource, Thermal};
+#[cfg(all(feature = "window", not(target_os = "radix")))]
+#[doc(hidden)]
+pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
 pub use recording::{Played, Recording};
 pub use restore::Restore;

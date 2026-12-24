@@ -13,6 +13,8 @@ use crate::testing::Scratch;
 
 /// Previews that show nothing, and end as an app's might.
 mod stand_ins {
+    use std::time::Duration;
+
     use dukui_host::report::{MODE, Seen, Told};
 
     use super::*;
@@ -37,7 +39,8 @@ mod stand_ins {
             show(&variant);
             let picture = PathBuf::from(format!("{}-{variant}.png", report::stem(&test)));
             std::fs::write(ask.out.join(&picture), "a picture").unwrap();
-            let seen = Seen { variant, picture: Some(picture), findings: vec![], failed: None };
+            let (findings, opened) = (vec![], Duration::from_millis(1));
+            let seen = Seen { variant, picture: Some(picture), findings, failed: None, opened };
             println!("{}", Told::Seen { test: test.clone(), seen }.line().unwrap());
         }
     }
@@ -56,6 +59,43 @@ mod stand_ins {
                 if variant == "light" {
                     eprintln!("no light");
                     std::process::exit(0);
+                }
+            });
+        }
+    }
+
+    mod repeats {
+        use super::*;
+
+        #[test]
+        fn dukui_preview() {
+            preview(module_path!(), 40, |variant| {
+                let seen = Seen {
+                    variant: "dark".into(),
+                    picture: None,
+                    findings: Vec::new(),
+                    failed: None,
+                    opened: Duration::ZERO,
+                };
+                let test = format!("previews::tests::stand_ins::repeats{}", report::TEST);
+                let line = Told::Seen { test, seen }.line().unwrap();
+                if variant == "light" {
+                    loop {
+                        println!("{line}");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+        }
+    }
+
+    mod leaves {
+        #[test]
+        fn dukui_preview() {
+            super::preview(module_path!(), 50, |variant| {
+                std::fs::write(std::env::temp_dir().join("left-by-a-preview"), "").unwrap();
+                if variant == "light" {
+                    std::process::abort();
                 }
             });
         }
@@ -84,7 +124,7 @@ fn program(folder: &Scratch) -> Program {
 fn question() -> Question {
     let variant = |name: &str| Variant { name: name.to_owned(), shown: Shown::default() };
     let variants = ["dark", "light", "small"].map(variant).to_vec();
-    Question { variants, pictures: true, findings: true }
+    Question { variants, pictures: true, findings: true, in_turn: false }
 }
 
 /// The previews of this program with these names.
@@ -107,7 +147,7 @@ fn a_program_s_previews_are_listed_by_their_places_in_the_code() {
     let folder = Scratch::new("previews-list");
     let listed = list(&program(&folder), &Stop::default()).unwrap().unwrap();
     let names: Vec<&str> = listed.iter().map(|one| one.name.as_str()).collect();
-    assert_eq!(names, ["hangs", "ends", "quick"]);
+    assert_eq!(names, ["hangs", "ends", "quick", "repeats", "leaves"]);
     assert_eq!(listed[2].test, "previews::tests::stand_ins::quick::dukui_preview");
 }
 
@@ -150,6 +190,37 @@ fn a_preview_that_ends_the_program_or_hangs_costs_that_variant_alone() {
         let variants: Vec<&str> = answer.seen.iter().map(|seen| seen.variant.as_str()).collect();
         assert_eq!(variants, ["dark", "light", "small"]);
     }
+}
+
+#[test]
+fn a_preview_that_tells_the_same_for_ever_is_stopped_as_one_that_hangs() {
+    let folder = Scratch::new("previews-repeats");
+    let program = program(&folder);
+    let previews = named(&program, &["repeats"]);
+    let question = Question { pictures: false, ..question() };
+    let mut told = 0;
+    let silent = Duration::from_secs(2);
+    let answers =
+        ask_within(silent, &program, &previews, &question, &Stop::default(), |_, _| told += 1);
+    let answers = answers.unwrap().unwrap().answers;
+    let why = answers[0].seen.iter().map(|seen| seen.failed.as_deref()).collect::<Vec<_>>();
+    assert_eq!(why, [None, Some("it never came to an end, and was stopped"), None]);
+    assert_eq!(told, 3);
+}
+
+#[test]
+fn what_a_preview_that_ended_badly_left_goes_with_the_answers() {
+    let folder = Scratch::new("previews-leaves");
+    let program = program(&folder);
+    let previews = named(&program, &["leaves"]);
+    let answers = ask(&program, &previews, &question(), &Stop::default(), |_, _| ());
+    let answers = answers.unwrap().unwrap();
+    assert_eq!(failed(&answers.answers[0]).len(), 1);
+    let left =
+        answers.answers[0].seen[0].picture.as_ref().unwrap().with_file_name("left-by-a-preview");
+    assert!(left.exists());
+    drop(answers);
+    assert!(!left.exists());
 }
 
 #[test]

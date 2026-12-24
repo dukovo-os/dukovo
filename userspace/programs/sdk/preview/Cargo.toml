@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukovo-preview"
+description = "The window of `dukovo preview`: an app's previews, alive as the developer writes and in every theme, language and size (ADR 1247)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+app-build = { path = "../app-build" }
+# Follows the project, builds it and runs its previews.
+app-watch = { path = "../app-watch" }
+# What a preview is shown with, and its end of the pipe.
+dukui-host = { path = "../../dukui/dukui-host" }
+dukui-platform = { path = "../../dukui/dukui-platform" }
+# The stream of what is heard, which the window takes.
+futures-core = "0.3"
+
+[lints]
+workspace = true

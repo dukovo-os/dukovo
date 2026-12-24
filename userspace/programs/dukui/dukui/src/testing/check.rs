@@ -44,16 +44,20 @@ impl TestApp {
         for (_, room) in &mut rooms {
             *room = Size::new(room.width * larger, room.height * larger);
         }
-        let given = self.engine().host.shown().tree().given_names();
-        let rows = self.engine().host.shown().tree().row_numbers();
+        let shown = self.engine().host.shown().tree();
+        let (parts, given) = (shown.numbers_of_focusable_parts(), shown.given_names());
+        let rows = shown.row_numbers();
+        let alike = self.engine_mut().host.controls_alike();
         let twinless = self.engine_mut().host.drags_without_twin();
         let tree = self.reader();
         let window = Window {
             tree,
             text_size,
             reachable: &reachable,
+            parts: &parts,
             rooms: &rooms,
             given: &given,
+            alike: &alike,
             rows: &rows,
             twinless,
         };

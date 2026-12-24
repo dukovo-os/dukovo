@@ -893,3 +893,14 @@ fn a_choice_reads_in_english_where_the_app_has_no_translation() {
     let said = Translations::new(&["fr-FR"], &Catalog::new()).format(&label(Lid::Sleep));
     assert_eq!(said, "Sleep");
 }
+
+/// What is wrong with it is told at that line, and allowed there.
+#[test]
+fn a_choice_knows_the_line_that_made_it() {
+    let line = line!() + 1;
+    let (one, several) = (choice(Lid::Sleep, Prefs::Lid), choices(Vec::new(), Prefs::Faces));
+    let made: [Element<Prefs>; 2] = [one.segmented().into_element(), several.into_element()];
+    for element in made {
+        assert!(element.node.made.place().is_none_or(|made| made.line() == line), "{line}");
+    }
+}

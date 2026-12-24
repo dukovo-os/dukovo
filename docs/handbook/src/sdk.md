@@ -49,6 +49,28 @@ A company or a school that keeps a copy of the releases sets
 `DUKOVO_SDK_MIRROR` to it, as an address or a folder. `dukovo` keeps
 everything it makes in one folder when `DUKOVO_HOME` names one.
 
+## Finding what you do not see
+
+Your app looks right on your screen, in your language and your theme.
+`dukovo check` looks at it as other people have it: it opens every preview
+of the app in light, dark and high contrast, with large text, with longer
+words, in each of its languages, from right to left, in a narrow window
+and with every permission refused, and says what cannot be read, reached
+or told apart, with the line that made it.
+
+```
+$ dukovo check
+error[contrast]: "Saved" is #8a8f98 on #ffffff, a contrast of 3.25 to 1
+where words of its size need 4.5: #72767e is the nearest color that is enough
+  src/editor.rs:31    text(t!("saved")).color(QUIET)
+  Seen in "Empty" and "Long titles", in light.
+```
+
+A preview is a function that gives the app in a state worth seeing, with
+`#[dukui::preview]` on it. dukovo-check(7) has every rule, why it matters
+and how to put it right, and how one place is let through with a reason.
+`dukovo pack` looks for the same, and does not pack an app with an error.
+
 ## Your Rust stays as it is
 
 `dukovo` asks rustup for the one nightly the SDK was built with, and makes

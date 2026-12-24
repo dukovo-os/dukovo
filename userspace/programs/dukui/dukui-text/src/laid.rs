@@ -11,14 +11,20 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use dukui_render::color::Color;
-use dukui_render::geometry::{Point, Rect, Size, Transform, Vector};
+use dukui_render::geometry::{self, Point, Rect, Size, Transform, Vector};
 use dukui_render::glyph::{Antialias, Glyph, GlyphRun};
 use dukui_render::painter::Painter;
+use dukui_render::stroke::StrokeStyle;
+#[cfg(feature = "testing")]
+use dukui_render::words::Words;
 use icu_segmenter::options::WordBreakInvariantOptions;
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 
 /// How far the top of an underline is below the baseline.
 const UNDER: f64 = 2.0;
+
+/// How far down its line what strikes a text out is.
+const STRUCK_AT: f64 = 0.55;
 
 /// A text laid out for a width, as [`crate::Shaper::layout`] gives it.
 #[derive(Debug)]
@@ -159,6 +165,33 @@ impl Laid {
         };
         #[cfg(feature = "testing")]
         painter.words(|to_scene| crate::words::of(self, origin, to_scene), draw);
+        #[cfg(not(feature = "testing"))]
+        draw(painter);
+    }
+
+    /// Strikes `range` out: a line of `color`, a point high, through the
+    /// middle of its letters, with the text's top left at `origin`. It is a
+    /// part of the words, and not what is behind them.
+    pub fn strike(
+        &self,
+        painter: &mut Painter<'_>,
+        origin: Point,
+        range: Range<usize>,
+        color: Color,
+    ) {
+        let draw = |painter: &mut Painter<'_>| {
+            for rect in self.range_rects(range) {
+                let middle = origin.y + rect.top() + rect.height() * STRUCK_AT;
+                let from = Point::new(origin.x + rect.left(), middle);
+                let line = geometry::Line::new(from, Point::new(origin.x + rect.right(), middle));
+                painter.stroke(&line, color, &StrokeStyle::new(1.0));
+            }
+        };
+        #[cfg(feature = "testing")]
+        painter.words(
+            |to_scene| Words { lines: Vec::new(), ..crate::words::of(self, origin, to_scene) },
+            draw,
+        );
         #[cfg(not(feature = "testing"))]
         draw(painter);
     }

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app_build::bundle::{Bundle, Kind};
 use app_build::{Context, Result};
 use app_watch::{Level, News, Problem, Wanted, Watch};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::log::Log;
 use super::reread::Files;
@@ -37,7 +37,8 @@ use super::{
 use crate::machine::{self, Machine, Stream};
 use crate::pack::Again;
 use crate::played::Played;
-use crate::say::{self, Held, Say, Tone, printable, shown_path};
+use crate::problems::{self, below};
+use crate::say::{self, Held, Say, Tone, shown_path};
 use crate::{Env, key, pack, permissions, times, work};
 
 /// The events that wait to be shown at the most. Whoever has one more waits,
@@ -50,13 +51,8 @@ const END_TIME: Duration = Duration::from_secs(20);
 const LAST_TIME: Duration = Duration::from_secs(1);
 /// The exit code after Ctrl+C: 128 and SIGINT's number, as a shell says it.
 const INTERRUPTED: u8 = 130;
-/// The problems of a build that are shown: a screen of them. Mending the
-/// first often mends the rest.
-const PROBLEMS_SHOWN: usize = 8;
 /// The room for the names of the files that changed.
 const FILES_WIDTH: usize = 17;
-/// The longest line that is shown of a file's.
-const TEXT_MOST: usize = 400;
 
 /// What the thread that shows everything hears.
 enum Event {
@@ -420,7 +416,7 @@ impl<'a> Follower<'a> {
                     !known.any(|known| known.message == new.message && known.file == new.file)
                 };
                 let new: Vec<_> = warnings.iter().filter(is_new).collect();
-                self.say_problems(&new);
+                problems::say(self.env.say, self.folder, &new);
                 self.warned = warnings;
                 self.wrong = false;
                 self.program = programs.into_iter().next();
@@ -436,7 +432,8 @@ impl<'a> Follower<'a> {
                 // own, which are of no file, may say why it does not.
                 let counts =
                     |problem: &&Problem| problem.level == Level::Error || problem.file.is_none();
-                self.say_problems(&problems.iter().filter(counts).collect::<Vec<_>>());
+                let wrong: Vec<&Problem> = problems.iter().filter(counts).collect();
+                problems::say(self.env.say, self.folder, &wrong);
             }
             News::Unchanged => {
                 self.building = None;
@@ -703,43 +700,6 @@ impl<'a> Follower<'a> {
         say.lines(&format!("{}  {files}  {}{rest}", time(say), say.tone(Tone::Bad, cannot)));
         say.object(&json!({ "kind": "failed", "text": cannot, "files": change.files }));
     }
-
-    /// Says the first of `problems`, and how many more there are.
-    fn say_problems(&self, problems: &[&Problem]) {
-        problems.iter().take(PROBLEMS_SHOWN).for_each(|problem| self.say_problem(problem));
-        if let Some(more @ 1..) = problems.len().checked_sub(PROBLEMS_SHOWN) {
-            self.env.say.lines(&format!("and {more} more"));
-        }
-    }
-
-    /// Says a problem: what is wrong, and below it the line it is in with
-    /// the place marked.
-    fn say_problem(&self, problem: &Problem) {
-        let say = self.env.say;
-        say.object(&object_of(problem));
-        let (word, tone) = match problem.level {
-            Level::Error => ("error", Tone::Bad),
-            Level::Warning => ("warning", Tone::Notice),
-        };
-        let mut message = problem.message.lines().map(|line| printable(line, TEXT_MOST));
-        let first = message.next().unwrap_or_default();
-        say.lines(&format!("{}: {first}", say.tone(tone, word)));
-        message.for_each(|line| say.lines(&format!("  {line}")));
-        let Some(file) = &problem.file else {
-            // What Cargo says has its reasons in the lines after the first.
-            let rest = problem.rendered.lines().skip(1).filter(|line| !line.trim().is_empty());
-            rest.take(PROBLEMS_SHOWN)
-                .for_each(|line| say.lines(&format!("  {}", printable(line, TEXT_MOST))));
-            return;
-        };
-        let place = format!("{}:{}", below(file, self.folder), problem.line);
-        let (text, marks) = marked_text(problem);
-        say.lines(&format!("  {}    {text}", say.tone(Tone::Place, &place)));
-        if !marks.is_empty() {
-            let left = " ".repeat(2 + place.chars().count() + 4);
-            say.lines(&format!("{left}{}", say.tone(tone, &marks)));
-        }
-    }
 }
 
 /// The time of day, for a line that begins with it.
@@ -755,35 +715,6 @@ fn is_usual(line: &str) -> bool {
     line.starts_with("Finished ") || (line.starts_with("Compiling ") && line.ends_with(')'))
 }
 
-/// The line of code of `problem` without the space before it, and the marks
-/// below the part it is about. A tab is one place wide in both.
-fn marked_text(problem: &Problem) -> (String, String) {
-    let text = printable(problem.text.trim_end(), TEXT_MOST);
-    let space = text.chars().take_while(|letter| *letter == ' ').count();
-    let end = text.chars().count();
-    let at = |mark: u32| usize::try_from(mark).unwrap_or(end).clamp(space, end) - space;
-    let (from, to) = (at(problem.marked.0), at(problem.marked.1));
-    // One that ends where it begins is between two characters.
-    let marks = if text.is_empty() { 0 } else { (to - from).max(1) };
-    (text.chars().skip(space).collect(), " ".repeat(from) + &"^".repeat(marks))
-}
-
-/// A problem for a program.
-fn object_of(problem: &Problem) -> Value {
-    json!({
-        "kind": match problem.level {
-            Level::Error => "problem",
-            Level::Warning => "warning",
-        },
-        "code": problem.code,
-        "text": problem.message,
-        "file": problem.file,
-        "line": problem.line,
-        "column": problem.column,
-        "rendered": problem.rendered,
-    })
-}
-
 /// The files that changed, as one column of a line: the first, and how many
 /// more there are.
 fn said_files(files: &[PathBuf], folder: &Path) -> String {
@@ -793,12 +724,6 @@ fn said_files(files: &[PathBuf], folder: &Path) -> String {
         many => format!("{first} and {} more", many - 1),
     };
     format!("{text:<FILES_WIDTH$}")
-}
-
-/// The path of `file` from `folder`, or the whole of it.
-fn below(file: &Path, folder: &Path) -> String {
-    let path = file.strip_prefix(folder).unwrap_or(file).display().to_string();
-    printable(&if cfg!(windows) { path.replace('\\', "/") } else { path }, TEXT_MOST)
 }
 
 #[cfg(test)]

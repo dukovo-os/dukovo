@@ -36,7 +36,7 @@ use std::rc::Rc;
 use super::look::same_act;
 use crate::access::Role;
 use crate::command::{Commands, SetsValue, Uses};
-use crate::element::{Act, Element, IntoElement, Kind};
+use crate::element::{Act, Element, IntoElement, Kind, MadeAt};
 use crate::text::Text;
 use crate::{Choices, CommandArg};
 use combo::ComboKind;
@@ -126,6 +126,8 @@ pub struct Choice<'a, C, G, V, S = Variants> {
     make: Box<dyn Fn(V) -> G + 'a>,
     source: S,
     look: Option<Look>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -137,6 +139,7 @@ pub struct Choice<'a, C, G, V, S = Variants> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn choice<'a, C, G, V>(value: V, make: impl Fn(V) -> G + 'a) -> Choice<'a, C, G, V, Variants>
 where
     G: Commands + SetsValue<V>,
@@ -154,6 +157,7 @@ where
         make: Box::new(make),
         source: Variants,
         look: None,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -179,6 +183,7 @@ impl<'a, C, G, V> Choice<'a, C, G, V, Given<V>> {
             make: self.make,
             source: Labeled { values, label: Box::new(label) },
             look: self.look,
+            made: self.made,
             _commands: PhantomData,
         }
     }
@@ -192,6 +197,7 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
             make: self.make,
             source,
             look: self.look,
+            made: self.made,
             _commands: PhantomData,
         }
     }
@@ -227,7 +233,7 @@ where
     S: Source<V>,
 {
     fn into_element(self) -> Element<C> {
-        let route = C::route();
+        let (route, made) = (C::route(), self.made);
         let entries = self.source.entries();
         let chosen = entries.iter().position(|(value, _)| *value == self.value);
         let picks: Vec<Pick> = entries
@@ -249,7 +255,7 @@ where
         match look {
             Look::Combo => {
                 let kind = ComboKind { shown, picks: picks.into(), chosen };
-                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
             }
             Look::Radio | Look::Segmented => {
                 let segmented = look == Look::Segmented;
@@ -277,7 +283,7 @@ where
                     .collect();
                 let raised = chosen.into_iter().collect();
                 let group = GroupKind::of_choice(shown, shape, raised);
-                Element::new(Kind::Widget(Rc::new(group)), items, false)
+                Element::new(Kind::Widget(Rc::new(group)), items, false).made(made)
             }
         }
     }
@@ -290,6 +296,8 @@ pub struct Several<'a, C, G, V> {
     command: G,
     make: Box<dyn Fn(Vec<V>) -> G + 'a>,
     segmented: bool,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -301,6 +309,7 @@ pub struct Several<'a, C, G, V> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn choices<'a, C, G, V>(set: Vec<V>, make: impl Fn(Vec<V>) -> G + 'a) -> Several<'a, C, G, V>
 where
     G: Commands + SetsValue<Vec<V>>,
@@ -312,7 +321,9 @@ where
         "the `make` of the choices for {command:?} does more than place its argument in the \
          command's value field: it must make the same command for every set"
     );
-    Several { set, command, make: Box::new(make), segmented: false, _commands: PhantomData }
+    let make = Box::new(make);
+    let made = MadeAt::here();
+    Several { set, command, make, segmented: false, made, _commands: PhantomData }
 }
 
 impl<C, G, V> Several<'_, C, G, V> {
@@ -374,6 +385,6 @@ where
         let shape = if self.segmented { Shape::Strip } else { Shape::Column };
         let raised = (0..count).filter(|&index| self.set.contains(&variants[index])).collect();
         let group = GroupKind::of_set(shown, shape, raised);
-        Element::new(Kind::Widget(Rc::new(group)), items, false)
+        Element::new(Kind::Widget(Rc::new(group)), items, false).made(self.made)
     }
 }

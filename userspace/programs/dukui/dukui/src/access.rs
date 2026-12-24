@@ -319,6 +319,8 @@ pub struct Node {
     value_parts: Vec<Text>,
     /// Whether the node labels the one after it in its parent.
     labels_next: bool,
+    /// Whether the widget draws its name.
+    shows_name: bool,
     /// The number of the node whose text names this one.
     labelled_by: Option<u32>,
     /// The number of the node that describes this one: the tooltip that
@@ -397,6 +399,16 @@ impl Node {
     /// control nobody names fails the accessibility check.
     pub(crate) fn name_by_command(&mut self, command: &dyn AnyCommand) {
         self.name = control_label(command);
+    }
+
+    /// Says that the person sees the name, since the widget draws it: a
+    /// name the view gives in its place must hold it (section 17.7).
+    pub(crate) fn show_name(&mut self) {
+        self.shows_name = true;
+    }
+
+    pub(crate) fn shows_name(&self) -> bool {
+        self.shows_name
     }
 
     /// The element's name.

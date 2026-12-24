@@ -38,15 +38,25 @@ use crate::task;
 use crate::window::{IntoWindow, WindowKind};
 use crate::{Commands, DateTime, FileRef, Text};
 
-#[cfg(any(target_os = "radix", feature = "wayland", test))]
-mod beside;
+#[cfg(any(
+    target_os = "radix",
+    feature = "wayland",
+    all(feature = "window", not(target_os = "macos")),
+    test
+))]
+pub(crate) mod beside;
 #[cfg_attr(
     not(any(target_os = "radix", feature = "wayland", all(test, target_os = "linux"))),
     path = "app/elsewhere.rs"
 )]
 mod desktop;
-#[cfg(any(target_os = "radix", feature = "wayland", test))]
-mod past;
+#[cfg(any(
+    target_os = "radix",
+    feature = "wayland",
+    all(feature = "window", not(target_os = "macos")),
+    test
+))]
+pub(crate) mod past;
 #[cfg(any(target_os = "radix", feature = "wayland", all(test, target_os = "linux")))]
 mod told;
 

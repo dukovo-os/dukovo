@@ -430,11 +430,13 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "app-build",
  "dukui-host",
+ "dukui-platform",
  "dukui-render",
  "ignore",
  "libc",
  "notify",
  "rustix 1.1.5",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "sysapi",
@@ -2258,6 +2260,8 @@ dependencies = [
  "app-watch",
  "crossterm",
  "dkv",
+ "dukui-host",
+ "dukui-platform",
  "dukui-render",
  "fluent-syntax 0.12.0",
  "futures-core",
@@ -2266,6 +2270,7 @@ dependencies = [
  "jiff",
  "manifest",
  "object",
+ "proc-macro2",
  "russh",
  "rustix 1.1.5",
  "ruzstd",
@@ -2304,6 +2309,17 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tuf",
  "unic-langid",
+]
+
+[[package]]
+name = "dukovo-preview"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "app-build",
+ "app-watch",
+ "dukui-host",
+ "dukui-platform",
+ "futures-core",
 ]
 
 [[package]]

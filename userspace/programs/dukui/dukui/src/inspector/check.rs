@@ -12,8 +12,8 @@
 //! (section 16.3), however small it is drawn; a control's name holds the
 //! label it shows; names tell controls apart, unless a named group around
 //! each does, they are in two rows of a collection, which the screen reader
-//! tells apart by their places, or they are on two surfaces, such as a menu
-//! and the window;
+//! tells apart by their places, they are on two surfaces, such as a menu
+//! and the window, or they do the same;
 //! the keyboard reaches every control that can be used, by focus or by a
 //! shortcut;
 //! and every element that can be dragged has a keyboard twin, a Cut,
@@ -131,6 +131,7 @@ pub(crate) enum Culprit {
     /// The element of this serial.
     Element(u64),
     /// The whole window.
+    #[cfg(feature = "preview")]
     Window,
 }
 
@@ -271,17 +272,25 @@ pub(crate) fn is_control(node: &Node) -> bool {
     CONTROLS.contains(&node.role)
 }
 
+/// The letters and digits of `text` in lower case, with one space for what
+/// stands between them: what a person says of a label. The dots of
+/// "Share…" and the tildes that end a message in the language of long
+/// words are not said.
+fn spoken(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let words = lower.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// The controls whose name leaves out the label they show: `given` holds
-/// the name an element was given and the label its widget shows, by the
-/// node's number.
+/// the name an element was given and the label that shows for it, by the
+/// node's number. A label of signs alone, such as a cross, is not said.
 fn lost_labels(tree: &Tree, given: &[(u32, String, String)]) -> Vec<Finding> {
     let mut failures = Vec::new();
     for (id, name, label) in given {
         let Some(node) = tree.node(*id) else { continue };
         let (name, label) = (as_read(name), as_read(label));
-        // The language of long words ends each message with tildes.
-        let label = label.trim_end_matches('~');
-        if label.trim().is_empty() || name.to_lowercase().contains(&label.trim().to_lowercase()) {
+        if spoken(&name).contains(&spoken(&label)) {
             continue;
         }
         let sentence = format!(
@@ -340,8 +349,11 @@ type Told = (String, String, Vec<String>, Option<u32>, Option<u32>);
 
 /// The controls that share a name and a description with an earlier one of
 /// their surface and their row, when no named group around each tells them
-/// apart. `rows` holds the numbers of the rows of the collections.
-fn confusable(tree: &Tree, rows: &[u32]) -> Vec<Finding> {
+/// apart. `rows` holds the numbers of the rows of the collections, and each
+/// of `alike` those of controls that do the same: a person may take either.
+fn confusable(tree: &Tree, rows: &[u32], alike: &[Vec<u32>]) -> Vec<Finding> {
+    let do_the_same =
+        |one, other| alike.iter().any(|same| same.contains(&one) && same.contains(&other));
     let mut seen: Vec<(Told, &Node)> = Vec::new();
     let mut failures = Vec::new();
     for id in tree.order() {
@@ -353,7 +365,11 @@ fn confusable(tree: &Tree, rows: &[u32]) -> Vec<Finding> {
         let (groups, surface) = (groups_around(tree, node), surface_of(tree, node));
         let row = row_of(tree, node, rows);
         let key = (name, as_read(&node.description), groups, row, surface);
-        if let Some((_, first)) = seen.iter().find(|(earlier, _)| *earlier == key) {
+        let first = seen.iter().find(|(earlier, _)| *earlier == key).map(|(_, first)| *first);
+        if let Some(first) = first {
+            if do_the_same(first.id, id) {
+                continue;
+            }
             let sentence = format!(
                 "has the same name and description as {}: a named group around each, or a more \
                  exact name, tells them apart",
@@ -371,8 +387,9 @@ fn confusable(tree: &Tree, rows: &[u32]) -> Vec<Finding> {
 /// The controls the keyboard cannot reach: not among `reachable`, the
 /// numbers of the nodes the focus can land on, and with no shortcut. A
 /// control that cannot be used now is not asked to be reached, the arrows
-/// reach a row, and F10 a menu bar's menus.
-fn out_of_reach(tree: &Tree, reachable: &[u32]) -> Vec<Finding> {
+/// reach a row, F10 a menu bar's menus, and the keys of the widget that
+/// draws it one of `parts`.
+fn out_of_reach(tree: &Tree, reachable: &[u32], parts: &[u32]) -> Vec<Finding> {
     let mut failures = Vec::new();
     for id in tree.order() {
         let Some(node) = tree.node(id).filter(|node| is_control(node)) else { continue };
@@ -380,6 +397,7 @@ fn out_of_reach(tree: &Tree, reachable: &[u32]) -> Vec<Finding> {
         if ROWS.contains(&node.role)
             || node.is(State::Disabled)
             || reachable.contains(&id)
+            || parts.contains(&id)
             || !node.hint.is_empty()
             || in_menu_bar
         {
@@ -399,12 +417,18 @@ pub(crate) struct Window<'a> {
     pub(crate) text_size: f64,
     /// The numbers of the nodes the focus can land on.
     pub(crate) reachable: &'a [u32],
+    /// The numbers of the parts that the widgets which take the focus
+    /// draw: the keys go to the widget, which knows its parts.
+    pub(crate) parts: &'a [u32],
     /// For each control that takes the focus, its node's number, and the
     /// width and height of the place where a touch is for it.
     pub(crate) rooms: &'a [(u32, Size)],
-    /// For each element that was given a name: its node's number, the
-    /// name, and the label its widget shows.
+    /// For each element that was given a name and that a label shows for:
+    /// its node's number, the name, and the label.
     pub(crate) given: &'a [(u32, String, String)],
+    /// The numbers of the controls that send one command to one place,
+    /// those of each command together.
+    pub(crate) alike: &'a [Vec<u32>],
     /// The numbers of the nodes that are rows of a list, a tree or a
     /// table, or cells of a grid.
     pub(crate) rows: &'a [u32],
@@ -415,7 +439,7 @@ pub(crate) struct Window<'a> {
 
 /// Every rule `window` breaks, each naming the element and the rule.
 pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
-    let Window { tree, text_size, reachable, rooms, given, rows, twinless } = window;
+    let Window { tree, text_size, reachable, parts, rooms, given, alike, rows, twinless } = window;
     let mut failures = Vec::new();
     for id in tree.order() {
         if let Some(node) = tree.node(id) {
@@ -424,8 +448,8 @@ pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
     }
     failures.extend(crowded(tree, rooms, reachable, text_size));
     failures.extend(lost_labels(tree, given));
-    failures.extend(confusable(tree, rows));
-    failures.extend(out_of_reach(tree, reachable));
+    failures.extend(confusable(tree, rows, alike));
+    failures.extend(out_of_reach(tree, reachable, parts));
     failures.extend(twinless.into_iter().map(|(serial, name)| Finding {
         rule: Rule::Drags,
         culprit: Culprit::Element(serial),
@@ -545,14 +569,14 @@ mod tests {
         let rows = (3..).zip(rows).map(|(id, role)| node(id, role, "Row", [0, 0, 200, 17], &[]));
         let tree = window_of(rows.collect());
         assert!(crowded(&tree, &[], &[], 1.0).is_empty());
-        assert!(out_of_reach(&tree, &[]).is_empty(), "the arrows reach them");
+        assert!(out_of_reach(&tree, &[], &[]).is_empty(), "the arrows reach them");
     }
 
     #[test]
     fn a_menu_bar_s_menus_are_reached_with_f10() {
         let file = node(4, Reader::PopupButton, "File", [0, 0, 40, 24], &[]);
         let bar = node(3, Reader::MenuBar, "", [0, 0, 640, 24], &[4]);
-        assert!(out_of_reach(&window_of(vec![bar, file]), &[]).is_empty());
+        assert!(out_of_reach(&window_of(vec![bar, file]), &[], &[]).is_empty());
     }
 
     /// A window holding `nodes`, each that no other holds as its child.
@@ -577,17 +601,27 @@ mod tests {
             open,
         ]);
         assert_eq!(
-            said(out_of_reach(&tree, &[2])),
+            said(out_of_reach(&tree, &[2], &[])),
             ["Role::Button \"Print\" at 0,80 cannot be reached by keyboard: it takes no focus \
               and has no shortcut"]
         );
     }
 
     #[test]
+    fn a_part_is_reached_by_the_keys_of_the_widget_that_draws_it() {
+        let tree = window_of(vec![
+            node(2, Reader::Group, "Mixer", [0, 0, 80, 40], &[3]),
+            node(3, Reader::Slider, "Volume", [0, 0, 40, 40], &[]),
+        ]);
+        assert!(out_of_reach(&tree, &[2], &[3]).is_empty());
+        assert_eq!(out_of_reach(&tree, &[], &[]).len(), 1, "of a widget that takes no focus");
+    }
+
+    #[test]
     fn a_disabled_control_is_not_asked_to_be_reached() {
         let mut off = node(2, Reader::Button, "Save", [0, 0, 32, 32], &[]);
         off.states.push(State::Disabled);
-        assert!(out_of_reach(&window_of(vec![off]), &[]).is_empty());
+        assert!(out_of_reach(&window_of(vec![off]), &[], &[]).is_empty());
     }
 
     #[test]
@@ -598,22 +632,35 @@ mod tests {
             node(4, Reader::Group, "Work", [0, 40, 100, 40], &[5]),
             node(5, Reader::Button, "Open", [0, 40, 32, 32], &[]),
         ]);
-        assert!(confusable(&told_apart, &[]).is_empty());
+        assert!(confusable(&told_apart, &[], &[]).is_empty());
         let on_a_menu = window_of(vec![
             node(2, Reader::Check, "Pinned", [0, 0, 32, 32], &[]),
             node(3, Reader::Menu, "", [0, 40, 100, 40], &[4]),
             node(4, Reader::Check, "Pinned", [0, 40, 32, 32], &[]),
         ]);
-        assert!(confusable(&on_a_menu, &[]).is_empty());
+        assert!(confusable(&on_a_menu, &[], &[]).is_empty());
         let same = window_of(vec![
             node(2, Reader::Button, "Open", [0, 0, 32, 32], &[]),
             node(3, Reader::Button, "Open", [0, 40, 32, 32], &[]),
         ]);
         assert_eq!(
-            said(confusable(&same, &[])),
+            said(confusable(&same, &[], &[])),
             ["Role::Button \"Open\" at 0,40 has the same name and description as Role::Button \
               \"Open\" at 0,0: a named group around each, or a more exact name, tells them apart"]
         );
+    }
+
+    #[test]
+    fn controls_of_one_name_that_do_the_same_need_no_telling_apart() {
+        let tree = window_of(vec![
+            node(2, Reader::Button, "Save", [0, 0, 32, 32], &[]),
+            node(3, Reader::Button, "Save", [0, 40, 32, 32], &[]),
+            node(4, Reader::Button, "Save", [0, 80, 32, 32], &[]),
+        ]);
+        let found = confusable(&tree, &[], &[vec![2, 3]]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].culprit, Culprit::Node(4), "the one that saves something else");
+        assert!(confusable(&tree, &[], &[vec![2, 3, 4]]).is_empty());
     }
 
     #[test]
@@ -626,11 +673,11 @@ mod tests {
             node(6, Reader::Button, "Delete", [0, 40, 32, 32], &[]),
         ]);
         // Two controls of one row act alike by name.
-        let found = said(confusable(&tree, &[2, 5]));
+        let found = said(confusable(&tree, &[2, 5], &[]));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].starts_with("Role::Button \"Delete\" at 40,0"), "{found:?}");
         // Items that are no collection's rows have no place to go by.
-        assert_eq!(confusable(&tree, &[]).len(), 3);
+        assert_eq!(confusable(&tree, &[], &[]).len(), 3);
     }
 
     #[test]
@@ -647,5 +694,51 @@ mod tests {
             (2, "Šåvé thé ñôté~~~~~".to_owned(), "Šåvé~~".to_owned()),
         ];
         assert!(lost_labels(&tree, &holds).is_empty());
+    }
+
+    #[test]
+    fn a_name_holds_the_words_of_a_label_and_not_its_signs() {
+        let tree = window_of(vec![node(2, Reader::Button, "", [0, 0, 32, 32], &[])]);
+        let found = |label: &str, name: &str| {
+            lost_labels(&tree, &[(2, name.to_owned(), label.to_owned())]).len()
+        };
+        assert_eq!(found("Share…", "Share the note"), 0, "nobody says the dots");
+        assert_eq!(found("Read-only", "Read only for guests"), 0);
+        assert_eq!(found("×", "Remove the tag"), 0, "nobody says the cross");
+        assert_eq!(found("Share…", "Send the note"), 1);
+        assert_eq!(found("7", "Remove the tag"), 1, "a digit is said");
+    }
+
+    #[test]
+    fn every_rule_is_allowed_by_the_name_it_is_told_by() {
+        // A rule that is not here has no arm of its own, and this does not
+        // compile.
+        macro_rules! allowed {
+            ($($rule:ident ($($word:ident)-+)),+ $(,)?) => {{
+                let name = |rule: Rule| match rule {
+                    $(Rule::$rule => {
+                        #[crate::allow($($word)-+, reason = "a test")]
+                        fn name() -> String {
+                            stringify!($($word)-+).replace(' ', "")
+                        }
+                        name()
+                    })+
+                };
+                $(assert_eq!(name(Rule::$rule), Rule::$rule.name());)+
+            }};
+        }
+        allowed! {
+            Nameless (nameless),
+            Contrast (contrast),
+            CutWords (cut-words),
+            OutOfReach (out-of-reach),
+            SmallTarget (small-target),
+            Overlap (overlap),
+            Names (names),
+            Labels (labels),
+            Drags (drags),
+            Refused (refused),
+            Restless (restless),
+        }
     }
 }

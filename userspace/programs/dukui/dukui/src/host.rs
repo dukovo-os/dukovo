@@ -34,7 +34,7 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
-mod beside;
+pub(crate) mod beside;
 #[cfg(feature = "testing")]
 mod chooser;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
@@ -143,8 +143,6 @@ use plan::Planner;
 use sizes::Sizes;
 
 pub(crate) use beside::{Beside, News};
-#[cfg(any(target_os = "radix", feature = "wayland", feature = "preview", test))]
-pub(crate) use beside::{PlayedFile, message as beside_message, test_text};
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 pub(crate) use desktop::MakePanel;
@@ -1428,6 +1426,13 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn drags_without_twin(&mut self) -> Vec<(u64, String)> {
         let (window, app) = self.split();
         window.drags_without_twin(app)
+    }
+
+    /// The numbers of the driven window's controls that do the same, those
+    /// of each command together.
+    pub(crate) fn controls_alike(&mut self) -> Vec<Vec<u32>> {
+        let (window, app) = self.split();
+        window.controls_alike(app)
     }
 
     /// The window the test drives, with what the app's windows share.

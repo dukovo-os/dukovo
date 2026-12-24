@@ -19,6 +19,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{make_folder, not_run, read, write};
 use crate::identity::{self, Maps};
 use crate::kit::{self, Kit};
@@ -72,7 +74,7 @@ fn is_of_the_host(name: &str, profile: Profile) -> bool {
 }
 
 /// A package of the developer's, where Cargo finds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Package {
     /// Its `Cargo.toml`.
     pub manifest: PathBuf,
@@ -200,6 +202,16 @@ impl Cargo<'_> {
     pub fn host_with(&self, subcommand: &str, profile: Profile) -> Command {
         let mut cmd = self.host(subcommand);
         self.build_with(&mut cmd, profile);
+        cmd
+    }
+
+    /// `cargo metadata` of what the app's program for Dukovo is made of. A
+    /// crate that only another system's program holds is not in it.
+    #[must_use]
+    pub fn metadata(&self) -> Command {
+        let mut cmd = self.host("metadata");
+        cmd.args(["--format-version", "1", "--filter-platform", TARGET]);
+        cmd.arg("--config").arg(self.flags_setting());
         cmd
     }
 
@@ -366,12 +378,14 @@ impl Cargo<'_> {
             cmd.arg("--config").arg(line);
         };
         config(format!("resolver.lockfile-path={}", toml_text(&crates.lock.display().to_string())));
-        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
-        config(format!("target.{TARGET}.rustflags=[{}]", flags.join(",")));
+        config(self.flags_setting());
         cmd.args(patches::configs(&crates.settled.used));
         let compiler = self.toolchain.join("bin").join(compiler_name());
         let variable = TARGET.replace('-', "_");
         cmd.env(format!("CC_{variable}"), compiler);
+        // The linker writes its own version into a program with where it was
+        // built from, which is not the same for the one Rust has on Linux.
+        cmd.env("LLD_VERSION", "Linker: LLD");
         cmd
     }
 
@@ -403,15 +417,20 @@ impl Cargo<'_> {
         cmd
     }
 
+    /// [`Self::flags`] as a setting of Cargo's.
+    fn flags_setting(&self) -> String {
+        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
+        format!("target.{TARGET}.rustflags=[{}]", flags.join(","))
+    }
+
     /// rustc's flags for Dukovo's target. rustc takes a target that is not
     /// its own only among unstable options. A crate that names the C
-    /// library itself finds it in the target's folder.
+    /// library itself finds it in the target's folder. The maps are left to
+    /// [`run_rustc`]: Cargo builds every crate again when a flag is another,
+    /// so two apps with one folder of builds would build DukUI in turns.
     fn flags(&self) -> Vec<String> {
         let libraries = self.toolchain.join("lib").join("rustlib").join(TARGET).join("lib");
-        let mut flags =
-            vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())];
-        flags.extend(self.maps().flags("--remap-path-prefix"));
-        flags
+        vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())]
     }
 
     /// The folders that are not the same on another computer, by name.
@@ -467,7 +486,7 @@ pub fn run_rustc(argv: &[String]) -> Option<ExitCode> {
     if is_of_the_sdk(&crate_folder, &maps) && !argv.iter().any(|arg| arg.starts_with(CAP_LINTS)) {
         argv.push(format!("{CAP_LINTS}=allow"));
     }
-    identity::run("dukovo", &argv, &maps, std::env::var_os(NEXT))
+    identity::run("dukovo", &argv, &maps, Some(TARGET), std::env::var_os(NEXT))
 }
 
 /// rustc's option for how much of a crate's warnings is said. Cargo has none
