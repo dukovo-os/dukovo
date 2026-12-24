@@ -240,17 +240,24 @@ fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
 }
 
 /// How many letters are to be added, taken away or changed to make `a` of
-/// `b`.
+/// `b`. Two neighbors that changed places count as one: "wrok" for "work".
 fn changes(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    // What it takes from the letters of `a` so far to each beginning of `b`,
+    // and what it took with one letter less.
     let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (at, letter) in a.chars().enumerate() {
-        let mut diagonal = std::mem::replace(&mut row[0], at + 1);
+    let mut before = Vec::new();
+    for (at, letter) in a.iter().enumerate() {
+        let mut next = vec![at + 1];
         for (place, other) in b.iter().enumerate() {
-            let changed = diagonal + usize::from(letter != *other);
-            diagonal = row[place + 1];
-            row[place + 1] = changed.min(diagonal + 1).min(row[place] + 1);
+            let changed = row[place] + usize::from(letter != other);
+            let mut least = changed.min(row[place + 1] + 1).min(next[place] + 1);
+            if at > 0 && place > 0 && *letter == b[place - 1] && a[at - 1] == *other {
+                least = least.min(before[place - 1] + 1);
+            }
+            next.push(least);
         }
+        before = std::mem::replace(&mut row, next);
     }
     row[b.len()]
 }
@@ -322,6 +329,10 @@ mod tests {
             wrong("~/documents/taxs/2026"),
             "There is no “taxs” in Documents. Did you mean “Taxes 2025”?"
         );
+        assert_eq!(
+            wrong("~/documents/txaes"),
+            "There is no “txaes” in Documents. Did you mean “Taxes 2025”?"
+        );
         assert_eq!(wrong("~/documents/zzz"), "There is no “zzz” in Documents");
         assert_eq!(wrong("smb://nas/media"), "The folders of nas are not attached here");
         assert_eq!(
@@ -345,5 +356,12 @@ mod tests {
         assert_eq!(changes("taxs", "taxes"), 1);
         assert_eq!(changes("", "abc"), 3);
         assert_eq!(changes("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn two_letters_that_changed_places_count_as_one_change() {
+        assert_eq!(changes("wrok", "work"), 1);
+        assert_eq!(changes("owrk", "work"), 1);
+        assert_eq!(changes("form", "morf"), 2, "two that are no neighbors are two");
     }
 }
