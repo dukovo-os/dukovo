@@ -116,6 +116,11 @@ impl Played {
         self.steps
     }
 
+    /// Why the rest of it was not played, in words.
+    pub(crate) fn misfit(&self) -> Option<String> {
+        self.misfit.as_ref().map(ToString::to_string)
+    }
+
     /// Whether the whole recording was played, and the app went the way it
     /// went then as far as the check numbers tell.
     #[must_use]

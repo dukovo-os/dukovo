@@ -8,11 +8,11 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use super::Recording;
 use super::around::Around;
 use super::batch::{Batch, FORMAT, Head, Input};
 use super::names::Names;
 use super::play::Player;
+use super::{Left, Recording};
 use crate::inspector::record::Via;
 use crate::rng::Rng;
 use crate::{DateTime, Origin};
@@ -270,15 +270,15 @@ impl Past {
         &self.around
     }
 
-    /// What was written down so far.
-    pub(crate) fn recording(&self) -> Recording {
+    /// What was written down so far, of windows that show what `left` has.
+    pub(crate) fn recording(&self, left: Left) -> Recording {
         let mut batches = self.lines.clone();
         if !self.before.is_empty() && !self.full {
             // What came since the last batch, as if the next began now.
             let batch = Batch { before: self.before.clone(), ..Batch::new(self.last) };
             batches.extend(serde_json::to_string(&batch).ok().map(Arc::from));
         }
-        Recording { head: Arc::clone(&self.head), batches, steps: self.steps.len() }
+        Recording { head: Arc::clone(&self.head), batches, steps: self.steps.len(), left }
     }
 
     /// What was written down so far and the batch under way, for an app that

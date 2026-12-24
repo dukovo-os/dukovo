@@ -43,6 +43,10 @@ use crate::{Commands, DateTime, FileRef, Text};
     path = "app/elsewhere.rs"
 )]
 mod desktop;
+#[cfg(any(target_os = "radix", feature = "wayland", test))]
+mod past;
+#[cfg(any(target_os = "radix", feature = "wayland", all(test, target_os = "linux")))]
+mod told;
 
 /// The priority of the line an app that cannot start writes to the
 /// system's log (logd(8)): the user facility's error, `<11>`.

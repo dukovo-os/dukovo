@@ -4,7 +4,9 @@
 //! The folders an app has while it is previewed: one for its own files, and
 //! a home with a few of a person's, which its choosers show. Both are made
 //! as it starts and go as it ends, so that nothing it does reaches the
-//! developer's files.
+//! developer's files. Where the window that shows it names their folder
+//! (`DUKUI_PREVIEW_HOME`), they are the window's: the app's next build finds
+//! them as this one leaves them.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -35,36 +37,55 @@ const MOON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 96 6
 /// The empty folders of the home.
 const FOLDERS: [&str; 3] = ["Desktop", "Music", "Videos"];
 
-/// The folders, which go with this.
+/// The folders, which go with this unless they are the window's.
 #[derive(Debug)]
 pub(super) struct Stay {
     root: PathBuf,
+    lent: bool,
 }
 
 impl Stay {
-    /// Makes the folders for this process.
+    /// The folders below the one that is `given`, as they are or made there,
+    /// or else ones for this process alone.
     ///
     /// # Errors
     ///
     /// When they cannot be made.
-    pub(super) fn new() -> io::Result<Stay> {
+    pub(super) fn new(given: Option<PathBuf>) -> io::Result<Stay> {
+        let Some(root) = given else { return Stay::of_its_own() };
+        let stay = Stay { root, lent: true };
+        // The home is made last.
+        if !stay.home().is_dir() {
+            stay.furnish()?;
+        }
+        Ok(stay)
+    }
+
+    fn of_its_own() -> io::Result<Stay> {
         let number = u64::from_le_bytes(sysapi::random::bytes()?);
         let root = std::env::temp_dir().join(format!("dukovo-preview-{number:016x}"));
         // One that is there is not this process's to use.
         fs::create_dir(&root)?;
-        let stay = Stay { root };
-        fs::create_dir(stay.data())?;
+        let stay = Stay { root, lent: false };
+        stay.furnish()?;
+        Ok(stay)
+    }
+
+    /// Makes the folders, and the files of the home.
+    fn furnish(&self) -> io::Result<()> {
+        fs::create_dir_all(self.data())?;
+        let home = self.root.join("moving-in");
         for folder in FOLDERS {
-            fs::create_dir_all(stay.home().join(folder))?;
+            fs::create_dir_all(home.join(folder))?;
         }
         for (name, holds) in FILES {
-            let path = stay.home().join(name);
+            let path = home.join(name);
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)?;
             }
             fs::write(path, holds)?;
         }
-        Ok(stay)
+        fs::rename(home, self.home())
     }
 
     /// The folder of the app's own files.
@@ -85,6 +106,9 @@ impl Stay {
 
 impl Drop for Stay {
     fn drop(&mut self) {
+        if self.lent {
+            return;
+        }
         if let Err(error) = fs::remove_dir_all(&self.root) {
             let root: &Path = &self.root;
             crate::log::info(format_args!("{} stays: {error}", root.display()));
@@ -98,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_stay_has_a_home_with_files_and_leaves_nothing() {
-        let stay = Stay::new().unwrap();
+        let stay = Stay::new(None).unwrap();
         let root = stay.root().to_path_buf();
         assert!(stay.data().is_dir());
         assert!(stay.home().join("Documents/Trips/Packing list.md").is_file());
@@ -110,7 +134,21 @@ mod tests {
 
     #[test]
     fn two_stays_share_nothing() {
-        let (one, other) = (Stay::new().unwrap(), Stay::new().unwrap());
+        let (one, other) = (Stay::new(None).unwrap(), Stay::new(None).unwrap());
         assert_ne!(one.root(), other.root());
+    }
+
+    #[test]
+    fn the_folders_of_a_window_are_there_for_the_next_build() {
+        let folder = std::env::temp_dir().join(format!("dukui-stay-{}", std::process::id()));
+        let stay = Stay::new(Some(folder.clone())).unwrap();
+        fs::write(stay.data().join("notes.toml"), "kept").unwrap();
+        fs::remove_file(stay.home().join("Pictures/Sun.svg")).unwrap();
+        drop(stay);
+        let next = Stay::new(Some(folder.clone())).unwrap();
+        assert_eq!(fs::read_to_string(next.data().join("notes.toml")).unwrap(), "kept");
+        assert!(!next.home().join("Pictures/Sun.svg").exists(), "it was thrown away");
+        assert!(next.home().join("Documents/Recipes/Bread.md").exists());
+        fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -25,7 +25,7 @@ impl TestApp {
     /// For an app that is the desktop, of which none is kept.
     pub fn recording(&mut self) -> Recording {
         self.show();
-        let recording = self.engine_mut().host.runtime().recording();
+        let recording = self.engine_mut().host.recording();
         recording.expect("no recording is kept of the desktop's app")
     }
 

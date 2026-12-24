@@ -1,0 +1,10 @@
+format = 1
+prefix = "recorded-form"
+
+[internal.first]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.second]
+args = [{ name = "value", type = "string" }]
+value = "value"
