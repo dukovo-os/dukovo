@@ -47,7 +47,7 @@ pub struct Astray {
     /// The words for under the field.
     pub why: Text,
     /// A folder that may have been meant.
-    pub near: Option<Near>,
+    pub near: Option<Box<Near>>,
 }
 
 impl Astray {
@@ -254,7 +254,7 @@ fn missing(path: &str, ground: &Ground) -> Astray {
     let question = t!("atlas-address-near", near = called.clone());
     let said = t!("atlas-address-near-said", name = name, folder = folder, near = called);
     let at = Where::Folder(join(above, &near));
-    Astray { why, near: Some(Near { question, said, at }) }
+    Astray { why, near: Some(Box::new(Near { question, said, at })) }
 }
 
 /// The one of `names` that `typed` was most likely meant to be: one it is a
