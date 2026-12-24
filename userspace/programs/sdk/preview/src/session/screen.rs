@@ -215,7 +215,6 @@ fn pixels_of(points: u32, scale: f64) -> u32 {
 
 /// The picture in the middle of the window, and the programs behind it.
 pub struct Screen<S: Starts> {
-    starts: S,
     /// The number of the last program started.
     last: u64,
     around: Around,
@@ -238,6 +237,9 @@ pub struct Screen<S: Starts> {
     trouble: Option<Trouble>,
     /// Whether the picture is only looked at.
     still: bool,
+    /// Dropped after the programs that it started, as it clears away what
+    /// they leave, and one that still runs writes its files again.
+    starts: S,
 }
 
 impl<S: Starts> Screen<S> {

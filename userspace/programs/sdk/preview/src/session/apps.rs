@@ -18,8 +18,9 @@ use super::post::Post;
 use super::screen::{Runs, Starts, Which};
 
 /// How long the programs that were told to end are waited for as the window
-/// closes: a little more than each is given.
-const ENDS_MOST: Duration = Duration::from_millis(1500);
+/// closes. Each has a second and is killed after it, which a computer that is
+/// busy takes a while for: one that still runs writes its files again.
+const ENDS_MOST: Duration = Duration::from_secs(4);
 /// How many folders of one process are tried before there is no place for
 /// another.
 const FOLDERS_MOST: u32 = 1000;

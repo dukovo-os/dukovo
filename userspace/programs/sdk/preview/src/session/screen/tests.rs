@@ -37,6 +37,8 @@ pub enum Asked {
     Told(Tell),
     /// It was to end.
     Dropped,
+    /// What all of them left was cleared away.
+    Cleared,
 }
 
 pub struct Fakes {
@@ -63,6 +65,12 @@ impl Starts for Fakes {
 
     fn recording(&self) -> PathBuf {
         "steps".into()
+    }
+}
+
+impl Drop for Fakes {
+    fn drop(&mut self) {
+        self.log.put(0, Asked::Cleared);
     }
 }
 
@@ -296,6 +304,13 @@ fn a_program_that_hangs_is_given_up_after_a_while() {
     rig.ends(2, true);
     rig.paints(4, 9);
     assert_eq!(rig.screen.kept(), Some(&Kept::Nothing(Lost::Endless)));
+}
+
+#[test]
+fn what_the_programs_leave_is_cleared_away_after_the_last_of_them() {
+    let Rig { screen, log, .. } = Rig::playing();
+    drop(screen);
+    assert_eq!(log.take(), [(1, Asked::Dropped), (2, Asked::Dropped), (0, Asked::Cleared)]);
 }
 
 #[test]
