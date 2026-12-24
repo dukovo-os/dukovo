@@ -5,7 +5,6 @@
 //! tmpfs, the page cache against a model disk, synthetic files and the
 //! boot archive.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::string::String;
 use std::sync::Mutex as StdMutex;
@@ -485,12 +484,7 @@ fn owners_and_modes_are_kept_and_changed_as_linux_has_them() {
 
 #[test]
 fn the_kernel_s_devices_show_linux_s_numbers_and_full_has_no_room() {
-    let random = Random {
-        id: 4,
-        device: crate::device_number(1, 9),
-        fill: |bytes| bytes.fill(7),
-        mix: |_| {},
-    };
+    let random = Random { id: 4, device: crate::device_number(1, 9), fill: |bytes| bytes.fill(7) };
     let numbers = [Null(1).stat(), Zero(2).stat(), Full(3).stat(), random.stat()]
         .map(|stat| (stat.kind, crate::device_parts(stat.device)));
     let char_device = |minor| (Kind::CharDevice, (1, minor));
@@ -499,22 +493,6 @@ fn the_kernel_s_devices_show_linux_s_numbers_and_full_has_no_room() {
     assert_eq!(Full(3).read(0, &mut SliceMut(&mut read[..])), Ok(4));
     assert_eq!(read, [0; 4]);
     assert_eq!(Full(3).write(0, &Slice(b"x")), Err(Error::NoSpace));
-}
-
-#[test]
-fn what_is_written_to_the_random_device_is_mixed_in_up_to_a_limit() {
-    std::thread_local! {
-        static MIXED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    }
-    let mix = |bytes: &[u8]| MIXED.with_borrow_mut(|mixed| mixed.extend_from_slice(bytes));
-    let random = Random { id: 1, device: crate::device_number(1, 9), fill: |_| {}, mix };
-    let written: Vec<u8> = (0..5000u32).map(|n| n as u8 ^ (n >> 8) as u8).collect();
-    assert_eq!(random.write(0, &Slice(&written[..300])), Ok(300));
-    assert_eq!(MIXED.take(), written[..300]);
-    assert_eq!(random.write(0, &Slice(&written)), Ok(512), "the rest is written again");
-    assert_eq!(MIXED.take(), written[..512]);
-    assert_eq!(random.write(0, &Slice(b"")), Ok(0));
-    assert!(MIXED.take().is_empty());
 }
 
 #[test]

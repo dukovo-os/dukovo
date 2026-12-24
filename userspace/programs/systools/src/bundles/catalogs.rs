@@ -353,9 +353,8 @@ fn field(text: &str) -> String {
 impl Index {
     /// The index of `targets`, version `version`, read at `read`, good
     /// until `expires`. A target that is not a bundle's, or whose
-    /// `custom` does not say its ID and version, or says an ID that no
-    /// bundle has, is left out; one whose `custom.withdrawn` is there is
-    /// withdrawn ([`Withdrawal::of`]).
+    /// `custom` does not say its ID and version, is left out; one whose
+    /// `custom.withdrawn` is there is withdrawn ([`Withdrawal::of`]).
     #[must_use]
     pub fn of(targets: &Targets, version: u64, read: i64, expires: i64) -> Index {
         let mut entries: Vec<Entry> = targets
@@ -367,9 +366,6 @@ impl Index {
                 let text = |key: &str| custom.get(key)?.as_str().map(String::from);
                 let id = text("id")?;
                 manifest::bundle::check_full_id(&id).ok()?;
-                // An app that runs from its developer's folder has such an ID
-                // (ADR 1244), and no bundle.
-                dkv::develop::check_id(&id).ok()?;
                 let version = text("version")?;
                 let sha256 = target.hashes.0.iter().find(|(alg, _)| alg == "sha256")?.1.clone();
                 let hex = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
@@ -1097,19 +1093,6 @@ mod tests {
             Index::of(&targets_withdrawing(r#"{"kind": "broken", "since": 7}"#), 4, read, 9);
         let w = index.entries[1].withdrawn.clone().unwrap();
         assert_eq!((w.kind, w.reason.as_str(), w.since), (Kind::Broken, NO_REASON, 7));
-    }
-
-    #[test]
-    fn an_id_of_an_app_that_runs_from_a_folder_is_left_out_of_an_index() {
-        let text = serde_json::json!({ "targets": {
-            "bundles/notes.dkv": { "length": 10, "hashes": { "sha256": "a".repeat(64) },
-                "custom": { "id": "org.example.notes", "version": "1.0.0" } },
-            "bundles/notes-dev.dkv": { "length": 10, "hashes": { "sha256": "b".repeat(64) },
-                "custom": { "id": "org.example.notes.dev", "version": "1.0.0" } },
-        } });
-        let index = Index::of(&serde_json::from_value(text).unwrap(), 4, 5, 9);
-        let ids: Vec<&str> = index.entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids, ["org.example.notes"]);
     }
 
     #[test]

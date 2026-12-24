@@ -260,15 +260,6 @@ caller's mask back, in both processes, as musl's does. A handler that
 ends its process as the signal's default would, with
 `kill(getpid())`, as PHP's do, then ends the child and not the parent.
 
-The child has only the thread that forked, so a lock that another thread
-of the parent held would stay held there for good. The thread therefore
-holds every lock of the C library's heap from before the call until after
-it, in both processes, as glibc's and musl's do, and the child can
-allocate, as `execvp` does. In the child, the dynamic linker's locks are
-free too. The streams' are not: a child that uses a stream which another
-thread was using waits for ever (docs/deferred.md). `execve` itself takes
-no lock and no memory of the heap, so a signal handler can call it.
-
 `exec` has two halves. The first does everything that can fail in a new
 address space no thread runs in: reads the program's headers through
 `radix_elf::read_program`, maps its segments as anonymous regions filled

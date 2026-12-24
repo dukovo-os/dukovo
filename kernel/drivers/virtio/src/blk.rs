@@ -18,8 +18,7 @@
 //! entry of the ring and up to [`TABLE_SEGMENTS`] data buffers, in a
 //! table of its own, as Linux's requests do: a mebibyte of pages is two
 //! requests, as in Linux. Without them a request is at most [`RING_SEGMENTS`] buffers,
-//! so that several fit in the ring at once. The device's serial number is
-//! asked for once, by [`Blk::serial`], before the first of them.
+//! so that several fit in the ring at once.
 
 use radix_hw::{Dma, device_barrier};
 
@@ -51,19 +50,10 @@ pub const SECTOR: u64 = 512;
 const TYPE_IN: u32 = 0;
 const TYPE_OUT: u32 = 1;
 const TYPE_FLUSH: u32 = 4;
-const TYPE_GET_ID: u32 = 8;
 const TYPE_DISCARD: u32 = 11;
 const HEADER: usize = 16;
 /// A discard's range: its first sector, its length and flags (none).
 const RANGE: usize = 16;
-/// The length of a device's serial number: ASCII, with NULs behind a
-/// shorter one.
-pub const SERIAL: usize = 20;
-/// How long [`Blk::serial`] waits between two looks for the answer, and
-/// how many looks it takes: a second in all, where a hypervisor answers
-/// from its memory within microseconds.
-const SERIAL_STEP_US: u32 = 10;
-const SERIAL_STEPS: u32 = 100_000;
 /// The most data buffers in a request in a table of its own, whatever
 /// the device takes: with its header and status, 256 descriptors, a table
 /// of 4 KiB. QEMU's devices take as many (`seg_max`, their queue's size
@@ -90,9 +80,6 @@ pub enum Op {
     Flush,
     /// Discard this many sectors: the device may forget what they hold.
     Discard(u32),
-    /// Put the device's serial number in the one buffer, of [`SERIAL`]
-    /// bytes.
-    Serial,
 }
 
 /// How a request ended, by its status byte.
@@ -137,9 +124,6 @@ pub struct Blk {
     queue: Queue,
     slots: Dma,
     info: Info,
-    /// The request for the serial number that the device had not answered
-    /// in time, whose answer [`Blk::complete`] passes over.
-    late: Option<u16>,
 }
 
 impl Blk {
@@ -232,8 +216,7 @@ impl Blk {
             return Err(Error::NoQueue);
         }
         let size = usize::from(queue.size());
-        let slots = size * (HEADER + RANGE + 1) + SERIAL;
-        let Some(slots) = alloc(slots.div_ceil(4096)) else {
+        let Some(slots) = alloc((size * (HEADER + RANGE + 1)).div_ceil(4096)) else {
             transport.reset();
             return Err(Error::NoMemory);
         };
@@ -244,27 +227,7 @@ impl Blk {
         let max_segments = info.max_segments.min(u32::from(queue.size()) - 2).min(most);
         let info = Info { max_segments, ..info };
         transport.add_status(status::DRIVER_OK);
-        Ok(Blk { transport, queue, slots, info, late: None })
-    }
-
-    /// Asks the device for its serial number, before the first other
-    /// request; `None` if it has none to give. `delay` waits the given
-    /// microseconds. The answer goes into the requests' own block of
-    /// memory, which the device may write as long as it runs, so one that
-    /// comes too late harms nothing.
-    pub fn serial(&mut self, delay: &mut dyn FnMut(u32)) -> Option<[u8; SERIAL]> {
-        let at = self.serial_at();
-        let answer = (self.slots.phys() + at as u64, SERIAL as u32);
-        let token = self.submit(Op::Serial, 0, &[answer]).ok()?;
-        for _ in 0..SERIAL_STEPS {
-            if let Some((_, outcome)) = self.complete() {
-                return (outcome == Outcome::Done)
-                    .then(|| core::array::from_fn(|i| self.slots.read8(at + i)));
-            }
-            delay(SERIAL_STEP_US);
-        }
-        self.late = Some(token);
-        None
+        Ok(Blk { transport, queue, slots, info })
     }
 
     /// What the device is.
@@ -323,7 +286,6 @@ impl Blk {
             |sectors: u64| sector.checked_add(sectors).is_some_and(|end| end <= self.info.sectors);
         let valid = match op {
             Op::Flush => data.is_empty() && self.info.flush,
-            Op::Serial => data.len() == 1 && bytes == SERIAL as u64,
             Op::Discard(count) => {
                 data.is_empty()
                     && count > 0
@@ -359,7 +321,6 @@ impl Blk {
             Op::Write => TYPE_OUT,
             Op::Flush => TYPE_FLUSH,
             Op::Discard(_) => TYPE_DISCARD,
-            Op::Serial => TYPE_GET_ID,
         };
         self.slots.write32(header, kind);
         self.slots.write32(header + 4, 0);
@@ -393,7 +354,7 @@ impl Blk {
                     len += more_len;
                     next += 1;
                 }
-                Buffer { phys, len, device_writes: matches!(op, Op::Read | Op::Serial) }
+                Buffer { phys, len, device_writes: op == Op::Read }
             }
         };
         let added = self.queue.add(buffers + 2, chain)?;
@@ -413,12 +374,6 @@ impl Blk {
         usize::from(self.queue.size()) * (HEADER + RANGE) + usize::from(head)
     }
 
-    /// Where the device's serial number goes in the slots: after the
-    /// status bytes.
-    fn serial_at(&self) -> usize {
-        self.status_at(self.queue.size())
-    }
-
     /// The descriptor [`Queue::add`] will use as the next chain's head.
     fn peek_head(&self) -> u16 {
         self.queue.next_free()
@@ -435,9 +390,6 @@ impl Blk {
     /// The next finished request: its token and how it ended.
     pub fn complete(&mut self) -> Option<(u16, Outcome)> {
         let (head, _) = self.queue.used()?;
-        if self.late.take_if(|late| *late == head).is_some() {
-            return self.complete();
-        }
         device_barrier();
         let outcome = match self.slots.read8(self.status_at(head)) {
             0 => Outcome::Done,

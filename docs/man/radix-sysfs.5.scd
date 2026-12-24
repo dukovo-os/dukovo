@@ -215,9 +215,7 @@ _/kernel/block/_*name*_/partuuid_
 
 _/kernel/block/_*name*_/device/model_, _serial_, _firmware_rev_
 	For a SATA, NVMe or USB disk or an SD card: its model, serial number and firmware
-	revision, as it gives them, without the padding. A virtio disk whose
-	hypervisor gives it a serial number (QEMU's _serial=_) has that, up
-	to 20 bytes, and an empty model and firmware. A USB disk's model
+	revision, as it gives them, without the padding. A USB disk's model
 	is its SCSI vendor and product, its firmware its SCSI revision, and
 	its serial number its USB device's, as udev's *ID_SERIAL_SHORT* has
 	it, up to 64 bytes. An SD card's model is its product's name, its

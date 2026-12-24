@@ -31,7 +31,6 @@
 //!   as Linux's time namespaces have them (ADR 0956);
 //! - [`timers`]: when a timer that expires again and again does, and when
 //!   the kernel's threads must look at it;
-//! - [`trace`]: what a trace of refusals records (ADR 1245);
 //! - [`watch`]: what a change does to an event queue's watch, and what a
 //!   look at one reports, as kqueue's (ADR 0353).
 //!
@@ -55,7 +54,6 @@ pub mod numbers;
 pub mod signal;
 pub mod status;
 pub mod timers;
-pub mod trace;
 pub mod tree;
 pub mod watch;
 

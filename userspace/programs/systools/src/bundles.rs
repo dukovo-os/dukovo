@@ -30,8 +30,6 @@
 //! - `bundle update`, `bundle rollback ID`, `bundle hold ID`, `bundle
 //!   unhold ID` and `bundle history` update bundles from their catalogs,
 //!   go back, hold one at its version and say what was done (ADR 0384).
-//! - `bundle develop FOLDER` runs an app from the folder it was built in,
-//!   without installing it (ADR 1244).
 //! - `bundle grant ID PERMISSION [WORD...]` and `bundle revoke ID
 //!   PERMISSION` change what an app may do (ADR 0224): bundled gives a
 //!   permission only after the trusted prompt's yes.
@@ -40,7 +38,6 @@
 // the dkv crate's, which ob packs the catalog's bundles with too.
 #[allow(unused_imports)]
 pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
-pub(crate) mod advice;
 pub(crate) mod app_data;
 pub(crate) mod as_service;
 pub(crate) mod catalogs;
@@ -48,8 +45,6 @@ pub(crate) mod confine;
 mod data;
 pub(crate) mod data_ask;
 pub(crate) mod desktop;
-pub(crate) mod develop;
-pub(crate) mod developed;
 pub(crate) mod documents;
 pub(crate) mod feeds;
 pub(crate) mod folder;
@@ -123,11 +118,6 @@ const USAGE: &str =
        bundle remove ID [--for-everyone] [--keep-data | --purge]
        bundle forget ID [--for-everyone]
        bundle run [--command NAME | --launcher ID [--task ID]] ID [ARGUMENT...]
-       bundle develop FOLDER [--news] [--fresh] [--open FILE]... [--command NAME]
-                      [--release-id] [-- ARGUMENT...]
-       bundle develop --add-key [--from NAME]
-       bundle develop --keys
-       bundle develop --remove-key KEY
        bundle data APP [--change | --snapshot NAME] -- COMMAND [ARGUMENT...]
        bundle grant ID PERMISSION [FOLDER=read|read-write | APP-ID]...
        bundle revoke ID PERMISSION";
@@ -162,9 +152,6 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let subcommand = args.subcommand().map(|s| s.to_string_lossy().into_owned());
     if subcommand.as_deref() == Some("run") {
         return run_main(args);
-    }
-    if subcommand.as_deref() == Some("develop") {
-        return develop::main(args);
     }
     if subcommand.as_deref() == Some("data") {
         return data::main(args);
@@ -388,20 +375,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 
 /// `bundle run [--command NAME | --launcher ID [--task ID]] ID
 /// [ARGUMENT...]`: what follows the bundle's ID is the program's, options
-/// included. `bundle develop` says by `--news-to` which descriptor it handed
-/// down for the news of the app.
+/// included.
 fn run_main(args: &mut Args) -> Result<i32, Fail> {
     args.stop_at_operand();
     let mut chosen = run::ChoiceOptions::default();
-    let mut news = None;
     let id = loop {
         match args.next()? {
             Some(Arg::Long(l)) if chosen.takes(&l, args)? => {}
-            Some(Arg::Long(l)) if l == develop::NEWS_TO && news.is_none() => {
-                let number = args.text()?.parse().map_err(|_| usage(USAGE.into()))?;
-                let handed = sysapi::fd::handed_down(number);
-                news = Some(File::from(handed.map_err(|e| util::failed(&"the news", e))?));
-            }
             Some(Arg::Long(l)) if l == "help" => {
                 println!("{USAGE}");
                 return Ok(0);
@@ -410,7 +390,7 @@ fn run_main(args: &mut Args) -> Result<i32, Fail> {
             _ => return Err(usage(USAGE.into())),
         }
     };
-    run::run(&id, chosen.choice()?, args.rest(), news.as_ref())
+    run::run(&id, chosen.choice()?, args.rest())
 }
 
 /// The manifest `what` names: a folder's manifest.json, or a file.
@@ -451,7 +431,6 @@ fn new(
     license: Option<String>,
 ) -> Result<i32, Fail> {
     bundle::check_id(id).map_err(usage)?;
-    dkv::develop::check_id(id).map_err(usage)?;
     let short = id.rsplit('.').next().unwrap_or(id);
     let folder = PathBuf::from(folder.unwrap_or(short));
     let name = name.unwrap_or_else(|| short.to_string());
@@ -502,9 +481,9 @@ fn new(
 }
 
 /// `bundle check [FOLDER | FILE]`: what is wrong with a manifest, each on
-/// a line of its own as `FILE:LINE: why`, and an ID no bundle has; in a
-/// folder, also each program or icon it names that the folder lacks, and
-/// each program of a Linux bundle that is Dukovo's (ADR 0625).
+/// a line of its own as `FILE:LINE: why`; in a folder, also each program
+/// or icon it names that the folder lacks, and each program of a Linux
+/// bundle that is Dukovo's (ADR 0625).
 fn check(what: &str) -> Result<i32, Fail> {
     let (path, folder) = manifest_path(what);
     let text = read(&path)?;
@@ -520,8 +499,7 @@ fn check(what: &str) -> Result<i32, Fail> {
             return Ok(1);
         }
     };
-    let mut missing = folder.as_deref().map_or_default(|folder| missing_files(&manifest, folder));
-    missing.extend(dkv::develop::check_id(&manifest.id.0).err());
+    let missing = folder.as_deref().map_or_default(|folder| missing_files(&manifest, folder));
     for why in &missing {
         eprintln!("{}: {why}", path.display());
     }
@@ -593,11 +571,11 @@ fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
             }
         }
     }
-    missing.extend(foreign_programs(manifest, |path| File::open(folder.join(path))));
+    missing.extend(foreign_programs(manifest, folder));
     missing
 }
 
-/// Each program of `manifest`'s that `exec` would run as
+/// Each program of `manifest`'s in `folder` that `exec` would run as
 /// another system's than the bundle's runtime says, which fails at its
 /// first call (ADR 0610), as a line saying why. A Linux bundle's programs
 /// must be Linux programs, or scripts: a Dukovo program in one would run
@@ -605,17 +583,14 @@ fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
 /// carry Dukovo's note or name its dynamic linker: one without, as every
 /// program built before the note was, runs as a Linux program, and
 /// Dukovo's C library stops it at its first call with SIGILL. A script,
-/// a WebAssembly module or a file that is not there is not looked at. `open`
-/// opens a file of the folder by its path in it.
-pub(crate) fn foreign_programs(
-    manifest: &Manifest,
-    open: impl Fn(&str) -> io::Result<File>,
-) -> Vec<String> {
+/// a WebAssembly module or a file that is not there is not looked at.
+pub(crate) fn foreign_programs(manifest: &Manifest, folder: &Path) -> Vec<String> {
     let linux = manifest.runtime == bundle::Runtime::Linux;
     let mut foreign = Vec::new();
     for (name, program) in manifest.programs.iter() {
         for (_, path) in program.path.iter() {
-            let abi = open(&path.0).and_then(|file| crate::linux::elf::abi_of(&file));
+            let abi = fs::File::open(folder.join(&path.0))
+                .and_then(|file| crate::linux::elf::abi_of(&file));
             match abi {
                 Ok(Some(radix_elf::Abi::Dukovo)) if linux => foreign.push(format!(
                     "a Linux bundle holds Linux programs: {}, program {name}, is a Dukovo program",
@@ -752,7 +727,13 @@ fn developer_key() -> Result<(SecretKey, bool), Fail> {
         "Dukovo developer key: it signs your own builds; keep it to yourself",
         &random::<32>()?,
     );
-    dkv::secret_file::write(&path, &text).map_err(|e| util::failed(&path.display(), e))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| util::failed(&path.display(), e))?;
+    file.write_all(text.as_bytes()).map_err(|e| util::failed(&path.display(), e))?;
     let public = folder.join(DEVELOPER_PUBLIC);
     fs::write(&public, key.public().file()).map_err(|e| util::failed(&public.display(), e))?;
     Ok((key, true))
@@ -1471,10 +1452,9 @@ fn list(json: bool) -> Result<i32, Fail> {
         // Only an app of everyone's is asked for tonight.
         let tonight = if row.tonight.is_some() { ", installs tonight" } else { "" };
         let withdrawn = row.withdrawn.as_ref().map_or_default(|w| format!(", {}", w.line(&row.id)));
-        let from = row.developed.as_ref().map_or_default(from_folder);
         println!(
             "{:width$}  {:folder_width$}  {:version_width$}  {whose:9}  {:flaws_width$}  \
-             {}{from}{}{tonight}{withdrawn}",
+             {}{}{tonight}{withdrawn}",
             row.id,
             row.folder,
             row.version,
@@ -1484,13 +1464,6 @@ fn list(json: bool) -> Result<i32, Fail> {
         );
     }
     Ok(0)
-}
-
-/// What `bundle list` says behind the name of an app that runs from its
-/// developer's folder.
-fn from_folder(developed: &protocol::DevelopedIn) -> String {
-    let gone = if developed.there { "" } else { ", which is gone" };
-    format!(" (developing), from {}{gone}", developed.path)
 }
 
 /// `bundle search WORD...`: the newest version of each bundle the
@@ -2081,37 +2054,16 @@ mod tests {
         assert_eq!(missing_files(&native, &folder), Vec::<String>::new());
         // A native program without Dukovo's note, as one built before it.
         fs::write(&program, crate::linux::elf::executable(None)).unwrap();
-        let in_folder = |path: &str| File::open(folder.join(path));
         assert_eq!(
-            foreign_programs(&native, in_folder),
+            foreign_programs(&native, &folder),
             ["bin/tool, program tool, would run as a Linux program: it was built for an \
                  earlier Dukovo, without the note that marks Dukovo's programs; install a newer \
                  build of it"]
         );
-        assert_eq!(missing_files(&native, &folder), foreign_programs(&native, in_folder));
+        assert_eq!(missing_files(&native, &folder), foreign_programs(&native, &folder));
         fs::write(&program, "#!/bin/sh\n").unwrap();
         assert_eq!(missing_files(&native, &folder), Vec::<String>::new());
         let _ = fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn an_id_that_ends_in_dev_is_made_and_checked_as_none() {
-        let made = new("org.example.notes.dev", Some("/none/notes"), None, None, None);
-        assert!(made.unwrap_err().message.contains(".dev"));
-        let whole = developed::testing::manifest("");
-        let ends_in_dev = whole.replace("example.notes", "example.dev");
-        for (manifest, status) in [(whole, 0), (ends_in_dev, 1)] {
-            let app = developed::testing::App::with("check", &key(1), &manifest);
-            assert_eq!(check(app.path()).map_err(|why| why.message), Ok(status), "{manifest}");
-        }
-    }
-
-    #[test]
-    fn an_app_that_runs_from_a_folder_is_listed_with_it() {
-        let developed = |there| protocol::DevelopedIn { path: "/users/alex/notes".into(), there };
-        assert_eq!(from_folder(&developed(true)), " (developing), from /users/alex/notes");
-        let gone = from_folder(&developed(false));
-        assert_eq!(gone, " (developing), from /users/alex/notes, which is gone");
     }
 
     #[test]
