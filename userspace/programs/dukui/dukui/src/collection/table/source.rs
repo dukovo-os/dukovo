@@ -111,6 +111,10 @@ impl ListSource for Rows {
         self.list.middle(snapshot, item)
     }
 
+    fn zoom(&self, steps: i32) -> Option<Act> {
+        self.list.zoom(steps)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.list.pruned(snapshot)
     }

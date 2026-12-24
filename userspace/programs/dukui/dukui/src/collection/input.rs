@@ -74,6 +74,9 @@ impl ListWidget {
     /// fingers stretch the rows past an end, and a flick coasts on when
     /// they lift; the render thread runs the coast.
     fn scrolled(&mut self, cx: &mut EventCx<'_>, scroll: &ScrollDelta) -> Handled {
+        if let Some(handled) = self.sized(cx, scroll) {
+            return handled;
+        }
         if scroll.precise() != self.touchpad {
             self.touchpad = scroll.precise();
             cx.relayout();

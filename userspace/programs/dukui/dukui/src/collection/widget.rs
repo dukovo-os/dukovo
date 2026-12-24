@@ -89,7 +89,7 @@ struct Keyboard {
 pub(crate) struct ListWidget {
     pub(super) source: Rc<dyn ListSource>,
     pub(super) scrolling: ScrollOptions,
-    look: Look,
+    pub(super) look: Look,
     /// The room around the rows, as the last layout measured it.
     pub(super) inset: f64,
     /// The cells of a grid's rows, as the last layout set them.
@@ -104,6 +104,9 @@ pub(crate) struct ListWidget {
     pub(super) rest: Option<Rest>,
     /// The key of the item that opens when the button lifts, there.
     pub(super) opening: Option<ElementKey>,
+    /// The part of a step that the wheel has turned with Ctrl held since the
+    /// last whole one (`sizing.rs`).
+    pub(super) turned: f64,
     /// Whether a finger has touched the list, for its check boxes.
     pub(super) fingers: bool,
     /// The frame being drawn, or that the last press may draw.
@@ -211,6 +214,7 @@ impl ListWidget {
             hovered: None,
             rest: None,
             opening: None,
+            turned: 0.0,
             fingers: false,
             frame: None,
             snapshot: None,

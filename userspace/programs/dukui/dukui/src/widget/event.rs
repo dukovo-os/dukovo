@@ -149,7 +149,7 @@ impl Event {
                     Vector::new(x * notch(), y * notch())
                 };
                 let scroll = ScrollDelta::new(position, delta, precise, phase.into(), event.time);
-                return Event::Scroll(scroll);
+                return Event::Scroll(scroll.with_modifiers(event.modifiers));
             }
         };
         let pointer = PointerEvent::builder(PointerKind::Mouse, phase, position, event.time)

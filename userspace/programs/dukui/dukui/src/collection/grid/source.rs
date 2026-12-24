@@ -259,6 +259,10 @@ impl ListSource for Cells {
         self.list.middle(&Self::grid_of(snapshot)?.items, item)
     }
 
+    fn zoom(&self, steps: i32) -> Option<Act> {
+        self.list.zoom(steps)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.list.pruned(&Self::grid_of(snapshot)?.items)
     }

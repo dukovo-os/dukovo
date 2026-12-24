@@ -216,6 +216,12 @@ pub(crate) trait ListSource {
         None
     }
 
+    /// The command `.on_zoom` makes for so many `steps` of the wheel; none
+    /// where the wheel scrolls with Ctrl held too.
+    fn zoom(&self, _steps: i32) -> Option<Act> {
+        None
+    }
+
     /// The command that keeps the selection to the items: it unselects
     /// the keys the items no longer hold, if any selected key left
     /// (section 13.1), and selects every item where `select_all` asked
@@ -1080,6 +1086,10 @@ where
         let make = self.on_middle.as_ref()?;
         let item = Self::held(snapshot)?.items.get(index)?;
         make((self.key_of)(item)).map(Self::act)
+    }
+
+    fn zoom(&self, steps: i32) -> Option<Act> {
+        self.on_zoom.as_ref().map(|make| Self::act(make(steps)))
     }
 
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
