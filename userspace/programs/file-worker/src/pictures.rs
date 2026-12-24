@@ -6,9 +6,10 @@
 //! memory for the pixels.
 
 use std::borrow::Cow;
+use std::io::BufReader;
 use std::time::{Duration, Instant};
 
-use dukui_render::image::{Format, Frames, Header, Image, ImageError, probe};
+use dukui_render::image::{Format, Frames, Header, Image, ImageError, probe, probe_tiff};
 use file_inside::words::MEMORY;
 use file_inside::{Look, Pixels};
 use file_work::inside::{Fact, Nothing, PIXELS_MAX, Picture, Preview};
@@ -24,6 +25,11 @@ const FILE_MAX: u64 = 128 << 20;
 /// What else needs memory beside a picture's file and its pixels: this
 /// program, the smaller picture and a decoder's tables.
 const BESIDE: u64 = 48 << 20;
+
+/// What the pixels of a TIFF file and the part of it that is being read may
+/// take: the rest is this program, the smaller picture and that picture's
+/// copy.
+const TIFF_ROOM: u64 = MEMORY - BESIDE - PIXELS_MAX as u64;
 
 /// How many frames of an animation are shown.
 const FRAMES_MAX: usize = 2000;
@@ -46,6 +52,9 @@ pub fn is_one(start: &[u8]) -> bool {
 ///
 /// Why there is none.
 pub fn picture(mut given: Given, side: u32) -> Result<Pixels, Nothing> {
+    if is_tiff(&given.start) {
+        return tiff(&mut given, side);
+    }
     let file = given.whole(FILE_MAX)?;
     if jpeg_xl::is_one(&file) {
         return Ok(jpeg_xl::decode(&file, side)?.pixels);
@@ -73,6 +82,9 @@ pub fn of(file: &[u8], side: u32) -> Result<Pixels, Nothing> {
 ///
 /// Why there is none.
 pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
+    if is_tiff(&given.start) {
+        return tiff_preview(given, side);
+    }
     let file = given.whole(FILE_MAX)?;
     if jpeg_xl::is_one(&file) {
         let jpeg_xl::Decoded { width, height, pixels } = jpeg_xl::decode(&file, side)?;
@@ -89,6 +101,33 @@ pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
     facts.extend(Exif::find(&file).map_or_else(Vec::new, |exif| exif.facts()));
     let moving = if header.animated() { frames(&file, header, side) } else { None };
     let Pixels { picture, bytes } = moving.map_or_else(|| decoded(&file, side), Ok)?;
+    let preview = Preview { facts, picture: Some(picture), ..Preview::default() };
+    Ok(Look { preview, pixels: bytes, names: Vec::new() })
+}
+
+/// Whether a file that begins with `start` is TIFF, which is read a part at
+/// a time and so may be larger than [`FILE_MAX`].
+fn is_tiff(start: &[u8]) -> bool {
+    matches!(start.get(..4), Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+"))
+}
+
+fn tiff(given: &mut Given, side: u32) -> Result<Pixels, Nothing> {
+    let side = within(side);
+    let file = BufReader::new(given.from_the_start()?);
+    let room = usize::try_from(TIFF_ROOM).map_err(|_| Nothing::TooLarge)?;
+    Image::decode_tiff_within(file, side, side, room).map(|image| pixels(&image)).map_err(why)
+}
+
+fn tiff_preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
+    let header = probe_tiff(BufReader::new(given.from_the_start()?)).map_err(why)?;
+    let size = Fact::Size { width: header.width().into(), height: header.height().into() };
+    let mut facts = vec![size];
+    // What a camera wrote is all over the file, so a large one goes without.
+    if given.length <= FILE_MAX {
+        let file = given.whole(FILE_MAX)?;
+        facts.extend(Exif::find(&file).map_or_else(Vec::new, |exif| exif.facts()));
+    }
+    let Pixels { picture, bytes } = tiff(&mut given, side)?;
     let preview = Preview { facts, picture: Some(picture), ..Preview::default() };
     Ok(Look { preview, pixels: bytes, names: Vec::new() })
 }

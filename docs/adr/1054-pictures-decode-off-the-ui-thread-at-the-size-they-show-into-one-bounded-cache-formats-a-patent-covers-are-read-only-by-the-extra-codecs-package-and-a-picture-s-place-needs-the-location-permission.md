@@ -49,11 +49,17 @@ lived for years, so each one is written in safe Rust or sandboxed.
   features, which hold its only `unsafe`) reads JPEG, `gif` reads GIF,
   `image-webp` reads lossy and lossless WebP with its animation, and
   `resvg` draws SVG with no scripts, no animation and no reference to
-  another file, font or address. `tiff` reads the first page of a TIFF,
-  without its JPEG compression, whose feature would turn `zune-jpeg`'s
-  SIMD on; its only `unsafe` is four casts that give whole numbers as
-  bytes, and `half`, which it takes for 16-bit floating point numbers, has
-  `unsafe` for the processor's conversions. BMP, ICO and CUR, and QOI have
+  another file, font or address. `tiff` reads the first page of a TIFF, a
+  strip or a tile at a time, each made RGBA at once. JPEG inside TIFF is
+  read by `zune-jpeg` as it is, not through `tiff`'s feature, which would
+  turn its SIMD on, and CCITT group 3 by `fax`; the old JPEG compression
+  is not read. `tiff`'s only `unsafe` is four casts that give whole numbers
+  as bytes, and `half`, which it takes for 16-bit floating point numbers,
+  has `unsafe` for the processor's conversions. A TIFF may be given as a
+  file instead of its bytes (`decode_tiff_within`, `probe_tiff`), with the
+  most bytes to take for its pixels and for the strip or tile being read,
+  so that a file larger than memory can be shown; file-worker(8) reads it
+  so. BMP, ICO and CUR, and QOI have
   readers of DukUI's own. An ICO gives the smallest of its pictures that
   covers the box, else its largest, and a header gives the largest's size.
   A photo's orientation comes from a small reader of DukUI's own that
@@ -77,9 +83,10 @@ lived for years, so each one is written in safe Rust or sandboxed.
   decoded) with each side at most 65,535, and an animation's canvas at
   most 16 megapixels, since each frame decoded ahead is a picture of that
   size; a larger animation shows its first frame as a still picture, and
-  a GIF of one frame has a still picture's limit. A TIFF page's decoded
-  samples have at most 256 MiB too, so a page of more than 8 bits a sample
-  may have fewer pixels. Each WebP frame's own
+  a GIF of one frame has a still picture's limit. A TIFF page is held as
+  its RGBA and one strip or tile beside it, so its depth does not limit its
+  pixels; a page that is one strip or tile is decoded into the place of its
+  pixels. Each WebP frame's own
   header must give the size of its place on the canvas, before the
   decoder makes a buffer of that size. An ICC profile of more than 4 MiB
   is dropped and the picture drawn as sRGB: a WebP's, a TIFF's and a BMP's

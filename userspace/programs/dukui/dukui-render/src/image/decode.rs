@@ -17,7 +17,7 @@
 //! Rust, and SVG is drawn without scripts, animation, or any file or link
 //! it names.
 
-use std::io::{BufRead, Cursor, Seek};
+use std::io::{BufRead, Cursor, Read, Seek};
 use std::num::NonZeroU64;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -202,12 +202,23 @@ pub fn probe(bytes: &[u8]) -> Result<Header, ImageError> {
             let (width, height) = svg_size(size.width(), size.height(), None);
             (width, height, false)
         }
-        Format::Tiff => still(tiff_file::size(bytes)?),
+        Format::Tiff => still(tiff_file::size(Cursor::new(bytes))?),
         Format::Bmp => still(bmp::size(bytes)?),
         Format::Ico => still(ico::size(bytes)?),
         Format::Qoi => still(qoi::size(bytes)?),
     };
     Ok(Header { format, width, height, animated })
+}
+
+/// Reads the header of the TIFF file `file`, as [`probe`] does, without
+/// holding the file.
+///
+/// # Errors
+///
+/// As [`probe`].
+pub fn probe_tiff(file: impl Read + Seek) -> Result<Header, ImageError> {
+    let (width, height) = tiff_file::size(file)?;
+    Ok(Header { format: Format::Tiff, width, height, animated: false })
 }
 
 /// A header's size and whether it moves, of a format that never does.
@@ -236,6 +247,24 @@ impl Image {
     /// As [`probe`].
     pub fn decode_within(bytes: &[u8], width: u16, height: u16) -> Result<Image, ImageError> {
         decode(bytes, Some((width.max(1), height.max(1))))
+    }
+
+    /// Decodes the TIFF file `file` as [`Image::decode_within`] does, a strip
+    /// or tile at a time, so that a file larger than memory can be shown. No
+    /// more than `room` bytes are taken for the pixels at their own size and
+    /// for what is read at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`probe`], with [`ImageError::TooLarge`] for a file that needs more
+    /// than `room`.
+    pub fn decode_tiff_within(
+        file: impl Read + Seek,
+        width: u16,
+        height: u16,
+        room: usize,
+    ) -> Result<Image, ImageError> {
+        tiff_file::decode(file, room)?.into_image(Some((width.max(1), height.max(1))))
     }
 }
 
@@ -280,7 +309,8 @@ pub(super) fn decode(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, 
         }
         Format::WebP => decode_webp(bytes)?,
         Format::Svg => return unless_it_panics(|| decode_svg(bytes, within)),
-        Format::Tiff => tiff_file::decode(bytes)?,
+        // The caller holds the file and the limits bound the pixels.
+        Format::Tiff => tiff_file::decode(Cursor::new(bytes), usize::MAX)?,
         Format::Bmp => bmp::decode(bytes)?,
         Format::Ico => ico::decode(bytes, within)?,
         Format::Qoi => qoi::decode(bytes)?,

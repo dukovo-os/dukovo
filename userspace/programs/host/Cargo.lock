@@ -1961,6 +1961,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "arrayvec",
  "dukui-render",
+ "fax",
  "fearless_simd",
  "gif",
  "image-webp",

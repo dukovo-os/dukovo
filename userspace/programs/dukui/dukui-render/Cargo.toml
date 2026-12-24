@@ -54,6 +54,9 @@ image-webp = "0.2.5"
 # reader of their own: without JPEG, whose reader would turn on
 # zune-jpeg's SIMD for the whole program.
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "fax", "lzw"] }
+# CCITT group 3 in TIFF, which the tiff crate does not read; it reads group 4
+# with this same crate.
+fax = "0.2.7"
 # SVG pictures, drawn without text, fonts or the raster pictures an SVG
 # may embed.
 resvg = { version = "0.50.0", default-features = false }

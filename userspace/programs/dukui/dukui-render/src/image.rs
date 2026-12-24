@@ -41,7 +41,7 @@ mod scale;
 mod tiff_file;
 
 use convert::Route;
-pub use decode::{Format, Header, Limits, probe};
+pub use decode::{Format, Header, Limits, probe, probe_tiff};
 pub use encode::{ImageKind, PixelFormat};
 pub use frames::{Frame, Frames, Plays};
 
