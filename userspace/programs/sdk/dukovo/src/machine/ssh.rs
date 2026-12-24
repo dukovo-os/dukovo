@@ -29,7 +29,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use crate::machine::sftp::Sftp;
-use crate::machine::{Stream, quoted};
+use crate::machine::{Stop, Stream, quoted};
 
 /// How long a server may take to answer a connection.
 pub const ANSWER_TIME: Duration = Duration::from_secs(15);
@@ -396,7 +396,7 @@ impl Client {
         &self,
         words: &[String],
         hear: &mut dyn FnMut(Stream, &[u8]),
-        stop: &mut mpsc::Receiver<()>,
+        stop: &mut Stop,
     ) -> Result<i32> {
         self.stopped.store(false, Ordering::Relaxed);
         self.block_on(async {
@@ -455,16 +455,6 @@ impl Client {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
-
-    /// [`Client::run_until`], with Ctrl+C here as what stops it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::run_until`].
-    pub fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
-        let mut stop = ctrl_c();
-        self.run_until(words, hear, &mut stop)
-    }
 }
 
 /// The line that runs `words` until its input ends ([`UNTIL_INPUT_ENDS`]).
@@ -481,7 +471,7 @@ static HEARING: OnceLock<()> = OnceLock::new();
 /// Hears Ctrl+C from here on: what it gives receives one `()` for each
 /// while it is kept. Once it is dropped, Ctrl+C ends `dukovo`, as it does
 /// before the first call.
-pub(super) fn ctrl_c() -> mpsc::Receiver<()> {
+pub fn ctrl_c() -> Stop {
     let (sender, receiver) = mpsc::channel(2);
     *STOPPING.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
     HEARING.get_or_init(|| {

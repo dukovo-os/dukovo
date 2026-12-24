@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dependencies]
 app-build = { path = "../app-build" }
+# The project, built as its files change (`run --watch`).
+app-watch = { path = "../app-watch" }
 # The terminal's raw mode and keys: a shell on a machine, and a password
 # typed without being shown.
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
@@ -58,9 +60,10 @@ unic-langid = "0.9"
 # Takes a password and a key's text out of memory once they are used.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
-# The room left on a disk, which the standard library does not say.
+# The room left on a disk, and the end of a program with those it started,
+# which the standard library does not have.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std"] }
 
 # The Unix socket of QEMU's control, which the standard library does not have
 # on Windows (MIT OR Apache-2.0).

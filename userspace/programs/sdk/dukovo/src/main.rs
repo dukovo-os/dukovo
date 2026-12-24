@@ -50,7 +50,7 @@ use crate::home::Home;
 use crate::say::{Form, Say};
 
 /// What every command works with.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Env {
     /// Says and asks.
     pub say: Say,

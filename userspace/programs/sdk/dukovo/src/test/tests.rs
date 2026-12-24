@@ -5,6 +5,7 @@ use super::*;
 use crate::cli;
 use crate::commands::COMMANDS;
 use crate::home::Home;
+use crate::machine::Stop;
 use crate::outside::Scratch;
 use crate::say::{Form, Say, hold};
 
@@ -43,7 +44,12 @@ impl Machine for Answers {
         Ok(0)
     }
 
-    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+    fn run(
+        &self,
+        words: &[String],
+        hear: &mut dyn FnMut(Stream, &[u8]),
+        _: &mut Stop,
+    ) -> Result<i32> {
         self.asked.lock().unwrap().push(words.to_vec());
         hear(Stream::Out, self.out.as_bytes());
         Ok(self.code)
