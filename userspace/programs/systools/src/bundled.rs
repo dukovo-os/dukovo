@@ -708,11 +708,6 @@ fn rebind_grants(
             Place::User(uid) => Some(uid),
             Place::Everyone => None,
         };
-        let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
-        shared.openers.change(theirs, uid.is_none(), |choices| match trust {
-            Trust::Takes { .. } => choices.forget_key(id, &old.key),
-            _ => choices.move_key(id, &old.key, key),
-        })?;
         let changed = match trust {
             Trust::Takes { catalog, .. } => {
                 audit!(
@@ -735,6 +730,16 @@ fn rebind_grants(
         };
         for uid in changed {
             save_grants(&grants, uid)?;
+        }
+        let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
+        let kept = shared.openers.change(theirs, uid.is_none(), |choices| match trust {
+            Trust::Takes { .. } => choices.forget_key(id, &old.key),
+            _ => choices.move_key(id, &old.key, key),
+        });
+        // The app is installed, and opens what it opened once it is chosen
+        // again.
+        if let Err(why) = kept {
+            eprintln!("bundled: what {id} was chosen to open: {why}");
         }
     }
     Ok(())

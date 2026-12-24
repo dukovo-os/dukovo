@@ -78,9 +78,9 @@ fn on_desktop(bundles: &[Arc<Declared>], kind: &str) -> Vec<String> {
 fn chosen(bundles: &[Arc<Declared>], launcher: &str, kinds: &[&str]) -> Choices {
     let system = system();
     let apps = Apps::new(file_types::system(), &system, bundles);
-    let mut choices = Choices::default();
+    let (mut choices, none) = (Choices::default(), Choices::default());
     for kind in kinds {
-        let (kind, _, app) = apps.choice(kind, launcher).unwrap();
+        let ToOpen { kind, app, .. } = apps.choice((kind, launcher), &none, &none).unwrap();
         choices.choose(&kind, app, 5).unwrap();
     }
     choices
@@ -196,7 +196,8 @@ fn nothing_opens_what_acts_though_an_app_declares_it() {
     }
     let system = system();
     let apps = Apps::new(file_types::system(), &system, &bundles);
-    assert!(apps.choice(program, "org.example.a/main").is_err());
+    let none = Choices::default();
+    assert!(apps.choice((program, "org.example.a/main"), &none, &none).is_err());
 }
 
 /// A bundle that brings a type called `name` with the endings `endings`,
@@ -310,15 +311,17 @@ fn an_app_is_chosen_for_what_it_opens_alone() {
     let bundles = [bundle("org.example.a", r#""text/plain""#)];
     let system = system();
     let apps = Apps::new(file_types::system(), &system, &bundles);
-    let (kind, words, app) = apps.choice("text/x-python", "org.example.a/main").unwrap();
+    let none = Choices::default();
+    let choice = |kind, launcher| apps.choice((kind, launcher), &none, &none);
+    let ToOpen { kind, words, app, .. } = choice("text/x-python", "org.example.a/main").unwrap();
     assert_eq!((kind.as_str(), app.name.as_str()), ("text/x-python", "org.example.a"));
     assert_eq!(words, file_types::system().by_type("text/x-python").unwrap().words());
     assert_eq!(
-        apps.choice("image/png", "org.example.a/main").unwrap_err(),
+        choice("image/png", "org.example.a/main").unwrap_err(),
         "org.example.a does not say that it opens PNG picture"
     );
-    assert!(apps.choice("text/plain", "org.example.b/main").is_err());
-    assert!(apps.choice("text/none", "org.example.a/main").is_err());
+    assert!(choice("text/plain", "org.example.b/main").is_err());
+    assert!(choice("text/none", "org.example.a/main").is_err());
 }
 
 #[test]
@@ -333,7 +336,7 @@ fn a_wish_is_for_what_the_app_does_not_open_yet() {
     let none = Choices::default();
     let wishes = |id: &str, mine: &Choices| -> Vec<String> {
         let wishes = apps.wishes((id, &key(1)), mine, &none);
-        wishes.into_iter().map(|(kind, ..)| kind).collect()
+        wishes.into_iter().map(|wish| wish.kind).collect()
     };
     assert_eq!(wishes("org.example.a", &none), [""; 0]);
     assert_eq!(wishes("org.example.b", &none), ["image/png"]);
@@ -344,6 +347,36 @@ fn a_wish_is_for_what_the_app_does_not_open_yet() {
     assert_eq!(wishes("org.example.b", &b), [""; 0]);
     assert_eq!(wishes("org.example.a", &b), ["image/png"]);
     assert!(apps.wishes(("org.example.b", &key(2)), &none, &none).is_empty());
+}
+
+#[test]
+fn a_wish_names_links_first_then_what_the_person_chose_another_app_for() {
+    let web = r#"{"launchers": [{"id": "main", "program": "app"}],
+        "opens": [{"types": ["image/gif", "image/png", "text/html"], "role": "view"},
+            {"schemes": ["https", "mailto"]}]}"#;
+    let bundles =
+        [bundle("org.example.a", r#""image/png""#), bundle_of("org.example.b", key(1), web)];
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let mine = chosen(&bundles, "org.example.a/main", &["image/png"]);
+    let rival = [bundle_of("org.example.c", key(1), web), bundles[0].clone(), bundles[1].clone()];
+    let among = Apps::new(file_types::system(), &system, &rival);
+    let wishes = among.wishes(("org.example.b", &key(1)), &mine, &Choices::default());
+    let said = |wish: &ToOpen<'_>| (wish.kind.clone(), wish.in_place_of.clone());
+    let a = Some("org.example.a".to_owned());
+    assert_eq!(
+        wishes.iter().map(said).collect::<Vec<_>>(),
+        [
+            ("https".into(), None),
+            ("mailto".into(), None),
+            ("image/png".into(), a.clone()),
+            ("image/gif".into(), None),
+            ("text/html".into(), None),
+        ]
+    );
+    let choice = |launcher| apps.choice(("image/png", launcher), &mine, &Choices::default());
+    assert_eq!(choice("org.example.b/main").unwrap().in_place_of, a);
+    assert_eq!(choice("org.example.a/main").unwrap().in_place_of, None);
 }
 
 #[test]

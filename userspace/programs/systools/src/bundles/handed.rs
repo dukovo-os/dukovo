@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The way of an app on the desktop to the files it is handed (ADR 1225).
-//! Its view has two things for them: the socket that docd(8), the person's
-//! file service, has for confined apps, and `/documents`, a filesystem of
-//! this run's own that docd serves.
+//! The way of an app to the files it is handed (ADR 1225), if it shows
+//! windows or names what it opens. Its view has two things for them: the
+//! socket that docd(8), the person's file service, has for confined apps,
+//! and `/documents`, a filesystem of this run's own that docd serves.
 //!
 //! The runner makes the filesystem, since it builds the view, and hands
 //! docd its connection to the kernel once it knows the app's first process:
@@ -166,12 +166,14 @@ impl Handed {
     /// # Errors
     ///
     /// Why the app gets no files.
+    #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub fn begin(&mut self, process: u64) -> Result<(), String> {
         self.docd.serve(&self.served, process, self.before).map_err(|why| why.to_string())
     }
 
     /// Follows docd from now on for as long as what this returns is there,
     /// for the app whose first process is `process`.
+    #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub fn follow(self, process: u64) -> Following {
         let following = UnixStream::pair().and_then(|(ours, run)| {
             let thread = std::thread::Builder::new().name("documents".into());

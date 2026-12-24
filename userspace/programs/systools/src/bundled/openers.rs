@@ -20,7 +20,7 @@
 //!
 //! [`bundles::openers`]: crate::bundles::openers
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -36,9 +36,9 @@ use super::{
     NAME_SHOWN, Shared, account, ask_person, asked_at, asked_of_process, installed_manifest, now,
     write_whole,
 };
-use crate::bundles::openers::{App, Apps, Choices, Declared};
+use crate::bundles::openers::{App, Apps, Choices, Declared, ToOpen};
 use crate::bundles::protocol::RunOf;
-use crate::bundles::registry::{Installed, Place};
+use crate::bundles::registry::{Installed, Place, Registry};
 use crate::bundles::sheet;
 use crate::util::{self, Fail};
 
@@ -55,15 +55,19 @@ const PERSONS: [&str; 2] = ["/system/commands/atlas", "/system/commands/settings
 /// authd(8), which starts what a person starts on their desktop.
 const STARTER: &str = "/system/commands/authd";
 
-/// The most kinds a question names, and says of the others how many.
-const KINDS_SHOWN: usize = 3;
+/// The most kinds, and the most apps, that a question names. It says how
+/// many others there are.
+const NAMES_SHOWN: usize = 3;
 
 /// What bundled keeps of who opens what.
-#[derive(Default)]
 pub(super) struct Kept {
+    /// [`FOLDER`], and [`EVERYONES`].
+    at: (String, String),
     people: Mutex<BTreeMap<u32, Choices>>,
     /// The text of [`EVERYONES`] as it was read last, and what it says.
     everyones: Mutex<Everyones>,
+    /// Held while [`EVERYONES`] is read, changed and written.
+    changing: Mutex<()>,
     /// What each bundle declares, with the version it was read of: a
     /// manifest is sealed with its bundle.
     declared: Mutex<HashMap<(Place, String), OfVersion>>,
@@ -75,6 +79,18 @@ type OfVersion = (Installed, Arc<Declared>);
 struct Everyones {
     text: String,
     says: Result<Choices, String>,
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept {
+            at: (FOLDER.to_owned(), EVERYONES.to_owned()),
+            people: Mutex::default(),
+            everyones: Mutex::default(),
+            changing: Mutex::default(),
+            declared: Mutex::default(),
+        }
+    }
 }
 
 impl Default for Everyones {
@@ -95,17 +111,23 @@ impl Kept {
     ///
     /// When the folder cannot be made or read.
     pub(super) fn read() -> Result<Kept, Fail> {
+        Kept::default().read_people()
+    }
+
+    fn read_people(self) -> Result<Kept, Fail> {
+        let folder = &self.at.0;
+        let failed = |e| util::failed(folder, e);
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(FOLDER)
-            .and_then(|()| fs::set_permissions(FOLDER, fs::Permissions::from_mode(0o700)))
-            .map_err(|e| util::failed(&FOLDER, e))?;
+            .create(folder)
+            .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o700)))
+            .map_err(failed)?;
         let mut people = BTreeMap::new();
-        for entry in fs::read_dir(FOLDER).map_err(|e| util::failed(&FOLDER, e))?.flatten() {
+        for entry in fs::read_dir(folder).map_err(failed)?.flatten() {
             let name = entry.file_name();
             let Some(uid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-            let path = format!("{FOLDER}/{uid}");
+            let path = format!("{folder}/{uid}");
             let read = fs::read_to_string(&path).map_err(|e| e.to_string());
             match read.and_then(|text| Choices::read(&text)) {
                 Ok(choices) => {
@@ -113,11 +135,11 @@ impl Kept {
                 }
                 Err(why) => {
                     eprintln!("bundled: {path}: {why}; set aside as {uid}.bad");
-                    let _ = fs::rename(&path, format!("{FOLDER}/{uid}.bad"));
+                    let _ = fs::rename(&path, format!("{path}.bad"));
                 }
             }
         }
-        Ok(Kept { people: Mutex::new(people), ..Kept::default() })
+        Ok(Kept { people: Mutex::new(people), ..self })
     }
 
     /// What the account `uid` chose.
@@ -133,13 +155,14 @@ impl Kept {
     ///
     /// When the file does not read.
     fn read_everyones(&self) -> Result<Choices, String> {
-        let text = match fs::read_to_string(EVERYONES) {
+        let path = &self.at.1;
+        let text = match fs::read_to_string(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            text => text.map_err(|e| format!("{EVERYONES}: {e}"))?,
+            text => text.map_err(|e| format!("{path}: {e}"))?,
         };
         let mut kept = locked(&self.everyones);
         if kept.text != text {
-            let says = Choices::read(&text).map_err(|why| format!("{EVERYONES}: {why}"));
+            let says = Choices::read(&text).map_err(|why| format!("{path}: {why}"));
             if let Err(why) = &says {
                 eprintln!("bundled: {why}; nothing is chosen for everyone");
             }
@@ -156,32 +179,50 @@ impl Kept {
 
     /// Changes what is kept of the people that `whose` says, and of an
     /// administrator's choices for `everyone`, where `change` says that it
-    /// changed something.
+    /// changed something. A file of the administrator's that does not read
+    /// chooses nothing, and is left as it is.
     ///
     /// # Errors
     ///
-    /// When a file cannot be written: its choices stay as they were.
+    /// When a file cannot be written: its choices stay as they were, and the
+    /// others are changed.
     pub(super) fn change(
         &self,
         whose: impl Fn(u32) -> bool,
         everyone: bool,
         change: impl Fn(&mut Choices) -> bool,
     ) -> Result<(), String> {
-        if everyone {
-            let mut choices = self.read_everyones()?;
-            if change(&mut choices) {
-                save_everyones(&choices)?;
-            }
+        let mut done = Ok(());
+        if everyone && self.read_everyones().is_ok() {
+            done = self.change_everyones(|choices| Ok(change(choices)));
         }
         let mut people = locked(&self.people);
         for (uid, kept) in people.iter_mut().filter(|(uid, _)| whose(**uid)) {
             let mut choices = kept.clone();
             if change(&mut choices) {
-                save(*uid, &choices)?;
-                *kept = choices;
+                match self.save(*uid, &choices) {
+                    Ok(()) => *kept = choices,
+                    failed => done = done.and(failed),
+                }
             }
         }
-        Ok(())
+        done
+    }
+
+    /// Changes what an administrator chose for everyone, where `change` says
+    /// that it changed something.
+    ///
+    /// # Errors
+    ///
+    /// When the file does not read or cannot be written, or as `change`
+    /// says.
+    fn change_everyones(
+        &self,
+        change: impl FnOnce(&mut Choices) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let _alone = locked(&self.changing);
+        let mut choices = self.read_everyones()?;
+        if change(&mut choices)? { save_at(&self.at.1, &choices, 0o644) } else { Ok(()) }
     }
 
     /// Changes what the account `uid` chose, as [`Kept::change`] does.
@@ -193,7 +234,7 @@ impl Kept {
         let mut people = locked(&self.people);
         let mut choices = people.get(&uid).cloned().unwrap_or_default();
         change(&mut choices)?;
-        save(uid, &choices)?;
+        self.save(uid, &choices)?;
         people.insert(uid, choices);
         Ok(())
     }
@@ -205,20 +246,17 @@ impl Kept {
     /// When its file cannot be removed.
     pub(super) fn forget_person(&self, uid: u32) -> Result<(), String> {
         locked(&self.people).remove(&uid);
-        save(uid, &Choices::default())
+        self.save(uid, &Choices::default())
+    }
+
+    /// Writes what the account `uid` chose, whole or not at all.
+    fn save(&self, uid: u32, choices: &Choices) -> Result<(), String> {
+        save_at(&format!("{}/{uid}", self.at.0), choices, 0o600)
     }
 }
 
-/// Writes what the account `uid` chose, whole or not at all. A person who
-/// chose nothing has no file.
-fn save(uid: u32, choices: &Choices) -> Result<(), String> {
-    save_at(&format!("{FOLDER}/{uid}"), choices, 0o600)
-}
-
-fn save_everyones(choices: &Choices) -> Result<(), String> {
-    save_at(EVERYONES, choices, 0o644)
-}
-
+/// Writes `choices` at `path`, where there is no file when nothing was
+/// chosen.
 fn save_at(path: &str, choices: &Choices, mode: u32) -> Result<(), String> {
     if !choices.is_empty() {
         return write_whole(path, &choices.text(), mode);
@@ -246,22 +284,37 @@ fn system() -> &'static [App] {
     })
 }
 
+/// The bundles in `places` that may run, and since when each is there. One in
+/// an earlier place hides those of its ID in later ones, as for `run`, also
+/// when it was stopped itself.
+fn first_of_each(
+    registry: &Registry,
+    places: impl Iterator<Item = Place>,
+) -> Vec<(u64, Installed)> {
+    let mut each: BTreeMap<&str, (u64, &Installed)> = BTreeMap::new();
+    for place in places {
+        for i in registry.installed.iter().filter(|i| i.place == place) {
+            let since = registry.first_installed(i);
+            each.entry(&i.id)
+                // The same app was there for them before they had their own.
+                .and_modify(|(first, own)| {
+                    if own.key == i.key {
+                        *first = since.min(*first);
+                    }
+                })
+                .or_insert((since, i));
+        }
+    }
+    let runs = |(_, i): &(u64, &Installed)| registry.stopped(i.place, &i.id).is_none();
+    each.into_values().filter(runs).map(|(since, i)| (since, i.clone())).collect()
+}
+
 /// What the bundles that the account `uid` can run declare, or with none
 /// those of everyone's alone, the first installed first.
 fn bundles(shared: &Shared, uid: Option<u32>) -> Vec<Arc<Declared>> {
     let places = uid.map(Place::User).into_iter().chain([Place::Everyone]);
     let registry = shared.lock();
-    let mut installed: Vec<(u64, Installed)> = Vec::new();
-    for place in places {
-        for i in registry.installed.iter().filter(|i| i.place == place) {
-            // Their own of an ID before everyone's, as `run` chooses.
-            if !installed.iter().any(|(_, own)| own.id == i.id)
-                && registry.stopped(place, &i.id).is_none()
-            {
-                installed.push((registry.first_installed(i), i.clone()));
-            }
-        }
-    }
+    let mut installed = first_of_each(&registry, places);
     installed.sort_by(|(first, a), (then, b)| (first, &a.id).cmp(&(then, &b.id)));
     let mut kept = locked(&shared.openers.declared);
     kept.retain(|(place, id), _| registry.installed(*place, id).is_some());
@@ -361,20 +414,25 @@ pub(super) fn choose(
         // The app that brought the kind may be gone.
         let (kind, words) = apps.named(kind).unwrap_or_else(|_| (kind.to_owned(), kind.to_owned()));
         let taken = |choices: &mut Choices| choices.take_back(&kind).is_some();
-        shared.openers.change(|uid| !everyone && uid == asker, everyone, taken)?;
+        if everyone {
+            shared.openers.change_everyones(|choices| Ok(taken(choices)))?;
+        } else {
+            shared.openers.change(|uid| uid == asker, false, taken)?;
+        }
         audit!("nothing is chosen for {whom} to open {kind}");
         return Ok(format!("no app is chosen for {words}"));
     };
-    let (kind, words, app) = apps.choice(kind, launcher)?;
+    let (mine, everyones) = (shared.openers.mine(asker), shared.openers.everyones());
+    let to_open = apps.choice((kind, launcher), &mine, &everyones)?;
     if !everyone && asker != 0 && !is_trusted(stream, asker) {
         let at = asked_at(stream, asker);
-        yes(at.as_ref(), asker, &question(app, std::slice::from_ref(&words)))?;
+        let text = question(to_open.app, std::slice::from_ref(&to_open));
+        yes(at.as_ref(), asker, &text)?;
     }
+    let ToOpen { kind, words, app, .. } = to_open;
     let choose = |choices: &mut Choices| choices.choose(&kind, app, now());
     if everyone {
-        let mut choices = shared.openers.read_everyones()?;
-        choose(&mut choices)?;
-        save_everyones(&choices)?;
+        shared.openers.change_everyones(|choices| choose(choices).map(|()| true))?;
     } else {
         shared.openers.change_mine(asker, choose)?;
     }
@@ -382,21 +440,57 @@ pub(super) fn choose(
     Ok(format!("{} opens {words}", app.name))
 }
 
-/// What the person is asked: whether `app` is to open what `words` say.
-fn question(app: &App, words: &[String]) -> String {
+/// What the person is asked: whether `app` is to open what `all` say. The
+/// kinds come first, as a console cuts what does not fit on its line.
+fn question(app: &App, all: &[ToOpen<'_>]) -> String {
     let name = sheet::shown(&app.name, NAME_SHOWN);
     let named = match app.launcher.split_once('/') {
         Some((id, _)) => format!("{name} ({id})"),
         None => name,
     };
-    let shown: Vec<String> =
-        words.iter().take(KINDS_SHOWN).map(|words| sheet::shown(words, NAME_SHOWN)).collect();
-    let more = match words.len().saturating_sub(KINDS_SHOWN) {
-        0 => String::new(),
-        1 => " and 1 more kind".into(),
-        more => format!(" and {more} more kinds"),
+    let kinds: Vec<&str> = all.iter().map(|to_open| to_open.words.as_str()).collect();
+    let before: BTreeSet<&str> =
+        all.iter().filter_map(|to_open| to_open.in_place_of.as_deref()).collect();
+    let before: Vec<&str> = before.into_iter().collect();
+    let in_place_of = if before.is_empty() {
+        String::new()
+    } else {
+        format!(", in place of {}", some_of(&before, "app"))
     };
-    format!("Always open with {named}: {}{more}", shown.join(", "))
+    format!("{}: always open with {named}{in_place_of}", some_of(&kinds, "kind"))
+}
+
+/// The first few of `names`, and how many more there are of what `one` is
+/// called: "A, B, C and 2 more kinds".
+fn some_of(names: &[&str], one: &str) -> String {
+    let shown: Vec<String> =
+        names.iter().take(NAMES_SHOWN).map(|name| sheet::shown(name, NAME_SHOWN)).collect();
+    let more = match names.len().saturating_sub(NAMES_SHOWN) {
+        0 => String::new(),
+        1 => format!(" and 1 more {one}"),
+        more => format!(" and {more} more {one}s"),
+    };
+    shown.join(", ") + &more
+}
+
+/// Why the person did not say yes.
+#[derive(Debug, PartialEq, Eq)]
+enum Not {
+    /// There is nowhere to ask them.
+    Asked,
+    /// They said no or nothing, or what they said was lost.
+    Chosen(String),
+}
+
+impl From<Not> for String {
+    fn from(not: Not) -> String {
+        match not {
+            Not::Asked => "it is asked on a console or the secure screen, where no program can \
+                           answer for you, and this was run from neither"
+                .into(),
+            Not::Chosen(why) => why,
+        }
+    }
 }
 
 /// Asks `uid`, at `at`, the question `text`.
@@ -404,16 +498,15 @@ fn question(app: &App, words: &[String]) -> String {
 /// # Errors
 ///
 /// When they did not say yes, or cannot be asked.
-fn yes(at: Option<&(String, u64)>, uid: u32, text: &str) -> Result<(), String> {
-    let elsewhere = "it is asked on a console or the secure screen, where no program can answer \
-                     for you, and this was run from neither";
-    let at = at.ok_or(elsewhere)?;
-    let word = ask_person(at, &account(uid)?.name, Question::Opener, text)?;
+fn yes(at: Option<&(String, u64)>, uid: u32, text: &str) -> Result<(), Not> {
+    let at = at.ok_or(Not::Asked)?;
+    let name = account(uid).map_err(Not::Chosen)?.name;
+    let word = ask_person(at, &name, Question::Opener, text).map_err(Not::Chosen)?;
     match Choice::from_word(&word) {
         Some(Choice::Always) => Ok(()),
-        Some(_) => Err("not chosen: you said no".into()),
-        None if word == CANCELLED => Err("not chosen: you closed the question".into()),
-        None => Err(elsewhere.into()),
+        Some(_) => Err(Not::Chosen("not chosen: you said no".into())),
+        None if word == CANCELLED => Err(Not::Chosen("not chosen: you closed the question".into())),
+        None => Err(Not::Asked),
     }
 }
 
@@ -423,8 +516,10 @@ pub(super) struct Wish {
     id: String,
     /// The terminal and the login they are asked at.
     at: (String, u64),
-    /// Each kind's name and words, and the app of the bundle's that opens it.
-    kinds: Vec<(String, String, App)>,
+    /// What they are asked.
+    text: String,
+    /// Each kind's name, and the app of the bundle's that opens it.
+    kinds: Vec<(String, App)>,
 }
 
 /// `wish`: the app that `run` is, whose first process is `process`, would
@@ -447,9 +542,8 @@ pub(super) fn wish(
     let apps = Apps::new(file_types::system(), system(), &bundles);
     let (mine, everyones) = (shared.openers.mine(uid), shared.openers.everyones());
     let wishes = apps.wishes((id, &run.key), &mine, &everyones);
-    if wishes.is_empty() {
-        return Ok(None);
-    }
+    let Some(first) = wishes.first() else { return Ok(None) };
+    let text = question(first.app, &wishes);
     let at = asked_of_process(process, uid)
         .ok_or_else(|| format!("{id} runs where nobody can be asked"))?;
     // Noted before the question, so that two runs of it do not ask twice.
@@ -459,29 +553,37 @@ pub(super) fn wish(
         }
         choices.note_asked(id, run.key, now())
     })?;
-    let kinds = wishes.into_iter().map(|(kind, words, app)| (kind, words, app.clone())).collect();
-    Ok(Some(Wish { uid, id: id.clone(), at, kinds }))
+    let kinds = wishes.into_iter().map(|wish| (wish.kind, wish.app.clone())).collect();
+    Ok(Some(Wish { uid, id: id.clone(), at, text, kinds }))
 }
 
 impl Wish {
     /// Asks the person, waits for what they say, and keeps a yes. An app
     /// that was removed meanwhile has nothing: a choice counts for an app
-    /// that is there.
+    /// that is there. One that could not be asked about may ask again.
     pub(super) fn ask(self, shared: &Shared) {
-        let Wish { uid, id, at, kinds } = self;
-        let Some((_, _, app)) = kinds.first() else { return };
-        let words: Vec<String> = kinds.iter().map(|(_, words, _)| words.clone()).collect();
+        let Wish { uid, id, at, text, kinds } = self;
         let whom = super::whom(Place::User(uid));
-        let kept = yes(Some(&at), uid, &question(app, &words)).and_then(|()| {
-            shared.openers.change_mine(uid, |choices| {
-                kinds.iter().try_for_each(|(kind, _, app)| choices.choose(kind, app, now()))
-            })
+        let kept = yes(Some(&at), uid, &text).and_then(|()| {
+            let choose = |choices: &mut Choices| {
+                kinds.iter().try_for_each(|(kind, app)| choices.choose(kind, app, now()))
+            };
+            shared.openers.change_mine(uid, choose).map_err(Not::Chosen)
         });
-        match kept {
-            Ok(()) => {
-                audit!("{id} is chosen for {whom} to open {} kinds, as it asked", kinds.len());
+        let Err(not) = kept else {
+            audit!("{id} is chosen for {whom} to open {} kinds, as it asked", kinds.len());
+            return;
+        };
+        let was_asked = not != Not::Asked;
+        audit!("{id} asked to open {} kinds for {whom}: {}", kinds.len(), String::from(not));
+        if !was_asked {
+            let again = |choices: &mut Choices| {
+                choices.take_back_asked(&id);
+                Ok(())
+            };
+            if let Err(why) = shared.openers.change_mine(uid, again) {
+                eprintln!("bundled: {id} cannot ask again: {why}");
             }
-            Err(why) => audit!("{id} asked to open {} kinds for {whom}: {why}", kinds.len()),
         }
     }
 }
@@ -491,6 +593,9 @@ mod tests {
     use sysapi::lineage::Process;
 
     use super::*;
+    use crate::bundles::catalogs::Kind;
+    use crate::bundles::minisign::SecretKey;
+    use crate::bundles::registry::{Source, Withdrawn};
 
     fn id(file: u64) -> Option<FileId> {
         Some(FileId { mount: 2, file })
@@ -547,24 +652,166 @@ mod tests {
         assert!(!is_the_persons(&lineage, 1000, &[id(ATLAS)], None));
     }
 
+    /// What is kept in a folder of its own, which goes with this.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let folder = format!("bundled-openers-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            Scratch(folder)
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_str().unwrap().to_owned()
+        }
+
+        fn read(&self) -> Kept {
+            let at = (self.path("people"), self.path("everyone"));
+            Kept { at, ..Kept::default() }.read_people().unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn nano() -> App {
+        App::new(("nano".into(), "nano".into(), true), None, [], file_types::system())
+    }
+
+    #[test]
+    fn what_was_chosen_is_there_after_bundled_starts_again() {
+        let scratch = Scratch::new("again");
+        let kept = scratch.read();
+        kept.change_mine(1000, |choices| choices.choose("text/plain", &nano(), 5)).unwrap();
+        kept.change_mine(1001, |choices| choices.choose("text/html", &nano(), 6)).unwrap();
+        kept.change_everyones(|choices| choices.choose("text/css", &nano(), 7).map(|()| true))
+            .unwrap();
+        let mode = |path: String| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(scratch.path("people/1000")), 0o600);
+        assert_eq!(mode(scratch.path("everyone")), 0o644);
+
+        let again = scratch.read();
+        assert_eq!(again.mine(1000), kept.mine(1000));
+        assert_eq!(again.mine(1000).text(), "text/plain\tnano\t-\t5\n");
+        assert_eq!(again.everyones().text(), "text/css\tnano\t-\t7\n");
+        // One person's go, and the others' stay.
+        again.forget_person(1000).unwrap();
+        assert!(again.mine(1000).is_empty() && !again.mine(1001).is_empty());
+        assert!(!Path::new(&scratch.path("people/1000")).exists());
+        // Nothing of a change that failed is kept.
+        let refused = again.change_mine(1001, |choices| {
+            choices.take_back("text/html");
+            Err("no".into())
+        });
+        assert!(refused.is_err());
+        assert!(!again.mine(1001).is_empty());
+    }
+
+    #[test]
+    fn a_persons_file_that_does_not_read_is_set_aside() {
+        let scratch = Scratch::new("aside");
+        drop(scratch.read());
+        fs::write(scratch.path("people/1000"), "nonsense\n").unwrap();
+        fs::write(scratch.path("people/1001"), "text/plain\tnano\t-\t5\n").unwrap();
+        let kept = scratch.read();
+        assert!(kept.mine(1000).is_empty() && !kept.mine(1001).is_empty());
+        assert_eq!(fs::read_to_string(scratch.path("people/1000.bad")).unwrap(), "nonsense\n");
+    }
+
+    #[test]
+    fn an_administrators_file_that_does_not_read_holds_nothing_else_up() {
+        let scratch = Scratch::new("everyone");
+        let kept = scratch.read();
+        kept.change_mine(1000, |choices| choices.choose("text/plain", &nano(), 5)).unwrap();
+        let by_hand = "text/plain\tnano\t-\t5\n\n";
+        fs::write(scratch.path("everyone"), by_hand).unwrap();
+        assert!(kept.everyones().is_empty());
+        let take_back = |choices: &mut Choices| choices.take_back("text/plain").is_some();
+        kept.change(|_| true, true, take_back).unwrap();
+        assert!(kept.mine(1000).is_empty());
+        // Nobody writes over it but whoever mends it, who hears what is wrong.
+        let why = kept.change_everyones(|choices| Ok(take_back(choices))).unwrap_err();
+        assert!(why.contains("line 2"), "{why}");
+        assert_eq!(fs::read_to_string(scratch.path("everyone")).unwrap(), by_hand);
+        fs::write(scratch.path("everyone"), by_hand.trim_end()).unwrap();
+        kept.change(|_| true, true, take_back).unwrap();
+        assert!(!Path::new(&scratch.path("everyone")).exists());
+    }
+
+    #[test]
+    fn a_persons_own_copy_hides_everyones_and_is_as_old_as_the_same_publishers() {
+        let key = |n: u8| SecretKey::generate(&[n; 40]).unwrap().public();
+        let bundle = |place, id: &str, n: u8, when| Installed {
+            place,
+            id: id.into(),
+            version: "1.0.0".into(),
+            key: key(n),
+            list: "ab".repeat(32),
+            when,
+        };
+        let me = Place::User(1000);
+        let mut registry = Registry::default();
+        for one in [
+            bundle(Place::Everyone, "org.example.a", 1, 10),
+            bundle(Place::Everyone, "org.example.b", 1, 20),
+            bundle(Place::Everyone, "org.example.c", 1, 30),
+            bundle(me, "org.example.a", 1, 40),
+            bundle(me, "org.example.b", 2, 50),
+            bundle(me, "org.example.c", 1, 60),
+        ] {
+            registry.record(one, None);
+        }
+        assert!(registry.withdraw(Withdrawn {
+            source: Source::Feed(me),
+            id: "org.example.c".into(),
+            version: "1.0.0".into(),
+            sha256: "cd".repeat(32),
+            kind: Kind::Malicious,
+            since: 70,
+            reason: "it steals".into(),
+        }));
+        let of = |places: &[Place]| -> Vec<(u64, Place, String)> {
+            let each = first_of_each(&registry, places.iter().copied());
+            each.into_iter().map(|(since, i)| (since, i.place, i.id)).collect()
+        };
+        assert_eq!(
+            of(&[me, Place::Everyone]),
+            [(10, me, "org.example.a".into()), (50, me, "org.example.b".into())]
+        );
+        assert_eq!(of(&[Place::Everyone]).len(), 3);
+    }
+
     #[test]
     fn a_question_names_the_app_and_a_few_kinds() {
         let app = |launcher: &str, name: &str| {
             App::new((launcher.into(), name.into(), false), None, [], file_types::system())
         };
-        let words = |n: usize| (1..=n).map(|n| format!("Kind {n}")).collect::<Vec<_>>();
-        let notes = app("org.example.notes/main", "Notes\u{1b}");
+        let (notes, nano) = (app("org.example.notes/main", "Notes\u{1b}"), nano());
+        let asked = |app: &App, before: &[Option<&str>]| {
+            let to_open = |(n, before): (usize, &Option<&str>)| ToOpen {
+                kind: String::new(),
+                words: format!("Kind {}", n + 1),
+                app,
+                in_place_of: before.map(str::to_owned),
+            };
+            question(app, &before.iter().enumerate().map(to_open).collect::<Vec<_>>())
+        };
+        assert_eq!(asked(&notes, &[None]), "Kind 1: always open with Notes  (org.example.notes)");
         assert_eq!(
-            question(&notes, &words(1)),
-            "Always open with Notes  (org.example.notes): Kind 1"
+            asked(&notes, &[None; 4]),
+            "Kind 1, Kind 2, Kind 3 and 1 more kind: always open with Notes  (org.example.notes)"
         );
+        // Who loses a kind is named, also for one that is not.
+        let before = [Some("Mosaic"), None, Some("Mosaic"), None, Some("Paper")];
         assert_eq!(
-            question(&notes, &words(4)),
-            "Always open with Notes  (org.example.notes): Kind 1, Kind 2, Kind 3 and 1 more kind"
-        );
-        assert_eq!(
-            question(&app("nano", "nano"), &words(9)),
-            "Always open with nano: Kind 1, Kind 2, Kind 3 and 6 more kinds"
+            asked(&nano, &before),
+            "Kind 1, Kind 2, Kind 3 and 2 more kinds: always open with nano, in place of Mosaic, \
+             Paper"
         );
     }
 }
