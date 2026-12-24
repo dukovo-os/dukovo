@@ -15,6 +15,8 @@ dkv = { path = "../../dkv" }
 # The app's Fluent files, whose messages translate the manifest's texts.
 fluent-syntax = "0.12.0"
 manifest = { path = "../../manifest", features = ["bundle"] }
+# Finds the place of a test in the app's code (MIT OR Apache-2.0).
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = { version = "0.10.9", default-features = false }

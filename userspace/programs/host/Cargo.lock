@@ -417,6 +417,7 @@ dependencies = [
  "dkv",
  "fluent-syntax 0.12.0",
  "manifest",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha2 0.10.9",

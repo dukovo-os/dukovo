@@ -90,6 +90,8 @@ app's name, version and SDK.
 	One of which only words and pictures changed reads them and runs on.
 	Code that does not build says what is wrong and leaves the app as it
 	is. Ctrl+C ends it, with what the app was refused in all its starts.
+	*Make a Test of This* in the app's inspector writes a test that begins
+	at the chosen step, with its recording in _tests/recordings/_.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.

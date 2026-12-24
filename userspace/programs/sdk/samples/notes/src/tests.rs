@@ -1,3 +1,4 @@
+use dukui::Recording;
 use dukui::access::Role;
 use dukui::testing::TestApp;
 
@@ -53,4 +54,21 @@ fn a_file_too_large_to_be_a_note_is_left_and_said() {
     app.click(Role::Button, "New note");
     app.settle();
     assert_eq!(file(&app, "2.txt").map(|text| text.len()), Some(large.len()), "it stays");
+}
+
+#[test]
+fn the_app_goes_on_from_a_recording_of_it() {
+    let mut app = started(&[("1.txt", "Old")]);
+    app.click(Role::Button, "New note");
+    app.type_text("Trip");
+    app.settle();
+    let file = app.data_folder().join("notes.recording");
+    app.recording().save(&file).unwrap();
+    let recording = Recording::read(&file).unwrap();
+    drop(app);
+    let mut next = TestApp::new(notes());
+    let played = next.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    next.expect(Role::ListItem, "Old");
+    next.expect(Role::ListItem, "Trip");
 }

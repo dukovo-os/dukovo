@@ -12,7 +12,8 @@
 //! ([`toolchain`]), the build itself ([`cargo`]), and what the bundle is
 //! made of: `bundle.toml` ([`bundle`]), the project and its manifest
 //! ([`project`]), what the program says of itself ([`facts`]) and the folder
-//! that is packed ([`stage`]).
+//! that is packed ([`stage`]). A test of what an app was seen to do is
+//! written into its project here too ([`recorded`]).
 //!
 //! All of it runs on Linux, macOS, Windows and Dukovo, and gives the same
 //! bytes on each.
@@ -27,6 +28,7 @@ pub mod kit;
 pub mod lock;
 pub mod patches;
 pub mod project;
+pub mod recorded;
 pub mod stage;
 pub mod toolchain;
 
