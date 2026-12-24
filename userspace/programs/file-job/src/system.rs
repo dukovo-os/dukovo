@@ -67,7 +67,13 @@ impl Files for System {
     }
 
     fn drive(&self, path: &str) -> Drive {
-        drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block)
+        let mut drive = drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block);
+        if drive.removable {
+            drive.number = std::fs::read_to_string(file_work::drives::PATH)
+                .ok()
+                .and_then(|list| number_at(&list, &drive.top));
+        }
+        drive
     }
 
     fn disks(&self, folders: &[String]) -> BTreeSet<String> {
@@ -380,7 +386,15 @@ fn drive_of(mounts: &[Mount], path: &str, block: &dyn Fn(&str, &str) -> Option<S
         spins: says("queue/rotational", "1"),
         names: if matches!(kind, "fat" | "exfat" | "ntfs") { Names::Windows } else { Names::Any },
         file_max: (kind == "fat").then_some(FAT_FILE_MAX),
+        number: None,
     }
+}
+
+/// The own number of the drive that is attached at `top`, by the text of
+/// volumed's `list`.
+fn number_at(list: &str, top: &str) -> Option<String> {
+    let list = file_work::drives::List::read(list).ok()?;
+    list.drives.into_iter().find(|drive| drive.place.as_deref() == Some(top))?.number
 }
 
 #[cfg(test)]

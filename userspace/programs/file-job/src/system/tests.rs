@@ -52,6 +52,34 @@ fn a_drive_is_known_by_the_disk_that_its_partition_is_on() {
     assert_eq!(drive("/volumes/STICKER").top, "/");
 }
 
+#[test]
+fn a_drive_that_was_pulled_out_is_known_again_by_its_number() {
+    let mounts = [mount("/", "nvme0n1p2", "btrfs"), mount("/volumes/STICK", "sdb1", "fat")];
+    let stick = Drive {
+        number: Some("0A1B-2C3D".into()),
+        ..drive_of(&mounts, "/volumes/STICK/photos", &says)
+    };
+    assert!(stick.is_there(&stick) && stick.is_same(&stick));
+    // Still attached, but its disk is gone.
+    let stale = drive_of(&mounts, &stick.top, &|_, _| None);
+    assert!(stale.top == stick.top && !stick.is_there(&stale) && !stick.is_same(&stale));
+    let other = Drive { number: Some("4E5F-6071".into()), ..stick.clone() };
+    assert!(stick.is_there(&other) && !stick.is_same(&other));
+    let unknown = Drive { number: None, ..stick.clone() };
+    assert!(!unknown.is_same(&unknown));
+}
+
+#[test]
+fn volumeds_list_says_the_number_of_a_drive() {
+    let list = r#"{"drives":[
+        {"device":"nvme0n1p2","place":"/","kind":"system","state":"open","size":1,
+         "number":"1","whose":"files"},
+        {"name":"STICK","device":"sdb1","place":"/volumes/STICK","kind":"usb","state":"open",
+         "size":1,"number":"0A1B-2C3D","whose":{"person":1000}}]}"#;
+    assert_eq!(number_at(list, "/volumes/STICK").as_deref(), Some("0A1B-2C3D"));
+    assert_eq!((number_at(list, "/volumes/OTHER"), number_at("", "/")), (None, None));
+}
+
 /// A folder that goes with the test.
 struct Folder(PathBuf);
 

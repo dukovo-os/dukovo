@@ -8,6 +8,7 @@ use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
 
 use super::*;
+use crate::bins;
 use crate::files::Files;
 
 #[test]
@@ -128,6 +129,26 @@ fn files_go_from_the_trash_with_what_said_where_they_were() {
     assert_eq!((elsewhere.ended.done, inside("files") > 0), (0, true));
     run(&model, &plan(Act::Empty), &[], Choice::LeaveOut);
     assert_eq!((inside("files"), inside("info")), (0, 1));
+}
+
+/// The homes are attached apart from the top of the system's drive.
+#[test]
+fn the_trash_of_the_systems_drive_is_emptied_alone() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/a", file("one"));
+    computer.put("/volumes/STICK/b", file("two"));
+    let model = Model::new(computer);
+    let items = ["/users/dana/a", "/volumes/STICK/b"].map(Item::new);
+    run(&model, &plan(Act::Trash), &items, Choice::LeaveOut);
+    let drives = || {
+        let mut drives = Vec::new();
+        let bins = bins::all(&model, &dana());
+        bins::trashed(&model, &bins, |trashed, _| drives.push(trashed.drive));
+        drives
+    };
+    assert_eq!(drives(), ["/", STICK]);
+    run(&model, &plan(Act::Empty), &[Item::new("/")], Choice::LeaveOut);
+    assert_eq!(drives(), [STICK]);
 }
 
 #[test]
@@ -430,6 +451,74 @@ fn a_full_drive_holds_the_job_until_there_is_room() {
         assert_eq!((list(&model, STICK), came.left.len()), (copied.clone(), 0), "at {at}");
         assert_eq!(came.ended.done, whole.ended.done, "at {at}");
         held += usize::from(came.held() == [Why::Full]);
+    }
+    assert!(held > 5, "{held} of {calls}");
+}
+
+/// Says nothing while the job waits, as when nobody is there; `sees` does
+/// what goes on at the computer meanwhile, by how often the job has looked.
+struct Nobody<'a, F: FnMut(&mut Computer, usize)> {
+    model: &'a Model,
+    said: Vec<Report>,
+    looked: Vec<Duration>,
+    sees: F,
+}
+
+impl<F: FnMut(&mut Computer, usize)> Talk for Nobody<'_, F> {
+    fn say(&mut self, report: Report) {
+        self.said.push(report);
+    }
+
+    fn heard(&mut self) -> Option<Word> {
+        None
+    }
+
+    fn hear(&mut self, at_most: Option<Duration>) -> Option<Word> {
+        self.looked.push(at_most.expect("it waits for nobody"));
+        assert!(self.looked.len() < 100, "the job does not end");
+        (self.sees)(&mut self.model.now(), self.looked.len());
+        None
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.looked.iter().sum()
+    }
+}
+
+#[test]
+fn a_job_goes_on_by_itself_once_the_very_drive_is_back() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/in/a", file("one that takes some room"));
+    computer.put("/users/dana/in/b", file("another"));
+    let items = [Item::going("/users/dana/in", "/volumes/STICK/in")];
+    let model = Model::new(computer.clone());
+    run(&model, &plan(Act::Copy), &items, Choice::LeaveOut);
+    let calls = model.now().calls;
+    let copied = list(&model, STICK);
+    let mut held = 0;
+    for at in 1..=calls {
+        computer.trouble = Some((at, Trouble::Gone(2)));
+        let model = Model::new(computer.clone());
+        let number = computer.disks[2].number.clone();
+        // Another stick with its name is plugged in first.
+        let sees = |computer: &mut Computer, looked| match looked {
+            2 => {
+                computer.put_in();
+                computer.disks[2].number = "another".into();
+            }
+            5 => computer.disks[2].number.clone_from(&number),
+            _ => {}
+        };
+        let mut nobody = Nobody { model: &model, said: Vec::new(), looked: Vec::new(), sees };
+        Job::new(&model, &mut nobody, &plan(Act::Copy)).run(&items, Vec::new());
+        let looked = nobody.looked;
+        let came = Came::of(nobody.said);
+        assert!(came.left.is_empty(), "at {at}: {:?}", came.left);
+        if !came.held().is_empty() {
+            assert_eq!((came.held(), looked.len()), (vec![Why::DriveGone], 5), "at {at}");
+            assert_eq!(list(&model, STICK), copied, "at {at}");
+            held += 1;
+        }
     }
     assert!(held > 5, "{held} of {calls}");
 }

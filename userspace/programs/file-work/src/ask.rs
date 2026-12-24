@@ -98,7 +98,8 @@ pub enum Ask {
     Trash,
     /// Deletes what is in the Trash for good, answered as [`Ask::Do`] is.
     Empty {
-        /// Only of the drive attached here; of each without.
+        /// Only of the drive attached here, `/` for the system's; of each
+        /// without.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         drive: Option<String>,
     },
@@ -395,7 +396,7 @@ pub struct Trashed {
     pub folder: bool,
     /// Its size, of a file.
     pub size: u64,
-    /// Where the drive is attached that it is on.
+    /// Where the drive is attached that it is on, `/` for the system's.
     pub drive: String,
 }
 
