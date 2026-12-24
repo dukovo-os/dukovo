@@ -463,6 +463,22 @@ impl LayoutCx<'_> {
             None => first,
         }
     }
+
+    /// `words` in `style` on as many lines as `width` makes of them, each at
+    /// the start edge of the box that holds them all.
+    pub(crate) fn lines(
+        &self,
+        words: &str,
+        style: &dukui_text::TextStyle,
+        width: f64,
+    ) -> std::sync::Arc<dukui_text::Laid> {
+        let own = dukui_text::Options::default();
+        let options = text_options(self.env(), self.inherited.direction, &own);
+        let scale = self.scale();
+        let first = self.shaper().layout(words, style, &options, Some(width), scale);
+        let own = (first.size().width * scale).ceil() / scale;
+        self.shaper().layout(words, style, &options, Some(own), scale)
+    }
 }
 
 /// The standard looks a custom widget or a canvas draws with (section
