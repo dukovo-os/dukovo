@@ -229,6 +229,25 @@ fn encode(mark: &Mark<'_>, to: &mut [u8]) -> usize {
     size
 }
 
+/// How many of `bytes`, from the front, are whole marks, and how many marks
+/// those are. What is no mark is all of the rest, as nothing after it can be
+/// read.
+#[must_use]
+pub fn whole(bytes: &[u8]) -> (usize, u64) {
+    let (mut at, mut count) = (0, 0);
+    while let Some(size) = bytes[at..].first_chunk::<2>() {
+        let size = usize::from(u16::from_le_bytes(*size));
+        if size < HEAD {
+            return (bytes.len(), count);
+        }
+        if bytes.len() - at < size {
+            break;
+        }
+        (at, count) = (at + size, count + 1);
+    }
+    (at, count)
+}
+
 /// The mark that `bytes` start with, and how many bytes it has. None for
 /// what is no mark, or not a whole one.
 #[must_use]

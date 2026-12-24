@@ -69,6 +69,7 @@ pub(crate) mod snapshots;
 pub(crate) mod started;
 pub(crate) mod stops;
 pub(crate) mod tonight;
+pub(crate) mod tracing;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, IsTerminal, Read, Write};
@@ -123,8 +124,8 @@ const USAGE: &str =
        bundle remove ID [--for-everyone] [--keep-data | --purge]
        bundle forget ID [--for-everyone]
        bundle run [--command NAME | --launcher ID [--task ID]] ID [ARGUMENT...]
-       bundle develop FOLDER [--news] [--fresh] [--open FILE]... [--command NAME]
-                      [--release-id] [-- ARGUMENT...]
+       bundle develop FOLDER [--news] [--trace [--data]] [--fresh] [--open FILE]...
+                      [--command NAME] [--release-id] [-- ARGUMENT...]
        bundle develop --add-key [--from NAME]
        bundle develop --keys
        bundle develop --remove-key KEY
@@ -389,11 +390,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 /// `bundle run [--command NAME | --launcher ID [--task ID]] ID
 /// [ARGUMENT...]`: what follows the bundle's ID is the program's, options
 /// included. `bundle develop` says by `--news-to` which descriptor it handed
-/// down for the news of the app.
+/// down for the news of the app, and by `--trace` that its trace goes there
+/// too, by `--data` with the data of its reads and writes.
 fn run_main(args: &mut Args) -> Result<i32, Fail> {
     args.stop_at_operand();
     let mut chosen = run::ChoiceOptions::default();
     let mut news = None;
+    let mut trace = None;
     let id = loop {
         match args.next()? {
             Some(Arg::Long(l)) if chosen.takes(&l, args)? => {}
@@ -401,6 +404,12 @@ fn run_main(args: &mut Args) -> Result<i32, Fail> {
                 let number = args.text()?.parse().map_err(|_| usage(USAGE.into()))?;
                 let handed = sysapi::fd::handed_down(number);
                 news = Some(File::from(handed.map_err(|e| util::failed(&"the news", e))?));
+            }
+            Some(Arg::Long(l)) if l == "trace" => {
+                trace.get_or_insert(tracing::Wanted::default());
+            }
+            Some(Arg::Long(l)) if l == "data" => {
+                trace.get_or_insert(tracing::Wanted::default()).data = true;
             }
             Some(Arg::Long(l)) if l == "help" => {
                 println!("{USAGE}");
@@ -410,7 +419,11 @@ fn run_main(args: &mut Args) -> Result<i32, Fail> {
             _ => return Err(usage(USAGE.into())),
         }
     };
-    run::run(&id, chosen.choice()?, args.rest(), news.as_ref())
+    let hearing = news.as_ref().map(|to| started::Hearing { to, trace });
+    if hearing.is_none() && trace.is_some() {
+        return Err(usage(USAGE.into()));
+    }
+    run::run(&id, chosen.choice()?, args.rest(), hearing)
 }
 
 /// The manifest `what` names: a folder's manifest.json, or a file.

@@ -75,7 +75,7 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 
-*bundle develop* _folder_ [*--news*] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
+*bundle develop* _folder_ [*--news*] [*--trace* [*--data*]] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
 
 *bundle develop --add-key* [*--from* _name_]
 
@@ -606,6 +606,24 @@ _.dev_ app has; a command that runs with your access has yours.
 	reads the news any more, it ends the app first, which has five seconds
 	after *SIGTERM* and is then killed. *SIGUSR1* is the app's: the news
 	that it runs has in _process_ which process to send it to.
+
+*--trace*
+	Writes the news, and between its lines a trace of the app (ADR 1249):
+	every call that the app and the processes it starts make of the system,
+	with what each went to, how long it took, how much of that it waited
+	and where in the app's code it came from, and what an app made with
+	DukUI marks of itself. A piece of the trace is the byte 0x1e, its
+	length in 4 bytes, least first, and as many bytes; *dukovo trace*
+	reads it. What the app reads and writes is left out where the trace is
+	made. A trace that starts while the app runs would lack its beginning,
+	so what runs of the app ends first here too. Only an app that runs
+	from its folder, in the sandbox, is traced: an installed one never is,
+	and nobody's but your own. An app that is traced gets no advice about
+	its permissions in the same run.
+
+*--data*
+	With *--trace*: keeps the first bytes that each call reads and writes,
+	at most 256 of each. What is in your files is then in the trace.
 
 Of your environment an app in a sandbox has what an installed one has, and
 four settings of a developer's, which no sandbox of an installed app is

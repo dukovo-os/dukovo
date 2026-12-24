@@ -17,27 +17,31 @@ use radix_abi::{Status, network, syscalls};
 use super::*;
 
 /// The number of the app's process.
-const APP: u64 = 40;
+pub(in crate::bundles) const APP: u64 = 40;
 
 /// A method's call, as the kernel records it.
-pub(super) struct Call {
-    pub(super) event: TraceEvent,
+pub(in crate::bundles) struct Call {
+    pub(in crate::bundles) event: TraceEvent,
     /// Whether records before it were lost.
-    pub(super) lost: bool,
-    pub(super) process: u64,
-    pub(super) thread: u64,
-    pub(super) time_ns: u64,
-    pub(super) label: u32,
-    pub(super) status: u64,
+    pub(in crate::bundles) lost: bool,
+    pub(in crate::bundles) process: u64,
+    pub(in crate::bundles) thread: u64,
+    pub(in crate::bundles) time_ns: u64,
+    pub(in crate::bundles) label: u32,
+    pub(in crate::bundles) status: u64,
     /// The slot it is called on, then its words.
-    pub(super) slot: u32,
-    pub(super) words: Vec<u64>,
-    pub(super) data: Vec<u8>,
-    pub(super) caller: Vec<u8>,
+    pub(in crate::bundles) slot: u32,
+    pub(in crate::bundles) words: Vec<u64>,
+    pub(in crate::bundles) data: Vec<u8>,
+    pub(in crate::bundles) caller: Vec<u8>,
+    /// What came of it: its result words, its output and the record's value.
+    pub(in crate::bundles) results: Vec<u64>,
+    pub(in crate::bundles) output: Vec<u8>,
+    pub(in crate::bundles) value: u64,
 }
 
 impl Call {
-    pub(super) fn new(label: u32, slot: u32, words: &[u64], data: &[u8]) -> Call {
+    pub(in crate::bundles) fn new(label: u32, slot: u32, words: &[u64], data: &[u8]) -> Call {
         Call {
             event: TraceEvent::Call,
             lost: false,
@@ -50,18 +54,22 @@ impl Call {
             words: words.to_vec(),
             data: data.to_vec(),
             caller: Vec::new(),
+            results: Vec::new(),
+            output: Vec::new(),
+            value: 0,
         }
     }
 
-    pub(super) fn status(self, status: Status) -> Call {
+    pub(in crate::bundles) fn status(self, status: Status) -> Call {
         Call { status: status.0, ..self }
     }
 
     /// The record's bytes.
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    pub(in crate::bundles) fn bytes(&self) -> Vec<u8> {
         let data = &self.data[..self.data.len().min(2 * TRACE_DATA_MAX as usize)];
         let mut bytes = vec![0u8; TraceRecord::SIZE];
         bytes.extend_from_slice(data);
+        bytes.extend_from_slice(&self.output);
         bytes.resize(bytes.len().next_multiple_of(8), 0);
         bytes.extend_from_slice(&self.caller);
         bytes.resize(bytes.len().next_multiple_of(8), 0);
@@ -77,6 +85,11 @@ impl Call {
         put(TraceRecord::OFFSET_NUMBER, &(syscalls::CAP_CALL as u32).to_le_bytes());
         put(TraceRecord::OFFSET_LABEL, &self.label.to_le_bytes());
         put(TraceRecord::OFFSET_DATA_IN, &(data.len() as u32).to_le_bytes());
+        put(TraceRecord::OFFSET_DATA_OUT, &(self.output.len() as u32).to_le_bytes());
+        put(TraceRecord::OFFSET_VALUE, &self.value.to_le_bytes());
+        for (n, word) in self.results.iter().enumerate() {
+            put(TraceRecord::OFFSET_RESULTS + 8 * (n + 2), &word.to_le_bytes());
+        }
         put(TraceRecord::OFFSET_CALLER, &(self.caller.len() as u32).to_le_bytes());
         put(TraceRecord::OFFSET_STATUS, &self.status.to_le_bytes());
         let args = [u64::from(self.slot), u64::from(self.label)];
@@ -87,13 +100,13 @@ impl Call {
     }
 
     /// The record, read.
-    pub(super) fn record(&self) -> Record {
+    pub(in crate::bundles) fn record(&self) -> Record {
         rtrace::split_records(&mut self.bytes()).pop().unwrap()
     }
 }
 
 /// An address's bytes, as a program gives them.
-pub(super) fn at(ip: [u8; 4], port: u16) -> Vec<u8> {
+pub(in crate::bundles) fn at(ip: [u8; 4], port: u16) -> Vec<u8> {
     let mut bytes = vec![0u8; Address::SIZE];
     bytes[Address::OFFSET_FAMILY..][..4].copy_from_slice(&AddressFamily::Ipv4.raw().to_le_bytes());
     bytes[Address::OFFSET_PORT..][..2].copy_from_slice(&port.to_le_bytes());

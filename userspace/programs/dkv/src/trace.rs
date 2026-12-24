@@ -33,6 +33,8 @@
 mod read;
 mod write;
 
+use serde::{Deserialize, Serialize};
+
 pub use read::{Malformed, Reader};
 pub use write::Writer;
 
@@ -55,14 +57,42 @@ pub const TEXT_MOST: usize = 1024;
 /// call and the function of the app's own that it is about.
 pub const STACK_MOST: usize = 64;
 
+/// What a trace is of: the JSON of [`Part::About`]. A field that is not
+/// there is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct About {
+    /// The app's name, as people read it.
+    pub name: String,
+    /// Its ID, as it has it while it runs from its folder.
+    pub id: String,
+    /// Its version.
+    pub version: String,
+    /// The system it ran on: `Dukovo 1.0.0`.
+    pub system: String,
+}
+
+impl About {
+    /// The JSON of it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Reads what [`Part::About`] has; what is no such JSON says nothing.
+    #[must_use]
+    pub fn read(text: &str) -> About {
+        serde_json::from_str(text).unwrap_or_default()
+    }
+}
+
 /// Part of a trace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Part<'a> {
     /// The trace begins: the first part a traced run says.
     Began(Began),
-    /// What the trace is of, as JSON, which the program that shows it knows
-    /// the form of.
+    /// What the trace is of ([`About::text`]).
     About(&'a str),
     /// The next text.
     Text(&'a str),
@@ -71,7 +101,8 @@ pub enum Part<'a> {
     Stack(Vec<u64>),
     /// Where in the code an address of a stack is.
     Place(Place),
-    /// A process, before anything else is said of it or its threads.
+    /// A process, before anything else is said of it or its threads, and
+    /// again when it runs another program.
     Process {
         /// Its number.
         process: u64,

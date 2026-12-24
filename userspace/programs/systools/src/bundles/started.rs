@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use accounts::request::Request;
-use dkv::develop::{LINE_MOST, News};
+use dkv::develop::{LINE_MOST, News, TRACE_MOST, between_lines};
 use manifest::bundle::{Manifest, START_AGAIN};
 use sysapi::poll::{PollFd, poll};
 use sysapi::process::{self, Who};
@@ -70,6 +70,7 @@ use super::develop::end;
 use super::developed::{asks, opened};
 use super::protocol::{self, Answer, Found};
 use super::run::{self, ACTIVATION_TOKEN, By, Choice, ChoiceOptions, Ended};
+use super::tracing::{self, Asked, Wanted};
 use super::{answer, grants::Grant};
 use crate::args::{Arg, Args};
 use crate::util::{self, Fail, fail, fail_with, usage};
@@ -105,9 +106,8 @@ pub(super) struct Order {
     /// For a command that finds the app's data, what it does with that;
     /// its words are then `args`.
     pub(super) reach: Option<Reach>,
-    /// Whether the asker hears what happens to an app that runs from its
-    /// developer's folder ([`Said::News`]).
-    pub(super) news: bool,
+    /// What the asker hears of an app that runs from its developer's folder.
+    pub(super) hears: Hears,
     /// The folder the asker is in.
     pub(super) folder: PathBuf,
     /// The asker's niceness.
@@ -117,6 +117,45 @@ pub(super) struct Order {
     pub(super) args: Vec<OsString>,
 }
 
+/// What who asked for a run hears of an app that runs from its developer's
+/// folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Hears {
+    /// Nothing but its end.
+    #[default]
+    Nothing,
+    /// What happens to it ([`Said::News`]).
+    News,
+    /// That, and its trace ([`Said::Trace`]).
+    Trace(Wanted),
+}
+
+impl Hears {
+    /// All that there are, by their words in an order.
+    const WORDS: [(&str, Hears); 4] = [
+        ("", Hears::Nothing),
+        ("news", Hears::News),
+        ("trace", Hears::Trace(Wanted { data: false })),
+        ("trace-data", Hears::Trace(Wanted { data: true })),
+    ];
+
+    fn word(self) -> &'static str {
+        Hears::WORDS.iter().find(|(_, hears)| *hears == self).map_or("", |(word, _)| word)
+    }
+
+    fn from_word(word: &str) -> Option<Hears> {
+        Hears::WORDS.iter().find(|(named, _)| *named == word).map(|(_, hears)| *hears)
+    }
+}
+
+/// Where a program that has authd run an app writes what it hears of it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hearing<'a> {
+    pub(super) to: &'a File,
+    /// What of a trace it wants too, if it wants one.
+    pub(super) trace: Option<Wanted>,
+}
+
 impl Order {
     /// Its bytes: a line with the length of the rest, which is its fields,
     /// with a NUL between each two, as none holds one.
@@ -124,7 +163,7 @@ impl Order {
         let mut fields: Vec<Vec<u8>> = vec![
             self.choice.words().into_bytes(),
             self.reach.as_ref().map_or_default(Reach::word).into_bytes(),
-            if self.news { b"news".to_vec() } else { Vec::new() },
+            self.hears.word().into(),
             self.folder.as_os_str().as_bytes().to_vec(),
             self.nice.to_string().into_bytes(),
             self.env.len().to_string().into_bytes(),
@@ -148,11 +187,7 @@ impl Order {
             word if word.is_empty() => None,
             word => Some(Reach::from_word(&word)?),
         };
-        let news = match text()?.as_str() {
-            "" => false,
-            "news" => true,
-            _ => return None,
-        };
+        let hears = Hears::from_word(&text()?)?;
         let folder = PathBuf::from(OsString::from_vec(fields.next()?));
         let mut text = || String::from_utf8(fields.next()?).ok();
         let nice = text()?.parse().ok()?;
@@ -163,7 +198,7 @@ impl Order {
             env.push((name, value));
         }
         let args = fields.map(OsString::from_vec).collect();
-        Some(Order { choice, reach, news, folder, nice, env, args })
+        Some(Order { choice, reach, hears, folder, nice, env, args })
     }
 }
 
@@ -180,6 +215,8 @@ pub(super) enum Said {
     Failed(Fail),
     /// Something happened to an app that runs from its developer's folder.
     News(News),
+    /// A piece of the trace of one.
+    Trace(Vec<u8>),
 }
 
 impl Said {
@@ -194,6 +231,9 @@ impl Said {
             Said::News(news) => {
                 let line = news.line();
                 format!("news {}\n{line}", line.len())
+            }
+            Said::Trace(piece) => {
+                return [format!("trace {}\n", piece.len()).as_bytes(), piece].concat();
             }
         }
         .into_bytes()
@@ -215,6 +255,10 @@ impl Said {
             let length = length.parse().ok().filter(|&length| length <= LINE_MOST as u64)?;
             let line = String::from_utf8(block(input, length)?).ok()?;
             return News::read(&line).map(Said::News);
+        }
+        if let Some(length) = line.strip_prefix("trace ") {
+            let length = length.parse().ok().filter(|&length| length <= TRACE_MOST as u64)?;
+            return block(input, length).map(Said::Trace);
         }
         let (code, length) = line.strip_prefix("failed ")?.split_once(' ')?;
         let words = block(input, length.parse().ok()?)?;
@@ -252,26 +296,29 @@ static ASKER_SENT: Caught = Caught::new();
 
 /// Has authd run the app `found` names for this program, with its
 /// descriptors 0 to 2 and what its environment, `caller`, has for an app,
-/// and waits for it: its exit status. What happens to an app that runs from
-/// its developer's folder is written to `news`, if it is given.
+/// and waits for it: its exit status. What `hearing` wants of an app that
+/// runs from its developer's folder is written there.
 pub(super) fn ask(
     found: &Found,
     choice: &Choice,
     args: Vec<OsString>,
     caller: &[(String, String)],
-    news: Option<&File>,
+    hearing: Option<Hearing<'_>>,
 ) -> Result<i32, Fail> {
     let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
     let mut order = Order { choice: choice.clone(), args, ..Order::here(caller) };
     order.env.extend(token);
     order.env.extend(asks::of(found, caller));
-    order.news = news.is_some();
+    order.hears =
+        hearing.map_or(Hears::Nothing, |hearing| hearing.trace.map_or(Hears::News, Hears::Trace));
     let request = Request::RunApp { id: found.id.clone(), display: elevate::own_display() };
-    beside(&request, &order, |said| {
-        if let Some(mut news) = news {
-            // Who reads it may have ended.
-            let _ = writeln!(news, "{}", said.line());
-        }
+    beside(&request, &order, |heard| {
+        let Some(mut to) = hearing.map(|hearing| hearing.to) else { return };
+        // Who reads it may have ended.
+        let _ = match heard {
+            Heard::News(news) => writeln!(to, "{}", news.line()),
+            Heard::Trace(piece) => to.write_all(&between_lines(piece)),
+        };
     })
 }
 
@@ -300,10 +347,17 @@ impl Order {
     }
 }
 
+/// What a runner says of an app that who asked for the run hears of.
+#[derive(Clone, Copy, Debug)]
+enum Heard<'a> {
+    News(&'a News),
+    Trace(&'a [u8]),
+}
+
 /// Has authd start the runner `request` asks for, with this program's
-/// descriptors 0 to 2, says `order` to it, and waits, giving `heard` the
-/// runner's news: the exit status.
-fn beside(request: &Request, order: &Order, heard: impl FnMut(&News)) -> Result<i32, Fail> {
+/// descriptors 0 to 2, says `order` to it, and waits, giving `heard` what the
+/// runner says of the app: the exit status.
+fn beside(request: &Request, order: &Order, heard: impl FnMut(Heard<'_>)) -> Result<i32, Fail> {
     let (link, runners) = UnixStream::pair().map_err(|e| util::failed(&"a link", e))?;
     // Caught before the app starts, so that none sent to this program is
     // lost to it. One that was ignored as this program started stays so.
@@ -335,12 +389,13 @@ fn beside(request: &Request, order: &Order, heard: impl FnMut(&News)) -> Result<
 /// Waits for the app at the other end of `link`, passing on the signals
 /// that come through `sent`: its exit status. `asks` has the person asked
 /// what the run waits for, by its number, and the run is over when they do
-/// not allow it: the runner ends as the link does. `heard` is given its news.
+/// not allow it: the runner ends as the link does. `heard` is given what it
+/// says of the app.
 fn wait(
     link: &UnixStream,
     sent: impl AsFd,
     asks: impl Fn(u64) -> Result<Asking, Fail>,
-    mut heard: impl FnMut(&News),
+    mut heard: impl FnMut(Heard<'_>),
 ) -> Result<i32, Fail> {
     let mut input = BufReader::new(link);
     let mut last = None;
@@ -379,7 +434,8 @@ fn wait(
             Some(Said::Done(code)) => return Ok(code),
             Some(Said::Failed(why)) => return Err(why),
             Some(Said::Asks(number)) => asking = Some(asks(number)?),
-            Some(Said::News(news)) => heard(&news),
+            Some(Said::News(news)) => heard(Heard::News(&news)),
+            Some(Said::Trace(piece)) => heard(Heard::Trace(&piece)),
             Some(Said::Stopped) => {
                 // This stops too, so that the shell has its terminal back,
                 // and has the app go on when it does.
@@ -574,6 +630,12 @@ impl Run {
     fn listener(&self) -> Option<Listener> {
         let link = Arc::clone(self.link.as_ref().filter(|_| self.news)?);
         Some(Arc::new(move |news| say_on(&link, &Said::News(news))))
+    }
+
+    /// Who takes the app's trace, which who asked wants as `wanted`.
+    fn traced(&self, wanted: Wanted) -> Option<Asked> {
+        let link = Arc::clone(self.link.as_ref()?);
+        Some(Asked::new(wanted, Arc::new(move |piece| say_on(&link, &Said::Trace(piece)))))
     }
 }
 
@@ -822,7 +884,7 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
     // A Linux bundle's program may be told where it was started; a folder
     // that is gone is not where it is.
     let _ = std::env::set_current_dir(&order.folder);
-    let Order { mut choice, news, folder, mut env, mut args, .. } = order;
+    let Order { mut choice, hears, folder, mut env, mut args, .. } = order;
     let options = run::options(&args);
     // The person is asked of arguments that reach the app's data once: an
     // app that is started again has some of those they allowed.
@@ -831,9 +893,19 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
     loop {
         let (found, said, proof) = found(id, &run.proof)?;
         ENDS_IN_TIME.store(found.developed.is_some(), Ordering::SeqCst);
-        run.news = news && found.developed.is_some();
+        run.news = hears != Hears::Nothing && found.developed.is_some();
+        if let Hears::Trace(_) = hears {
+            tracing::may(found.developed.is_some(), true)
+                .map_err(|why| fail(format!("{id}: {why}")))?;
+        }
         if found.developed.is_some() {
-            developed.get_or_insert_with(|| Developed::new(run.listener()));
+            developed.get_or_insert_with(|| {
+                let trace = match hears {
+                    Hears::Trace(wanted) => run.traced(wanted),
+                    _ => None,
+                };
+                Developed::new(run.listener()).traced(trace.unwrap_or_default())
+            });
         }
         let by = By::authd(env.clone(), shows.clone(), proof, (run, asks_in.take()))
             .of_developer(developed.as_ref());
@@ -888,11 +960,13 @@ mod tests {
         let orders = [
             Order::default(),
             Order { reach: Some(Reach::Snapshot("daily 2".into())), ..Order::default() },
-            Order { news: true, ..Order::default() },
+            Order { hears: Hears::News, ..Order::default() },
+            Order { hears: Hears::Trace(Wanted { data: false }), ..Order::default() },
+            Order { hears: Hears::Trace(Wanted { data: true }), ..Order::default() },
             Order {
                 choice: Choice::Launcher { id: "list".into(), task: Some("new".into()) },
                 reach: None,
-                news: false,
+                hears: Hears::Nothing,
                 folder: "/users/anna/a folder\nof two lines".into(),
                 nice: 5,
                 env: vec![("TERM".into(), "xterm".into()), ("TZ".into(), "a=b".into())],
@@ -935,8 +1009,8 @@ mod tests {
     }
 
     /// For a run of an installed app.
-    fn no_news(news: &News) {
-        panic!("nobody wants {news:?}");
+    fn no_news(heard: Heard<'_>) {
+        panic!("nobody wants {heard:?}");
     }
 
     fn run_of(proof: UnixStream, link: UnixStream, stage: Arc<Mutex<Stage>>) -> Run {
@@ -964,7 +1038,10 @@ mod tests {
             run.say_news(News::Out { text: "a\nb".into() });
             run.say(&Said::Done(7));
             let mut heard = Vec::new();
-            let hears = |news: &News| heard.push(news.clone());
+            let hears = |said: Heard<'_>| match said {
+                Heard::News(news) => heard.push(news.clone()),
+                Heard::Trace(piece) => panic!("nobody asked for {piece:?}"),
+            };
             assert_eq!(wait(&asker, &sent, nobody, hears).ok(), Some(7));
             assert_eq!(heard.len(), if wanted { 2 } else { 0 }, "{heard:?}");
             if wanted {
@@ -973,8 +1050,32 @@ mod tests {
             }
             assert_eq!(run.last.load(Ordering::Relaxed), 640, "a crash is looked for by it");
         }
-        let long = format!("news {}\n{{}}", LINE_MOST + 1);
-        assert!(Said::read(&mut long.as_bytes()).is_none());
+        for long in [format!("news {}\n", LINE_MOST + 1), format!("trace {}\n", TRACE_MOST + 1)] {
+            let long = long + &"{".repeat(LINE_MOST.max(TRACE_MOST) + 1);
+            assert!(Said::read(&mut long.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn a_piece_of_a_trace_comes_as_it_is_between_the_news() {
+        let (proof, _bundled) = UnixStream::pair().unwrap();
+        let (link, asker) = UnixStream::pair().unwrap();
+        let (sent, _wake) = sysapi::fd::pipe().unwrap();
+        let mut run = run_of(proof, link, Arc::new(Mutex::new(Stage::Runs(640))));
+        run.news = true;
+        let piece: Vec<u8> = (0..=255).chain(*b"\ndone 1\n").collect();
+        run.say_news(News::Out { text: "a".into() });
+        run.say(&Said::Trace(piece.clone()));
+        run.say_news(News::Out { text: "b".into() });
+        run.say(&Said::Done(0));
+        let mut heard = Vec::new();
+        let hears = |said: Heard<'_>| match said {
+            Heard::News(news) => heard.push(news.line().into_bytes()),
+            Heard::Trace(piece) => heard.push(piece.to_vec()),
+        };
+        assert_eq!(wait(&asker, &sent, nobody, hears).ok(), Some(0));
+        assert_eq!(heard[1], piece);
+        assert_eq!(heard.len(), 3);
     }
 
     #[test]

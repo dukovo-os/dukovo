@@ -38,9 +38,9 @@
 //! its calls with their errors. A call with an error that radix-trace(2)
 //! does not name as a refusal never comes here.
 
-mod frames;
-mod judge;
-mod lookups;
+pub(super) mod frames;
+pub(super) mod judge;
+pub(super) mod lookups;
 mod table;
 
 use std::collections::{BTreeSet, HashMap};
@@ -61,6 +61,7 @@ use self::frames::Program;
 use self::judge::{Judge, Said};
 use self::lookups::Lookups;
 use super::run::{Given, Plan};
+use super::tracing::Asked;
 use crate::reach::Home;
 use crate::rtrace::{self, Record};
 
@@ -94,6 +95,8 @@ pub(crate) struct Developed {
     /// app is not followed.
     news: Option<Listener>,
     heard: Arc<Mutex<Heard>>,
+    /// Whether it is traced, and then not followed.
+    pub(super) trace: Asked,
 }
 
 /// What was heard of a run.
@@ -111,7 +114,12 @@ struct Heard {
 impl Developed {
     /// A run whose news goes to `news`.
     pub(crate) fn new(news: Option<Listener>) -> Developed {
-        Developed { news, heard: Arc::default() }
+        Developed { news, heard: Arc::default(), trace: Asked::default() }
+    }
+
+    /// The same, traced as `trace` says.
+    pub(crate) fn traced(self, trace: Asked) -> Developed {
+        Developed { trace, ..self }
     }
 
     /// For `News::Ended`, once the app has: how often each thing was
@@ -356,4 +364,4 @@ fn same(call: &Record) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
