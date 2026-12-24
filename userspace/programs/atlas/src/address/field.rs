@@ -36,18 +36,24 @@ pub struct Field {
     pub found: Vec<String>,
     /// Why what was entered leads nowhere.
     pub wrong: Option<Text>,
+    /// How often it was opened again without being left. Each opening is a
+    /// widget of its own, since only a new one starts with its text chosen.
+    pub again: u32,
 }
 
 impl Field {
-    /// A field with the path `path`.
+    /// A field with the path `path`, in the place of `before` where one is
+    /// open.
     #[must_use]
-    pub fn of(path: String) -> Field {
-        Field { text: path, ..Field::default() }
+    pub fn opened(path: String, before: Option<&Field>) -> Field {
+        let again = before.map_or(0, |before| before.again.wrapping_add(1));
+        Field { text: path, again, ..Field::default() }
     }
 
     /// Something else was typed.
     pub fn typed(&mut self, text: String) {
-        *self = Field { found: std::mem::take(&mut self.found), ..Field::of(text) };
+        self.text = text;
+        self.wrong = None;
         // Those that no longer fit go at once, before the new ones are here.
         let text = &self.text;
         self.found.retain(|found| found.starts_with(text.as_str()));
@@ -326,7 +332,7 @@ mod tests {
 
     #[test]
     fn what_was_found_before_goes_as_more_is_typed() {
-        let mut field = Field::of("/a".into());
+        let mut field = Field::opened("/a".into(), None);
         field.found = vec!["/apps/".into(), "/art/".into()];
         field.wrong = Some(Text::verbatim("no"));
         field.typed("/ap".into());
