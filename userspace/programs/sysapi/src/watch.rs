@@ -116,6 +116,17 @@ impl Watch {
         self.add(path, OF_FOLDER | IN_ONLYDIR)
     }
 
+    /// Watches the names in the folder at `path`, as [`Watch::folder`] does,
+    /// and writes to the files in it, but not what is in the folders in it.
+    /// A file that is written is told with its name, as [`Changed::Of`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Watch::folder`].
+    pub fn folder_and_files(&self, path: &Path) -> io::Result<Watched> {
+        self.add(path, OF_FOLDER | IN_MODIFY | IN_CLOSE_WRITE | IN_ONLYDIR)
+    }
+
     /// Watches what is at `path` itself, a symbolic link and not what it
     /// names.
     ///
@@ -305,6 +316,21 @@ mod tests {
         fs::rename(folder.0.join("plans"), folder.0.join("notes")).unwrap();
         assert_eq!(watch.changes().unwrap(), [of(watched, "plans"), of(watched, "notes")]);
         fs::remove_file(folder.0.join("notes")).unwrap();
+        assert_eq!(watch.changes().unwrap(), [of(watched, "notes")]);
+    }
+
+    #[test]
+    fn a_folder_with_its_files_tells_of_writes_to_them_too() {
+        let folder = Folder::new("files");
+        fs::write(folder.0.join("plans"), "one").unwrap();
+        fs::create_dir(folder.0.join("below")).unwrap();
+        let watch = Watch::new().unwrap();
+        let watched = watch.folder_and_files(&folder.0).unwrap();
+        fs::write(folder.0.join("plans"), "two").unwrap();
+        assert_eq!(watch.changes().unwrap(), [of(watched, "plans")]);
+        fs::write(folder.0.join("below/notes"), "one").unwrap();
+        assert_eq!(watch.changes().unwrap(), []);
+        fs::write(folder.0.join("notes"), "one").unwrap();
         assert_eq!(watch.changes().unwrap(), [of(watched, "notes")]);
     }
 

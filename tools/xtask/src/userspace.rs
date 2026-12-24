@@ -750,6 +750,7 @@ pub const HOST_TESTED: &[&str] = &[
     "actionsd",
     "aids",
     "app-build",
+    "app-watch",
     "audio",
     "authenticode",
     "catalog-repo",
