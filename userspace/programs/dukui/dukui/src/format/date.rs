@@ -102,6 +102,12 @@ pub fn month_day(day: Day) -> Text {
     Text::message("dukui-format-month-day").arg("when", midnight_utc(day))
 }
 
+/// As [`month_day`], with the month in full: `December 9`.
+#[must_use]
+pub fn long_month_day(day: Day) -> Text {
+    Text::message("dukui-format-month-day-long").arg("when", midnight_utc(day))
+}
+
 /// A day of the week by itself, as `width` says.
 #[must_use]
 pub fn weekday(weekday: Weekday, width: Width) -> Text {
@@ -127,7 +133,7 @@ enum Shape {
     Time(Precision),
     Weekday(Width),
     MonthYear,
-    MonthDay,
+    MonthDay(Width),
 }
 
 /// Whether a time shows seconds.
@@ -224,7 +230,8 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let (month, day) = (named(options, "month"), named(options, "day"));
     match (named(options, "year"), month, day) {
         (Some(_), Some("numeric"), Some(_)) => Some(Shape::Date(DateStyle::Digits)),
-        (_, Some(_), Some(_)) => Some(Shape::MonthDay),
+        (_, Some("long"), Some(_)) => Some(Shape::MonthDay(Width::Long)),
+        (_, Some(_), Some(_)) => Some(Shape::MonthDay(Width::Short)),
         (Some(_), Some(_), None) => Some(Shape::MonthYear),
         _ => None,
     }
@@ -470,8 +477,12 @@ impl Formatter {
                     DateTimeFormatter::try_new(preferences, E::for_length(length)).ok()?,
                 )
             }
-            Shape::MonthDay => {
-                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, MD::medium()).ok()?)
+            Shape::MonthDay(width) => {
+                let fields = match width {
+                    Width::Short => MD::medium(),
+                    Width::Long => MD::long(),
+                };
+                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, fields).ok()?)
             }
             Shape::MonthYear => {
                 Formatter::MonthYear(DateTimeFormatter::try_new(preferences, YM::long()).ok()?)

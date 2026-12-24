@@ -9,8 +9,9 @@
 use std::time::Duration;
 
 use super::{
-    DateStyle, NameStyle, PersonName, Width, bytes, date, in_words, list, month_day, month_year,
-    number, percent, person_name, relative, time, time_with_seconds, weekday,
+    DateStyle, NameStyle, PersonName, Width, bytes, date, in_words, list, long_month_day,
+    month_day, month_year, number, percent, person_name, relative, time, time_with_seconds,
+    weekday,
 };
 use crate::Text;
 use crate::i18n::{self, Catalog, Translations};
@@ -272,6 +273,14 @@ fn a_weekday_is_written_in_full_or_shortened() {
 fn a_month_and_day_are_written_short_in_the_languages_order() {
     let shown = in_each(&month_day(day()));
     assert_eq!([&shown[0], &shown[1], &shown[5]], ["Dec 9", "9. Dez.", "12月9日"]);
+}
+
+#[test]
+fn a_month_and_day_in_full_are_written_as_the_language_writes_them() {
+    assert_eq!(
+        in_each(&long_month_day(day())),
+        ["December 9", "9. Dezember", "9 décembre", "٩ ديسمبر", "9 दिस\u{902}बर", "12月9日"]
+    );
 }
 
 #[test]

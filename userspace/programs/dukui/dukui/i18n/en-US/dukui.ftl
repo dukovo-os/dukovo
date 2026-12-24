@@ -187,6 +187,7 @@ dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC"
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
 dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
+dukui-format-month-day-long = { DATETIME($when, month: "long", day: "numeric", timeZone: "UTC") }
 dukui-format-list = { LIST($items) }
 
 # How long ago or from now an instant is (section 14.3).
