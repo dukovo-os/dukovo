@@ -2328,7 +2328,9 @@ dependencies = [
  "libc",
  "lofty",
  "serde_json",
+ "skrifa 0.50.0",
  "sysapi",
+ "tiny-skia",
 ]
 
 [[package]]

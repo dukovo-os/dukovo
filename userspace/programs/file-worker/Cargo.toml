@@ -25,7 +25,11 @@ libc = "0.2.191"
 # ID3v2 frames.
 lofty = { version = "0.26.0", default-features = false }
 serde_json = "1.0.140"
+# The names and outlines of fonts, as DukUI reads them.
+skrifa = { version = "0.50.0", default-features = false, features = ["libm"] }
 sysapi = { path = "../sysapi" }
+# Fills the outlines of a font's sample.
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 gif = { version = "0.14.2", default-features = false, features = ["std"] }

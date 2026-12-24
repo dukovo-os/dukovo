@@ -91,7 +91,7 @@ fn value<'a>(file: &'a TaggedFile, keys: &[ItemKey]) -> Option<&'a str> {
 
 /// `value` as one line that may be shown: what is no letter is a space, and
 /// it ends before [`WORD_MAX`] bytes.
-fn word(value: &str) -> Option<String> {
+pub(crate) fn word(value: &str) -> Option<String> {
     let mut word = String::new();
     for c in value.trim().chars() {
         let c = if c.is_control() { ' ' } else { c };
