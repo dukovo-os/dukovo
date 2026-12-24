@@ -10,6 +10,4 @@ args = [{ name = "0", type = "f64" }, { name = "1", type = "f64" }, { name = "2"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
-[internal.leave-picture]
-
 [internal.presented]

@@ -323,6 +323,25 @@ fn an_entry_that_was_kept_stays_while_the_others_leave() {
 }
 
 #[test]
+fn kept_entries_with_no_room_leave_after_the_others_so_that_more_always_shows() {
+    let all = ["New folder", "Organize", "Share with", "Print", "Rename", "Delete"];
+    for (shape, width) in [(Shape::Overfull, 260), (Shape::KeepHelp, 90)] {
+        let mut app = app_of(shape);
+        app.resize(width, 300);
+        let mut names = shown(&mut app);
+        assert_eq!(names.pop().as_deref(), Some("More"), "{names:?}");
+        let [left, _, wide, _] = app.find(Role::PopupButton, "More").place().expect("it shows");
+        assert!(
+            u32::try_from(left + wide).unwrap() <= width,
+            "all of More is in the bar: {left}, {wide}"
+        );
+        app.click(Role::PopupButton, "More");
+        names.extend(app.find(Role::Menu, "").items());
+        assert_eq!(names[..6], all, "each is in the bar or in the menu, in its order");
+    }
+}
+
+#[test]
 fn the_entries_of_the_end_are_at_the_end_and_leave_first() {
     let mut app = app_of(Shape::Ends);
     app.resize(700, 200);

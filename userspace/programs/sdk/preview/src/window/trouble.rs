@@ -15,8 +15,10 @@ use super::ground::ground;
 use super::status::path;
 use crate::session::screen::{Starts, Trouble};
 
-/// How high the compiler's words are at most, below the picture.
+/// How high the compiler's words are at most, below the picture, and how
+/// much of a low window they take.
 const SAID: f64 = 180.0;
+const SAID_SHARE: f64 = 0.25;
 /// How many errors are shown. The person mends the first, and the next
 /// build says what is left.
 const SHOWN_MOST: usize = 5;
@@ -61,24 +63,27 @@ impl<S: Starts + 'static> Window<S> {
         Some(info_bar(InfoKind::Error, words).command(PreviewCommand::StartAgain).into_element())
     }
 
-    /// What the compiler said, or the app that ended, below the picture.
-    pub(super) fn compiler_said(&self) -> Option<Element<PreviewCommand>> {
+    /// What the compiler said, or the app that ended, below the picture in a
+    /// window with `room`.
+    pub(super) fn compiler_said(&self, room: Room) -> Option<Element<PreviewCommand>> {
         let session = &self.session;
         let wrong = &session.builds().wrong;
+        // Code and what points into it run left to right in every language.
+        let code = |words: &str| text(Text::data(words)).mono().keep_direction();
         let content = if !wrong.is_empty() {
             col(wrong.iter().take(SHOWN_MOST).map(|problem| {
-                let words = text(Text::data(problem.rendered.trim_end())).mono();
-                let Some(file) = &problem.file else { return words.into_element() };
+                let words = code(problem.rendered.trim_end());
+                let Some(file) = &problem.file else { return words };
                 let spot = Spot::new(file, problem.line, problem.column);
                 card(words).on_activate(PreviewCommand::ShowCode(spot)).into_element()
             }))
         } else if let Some(Trouble::Ended(Ended { said, .. })) = session.screen().trouble() {
-            text(Text::data(&said.join("\n"))).mono().into_element()
+            code(&said.join("\n"))
         } else {
             return None;
         };
         let content = scroll(content.spacing(Space::Related).padding(Space::Margin));
-        let shown = content.width(Length::Fill).max_height(SAID);
+        let shown = content.width(Length::Fill).max_height(SAID.min(room.height() * SAID_SHARE));
         Some(ground(Token::Sunken, Some(Edge::Top), shown.accessible_name(t!("trouble-said-name"))))
     }
 }

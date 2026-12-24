@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Where the view that shows has the widgets the window asks something of
-//! many times a frame: the lists, the scrolls, and those that may show a
-//! surface or wait for the window. Only another view moves them, so each
-//! is found once a view and not by a walk through all of it each time.
+//! many times a frame: the lists, the scrolls, those that may show a
+//! surface or wait for the window, and those that tell the app their size.
+//! Only another view moves them, so each is found once a view and not by a
+//! walk through all of it each time.
 
+use crate::element::Act;
 use crate::reconcile::Retained;
 
 use super::lists::as_list;
@@ -20,6 +22,8 @@ pub(super) struct Paths {
     /// Those that say they want the window (`AnyWidget::wants_window`),
     /// and those that open a popover.
     wanting: Vec<Vec<usize>>,
+    /// Those that may tell the app their size (`AnyWidget::tells_size`).
+    telling: Vec<Vec<usize>>,
 }
 
 impl Paths {
@@ -34,6 +38,9 @@ impl Paths {
             }
             if wants_window(node) {
                 found.wanting.push(path.clone());
+            }
+            if node.state.as_ref().is_some_and(|widget| widget.tells_size()) {
+                found.telling.push(path.clone());
             }
             for (index, child) in node.children.iter_mut().enumerate() {
                 path.push(index);
@@ -59,6 +66,24 @@ impl WindowTree {
                 visit(node, path);
             }
         }
+    }
+
+    /// The commands of the widgets that tell the app the size the last
+    /// layout gave them, each with its widget's path, in view order, but not
+    /// of one it left out.
+    pub(crate) fn sized(&mut self) -> Vec<(Vec<usize>, Act)> {
+        let scale = self.env().device_scale();
+        let mut sent = Vec::new();
+        let Some(root) = self.root.as_mut() else { return sent };
+        for path in &self.paths.telling {
+            if let Some(node) = placed_at_mut(root, path)
+                && let Some(widget) = &mut node.state
+                && let Some(act) = widget.sized(node.content.size, scale)
+            {
+                sent.push((path.clone(), act));
+            }
+        }
+        sent
     }
 
     /// Whether every widget that has a surface, or waits for the window or
@@ -91,5 +116,13 @@ fn placed_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Retained> {
     let placed = |node: &&Retained| node.laid.placed;
     path.iter().try_fold(Some(root).filter(placed)?, |node, &index| {
         node.children.get(index).filter(placed)
+    })
+}
+
+/// The same, to change it.
+fn placed_at_mut<'a>(root: &'a mut Retained, path: &[usize]) -> Option<&'a mut Retained> {
+    let placed = |node: &&mut Retained| node.laid.placed;
+    path.iter().try_fold(Some(root).filter(placed)?, |node, &index| {
+        node.children.get_mut(index).filter(placed)
     })
 }

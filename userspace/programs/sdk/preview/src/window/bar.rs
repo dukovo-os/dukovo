@@ -34,6 +34,7 @@ impl<S: Starts + 'static> Window<S> {
         bar.end((width == Width::Wide).then(|| item(most_used)))
             .end((width != Width::Narrow).then(|| item(PreviewCommand::OpenInEditor)))
             .into_element()
+            .id("bar")
     }
 
     /// What can be in the middle.
@@ -101,6 +102,7 @@ impl<S: Starts + 'static> Window<S> {
                 .combo()
                 .accessible_name(t!("preview-list-name"))
                 .width(Length::Fill)
+                .id("previews")
         });
         let panel = || {
             let pane = self.panel_pane();

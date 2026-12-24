@@ -26,7 +26,7 @@ pub enum PreviewCommand {
     #[command(view, shortcut = "Ctrl+Shift+S")]
     SaveAllPictures,
     /// Writes those of the chosen preview into a folder.
-    #[command(view)]
+    #[command(view, icon = "document-save")]
     SavePictures,
     /// Copies the chosen picture.
     #[command(standard = Copy)]
@@ -42,7 +42,7 @@ pub enum PreviewCommand {
     #[command(internal)]
     OpenLine(usize),
     /// Shows what the app wrote to its standard error.
-    #[command(view)]
+    #[command(view, icon = "utilities-terminal")]
     ShowPrinted,
     /// Shows it no more.
     #[command(view)]
@@ -72,7 +72,7 @@ pub enum PreviewCommand {
     #[command(view)]
     Choose(String),
     /// Copies the name of the chosen preview.
-    #[command(view)]
+    #[command(view, icon = "edit-copy")]
     CopyName,
     /// Shows what the preview is shown with over the picture.
     #[command(view)]

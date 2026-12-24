@@ -297,6 +297,10 @@ impl<C: Commands, W: Widget<C>> AnyWidget for Custom<C, W> {
         self.widget.event(&mut cx.sending(self.route), event)
     }
 
+    fn tells_size(&self) -> bool {
+        true
+    }
+
     fn sized(&mut self, size: Size, scale: f64) -> Option<Act> {
         if self.sized.replace((size, scale)) == Some((size, scale)) {
             return None;

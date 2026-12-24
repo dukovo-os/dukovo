@@ -4,10 +4,12 @@
 //! The live picture: what a program shows, drawn as an element of the
 //! window, which hands all that the person does in it on to the program.
 //!
-//! It is one stop of Tab's. While it has the focus every key is the
-//! program's, Tab and the window's own shortcuts with it, but for F6, which
-//! goes to the window's next region, and a second Escape right after a
-//! first, which gives the focus back to the window.
+//! It is one stop of Tab's. While it has the focus every key that comes to
+//! it is the program's, Tab and the window's own shortcuts with them, but
+//! for F6 and a second Escape right after a first, which give the focus
+//! back to the window. A press and a wheel over it are the program's as
+//! well, but for the wheel where the window asks for it: a picture larger
+//! than its place is moved by it until the person goes into the app.
 //!
 //! Each of the picture's tiles is a widget of its own, so the window draws
 //! only those that changed.
@@ -17,13 +19,13 @@ use std::time::Duration;
 use dukui::access::{Action, Node, Role};
 use dukui::command::{Commands, Uses};
 use dukui::image::Image;
-use dukui::layout::{Point, Rect, Size};
+use dukui::layout::{Point, Rect, RoundedRect, Size};
 use dukui::render::Painter;
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyEvent, KeyPhase, LayoutCx,
-    PaintCx, PointerPhase, UpdateCx, Widget,
+    PaintCx, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
-use dukui::{Element, IntoElement, Text};
+use dukui::{Element, IntoElement, Text, t};
 use dukui_host::{Cursor, Input, Side};
 use dukui_platform::{Button, CursorShape, Modifiers, PointerKind};
 
@@ -31,13 +33,17 @@ use crate::session::picture::{Picture, Tile};
 
 /// How soon after a first Escape a second one leaves the picture.
 const ESCAPES_WITHIN: Duration = Duration::from_millis(500);
+/// How far the focus ring is from the picture's edge, which cuts off what
+/// is outside of it, and how round it is there.
+const RING: (f64, f64) = (1.0, 6.0);
 
 /// What the picture sends: the commands of the component it is in.
 pub struct Sends<C> {
     /// The person did this in the picture.
     pub input: fn(Input) -> C,
-    /// The person leaves the picture by the keyboard.
-    pub leave: fn() -> C,
+    /// The person leaves the picture by the keyboard. Without it there is
+    /// nothing beside the picture, and every key is the program's.
+    pub leave: Option<fn() -> C>,
 }
 
 impl<C> Clone for Sends<C> {
@@ -58,16 +64,20 @@ pub struct Live<C> {
     places: Vec<Rect>,
     cursor: Option<Cursor>,
     name: Text,
+    /// Whether the wheel is for what is around it.
+    leaves_wheel: bool,
     sends: Sends<C>,
 }
 
 /// Shows `picture`, `size` large, as the app of the window titled `name`,
-/// over which the pointer looks like `cursor`.
+/// over which the pointer looks like `cursor`. The wheel is for what is
+/// around it if `leaves_wheel`.
 pub fn live<V: Uses<C>, C: Commands>(
     picture: &Picture,
     size: Size,
     cursor: Option<Cursor>,
     name: Text,
+    leaves_wheel: bool,
     sends: Sends<C>,
 ) -> Element<V> {
     let pixels = (picture.width, picture.height);
@@ -84,7 +94,7 @@ pub fn live<V: Uses<C>, C: Commands>(
         let element: Element<V> = TileWidget::element::<V>(tile.image.clone());
         element.key(number)
     });
-    let element = Live { size, pixels, places, cursor, name, sends };
+    let element = Live { size, pixels, places, cursor, name, leaves_wheel, sends };
     // Time and place in it are the app's own, whichever way the window's
     // lines run.
     LiveWidget::<C>::element_with(element, tiles).keep_direction()
@@ -97,14 +107,16 @@ struct LiveWidget<C> {
     places: Vec<Rect>,
     cursor: Option<Cursor>,
     name: Text,
+    leaves_wheel: bool,
     sends: Sends<C>,
     /// The modifiers held when the person last did something that says so,
     /// which a turn of the wheel does not.
     modifiers: Modifiers,
-    /// When Escape was last pressed, if no other key was since.
+    held: Held,
+    /// When Escape was last pressed, if nothing else was since.
     escaped: Option<Duration>,
-    /// The second Escape is held, and its release is not the program's.
-    leaves: bool,
+    /// The key that left the picture, whose release is not the program's.
+    left_by: Option<KeyCode>,
 }
 
 impl<C: Commands> LiveWidget<C> {
@@ -125,23 +137,72 @@ impl<C: Commands> LiveWidget<C> {
         }
     }
 
+    fn pointer(&mut self, cx: &mut EventCx<'_, C>, pointer: &PointerEvent, kind: PointerKind) {
+        self.modifiers = pointer.modifiers();
+        if pointer.phase() == PointerPhase::Down {
+            self.escaped = None;
+        }
+        let is_finger = pointer.kind() == dukui::widget::PointerKind::Touch;
+        for told in self.held.told(kind, is_finger) {
+            self.point(cx, told, pointer.position());
+        }
+    }
+
     fn key(&mut self, cx: &mut EventCx<'_, C>, key: &KeyEvent) {
         self.modifiers = key.modifiers();
-        let escape = key.code() == KeyCode::Escape;
         if key.phase() == KeyPhase::Down {
-            let before = self.escaped.take().filter(|_| escape);
-            if before.is_some_and(|before| key.time().saturating_sub(before) <= ESCAPES_WITHIN) {
-                self.leaves = true;
-                cx.send((self.sends.leave)());
-            } else if escape {
-                self.escaped = Some(key.time());
+            self.left_by = None;
+            if let Some(leave) = self.sends.leave.filter(|_| self.leaves(key)) {
+                self.left_by = Some(key.code());
+                cx.send(leave());
             }
         }
-        if !(escape && self.leaves) {
+        if self.left_by != Some(key.code()) {
             cx.send((self.sends.input)(Input::Key(key.to_platform())));
         }
-        if escape && matches!(key.phase(), KeyPhase::Up | KeyPhase::Cancel) {
-            self.leaves = false;
+    }
+
+    /// Whether `key`, which goes down, leaves the picture.
+    fn leaves(&mut self, key: &KeyEvent) -> bool {
+        let before = self.escaped.take();
+        let held = key.modifiers();
+        match key.code() {
+            KeyCode::F6 => !(held.control || held.alt || held.logo),
+            KeyCode::Escape => {
+                let is_second = |before| key.time().saturating_sub(before) <= ESCAPES_WITHIN;
+                let leaves = before.is_some_and(is_second);
+                self.escaped = (!leaves).then(|| key.time());
+                leaves
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The pointer's buttons that the program was told are down.
+#[derive(Default)]
+struct Held(Vec<Button>);
+
+impl Held {
+    /// What the program is told when the pointer, a finger's if `is_finger`,
+    /// did `kind`. Every button it was told is down it is also told is let
+    /// go, before a pointer leaves that something took mid-press: the
+    /// release never comes. A finger that lifts is over nothing any more.
+    fn told(&mut self, kind: PointerKind, is_finger: bool) -> Vec<PointerKind> {
+        let released = |button| PointerKind::Button { button, pressed: false };
+        match kind {
+            PointerKind::Button { button, pressed } => {
+                self.0.retain(|held| *held != button);
+                if pressed {
+                    self.0.push(button);
+                }
+                let leaves = is_finger && !pressed;
+                [kind].into_iter().chain(leaves.then_some(PointerKind::Leave)).collect()
+            }
+            PointerKind::Leave => {
+                std::mem::take(&mut self.0).into_iter().map(released).chain([kind]).collect()
+            }
+            _ => vec![kind],
         }
     }
 }
@@ -157,14 +218,6 @@ fn shape_of(cursor: Cursor) -> CursorShape {
     }
 }
 
-/// Whether the person asks what the thing under the pointer is, which is a
-/// menu of the window's.
-fn asks(kind: PointerKind, modifiers: Modifiers) -> bool {
-    matches!(kind, PointerKind::Button { button: Button::Secondary, .. })
-        && modifiers.control
-        && modifiers.shift
-}
-
 impl<C: Commands> Widget<C> for LiveWidget<C> {
     type Element = Live<C>;
 
@@ -175,10 +228,12 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
             places: element.places.clone(),
             cursor: element.cursor,
             name: element.name.clone(),
+            leaves_wheel: element.leaves_wheel,
             sends: element.sends,
             modifiers: Modifiers::default(),
+            held: Held::default(),
             escaped: None,
-            leaves: false,
+            left_by: None,
         }
     }
 
@@ -192,6 +247,7 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
             self.name = element.name.clone();
             cx.accessibility_changed();
         }
+        self.leaves_wheel = element.leaves_wheel;
         (self.cursor, self.sends) = (element.cursor, element.sends);
     }
 
@@ -207,6 +263,11 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
         for tile in 0..self.places.len() {
             cx.paint_child(tile, painter);
         }
+        // With nothing beside it there is no doubt what has the keyboard.
+        if cx.ringed() && self.sends.leave.is_some() {
+            let (inside, corner) = RING;
+            cx.focus_ring(painter, &RoundedRect::new(cx.bounds().inset(inside), corner));
+        }
     }
 
     fn focusable(&self) -> bool {
@@ -216,16 +277,10 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
         match event {
             Event::Pointer(pointer) => {
-                self.modifiers = pointer.modifiers();
                 let Some(kind) = pointer.to_platform() else { return Handled::No };
-                if asks(kind, self.modifiers) {
-                    return Handled::No;
-                }
-                self.point(cx, kind, pointer.position());
-                if pointer.phase() == PointerPhase::Cancel {
-                    self.escaped = None;
-                }
+                self.pointer(cx, pointer, kind);
             }
+            Event::Scroll(_) if self.leaves_wheel => return Handled::No,
             Event::Scroll(scroll) => self.point(cx, scroll.to_platform(), scroll.position()),
             Event::Key(key) => self.key(cx, key),
             Event::Focus(focus) => cx.send((self.sends.input)(Input::Focus(*focus))),
@@ -237,6 +292,9 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
         node.set_role(Role::Group);
         node.set_name(self.name.clone());
+        if self.sends.leave.is_some() {
+            node.set_description(t!("status-leave"));
+        }
         node.add_action(Action::Focus);
     }
 }
@@ -283,4 +341,34 @@ fn whole(bounds: Rect, image: &Image, scale: f64) -> Rect {
     }
     let at = |place: f64| (place * scale).round() / scale;
     Rect::new(Point::new(at(bounds.left()), at(bounds.top())), bounds.size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(button: Button, pressed: bool) -> PointerKind {
+        PointerKind::Button { button, pressed }
+    }
+
+    #[test]
+    fn a_press_that_is_cut_short_is_let_go_in_the_app_before_the_pointer_leaves() {
+        let mut held = Held::default();
+        for one in [Button::Primary, Button::Secondary] {
+            assert_eq!(held.told(button(one, true), false), [button(one, true)]);
+        }
+        let released = button(Button::Secondary, false);
+        assert_eq!(held.told(released, false), [released]);
+        let left = held.told(PointerKind::Leave, false);
+        assert_eq!(left, [button(Button::Primary, false), PointerKind::Leave]);
+        assert_eq!(held.told(PointerKind::Leave, false), [PointerKind::Leave], "once");
+    }
+
+    #[test]
+    fn a_finger_that_lifts_leaves_no_pointer_over_the_app() {
+        let mut held = Held::default();
+        held.told(button(Button::Primary, true), true);
+        let lifted = held.told(button(Button::Primary, false), true);
+        assert_eq!(lifted, [button(Button::Primary, false), PointerKind::Leave]);
+    }
 }
