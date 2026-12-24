@@ -10,7 +10,9 @@
 //! still sealed (root's, mode 0555), that its list is the one recorded and
 //! signed by the key recorded, and that its manifest is the one the list
 //! names. The program it runs is a regular file of root's that nobody may
-//! change, named in the list.
+//! change, named in the list. An app that runs from its developer's folder
+//! (ADR 1244) is opened from there and held to the same list and key, but is
+//! not sealed ([`developed::opened`](super::developed::opened)).
 //!
 //! A command that runs with your access is executed as a program of the
 //! system's, once the person allowed runs-with-your-access. Any other
@@ -49,20 +51,23 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
 };
 use manifest::service::Ports;
 
+use super::advice::Developed;
 use super::app_data::{self, Folders, Wanted};
 use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
+use super::developed::opened;
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
 use super::names;
@@ -74,6 +79,7 @@ use super::sums::{self, Entry, LIST, SIGNATURE};
 use super::{MANIFEST, answer, ask};
 use crate::args::Args;
 use crate::bundled;
+use crate::proc::Process;
 use crate::util::{self, Fail, fail, usage};
 
 /// A command of a bundle installed for everyone, for a program of the
@@ -246,17 +252,25 @@ impl ChoiceOptions {
 
 /// `bundle run [--command NAME | --launcher ID [--task ID]] WORD
 /// [ARGUMENT...]`: WORD is the bundle's ID, its folder's name, or one of its
-/// commands, which runs unless `choice` names what does (ADR 0931).
-pub fn run(word: &str, choice: Choice, args: Vec<OsString>) -> Result<i32, Fail> {
+/// commands, which runs unless `choice` names what does (ADR 0931). What
+/// happens to an app that runs from its developer's folder is written to
+/// `news`, if it is given.
+pub fn run(
+    word: &str,
+    choice: Choice,
+    args: Vec<OsString>,
+    news: Option<&File>,
+) -> Result<i32, Fail> {
     super::protocol::check_bundle_word(word).map_err(usage)?;
     match locate(&Find::Id(word.into()))? {
         Target::Bundle(found, said) => {
+            let news = news.filter(|_| found.developed.is_some());
             let named = word == found.id || word == found.folder || word == found.name;
             let choice = match choice {
                 Choice::First if !named => Choice::Command(word.into()),
                 choice => choice,
             };
-            start(&found, &said, choice, args)
+            start(&found, &said, choice, args, news)
         }
         Target::AddOn(add_on) if choice == Choice::First => run_add_on(&add_on, word, args),
         Target::AddOn(_) => Err(fail(format!(
@@ -280,7 +294,9 @@ pub fn command(name: &str, args: Vec<OsString>) -> i32 {
         .map_err(fail)
         .and_then(|()| locate(&Find::Command(name.into())))
         .and_then(|target| match target {
-            Target::Bundle(found, said) => start(&found, &said, Choice::Command(name.into()), args),
+            Target::Bundle(found, said) => {
+                start(&found, &said, Choice::Command(name.into()), args, None)
+            }
             Target::AddOn(add_on) => run_add_on(&add_on, name, args),
         });
     match result {
@@ -474,7 +490,7 @@ fn run_linux_add_on(add_on: &AddOn, name: &str, args: Vec<OsString>) -> Result<i
     let file = File::open(path).map_err(|e| util::failed(&path, e))?;
     let linux =
         Linux { found: &found, said: &said, sealed: &sealed, your_access: true, program: name };
-    linux.run(file.into(), path.into(), name.into(), args, By::itself(caller_environment()))
+    linux.run(file.into(), path.into(), name.into(), args, By::itself(caller_environment(), None))
 }
 
 /// Runs `command`, a command of `found`'s line that runs with your
@@ -617,6 +633,23 @@ fn watch(found: &Found) -> Result<Option<BufReader<UnixStream>>, String> {
     }
 }
 
+/// Has `say` say why a program is stopped, and waits for it no longer than
+/// `most`: a terminal that is held, or a pipe that nobody empties, keeps no
+/// program running. What takes longer is left to its thread, which ends with
+/// this program.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+fn say_within(most: Duration, say: impl FnOnce() + Send + 'static) {
+    let (says, said) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new().name("says".into()).spawn(move || {
+        say();
+        drop(says);
+    });
+    if started.is_ok() {
+        // The other end closes once it is said, which is an error too.
+        let _ = said.recv_timeout(most);
+    }
+}
+
 /// What a run of `id` that was given `names` says when `answer` stops it:
 /// a permission it holds taken away, or its version withdrawn (ADR
 /// 0593). `None` for an answer that does not stop it.
@@ -639,6 +672,9 @@ pub struct Sealed {
     pub path: String,
     pub manifest: Manifest,
     pub listed: Vec<Entry>,
+    /// Whose folder it is, for an app that runs from its developer's: it is
+    /// not sealed, and `path` is its place in the app's view alone.
+    pub developer: Option<u32>,
 }
 
 /// Whether `st` is root's and nobody may change it.
@@ -658,6 +694,9 @@ fn sealed_file(folder: &Dir, path: &str, name: &str, max: u64) -> Result<Vec<u8>
 /// Opens and checks the bundle `found` names.
 pub fn open_sealed(found: &Found) -> Result<Sealed, String> {
     let (places, owner) = bundled::place_folder(found.place)?;
+    if let Some(from) = &found.developed {
+        return opened::open(found, from, &places);
+    }
     let dir = Dir::open(&places).map_err(|e| format!("{places}: {e}"))?;
     if dir.stat().map_err(|e| format!("{places}: {e}"))?.st_uid != owner {
         return Err(format!("{places} is not its owner's"));
@@ -682,7 +721,7 @@ pub fn open_sealed(found: &Found) -> Result<Sealed, String> {
     if manifest.full_id() != found.id {
         return Err(format!("{path}: its manifest is {}'s", manifest.full_id()));
     }
-    Ok(Sealed { folder, path, manifest, listed })
+    Ok(Sealed { folder, path, manifest, listed, developer: None })
 }
 
 /// The program to run, and how.
@@ -695,8 +734,11 @@ pub struct Chosen {
     pub runs_with: RunsWith,
     /// The name it is run by: its command's, or its own.
     pub arg0: String,
-    /// The arguments a launcher gives it, before those of who runs it.
+    /// The arguments before those of who runs it: a launcher's, or a
+    /// service's in an app that runs from its developer's folder.
     pub arguments: Vec<OsString>,
+    /// What its environment has besides the run's: such a service's.
+    pub environment: Vec<String>,
 }
 
 /// The program that `choice` of the bundle of `manifest` runs. What a
@@ -747,12 +789,20 @@ pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
         .path
         .get(&ARCH)
         .ok_or_else(|| format!("{id} has no {program} for {} computers", ARCH.word()))?;
-    Ok(Chosen { program, path: path.0.clone(), runs_with, arg0, arguments })
+    let path = path.0.clone();
+    Ok(Chosen { program, path, runs_with, arg0, arguments, environment: Vec::new() })
+}
+
+/// The program that `choice` of `sealed` runs: in one that runs from its
+/// developer's folder a service too, which nothing else would run there.
+fn chosen(sealed: &Sealed, choice: &Choice) -> Result<Chosen, String> {
+    let service = sealed.developer.and_then(|_| opened::service(&sealed.manifest, choice));
+    service.map_or_else(|| choose(&sealed.manifest, choice), Ok)
 }
 
 /// What a sandboxed program is given of the permissions its bundle asks
 /// for.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Given {
     /// `network.outbound`: to connect out, on every port, to machines
     /// beyond this one's networks.
@@ -903,6 +953,19 @@ fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
     }
 }
 
+/// Adds a service's environment, `more`, to `env`, as Spark gives it to an
+/// installed one: it names anything anew but the account and its folder.
+fn add_environment(env: &mut Vec<String>, more: &[String]) {
+    let name = |entry: &str| entry.split('=').next().unwrap_or_default().to_string();
+    for entry in more {
+        let named = name(entry);
+        if !["HOME", "USER", "LOGNAME"].contains(&named.as_str()) {
+            env.retain(|other| name(other) != named);
+            env.push(entry.clone());
+        }
+    }
+}
+
 /// The environment a sandboxed program starts with: a clean one (ADR
 /// 0225), its data folder as its home, and the caller's terminal type,
 /// language and time zone.
@@ -952,6 +1015,9 @@ fn first_window(caller: &[(String, String)], windowless: bool) -> Option<String>
 /// never through a link: a regular file of root's, nobody's to change,
 /// that may run, and that the signed list names.
 pub(crate) fn open_program(sealed: &Sealed, path: &str) -> Result<OwnedFd, String> {
+    if let Some(uid) = sealed.developer {
+        return opened::open_program(sealed, uid, path);
+    }
     let shown = format!("{}/{path}", sealed.path);
     if !sealed.listed.iter().any(|e| e.path == path) {
         return Err(format!("{shown}: its signed list does not name it"));
@@ -1010,8 +1076,19 @@ pub fn system_program(id: &str, name: &str) -> Result<SystemProgram, String> {
 /// The processes of the program `number` and those it started, as
 /// /processes shows them now.
 pub(super) fn tree(number: u64) -> Vec<u64> {
-    let all = crate::proc::processes().unwrap_or_default();
-    let mut found = vec![number];
+    with_started(vec![number], &crate::proc::processes().unwrap_or_default())
+}
+
+/// Those of `processes` that still run, as `all` shows the processes, and
+/// what they started.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+fn left_of(processes: &[u64], all: &[Process]) -> Vec<u64> {
+    let run = all.iter().filter(|p| p.state != "exited" && processes.contains(&p.number));
+    with_started(run.map(|p| p.number).collect(), all)
+}
+
+/// The processes `found` and those they started, as `all` shows them.
+fn with_started(mut found: Vec<u64>, all: &[Process]) -> Vec<u64> {
     let mut next = 0;
     while let Some(&parent) = found.get(next) {
         let children = all.iter().filter(|p| p.parent == parent && p.state != "exited");
@@ -1076,6 +1153,11 @@ pub(crate) struct By<'a> {
     /// The folder the program that asked is in, while the person is still to
     /// be asked of arguments that reach the app's data.
     asks_in: Option<PathBuf>,
+    /// Where this program, which starts it itself, says that it runs.
+    news: Option<&'a File>,
+    /// That the app runs from its developer's folder, and where news of it
+    /// goes; none for an installed app.
+    developed: Option<&'a Developed>,
 }
 
 impl<'a> By<'a> {
@@ -1103,14 +1185,17 @@ impl<'a> By<'a> {
             watching: Some(watching),
             run: Some(run),
             asks_in,
+            news: None,
+            developed: None,
         }
     }
 
     /// For a run this program makes for itself, whose environment is
-    /// `caller`. Root's apps have their own
-    /// `/tmp`s where people's are. A system account, which has none there
-    /// and no program to keep an app from, keeps them in its `/tmp`.
-    fn itself(caller: Vec<(String, String)>) -> By<'static> {
+    /// `caller`, and which it says to `news`, if that is given. Root's apps
+    /// have their own `/tmp`s where people's are. A system account, which has
+    /// none there and no program to keep an app from, keeps them in its
+    /// `/tmp`.
+    fn itself(caller: Vec<(String, String)>, news: Option<&'a File>) -> By<'a> {
         let roots = || crate::signin::apps_tmp(0, 0).ok().map(|tmps| (tmps, ""));
         let tmps = (sysapi::process::uid() == 0).then(roots).flatten();
         By {
@@ -1123,6 +1208,21 @@ impl<'a> By<'a> {
             watching: None,
             run: None,
             asks_in: None,
+            news,
+            developed: None,
+        }
+    }
+
+    /// The same, for an app that runs from its developer's folder, if
+    /// `developed` is one.
+    pub(super) fn of_developer(self, developed: Option<&'a Developed>) -> By<'a> {
+        By { developed, ..self }
+    }
+
+    /// Says that the app of `manifest` runs, to whoever hears of it.
+    fn runs(&self, manifest: &Manifest) {
+        if let Some(mut news) = self.news {
+            let _ = writeln!(news, "{}", opened::started(manifest).line());
         }
     }
 
@@ -1231,10 +1331,16 @@ pub(super) enum Ended {
 /// with the options of `args`: the windows that showed the files and links in
 /// `args` open again by themselves. The runner of an app that authd started
 /// does the same (`started::main`).
-fn start(found: &Found, said: &[Grant], choice: Choice, args: Vec<OsString>) -> Result<i32, Fail> {
+fn start(
+    found: &Found,
+    said: &[Grant],
+    choice: Choice,
+    args: Vec<OsString>,
+    news: Option<&File>,
+) -> Result<i32, Fail> {
     let options: Vec<OsString> = options(&args);
     let mut caller = caller_environment();
-    let mut ended = start_once(found, said, &choice, args, &caller)?;
+    let mut ended = start_once(found, said, &choice, args, (&caller, news))?;
     let again = choice.again();
     caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
     loop {
@@ -1244,7 +1350,7 @@ fn start(found: &Found, said: &[Grant], choice: Choice, args: Vec<OsString>) -> 
                 let Target::Bundle(now, said) = locate(&Find::Id(found.id.clone()))? else {
                     return Err(fail("bundled answered out of turn".into()));
                 };
-                ended = start_once(&now, &said, &again, options.clone(), &caller)?;
+                ended = start_once(&now, &said, &again, options.clone(), (&caller, news))?;
             }
         }
     }
@@ -1257,21 +1363,22 @@ pub(super) fn options(args: &[OsString]) -> Vec<OsString> {
     options.filter(|arg| arg.as_bytes().starts_with(b"-")).cloned().collect()
 }
 
-/// Runs the program once, for a caller whose environment is `caller`:
-/// through authd, for what runs in the sandbox of a person's app.
+/// Runs the program once, for a caller whose environment is `caller` and who
+/// hears of it through `news`: through authd, for what runs in the sandbox of
+/// a person's app.
 fn start_once(
     found: &Found,
     said: &[Grant],
     choice: &Choice,
     args: Vec<OsString>,
-    caller: &[(String, String)],
+    (caller, news): (&[(String, String)], Option<&File>),
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
-    let chosen = choose(&sealed.manifest, choice).map_err(fail)?;
+    let chosen = chosen(&sealed, choice).map_err(fail)?;
     if chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid()) {
-        return started::ask(found, choice, args, caller).map(Ended::With);
+        return started::ask(found, choice, args, caller, news).map(Ended::With);
     }
-    start_chosen(found, said, (&sealed, &chosen), &args, By::itself(caller.to_vec()))
+    start_chosen(found, said, (&sealed, &chosen), &args, By::itself(caller.to_vec(), news))
 }
 
 /// Runs what `choice` names of the bundle `found` names, with `args`, in
@@ -1289,7 +1396,7 @@ pub(super) fn start_here(
     mut by: By<'_>,
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
-    let chosen = choose(&sealed.manifest, choice).map_err(fail)?;
+    let chosen = chosen(&sealed, choice).map_err(fail)?;
     if chosen.runs_with == RunsWith::YourAccess {
         return Err(fail(format!("{} runs with your access, not as an app", chosen.arg0)));
     }
@@ -1322,9 +1429,13 @@ fn start_chosen(
     }
     if chosen.runs_with == RunsWith::YourAccess {
         your_access(found, said).map_err(fail)?;
-        // As a program of the system's: with all the caller holds.
+        by.runs(&sealed.manifest);
+        // As a program of the system's: with all the caller holds, and so
+        // with no view, where a developer's folder is at its own path.
         use std::os::unix::process::CommandExt;
         drop(program);
+        let from = found.developed.as_deref().unwrap_or(&sealed.path);
+        let path = format!("{from}/{}", chosen.path);
         let mut command = std::process::Command::new(&path);
         command.arg0(&chosen.arg0).args(args);
         if let Some(add_ons) = &sealed.manifest.add_ons {
@@ -1358,6 +1469,7 @@ fn start_chosen(
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
     let mut env = environment(&user, &folders.own.path, &by.caller);
+    add_environment(&mut env, &chosen.environment);
     let shown = by.shown(found, &given, &tmp, uid);
     if shown.is_some() {
         env.push(desktop::Shown::environment());
@@ -1391,6 +1503,7 @@ fn start_chosen(
         keyring: served.as_ref(),
         shown: shown.as_ref(),
         run: by.run,
+        developed: by.developed,
     };
     let code = sandbox::run(&plan, watching).map_err(|why| fail(format!("{}: {why}", found.id)))?;
     let again = shown.is_some() && code == manifest::bundle::START_AGAIN;
@@ -1426,11 +1539,15 @@ impl Linux<'_> {
         let (found, manifest) = (self.found, &self.sealed.manifest);
         let given = if self.your_access {
             your_access(found, self.said).map_err(fail)?;
+            by.runs(manifest);
             Given { jit: your_jit(found, manifest, self.said).map_err(fail)?, ..Given::default() }
         } else {
             given(manifest, self.program, self.said, |name| ask_person(found, name))
                 .map_err(fail)?
         };
+        if let Some(developed) = by.developed {
+            developed.not_followed(&given);
+        }
         let uid = sysapi::process::uid();
         let user = bundled::account(uid).map_err(fail)?;
         let home = user.home.trim_end_matches('/');
@@ -1532,6 +1649,9 @@ pub struct Plan<'a> {
     pub shown: Option<&'a desktop::Shown>,
     /// The run authd started, for its runner.
     pub run: Option<&'a started::Run>,
+    /// That the app runs from its developer's folder; none for an installed
+    /// one.
+    pub(crate) developed: Option<&'a Developed>,
 }
 
 #[cfg(not(target_os = "radix"))]
@@ -1555,15 +1675,19 @@ pub(crate) mod sandbox {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
-    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line, tree};
+    use super::{
+        ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, left_of, say_within,
+        stopped_line, tree,
+    };
+    use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::protocol::Answer;
-    use crate::bundles::{desktop, keyring};
+    use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
@@ -1571,6 +1695,10 @@ pub(crate) mod sandbox {
     /// How long a program whose permission was taken away has to end
     /// after SIGTERM, before SIGKILL.
     const STOP_TIME: Duration = Duration::from_secs(2);
+    /// How often it is looked at whether it has.
+    const LOOK: Duration = Duration::from_millis(50);
+    /// How long the words of why it is stopped are waited for.
+    const SAYS_WITHIN: Duration = Duration::from_millis(500);
 
     /// To read and change, and to copy and pass on, as `fork` and `exec`
     /// need; never the bypass right, and never control.
@@ -1593,6 +1721,8 @@ pub(crate) mod sandbox {
         scratch: u32,
         child: u32,
         network: u32,
+        /// For the trace of an app under development, which stays.
+        trace: u32,
     }
 
     /// Builds the view, starts the program in it, and waits for it,
@@ -1602,12 +1732,19 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
-        let spares = Spares::new(6).map_err(|e| format!("no slots: {e}"))?;
-        let [base, view, given, scratch, child, network] =
-            [0, 1, 2, 3, 4, 5].map(|i| spares.slot(i));
-        let slots = Slots { base, view, given, scratch, child, network };
+        let following = Following::of(plan);
+        let spares = Spares::new(7).map_err(|e| format!("no slots: {e}"))?;
+        let [base, view, given, scratch, child, network, trace] =
+            [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
+        let slots = Slots { base, view, given, scratch, child, network, trace };
         let number = build_and_start(plan, &slots, &links)?;
-        drop(spares);
+        let trace = spares.into_last();
+        // Before the app is followed: what it was refused is said after it.
+        if let Some(run) = plan.run {
+            run.runs(&plan.sealed.manifest);
+        }
+        let advice =
+            following.zip(trace).and_then(|(following, trace)| following.start(trace, number));
         // Only now: a connection taken while the spares were held could
         // land in one of their slots, which dropping them empties.
         if let Some(served) = plan.keyring {
@@ -1622,7 +1759,12 @@ pub(crate) mod sandbox {
         if let Some(run) = plan.run {
             run.ended();
         }
-        followed.ended();
+        followed.ended(plan.run);
+        // All that was refused is said before the app's end is.
+        let heard = advice.is_some_and(Listening::ended);
+        if let Some(developed) = plan.developed.filter(|_| !heard) {
+            developed.not_followed(plan.given);
+        }
         Ok(code)
     }
 
@@ -1655,13 +1797,17 @@ pub(crate) mod sandbox {
 
         /// The program was waited for: its number is no longer its. If it
         /// was being stopped, waits until what it started is too, which
-        /// may take the rest of `STOP_TIME`.
-        pub(crate) fn ended(self) {
+        /// may take the rest of `STOP_TIME`, and tells `run` that bundled
+        /// had it end.
+        pub(crate) fn ended(self, run: Option<&started::Run>) {
             *self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
             if self.stopping.load(Ordering::SeqCst)
                 && let Some(thread) = self.thread
             {
                 let _ = thread.join();
+                if let Some(run) = run {
+                    run.ended_by_bundled();
+                }
             }
         }
     }
@@ -1701,16 +1847,23 @@ pub(crate) mod sandbox {
                 stopping.store(true, Ordering::SeqCst);
                 // In one write, as other programs write to the same
                 // terminal.
-                let _ = std::io::stderr().write_all(line.as_bytes());
+                say_within(SAYS_WITHIN, move || {
+                    let _ = std::io::stderr().write_all(line.as_bytes());
+                });
                 // Each one found before any is signalled: one whose parent
                 // ends is no longer found as its child.
-                let mut found = tree(number);
-                signal(&found, libc::SIGTERM);
-                std::thread::sleep(STOP_TIME);
-                found.extend(
-                    tree(number).into_iter().filter(|n| !found.contains(n)).collect::<Vec<_>>(),
-                );
-                signal(&found, libc::SIGKILL);
+                let mut left = tree(number);
+                signal(&left, libc::SIGTERM);
+                let until = Instant::now() + STOP_TIME;
+                while !left.is_empty() && Instant::now() < until {
+                    std::thread::sleep(LOOK);
+                    // While nobody says which processes there are, they
+                    // are taken to run.
+                    if let Ok(all) = crate::proc::processes() {
+                        left = left_of(&left, &all);
+                    }
+                }
+                signal(&left, libc::SIGKILL);
                 return;
             }
         });
@@ -1809,8 +1962,10 @@ pub(crate) mod sandbox {
         // given; the drives, the folders of /shared and the serial ports
         // given. The folders of apps' data that bundled gave go on top of
         // the home, which is put under them (ADR 0640); others are in it.
+        // So does a developer's folder, which is not at that place in it.
         let handed = plan.data.own.handed.is_some();
-        if plan.given.home && handed {
+        let developed = plan.sealed.developer.is_some();
+        if plan.given.home && (handed || developed) {
             put_under(s, plan.home)?;
         } else if plan.given.home {
             attach(plan.home, true)?;
@@ -1838,7 +1993,7 @@ pub(crate) mod sandbox {
         // the home, if that is attached and holds it, as nothing is
         // attached beneath what is.
         let in_home = plan.sealed.path.starts_with(&format!("{}/", plan.home));
-        if !(plan.given.home && in_home) {
+        if !(plan.given.home && in_home) || developed {
             let folder = sysapi::kernel::slot_of(&plan.sealed.folder);
             capability::derive(&SYS, folder, s.scratch, READ_ONLY, 0)
                 .map_err(failed(plan.sealed.path.clone()))?;
@@ -1866,13 +2021,15 @@ pub(crate) mod sandbox {
         attached.map_err(failed("attaching /tmp".into()))?;
         // Its keyring, which the runner serves, where authd is; its way
         // to the desktop, which the window server listens at; and its way
-        // to notifyd, which takes its notifications and gives it none:
-        // each a folder with a socket, to reach, not to change.
+        // to notifyd, which takes its notifications and gives it none,
+        // for an app under development only if it asks for them: each a
+        // folder with a socket, to reach, not to change.
         let keyring = plan.keyring.map(|served| (served.folder(), keyring::AT));
         let desktop = plan.shown.map(|shown| (shown.folder(), desktop::AT));
         let notices = std::fs::symlink_metadata(notifyd::APPS_FOLDER)
             .is_ok()
-            .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT));
+            .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT))
+            .filter(|_| advice::may_notify(plan.developed, plan.given));
         for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
@@ -1919,6 +2076,14 @@ pub(crate) mod sandbox {
         );
         let program = sys::slot_of(plan.program.as_raw_fd());
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        // From its first call on, so before it starts.
+        if let Some(flags) = advice::followed(plan.developed)
+            && let Err(status) =
+                process::trace_new(&SYS, startup::SLOT_PROCESS, s.child, flags, s.trace)
+        {
+            let why = sys::status_name(status.0);
+            eprintln!("bundle: {}: what it is refused is not said: {why}", plan.path);
+        }
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
         drop(starting);
@@ -2025,6 +2190,10 @@ pub(crate) mod sandbox {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
     use super::*;
     use crate::bundles::grants::Said;
 
@@ -2065,6 +2234,54 @@ mod tests {
         assert_eq!(first_window(&caller, false).as_deref(), Some("XDG_ACTIVATION_TOKEN=a1"));
         assert_eq!(first_window(&caller, true).as_deref(), Some("DUKUI_STARTED_FOR=client"));
         assert_eq!(first_window(&[], false), None);
+    }
+
+    #[test]
+    fn what_nobody_reads_does_not_hold_up_what_stops_a_program() {
+        let (reads, blocks) = std::sync::mpsc::channel::<()>();
+        let asked = Instant::now();
+        say_within(Duration::from_millis(20), move || {
+            // It ends as the other end goes, which is an error.
+            let _ = blocks.recv();
+        });
+        assert!(asked.elapsed() < Duration::from_secs(20));
+        drop(reads);
+        let said = Arc::new(AtomicBool::new(false));
+        let says = Arc::clone(&said);
+        say_within(Duration::from_secs(60), move || says.store(true, Ordering::SeqCst));
+        assert!(said.load(Ordering::SeqCst), "it is waited for while it may be read");
+        assert!(asked.elapsed() < Duration::from_secs(20), "and no longer");
+    }
+
+    #[test]
+    fn a_program_is_stopped_once_neither_it_nor_what_it_started_runs() {
+        let process = |number, parent, state: &str| Process {
+            number,
+            parent,
+            state: state.into(),
+            ..Process::default()
+        };
+        let mut all = vec![
+            process(10, 1, "running"),
+            process(11, 10, "running"),
+            process(12, 11, "created"),
+            process(20, 1, "running"),
+        ];
+        assert_eq!(left_of(&[10, 11], &all), [10, 11, 12], "one started since is found");
+        all[0].state = "exited".into();
+        all[1].parent = 1;
+        assert_eq!(left_of(&[10, 11, 12], &all), [11, 12], "one whose parent ended is too");
+        all.retain(|p| p.number == 20);
+        assert_eq!(left_of(&[11, 12], &all), [0u64; 0]);
+    }
+
+    #[test]
+    fn a_services_environment_is_as_it_says_but_for_whose_it_is() {
+        let mut env =
+            ["HOME=/data", "USER=alex", "PATH=/system/commands"].map(String::from).to_vec();
+        let more = ["PATH=/a=b", "HOME=/users/alex", "MODE=fast"].map(String::from);
+        add_environment(&mut env, &more);
+        assert_eq!(env, ["HOME=/data", "USER=alex", "PATH=/a=b", "MODE=fast"]);
     }
 
     #[test]
@@ -2153,6 +2370,7 @@ mod tests {
                 runs_with: RunsWith::Sandbox,
                 arg0: "notes".into(),
                 arguments: Vec::new(),
+                environment: Vec::new(),
             }
         );
         let command = |name: &str| choose(&m, &Choice::Command(name.into()));

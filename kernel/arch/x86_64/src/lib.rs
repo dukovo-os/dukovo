@@ -43,6 +43,7 @@ mod efi;
 mod entry;
 mod firmware;
 mod fpu;
+mod generation;
 mod hyperv;
 mod i8042;
 mod idle;
@@ -846,6 +847,10 @@ impl Aml for Arch {
 
     fn unmap_firmware(virt: usize, len: usize) {
         firmware::unmap(virt, len);
+    }
+
+    fn watch_generation_id(phys: u64) -> Result<(), &'static str> {
+        generation::watch(phys)
     }
 
     fn read_port(port: u16, width: u8) -> u32 {

@@ -34,14 +34,14 @@ mod parts;
 mod profile;
 mod profiles;
 mod queue;
-mod record;
+pub(crate) mod record;
 mod security;
 mod server;
 pub(crate) mod settings;
 mod signature;
 mod socket;
 mod store;
-mod unwind;
+pub(crate) mod unwind;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -133,13 +133,14 @@ impl Reportd {
         if record.dropped > 0 {
             log(4, &format!("{} crashes came too fast to be kept", record.dropped));
         }
-        let frames = {
+        let (frames, addresses) = {
             let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
             let frames = unwind::trace(&record, &mut files);
             for problem in files.problems() {
                 log(6, &format!("cannot read {problem}, so its functions are not named"));
             }
-            frames
+            let addresses = files.addresses(&frames, record.path.as_deref());
+            (frames, addresses)
         };
         let services = service_names();
         let service = services.contains(&record.domain).then_some(record.domain.as_str());
@@ -153,7 +154,9 @@ impl Reportd {
             version: intake::version_of(record.path.as_deref(), &self.version),
             now: now(),
         };
-        self.keep(intake::of_record(&record, &frames, &context));
+        let mut kept = intake::of_record(&record, &frames, &context);
+        kept.crash.frames = addresses;
+        self.keep(kept);
     }
 
     /// Takes in a service's panic.
@@ -799,6 +802,7 @@ mod tests {
             signature: String::new(),
             seen: 1,
             reported: None,
+            frames: Vec::new(),
         };
         assert_eq!(whose(&crash("nginx", Some("web"))), "nginx (the service web)");
         assert_eq!(whose(&crash("crash-test", Some("crash-test"))), "the service crash-test");
