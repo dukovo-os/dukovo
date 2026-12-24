@@ -313,9 +313,11 @@ impl Server {
         (room.w, room.h)
     }
 
-    /// The size of the room in points.
-    pub fn room(&self) -> Size {
-        self.room
+    /// The size, in points, no window is larger than as it opens: the room's.
+    /// There is none for the app's first window, whose size makes the room:
+    /// who shows the picture hears of it ([`News::Main`]).
+    pub fn screen(&self) -> Option<Size> {
+        self.main.map(|_| self.room)
     }
 
     fn say(&mut self, news: News) {

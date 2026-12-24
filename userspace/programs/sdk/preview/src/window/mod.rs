@@ -36,6 +36,7 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::Instant;
 
+use app_build::Context;
 use app_watch::Opening;
 use dukui::layout::Edge;
 use dukui::prelude::*;
@@ -73,13 +74,15 @@ const LIST: f64 = 200.0;
 /// How wide what they are shown with is.
 const PANEL: f64 = 236.0;
 
-/// The app of the window that shows `opening`.
+/// The app of the window that shows `opening` and closes once `ends`
+/// returns.
 ///
 /// It ends the program when the window has nothing to show the project
 /// with: neither a thread nor a folder for the programs.
-pub fn app(opening: Opening) -> App {
-    let window = move || match Session::open(opening.clone()) {
-        Ok((session, events)) => in_window(Window::new(session, events)),
+pub fn app(opening: Opening, ends: impl FnOnce() + Send + 'static) -> App {
+    let ends = Cell::new(Some(ends));
+    let window = move || match open(opening.clone(), ends.take()) {
+        Ok(window) => in_window(window),
         Err(error) => {
             eprintln!("error: {error}");
             std::process::exit(1);
@@ -88,25 +91,33 @@ pub fn app(opening: Opening) -> App {
     App::new(ID).model_with(With::default).stored::<Viewing>().single_window().window(window)
 }
 
-/// Shows the window of `opening` until it is closed.
+/// The window with a session of its own.
+fn open(
+    opening: Opening,
+    ends: Option<impl FnOnce() + Send + 'static>,
+) -> app_build::Result<Window> {
+    let (session, events) = Session::open(opening)?;
+    if let Some(ends) = ends {
+        session.close_after(ends).context(|| "waiting for the window's end".to_string())?;
+    }
+    Ok(Window::new(session, events))
+}
+
+/// Shows the window of `opening` until it is closed or `ends` returns.
+/// Nothing stays behind either way: neither the programs that the window
+/// runs nor their files.
 ///
 /// # Errors
 ///
 /// When there is no desktop to show it on.
-pub fn show(opening: Opening) -> dukui::Result {
+pub fn show(opening: Opening, ends: impl FnOnce() + Send + 'static) -> dukui::Result {
     #[cfg(target_os = "radix")]
-    return app(opening).launch();
+    return app(opening, ends).launch();
     #[cfg(not(target_os = "radix"))]
     {
         let data = opening.data.clone();
-        dukui::native::launch(ID, data, move || app(opening))
+        dukui::native::launch(ID, data, move || app(opening, ends))
     }
-}
-
-/// Ends the program, whose `dukovo` ended. The programs it runs end with
-/// it.
-pub fn close() -> ! {
-    std::process::exit(0)
 }
 
 fn in_window<S: Starts + 'static>(window: Window<S>) -> dukui::Window<Window<S>> {

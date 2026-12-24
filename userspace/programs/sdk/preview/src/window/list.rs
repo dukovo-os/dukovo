@@ -80,11 +80,12 @@ impl<S: Starts + 'static> Window<S> {
             search_field(self.listing.search(), PreviewCommand::SetSearch)
                 .placeholder(t!("preview-find"))
         });
-        let count = self.session.previews().map_or(0, <[Found]>::len);
+        // There are none only once the app was asked for them.
+        let count = self.session.previews().map(<[Found]>::len);
         col![
             search,
             self.list(is_wide).height(Length::Fill),
-            text(t!("preview-count", count = count)).caption(),
+            count.map(|count| text(t!("preview-count", count = count)).caption()),
         ]
         .spacing(Space::Related)
         .padding(Space::Related)

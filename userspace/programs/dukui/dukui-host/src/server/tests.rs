@@ -542,6 +542,15 @@ fn the_desk_hears_the_size_the_app_asks_for_and_not_what_was_made_of_it() {
 }
 
 #[test]
+fn the_apps_first_window_makes_the_room_and_what_opens_after_it_keeps_to_it() {
+    let mut rig = Rig::new(Dress::Bare, 2.0);
+    assert_eq!(rig.0.screen(), None);
+    rig.open(Role::Toplevel, (1200, 900));
+    assert_eq!(asks_for(&rig.news()), Some(Size { width: 1200, height: 900 }));
+    assert_eq!(rig.0.screen(), Some(Size { width: 1000, height: 700 }));
+}
+
+#[test]
 fn the_desk_hears_which_window_has_the_keyboard() {
     let mut rig = Rig::dressed();
     let window = rig.window();

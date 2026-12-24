@@ -19,6 +19,7 @@ pub mod reading;
 pub mod scene;
 pub mod screen;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -44,6 +45,10 @@ const PREVIEWS_MOST: usize = 2000;
 /// How many crates that were moved to another version are named.
 const MOVED_MOST: usize = 100;
 
+/// How long a window that is told to close has for it: more than its
+/// programs are waited for.
+const CLOSES_MOST: Duration = Duration::from_secs(5);
+
 /// What a thread of the session's heard.
 #[derive(Debug)]
 pub enum Event {
@@ -59,6 +64,8 @@ pub enum Event {
     Grid(u64, grid::Said),
     /// The look of this number at the golden pictures.
     Golden(u64, golden::Said),
+    /// Who started the window wants it closed.
+    Ends,
 }
 
 /// A preview, and the test program that has it.
@@ -190,6 +197,23 @@ impl Session {
         session.golden.read(move |number, said| post.put(Event::Golden(number, said)));
         Ok((session, taken))
     }
+
+    /// Has the window hear that it is to close once `ends` returns, before
+    /// all else that it has yet to hear. One that hangs ends all the same.
+    ///
+    /// # Errors
+    ///
+    /// When there is no thread to wait on.
+    pub fn close_after(&self, ends: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let post = self.post.clone();
+        thread::Builder::new().name("dukovo-ends".into()).spawn(move || {
+            ends();
+            post.put_first(Event::Ends);
+            thread::sleep(CLOSES_MOST);
+            std::process::exit(1);
+        })?;
+        Ok(())
+    }
 }
 
 impl<S: Starts> Session<S> {
@@ -308,6 +332,8 @@ impl<S: Starts> Session<S> {
             Event::Heard(number, heard) => return self.heard(number, heard),
             Event::Grid(number, said) => self.grid.hear(number, said),
             Event::Golden(number, said) => self.golden.hear(number, said),
+            // It is the window that closes.
+            Event::Ends => {}
         }
         None
     }

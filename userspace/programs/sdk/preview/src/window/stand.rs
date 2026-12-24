@@ -177,6 +177,11 @@ impl Script {
         }));
     }
 
+    /// `dukovo` ended.
+    pub fn ends(&self) {
+        self.post.put_first(Event::Ends);
+    }
+
     /// The first build ends well, with all of Notes' previews, and the
     /// first of them shows.
     pub fn shows(&self) {

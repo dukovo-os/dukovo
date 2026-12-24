@@ -141,6 +141,10 @@ impl<S: Starts + 'static> Window<S> {
     }
 
     fn heard(&mut self, event: Event, cx: &mut Cx<Self>) {
+        if matches!(event, Event::Ends) {
+            cx.close_window();
+            return;
+        }
         let lists = matches!(event, Event::Listed(..));
         let compares = matches!(event, Event::Golden(..));
         match self.session.hear(event) {

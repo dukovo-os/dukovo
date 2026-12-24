@@ -19,7 +19,7 @@ use app_build::bundle::{Bundle, Kind};
 use app_build::{Context, Error, Result};
 use app_watch::previews::{self, Program, Question, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, build_once, variants};
-use dukui_host::report::{Listed, Seen, stem};
+use dukui_host::report::{Listed, RESOURCES, Seen, stem};
 use serde_json::json;
 
 use crate::cli::{Command, Given, Group, flag};
@@ -84,10 +84,7 @@ fn preview(env: &Env, given: &Given) -> Result<()> {
 /// Has the window's `program` show `opening` until it is closed.
 fn show(program: &Path, opening: &Opening) -> Result<()> {
     let starting = || format!("starting {}", program.display());
-    let mut window = Process::new(program);
-    window.stdin(Stdio::piped());
-    app_watch::in_a_group(&mut window);
-    let mut window = match window.spawn() {
+    let mut window = match window_of(program, &opening.resources).spawn() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let missing =
                 format!("the preview window's program is not there: {}", program.display());
@@ -111,6 +108,15 @@ fn show(program: &Path, opening: &Opening) -> Result<()> {
     });
     let ended = window.wait().context(starting)?;
     if ended.success() { Ok(()) } else { Err(Error::new(format!("the window ended: {ended}"))) }
+}
+
+/// The window's `program`. It is an app itself, which is drawn with what is
+/// in `resources`.
+fn window_of(program: &Path, resources: &Path) -> Process {
+    let mut window = Process::new(program);
+    window.stdin(Stdio::piped()).env(RESOURCES, resources);
+    app_watch::in_a_group(&mut window);
+    window
 }
 
 /// Writes the pictures of the previews of `project` that are called `name`,
@@ -344,6 +350,13 @@ mod tests {
             (program("one"), vec![listed("long", "Long titles"), listed("empty", "Empty")]),
             (program("other"), vec![listed("many", "Many notes")]),
         ]
+    }
+
+    #[test]
+    fn the_window_is_drawn_with_the_fonts_and_icons_of_the_sdk() {
+        let window = window_of(Path::new("dukovo-preview"), Path::new("sdk/dev"));
+        let given = window.get_envs().find(|(name, _)| *name == RESOURCES);
+        assert_eq!(given, Some((RESOURCES.as_ref(), Some("sdk/dev".as_ref()))));
     }
 
     #[test]
