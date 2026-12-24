@@ -161,6 +161,6 @@ Its words, in `i18n/en-US`:
 
 ## Next
 
-- [Forms and value controls](../../handbook/src/dukui-forms.md)
-- [Windows, dialogs and menus](../../handbook/src/dukui-windows.md)
+- [Forms](../../handbook/src/dukui-forms.md)
+- [Windows and dialogs](../../handbook/src/dukui-windows.md)
 - [`Component`](reference:Component) in the reference

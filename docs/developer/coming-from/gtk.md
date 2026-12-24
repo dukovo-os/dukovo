@@ -162,6 +162,6 @@ Its words, in `i18n/en-US`:
 
 ## Next
 
-- [Components and commands](../../handbook/src/dukui-components.md)
+- [Components and models](../../handbook/src/dukui-components.md)
 - [Subscriptions, tasks and energy](../../handbook/src/dukui-subscriptions.md)
 - [`Component`](reference:Component) in the reference

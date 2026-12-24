@@ -150,6 +150,6 @@ Its words, in `i18n/en-US`:
 
 ## Next
 
-- [Components and commands](../../handbook/src/dukui-components.md)
+- [Components and models](../../handbook/src/dukui-components.md)
 - [Lists, tables and trees](../../handbook/src/dukui-lists.md)
 - [`list`](reference:list) in the reference

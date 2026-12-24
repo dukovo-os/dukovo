@@ -5,77 +5,83 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Lists, tables and trees
 
-A list, a table and a tree show only the rows in view, so a million rows
-cost as little as fifty. The keys and gestures the person has in them are
-in dukui(7).
-
-## Lists
-
-`list(items, row)` takes two methods of the component: `items` gives the
-keys, and `row` describes the row of one key. The notes window:
+A list, a table and a tree show only the rows in view, so a very long one costs about as much
+as a short one. You give them methods that answer which items there are and what one row looks
+like, and DukUI calls them only for the rows that show.
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/window.rs:window}}
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:list}}
 ```
 
-The list in it has these parts:
+## The parts of a list
 
-- `.row_name(..)` gives each row's name, for typing to find a row and for
-  a screen reader, without describing the row.
-- `.selection(&self.selection, make)` shows the selection, and sends a
-  `SelectionChange`, which `self.selection.apply(change)` applies.
-- `.on_activate(..)` is Enter or a double-click.
-- `.sections(counts, header)` groups rows under headings.
-- `.empty(..)` is what shows with no rows.
-- `.id("notes")` names the list, for `cx.reveal` and to keep its scroll.
+`list(items, row)` takes the keys and the row of one key. `.row_name(..)` names a row for
+typing to find it and for a screen reader. `.selection(..)` shows the selection and sends a
+`SelectionChange`, which `self.selection.apply(change)` applies. `.on_activate(..)` is Enter or
+a double click. `.empty(..)` shows with no rows. `.id(..)` names the list, so that its scroll
+position is kept and `cx.reveal` can find it.
 
-A key stands for the item, not for its place, so selection, focus and
-scroll stay with an item when others are added or removed.
+A key stands for an item, not for a position, so selection, focus and scroll stay with the
+item when others come and go.
+
+## Commands on rows
+
+`.offer(command)` puts a command with arguments on an element, so that the command's key runs
+it with them: Delete removes the selected foods. `.context_menu(method)` gives the menu of a
+right click, the Menu key or a long press.
+Build it from the selection, so that it offers what fits the rows the person picked. An entry
+that is `None` is left out.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:menu}}
+```
 
 ## Keeping a long list in order
 
-`Sorted` keeps keys in order with their sections, and places one changed
-item without sorting the rest. `rebuild_later` sorts on a worker thread:
+`Sorted` keeps keys in order. `rebuild` sorts all of them, and `update` places only the ones
+you name, without sorting the rest.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:sorted}}
+```
+
+For a large set, `rebuild_later` sorts on a worker thread, and
+`Sorted::with_sections` groups the keys. `.sections(counts, header)` shows the headings.
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/notes/listing.rs:list}}
 ```
 
-The model says which keys a command changed with `cx.touched(key)`, after
-declaring `reports_touched`, and the window follows with `changed_keys`.
-`cx.removed(key)` says that the item is gone for good: the marks that AI
-clients and web pages left on it (see
-[Components and commands](dukui-components.md)) end with it. An item in
-the app's own trash is still there, so emptying the trash is what removes
-it. One that comes back under the same key, as from an undo, is the item
-it was, with its marks.
+A model says which keys a command changed with `cx.touched(key)`, after it declares
+`reports_touched`, and the window follows. `cx.removed(key)` says that an item is gone for
+good.
 
-## Commands on rows, and context menus
+## Tables
 
-`.offer(command)` puts a command with arguments on an element, so that its
-key runs it with them: Delete in the notes list deletes the selected
-notes. `.context_menu(method)` gives the menu of a right click, the Menu
-key or a long press:
+`table(items, columns)` takes the items and one `table_column(title, cell)` for each column,
+where `cell` describes one row's cell. With `.sort(..)` the person sorts by a column's title,
+and with `.columns(..)` they resize the columns.
+The order and the widths are your state, sent to you as commands. `.key_by(..)` names each row,
+so that a sort keeps the selection.
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/window.rs:menus}}
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:table}}
 ```
 
-## Tables and trees
+## Trees
 
-`table(items, columns)` takes a list's `items` and one `table_column(title,
-cell)` for each column, where `cell` describes one row's cell. The person
-sorts by a column's title and drags its edge to resize it.
+`tree(roots, children, row)` takes the top keys, the children of a key, and the row of a key.
+The tree draws the arrows and the indent. Which items are open is your state.
 
-`tree(roots, children, row)` takes three methods: the top keys, the
-children of a key, and the row of a key. The tree draws the arrows and the
-indent, and calls them only for the items that show.
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:tree}}
+```
 
-The gallery, dukui-gallery(1), shows each of them.
+Children that are still loading are `TreeChildren::Loading`, and `.on_expand(..)` tells you
+which item to load.
 
 ## Troubleshooting
 
-- The selection jumps after a change: keys must be the items' own IDs, not
-  their positions.
-- A new row is out of view: call `cx.reveal(name, key)` with the list's
-  `.id`.
+- The selection jumps after a change: the keys are positions. Use the items' own IDs.
+- A new row is out of view: call `cx.reveal(name, key)` with the list's `.id`.
+- A row has no name for a screen reader or for typing: give the list `.row_name`.

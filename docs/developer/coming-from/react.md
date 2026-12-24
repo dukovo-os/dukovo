@@ -121,6 +121,6 @@ Its words, in `i18n/en-US`:
 
 ## Next
 
-- [Components and commands](../../handbook/src/dukui-components.md)
+- [Components and models](../../handbook/src/dukui-components.md)
 - [Testing DukUI apps](../../handbook/src/dukui-testing.md)
 - [`Commands`](reference:Commands) in the reference

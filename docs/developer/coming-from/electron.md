@@ -143,6 +143,6 @@ Its words, in `i18n/en-US`:
 
 ## Next
 
-- [Windows, dialogs and menus](../../handbook/src/dukui-windows.md)
+- [Windows and dialogs](../../handbook/src/dukui-windows.md)
 - [Permissions in DukUI apps](../../handbook/src/dukui-permissions.md)
 - [Files in DukUI apps](../../handbook/src/dukui-files.md)

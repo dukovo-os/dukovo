@@ -1,0 +1,16 @@
+format = 1
+prefix = "pantry"
+
+[commands.use]
+description = "Uses up one packet."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.delete]
+standard = "Delete"
+description = "Removes foods from the pantry."
+args = [{ name = "foods", type = "keys", of = "u32" }]
+
+[internal.select]
+args = [{ name = "value", type = "native" }]
+value = "value"
