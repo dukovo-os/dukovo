@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The window, driven without a window server over files in a folder of its
-//! own, which is the home of the person who looks. No docd answers, so that
-//! nothing here changes a file.
+//! own, which is the home of the person who looks. No docd answers but where
+//! a test plays one, so that nothing here changes a file.
 
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -14,12 +14,10 @@ use dukui::testing::{Modifiers, TestApp};
 use file_kit::places::Where;
 
 use super::Atlas;
+use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
-use crate::scratch::Scratch;
-
-/// How long a test waits for what is to come, however busy the machine is.
-const PATIENCE: Duration = Duration::from_secs(20);
+use crate::scratch::{PATIENCE, Played, Scratch};
 
 /// A home with a few folders and files.
 fn home() -> Scratch {
@@ -35,7 +33,11 @@ fn home() -> Scratch {
 
 /// Atlas at the folder `at` in `home`.
 fn atlas(home: &Scratch, at: &str) -> TestApp {
-    let (common, at) = (home.common(), Where::Folder(home.path(at)));
+    atlas_of(home.common(), Where::Folder(home.path(at)))
+}
+
+/// Atlas at `at`, for the person whom `common` is of.
+fn atlas_of(common: Common, at: Where) -> TestApp {
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
         .model_with(Kept::default)
@@ -200,5 +202,87 @@ mod columns {
             app.settle();
         }
         app.expect_none(Role::Group, "old");
+    }
+}
+
+mod as_administrator {
+    use file_kit::work::Docd;
+    use file_work::ask::{Answer, Ask};
+    use file_work::plan::Moment;
+    use file_work::said::{Entry, Group};
+
+    use super::*;
+
+    /// A folder with the name `name`.
+    fn folder(name: &str) -> Entry {
+        let (mode, modified) = (0o040_700, Moment(0, 0));
+        Entry { name: name.into(), mode, size: 0, modified, owner: (1, 1) }
+    }
+
+    /// Atlas at the letters, that an administrator let the person look into.
+    fn looking(home: &Scratch) -> (TestApp, Played) {
+        let docd = Played::new(home, |ask| match ask {
+            Ask::Look { folder: at } if at.ends_with("/letters") => {
+                vec![Answer::Folder(Group { rows: vec![folder("secret")], more: false })]
+            }
+            Ask::Look { .. } => {
+                vec![Answer::Folder(Group { rows: vec![folder("deeper")], more: false })]
+            }
+            _ => Vec::new(),
+        });
+        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Administrator(home.path("documents/letters")));
+        app.settle();
+        app.expect(Role::Row, "secret");
+        (app, docd)
+    }
+
+    fn says(app: &mut TestApp, words: &str) {
+        app.find_containing(Role::Status, words);
+    }
+
+    #[test]
+    fn it_ends_after_five_minutes_and_says_how_many_are_left() {
+        let home = home();
+        let (mut app, _docd) = looking(&home);
+        assert_eq!(title(&mut app), "letters, as administrator");
+        says(&mut app, "It ends in 5 minutes.");
+        app.advance(Duration::from_secs(4 * 60 + 1));
+        says(&mut app, "It ends in 1 minute.");
+        // The folders beneath are a part of the same look.
+        app.double_click(Role::Row, "secret");
+        app.settle();
+        app.expect(Role::Row, "deeper");
+        says(&mut app, "It ends in 1 minute.");
+        app.press("alt+left");
+        app.settle();
+        assert_eq!(title(&mut app), "letters, as administrator");
+        app.advance(Duration::from_secs(60));
+        app.settle();
+        assert_eq!(title(&mut app), "letters");
+        app.expect_none(Role::Row, "secret");
+        app.expect(Role::Row, "anna.txt");
+    }
+
+    #[test]
+    fn it_ends_at_once_when_the_person_says_so_or_goes_elsewhere() {
+        let home = home();
+        let (mut app, docd) = looking(&home);
+        app.click(Role::Button, "End now");
+        app.settle();
+        assert_eq!(title(&mut app), "letters");
+        app.expect_none(Role::Row, "secret");
+
+        let (mut app, _docd) = {
+            drop((app, docd));
+            fs::remove_file(home.path("docd")).unwrap();
+            looking(&home)
+        };
+        app.press("alt+home");
+        app.settle();
+        // Nobody is asked for a password again by going back.
+        app.press("alt+left");
+        app.settle();
+        assert_eq!(title(&mut app), "letters");
     }
 }

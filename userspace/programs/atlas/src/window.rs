@@ -234,7 +234,9 @@ impl Atlas {
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
         // Whatever a person does in a pane is done in the one they use from
         // then on.
-        self.halves_mut().turn_to(id);
+        if !matches!(said, Said::LookedUntil(_)) {
+            self.halves_mut().turn_to(id);
+        }
         match said {
             Said::Sized(points) => self.sized(id, points, cx),
             Said::Go(to) => self.go(id, to, Left::default(), cx),
@@ -246,6 +248,10 @@ impl Atlas {
                     rows.stop();
                 }
             }),
+            Said::LookedUntil(now) => {
+                self.on_pane(id, |pane, with| pane.looked_until(now, with, cx));
+            }
+            Said::StopLooking => self.on_pane(id, |pane, with| pane.stop_looking(with, cx)),
             Said::Address(said) => self.addressed(id, said, cx),
         }
     }
@@ -254,6 +260,7 @@ impl Atlas {
         match notice {
             Notice::Greeting => {
                 cx.send(&self.kept, KeptCommand::Greeted);
+                cx.focus(self.used().list());
             }
             Notice::Unwritten => {
                 cx.send(&self.common, CommonCommand::Read);
@@ -391,7 +398,8 @@ impl Component for Atlas {
                 _ => None,
             },
         ];
-        news.chain(self.sidebar.news()).fold(all, Subscriptions::add)
+        let looks = self.halves().iter().filter_map(|pane| Some(pane.looking()?.passes(pane.id())));
+        news.chain(self.sidebar.news()).chain(looks).fold(all, Subscriptions::add)
     }
 }
 

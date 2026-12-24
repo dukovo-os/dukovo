@@ -200,6 +200,10 @@ pub enum Said {
     Walk(Along, usize),
     /// The folder does not answer, and the person waits no longer.
     Stop,
+    /// It is this late while it looks as administrator.
+    LookedUntil(DateTime),
+    /// The person looks as administrator no longer.
+    StopLooking,
     /// Its address is to be written, or was.
     Address(OnAddress),
 }
@@ -361,7 +365,11 @@ impl Commands for AtlasCommand {
         }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
-        let attributes = match does.icon() {
+        let icon = match self {
+            AtlasCommand::Line(line, _) => line.icon,
+            _ => does.icon(),
+        };
+        let attributes = match icon {
             Some(icon) => attributes.icon(icon),
             None => attributes,
         };
@@ -384,6 +392,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
+            AtlasCommand::Pane(_, Said::StopLooking) => Some(t!("atlas-end-now")),
             _ => None,
         }
     }

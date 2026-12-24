@@ -5,9 +5,8 @@
 //! went wrong, and, once, what the keys do.
 
 use dukui::prelude::*;
-use file_kit::places::Where;
 
-use crate::commands::{AtlasCommand, Notice};
+use crate::commands::{AtlasCommand, Notice, Said};
 use crate::window::Atlas;
 
 /// The lines there are now, the most serious first.
@@ -18,9 +17,11 @@ pub fn notices(atlas: &Atlas) -> Element<AtlasCommand> {
         |words: &Text, notice| info_bar(InfoKind::Error, words.clone()).command(read(notice));
     let trouble = atlas.trouble.as_ref().map(|words| wrong(words, Notice::Trouble));
     let unwritten = common.unwritten().map(|words| wrong(words, Notice::Unwritten));
-    let as_administrator = matches!(atlas.used().place(), Where::Administrator(_));
-    let as_administrator =
-        as_administrator.then(|| info_bar(InfoKind::Warning, t!("atlas-administrator")));
+    let pane = atlas.used();
+    let as_administrator = pane.looking().map(|looking| {
+        info_bar(InfoKind::Warning, t!("atlas-administrator", minutes = looking.minutes()))
+            .command(AtlasCommand::Pane(pane.id(), Said::StopLooking))
+    });
     let greeting = (!atlas.kept.get().greeted)
         .then(|| info_bar(InfoKind::Info, t!("atlas-greeting")).command(read(Notice::Greeting)));
     col![trouble, unwritten, as_administrator, greeting].spacing(0.0)

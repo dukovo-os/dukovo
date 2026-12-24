@@ -54,6 +54,19 @@ atlas-at-least = At least { $size } together
 atlas-free-label = Free
 atlas-free = { $free } of { $all }
 
+atlas-fact = { $fact }:
+atlas-you = You
+atlas-you-change = can change it
+atlas-you-read = can only read it
+atlas-you-closed = cannot open it
+
+# The tip of a file, a line for each of what is known of it.
+atlas-tip =
+    { $above }
+    { $below }
+atlas-tip-size = { $what }, { $size }
+atlas-tip-changed = Changed { $when }
+
 # What a column says.
 atlas-dash = —
 atlas-size-so-far = { $size }…
@@ -112,7 +125,13 @@ atlas-name-folder-there = There is already a folder with that name
 
 # The lines under the command bar.
 atlas-greeting = New here? Press a letter to jump to a name, F2 to rename, and Ctrl+? for every key
-atlas-administrator = You are looking as administrator. Here you can look, and copy out of it.
+atlas-administrator =
+    { $minutes ->
+        [one] You are looking as administrator. Nothing can be opened or changed from here. It ends in { $minutes } minute.
+       *[other] You are looking as administrator. Nothing can be opened or changed from here. It ends in { $minutes } minutes.
+    }
+atlas-end-now = End now
+atlas-title-administrator = { $name }, as administrator
 atlas-read = Close
 
 # A folder with nothing to show.

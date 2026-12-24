@@ -15,7 +15,7 @@ use settings_file::files::Look;
 
 use super::{address, drops, name_of, trouble};
 use crate::commands::{About, AtlasCommand, MenuOf};
-use crate::look::{Face, Ground, Inset, Sign, ground, press, sign};
+use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
 use crate::menu::put;
 use crate::pane::Pane;
 use crate::places as special;
@@ -57,7 +57,7 @@ fn waiting(pane: &Pane) -> Option<Element<AtlasCommand>> {
 fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let (name, _) = name_of(pane, common.places());
-    let name = text(name).group_header().single_line();
+    let name = toned(name, TextStyle::category(), Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
     let sorts = pane.rows().is_some().then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
