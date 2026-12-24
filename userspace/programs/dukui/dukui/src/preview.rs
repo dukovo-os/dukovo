@@ -119,7 +119,13 @@ fn project() -> Option<PathBuf> {
     Some(PathBuf::from(folder))
 }
 
-/// The folder of Dukovo's own fonts and icons, which `dukovo` names.
+/// The folder of Dukovo's time zones, where `dukovo` names one.
+pub(crate) fn zones() -> Option<PathBuf> {
+    resources().map(|folder| folder.join("zoneinfo"))
+}
+
+/// The folder of Dukovo's own fonts, icons and time zones, which `dukovo`
+/// names.
 fn resources() -> Option<PathBuf> {
     std::env::var_os(RESOURCES).map(PathBuf::from)
 }

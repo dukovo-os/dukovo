@@ -113,12 +113,12 @@ const PREVIEW: &str = "dukui/preview";
 /// A build that ended well.
 #[derive(Debug, Default)]
 pub(crate) struct Compiled {
-    /// Copies of the programs it gave.
+    /// The programs it gave, or their copies where such are kept.
     pub(crate) programs: Vec<PathBuf>,
     /// The files they were built from.
     pub(crate) inputs: BTreeSet<PathBuf>,
     pub(crate) warnings: Vec<Problem>,
-    /// Whether every program is what the last build gave.
+    /// Whether the copies are those of the last build.
     pub(crate) same: bool,
 }
 
@@ -163,12 +163,12 @@ pub(crate) fn settle(
 }
 
 /// The second step, of an app with `packages`, whose programs are copied to
-/// `kept`. None if it was stopped.
+/// `kept` if one is given. None if it was stopped.
 pub(crate) fn compile(
     commands: &dyn Commands,
     packages: &Packages,
     followed: &Followed,
-    kept: &Mutex<Kept>,
+    kept: Option<&Mutex<Kept>>,
     stop: &Stop,
     said: impl FnMut(&str) + Send,
 ) -> Option<Outcome<Compiled>> {
@@ -208,8 +208,10 @@ pub(crate) fn compile(
     }
     let inputs = heard.built.iter().flat_map(|file| inputs::read_for(file, &app.workspace));
     let inputs = inputs.collect();
-    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-    let programs = kept.keep(&heard.programs);
+    let programs = match kept {
+        Some(kept) => kept.lock().unwrap_or_else(PoisonError::into_inner).keep(&heard.programs),
+        None => Ok((heard.programs, false)),
+    };
     let compiled = |(programs, same)| Compiled { programs, inputs, warnings, same };
     Some(programs.map(compiled).map_err(|why| wrong(&why)))
 }

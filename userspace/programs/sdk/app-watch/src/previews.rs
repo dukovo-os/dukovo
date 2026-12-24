@@ -78,7 +78,8 @@ pub struct Answers {
     _folder: Folder,
 }
 
-/// Ends what [`list`] and [`ask`] run, from any thread.
+/// Ends what [`list`], [`ask`] and [`crate::build_once`] run, from any
+/// thread.
 #[derive(Clone, Debug, Default)]
 pub struct Stop(Arc<Mutex<Stopping>>);
 
@@ -97,7 +98,7 @@ impl Stop {
     }
 
     /// What ends the next program, or none if none is to start.
-    fn next(&self) -> Option<job::Stop> {
+    pub(crate) fn next(&self) -> Option<job::Stop> {
         let mut stopping = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if stopping.stopped {
             return None;

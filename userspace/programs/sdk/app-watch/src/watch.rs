@@ -197,7 +197,8 @@ fn build(commands: &dyn Commands, kept: Kept, orders: &Receiver<Order>, events: 
                 settled.into_iter().for_each(|outcome| tell(Event::Settled(number, outcome)));
             }
             Step::Compile(packages, followed) => {
-                let compiled = steps::compile(commands, &packages, &followed, &kept, &stop, said);
+                let compiled =
+                    steps::compile(commands, &packages, &followed, Some(&kept), &stop, said);
                 compiled.into_iter().for_each(|outcome| tell(Event::Compiled(number, outcome)));
             }
         }
@@ -206,7 +207,7 @@ fn build(commands: &dyn Commands, kept: Kept, orders: &Receiver<Order>, events: 
 
 /// Whether Cargo says in `line` what it does: with a word that ends in the
 /// twelfth column. Its errors and warnings are told as problems.
-fn is_progress(line: &str) -> bool {
+pub(crate) fn is_progress(line: &str) -> bool {
     line.split_at_checked(12).is_some_and(|(word, rest)| {
         word.trim_start().chars().all(char::is_alphabetic) && rest.starts_with(' ')
     })

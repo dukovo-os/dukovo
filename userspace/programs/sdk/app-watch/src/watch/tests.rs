@@ -4,7 +4,6 @@
 //! Watches of small projects: most with a script in Cargo's place, which
 //! builds at once or when it is let go, and one with Cargo itself.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,7 +11,7 @@ use std::process::Command;
 use app_build::cargo::Package;
 
 use super::*;
-use crate::testing::Scratch;
+use crate::testing::{Plain, Scratch, package_of};
 use crate::{Level, News, Problem};
 
 /// Any news comes within this time on the slowest computer that tests.
@@ -61,52 +60,6 @@ impl Project {
 
     fn at(&self, files: &[&str]) -> Vec<PathBuf> {
         files.iter().map(|file| self.folder.at(file)).collect()
-    }
-}
-
-fn package_of(folder: &Scratch) -> Package {
-    Package {
-        manifest: folder.at("Cargo.toml"),
-        name: "notes".into(),
-        program: "notes".into(),
-        workspace: folder.path().into(),
-        target: folder.at("target"),
-    }
-}
-
-/// Cargo as it is, on a package that needs nothing.
-struct Plain(Package);
-
-impl Plain {
-    fn cargo(&self, words: &[&str]) -> Result<Command> {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-        let mut cmd = Command::new(cargo);
-        cmd.args(words).args(["--offline", "--manifest-path"]).arg(&self.0.manifest);
-        cmd.env("CARGO_TARGET_DIR", &self.0.target);
-        Ok(cmd)
-    }
-}
-
-impl Commands for Plain {
-    fn package(&self) -> &Package {
-        &self.0
-    }
-
-    fn kit(&self) -> &Path {
-        Path::new("/no-kit")
-    }
-
-    fn settle(&self, _: &dyn Fn(&str)) -> Result<Command> {
-        self.cargo(&["metadata", "--format-version", "1"])
-    }
-
-    fn build(&self, library: bool) -> Result<Command> {
-        assert!(library, "Cargo says that there is one");
-        self.cargo(&["build", "--message-format", "json"])
-    }
-
-    fn builds_tests(&self) -> bool {
-        false
     }
 }
 

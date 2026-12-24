@@ -3,8 +3,15 @@
 
 //! What the tests of this crate share.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use app_build::Result;
+use app_build::cargo::Package;
+
+use crate::steps::Commands;
 
 /// A folder of a test's own, gone when the test ends.
 pub(crate) struct Scratch(PathBuf);
@@ -39,5 +46,52 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The package `notes`, which is all of the project in `folder`.
+pub(crate) fn package_of(folder: &Scratch) -> Package {
+    Package {
+        manifest: folder.at("Cargo.toml"),
+        name: "notes".into(),
+        program: "notes".into(),
+        workspace: folder.path().into(),
+        target: folder.at("target"),
+    }
+}
+
+/// Cargo as it is, on a package that needs nothing.
+pub(crate) struct Plain(pub(crate) Package);
+
+impl Plain {
+    fn cargo(&self, words: &[&str]) -> Result<Command> {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        let mut cmd = Command::new(cargo);
+        cmd.args(words).args(["--offline", "--manifest-path"]).arg(&self.0.manifest);
+        cmd.env("CARGO_TARGET_DIR", &self.0.target);
+        Ok(cmd)
+    }
+}
+
+impl Commands for Plain {
+    fn package(&self) -> &Package {
+        &self.0
+    }
+
+    fn kit(&self) -> &Path {
+        Path::new("/no-kit")
+    }
+
+    fn settle(&self, _: &dyn Fn(&str)) -> Result<Command> {
+        self.cargo(&["metadata", "--format-version", "1"])
+    }
+
+    fn build(&self, library: bool) -> Result<Command> {
+        assert!(library, "Cargo says that there is one");
+        self.cargo(&["build", "--message-format", "json"])
+    }
+
+    fn builds_tests(&self) -> bool {
+        false
     }
 }
