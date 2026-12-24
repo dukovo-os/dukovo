@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use app_build::kit::About;
 use sdk_index::make::{self, Keys, Target};
-use sdk_index::{Channel, Entry, INDEX_TAG, Number, Package, Program, Rust};
+use sdk_index::{Channel, DUKOVO, Entry, INDEX_TAG, Number, Package, Program, Rust};
 use system_release::yubikey::{self, RELEASE_SLOT, YubiKey};
 
 use crate::process::step;
@@ -39,8 +39,9 @@ const NIGHTLY_DOWNLOAD: u64 = 150_000_000;
 /// The repository below `out/sdk`.
 const REPOSITORY: &str = "repository";
 
-/// The builds of `dukovo` to put in the index, below `out/sdk`, each named
-/// `dukovo-SYSTEM`, with `.exe` for Windows.
+/// The builds of `dukovo` and of the programs that draw its windows to put in
+/// the index, below `out/sdk`, each named `NAME-SYSTEM`, such as
+/// `dukovo-preview-linux-x86_64`, with `.exe` for Windows.
 const PROGRAMS: &str = "programs";
 
 /// The folder below `--local`'s that holds its keys.
@@ -79,17 +80,29 @@ fn targets(sdk: &Path, channel: Option<Channel>) -> Result<Vec<Target>> {
         }
     }
     let programs = sdk.join(PROGRAMS);
-    for name in names(&programs)? {
-        let Some(system) = name.strip_prefix("dukovo-") else { continue };
-        let system = system.strip_suffix(".exe").unwrap_or(system).to_string();
-        let entry = Entry::Program(Program { version: VERSION.into(), system });
-        found.push(Target { entry, file: programs.join(&name) });
+    for file in names(&programs)? {
+        let Some(program) = program(&file) else { continue };
+        found.push(Target { entry: Entry::Program(program), file: programs.join(&file) });
     }
     if found.is_empty() {
         return Err(Error::new(format!("there is nothing packed in {}", sdk.display()))
             .hint("`./ob sdk` makes the packages."));
     }
     Ok(found)
+}
+
+/// The program whose build is in the file `file`: a system's name is two
+/// words, `linux-x86_64`.
+fn program(file: &str) -> Option<Program> {
+    let words = file.strip_suffix(".exe").unwrap_or(file);
+    let (rest, processor) = words.rsplit_once('-')?;
+    let (name, system) = rest.rsplit_once('-')?;
+    let is_ours = name == DUKOVO || name.starts_with("dukovo-");
+    is_ours.then(|| Program {
+        name: name.to_string(),
+        version: VERSION.into(),
+        system: format!("{system}-{processor}"),
+    })
 }
 
 /// The names in `folder`, sorted: none when it is not there.
@@ -213,9 +226,13 @@ mod tests {
             make::pack(&dir.join(part), &sdk.join("1.0").join(make::archive_name(part))).unwrap();
         }
         put(&sdk.join("programs/dukovo-windows-x86_64.exe"), "program");
+        put(&sdk.join("programs/dukovo-preview-linux-aarch64"), "window");
+        put(&sdk.join("programs/README"), "other");
         let found = targets(&sdk, None).unwrap();
         let paths: Vec<String> = found.iter().map(|target| target.entry.path()).collect();
-        assert_eq!(paths, ["1.0/rust.tar.zst", "1.0/dev.tar.zst", "dukovo/windows-x86_64"]);
+        let window = format!("dukovo-preview/{VERSION}/linux-aarch64");
+        let program = format!("dukovo/{VERSION}/windows-x86_64");
+        assert_eq!(paths, ["1.0/rust.tar.zst", "1.0/dev.tar.zst", &window, &program]);
         let Entry::Package(rust) = &found[0].entry else { panic!("{found:?}") };
         assert_eq!(rust.rust.as_ref().unwrap().channel, "nightly-2026-10-15");
         assert_eq!((rust.channel, rust.unpacked), (Channel::Stable, kit.len() as u64));

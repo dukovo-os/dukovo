@@ -18,6 +18,7 @@
 //! | `sdk/1.1/rust/` | A package, with the file that says it is whole |
 //! | `downloads/` | What was fetched of a file that is not unpacked yet |
 //! | `index/` | What was trusted of an index, for each first root |
+//! | `windows/1.1.0/` | The programs that draw the windows of `dukovo` 1.1.0 ([`windows`]) |
 //! | `nightlies/` | The nightlies `dukovo` had rustup install |
 //! | `lock` | Held by the `dukovo` that fetches, removes or makes a toolchain |
 
@@ -30,6 +31,7 @@ mod rustup;
 mod store;
 mod unpack;
 mod update;
+mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,7 @@ use crate::say::{Tone, size_in_words};
 
 pub use self::commands::SDK;
 pub use self::outside::program;
+pub use self::windows::of_window;
 
 /// A part of an SDK that is fetched by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -423,21 +426,7 @@ fn package(env: &Env, folder: &Path, part: Part, offer: &Offer<Package>) -> Resu
         sha256: &offer.sha256,
         what: part.words(),
     };
-    let mut said = u64::MAX;
-    let fetched = download::fetch(&wanted, &archive, &mut |have| {
-        let megabytes = have / 1_000_000;
-        if megabytes != said {
-            said = megabytes;
-            env.say.progress(&format!(
-                "fetching {}  {} of {}",
-                part.words(),
-                size_in_words(have),
-                size_in_words(offer.length)
-            ));
-        }
-    });
-    env.say.progress("");
-    fetched?;
+    download::fetch_saying(env, &wanted, &archive)?;
     let partial = folder.join(format!(".{}.partial", part.name()));
     store::remove(&partial)?;
     env.say.progress(&format!("unpacking {}", part.words()));

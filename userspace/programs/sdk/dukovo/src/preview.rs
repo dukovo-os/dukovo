@@ -4,8 +4,8 @@
 //! `dukovo preview`: the app's previews in a window that follows the code
 //! (design 8, ADR 1247), or as pictures in a folder.
 //!
-//! The window is a program of its own, `dukovo-preview`, which is kept
-//! beside this one, so that no other command carries what draws it. It is
+//! The window is a program of its own, `dukovo-preview`, so that no other
+//! command carries what draws it ([`packages::of_window`]). It is
 //! given the project and closes when its input ends: when this one does, or
 //! at Ctrl+C.
 
@@ -27,7 +27,7 @@ use crate::packages::{self, Part};
 use crate::say::{Tone, printable, shown_path};
 use crate::{Env, machine, problems, work};
 
-/// The file of the window's program, without the system's ending.
+/// The window's program.
 const WINDOW: &str = "dukovo-preview";
 /// The exit code after a second Ctrl+C: 128 and SIGINT's number, as a shell
 /// says it.
@@ -74,8 +74,7 @@ fn preview(env: &Env, given: &Given) -> Result<()> {
     if let Some(folder) = given.value("png") {
         return write_all(env, &project, &resources, name, &env.here.join(folder));
     }
-    let program = packages::program().context(|| "finding this program".to_string())?;
-    let program = program.with_file_name(format!("{WINDOW}{}", std::env::consts::EXE_SUFFIX));
+    let program = packages::of_window(env, WINDOW)?;
     let data = env.home.config().join("preview");
     env.say.done("opening", "the window of the previews, which Ctrl+C closes");
     show(&program, &Opening { project, resources, data, preview: name.map(str::to_owned) })
@@ -87,15 +86,7 @@ fn show(program: &Path, opening: &Opening) -> Result<()> {
     let mut window = Process::new(program);
     window.stdin(Stdio::piped());
     app_watch::in_a_group(&mut window);
-    let mut window = match window.spawn() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let missing =
-                format!("the preview window's program is not there: {}", program.display());
-            return Err(Error::new(missing)
-                .hint("It comes with `dukovo`, into the same folder: install `dukovo` again."));
-        }
-        started => started.context(starting)?,
-    };
+    let mut window = window.spawn().context(starting)?;
     let mut open = window.stdin.take();
     if let Some(open) = &mut open {
         opening.write(open).context(starting)?;
