@@ -921,8 +921,8 @@ boots.
 *slow-end*
 	Checks nothing. Has the kernel log where each thread waits once an end
 	of the machine has come no further for 3 seconds, in place of 90, for
-	the *slow-end* case of *ob test*, whose disk is slower than that. Logs
-	*selftest slow-end*.
+	the *slow-end* case of *ob test*, whose disk stands still for longer.
+	Logs *selftest slow-end*.
 
 # TRACE POINTS
 

@@ -111,6 +111,6 @@ panic for a crash dump (`unknown_nmi_panic`).
   has it say where each thread waits.
 - The `stuck-end` boot test keeps the list of disks locked for good,
   sends an NMI, and checks both reports and that the machine goes off.
-  The `slow-end` boot test powers off while a disk takes 24 KiB a
-  second, so that one request takes longer than the kernel's patience,
-  and checks that the last file written is whole.
+  The `slow-end` boot test holds a disk's requests back for several
+  times the kernel's patience while the machine powers off, and checks
+  that the kernel waits and that the last file written is whole.
