@@ -514,7 +514,7 @@ fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
             |event| matches!(event, Event::Pointer(pointer) if pointer.kind == PointerKind::Leave),
         )
     });
-    assert_eq!(told.len(), told.iter().filter(|event| matches!(event, Event::Pointer(_))).count());
+    assert!(told.iter().all(|event| matches!(event, Event::Pointer(_))), "{told:?}");
 }
 
 #[test]
