@@ -692,16 +692,16 @@ mod by_the_keys {
         });
         let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path("documents")));
-        let mut pasted = || {
+        let pasted = |app: &mut TestApp| {
             app.press("Ctrl+V");
             app.settle();
             let mut asked = iter::from_fn(|| docd.asked_yet());
             asked.find_map(|ask| if let Ask::Do(work) = ask { Some(work.act) } else { None })
         };
-        assert_eq!(pasted(), None);
+        assert_eq!(pasted(&mut app), None);
         app.set_clipboard(&ClipboardData::files([FileRef::at(home.path("music/song.flac"))]).cut());
-        assert_eq!(pasted(), Some(Act::Move));
-        assert_eq!(pasted(), None, "a file is moved once");
+        assert_eq!(pasted(&mut app), Some(Act::Move));
+        assert_eq!(pasted(&mut app), None, "a file is moved once");
     }
 
     #[test]

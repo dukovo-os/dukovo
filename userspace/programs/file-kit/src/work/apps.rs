@@ -116,7 +116,10 @@ impl Docd {
     ///
     /// Why docd did not take them.
     pub async fn chosen(&self, chooser: u64, paths: Vec<String>) -> Result<(), Failure> {
-        self.0.manage(Manage::Chosen { chooser, files: paths }).await.and_then(|answer| done(&answer))
+        self.0
+            .manage(Manage::Chosen { chooser, files: paths })
+            .await
+            .and_then(|answer| done(&answer))
     }
 
     /// What the person is to choose in the chooser with the number
