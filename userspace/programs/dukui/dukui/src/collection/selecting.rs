@@ -30,6 +30,8 @@ pub struct Selecting {
     pub(super) marked: bool,
     /// Whether Escape is the window's also while something is selected.
     pub(super) leaves_escape: bool,
+    /// Whether Space is the window's, and only Ctrl+Space toggles a row.
+    pub(super) leaves_space: bool,
 }
 
 /// When items have check boxes.
@@ -73,6 +75,15 @@ impl Selecting {
     #[must_use]
     pub fn leaves_escape(mut self, leaves: bool) -> Selecting {
         self.leaves_escape = leaves;
+        self
+    }
+
+    /// Leaves Space to the window, as where it shows a preview of what is
+    /// chosen. Ctrl+Space still toggles the keyboard's row, and a space
+    /// within a word that finds a row is a part of the word.
+    #[must_use]
+    pub fn leaves_space(mut self, leaves: bool) -> Selecting {
+        self.leaves_space = leaves;
         self
     }
 

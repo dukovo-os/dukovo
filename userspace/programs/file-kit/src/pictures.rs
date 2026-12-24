@@ -192,7 +192,14 @@ impl<V: Hash + Eq> Pictures<V> {
 
     /// Takes that `view` is gone.
     pub fn let_go(&mut self, view: &V) {
-        if self.views.remove(view).is_some() {
+        self.keep(|other| other != view);
+    }
+
+    /// Takes that the views are gone that `is_there` does not say of.
+    pub fn keep(&mut self, is_there: impl Fn(&V) -> bool) {
+        let before = self.views.len();
+        self.views.retain(|view, _| is_there(view));
+        if self.views.len() != before {
             self.ask();
         }
     }

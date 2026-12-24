@@ -61,6 +61,8 @@ pub enum Change {
     CheckBoxes(When),
     /// `folder_sizes`.
     FolderSizes(When),
+    /// `pictures`.
+    Pictures(When),
     /// `units`: whether a kilobyte is 1,024 bytes.
     In1024s(bool),
     /// `ask_trash`.
@@ -121,6 +123,7 @@ impl Change {
             Change::Endings(_) => "endings",
             Change::CheckBoxes(_) => "check_boxes",
             Change::FolderSizes(_) => "folder_sizes",
+            Change::Pictures(_) => "pictures",
             Change::In1024s(_) => "units",
             Change::AskTrash(_) => "ask_trash",
             Change::TrashDays(_) => "trash.days",
@@ -150,6 +153,7 @@ impl Change {
             Change::Endings(is) => files.endings = *is,
             Change::CheckBoxes(when) => files.check_boxes = *when,
             Change::FolderSizes(when) => files.folder_sizes = *when,
+            Change::Pictures(when) => files.pictures = *when,
             Change::In1024s(is) => files.in_1024s = *is,
             Change::AskTrash(is) => files.ask_trash = *is,
             Change::TrashDays(days) => files.trash.days = *days,
@@ -475,6 +479,7 @@ mod tests {
             Change::Endings(false),
             Change::CheckBoxes(When::Always),
             Change::FolderSizes(When::Never),
+            Change::Pictures(When::Always),
             Change::In1024s(true),
             Change::AskTrash(true),
             Change::TrashDays(None),

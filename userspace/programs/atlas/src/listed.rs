@@ -143,6 +143,16 @@ impl Listed {
         keys.iter().filter_map(|key| self.get(key).cloned()).collect()
     }
 
+    /// The rows on the screen.
+    pub fn seen(&self) -> impl Iterator<Item = &Name> {
+        self.seen.iter().flat_map(|seen| seen.keys().iter())
+    }
+
+    /// Those that come next as the person scrolls, the nearest first.
+    pub fn ahead(&self) -> impl Iterator<Item = &Name> {
+        self.seen.iter().flat_map(|seen| seen.ahead().iter())
+    }
+
     /// The first row that is on the screen.
     #[must_use]
     pub fn first_seen(&self) -> Option<&Name> {

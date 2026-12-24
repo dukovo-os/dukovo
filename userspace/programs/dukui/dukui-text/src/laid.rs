@@ -151,6 +151,42 @@ impl Laid {
         }
     }
 
+    /// Draws the text likewise, with each of `parts`, byte ranges of the
+    /// text, in the color beside it. Where two overlap the first one counts.
+    pub fn paint_parts(
+        &self,
+        painter: &mut Painter<'_>,
+        origin: Point,
+        color: Color,
+        parts: &[(Range<usize>, Color)],
+        antialias: Antialias,
+    ) {
+        let places: Vec<(usize, Rect, Color)> = parts
+            .iter()
+            .flat_map(|(range, color)| {
+                let places = self.stretches(range.clone()).into_iter();
+                places.map(|(line, rect)| (line, rect, *color))
+            })
+            .collect();
+        for (run, at) in &self.runs {
+            // A run stands on the baseline of its line.
+            let is_its = |&line: &usize| (self.lines[line].baseline - at.y).abs() < 1.0;
+            let here: Vec<_> = places.iter().filter(|(line, ..)| is_its(line)).collect();
+            let of = |glyph: &Glyph| {
+                // Half a point in, for what stands on the edge of two.
+                let x = at.x + f64::from(glyph.x) + 0.5;
+                let place = here.iter().find(|(_, rect, _)| rect.left() <= x && x < rect.right());
+                place.map_or(color, |(.., color)| *color)
+            };
+            let by = Vector::new(origin.x + at.x, origin.y + at.y);
+            painter.transform(Transform::translate(by), |painter| {
+                for (color, piece) in run.cut_by(of) {
+                    painter.glyphs(&piece, color, antialias);
+                }
+            });
+        }
+    }
+
     /// The rectangles that cover the clusters of `range`, a byte range of
     /// the text, one for each stretch of neighboring clusters on a line:
     /// right-to-left text inside left-to-right text gives several. Bytes

@@ -8,10 +8,12 @@ use std::io::{BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use crate::ask::{Answer, Answered, Ask, Asked, End, Hello};
+use crate::inside::{self, Nothing};
 use crate::lines;
 use crate::said::{Checked, Ended, How};
 
@@ -19,7 +21,8 @@ use crate::said::{Checked, Ended, How};
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A docd that answers each request as its script says, and hands on what was
-/// asked.
+/// asked. Of what is inside a file it knows nothing, and does not hand that
+/// on: views ask for small pictures by themselves.
 #[derive(Debug)]
 pub struct Played {
     /// Its socket.
@@ -37,26 +40,27 @@ impl Played {
     #[must_use]
     pub fn new(
         folder: &Path,
-        mut script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
+        script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
     ) -> Played {
         let socket = folder.join("docd").into_os_string().into_string().unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
         let (sender, asked) = channel();
+        let script = Arc::new(Mutex::new(script));
         thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else { return };
-            let mut to: UnixStream = stream.try_clone().unwrap();
-            let mut from = BufReader::new(stream);
-            let hello: Hello = lines::read(&mut from).unwrap().unwrap();
-            lines::write(&mut to, &hello).unwrap();
-            while let Ok(Some(Asked { id, ask })) = lines::read::<Asked>(&mut from) {
-                let answers = script(&ask);
-                if sender.send(ask).is_err() {
-                    return;
-                }
-                for answer in answers {
-                    lines::write(&mut to, &Answered { id, answer }).unwrap();
-                }
-                to.flush().unwrap();
+            while let Ok((stream, _)) = listener.accept() {
+                let (script, sender) = (Arc::clone(&script), sender.clone());
+                thread::spawn(move || {
+                    // Whoever asked may go before it has the answer.
+                    let _ = serve(stream, |ask| {
+                        if let Ask::Inside(_) = ask {
+                            let nothing = inside::Answer::Nothing(Nothing::Unknown);
+                            return vec![Answer::Inside(nothing)];
+                        }
+                        let answers = script.lock().unwrap()(&ask);
+                        let _ = sender.send(ask);
+                        answers
+                    });
+                });
             }
         });
         Played { socket, asked }
@@ -83,6 +87,23 @@ impl Played {
     pub fn was_left_alone(&self) -> bool {
         self.asked_yet().is_none()
     }
+}
+
+/// Answers what comes on `stream` with what `answers` makes of it.
+fn serve(
+    stream: UnixStream,
+    mut answers: impl FnMut(Ask) -> Vec<Answer>,
+) -> std::io::Result<()> {
+    let mut to = stream.try_clone()?;
+    let mut from = BufReader::new(stream);
+    let Some(hello) = lines::read::<Hello>(&mut from)? else { return Ok(()) };
+    lines::write(&mut to, &hello)?;
+    while let Some(Asked { id, ask }) = lines::read(&mut from)? {
+        for answer in answers(ask) {
+            lines::write(&mut to, &Answered { id, answer })?;
+        }
+    }
+    to.flush()
 }
 
 /// docd's word that work on one file is done: it can be undone as `act`,

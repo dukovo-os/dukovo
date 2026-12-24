@@ -11,6 +11,7 @@ use file_work::ask::{self, Ask};
 
 use super::of_number;
 use crate::kept::Kept;
+use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use file_work::testing::Played;
 
@@ -69,6 +70,7 @@ fn chooser_with(home: &Scratch, asked: Choosing, along: Vec<Along>) -> (TestApp,
     let common = home.common().served_by(file_kit::work::Docd::new(&docd.socket));
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
+        .model_with(|| Pictured::new(Shared::of_app()))
         .model_with(Kept::default)
         .window(|| of_number(NUMBER).expect("docd has no such chooser"));
     let mut app = TestApp::new(app);

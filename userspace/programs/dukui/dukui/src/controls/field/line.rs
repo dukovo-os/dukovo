@@ -1239,6 +1239,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     painter,
                     outer,
                     ink(cx, self.shown.available),
+                    &[],
                     self.focused,
                 ),
             }

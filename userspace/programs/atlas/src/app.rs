@@ -30,6 +30,7 @@ use crate::common::Common;
 use crate::halves::Halves;
 use crate::kept::Kept;
 use crate::pane::{Left, Pane};
+use crate::pictured::Pictured;
 use crate::questions::Question;
 use crate::window::Atlas;
 use crate::work_window::{WorkWindow, clashes};
@@ -54,6 +55,7 @@ pub fn launch() -> dukui::Result {
 pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
     App::new(ID)
         .model_with(common)
+        .model_with(|| Pictured::new(Shared::of_app()))
         .stored::<Kept>()
         .window(|| Atlas::first().window())
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))

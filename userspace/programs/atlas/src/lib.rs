@@ -26,6 +26,9 @@ pub mod common;
 mod every_key;
 mod halves;
 pub mod history;
+mod inside;
+#[cfg(test)]
+mod insides;
 mod kept;
 mod listed;
 pub mod look;
@@ -35,6 +38,7 @@ mod opening;
 mod pane;
 mod parts;
 mod paths;
+mod pictured;
 mod places;
 mod programs;
 mod properties;

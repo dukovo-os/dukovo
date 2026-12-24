@@ -90,6 +90,32 @@ atlas-kind-app = App
 atlas-kind-link = Link to { $to }
 atlas-kind-link-gone = Link to { $to }, which is gone
 
+# What a file says of itself: two facts in one line, then each by itself.
+atlas-inside-two = { $first } · { $then }
+atlas-inside-size = Size
+atlas-inside-wide-high = { $width } × { $height }
+atlas-inside-taken = Taken
+atlas-inside-when = { $day }, { $time }
+atlas-inside-place = Place
+atlas-inside-north-east = { NUMBER($north, minimumFractionDigits: 4, maximumFractionDigits: 4) }° N, { NUMBER($east, minimumFractionDigits: 4, maximumFractionDigits: 4) }° E
+atlas-inside-north-west = { NUMBER($north, minimumFractionDigits: 4, maximumFractionDigits: 4) }° N, { NUMBER($west, minimumFractionDigits: 4, maximumFractionDigits: 4) }° W
+atlas-inside-south-east = { NUMBER($south, minimumFractionDigits: 4, maximumFractionDigits: 4) }° S, { NUMBER($east, minimumFractionDigits: 4, maximumFractionDigits: 4) }° E
+atlas-inside-south-west = { NUMBER($south, minimumFractionDigits: 4, maximumFractionDigits: 4) }° S, { NUMBER($west, minimumFractionDigits: 4, maximumFractionDigits: 4) }° W
+atlas-inside-camera = Camera
+atlas-inside-lens = Lens
+atlas-inside-title = Title
+atlas-inside-author = Author
+atlas-inside-artist = Artist
+atlas-inside-album = Album
+atlas-inside-plays = Length
+atlas-inside-pages = Pages
+atlas-inside-page-count =
+    { $count ->
+        [one] { $count } page
+       *[other] { $count } pages
+    }
+atlas-inside-font = Font
+
 # A file that is being worked on, and work.
 atlas-deleting = Deleting
 atlas-stop = Stop

@@ -28,6 +28,7 @@ use launchers::openers::{Opener, Openers, Step};
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
+use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use crate::window::Atlas;
 use file_work::testing::{PATIENCE, Played, done};
@@ -69,6 +70,7 @@ fn atlas(home: &Scratch, common: Common) -> TestApp {
     let at = Where::Folder(home.path("documents"));
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
+        .model_with(|| Pictured::new(Shared::of_app()))
         .model_with(Kept::default)
         .window(move || Atlas::at(at.clone(), Left::default()).window());
     let mut app = TestApp::new(app);

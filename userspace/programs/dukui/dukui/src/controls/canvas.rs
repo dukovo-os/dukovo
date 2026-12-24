@@ -530,7 +530,7 @@ pub fn canvas<C>(draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static) -
 
 impl<C> Canvas<C> {
     /// Turns the pointer's events over the canvas, a pen's with every point
-    /// it reported, into commands: `f` answers the command to send, or
+    /// it reported and a scroll with how far it goes, into commands: `f` answers the command to send, or
     /// none, which leaves the event to what is above the canvas.
     #[must_use]
     pub fn on_pointer<G: Commands>(
@@ -759,6 +759,17 @@ impl AnyWidget for CanvasWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         match event {
+            Event::Scroll(scroll) => {
+                let event = PointerEvent::of_scroll(*scroll);
+                match self.parts.on_pointer.as_ref().and_then(|f| f(event)) {
+                    Some(act) => {
+                        cx.send(act);
+                        Handled::Yes
+                    }
+                    // What is around the canvas scrolls.
+                    None => Handled::No,
+                }
+            }
             Event::Pointer(pointer) => {
                 if let Some(shape) = self.parts.cursor {
                     cx.set_cursor(shape);

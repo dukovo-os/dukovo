@@ -17,6 +17,7 @@ use super::Atlas;
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
+use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use file_work::testing::{PATIENCE, Played};
 
@@ -25,6 +26,7 @@ mod elsewhere;
 mod free_room;
 mod links;
 mod order;
+mod pictures;
 mod searching;
 
 /// A home with a few folders and files.
@@ -48,6 +50,7 @@ fn atlas(home: &Scratch, at: &str) -> TestApp {
 fn atlas_of(common: Common, at: Where) -> TestApp {
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
+        .model_with(|| Pictured::new(Shared::of_app()))
         .model_with(Kept::default)
         .window(move || Atlas::at(at.clone(), Left::default()).window());
     let mut app = TestApp::new(app);

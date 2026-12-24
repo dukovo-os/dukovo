@@ -14,6 +14,7 @@ use finding::hits::hits;
 
 use super::{cells, files, grouped, says};
 use crate::commands::{AtlasCommand, OnList};
+use crate::inside;
 use crate::listed::ListId;
 use crate::look::Inset;
 use crate::pane::Pane;
@@ -79,10 +80,16 @@ fn wide(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasComman
     });
     let start = match (search, &item.found) {
         (Some(search), Some(at)) => found(atlas, id, item, (search, at)),
-        _ => col![
-            text(cells::name_of(atlas, id, item)).single_line(),
-            text(cells::kind_of(atlas, id, item)).caption().single_line(),
-        ],
+        _ => {
+            let pictured = atlas.pictured.get();
+            let folder = atlas.listed(id).and_then(|listed| listed.folder_of(item));
+            let about = folder.and_then(|folder| pictured.about(&item.path(folder)));
+            let says = about.and_then(inside::line);
+            col![
+                text(cells::name_of(atlas, id, item)).single_line(),
+                text(says.unwrap_or_else(|| cells::kind_of(atlas, id, item))).caption().single_line(),
+            ]
+        }
     };
     let when = if item.trashed.is_some() { Column::Deleted } else { Column::Changed };
     let how_large = search.is_none().then(|| fact(Column::Size));

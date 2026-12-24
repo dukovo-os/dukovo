@@ -24,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{Inset, app_icon, sized, toned};
+use crate::look::{Inset, app_icon, framed, sized, toned};
 use crate::window::Atlas;
 use crate::words;
 
@@ -41,8 +41,12 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
     let size = (points / 3.0).clamp(9.0, 32.0);
     let corners = [Anchor::BottomStart, Anchor::BottomEnd];
     let place = place_of(atlas, &common, list, item);
-    let name = place.map_or_else(|| kinds::icon(item), Place::icon);
-    let picture = sized(icon::decorative(name), points);
+    let pictured = atlas.pictured.get();
+    let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
+    let picture = match folder.and_then(|folder| pictured.get(&item.path(folder))) {
+        Some(picture) => framed(picture, points),
+        None => sized(icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon)), points),
+    };
     marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
         // The reader hears the marks among the words of the row.
         picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)

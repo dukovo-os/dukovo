@@ -20,6 +20,7 @@ use file_kit::list::Item;
 use file_kit::menus::{Around, Does, Goal};
 use file_kit::names;
 use file_kit::paste::Pasting;
+use file_kit::pictures::Wanted;
 use file_kit::places::Where;
 use file_kit::work::words;
 
@@ -36,6 +37,7 @@ use crate::opening::install::Installing;
 use crate::opening::with::OpenWith;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
+use crate::pictured::Pictured;
 use crate::questions::Question;
 use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
@@ -67,14 +69,17 @@ pub enum Sheet {
 pub struct Atlas {
     pub(crate) common: Shared<Common>,
     pub(crate) kept: Shared<Kept>,
+    pub(crate) pictured: Shared<Pictured>,
     pub(crate) tabs: Tabs<Halves>,
     pub(crate) sidebar: Sidebar,
     /// Whether hidden files show, if somebody chose that in this window.
     pub(crate) hidden: Option<bool>,
     /// The work that was asked for from here and goes on.
     pub(crate) working: Working,
-    /// By what the drives tell this window from the others.
+    /// By what the drives and the pictures tell this window from the others.
     pub(crate) asker: Asker,
+    /// Whose pictures it asked for last.
+    pub(crate) pictures: Vec<Wanted>,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
     /// The names that are being typed for files, a favorite or a drive.
@@ -118,11 +123,13 @@ impl Atlas {
         let mut atlas = Atlas {
             common,
             kept,
+            pictured: Shared::of_app(),
             tabs: Tabs::of(halves),
             sidebar: Sidebar::new(),
             hidden: None,
             working: Working::default(),
             asker: Asker::default(),
+            pictures: Vec::new(),
             question: None,
             sheet: None,
             asking: None,
@@ -401,6 +408,7 @@ impl Component for Atlas {
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
             self.on_pane(id, Pane::lay_columns);
         }
+        self.show_pictures(cx);
     }
 
     fn start(&self, cx: &mut Cx<Atlas>) {
