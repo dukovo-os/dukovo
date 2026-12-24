@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dukui::layout::Edge;
 use dukui::{Cx, Keys, Selection, Visible};
 use file_kit::list::{Folder, Heard, Item, News, Phase};
 use file_kit::names::Name;
@@ -160,10 +161,13 @@ impl Listed {
         }
     }
 
-    /// Sorts the rows by `order`.
-    pub fn sort(&mut self, order: Order, cx: &mut Cx<Atlas>) {
+    /// Sorts the rows by `order` and shows the first of them, which are at
+    /// `start`. The list stays there while the order is made and while what
+    /// it goes by is still read.
+    pub fn sort(&mut self, order: Order, start: Edge, cx: &mut Cx<Atlas>) {
         if let Some(rows) = self.rows.as_mut().filter(|rows| rows.order() != order) {
             rows.set_order(order, cx);
+            cx.scroll_to(self.id, start);
         }
     }
 

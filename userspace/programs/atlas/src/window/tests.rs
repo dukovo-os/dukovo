@@ -20,6 +20,7 @@ use crate::pane::Left;
 use crate::scratch::{PATIENCE, Played, Scratch};
 
 mod free_room;
+mod order;
 
 /// A home with a few folders and files.
 fn home() -> Scratch {
