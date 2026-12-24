@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_timeline_is_kept_from_30_frames_and_counts_those_that_showed_late() {
-        let late = Record { predicted: 10, presented: Some(20), ..Record::default() };
+        let late = Record { predicted: 10, presented: Some(10 + 16_666_667), ..Record::default() };
         let on_time = Record { predicted: 10, presented: Some(10), ..Record::default() };
         let mut records = vec![on_time; 28];
         records.push(late);
