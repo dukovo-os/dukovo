@@ -17,8 +17,8 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::testing::TestApp;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, Length,
+    PaintCx, UpdateCx,
 };
 use crate::{Attributes, Commands, Component, Cx, Secret, Text, col};
 
@@ -332,6 +332,22 @@ fn in_a_narrow_window_the_labels_move_above_their_controls() {
     assert_eq!(control[1] - label[3], 5, "Space::Label between them");
     let toggle = edges(&mut app, Role::CheckBox, "Administrator");
     assert!(toggle[1] > control[3], "the rows still follow each other");
+}
+
+#[test]
+fn a_control_that_fills_its_row_needs_its_least_width_beside_its_label() {
+    let mut app = showing(|| {
+        form![choice("Time zone").width(Length::Fill).min_width(60.0)].width(Length::Fill)
+    });
+    app.resize(150, 400);
+    let label = edges(&mut app, Role::Label, "Time zone");
+    let control = edges(&mut app, Role::ComboBox, "Time zone");
+    assert_eq!(control[0], label[2] + 5, "beside it, though it likes to be 120 wide");
+    app.resize(100, 400);
+    let label = edges(&mut app, Role::Label, "Time zone");
+    let control = edges(&mut app, Role::ComboBox, "Time zone");
+    assert!(control[1] >= label[3], "above it, where that is not there either");
+    assert_eq!([control[0], control[2]], [0, 100], "all of the row is the control's");
 }
 
 #[test]

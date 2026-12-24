@@ -11,6 +11,7 @@ use app_watch::pictures::{Change, Difference};
 use dukui::menu::{self, ContextMenu};
 use dukui::prelude::*;
 use dukui::style::{Border, Corner};
+use dukui_host::report::Listed;
 
 use super::Window;
 use super::command::PreviewCommand;
@@ -21,6 +22,10 @@ use crate::session::screen::Starts;
 
 /// The shape of the room for each picture.
 const SHAPE: f64 = 1.5;
+
+/// How wide the middle is at least where what is said of a picture and the
+/// buttons for it are in one line.
+const HEAD_IN_A_LINE: f64 = 480.0;
 
 /// The pictures that differ, as they are shown.
 #[derive(Default)]
@@ -57,17 +62,21 @@ impl Differing {
 }
 
 impl<S: Starts + 'static> Window<S> {
-    pub(super) fn differences(&self) -> Element<PreviewCommand> {
-        let golden = self.session.golden();
-        if let Some(why) = golden.failed() {
-            let bar = info_bar(InfoKind::Error, t!("differences-failed", reason = why));
-            return col![self.trouble_bar(), bar];
+    /// The pictures that differ, in a middle that is `wide` wide.
+    pub(super) fn differences(&self, wide: f64) -> Element<PreviewCommand> {
+        let failed = self.session.golden().failed();
+        let failed =
+            failed.map(|why| info_bar(InfoKind::Error, t!("differences-failed", reason = why)));
+        // Those that were seen before are still there to take or to leave.
+        if failed.is_some() && self.differing.names.is_empty() {
+            return col![self.trouble_bar(), failed];
         }
-        let rows = list(Self::differing_shown, |window: &Window<S>, name: &String| {
-            window.difference(name)
+        let is_wide = wide >= HEAD_IN_A_LINE;
+        let rows = list(Self::differing_shown, move |window: &Window<S>, name: &String| {
+            window.difference(name, is_wide)
         });
         let rows = rows
-            .row_name(|_: &Window<S>, name: &String| Text::data(name))
+            .row_name(|window: &Window<S>, name: &String| window.title_of(name))
             .selection(&self.differing.chosen, PreviewCommand::SelectDifference)
             .single()
             .empty(self.no_differences())
@@ -75,7 +84,7 @@ impl<S: Starts + 'static> Window<S> {
             .context_menu(Self::difference_menu)
             .id("differences")
             .height(Length::Fill);
-        col![self.trouble_bar(), ground(Token::Sunken, None, rows).height(Length::Fill)]
+        col![self.trouble_bar(), failed, ground(Token::Sunken, None, rows).height(Length::Fill)]
             .spacing(0.0)
     }
 
@@ -116,42 +125,51 @@ impl<S: Starts + 'static> Window<S> {
 
     /// The names of those of the preview of the chosen one.
     pub(super) fn names_of_preview(&self) -> Vec<String> {
-        let Some(chosen) = self.chosen_difference() else { return Vec::new() };
-        let test = self.test_of(chosen);
-        let all = self.session.golden().seen().differing.iter();
-        all.filter(|one| self.test_of(one) == test).map(|one| one.name.clone()).collect()
+        let preview = self.chosen_difference().and_then(|one| self.session.preview_of(one));
+        let Some((preview, _)) = preview else { return Vec::new() };
+        self.differing_from(preview).map(|one| one.name.clone()).collect()
     }
 
-    /// The test of the preview that `one` is a picture of.
-    fn test_of<'a>(&'a self, one: &'a Difference) -> Option<&'a str> {
-        self.session.preview_of(one).map(|(listed, _)| listed.test.as_str())
+    /// The pictures of `preview` that differ.
+    fn differing_from<'a>(&'a self, preview: &'a Listed) -> impl Iterator<Item = &'a Difference> {
+        let all = self.session.golden().seen().differing.iter();
+        all.filter(|one| one.preview(std::slice::from_ref(preview)).is_some())
     }
 
     /// How many pictures of the preview of `test` differ.
     pub(super) fn differing_of(&self, test: &str) -> usize {
-        let all = self.session.golden().seen().differing.iter();
-        all.filter(|one| self.test_of(one) == Some(test)).count()
+        self.found_by(test).map_or(0, |found| self.differing_from(&found.listed).count())
     }
 
-    fn difference(&self, name: &str) -> Element<PreviewCommand> {
+    /// What the picture `name` shows: the preview it is of, and in which
+    /// look.
+    fn title_of(&self, name: &str) -> Text {
+        let preview = self.difference_of(name).and_then(|one| self.session.preview_of(one));
+        match preview {
+            Some((listed, "")) => Text::data(&listed.name),
+            Some((listed, variant)) => {
+                t!("differences-title", preview = listed.name.as_str(), look = look(variant))
+            }
+            None => Text::data(name),
+        }
+    }
+
+    fn difference(&self, name: &str, is_wide: bool) -> Element<PreviewCommand> {
         let Some(difference) = self.difference_of(name) else { return Element::empty() };
+        let title = self.title_of(name);
         let preview = self.session.preview_of(difference);
-        let title = preview.map_or_else(
-            || Text::data(name),
-            |(listed, variant)| match variant {
-                "" => Text::data(&listed.name),
-                _ => t!("differences-title", preview = listed.name.as_str(), look = look(variant)),
-            },
-        );
         let made = preview.map(|(listed, _)| self.code_link(&listed.file, listed.line));
-        let head = row![
-            said(title, Look::Strong),
-            made,
-            text(change(&difference.change)).caption().single_line(),
-            spacer(),
+        let words =
+            wrap![said(title, Look::Strong), made, said(change(&difference.change), Look::Quiet)];
+        let buttons = wrap![
             button(PreviewCommand::Leave(name.to_owned())),
             button(PreviewCommand::Take(name.to_owned())).primary(),
         ];
+        let head = if is_wide {
+            row![words.width(Length::Fill), buttons]
+        } else {
+            col![words, buttons].align(Align::Start)
+        };
         let before = (!matches!(difference.change, Change::New)).then_some(&difference.before);
         let differs = difference.differs.as_ref();
         let pictures = row![
@@ -160,11 +178,8 @@ impl<S: Starts + 'static> Window<S> {
             differs.map(|file| self.picture_in(file, t!("differences-differs"))),
         ];
         let card = card(
-            col![
-                head.spacing(Space::Related).align(Align::Center),
-                pictures.spacing(Space::Margin)
-            ]
-            .spacing(Space::Related),
+            col![head.spacing(Space::Related), pictures.spacing(Space::Margin)]
+                .spacing(Space::Related),
         );
         col![card].padding(Space::Related)
     }
@@ -182,10 +197,12 @@ impl<S: Starts + 'static> Window<S> {
 
     fn difference_menu(&self) -> ContextMenu<PreviewCommand> {
         let chosen = || self.chosen_difference().map(|one| one.name.clone());
+        // A test's own picture is of no preview.
+        let has_preview = !self.names_of_preview().is_empty();
         context_menu![
             chosen().map(|name| menu::item(PreviewCommand::Take(name))),
             chosen().map(|name| menu::item(PreviewCommand::Leave(name))),
-            menu::item(PreviewCommand::TakeAllOfPreview),
+            has_preview.then(|| menu::item(PreviewCommand::TakeAllOfPreview)),
             menu::separator(),
             menu::item(PreviewCommand::CopyPicture),
         ]

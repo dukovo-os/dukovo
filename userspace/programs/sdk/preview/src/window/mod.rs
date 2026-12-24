@@ -240,10 +240,10 @@ impl<S: Starts + 'static> Window<S> {
             pane.width(Length::Fixed(PANEL)).height(Length::Fill)
         });
         let middle = match viewing.view {
-            View::One => self.one(),
-            View::All => self.all(width, room.width()),
-            View::Reader => self.reader(),
-            View::Differences => self.differences(),
+            View::One => self.one(room),
+            View::All => self.all(width, room),
+            View::Reader => self.reader(room),
+            View::Differences => self.differences(self.middle_of(width, room)),
         };
         let above = (width == Width::Narrow).then(|| self.narrow_lists(has_panel));
         let middle = col![above, middle.height(Length::Fill)].spacing(0.0);
@@ -252,12 +252,12 @@ impl<S: Starts + 'static> Window<S> {
             .spacing(0.0)
     }
 
-    /// How wide the middle of a window is that is `room` wide.
-    fn middle_of(&self, width: Width, room: f64) -> f64 {
+    /// How wide the middle of a window with `room` is.
+    fn middle_of(&self, width: Width, room: Room) -> f64 {
         let viewing = self.viewing.get();
         let list = if viewing.list && width != Width::Narrow { LIST } else { 0.0 };
         let panel = if viewing.panel && width == Width::Wide { PANEL } else { 0.0 };
-        room - list - panel
+        room.width() - list - panel
     }
 
     /// The preview that shows.
@@ -277,6 +277,11 @@ impl<S: Starts + 'static> Component for Window<S> {
     }
 
     fn run(&mut self, command: PreviewCommand, cx: &mut Cx<Window<S>>) {
+        if matches!(command, PreviewCommand::LeavePicture) {
+            // Where no list of previews shows, or one with nothing in it,
+            // the bar has the focus: the picture never keeps it.
+            cx.focus("bar");
+        }
         self.does(command, cx);
     }
 

@@ -4,18 +4,19 @@
 //! What the preview is shown with: a control for each thing, with a mark at
 //! those that are not as usual.
 
-use dukui::Choices;
-use dukui::CommandArg;
 use dukui::prelude::*;
 use dukui::style::NamedColor;
+use dukui::{Choices, CommandArg};
 use dukui_host::shown::LONG_WORDS;
 
 use super::Window;
 use super::command::PreviewCommand;
 use super::with::{ENGLISH, Extent, REGIONS, SCALES, TEXT_SIZES, With, WithCommand};
+use super::words::{Look, said};
 use crate::session::screen::Starts;
 
-/// How wide each control is.
+/// How wide each control is at least. It fills what its name leaves, and
+/// where the names have no room beside that they stand above.
 const CONTROL: f64 = 121.0;
 
 impl<S: Starts + 'static> Window<S> {
@@ -23,10 +24,11 @@ impl<S: Starts + 'static> Window<S> {
     pub(super) fn panel_pane(&self) -> Element<PreviewCommand> {
         let with = self.with.get();
         let count = with.changed();
+        // Where there is no room for both, the words have a tooltip.
         let foot = row![
-            link(WithCommand::BackToUsual),
+            link(WithCommand::BackToUsual).shrink_priority(1),
             spacer(),
-            text(t!("with-changed", count = count)).caption(),
+            said(t!("with-changed", count = count), Look::Quiet),
         ];
         col![
             text(t!("preview-shown-with")).group_header(),
@@ -109,7 +111,7 @@ where
 
 /// `control`, with a mark if what it shows is not as usual.
 fn marked(changed: bool, control: impl IntoElement<PreviewCommand>) -> Element<PreviewCommand> {
-    let control = control.into_element().width(Length::Fixed(CONTROL));
+    let control = control.into_element().width(Length::Fill).min_width(CONTROL);
     if changed {
         control.marker(NamedColor::Blue).description(t!("with-is-changed"))
     } else {

@@ -110,9 +110,6 @@ pub enum PastCommand {
     /// The person did this in the picture.
     #[command(internal)]
     Input(Carried<Input>),
-    /// The person leaves the picture by the keyboard.
-    #[command(internal)]
-    LeavePicture,
     /// The picture was shown.
     #[command(internal)]
     Presented,
@@ -187,10 +184,11 @@ impl Past {
         let size = self.stage?.whole().drawn_of(&shown.picture);
         let sends = Sends {
             input: |input| PastCommand::Input(Carried::new(input)),
-            leave: || PastCommand::LeavePicture,
+            // There is nothing beside the picture that could have the focus.
+            leave: None,
         };
         let name = t!("one-picture-name", title = shown.title.as_str());
-        Some(live(&shown.picture, size, shown.cursor, name, sends).id("picture"))
+        Some(live(&shown.picture, size, shown.cursor, name, false, sends).id("picture"))
     }
 }
 
@@ -226,8 +224,6 @@ impl Component for Past {
                 }
                 self.tell(Tell::Input(input));
             }
-            // There is nothing beside the picture that could have it.
-            PastCommand::LeavePicture => {}
             PastCommand::Presented => {
                 self.owes = false;
                 self.tell(Tell::Painted);

@@ -55,8 +55,12 @@ impl ListSource for Cells {
     fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
         let last = last.and_then(Self::held);
         let items = self.list.read(owner, last.map(|last| &last.items))?;
+        // A grid may have other columns for the same items, as in a window
+        // that was made narrower.
+        let other_columns = last.is_some_and(|last| last.rows.columns() != self.columns);
+        let changed = items.changed || other_columns;
         let same_rows = |last: &Held| {
-            !items.changed && last.items.sections == items.sections && last.items.len == items.len
+            !changed && last.items.sections == items.sections && last.items.len == items.len
         };
         let rows = match last {
             Some(last) if same_rows(last) => Rc::clone(&last.rows),
@@ -64,7 +68,7 @@ impl ListSource for Cells {
         };
         let sections =
             items.sections.as_deref().map(|counts| section_rows(self.columns, counts).into());
-        let (len, changed) = (rows.len(), items.changed);
+        let len = rows.len();
         // A change of items moves the cells of every row after it.
         Some(Snapshot {
             held: Rc::new(Held { items, rows }),
