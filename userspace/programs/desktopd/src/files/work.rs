@@ -174,7 +174,7 @@ impl Watch {
         let title = words::row_ended(row, end, places);
         if end.ended.left > 0 {
             // It stays in the list, with what it left out.
-            let show = button("show", t!("show-window"), Does::ShowWork);
+            let show = button("show", &t!("show-window"), Does::ShowWork);
             return notice(row, &title, None, vec![show], true);
         }
         let to = row.doing.to.as_deref();
@@ -182,7 +182,7 @@ impl Watch {
         let Some(to) = to.filter(|_| goes) else {
             return notice(row, &title, None, Vec::new(), false);
         };
-        let open = button("open", t!("open"), Does::OpenFolder(to.to_owned()));
+        let open = button("open", &t!("open"), Does::OpenFolder(to.to_owned()));
         let Some(name) = volume(to) else { return notice(row, &title, None, vec![open], true) };
         let drive = format!("{VOLUMES}{name}");
         let uses = |other: &Row| {
@@ -192,7 +192,7 @@ impl Watch {
         };
         // All was written to the drive when the job ended.
         let is_free = !self.jobs.under_way().any(uses);
-        let eject = button("eject", t!("eject"), Does::Eject(name.to_owned()));
+        let eject = button("eject", &t!("eject"), Does::Eject(name.to_owned()));
         notice(row, &title, is_free.then(|| t!("work-take-it-out")), vec![open, eject], true)
     }
 }
@@ -204,7 +204,7 @@ fn volume(folder: &str) -> Option<&str> {
 
 /// The notification that the job of `row` waits for the person.
 fn waits(row: &Row, places: &Places) -> Send {
-    let show = button("show", t!("show-window"), Does::ShowWork);
+    let show = button("show", &t!("show-window"), Does::ShowWork);
     notice(row, &words::doing(row, places), Some(words::state(row, places)), vec![show], true)
 }
 
@@ -212,8 +212,8 @@ fn waits(row: &Row, places: &Places) -> Send {
 fn cut_off(row: &Row, places: &Places) -> Send {
     let id = row.doing.id;
     let buttons = vec![
-        button("go-on", t!("work-go-on"), Does::GoOn(id)),
-        button("leave-it", t!("work-leave-it"), Does::LeaveIt(id)),
+        button("go-on", &t!("work-go-on"), Does::GoOn(id)),
+        button("leave-it", &t!("work-leave-it"), Does::LeaveIt(id)),
     ];
     let to = row.doing.to.as_ref().filter(|_| !row.back).map(|to| match volume(to) {
         Some(_) => places.drive_words(to),
@@ -235,7 +235,7 @@ fn cut_off(row: &Row, places: &Places) -> Send {
 fn notice(row: &Row, title: &Text, body: Option<Text>, buttons: Vec<Action>, opens: bool) -> Send {
     Send {
         title: english(title),
-        body: body.as_ref().map(english).unwrap_or_default(),
+        body: body.map_or_default(|body| english(&body)),
         app: Some(APP.to_owned()),
         key: Some(key(row.doing.id)),
         open: buttons.first().filter(|_| opens).map(|first| first.id.clone()),
@@ -245,8 +245,8 @@ fn notice(row: &Row, title: &Text, body: Option<Text>, buttons: Vec<Action>, ope
 }
 
 /// A button that has the desktop do `does`.
-pub(super) fn button(id: &str, words: Text, does: Does) -> Action {
-    Action { id: id.to_owned(), label: english(&words), does: Some(does) }
+pub(super) fn button(id: &str, words: &Text, does: Does) -> Action {
+    Action { id: id.to_owned(), label: english(words), does: Some(does) }
 }
 
 pub(super) fn send(notice: Send) -> Request {

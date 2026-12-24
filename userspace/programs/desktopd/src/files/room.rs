@@ -85,11 +85,11 @@ async fn in_the_trash(home: &Path) -> u64 {
 
 fn notice(free: u64, trash: u64) -> Send {
     let mut actions =
-        vec![button("space", t!("see-what-uses-space"), Does::OpenBySize(DISK.to_owned()))];
+        vec![button("space", &t!("see-what-uses-space"), Does::OpenBySize(DISK.to_owned()))];
     let mut body = String::new();
     if trash > 0 {
         body = english(&t!("disk-almost-full-trash", size = format::bytes(trash)));
-        actions.push(button("empty", t!("empty-the-trash"), Does::EmptyTrash));
+        actions.push(button("empty", &t!("empty-the-trash"), Does::EmptyTrash));
     }
     Send {
         title: english(&t!("disk-almost-full", free = format::bytes(free))),
