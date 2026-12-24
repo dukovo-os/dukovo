@@ -10,6 +10,15 @@
 //! is a name, which a system that lacks it refuses by that name, and no
 //! change to the manifest's shape (ADR 0842).
 
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::Request;
+
+/// The permission to run with everything a person can reach.
+pub const YOUR_ACCESS: &str = "runs-with-your-access";
+
 /// How a permission is given (the security design's five tiers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -130,7 +139,7 @@ pub const LIST: &[Permission] = &[
     defined("clipboard.read", "Read the clipboard while not in front", FirstUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),
     defined(
-        "runs-with-your-access",
+        YOUR_ACCESS,
         "Run with everything you can reach, without a sandbox",
         Warning,
         Nothing,
@@ -172,6 +181,62 @@ pub const LIST: &[Permission] = &[
     reserved("mail", "Use your mail", FirstUse, "1.5.6"),
     reserved("ai.ask", "Ask the local assistant", FirstUse, "1.10"),
 ];
+
+/// What `request` asks for, in words, sorted: `NAME=read` or
+/// `NAME=read-write` for each folder, the ID of each app; none for a
+/// permission that takes nothing more. Ports are not words: they are
+/// given at install, with the permission.
+#[must_use]
+pub fn words(request: &Request) -> Vec<String> {
+    let mut words: Vec<String> =
+        request.folders.iter().map(|(name, access)| format!("{name}={}", access.word())).collect();
+    words.extend(request.apps.iter().map(|id| id.0.clone()));
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// What a permission given with `words` lets the app do, as the prompts
+/// say it after "asks to:".
+#[must_use]
+pub fn phrase(permission: &Permission, request: Option<&Request>, words: &[String]) -> String {
+    let folders = |shared: bool| {
+        let each: Vec<String> = words
+            .iter()
+            .filter_map(|w| {
+                let (name, access) = w.split_once('=')?;
+                let what = if access == "read-write" { "read and change it" } else { "read it" };
+                Some(if shared {
+                    format!("the folder /shared/{name}, to {what}")
+                } else {
+                    format!("your {name} folder, to {what}")
+                })
+            })
+            .collect();
+        format!("use {}", each.join(", and "))
+    };
+    match permission.name {
+        "files.folder" if !words.is_empty() => folders(false),
+        "files.shared" if !words.is_empty() => folders(true),
+        "files.app-data" if !words.is_empty() => {
+            format!("read the private data of {}", words.join(", "))
+        }
+        "keyring.shared" => {
+            "use every secret in your keyring: your tokens and passphrases, and other apps'".into()
+        }
+        YOUR_ACCESS => "run with everything you can reach, without a sandbox".into(),
+        "network.listen" if request.is_some_and(|r| !r.ports.is_empty()) => {
+            let ports: Vec<String> =
+                request.map_or(&[][..], |r| &r.ports).iter().map(ToString::to_string).collect();
+            format!("accept connections on ports {}", ports.join(", "))
+        }
+        _ => {
+            let mut chars = permission.lets.chars();
+            let first = chars.next().map_or_else(String::new, |c| c.to_lowercase().to_string());
+            first + chars.as_str()
+        }
+    }
+}
 
 /// The permission `name`, if the list has it.
 pub fn find(name: &str) -> Option<&'static Permission> {

@@ -12,7 +12,7 @@ use crate::cli::{Command, EVERYWHERE, Flag, Group, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, doctor, key, machine, outside, pack, packages, permissions, preview,
+    check, completions, doctor, key, machine, outside, pack, packages, permissions, preview, publish,
     replay, run, test, words, work,
 };
 
@@ -49,6 +49,7 @@ pub const COMMANDS: &[Command] = &[
     replay::REPLAY,
     work::BUILD,
     pack::PACK,
+    publish::PUBLISH,
     key::KEY,
     machine::commands::MACHINE,
     packages::SDK,

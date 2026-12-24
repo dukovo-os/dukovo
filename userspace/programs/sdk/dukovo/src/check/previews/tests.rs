@@ -67,6 +67,7 @@ fn answer(name: &str, findings: &[(&str, report::Finding)], failed: &[(&str, &st
         file: ["notes", "src", "main.rs"].iter().collect(),
         line: 1,
         golden: false,
+        page: false,
     };
     Answer { preview, seen: seen.collect() }
 }

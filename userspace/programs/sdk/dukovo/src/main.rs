@@ -34,6 +34,7 @@ mod played;
 mod preview;
 mod problems;
 mod project;
+mod publish;
 mod replay;
 mod run;
 mod say;

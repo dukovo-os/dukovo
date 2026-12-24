@@ -136,6 +136,8 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   name as words.
 /// - `golden` keeps its pictures in `tests/pictures/`, and a test fails
 ///   when it looks otherwise.
+/// - `page` puts its picture on the page of the app that `dukovo publish`
+///   makes, in the order of the code.
 /// - `variants` are the looks whose pictures are kept, `dukui::testing`'s
 ///   `Variants`: the usual one alone without it.
 ///

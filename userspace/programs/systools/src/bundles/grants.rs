@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+pub use manifest::bundle::permissions::{YOUR_ACCESS, phrase, words};
 use manifest::bundle::permissions::{self, Permission, Takes, Tier};
 use manifest::bundle::{Need, Request as Asked};
 
@@ -31,10 +32,6 @@ use super::registry::base_id;
 /// Where bundled keeps the grants: a file for each person, named by their
 /// user number.
 pub const FOLDER: &str = "/system/state/grants";
-
-/// The permission a command that runs with your access needs, whether or
-/// not its manifest names it.
-pub const YOUR_ACCESS: &str = "runs-with-your-access";
 
 /// Permissions manifest version 1 defines that this Dukovo cannot give
 /// yet: debugging other programs waits for a debugger's capability.
@@ -86,19 +83,6 @@ pub struct Record {
     pub id: String,
     pub key: PublicKey,
     pub grant: Grant,
-}
-
-/// What `request` asks for, in words, sorted: `NAME=read` or
-/// `NAME=read-write` for each folder, the ID of each app; none for a
-/// permission that takes nothing more. Ports are not words: they are
-/// given at install, with the permission.
-pub fn words(request: &Asked) -> Vec<String> {
-    let mut words: Vec<String> =
-        request.folders.iter().map(|(name, access)| format!("{name}={}", access.word())).collect();
-    words.extend(request.apps.iter().map(|id| id.0.clone()));
-    words.sort();
-    words.dedup();
-    words
 }
 
 /// Whether `have` covers each word of `want`: a folder to read and change
@@ -163,47 +147,6 @@ pub fn check_word(permission: &Permission, word: &str) -> Result<(), String> {
         Takes::Apps => format!("{word:?} is not an app's ID"),
         Takes::Nothing | Takes::Ports => format!("{} takes nothing more", permission.name),
     })
-}
-
-/// What a permission given with `words` lets the app do, as the prompts
-/// say it after "asks to:".
-pub fn phrase(permission: &Permission, request: Option<&Asked>, words: &[String]) -> String {
-    let folders = |shared: bool| {
-        let each: Vec<String> = words
-            .iter()
-            .filter_map(|w| {
-                let (name, access) = w.split_once('=')?;
-                let what = if access == "read-write" { "read and change it" } else { "read it" };
-                Some(if shared {
-                    format!("the folder /shared/{name}, to {what}")
-                } else {
-                    format!("your {name} folder, to {what}")
-                })
-            })
-            .collect();
-        format!("use {}", each.join(", and "))
-    };
-    match permission.name {
-        "files.folder" if !words.is_empty() => folders(false),
-        "files.shared" if !words.is_empty() => folders(true),
-        "files.app-data" if !words.is_empty() => {
-            format!("read the private data of {}", words.join(", "))
-        }
-        "keyring.shared" => {
-            "use every secret in your keyring: your tokens and passphrases, and other apps'".into()
-        }
-        YOUR_ACCESS => "run with everything you can reach, without a sandbox".into(),
-        "network.listen" if request.is_some_and(|r| !r.ports.is_empty()) => {
-            let ports: Vec<String> =
-                request.map_or(&[][..], |r| &r.ports).iter().map(ToString::to_string).collect();
-            format!("accept connections on ports {}", ports.join(", "))
-        }
-        _ => {
-            let mut chars = permission.lets.chars();
-            let first = chars.next().map_or_else(String::new, |c| c.to_lowercase().to_string());
-            first + chars.as_str()
-        }
-    }
 }
 
 /// What the runner does about one permission its program keeps.

@@ -333,6 +333,7 @@ mod tests {
             file: "src/editor.rs".into(),
             line: 1,
             golden: false,
+            page: false,
         }
     }
 

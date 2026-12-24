@@ -43,7 +43,7 @@ mod previews;
 mod takes;
 mod weight;
 
-pub use previews::Looked;
+pub use previews::{CLOCK, Looked};
 pub use weight::{Openings, Weight, computer, grown, in_words, slower};
 
 /// The most source files that are read for places, and the biggest of them:
