@@ -61,6 +61,7 @@ fn panel(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::None,
         dismiss: true,
+        lent: false,
     }
 }
 

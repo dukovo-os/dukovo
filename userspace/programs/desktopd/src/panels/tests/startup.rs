@@ -51,7 +51,7 @@ fn with_open_again_off_only_the_startup_apps_start() {
     let settings = r#"{"session": {"open_again": false, "startup": ["notes"]}}"#;
     let mut stage = sign_in(settings, &["paint"], false);
     assert_eq!(starts(&mut stage), quietly(&["notes"]));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -59,11 +59,11 @@ fn after_a_session_without_a_sign_out_the_person_is_asked_first() {
     for (answer, opened) in [("Open them", vec!["paint"]), ("Not now", Vec::new())] {
         let mut stage = sign_in(r#"{"session": {"startup": ["notes"]}}"#, &["paint"], false);
         assert_eq!(starts(&mut stage), quietly(&["notes"]));
-        stage.app.window(1);
+        stage.app.window(2);
         stage.app.expect(Role::Button, "Not now");
         stage.app.click(Role::Button, answer);
         assert_eq!(starts(&mut stage), quietly(&opened), "{answer}");
-        assert_eq!(stage.open(), 1);
+        assert_eq!(stage.open(), 2);
     }
 }
 
@@ -73,14 +73,14 @@ fn another_notice_does_not_take_the_question_of_what_to_open_away() {
     stage.app.settle();
     stage.app.run(DeskCommand::Done(Err(dukui::Text::verbatim("No."))));
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::Label, "No.");
     stage.app.click(Role::Button, "Close");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::Button, "Open them");
     assert_eq!(starts(&mut stage), quietly(&["paint"]));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn the_question_of_what_to_open_again() {
         "open-again",
         || sign_in("{}", &["paint", "notes"], false),
         |stage| {
-            stage.app.window(1);
+            stage.app.window(2);
         },
     );
 }
@@ -125,7 +125,7 @@ fn a_sign_out_that_is_asked_for_and_canceled_leaves_the_next_one_to_note_what_is
     let _asked = serve(&stage.home.join("sessiond"), |_| "ok\n".to_owned());
     has(&mut stage, &["notes", "paint"]);
     stage.key(ShellKeyKind::Leave, 0);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::Button, "Shut down");
     // sessiond says yes, and the window server's word is what counts.
     assert_eq!(noted(&mut stage), (false, ids(&["notes", "paint"])));
@@ -182,7 +182,7 @@ fn a_window_server_that_started_again_starts_no_startup_app_and_asks_about_the_o
     assert_eq!(starts(&mut stage), []);
     returned(&mut stage);
     assert_eq!(starts(&mut stage), []);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::Button, "Open them");
     assert_eq!(starts(&mut stage), quietly(&["paint"]));
 }
@@ -191,17 +191,17 @@ fn a_window_server_that_started_again_starts_no_startup_app_and_asks_about_the_o
 fn only_the_apps_that_did_not_come_back_to_another_window_server_are_asked_about() {
     let mut stage = server_again(&["paint", "notes"]);
     // Nothing is asked while an app may still come back.
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     has(&mut stage, &["notes"]);
     assert_eq!(starts(&mut stage), []);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     returned(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     let words = "The desktop ended before you signed out. These apps were open: Paint.";
     stage.app.expect(Role::Label, words);
     stage.app.click(Role::Button, "Open them");
     assert_eq!(starts(&mut stage), quietly(&["paint"]));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -209,25 +209,25 @@ fn nothing_is_asked_where_every_app_came_back() {
     let mut stage = server_again(&["paint", "notes"]);
     for back in [&["notes"][..], &["notes", "paint"]] {
         has(&mut stage, back);
-        assert_eq!(stage.open(), 1);
+        assert_eq!(stage.open(), 2);
     }
     returned(&mut stage);
     assert_eq!(starts(&mut stage), []);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     // It is not asked about an app that is closed later either.
     has(&mut stage, &[]);
     returned(&mut stage);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
 fn an_app_that_comes_back_late_leaves_the_question_which_goes_with_the_last() {
     let mut stage = server_again(&["paint", "notes"]);
     returned(&mut stage);
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     has(&mut stage, &["paint"]);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     let words = "The desktop ended before you signed out. These apps were open: Notes.";
     stage.app.expect(Role::Label, words);
     // An answer about both, given as the first came, opens the other alone.
@@ -236,7 +236,7 @@ fn an_app_that_comes_back_late_leaves_the_question_which_goes_with_the_last() {
     assert_eq!(starts(&mut stage), quietly(&["notes"]));
     has(&mut stage, &["paint", "notes"]);
     stage.app.settle();
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -246,11 +246,11 @@ fn a_question_that_waits_behind_another_notice_does_not_come_back_once_its_apps_
     stage.app.run(DeskCommand::Done(Err(dukui::Text::verbatim("No."))));
     stage.app.settle();
     has(&mut stage, &["paint"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::Label, "No.");
     stage.app.click(Role::Button, "Close");
     stage.app.settle();
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn a_shut_down_has_the_switch_and_notes_that_the_person_left() {
     stage.windows(vec![window(1, "notes")]);
     stage.app.settle();
     stage.key(ShellKeyKind::Leave, 0);
-    stage.app.window(1);
+    stage.app.window(2);
     assert!(stage.app.find(Role::CheckBox, "Open my apps again").is_checked());
     stage.app.click(Role::CheckBox, "Open my apps again");
     assert_eq!(stage.settings()["session"]["open_again"], false);
@@ -275,7 +275,7 @@ fn a_shut_down_has_the_switch_and_notes_that_the_person_left() {
 fn an_app_s_menu_marks_it_to_start_at_a_sign_in_and_takes_the_mark_back() {
     let mut stage = Stage::with(r#"{"super_menu": {"pinned": ["notes"]}}"#);
     for marked in [serde_json::json!(["notes"]), serde_json::json!([])] {
-        if stage.open() == 1 {
+        if stage.open() == 2 {
             stage.menu();
         }
         stage.app.right_click(Role::ListItem, "Notes");

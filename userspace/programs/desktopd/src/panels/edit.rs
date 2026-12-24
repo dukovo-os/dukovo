@@ -89,9 +89,7 @@ struct Edit {
 /// high as its lines, or as the screen has room for.
 fn place(desk: &Desk, screen: ScreenId, lines: usize, middle: Option<f64>) -> PanelPlace {
     let high = 2.0 * EDGE + 2.0 * AROUND + ROW * lines as f64 + RULE + FOOT;
-    let room = desk.screen(screen).map_or(u32::MAX, |found| {
-        found.size.height.saturating_sub(lay::covered(desk, screen) + 2 * MARGIN)
-    });
+    let room = lay::beside_bar(desk, screen).size().1.saturating_sub(2 * MARGIN);
     let size = (points(WIDE), points(high).min(room));
     let edge = desk.settings().taskbar.edge;
     let aside = middle.zip(desk.screen(screen)).map_or(MARGIN, |(middle, found)| {

@@ -133,11 +133,13 @@ impl Desk {
         }
     }
 
-    /// The request that starts `app`, or its `task`.
+    /// The request that starts `app`, or its `task`, in `folder`, which a
+    /// launcher of the person's own does not take.
     pub(super) fn request(
         &self,
         app: &str,
         task: Option<String>,
+        folder: Option<PathBuf>,
         how: How,
     ) -> io::Result<ShellRequest> {
         let token = self.launched;
@@ -147,7 +149,7 @@ impl Desk {
                 let command = Arc::new(own.command.seal()?);
                 ShellRequest::Run { token, command, launcher, terminal: own.terminal, how }
             }
-            None => ShellRequest::Launch { token, launcher, task, how },
+            None => ShellRequest::Launch { token, launcher, task, folder, how },
         })
     }
 

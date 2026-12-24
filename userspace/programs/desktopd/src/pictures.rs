@@ -39,10 +39,24 @@ pub enum Own {
     Rim,
     /// Lock, whose drawing is for a dark frame: the system's own has a dark bow.
     Lock,
+    /// A stick, for the volumes that can be taken out.
+    Stick,
+    /// The bell of the notifications.
+    Bell,
+    /// The moon that the bell is while do not disturb is on.
+    Moon,
+    /// The moon of the tile that turns do not disturb on.
+    Quiet,
+    /// The night light's sun.
+    Night,
+    /// The dark theme's disc, half light and half dark.
+    Dark,
+    /// Two windows, for what lays them side by side.
+    Layouts,
 }
 
 impl Own {
-    const ALL: [Own; 12] = [
+    const ALL: [Own; 19] = [
         Own::Orb,
         Own::OrbLit,
         Own::OrbLarge,
@@ -55,6 +69,13 @@ impl Own {
         Own::Person,
         Own::Rim,
         Own::Lock,
+        Own::Stick,
+        Own::Bell,
+        Own::Moon,
+        Own::Quiet,
+        Own::Night,
+        Own::Dark,
+        Own::Layouts,
     ];
 
     fn drawing(self) -> &'static [u8] {
@@ -68,6 +89,13 @@ impl Own {
             Own::Person => include_bytes!("../icons/person.svg"),
             Own::Rim => include_bytes!("../icons/rim.svg"),
             Own::Lock => include_bytes!("../icons/lock.svg"),
+            Own::Stick => include_bytes!("../icons/stick.svg"),
+            Own::Bell => include_bytes!("../icons/bell.svg"),
+            Own::Moon => include_bytes!("../icons/moon.svg"),
+            Own::Quiet => include_bytes!("../icons/quiet.svg"),
+            Own::Night => include_bytes!("../icons/night.svg"),
+            Own::Dark => include_bytes!("../icons/dark.svg"),
+            Own::Layouts => include_bytes!("../icons/layouts.svg"),
         }
     }
 
@@ -88,7 +116,7 @@ impl Own {
             // On the largest taskbar.
             Own::OrbLarge | Own::OrbLitLarge => 62.0,
             Own::Person | Own::Rim => 32.0,
-            Own::OrbSmall => 20.0,
+            Own::OrbSmall | Own::Quiet | Own::Night | Own::Dark => 20.0,
             _ => 16.0,
         }
     }
@@ -104,7 +132,15 @@ pub struct Pictures {
 }
 
 /// The marks of the notification area, which are of one color.
-const MARKS: [Own; 4] = [Own::Network, Own::NetworkOff, Own::Volume, Own::VolumeMuted];
+const MARKS: [Own; 7] = [
+    Own::Network,
+    Own::NetworkOff,
+    Own::Volume,
+    Own::VolumeMuted,
+    Own::Stick,
+    Own::Bell,
+    Own::Moon,
+];
 
 impl Pictures {
     /// Draws them anew if a point has another number of pixels, `scale`.

@@ -305,7 +305,7 @@ pub struct WindowState {
     /// it is drawn with no layers (section 35.5).
     pub resizing: bool,
     /// The window server keeps it above the person's other windows: the
-    /// app asked, or the person chose Keep Above.
+    /// app asked, or the person chose Keep on top.
     pub above: bool,
 }
 
@@ -929,7 +929,9 @@ pub trait Platform {
     /// When the window server lacks what a window needs.
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError>;
 
-    /// Closes the window. Closing one that is not open does nothing.
+    /// Closes the window. Closing one that is not open does nothing. The
+    /// window a popup was opened from is told next where the keyboard went
+    /// that the popup had ([`Event::Focus`]).
     fn close(&mut self, window: WindowId);
 
     /// Gives the window another title.
@@ -1088,6 +1090,21 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Has the panel `window` show `pictures` of windows and desktops in
+    /// place of those it showed, over what it draws there. The window
+    /// server draws them; the app is never given what they show.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open panel of the desktop's.
+    fn set_pictures(
+        &mut self,
+        _window: WindowId,
+        _pictures: &[shell::Pictured],
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("pictures of windows"))
+    }
+
     /// Proposes `key` as the global shortcut of the command `command`,
     /// which `label` names to the person. The answer comes as
     /// [`Event::Shortcut`]. A platform with no global shortcuts tells
@@ -1137,6 +1154,35 @@ pub trait Platform {
     /// As [`Platform::set_limits`].
     fn set_hints(&mut self, _window: WindowId, _hints: Hints) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a window's hints"))
+    }
+
+    /// Shows how far something in the window is on its taskbar button, from
+    /// 0 to 1; none takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_progress(&mut self, _window: WindowId, _done: Option<f64>) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Puts `count` on the app's taskbar button; 0 takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_badge(&mut self, _count: u32) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Has the window's taskbar button ask for the person, until the
+    /// window has the keyboard.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn request_attention(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
     }
 
     /// Asks for the window to fill its screen with no frame, or to be as

@@ -1,29 +1,40 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Notifications: notifyd(8) takes them from notify-send(1) and other
-# programs and passes them to consoled(8), which shows them on the
-# screen's bottom line (ADR 0212).
+# Notifications: notifyd(8) takes them from the system's programs, from
+# apps and from notify-send(1), keeps them for each account, and passes
+# them to the desktop and to consoled(8), which show them (ADR 1205).
 #
 # service.toml(5) explains each setting. `service check notifyd` checks
 # this file, and `service edit notifyd` checks it as you save.
 
-service_version = 1
+service_version = 2
 description = "Notifications"
 program = "/system/commands/notifyd"
-# Before consoled, so that the consoles find it when they start.
+# As soon as bundled answers on its socket, which this service's view
+# holds only if it is there at the start: bundled says which app sent a
+# notification.
 order = 7
+after = ["bundled"]
 # Started again whenever it ends: always, on-failure or never.
 restart = "always"
 
 [limits]
-memory = "16M"
+# The worst case, with every bound in notifyd reached at once: 8 pictures
+# as they come, 1 MiB each in a buffer that doubles as it grows, 16 MiB;
+# 256 connections with an unfinished line of 32 KiB, 16 MiB in such
+# buffers, and with 256 KiB each that is not read, 64 MiB; what 16
+# accounts have, 200 kept and 256 that wait for their time, up to 10 KiB
+# each, 72 MiB; one account's file as it is written, twice its 4.5 MiB;
+# and the program itself, 6 MiB. That is 183 MiB.
+memory = "192M"
 
 # What it holds beyond what every service reads (service.toml(5)): its
-# folder, where it answers on a socket. Every other service may only
-# connect there. And every process, since a notice is shown with the name
-# of the program that sent it, which notifyd reads from the sender's
-# process (ADR 0473).
+# folder, where it answers on a socket, and what it keeps for each
+# account. Every other service may only connect there. Every process,
+# since a notification is shown with the name of the program that sent
+# it, which notifyd reads from the sender's process (ADR 0473). And
+# bundled's socket, where it asks which app a process is of.
 [permissions]
-files.read-write = ["/system/live/notify"]
-files.read = ["/processes"]
+files.read-write = ["/system/live/notify", "/system/state/notifyd"]
+files.read = ["/processes", "/system/live/bundled/socket"]

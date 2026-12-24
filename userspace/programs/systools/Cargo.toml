@@ -11,6 +11,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What notifyd(8) takes and gives.
+notifications = { path = "../notifications" }
+# The volumes a person can pull out, as volumed(8) lists them.
+volumes = { path = "../volumes" }
 # audio(1)'s WAV files, conversion and resampling, and audio.toml(5),
 # which audiod(8) keeps (ADR 0320).
 audio = { path = "../audio" }

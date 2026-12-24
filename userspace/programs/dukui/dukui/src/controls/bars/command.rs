@@ -152,7 +152,11 @@ fn slot_of(spec: Spec, keep: bool) -> Option<Slot> {
             ));
             None
         }
-        Spec::Group { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Details { .. } => {
+        Spec::Group { .. }
+        | Spec::Heading(_)
+        | Spec::Submenu { .. }
+        | Spec::Lazy { .. }
+        | Spec::Details { .. } => {
             log::bug(format_args!(
                 "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)` and \
                  separators, not a menu"

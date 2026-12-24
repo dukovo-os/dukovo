@@ -8,13 +8,20 @@
 //! the pictures behind the windows have files of their own.
 
 mod any;
+mod driven;
 mod hiding;
 mod keyboard;
 mod layers;
 mod pictures;
 mod popups;
+mod private;
+mod scenes;
 mod seen;
 mod spoken;
+mod swiped;
+mod switched;
+mod thumbnails;
+mod wheel;
 mod work_area;
 
 use std::os::unix::net::UnixStream;

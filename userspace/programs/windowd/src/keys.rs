@@ -14,11 +14,21 @@
 //! the crate `desktop-keys` (ADR 1213), with the person's changes over it.
 //! [`Table`] has it by the keys of the keyboard, and [`does`] says what
 //! windowd does for each row that is its own: a [`Chord`] is `main`'s to
-//! see to, an [`Ask`] the window manager's, and an [`Aid`] one of the aids
-//! for seeing and typing, which work whatever else shows. The other rows
-//! are desktopd's ([`crate::shell_protocol::keys`]) while it takes them, and
-//! keys like any while it does not; Super alone shows the list of windows
-//! then.
+//! see to, an [`Ask`] the window manager's, an [`Aid`] one of the aids
+//! for seeing and typing, which work whatever else shows, and a [`Shot`] a
+//! picture of the screen ([`crate::screen_picture`]). The keys named here
+//! are those the table is built with.
+//!
+//! The other rows are desktopd's ([`crate::shell_protocol::keys`]) while it
+//! takes them, and keys like any while it does not. Alt+Tab, and Alt with
+//! the key above Tab for the windows of one app, are desktopd's too once they
+//! are held ([`crate::drives::switching`]). Super+Space held looks through
+//! the windows ([`crate::drives::looking`]), which windowd does itself, and
+//! only beside a desktopd that draws the desktop that is seen. Where there is
+//! none, Super alone and Alt+Tab show the list of windows. While it hangs, so
+//! does Super+W, and what else opens a view does nothing. A window that
+//! fills its screen and has the pointer to itself has all to itself:
+//! Super+W, Super+Tab and Super+Space do nothing.
 //!
 //! Three things are no rows' to say. Ctrl+Alt+Delete is the secure key (ADR
 //! 0708): the kernel keeps it from every program and puts consoled in
@@ -36,9 +46,9 @@ use input::abi::{
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::LedState;
-use window_protocols::shell::Key;
+use window_protocols::shell::{Key, Shot};
 
-use crate::screen_link::Step;
+use crate::screen_link::{Step, VolumeKey};
 use crate::windows::zones::Arrow;
 
 mod table;
@@ -90,6 +100,8 @@ pub enum Chord {
     Terminal,
     /// A brightness key: sessiond is asked for the step (ADR 1135).
     Brightness(Step),
+    /// A volume key: sessiond is asked for the change (ADR 1209).
+    Volume(VolumeKey),
     /// The sleep key: sessiond is asked to put the machine to sleep (ADR
     /// 1183).
     Sleep,
@@ -122,12 +134,8 @@ pub enum Aid {
     },
     /// Mouse keys are to go on, or off if they are on.
     MouseKeys,
-    /// The notifications that show are to be said by the screen
-    /// reader; or to go, for `close`.
-    Notices {
-        /// Whether they are to go.
-        close: bool,
-    },
+    /// The notifications that windowd shows are to go.
+    CloseNotices,
     /// The touchpads are to be heard no more, or again.
     Touchpads,
     /// The keyboard is to go to the card that asks the person, or back to
@@ -187,6 +195,9 @@ pub enum Ask {
     /// Every window is to go off the screens, or those that this took off
     /// them are to come back.
     Clear,
+    /// The layouts that window can snap to are to show, to choose one by
+    /// the keys.
+    Layouts,
 }
 
 /// What a row of the table is to windowd.
@@ -200,6 +211,16 @@ pub enum Does {
     Aid(Aid),
     /// desktopd is sent this key.
     Desktop(Key),
+    /// A switch between the windows of the app worked in, which is desktopd's
+    /// ([`Key::SwitchApp`]).
+    SwitchApp {
+        /// Whether to the one used longest ago.
+        back: bool,
+    },
+    /// The windows are looked through while it is held.
+    Look,
+    /// A picture is taken of this.
+    Picture(Shot),
     /// Super alone: the Super menu, or the list of windows.
     Super,
     /// The secure key ([`secure`]).
@@ -212,8 +233,12 @@ fn does(id: &str) -> Option<Does> {
     Some(match id {
         "switch" => Does::Ask(Ask::Next),
         "switch_back" => Does::Ask(Ask::Previous),
+        "switch_app" => Does::SwitchApp { back: false },
+        "switch_app_back" => Does::SwitchApp { back: true },
+        "look_through" => Does::Look,
         "close" => Does::Ask(Ask::Close),
         "window_menu" => Does::Ask(Ask::Menu),
+        "layouts" => Does::Ask(Ask::Layouts),
         "snap_left" => Does::Ask(Ask::Arrow(Arrow::Left)),
         "snap_right" => Does::Ask(Ask::Arrow(Arrow::Right)),
         "snap_up" => Does::Ask(Ask::Arrow(Arrow::Up)),
@@ -228,8 +253,7 @@ fn does(id: &str) -> Option<Does> {
         "carry_before" => Does::Ask(Ask::DeskStep { back: true, along: true }),
         "carry_after" => Does::Ask(Ask::DeskStep { back: false, along: true }),
         "super_menu" => Does::Super,
-        "notices" => Does::Aid(Aid::Notices { close: false }),
-        "notices_close" => Does::Aid(Aid::Notices { close: true }),
+        "notices_close" => Does::Aid(Aid::CloseNotices),
         "card" => Does::Aid(Aid::Card),
         "terminal" => Does::Chord(Chord::Terminal),
         "lock" => Does::Chord(Chord::Lock),
@@ -237,6 +261,9 @@ fn does(id: &str) -> Option<Does> {
         "end" => Does::Chord(Chord::End),
         "secure" => Does::Secure,
         "console" => Does::Chord(Chord::Console(1)),
+        "picture_part" => Does::Picture(Shot::Part),
+        "picture_window" => Does::Picture(Shot::Window),
+        "picture_screen" => Does::Picture(Shot::Screen),
         "magnify" => Does::Aid(Aid::Magnify { out: false }),
         "magnify_less" => Does::Aid(Aid::Magnify { out: true }),
         "magnify_off" => Does::Aid(Aid::MagnifyOff),
@@ -251,6 +278,9 @@ fn does(id: &str) -> Option<Does> {
         "darker" => Does::Chord(Chord::Brightness(Step::Down)),
         "brightness_next" => Does::Chord(Chord::Brightness(Step::Cycle)),
         "darkest" => Does::Chord(Chord::Brightness(Step::Least)),
+        "louder" => Does::Chord(Chord::Volume(VolumeKey::Up)),
+        "quieter" => Does::Chord(Chord::Volume(VolumeKey::Down)),
+        "mute" => Does::Chord(Chord::Volume(VolumeKey::Mute)),
         _ => return None,
     })
 }
@@ -295,9 +325,9 @@ mod tests {
 
     use input::abi::{
         KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_D, KEY_DOWN, KEY_EQUAL, KEY_ESC,
-        KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPMINUS, KEY_KPPLUS, KEY_L,
-        KEY_LEFT, KEY_M, KEY_MINUS, KEY_N, KEY_R, KEY_RIGHT, KEY_S, KEY_SLEEP, KEY_SPACE, KEY_T,
-        KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_X,
+        KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_GRAVE, KEY_KPMINUS, KEY_KPPLUS,
+        KEY_L, KEY_LEFT, KEY_M, KEY_MINUS, KEY_N, KEY_R, KEY_RIGHT, KEY_S, KEY_SLEEP, KEY_SPACE,
+        KEY_SYSRQ, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_W, KEY_X, KEY_Z,
     };
     use smithay::input::keyboard::ModifiersState;
 
@@ -323,7 +353,11 @@ mod tests {
         BUILT.ask(held, code)
     }
 
-    fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, u32)> {
+    fn looks(held: &ModifiersState, code: u16) -> bool {
+        BUILT.looks(held, code)
+    }
+
+    fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, i32)> {
         BUILT.desktop(held, code, rests)
     }
 
@@ -397,7 +431,12 @@ mod tests {
         assert_eq!(chord(&held(true, true, true), input::abi::KEY_BRIGHTNESSUP), up);
         let least = Some(Chord::Brightness(Step::Least));
         assert_eq!(chord(&held(false, false, false), input::abi::KEY_BRIGHTNESS_ZERO), least);
-        // So does the sleep key.
+        // So do the volume keys and the sleep key.
+        let louder = Some(Chord::Volume(VolumeKey::Up));
+        assert_eq!(chord(&held(false, false, false), input::abi::KEY_VOLUMEUP), louder);
+        assert_eq!(chord(&held(true, true, true), input::abi::KEY_VOLUMEUP), louder);
+        let mute = Some(Chord::Volume(VolumeKey::Mute));
+        assert_eq!(chord(&held(false, false, false), input::abi::KEY_MUTE), mute);
         assert_eq!(chord(&held(false, false, false), KEY_SLEEP), Some(Chord::Sleep));
         assert_eq!(chord(&held(true, true, true), KEY_SLEEP), Some(Chord::Sleep));
     }
@@ -473,16 +512,16 @@ mod tests {
     }
 
     #[test]
-    fn super_and_n_is_the_notifications_and_with_shift_closes_them() {
+    fn super_shift_and_n_closes_the_notifications_and_without_shift_is_the_desktop_s() {
         let held = |logo, shift| ModifiersState { logo, shift, ..Default::default() };
         assert_eq!(aid(&held(true, false), KEY_A), Some(Aid::Card));
         assert_eq!(aid(&held(true, true), KEY_A), None);
         assert_eq!(aid(&held(false, false), KEY_A), None);
-        assert_eq!(aid(&held(true, false), KEY_N), Some(Aid::Notices { close: false }));
-        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::Notices { close: true }));
+        assert_eq!(aid(&held(true, false), KEY_N), None);
+        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::CloseNotices));
         assert_eq!(aid(&held(false, false), KEY_N), None);
         assert_eq!(aid(&held(false, true), KEY_N), None);
-        let more = ModifiersState { ctrl: true, ..held(true, false) };
+        let more = ModifiersState { ctrl: true, ..held(true, true) };
         assert_eq!(aid(&more, KEY_N), None);
     }
 
@@ -538,6 +577,15 @@ mod tests {
     }
 
     #[test]
+    fn super_and_z_alone_shows_the_layouts() {
+        let held = |ctrl, shift| ModifiersState { logo: true, ctrl, shift, ..Default::default() };
+        assert_eq!(ask(&held(false, false), KEY_Z), Some(Ask::Layouts));
+        assert_eq!(ask(&held(true, false), KEY_Z), None);
+        assert_eq!(ask(&held(false, true), KEY_Z), None);
+        assert_eq!(ask(&ModifiersState::default(), KEY_Z), None);
+    }
+
+    #[test]
     fn super_and_d_clears_the_desk_and_with_ctrl_makes_a_desktop() {
         let held = |ctrl, shift| ModifiersState { logo: true, ctrl, shift, ..Default::default() };
         assert_eq!(ask(&held(false, false), KEY_D), Some(Ask::Clear));
@@ -555,14 +603,18 @@ mod tests {
         assert_eq!(plain(KEY_X), Some((Key::OrbMenu, 0)));
         assert_eq!(plain(KEY_T), Some((Key::Taskbar, 0)));
         assert_eq!(plain(KEY_B), Some((Key::Area, 0)));
+        assert_eq!(plain(KEY_N), Some((Key::Center, 0)));
         assert_eq!(plain(KEY_R), Some((Key::Run, 0)));
         assert_eq!(plain(KEY_1), Some((Key::App, 1)));
         assert_eq!(plain(KEY_9), Some((Key::App, 9)));
         assert_eq!(desktop(&held(true), KEY_1 + 2, false), Some((Key::NewWindow, 3)));
-        for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4] {
+        assert_eq!(plain(KEY_W), Some((Key::Spread, 0)));
+        assert_eq!(desktop(&held(true), KEY_W, false), Some((Key::SpreadApp, 0)));
+        assert_eq!(plain(KEY_TAB), Some((Key::Overview, 0)));
+        for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4, KEY_GRAVE, KEY_SPACE] {
             assert_eq!(plain(code), None, "{code}");
         }
-        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_R] {
+        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_N, KEY_R, KEY_TAB, KEY_GRAVE] {
             assert_eq!(desktop(&held(true), code, false), None, "{code}");
         }
         for more in [
@@ -570,7 +622,8 @@ mod tests {
             ModifiersState { ctrl: true, ..held(false) },
             ModifiersState { alt: true, ..held(false) },
         ] {
-            assert!([KEY_S, KEY_1].iter().all(|code| desktop(&more, *code, true).is_none()));
+            let keys = [KEY_S, KEY_1, KEY_W];
+            assert!(keys.iter().all(|code| desktop(&more, *code, true).is_none()));
         }
     }
 
@@ -581,6 +634,37 @@ mod tests {
         assert_eq!(desktop(&alt, KEY_F4, false), None);
         assert_eq!(desktop(&ModifiersState { shift: true, ..alt }, KEY_F4, true), None);
         assert_eq!(desktop(&ModifiersState::default(), KEY_F4, true), None);
+    }
+
+    #[test]
+    fn alt_with_tab_or_the_key_above_it_switches_and_with_shift_the_other_way() {
+        let held = |shift, ctrl| ModifiersState { alt: true, shift, ctrl, ..Default::default() };
+        for (code, key) in [(KEY_TAB, Key::Switch), (KEY_GRAVE, Key::SwitchApp)] {
+            assert_eq!(desktop(&held(false, false), code, false), Some((key, 1)));
+            assert_eq!(desktop(&held(true, false), code, false), Some((key, -1)));
+            assert_eq!(desktop(&held(false, true), code, false), None);
+            assert_eq!(desktop(&ModifiersState::default(), code, false), None);
+        }
+    }
+
+    #[test]
+    fn super_and_space_alone_looks_through_the_windows() {
+        let held = |shift| ModifiersState { logo: true, shift, ..Default::default() };
+        assert!(looks(&held(false), KEY_SPACE) && !looks(&held(true), KEY_SPACE));
+        assert!(!looks(&held(false), KEY_S) && !looks(&ModifiersState::default(), KEY_SPACE));
+    }
+
+    #[test]
+    fn print_takes_a_picture_of_a_part_of_the_window_or_of_the_screen() {
+        let held = |alt, logo| ModifiersState { alt, logo, ..Default::default() };
+        let picture = |held: ModifiersState| BUILT.picture(&held, KEY_SYSRQ);
+        assert_eq!(picture(held(false, false)), Some(Shot::Part));
+        assert_eq!(picture(held(true, false)), Some(Shot::Window));
+        assert_eq!(picture(held(false, true)), Some(Shot::Screen));
+        assert_eq!(picture(held(true, true)), None);
+        assert_eq!(picture(ModifiersState { ctrl: true, ..Default::default() }), None);
+        assert_eq!(picture(ModifiersState { shift: true, ..Default::default() }), None);
+        assert_eq!(BUILT.picture(&held(false, false), KEY_S), None);
     }
 
     #[test]

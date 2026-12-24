@@ -84,9 +84,12 @@ that is not listed is a bug.
 	with nothing in it says that a profile was sent once, and stays.
 
 *Notifications*
-	In *notifyd*(8)'s memory only, the last 64, until it stops. Your
-	own programs outside a sandbox and root's read yours, and no
-	other account's.
+	In _/system/state/notifyd_, by *notifyd*(8), in files that root
+	alone reads: the last 200 of each account, for 14 days at most, or
+	until you clear them. *notifications set history session* keeps none
+	on the disk, and *off* none at all (*notifications*(1)). Your own
+	programs outside a sandbox and root's read yours, and no other
+	account's.
 
 *Metrics*
 	In _/system/state/metrics_, by *metricsd*(8): a row of the

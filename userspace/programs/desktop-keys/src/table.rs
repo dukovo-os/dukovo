@@ -87,6 +87,10 @@ const fn sent(id: &'static str, keys: &'static [&'static str], key: shell::Key) 
     any(id, Group::Panels, keys, Does::Desktop(key))
 }
 
+const fn pictures(id: &'static str, keys: &'static [&'static str]) -> Row {
+    any(id, Group::Pictures, keys, Does::Server)
+}
+
 const fn aids(id: &'static str, keys: &'static [&'static str]) -> Row {
     any(id, Group::Aids, keys, Does::Server)
 }
@@ -97,8 +101,14 @@ const fn aids(id: &'static str, keys: &'static [&'static str]) -> Row {
 pub const TABLE: &[Row] = &[
     windows("switch", &["Alt+Tab"]),
     windows("switch_back", &["Alt+Shift+Tab"]),
+    windows("switch_app", &["Alt+`"]),
+    windows("switch_app_back", &["Alt+Shift+`"]),
+    Row { group: Group::Windows, ..sent("spread", &["Super+W"], shell::Key::Spread) },
+    Row { group: Group::Windows, ..sent("spread_app", &["Super+Shift+W"], shell::Key::SpreadApp) },
+    windows("look_through", &["Super+Space"]),
     windows("close", &["Alt+F4"]),
     windows("window_menu", &["Alt+Space"]),
+    windows("layouts", &["Super+Z"]),
     windows("snap_left", &["Super+Left"]),
     windows("snap_right", &["Super+Right"]),
     windows("snap_up", &["Super+Up"]),
@@ -106,6 +116,7 @@ pub const TABLE: &[Row] = &[
     windows("screen_before", &["Super+Shift+Left"]),
     windows("screen_after", &["Super+Shift+Right"]),
     windows("clear", &["Super+D"]),
+    Row { group: Group::Desktops, ..sent("overview", &["Super+Tab"], shell::Key::Overview) },
     desktops("desktop_new", &["Super+Ctrl+D"]),
     desktops("desktop_close", &["Super+Ctrl+F4"]),
     desktops("desktop_before", &["Super+Ctrl+Left"]),
@@ -123,7 +134,7 @@ pub const TABLE: &[Row] = &[
     Row { run: 9, ..sent("new_window", &["Super+Shift+1"], shell::Key::NewWindow) },
     sent("taskbar", &["Super+T"], shell::Key::Taskbar),
     sent("area", &["Super+B"], shell::Key::Area),
-    panels("notices", &["Super+N"]),
+    sent("center", &["Super+N"], shell::Key::Center),
     panels("notices_close", &["Super+Shift+N"]),
     panels("card", &["Super+A"]),
     panels("terminal", &["Ctrl+Alt+T"]),
@@ -132,6 +143,9 @@ pub const TABLE: &[Row] = &[
     panels("end", &["Ctrl+Alt+Backspace"]),
     Row { change: Change::Never, ..panels("secure", &["Ctrl+Alt+Delete"]) },
     Row { run: 12, change: Change::Never, ..panels("console", &["Ctrl+Alt+F1"]) },
+    pictures("picture_part", &["Print"]),
+    pictures("picture_window", &["Alt+Print"]),
+    pictures("picture_screen", &["Super+Print"]),
     aids("magnify", &["Super++"]),
     aids("magnify_less", &["Super+-"]),
     Row { change: Change::Never, ..aids("magnify_off", &["Super+Escape"]) },
@@ -147,6 +161,9 @@ pub const TABLE: &[Row] = &[
     aids("darker", &["BrightnessDown"]),
     aids("brightness_next", &["BrightnessCycle"]),
     aids("darkest", &["BrightnessZero"]),
+    aids("louder", &["VolumeUp"]),
+    aids("quieter", &["VolumeDown"]),
+    aids("mute", &["Mute"]),
 ];
 
 /// The row with the ID `id`.
@@ -308,14 +325,12 @@ fn may_be(written: &str) -> Result<Keys, Why> {
 
 /// Whether a key pressed with the modifiers `held` is the desktop's and no
 /// app's, whichever key it is: one with Super and neither Ctrl nor Alt, which
-/// are the desktop's to give a meaning later, and Alt with the key above Tab
-/// (`above_tab`), which goes through the windows of one app. One that a row is
-/// built with and that nothing has is an app's to ask for all the same
+/// are the desktop's to give a meaning later. One that a row is built with
+/// and that nothing has is an app's to ask for all the same
 /// ([`Table::freed`]).
 #[must_use]
-pub fn is_desktops(held: Modifiers, above_tab: bool) -> bool {
-    let plain = !held.control && !held.alt;
-    (held.logo && plain) || (above_tab && held.alt && !held.control && !held.logo)
+pub fn is_desktops(held: Modifiers) -> bool {
+    held.logo && !held.control && !held.alt
 }
 
 /// The keys `written` writes, if they can be an app's.
@@ -328,7 +343,7 @@ fn may_be_an_app_s(written: &str) -> Result<Keys, Why> {
     let held = Modifiers { control: keys.ctrl, alt: keys.alt, shift, logo: keys.logo };
     let is_a_row_s = TABLE.iter().flat_map(Row::built).any(|(built, _)| built.clashes(keys));
     // Keys of a row that has them still are said by the row's name.
-    if is_desktops(held, keys.key == Key::Character('`')) && !is_a_row_s {
+    if is_desktops(held) && !is_a_row_s {
         return Err(Why::Desktop);
     }
     Ok(keys)
@@ -642,10 +657,10 @@ mod tests {
             (app("F13"), app("Print"), app("P")),
             (Err(Why::Types), Err(Why::Types), Err(Why::Types))
         );
-        assert_eq!((app("Super+Q"), app("Alt+`")), (Err(Why::Desktop), Err(Why::Desktop)));
+        assert_eq!((app("Super+Q"), app("Super+`")), (Err(Why::Desktop), Err(Why::Desktop)));
         // One that a row has is that row's to give, and one that a row gave
         // up is free.
-        assert_eq!((app("Super+L"), app("Super+D")), (Ok(1), Ok(0)));
+        assert_eq!((app("Super+L"), app("Alt+`"), app("Super+D")), (Ok(1), Ok(1), Ok(0)));
     }
 
     #[test]
@@ -711,8 +726,9 @@ mod tests {
             // The keys of a line stand between stars; `*A* to *B*` are all
             // from the one to the other, whose rows have several.
             for term in line.split('*').skip(1).step_by(2) {
-                if term == "Shift" {
-                    // Five times, which no table of single presses has.
+                if matches!(term, "Shift" | "Alt") {
+                    // Five times, which no table of single presses has, and
+                    // with the key above Tab, which is named by its place.
                     continue;
                 }
                 let written = of_the_page(term);
@@ -725,6 +741,8 @@ mod tests {
         // The keys that a keyboard has for one thing are named by it.
         for (words, ids) in [
             ("The brightness keys", &["brighter", "darker", "brightness_next", "darkest"][..]),
+            ("The volume keys", &["louder", "quieter", "mute"]),
+            ("*Alt* with the key above Tab", &["switch_app", "switch_app_back"]),
             ("The sleep key", &["sleep"]),
             ("The touchpad key", &["touchpad"]),
         ] {

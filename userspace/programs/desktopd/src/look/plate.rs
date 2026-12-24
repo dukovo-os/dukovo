@@ -11,11 +11,15 @@ use dukui::layout::{Circle, Point, Rect, RoundedRect, Size, Vector};
 use dukui::render::{Painter, Shadow, StrokeStyle, Transform};
 use dukui::style::{Color, Gradient, Scheme, Token};
 use dukui::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyPhase, LayoutCx,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyEvent, KeyPhase, LayoutCx,
     LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Commands, Element, IntoElement, Text};
+use settings_file::desktop::Edge;
+use window_protocols::shell::Progress;
 
+use super::held::SWIPE;
+use super::on_button::{badge, progress, starting};
 use super::{black, shine, white};
 
 /// The corners of a button on the taskbar, and of a place in the Super menu.
@@ -23,6 +27,14 @@ const CORNER: f64 = 4.0;
 
 /// How far behind a button the edge of the next window of its app stands.
 const STACK: f64 = 3.0;
+
+/// How far a button is dragged away from the edge of the screen for its
+/// menu.
+const LIFT: f64 = 24.0;
+
+/// How far under the top of its plate the badge of a sign is: over the
+/// sign's corner.
+const BADGE_DOWN: f64 = 2.0;
 
 /// How the button of an app looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +50,11 @@ pub struct AppFace {
     pub filled: Option<f32>,
     /// The color it glows in under the pointer, which is its icon's own.
     pub glow: Color,
+    /// How far something of its windows is, of
+    /// [`WHOLE`](window_protocols::shell::WHOLE).
+    pub progress: Option<(Progress, u32)>,
+    /// Where the moving part of a busy button is, up to 1.
+    pub phase: f32,
 }
 
 impl AppFace {
@@ -68,16 +85,22 @@ pub enum Face {
     App(AppFace),
     /// An icon of the notification area, or the clock.
     Tray,
+    /// One with a badge, which is its second child, as the bell.
+    Counted,
     /// The strip at the taskbar's end that clears the desk.
     Clear,
     /// A tile or a row on a sheet, as an item of a list.
     Item,
+    /// A tile of the quick settings, which is on or not.
+    Tile(bool),
     /// A place or the person's name, in the Super menu.
     Place,
     /// A small button on a panel's frame, such as Lock.
     Button,
     /// What closes a dialog, on its frame.
     Close,
+    /// The number of what waits in an app, on its button.
+    Badge,
 }
 
 /// Something to press, built with [`plate`].
@@ -89,14 +112,28 @@ pub struct Plate<C> {
     press: Option<C>,
     another: Option<C>,
     administrator: Option<C>,
+    swiped: Option<C>,
     role: Role,
     expanded: Option<bool>,
+    checked: Option<bool>,
     chosen: bool,
     focusable: bool,
     at_once: bool,
+    /// Whether the right button presses it too, as it has no menu.
+    either: bool,
     position: Option<(usize, usize)>,
     /// How long a point of the screen is in the lengths of the panel.
     point: f64,
+    /// What the pointer's coming and going send.
+    rests: Option<(C, C)>,
+    /// The edge of the screen that its panel lies at.
+    edge: Edge,
+    /// What the arrows to that edge and away from it send.
+    arrows: Option<C>,
+    /// What a drag away from that edge sends.
+    lifts: Option<C>,
+    /// What the button that opens its menu sends as it goes down.
+    menus: Option<C>,
 }
 
 /// A plate with `face`, which the screen reader calls `name`, and which
@@ -114,13 +151,21 @@ pub fn mark<C: Commands>(face: Face, name: Text) -> Plate<C> {
         press: None,
         another: None,
         administrator: None,
+        swiped: None,
         role: Role::Image,
         expanded: None,
+        checked: None,
         chosen: false,
         focusable: true,
         at_once: false,
+        either: false,
         position: None,
         point: 1.0,
+        rests: None,
+        edge: Edge::Bottom,
+        arrows: None,
+        lifts: None,
+        menus: None,
     }
 }
 
@@ -137,10 +182,35 @@ impl<C: Commands> Plate<C> {
         Plate { administrator: Some(command), ..self }
     }
 
+    /// Sends `command` for a drag to a side, which is no press then.
+    #[must_use]
+    pub fn swiped(self, command: C) -> Plate<C> {
+        Plate { swiped: Some(command), ..self }
+    }
+
     /// It opens something, which is open or not.
     #[must_use]
     pub fn opens(self, open: bool) -> Plate<C> {
         Plate { expanded: Some(open), role: Role::PopupButton, ..self }
+    }
+
+    /// It turns something on and off, which is `on` or not.
+    #[must_use]
+    pub fn turns(self, on: bool) -> Plate<C> {
+        Plate { checked: Some(on), role: Role::ToggleButton, ..self }
+    }
+
+    /// A part of the plate under it that is pressed like it, which the
+    /// screen reader and the keyboard pass over.
+    #[must_use]
+    pub fn unsaid(self) -> Plate<C> {
+        Plate { role: Role::Group, focusable: false, ..self }
+    }
+
+    /// The right button presses it too: what it opens is its menu.
+    #[must_use]
+    pub fn either(self) -> Plate<C> {
+        Plate { either: true, ..self }
     }
 
     /// Acts as the button goes down, not up, as what opens a menu does.
@@ -171,6 +241,40 @@ impl<C: Commands> Plate<C> {
         Plate { point, ..self }
     }
 
+    /// Sends `come` when the pointer comes onto it and `go` when it leaves.
+    #[must_use]
+    pub fn rests(self, come: C, go: C) -> Plate<C> {
+        Plate { rests: Some((come, go)), ..self }
+    }
+
+    /// It is on a panel at `edge` of the screen, which is the bottom one
+    /// where this is not said.
+    #[must_use]
+    pub fn at_edge(self, edge: Edge) -> Plate<C> {
+        Plate { edge, ..self }
+    }
+
+    /// Sends `command` for the arrows to the edge of the screen and away
+    /// from it: up and down, but for a panel at a side.
+    #[must_use]
+    pub fn arrows(self, command: C) -> Plate<C> {
+        Plate { arrows: Some(command), ..self }
+    }
+
+    /// Sends `command` for a drag by [`LIFT`] points away from the edge of
+    /// the screen, in place of the press.
+    #[must_use]
+    pub fn lifts(self, command: C) -> Plate<C> {
+        Plate { lifts: Some(command), ..self }
+    }
+
+    /// Sends `command` as the button that opens the menu around it goes
+    /// down, for what else shows over it and is to make room.
+    #[must_use]
+    pub fn menus(self, command: C) -> Plate<C> {
+        Plate { menus: Some(command), ..self }
+    }
+
     /// With `content` on it, of which the second part shows only while it
     /// is lit.
     pub fn holds<const N: usize>(self, content: [Element<C>; N]) -> Element<C> {
@@ -187,6 +291,8 @@ struct Pressed<C> {
     hovered: bool,
     /// The button that went down on it and has not come up.
     held: Option<PointerButton>,
+    /// Where that was.
+    from: Point,
 }
 
 /// How a plate was pressed.
@@ -198,6 +304,27 @@ struct How {
 }
 
 impl<C: Commands> Pressed<C> {
+    /// How far `at` is from where the button went down, away from the edge
+    /// of the screen.
+    fn lifted_to(&self, at: Point) -> f64 {
+        let (across, down) = (at.x - self.from.x, at.y - self.from.y);
+        match self.plate.edge {
+            Edge::Bottom => -down,
+            Edge::Top => down,
+            Edge::Left => across,
+            Edge::Right => -across,
+        }
+    }
+
+    /// Whether `code` is an arrow to the edge of the screen or away from it.
+    fn is_arrow(&self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::ArrowUp | KeyCode::ArrowDown => !self.plate.edge.is_side(),
+            KeyCode::ArrowLeft | KeyCode::ArrowRight => self.plate.edge.is_side(),
+            _ => false,
+        }
+    }
+
     fn command(&self, how: How) -> Option<C> {
         let plate = &self.plate;
         match how {
@@ -222,11 +349,18 @@ impl<C: Commands> Pressed<C> {
         let pressed = match button {
             Some(PointerButton::Primary) => self.plate.press.is_some(),
             Some(PointerButton::Middle) => self.plate.another.is_some(),
+            Some(PointerButton::Secondary) => self.plate.either,
             Some(_) => false,
             None => true,
         };
         if !pressed {
             // Its menu, or nothing.
+            if button == Some(PointerButton::Secondary)
+                && pointer.phase() == PointerPhase::Down
+                && let Some(command) = self.plate.menus.clone()
+            {
+                cx.send(command);
+            }
             return Handled::No;
         }
         let at = pointer.position();
@@ -235,6 +369,13 @@ impl<C: Commands> Pressed<C> {
         let before = (self.hovered, self.held);
         let held = pointer.modifiers();
         let how = How { middle, control: held.control, shift: held.shift };
+        let lifted = self.held == Some(PointerButton::Primary)
+            && pointer.phase() == PointerPhase::Move
+            && self.lifted_to(at) >= LIFT;
+        if let Some(command) = self.plate.lifts.clone().filter(|_| lifted) {
+            self.held = None;
+            cx.send(command);
+        }
         match pointer.phase() {
             PointerPhase::Enter | PointerPhase::Move => self.hovered = inside,
             PointerPhase::Leave | PointerPhase::Cancel => {
@@ -243,6 +384,7 @@ impl<C: Commands> Pressed<C> {
             PointerPhase::Down if inside => {
                 self.hovered = true;
                 self.held = Some(button.unwrap_or(PointerButton::Primary));
+                self.from = at;
                 if self.plate.at_once {
                     self.press(cx, how);
                 }
@@ -250,11 +392,19 @@ impl<C: Commands> Pressed<C> {
             PointerPhase::Up => {
                 let pressed = self.held.take().is_some();
                 self.hovered = inside;
-                if pressed && inside && !self.plate.at_once {
+                let swiped = (at.x - self.from.x).abs() > SWIPE;
+                if let Some(command) = self.plate.swiped.clone().filter(|_| pressed && swiped) {
+                    cx.send(command);
+                } else if pressed && inside && !self.plate.at_once {
                     self.press(cx, how);
                 }
             }
             _ => {}
+        }
+        if before.0 != self.hovered
+            && let Some((come, go)) = &self.plate.rests
+        {
+            cx.send(if self.hovered { come.clone() } else { go.clone() });
         }
         if before != (self.hovered, self.held) {
             cx.repaint();
@@ -267,7 +417,13 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     type Element = Plate<C>;
 
     fn build(element: &Plate<C>, _cx: &mut BuildCx<'_>) -> Self {
-        Pressed { plate: element.clone(), size: Size::new(0.0, 0.0), hovered: false, held: None }
+        Pressed {
+            plate: element.clone(),
+            size: Size::new(0.0, 0.0),
+            hovered: false,
+            held: None,
+            from: Point::new(0.0, 0.0),
+        }
     }
 
     fn update(&mut self, element: &Plate<C>, cx: &mut UpdateCx<'_>) {
@@ -291,14 +447,30 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         });
         self.size = room.fit(most);
         for (child, size) in children.iter().enumerate() {
-            let left = (self.size.width - size.width) / 2.0;
-            let top = (self.size.height - size.height) / 2.0;
-            cx.place_child(child, Point::new(left, top));
+            let mut at = Point::new(
+                (self.size.width - size.width) / 2.0,
+                (self.size.height - size.height) / 2.0,
+            );
+            // A badge is in the top corner at the end, of the icon where a
+            // title is beside it, which the layout mirrors with the rest.
+            let badge = match self.plate.face {
+                Face::App(_) => Some((self.size.width.min(self.size.height), 0.0)),
+                Face::Counted => Some((self.size.width, BADGE_DOWN * self.plate.point)),
+                _ => None,
+            };
+            if let Some((end, down)) = badge.filter(|_| child == 1) {
+                at = Point::new(end - size.width, down);
+            }
+            cx.place_child(child, at);
         }
         self.size
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        // What is under it shows all of it.
+        if self.plate.role == Role::Group {
+            return;
+        }
         let bounds = cx.bounds();
         let state = Look {
             lit: self.hovered || self.plate.chosen || self.plate.expanded == Some(true),
@@ -311,25 +483,29 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         painter.transform(Transform::scale(point), |painter| match face {
             Face::Orb { across } => orb(cx, painter, (bounds, across), state),
             Face::App(face) => app(cx, painter, bounds, &face, self.hovered),
-            Face::Tray => tray(cx, painter, bounds, state),
+            Face::Tray | Face::Counted => tray(cx, painter, bounds, state),
             Face::Clear => clear(cx, painter, bounds, state),
             Face::Item => {
                 let selected = self.plate.chosen;
                 let look = LookState { hovered: state.lit, selected, ..LookState::default() };
                 cx.item(painter, look, bounds);
             }
+            Face::Tile(on) => tile(cx, painter, bounds, state, on),
             Face::Place => place(cx, painter, bounds, state),
             Face::Button => button(cx, painter, bounds, state),
             Face::Close => close(cx, painter, bounds, state),
+            Face::Badge => badge(cx, painter, bounds),
         });
         let shown = match face {
             // Nothing is on it.
             Face::Clear => 0,
             Face::Orb { .. } if state.lit || cx.ringed() => 2,
+            Face::App(_) | Face::Counted => 2,
             _ => 1,
         };
         for child in 0..shown {
-            cx.paint_child_of_item(child, face == Face::Item && self.plate.chosen, painter);
+            let selected = face == Face::Item && self.plate.chosen || face == Face::Tile(true);
+            cx.paint_child_of_item(child, selected, painter);
         }
         painter.transform(Transform::scale(point), |painter| {
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);
@@ -353,6 +529,11 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         self.plate.focusable
     }
 
+    fn wants_first(&self, key: &KeyEvent) -> bool {
+        // Before the row moves the focus by them.
+        self.plate.arrows.is_some() && self.is_arrow(key.code())
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
         match event {
             Event::Pointer(pointer) => self.pointer(cx, pointer),
@@ -366,6 +547,16 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             {
                 let held = key.modifiers();
                 self.press(cx, How { middle: false, control: held.control, shift: held.shift });
+                Handled::Yes
+            }
+            Event::Key(key)
+                if key.phase() == KeyPhase::Down
+                    && self.plate.arrows.is_some()
+                    && self.is_arrow(key.code()) =>
+            {
+                if let Some(command) = self.plate.arrows.clone() {
+                    cx.send(command);
+                }
                 Handled::Yes
             }
             Event::Action(Action::Default) => {
@@ -384,6 +575,9 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         }
         if let Some(open) = self.plate.expanded {
             node.set_state(if open { State::Expanded } else { State::Collapsed });
+        }
+        if self.plate.checked == Some(true) {
+            node.set_state(State::Checked);
         }
         // The reader hears which app has the keyboard, as the ember shows it.
         let active = matches!(self.plate.face, Face::App(AppFace { active: true, .. }));
@@ -446,12 +640,7 @@ fn app(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace
         for behind in 1..face.edges {
             stacked(painter, bounds, behind, color);
         }
-        if let Some(filled) = face.filled {
-            let height = 3.0;
-            let done = Point::new(bounds.left() + 3.0, bounds.bottom() - height - 3.0);
-            let width = (bounds.width() - 6.0) * f64::from(filled.clamp(0.0, 1.0));
-            painter.fill(&Rect::new(done, Size::new(width, height)), color);
-        }
+        fills(cx, painter, bounds, face);
         return;
     }
     let shape = RoundedRect::new(bounds, CORNER);
@@ -473,19 +662,24 @@ fn app(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace
         painter.stroke(&RoundedRect::new(bounds.inset(0.5), CORNER - 0.5), edge, &line);
     }
     painter.clip(&shape, |painter| {
-        if let Some(filled) = face.filled {
-            let width = bounds.width() * f64::from(filled.clamp(0.0, 1.0));
-            let done = Rect::new(bounds.origin, Size::new(width, bounds.height()));
-            let from = Color::rgb8(120, 235, 120).with_alpha(0.55);
-            let to = Color::rgb8(40, 170, 50).with_alpha(0.45);
-            painter.fill(&done, super::down(&done, [(0.0, from), (1.0, to)]));
-        }
+        fills(cx, painter, bounds, face);
         if hovered {
             let under = Point::new(bounds.center().x, bounds.bottom());
             let glow = [(0.0, face.glow.with_alpha(0.8)), (0.75, face.glow.with_alpha(0.0))];
             painter.fill(&bounds, Gradient::radial(under, bounds.width() * 0.7, glow));
         }
     });
+}
+
+/// How far the app of the button at `bounds` has started, and how far
+/// something of its windows is.
+fn fills(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace) {
+    if let Some(share) = face.filled {
+        starting(cx, painter, bounds, share);
+    }
+    if let Some(of) = face.progress {
+        progress(cx, painter, bounds, of, face.phase);
+    }
 }
 
 /// The edge of the window number `behind` behind the button at `bounds`, at
@@ -564,6 +758,19 @@ fn place(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     let shape = RoundedRect::new(bounds, 3.0);
     painter.fill(&shape, super::down(&bounds, [(0.0, white(0.35)), (1.0, white(0.1))]));
     painter.stroke(&edge, white(0.45), &StrokeStyle::new(1.0));
+}
+
+fn tile(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look, on: bool) {
+    let shape = RoundedRect::new(bounds, CORNER);
+    if !on {
+        painter.fill(&shape, cx.color(Token::Pane));
+    }
+    let look = LookState { hovered: state.lit, selected: on, ..LookState::default() };
+    cx.item(painter, look, bounds);
+    if !on {
+        let edge = RoundedRect::new(bounds.inset(0.5), CORNER);
+        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+    }
 }
 
 fn close(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {

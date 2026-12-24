@@ -2439,6 +2439,20 @@ fn installed_manifest(
     signed::parse_manifest(&bytes)
 }
 
+/// What people call the app `id` that the account `uid` runs, its own
+/// before everyone's, for root's programs that read the registry.
+pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
+    let mut texts: [String; 10] = Default::default();
+    for (text, name) in texts.iter_mut().zip(registry::FILES) {
+        *text = read_state(name).ok()?;
+    }
+    let registry = Registry::read(&texts).ok()?;
+    [Place::User(uid), Place::Everyone]
+        .into_iter()
+        .find_map(|place| installed_manifest(&registry, place, id).ok())
+        .map(|manifest| manifest.name.0)
+}
+
 fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<String, String> {
     let installed: Vec<Installed> = shared
         .lock()

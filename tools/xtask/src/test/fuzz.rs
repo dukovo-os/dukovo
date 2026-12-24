@@ -63,6 +63,7 @@ pub const TARGETS: [&str; 30] = [
     "consent-card",
     "desktop-json",
     "launchers",
+    "notification-lines",
     "own-launcher",
 ];
 

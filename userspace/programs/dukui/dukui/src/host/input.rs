@@ -19,7 +19,9 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind, WindowId};
+use dukui_platform::{
+    Button, CursorShape, Modifiers, Platform, PointerEvent, PointerKind, WindowId,
+};
 
 use super::dock::Held;
 use super::guard::{self, By};
@@ -61,8 +63,15 @@ pub(super) struct Pointer {
     landed: Point,
     /// The buttons down.
     held: Vec<PointerButton>,
+    /// Whether a panel that is only lent the keyboard has it.
+    pub(super) lent: Lent,
     /// A finger's touch, until it lifts.
     touched: Option<Touched>,
+    /// Where it was heard of last, and over which surface's layer; none
+    /// once it left.
+    last: Option<(Option<usize>, PointerEvent)>,
+    /// Whether an open menu held it when the last turn ended.
+    under_menu: bool,
     /// Its last places as it moved, the newest last.
     moves: Vec<PointerSample>,
     /// How far ahead of the input the frame it changes shows: the latch
@@ -71,6 +80,20 @@ pub(super) struct Pointer {
     /// The shape it shows, and the window or surface it shows it over,
     /// once it was set.
     pub(super) cursor: Option<(WindowId, CursorShape)>,
+}
+
+/// Whether a panel that is only lent the keyboard has it
+/// ([`dukui_platform::shell::Panel::lent`]).
+#[derive(Debug, Default)]
+pub(super) enum Lent {
+    /// It has it from no press.
+    #[default]
+    No,
+    /// A press gave it the keyboard, which goes back once the press is over.
+    Pressed,
+    /// The press was in a field: it has the keyboard until this widget, the
+    /// one with the focus, goes.
+    Used(NodeRef),
 }
 
 /// A finger's touch that has not lifted yet.
@@ -101,6 +124,11 @@ impl Pointer {
         if let Some(touched) = &mut self.touched {
             touched.long = None;
         }
+    }
+
+    /// Whether a button is down, also one whose press a drag took over.
+    pub(super) fn is_down(&self) -> bool {
+        self.holds_press() || !self.held.is_empty()
     }
 
     /// Whether a press holds the pointer, which its widgets keep until
@@ -212,13 +240,15 @@ fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
 
 impl WindowHost {
     /// The paths of the widgets under the pointer, the deepest first.
-    pub(super) fn hovered(&self) -> Vec<Vec<usize>> {
+    pub(crate) fn hovered(&self) -> Vec<Vec<usize>> {
         self.tree.find_all(&self.pointer.hovered)
     }
 
     /// Sends the pointer's `event` to the widgets it is for.
     pub(super) fn pointer<P: Platform>(&mut self, app: &mut Common<P>, event: &PointerEvent) {
         let in_window = self.pointer_layer.is_none();
+        let here = !matches!(event.kind, PointerKind::Leave);
+        self.pointer.last = here.then_some((self.pointer_layer, *event));
         if self.pointer_in_overlay()
             && (self.palette_pointer(app, event) || self.emoji_pointer(app, event))
         {
@@ -279,7 +309,11 @@ impl WindowHost {
                         return;
                     }
                 }
+                if self.panel.is_some_and(|placed| placed.panel.lent) {
+                    self.pointer.lent = Lent::Pressed;
+                }
                 self.tree.show_ring(false);
+                self.keys.used = false;
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
                 let pressed = self.pointer.pressed.take();
@@ -307,17 +341,21 @@ impl WindowHost {
                 let chain =
                     captured.map_or_else(|| self.hit_at(at), |chain| self.tree.find_all(&chain));
                 let dispatched = self.tree.deliver(&chain, &widget_event);
-                sent.extend(self.hover(&self.hit_at(at), event));
+                if let Some(lit) = self.lit_at(at) {
+                    sent.extend(self.hover(&lit, event));
+                }
                 Some(dispatched)
             }
             PointerKind::Enter | PointerKind::Move => match &self.pointer.pressed {
                 Some(chain) => Some(self.tree.deliver(&self.tree.find_all(chain), &widget_event)),
                 None => {
-                    let chain = self.hit_at(at);
-                    sent.extend(self.hover(&chain, event));
-                    let dispatched = self.tree.deliver(&chain, &widget_event);
-                    self.set_cursor(app, dispatched.cursor.unwrap_or_default());
-                    Some(dispatched)
+                    let dispatched = self.lit_at(at).map(|chain| {
+                        sent.extend(self.hover(&chain, event));
+                        self.tree.deliver(&chain, &widget_event)
+                    });
+                    let cursor = dispatched.as_ref().and_then(|dispatched| dispatched.cursor);
+                    self.set_cursor(app, cursor.unwrap_or_default());
+                    dispatched
                 }
             },
         };
@@ -325,6 +363,8 @@ impl WindowHost {
             sent.extend(dispatched.sent);
         }
         self.send(app, &sent);
+        // Nothing may change that would lay the window out.
+        self.return_lent_keyboard(app);
     }
 
     /// A finger touched the platform's window `window` at `(x, y)`, in
@@ -347,6 +387,7 @@ impl WindowHost {
     ) {
         self.lay_out(app);
         self.tree.show_ring(false);
+        self.keys.used = false;
         let kept = if down { None } else { self.pointer.touched.take() };
         let mut sent = Vec::new();
         let (chain, landed) = match kept {
@@ -472,6 +513,43 @@ impl WindowHost {
             }
         }
         sent
+    }
+
+    /// Lights what is under the pointer once no menu holds it: nothing
+    /// moved it, so nothing else tells of it. Nothing is lit when it left,
+    /// or lay on a surface that closed with the menu.
+    pub(super) fn hover_again<P: Platform>(&mut self, app: &mut Common<P>) {
+        let under = self.under_menu();
+        let held = std::mem::replace(&mut self.pointer.under_menu, under);
+        if under || !held || self.pointer.holds_press() {
+            return;
+        }
+        let last = self.pointer.last;
+        let last = last.filter(|(layer, _)| layer.is_none_or(|layer| self.shows_layer(layer)));
+        let text_size = self.tree.env().text_size;
+        let Some((layer, event)) = last else {
+            let nowhere = PointerEvent {
+                window: self.id,
+                kind: PointerKind::Leave,
+                x: 0.0,
+                y: 0.0,
+                modifiers: Modifiers::default(),
+                time: Duration::ZERO,
+            };
+            let sent = self.hover(&[], &nowhere);
+            self.send(app, &sent);
+            return;
+        };
+        let event = PointerEvent { kind: PointerKind::Move, ..event };
+        let at = Point::new(event.x / text_size, event.y / text_size);
+        self.pointer_layer = layer;
+        let chain = self.hit_at(at);
+        let mut sent = self.hover(&chain, &event);
+        let dispatched = self.tree.deliver(&chain, &Event::from_platform(&event, text_size));
+        self.set_cursor(app, dispatched.cursor.unwrap_or_default());
+        self.pointer_layer = None;
+        sent.extend(dispatched.sent);
+        self.send(app, &sent);
     }
 
     /// Sends the commands widgets sent, each with the path of its widget,

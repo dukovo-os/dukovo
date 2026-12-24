@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the session does with desktopd: it has its process run
-//! ([`crate::desktop_program`]), and tells sessiond that the desktop is up
-//! once desktopd has drawn it.
+//! ([`crate::desktop_program`]), tells sessiond that the desktop is up once
+//! desktopd has drawn it, and asks it for desktopd's connection to notifyd.
 
 use std::path::Path;
 
@@ -122,6 +122,15 @@ impl Session {
         let launchers_by = self.screen.as_ref().and_then(|screen| screen.launchers_by);
         let due = || self.desktopd.as_ref()?.due(self.desktop.desktopd_owes_since());
         launchers_by.or_else(due)
+    }
+
+    /// Asks for the connection to notifyd that desktopd wants, once the
+    /// desktop was said to be up: authd gives a session nothing before.
+    pub(super) fn bring_notifications(&mut self) {
+        if self.up.is_none() {
+            let link = self.screen.as_mut().map(|screen| &mut screen.link);
+            self.desktop.ask_for_notifications(link);
+        }
     }
 
     /// Tells sessiond at `now_ns` that the desktop is up, once it is. The

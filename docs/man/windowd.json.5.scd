@@ -23,9 +23,10 @@ neither has is as built. Neither file has to be there. What a file holds
 while the desktop runs holds from the moment it is written (*CHANGING THE
 SETTINGS*).
 
-Each is one JSON object of sixteen groups, in the person's own file with a
-command (*AT SIGN-IN*) and in the system's with a list of what it *fixed*
-(*KEYS THE SYSTEM FIXES*). It is JSON alone, which has no comments:
+Each is one JSON object of eighteen groups and two keys of their own
+(*PICTURES OF THE SCREEN*), in the person's own file with a command (*AT
+SIGN-IN*) and in the system's with a list of what it *fixed* (*KEYS THE
+SYSTEM FIXES*). It is JSON alone, which has no comments:
 
 ```
 {
@@ -75,6 +76,13 @@ command (*AT SIGN-IN*) and in the system's with a list of what it *fixed*
     "speed": 0,
     "middle_scroll": true
   },
+  "windows": {
+    "snap_bar": true,
+    "shake": false
+  },
+  "previews": {
+    "hidden": {"org.example.bank": true}
+  },
   "keyboard": {
     "repeat_delay_ms": 250,
     "repeat_rate": 30,
@@ -84,8 +92,7 @@ command (*AT SIGN-IN*) and in the system's with a list of what it *fixed*
   },
   "notifications": {
     "position": "top-right",
-    "timeout_seconds": 5,
-    "do_not_disturb": false
+    "timeout_seconds": 5
   },
   "reader": {
     "mark": true
@@ -113,8 +120,8 @@ command (*AT SIGN-IN*) and in the system's with a list of what it *fixed*
 }
 ```
 
-The example names every key of the last eleven groups with the value
-it has as built, but for the one application in *full* and for the
+The example names every key of the last thirteen groups with the value
+it has as built, but for the one application in *full*, the one in *hidden* and for the
 three keys of *keyboard* that follow the consoles' settings unless
 they are written (*KEYBOARD*). As built no screen has an entry and
 there is no layout. *region* is left out, as its keys follow the time zone
@@ -236,6 +243,35 @@ file and takes it out of *title_bars.shared*; choosing it again does
 the reverse. Everything else in the file stays as it was written, in its
 order and with its white space.
 
+# WINDOWS
+
+*windows.snap_bar*
+	Whether a window dragged to the top of a screen brings down the snap
+	bar with the layouts to snap into (*desktop*(1), *SNAPPING*): *true*
+	or *false*. *true* as built.
+
+*windows.shake*
+	Whether a window that is dragged by its title bar and shaken from
+	side to side minimizes the other windows that show on its screen,
+	and brings them back when it is shaken again: *true* or *false*. A
+	shake is three changes of direction within 600 milliseconds, each
+	after at least 40 points one way. *false* as built.
+
+# PREVIEWS
+
+*previews.hidden*
+	The applications whose windows show no contents in the pictures of
+	windows, as the taskbar's and those of the list of windows: an object
+	with an application ID, or an app's bundle ID, for each, and *true* to
+	hide its windows or *false* to show them. *false* in the person's
+	file overrules *true* in the system's. As built there is none. A
+	program that hides its window itself is hidden whatever is said
+	here.
+
+The desktop writes the person's entries itself, when *Hide contents in
+previews* is chosen in the window's menu (*windowd*(1), *THE WINDOW'S
+MENU*).
+
 # LOOK
 
 How the desktop draws what is its own: the frames of the windows, the
@@ -299,8 +335,12 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	(*screens.*_key_*.scale*). *"normal"* as built.
 
 *look.motion*
-	*"full"*, a button's fill fades in and out under the pointer, or
-	*"reduced"*, it changes at once. *"full"* as built.
+	*"full"*, windows are seen to go where they go when the desk is
+	cleared, another desktop comes, or a view of the desktop shows them
+	elsewhere, and a button's fill fades in and out under the pointer. Or
+	*"reduced"*, every window is in its place at once, how the screen was
+	fades out over that within 100 milliseconds, and the fill changes at
+	once. *"full"* as built.
 
 *look.transparency*
 	*"full"*, or *"reduced"*, which has the desktop draw its frames
@@ -572,8 +612,10 @@ For a person who uses no mouse (*desktop*(1), *MOUSE KEYS*, ADR 0893):
 
 # NOTIFICATIONS
 
-How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
-*NOTIFICATIONS*, ADR 0845):
+How windowd shows the notifications of *notifyd*(8) while the desktop's
+shell does not (*desktop*(1), *NOTIFICATIONS*, ADR 0845). The shell takes
+*timeout_seconds* for its banners too, and not *position*. Do not disturb is
+notifyd's to keep (*notifications*(1)):
 
 *notifications.position*
 	The corner of a screen the banners stack from: *"top-right"*,
@@ -584,10 +626,6 @@ How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
 	How many seconds a notification shows whose sender did not say how
 	long, from 1 to 60. 5 as built. A critical one stays until it is
 	pressed on, whatever this says.
-
-*notifications.do_not_disturb*
-	*true* shows only critical notifications. The others are not shown
-	later either; *notifications*(1) lists them. *false* as built.
 
 # SCREEN READER
 
@@ -731,6 +769,26 @@ A value that is not a whole number of seconds from 0 to 86400, or that is
 not *true* or *false*, is said as a mistake (*MISTAKES*) and the key is as
 it was before it.
 
+# PICTURES OF THE SCREEN
+
+Two keys of the object itself, in no group, say how a picture of the
+screen is saved (*windowd*(1), *PICTURES OF THE SCREEN*):
+
+```
+"picture_folder": "~/pictures/screenshots",
+"picture_pointer": false
+```
+
+*picture_folder*
+	The folder a picture is saved in: a path from the root, or one from
+	the person's home folder that begins with *~/*. A folder that is
+	missing is made, for the person alone. As built it is
+	*~/pictures/screenshots*.
+
+*picture_pointer*
+	*true* has the pointer in a picture of a screen or a part, as it was
+	when the picture was asked for. As built it is *false*.
+
 # GLOBAL SHORTCUTS
 
 What the person answered when an app proposed a key that works from
@@ -771,7 +829,7 @@ nothing is changed as built:
     "changed": {"clear": "Super+E", "notices_close": ""},
     "own": [
       {"keys": "Super+F2", "launcher": "terminal"},
-      {"keys": "Print", "launcher": "org.example.notes/main", "task": "new"}
+      {"keys": "Super+F3", "launcher": "org.example.notes/main", "task": "new"}
     ]
   }
 }
@@ -781,6 +839,8 @@ Keys are written as a global shortcut's are (*dukovo-global-shortcuts*(7)):
 *Ctrl*, *Alt*, *Shift* and *Super*, then a letter, a digit or the name of a
 key, with *+* between them. They have Ctrl, Alt or Super among them, or are
 *Print*, a function key or a media key, so that no key that types is lost.
+A digit is the key of its place in the row, whatever the layout types there,
+and *`* is the key above Tab.
 Delete with Ctrl and Alt is the secure key's, whatever else is held with it.
 The page *Shortcuts* of *settings*(1) shows all of these keys and writes both
 settings below.
@@ -806,8 +866,14 @@ The IDs, with the keys as built; *desktop*(1) says what each does:
 ```
 switch            Alt+Tab
 switch_back       Alt+Shift+Tab
+switch_app        Alt+`
+switch_app_back   Alt+Shift+`
+spread            Super+W
+spread_app        Super+Shift+W
+look_through      Super+Space
 close             Alt+F4
 window_menu       Alt+Space
+layouts           Super+Z
 snap_left         Super+Left
 snap_right        Super+Right
 snap_up           Super+Up
@@ -815,6 +881,7 @@ snap_down         Super+Down
 screen_before     Super+Shift+Left
 screen_after      Super+Shift+Right
 clear             Super+D
+overview          Super+Tab
 desktop_new       Super+Ctrl+D
 desktop_close     Super+Ctrl+F4
 desktop_before    Super+Ctrl+Left
@@ -831,7 +898,7 @@ app               Super+1 to Super+9
 new_window        Super+Shift+1 to Super+Shift+9
 taskbar           Super+T
 area              Super+B
-notices           Super+N
+center            Super+N
 notices_close     Super+Shift+N
 card              Super+A
 terminal          Ctrl+Alt+T
@@ -840,6 +907,9 @@ sleep             Sleep
 end               Ctrl+Alt+Backspace
 secure            Ctrl+Alt+Delete
 console           Ctrl+Alt+F1 to Ctrl+Alt+F12
+picture_part      Print
+picture_window    Alt+Print
+picture_screen    Super+Print
 magnify           Super++
 magnify_less      Super+-
 magnify_off       Super+Escape
@@ -854,6 +924,9 @@ brighter          BrightnessUp
 darker            BrightnessDown
 brightness_next   BrightnessCycle
 darkest           BrightnessZero
+louder            VolumeUp
+quieter           VolumeDown
+mute              Mute
 ```
 
 If two are to have the same keys, the first has them: the keys that cannot be

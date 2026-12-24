@@ -208,6 +208,9 @@ pub enum Do {
         launcher: String,
         /// The ID of the launcher's task, if one was chosen.
         task: Option<String>,
+        /// The folder a program of the system's starts in, if one was
+        /// chosen.
+        folder: Option<String>,
         /// How it starts.
         how: Launches,
     },
@@ -225,9 +228,15 @@ pub enum Do {
         /// The person's own launcher it is of, if it is of one.
         launcher: Option<String>,
     },
+    /// Ask authd to end the program that this process is of, in the session
+    /// (`end-program`).
+    EndProgram(Number, u64),
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
     AiService(Number),
+    /// Ask authd for the session's desktop's connection to notifyd
+    /// (`screen-notifications`).
+    Notifications(Number),
     /// Ask authd what the session's person's managers allow AI clients
     /// (`ai-actions`), for the window server's request of this number:
     /// every client, or, with a name, that one.
@@ -236,6 +245,10 @@ pub enum Do {
     /// (`ask-ai-actions`).
     AskManager(Number, String),
 }
+
+/// Why nothing is done of what a person asked in a session that is locked
+/// or behind another.
+const NOT_IN_FRONT: &str = "The session is not in front, or it is locked.";
 
 /// A line of a window server that came out of turn, for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,16 +581,25 @@ impl Sessions {
             Says::Launch { serial, .. } | Says::Run { serial, .. }
                 if !in_front || session.locked =>
             {
-                let process = Err("The session is not in front, or it is locked.".to_owned());
+                let process = Err(NOT_IN_FRONT.to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
-            Says::Launch { serial, launcher, task, how } => {
-                return Ok(vec![Do::Launch { number, serial, launcher, task, how }]);
+            Says::Launch { serial, launcher, task, folder, how } => {
+                return Ok(vec![Do::Launch { number, serial, launcher, task, folder, how }]);
             }
             Says::Run { serial, terminal, administrator, launcher } => {
                 return Ok(vec![Do::Run { number, serial, terminal, administrator, launcher }]);
             }
+            // The person's press on the box over its window, which may have
+            // come just before a lock, too.
+            Says::EndProgram(process) if !in_front || session.locked => {
+                let why = NOT_IN_FRONT.to_owned();
+                return Ok(vec![Do::Say(number, Said::NotEnded { process, why })]);
+            }
+            Says::EndProgram(process) => return Ok(vec![Do::EndProgram(number, process)]),
             Says::AiService => return Ok(vec![Do::AiService(number)]),
+            // Asked as the desktop starts, which is before it is in front.
+            Says::Notifications => return Ok(vec![Do::Notifications(number)]),
             Says::AiActions(serial, client) => {
                 return Ok(vec![Do::AiActions(number, serial, client)]);
             }
@@ -607,6 +629,7 @@ impl Sessions {
             | Says::WhoAsked { .. }
             | Says::Picture
             | Says::Brightness(_)
+            | Says::Volume(_)
             | Says::Sleep => {
                 return Err(OutOfTurn("not the table's"));
             }
@@ -1283,6 +1306,9 @@ mod tests {
             Do::App { number: 40, serial: 3, id: "org.dukovo.notes".into(), opens: Opens::Behind };
         assert_eq!(sessions.said(40, app, 5 * S), Ok(vec![started]));
         assert_eq!(sessions.said(40, Says::AiService, 5 * S), Ok(vec![Do::AiService(40)]));
+        // Its desktop shows what comes meanwhile once the person is back.
+        let asks = Ok(vec![Do::Notifications(40)]);
+        assert_eq!(sessions.said(40, Says::Notifications, 5 * S), asks);
         let rule = Says::AiActions(4, String::new());
         let asks = Do::AiActions(40, 4, String::new());
         assert_eq!(sessions.said(40, rule, 5 * S), Ok(vec![asks]));
@@ -1310,10 +1336,15 @@ mod tests {
     fn a_launcher_starts_in_the_session_in_front_and_any_other_hears_why_not() {
         let mut sessions = ana_in_front();
         let (launcher, how) = ("logs".to_owned(), Launches::InFront);
-        let task = Some("boot".to_owned());
-        let launch =
-            Says::Launch { serial: 2, launcher: launcher.clone(), task: task.clone(), how };
-        let asks = Do::Launch { number: 40, serial: 2, launcher, task, how };
+        let (task, folder) = (Some("boot".to_owned()), Some("/volumes/stick".to_owned()));
+        let launch = Says::Launch {
+            serial: 2,
+            launcher: launcher.clone(),
+            task: task.clone(),
+            folder: folder.clone(),
+            how,
+        };
+        let asks = Do::Launch { number: 40, serial: 2, launcher, task, folder, how };
         assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
         // So does a command of the person's own.
         let (terminal, administrator) = (true, false);
@@ -1337,6 +1368,22 @@ mod tests {
         for says in [launch, run] {
             refused(sessions.said(40, says, 6 * S), 40);
         }
+    }
+
+    #[test]
+    fn a_program_is_ended_in_the_session_in_front_and_any_other_hears_why_not() {
+        let mut sessions = ana_in_front();
+        let end = || Says::EndProgram(803);
+        assert_eq!(sessions.said(40, end(), 2 * S), Ok(vec![Do::EndProgram(40, 803)]));
+        let refused = |number| {
+            let said = Said::NotEnded { process: 803, why: NOT_IN_FRONT.to_owned() };
+            Ok(vec![Do::Say(number, said)])
+        };
+        sessions.opened(41, "ben", 3 * S);
+        sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
+        assert_eq!(sessions.said(41, end(), 5 * S), refused(41));
+        sessions.lock(40, Locks::Asked, 6 * S);
+        assert_eq!(sessions.said(40, end(), 6 * S), refused(40));
     }
 
     #[test]

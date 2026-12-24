@@ -11,10 +11,10 @@ use dukui::system;
 use settings_file::desktop::Edge;
 
 use crate::desk::Desk;
-use crate::taskbar::measure::Measures;
+use crate::taskbar::measure::{Free, Measures};
 
 /// The room between the taskbar and what stands beside it.
-const ROOM: u32 = 2;
+pub(super) const ROOM: u32 = 2;
 
 thread_local! {
     /// Whether the panels read from right to left. DukUI tells that to a
@@ -26,6 +26,11 @@ thread_local! {
 /// The taskbar was laid out from right to left, or not.
 pub(super) fn reads(mirrored: bool) {
     MIRRORED.set(mirrored);
+}
+
+/// Whether the panels read from right to left.
+pub(super) fn mirrored() -> bool {
+    MIRRORED.get()
 }
 
 /// The end of the taskbar that a panel opens over.
@@ -44,7 +49,31 @@ pub(super) fn measures(desk: &Desk) -> Measures {
 
 /// How much of `screen` its taskbar covers, from its edge.
 pub(super) fn covered(desk: &Desk, screen: ScreenId) -> u32 {
-    if desk.has_bar(screen) { measures(desk).thick() } else { 0 }
+    desk.covered(screen, system::accessibility().text_size())
+}
+
+/// What the taskbar of `screen` leaves to the windows, which the window
+/// server lays the panels in: all of it where it hides.
+pub(super) fn work_area(desk: &Desk, screen: ScreenId) -> Free {
+    desk.work_area(screen, system::accessibility().text_size())
+}
+
+/// What there is of `screen` beside its taskbar, which one that hides shows
+/// while something is open beside it.
+pub(super) fn beside_bar(desk: &Desk, screen: ScreenId) -> Free {
+    desk.beside_bar(screen, system::accessibility().text_size())
+}
+
+/// Where on its screen the top left corner of a panel at `place` lies, whose
+/// margins count from what is `free`.
+pub(super) fn corner(free: Free, place: &PanelPlace) -> (i32, i32) {
+    let [top, right, bottom, left] = place.margin;
+    let (width, height) = (place.size.0 as i32, place.size.1 as i32);
+    let from_left = place.edges & edge::LEFT != 0;
+    let from_top = place.edges & edge::TOP != 0;
+    let x = if from_left { free.left + left } else { free.right - right - width };
+    let y = if from_top { free.top + top } else { free.bottom - bottom - height };
+    (x, y)
 }
 
 /// Along `edge` of a screen, `thick` deep, of which the windows leave
@@ -79,9 +108,20 @@ pub(super) fn place(
     size: (u32, u32),
     aside: u32,
 ) -> PanelPlace {
+    place_off(desk, screen, over, size, (ROOM, aside))
+}
+
+/// As [`place`], but `room` from the taskbar.
+pub(super) fn place_off(
+    desk: &Desk,
+    screen: ScreenId,
+    over: Over,
+    size: (u32, u32),
+    (room, aside): (u32, u32),
+) -> PanelPlace {
     let bar = &desk.settings().taskbar;
-    let from_bar = ROOM + if bar.hide { covered(desk, screen) } else { 0 };
-    beside((bar.edge, MIRRORED.get()), from_bar, over, size, aside)
+    let from_bar = room + if bar.hide { covered(desk, screen) } else { 0 };
+    beside((bar.edge, mirrored()), from_bar, over, size, aside)
 }
 
 /// The end of a bar at `at` that `over` names, on a screen read from right
@@ -105,7 +145,7 @@ pub(super) fn over_the_point(
     size: (u32, u32),
 ) -> u32 {
     let half = f64::from(if at.is_side() { size.1 } else { size.0 }) / 2.0;
-    let from_start = matches!(end_of(at, MIRRORED.get(), over), Edge::Left | Edge::Top);
+    let from_start = matches!(end_of(at, mirrored(), over), Edge::Left | Edge::Top);
     let middle = if from_start { middle } else { long - middle };
     (middle - half).round().max(f64::from(ROOM)) as u32
 }
@@ -161,5 +201,20 @@ mod tests {
         assert_eq!(stands(Top, true, Over::Orb), (TOP | RIGHT, [2, 8, 0, 0]));
         assert_eq!(stands(Left, true, Over::Orb), (LEFT | TOP, [8, 0, 0, 2]));
         assert_eq!(stands(Right, true, Over::Area), (RIGHT | BOTTOM, [0, 2, 8, 0]));
+    }
+
+    #[test]
+    fn a_panels_corner_counts_from_what_the_bar_leaves_free() {
+        let lies = |at, mirrored, over| {
+            let place = beside((at, mirrored), 2, over, (300, 200), 8);
+            corner(Free::of((1280, 800), at, 40), &place)
+        };
+        use Edge::{Bottom, Left, Right, Top};
+        assert_eq!(lies(Bottom, false, Over::Orb), (8, 558));
+        assert_eq!(lies(Bottom, false, Over::Area), (972, 558));
+        assert_eq!(lies(Bottom, true, Over::Orb), (972, 558));
+        assert_eq!(lies(Top, false, Over::Orb), (8, 42));
+        assert_eq!(lies(Left, false, Over::Orb), (42, 8));
+        assert_eq!(lies(Right, false, Over::Area), (938, 592));
     }
 }

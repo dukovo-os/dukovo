@@ -16,10 +16,10 @@
 //! is a [`Mistake`], and the row keeps the keys it is built with.
 //!
 //! A key is written as a shortcut of an app is (ADR 1087), by the reader
-//! DukUI has too ([`shortcut`]). [`Keys`] knows three things more: Super
-//! alone, the keys of [`Special`], and a digit, which is the key of its
-//! place in the row whatever the layout types there, so that Shift with it
-//! is another key.
+//! DukUI has too ([`shortcut`]). [`Keys`] knows more: Super alone, the keys
+//! of [`Special`], and that a digit is the key of its place in the row and
+//! `` ` `` the key above Tab, whatever the layout types there, so that Shift
+//! with it is another key.
 //!
 //! A key more is a row more. One that desktopd(8) acts on needs nothing
 //! else; the window server has an arm for each it acts on itself, which a

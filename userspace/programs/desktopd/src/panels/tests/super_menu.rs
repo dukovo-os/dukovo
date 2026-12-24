@@ -129,7 +129,7 @@ fn enter_opens_what_is_chosen_and_closes_the_menu() {
     stage.asked();
     stage.app.press("Down Down Right Enter");
     assert_eq!(stage.launched(), [launch("web")]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn escape_clears_the_search_first_and_closes_second() {
     assert_eq!(typed(&mut stage), "");
     stage.app.expect(Role::ListItem, "Terminal");
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -233,6 +233,7 @@ fn a_new_app_is_said_to_be_new_and_a_recent_one_when_it_was_open() {
     stage.app.run(DeskCommand::Open {
         app: "web".into(),
         task: None,
+        folder: None,
         how: How::Person,
         typed: String::new(),
     });
@@ -352,10 +353,10 @@ fn a_search_finds_a_page_of_settings_and_a_press_opens_it() {
 /// The list that "Edit this menu" makes of the menu of the taskbar.
 fn edit_taskbar_menu(stage: &mut Stage) {
     stage.app.set_screen(0, 760, 1280, 760);
-    stage.app.right_click(Role::Image, "Connected by cable, 192.168.1.20");
+    stage.app.right_click_at((700.0, 20.0));
     stage.app.click(Role::MenuItem, "Edit this menu");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
 }
 
 #[test]
@@ -371,7 +372,7 @@ fn edit_this_menu_lists_every_line_and_a_box_takes_one_out() {
     assert_eq!(stage.settings()["menus"]["hidden"], serde_json::json!({}));
     assert_eq!(stage.app.find(Role::CheckBox, "Show the desktop").description(), "shown");
     stage.app.click(Role::Button, "Done");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -385,14 +386,14 @@ fn enter_presses_the_button_that_has_the_keyboard_in_edit_this_menu() {
     }
     stage.app.press("Enter");
     assert_eq!(stage.settings()["menus"]["hidden"], serde_json::json!({}));
-    assert_eq!(stage.open(), 2, "the list stays");
+    assert_eq!(stage.open(), 3, "the list stays");
     // "Done" has the keyboard as the list opens. One desktop runs on a
     // thread at a time.
     drop(stage);
     let mut stage = Stage::new(&[]);
     edit_taskbar_menu(&mut stage);
     stage.app.press("Enter");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -403,13 +404,11 @@ fn edit_this_menu_opens_where_the_menu_of_the_taskbar_was_opened() {
         open(&mut stage);
         stage.app.click(Role::MenuItem, "Edit this menu");
         stage.app.settle();
-        stage.app.window(1);
+        stage.app.window(2);
         let (place, _) = stage.app.panel();
         place.margin[3]
     };
-    let empty = aside(|stage| {
-        stage.app.right_click(Role::Image, "Connected by cable, 192.168.1.20");
-    });
+    let empty = aside(|stage| stage.app.right_click_at((1000.0, 20.0)));
     let app = aside(|stage| stage.app.right_click(Role::Button, "Web"));
     let orb = aside(|stage| stage.app.right_click(Role::PopupButton, "Super menu"));
     assert!(orb < 20, "over the Super button: {orb}");

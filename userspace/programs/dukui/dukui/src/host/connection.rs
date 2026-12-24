@@ -28,6 +28,7 @@ use dukui_platform::{
 };
 
 use super::plan::Planner;
+use super::taskbar;
 use super::windows::{nanos, render_with};
 use super::{AppHost, Common, WindowHost};
 use crate::context;
@@ -207,6 +208,8 @@ impl<P: Platform> AppHost<P> {
         (app.render, app.reports) = render_with(app.platform.presenter()?, &app.event_loop)?;
         app.runtime.attach_clipboard(app.platform.clipboard());
         app.runtime.shortcuts.propose_again();
+        // It was told nothing of the taskbar button either.
+        self.told_taskbar = taskbar::Told::default();
         for index in 0..self.windows.len() {
             let owner = self.windows[index].owner;
             let owner = self.windows.iter().find(|w| w.open && Some(w.public) == owner);
@@ -298,6 +301,10 @@ impl WindowHost {
         self.spots = (self.id, Spots::default());
         self.typing.untold();
         self.keys.held_in = None;
+        if self.mods.progress.is_some() {
+            // The view says what it said before, so no change would send it.
+            taskbar::said(app.platform.set_progress(self.id, self.mods.progress));
+        }
         self.tree.draw_anew();
         self.surfaces_again(app);
         Ok(())

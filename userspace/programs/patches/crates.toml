@@ -30,10 +30,11 @@ license = "Apache-2.0 OR MIT"
 # The Wayland compositor library windowd is built on. The patch has its
 # changes for Radix (ADR 0712), and maps clients' wl_shm pools read-only,
 # so that a client may seal its buffers against other writers and draw
-# straight into them (ADR 1079), refusing every write into a pool. It is
-# here and not among the ports' crates, as the host's tests of windowd
-# need the read-only pools too, and Cargo takes one patch of a crate. The
-# pointer's first motion after a menu closed is not lost.
+# straight into them (ADR 1079), refusing every write into a pool. The
+# pointer's first motion after a menu closed is not lost, and a texture
+# with no alpha of its own is drawn over what lies beneath as it fades. It
+# is here and not among the ports' crates, as the host's tests of windowd
+# need the read-only pools too, and Cargo takes one patch of a crate.
 [[crate]]
 name = "smithay"
 version = "0.7.0"

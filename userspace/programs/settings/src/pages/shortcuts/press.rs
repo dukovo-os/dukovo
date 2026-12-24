@@ -4,8 +4,9 @@
 //! The keys that a person pressed, as the desktop writes them.
 //!
 //! The window server finds the key of what is written (windowd(1)), so this
-//! is its way back: a digit of the row over the letters is the key of its
-//! place, whatever the layout types there, a letter the key that types it,
+//! is its way back: a digit of the row over the letters and the key above Tab
+//! are the keys of their places, whatever the layout types there, a letter
+//! the key that types it,
 //! and one of a layout that types no Latin letters the letter of its place
 //! on the *us* layout. A key of the number pad is none, but for Plus and
 //! Minus, as the window server takes no other for what it types.
@@ -84,6 +85,9 @@ fn name(key: &Key, code: KeyCode, latin: Option<char>) -> Option<String> {
     if let Some(digit) = digits.iter().position(|digit| *digit == code) {
         return Some(digit.to_string());
     }
+    if code == KeyCode::Backquote {
+        return Some("`".to_owned());
+    }
     if is_of_the_pad(code) {
         return None;
     }
@@ -94,8 +98,8 @@ fn name(key: &Key, code: KeyCode, latin: Option<char>) -> Option<String> {
             let typed = typed.chars().next()?;
             let written = if typed < AFTER_LATIN { typed } else { latin.unwrap_or(typed) };
             // A digit that is typed elsewhere, as with Shift on some
-            // layouts, is not the key of its place.
-            (!written.is_ascii_digit()).then(|| written.to_string())
+            // layouts, is not the key of its place, nor is a grave accent.
+            (!written.is_ascii_digit() && written != '`').then(|| written.to_string())
         }
         Key::Other(_) => None,
     }
@@ -199,6 +203,15 @@ mod tests {
         assert_eq!(typed("Super", "é", KeyCode::Digit2, Some('2')), "Super+2");
         assert_eq!(typed("Super", "1", KeyCode::Numpad1, None), "NoKey");
         assert_eq!(named("Super", Named::End, KeyCode::Numpad1), "NoKey");
+    }
+
+    #[test]
+    fn the_key_above_tab_is_known_by_its_place_too() {
+        assert_eq!(typed("Alt", "`", KeyCode::Backquote, None), "Alt+`");
+        assert_eq!(typed("Alt+Shift", "~", KeyCode::Backquote, None), "Alt+Shift+`");
+        assert_eq!(typed("Alt", "ё", KeyCode::Backquote, None), "Alt+`");
+        assert_eq!(typed("Alt", "`", KeyCode::Digit7, None), "Alt+7");
+        assert_eq!(typed("Alt", "`", KeyCode::Backslash, None), "NoKey");
     }
 
     #[test]

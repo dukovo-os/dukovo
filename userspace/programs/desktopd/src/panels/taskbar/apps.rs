@@ -9,22 +9,19 @@ use std::iter;
 use desktop_keys::Table;
 use dukui::prelude::*;
 use dukui::shell::{ShellRequest, state};
+use window_protocols::shell::{Progress, WHOLE};
 
 use super::super::{Dragged, app_icon, drags, lines, takes};
 use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space, with_keys};
-use crate::desk::DeskCommand;
+use crate::desk::{DeskCommand, PreviewCommand};
 use crate::icons::Side;
-use crate::look::{AppFace, Face, Under, asked, plate, toned, words};
+use crate::look::{AppFace, Face, Under, asked, mark, plate, toned, words};
 use crate::menus;
 use crate::taskbar::Press;
-use crate::taskbar::titles::{self, Laid, Slot};
+use crate::taskbar::titles::{self, BESIDE, GAP, Laid, Slot};
 
-/// The room between two buttons of apps.
-const GAP: u32 = 4;
-
-/// The room before the first of them and after the last, and at the sides
-/// of those that fill a wide column.
-const BESIDE: f64 = 6.0;
+/// The most that a badge says, past which it says "99+".
+const BADGE_MOST: u32 = 99;
 
 /// The room around the icon of a button with a title, and how large the
 /// title's words are.
@@ -47,7 +44,49 @@ fn name(slot: &Slot) -> Text {
     } else if button.starting.is_some() {
         name = t!("app-starting", app = name);
     }
+    if let Some((kind, share)) = button.progress {
+        name = progress_name(name, kind, share);
+    }
+    if button.badge > 0 {
+        name = t!("app-badge", app = name, count = button.badge);
+    }
     if button.attention { t!("app-attention", app = name) } else { name }
+}
+
+/// `name` with how far the progress of kind `kind` is, `share` of the whole.
+fn progress_name(name: Text, kind: Progress, share: u32) -> Text {
+    let percent = share.min(WHOLE) * 100 / WHOLE;
+    match kind {
+        Progress::None => name,
+        Progress::Normal => t!("app-progress", app = name, percent = percent),
+        Progress::Paused => t!("app-paused", app = name, percent = percent),
+        Progress::Failed => t!("app-failed", app = name, percent = percent),
+        Progress::Busy => t!("app-busy", app = name),
+    }
+}
+
+/// The badge of a button for `count` that waits, in the points of the screen.
+pub(super) fn badge(count: u32) -> Element<TaskbarCommand> {
+    if count == 0 {
+        return spacer().width(Length::Fixed(0.0)).height(Length::Fixed(0.0));
+    }
+    let said = if count > BADGE_MOST {
+        t!("badge-more", most = BADGE_MOST)
+    } else {
+        Text::data(&count.to_string())
+    };
+    let width = match count {
+        0..10 => 14.0,
+        10..=BADGE_MOST => 18.0,
+        _ => 24.0,
+    };
+    let number = words(said.clone()).style(TextStyle::caption()).centered().into_element();
+    mark(Face::Badge, said)
+        .reached(false)
+        .in_points(point())
+        .holds([number])
+        .width(fixed(width))
+        .height(fixed(14.0))
 }
 
 /// What a tip says of it: its name and the keys that press it.
@@ -73,6 +112,7 @@ impl Taskbar {
         let long = (long / point() - 2.0 * BESIDE).max(0.0) as u32;
         let labels = desk.settings().taskbar.labels;
         let laid = titles::lay(&buttons, desk.windows(), labels, (long, GAP), &measures);
+        *self.laid() = Some(laid.clone());
         let shown = laid.row.shown.iter().map(|&at| self.app(&laid, at));
         let more = (!laid.row.more.is_empty()).then(|| Self::more(&laid));
         let past = buttons.len();
@@ -100,44 +140,69 @@ impl Taskbar {
             attention: button.attention,
             filled: button.starting.map(|until| desk.filled(until)),
             glow: desk.icons().glow(id),
+            progress: button.progress,
+            phase: desk.busy_phase(),
         };
         let press = |how| match (slot.window, how) {
             (Some(window), Press::Plain) => TaskbarCommand::Window(window),
             _ => TaskbarCommand::Press(button.key.clone(), how),
         };
-        let mut plate = plate(Face::App(face), name(slot), press(Press::Plain));
+        let (measures, which) = (self.measures(), slot.which());
+        let leave = TaskbarCommand::Preview(PreviewCommand::Unrest);
+        let rest = if button.open() {
+            PreviewCommand::Rest(self.screen, which.clone())
+        } else {
+            PreviewCommand::Unrest
+        };
+        let mut plate = plate(Face::App(face), name(slot), press(Press::Plain))
+            .at_edge(measures.edge)
+            .rests(TaskbarCommand::Preview(rest), leave)
+            .lifts(TaskbarCommand::Lift(at))
+            .menus(TaskbarCommand::Preview(PreviewCommand::Close));
+        if button.open() {
+            let open = PreviewCommand::Open(self.screen, which);
+            plate = plate.arrows(TaskbarCommand::Preview(open));
+        }
         if id.is_some() {
             plate = plate.another(press(Press::Another));
         }
         if button.can_elevate {
             plate = plate.administrator(press(Press::Administrator));
         }
-        let across = f64::from(self.measures().icon(laid.row.size));
+        let across = f64::from(measures.icon(laid.row.size));
         let icon = app_icon(&desk, id, side_of(across), across * point());
         let content = match &slot.label {
             Some(label) => titled(icon, label, Under { plate: face.white(), ..self.under() }),
             // Under the icons of those with titles.
-            None if self.measures().is_wide() => {
-                row![gap(AROUND), icon, spacer().width(Length::Fill)]
-                    .spacing(0.0)
-                    .width(Length::Fill)
-            }
+            None if measures.is_wide() => row![gap(AROUND), icon, spacer().width(Length::Fill)]
+                .spacing(0.0)
+                .width(Length::Fill),
             None => icon,
         };
         let menu = menus::button(button, desk.apps(), desk.settings(), desk.rules());
-        let element = plate
+        let long = if measures.is_wide() {
+            f64::from(measures.thick()) - 2.0 * BESIDE
+        } else {
+            f64::from(laid.length(slot, &measures))
+        };
+        let mut element = plate
             .in_points(point())
-            .holds([content])
-            .width(fixed(self.long(laid, slot)))
-            .height(fixed(f64::from(laid.row.size)))
-            .tooltip(tip(slot, desk.keys()));
+            .holds([content, badge(button.badge)])
+            .width(fixed(long))
+            .height(fixed(f64::from(laid.row.size)));
+        // An app with windows shows their previews in place of a tip.
+        if !button.open() {
+            element = element.tooltip(tip(slot, desk.keys()));
+        }
         // On the plate itself, not on the menu around it: a press that the
         // plate took starts no drag of an element that holds it.
         let element = match id {
             Some(id) => {
                 let (launcher, elevated) = (id.to_owned(), button.key.elevated);
                 let dragged = Dragged { launcher, elevated, from_bar: true };
-                drags::<Taskbar>(element, dragged)
+                let element = drags::<Taskbar>(element, dragged);
+                // Along the bar: a drag away from the edge lifts the button.
+                if measures.is_side() { element.drag_up_or_down() } else { element.drag_sideways() }
             }
             None => element,
         };
@@ -147,16 +212,6 @@ impl Taskbar {
         let element = takes(element, move |app| TaskbarCommand::Drop(app, place));
         // The outermost is what the row tells its buttons apart by.
         element.id(Part::App(at)).key((button.key.clone(), slot.window))
-    }
-
-    /// How wide the button `slot` of `laid` is.
-    fn long(&self, laid: &Laid, slot: &Slot) -> f64 {
-        let measures = self.measures();
-        if measures.is_wide() {
-            f64::from(measures.thick()) - 2.0 * BESIDE
-        } else {
-            f64::from(if slot.label.is_some() { laid.long } else { laid.row.size })
-        }
     }
 
     /// The button of the apps of `laid` that have no room, as a menu.

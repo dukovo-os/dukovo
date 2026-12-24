@@ -29,8 +29,10 @@ keys would have been one more list.
   is text, and windowd makes codes of it by the person's layout.
 - **A letter is the key that types it, and a digit the key of its place.**
   A person who reads "Super+A" presses the key that has an A. The digits of the
-  taskbar are a row of nine keys, which on many layouts types signs. A letter
-  that the layout does not type is at its place on the `us` layout.
+  taskbar are a row of nine keys, which on many layouts types signs. The key
+  above Tab, which goes through the windows of one app, is known by its place
+  too, and is written `` ` `` as on the `us` layout. A letter that the layout
+  does not type is at its place on that layout.
 - **Changes are the person's settings,** `keys` in windowd.json(5): `changed`,
   from a row's ID to its keys or to none, and `own`, a list of at most 64 keys
   that open an app or one of its tasks.

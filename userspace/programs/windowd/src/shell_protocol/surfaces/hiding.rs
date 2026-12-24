@@ -148,10 +148,13 @@ impl Panel {
 impl Surfaces {
     /// Whether `panel` is a surface over its screen's others that the
     /// person is with: what a panel that hides opened keeps that one there.
+    /// The panel of a switch between the windows is there for a moment, and
+    /// brings nothing with it.
     fn is_with(&self, panel: &Panel, pointer: Point<f64, Logical>) -> bool {
         let stays = panel.now.dismiss && !panel.dismissed;
         panel.layer == Layer::Top
             && panel.mapped
+            && !panel.switches
             && (stays || self.keys.are_for(&panel.surface) || panel.under(pointer).is_some())
     }
 

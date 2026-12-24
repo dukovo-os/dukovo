@@ -210,7 +210,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
 "#;
 
     #[test]
-    fn the_image_s_own_files_read_with_their_icons_and_three_are_unlisted() {
+    fn the_image_s_own_files_read_with_their_icons_and_four_are_unlisted() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (read, passed) = system(&folder);
         assert!(passed.is_empty(), "{passed:?}");
@@ -223,8 +223,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("help", true),
                 ("logs", false),
                 ("network", false),
-                ("settings", true),
-                ("terminal", true)
+                ("settings", true), ("terminal", true), ("updates", false),
             ]
         );
         for s in &read {

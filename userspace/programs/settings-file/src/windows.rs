@@ -116,6 +116,9 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("title_bars.apps", Takes::Word(&["decide", "full"])),
     ("title_bars.full", Takes::Else),
     ("title_bars.shared", Takes::Else),
+    ("windows.snap_bar", Takes::Flag(true)),
+    ("windows.shake", Takes::Flag(false)),
+    ("previews.hidden", Takes::Else),
     ("look.name", Takes::Else),
     ("look.theme", Takes::Word(&["dark", "light", "high-contrast", BY_TIME])),
     ("look.light_from", Takes::Time("07:00")),
@@ -171,7 +174,6 @@ pub const KEYS: &[(&str, Takes)] = &[
         Takes::Word(&["top-right", "top-left", "bottom-right", "bottom-left"]),
     ),
     ("notifications.timeout_seconds", whole(5, (1, 60), 1)),
-    ("notifications.do_not_disturb", Takes::Flag(false)),
     ("reader.mark", Takes::Flag(true)),
     (
         "colors.filter",
@@ -202,6 +204,8 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("session.lock_after", whole(300, (0, 86400), 60)),
     ("session.lock_on_lid", Takes::Flag(true)),
     ("session.shell", Takes::Flag(true)),
+    ("picture_folder", Takes::Else),
+    ("picture_pointer", Takes::Flag(false)),
     ("global_shortcuts", Takes::Else),
     (AT_SIGN_IN, Takes::Else),
 ];

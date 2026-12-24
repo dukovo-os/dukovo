@@ -85,6 +85,9 @@ pub enum Key {
     Alone,
     /// The key of this digit's place in the row over the letters.
     Digit(u8),
+    /// The key above Tab, by its place too: it is written as what it types
+    /// on the `us` layout.
+    AboveTab,
     /// The key that types the character, in lower case where it has one.
     Character(char),
     /// A named key.
@@ -125,7 +128,8 @@ impl Keys {
             let digit = name.parse::<u8>().ok().filter(|_| name.len() == 1);
             digit.map(Key::Digit)
         };
-        let own = Special::named(name).map(Key::Special).or_else(digit);
+        let above_tab = || (name == "`").then_some(Key::AboveTab);
+        let own = Special::named(name).map(Key::Special).or_else(digit).or_else(above_tab);
         let shortcut = match own {
             // The reader of an app's shortcuts reads what is held, with a
             // key it knows and takes Shift with.
@@ -176,6 +180,7 @@ impl fmt::Display for Keys {
         match self.key {
             Key::Alone => Ok(()),
             Key::Digit(digit) => write!(f, "{digit}"),
+            Key::AboveTab => f.write_str("`"),
             Key::Character(character) => write!(f, "{}", character.to_uppercase()),
             Key::Named(Named::F(number)) => write!(f, "F{number}"),
             Key::Named(named) => write!(f, "{named:?}"),
@@ -204,6 +209,8 @@ mod tests {
             "Ctrl+Alt+-",
             "Super+Shift+1",
             "Alt+Shift+NumLock",
+            "Alt+`",
+            "Alt+Shift+`",
             "Print",
             "Super+Print",
             "Shift+F5",
@@ -228,8 +235,9 @@ mod tests {
     }
 
     #[test]
-    fn a_digit_is_another_key_with_shift_and_a_sign_is_the_same() {
+    fn a_key_known_by_its_place_is_another_with_shift_and_a_sign_is_the_same() {
         assert!(!read("Super+1").clashes(read("Super+Shift+1")));
+        assert!(!read("Alt+`").clashes(read("Alt+Shift+`")));
         assert!(read("Super++").clashes(read("Super+Shift++")));
         assert!(!read("Super+N").clashes(read("Super+Shift+N")));
         assert!(!read("Super+N").clashes(read("Super+Ctrl+N")));
@@ -240,7 +248,7 @@ mod tests {
         for written in ["Super", "Ctrl+A", "Print", "F9", "Shift+F9", "Mute", "Alt+NumLock"] {
             assert!(read(written).types_nothing(), "{written}");
         }
-        for written in ["A", "Shift+A", "1", "Enter", "Shift+Up", "NumLock"] {
+        for written in ["A", "Shift+A", "1", "`", "Enter", "Shift+Up", "NumLock"] {
             assert!(!read(written).types_nothing(), "{written}");
         }
     }

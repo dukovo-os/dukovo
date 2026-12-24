@@ -233,11 +233,7 @@ impl Notice {
                 title(t!("moved")),
                 self.shown("super_menu").map(|keys| does(&keys, t!("moved-super"))),
                 self.shown("switch").map(|keys| does(&keys, t!("moved-switch"))),
-                // The row comes under one of two names, and the line shows
-                // only where the table has it.
-                self.shown("overview")
-                    .or_else(|| self.shown("spread"))
-                    .map(|keys| does(&keys, t!("moved-overview"))),
+                self.shown("spread").map(|keys| does(&keys, t!("moved-overview"))),
                 text(t!("moved-rest")).caption(),
                 button(NoticeCommand::Keys),
             ]
@@ -336,9 +332,16 @@ impl Component for Notice {
                 cx.send(&self.desk, DeskCommand::Read);
             }
             NoticeCommand::Keys => {
-                let (app, task) = ("help".to_owned(), Some("desktop".to_owned()));
-                let open = DeskCommand::Open { app, task, how: How::Person, typed: String::new() };
-                cx.send(&self.desk, open);
+                cx.send(
+                    &self.desk,
+                    DeskCommand::Open {
+                        app: "help".to_owned(),
+                        task: Some("desktop".to_owned()),
+                        folder: None,
+                        how: How::Person,
+                        typed: String::new(),
+                    },
+                );
                 cx.send(&self.desk, DeskCommand::Read);
             }
         }

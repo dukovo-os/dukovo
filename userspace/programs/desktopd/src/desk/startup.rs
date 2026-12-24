@@ -64,7 +64,7 @@ impl Desk {
             return;
         }
         self.launched = self.launched.wrapping_add(1);
-        match self.request(id, None, How::Quiet) {
+        match self.request(id, None, None, How::Quiet) {
             Ok(request) => cx.ask_shell(request),
             Err(why) => log::say(&format!("{id} did not start at sign-in: {why}")),
         }

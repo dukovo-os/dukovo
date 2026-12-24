@@ -131,9 +131,14 @@ crontab 480
 desktop-apps 76
 desktop-files 110
 desktop-games 88
+desktop-glance 360
 desktop-more-games 100
+desktop-notify 300
 desktop-reader 69
 desktop-restart 45
+desktop-picture 300
+desktop-quick 300
+desktop-usb 300
 desktop-session 109
 desktop-start 300
 desktop-terminal 75

@@ -37,6 +37,8 @@ testing = [
 ]
 
 [dependencies]
+# What notifyd(8) takes of an app.
+notifications = { path = "../../notifications" }
 # Numbers, dates, lists, sorting and case folding in the person's language
 # (section 14.3 of the design), with ICU4X's data compiled in.
 fixed_decimal = { version = "0.7.3", default-features = false, features = ["ryu"] }

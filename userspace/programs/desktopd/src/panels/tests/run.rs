@@ -43,7 +43,7 @@ fn stage() -> Stage {
 fn open(stage: &mut Stage) {
     stage.key(ShellKeyKind::Run, 0);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.settle();
     stage.asked();
 }
@@ -138,7 +138,7 @@ fn a_command_that_is_not_there_is_said_in_the_box() {
     stage.app.press("Enter");
     stage.app.settle();
     assert_eq!(started(&mut stage), []);
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     assert_eq!(said_of(&mut stage), "There is no program called nettwork.");
     stage.app.snapshot("run-not-there");
     // It goes as soon as something else is typed.
@@ -156,9 +156,9 @@ fn enter_starts_what_is_typed_once_and_the_box_closes_when_it_started() {
     assert_eq!(asked.words, ["./backup-photos.sh", "a b"]);
     assert_eq!((asked.terminal, asked.how), (false, How::Person));
     assert_eq!(asked.launcher, "");
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     answer(&mut stage, asked.token, None);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     assert_eq!(kept(&mut stage)[..2], ["./backup-photos.sh 'a b'", "./backup-photos.sh"]);
 }
 
@@ -198,7 +198,7 @@ fn a_refusal_shows_in_the_box_which_stays() {
     stage.app.press("Enter");
     let asked = one(&mut stage);
     answer(&mut stage, asked.token, Some("There is no file ./gone.sh."));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     assert_eq!(said_of(&mut stage), "There is no file ./gone.sh.");
     assert_eq!(kept(&mut stage).len(), RAN.len());
     // It can be asked again.
@@ -242,7 +242,7 @@ fn an_app_is_started_by_its_name() {
     stage.app.type_text("calculator");
     stage.app.press("Enter");
     assert_eq!(stage.launched(), [launch("calculator")]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn cancel_escape_and_the_cross_close_the_box_with_nothing_started() {
         } else {
             stage.app.click(Role::Button, close);
         }
-        assert_eq!(stage.open(), 1, "{close}");
+        assert_eq!(stage.open(), 2, "{close}");
         assert_eq!(started(&mut stage), [], "{close}");
     }
 }
@@ -300,15 +300,15 @@ fn run_in_the_super_buttons_menu_and_in_the_search_open_the_box() {
     let mut stage = stage();
     stage.app.right_click(Role::PopupButton, "Super menu");
     stage.app.click(Role::MenuItem, "Run...");
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     // One desktop runs on a thread at a time.
     drop(stage);
     let mut stage = self::stage();
     stage.menu();
     stage.app.type_text("run");
     stage.app.press("Enter");
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.find(Role::TextField, "Command");
 }
 
@@ -395,22 +395,22 @@ fn a_removed_launcher_takes_its_pins_with_it_and_undo_puts_all_back() {
         pins.as_array().unwrap().iter().position(|pin| pin == "own/backup-photos")
     };
     assert_eq!(pinned(&mut stage), None);
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.snapshot("notice-removed");
     stage.app.click(Role::Button, "Undo");
     assert_eq!(own_of(&mut stage).len(), 1);
     assert!(pinned(&mut stage).is_some());
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
 fn a_removed_launcher_can_be_put_back_for_ten_seconds() {
     let mut stage = removed();
     stage.app.advance(Duration::from_secs(9));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.advance(Duration::from_secs(2));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -420,10 +420,10 @@ fn a_refusal_after_the_box_closed_is_said_in_a_notice() {
     stage.app.press("Enter");
     let asked = one(&mut stage);
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
-    answer(&mut stage, asked.token, Some("There is no file ./gone.sh."));
     assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    answer(&mut stage, asked.token, Some("There is no file ./gone.sh."));
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect(Role::Label, "There is no file ./gone.sh.");
 }
 
@@ -444,7 +444,7 @@ fn a_key_that_an_app_cannot_be_started_by_says_why_and_starts_nothing() {
         stage.app.type_text("zed");
         stage.app.press(keys);
         assert_eq!(stage.launched(), [], "{keys}");
-        assert_eq!(stage.open(), 2, "{keys}");
+        assert_eq!(stage.open(), 3, "{keys}");
         assert_eq!(said_of(&mut stage), why, "{keys}");
     }
 }

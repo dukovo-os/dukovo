@@ -29,11 +29,11 @@ impl Desk {
         !self.shows()
             || on_battery
             || self.look.scheme == Scheme::HighContrast
-            || self.screens.iter().all(|screen| self.covered(screen.id))
+            || self.screens.iter().all(|screen| self.is_covered(screen.id))
     }
 
     /// Whether a full-screen window covers `screen`.
-    fn covered(&self, screen: ScreenId) -> bool {
+    fn is_covered(&self, screen: ScreenId) -> bool {
         // Until the window server has told, a screen shows its first desktop.
         let shown = self.shown_desktop(screen).unwrap_or(0);
         let covers = |window: &ShellWindow| {

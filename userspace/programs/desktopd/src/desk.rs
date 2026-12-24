@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 use std::{io, iter, thread};
@@ -27,43 +27,59 @@ use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
+use window_protocols::shell::Progress;
+
 use crate::apps::{self, Apps, Follow};
 use crate::copies::Copies;
+use crate::desktop_icons::edit::Change as IconChange;
+use crate::desktop_icons::light::Light;
+use crate::desktops::Names;
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
 use crate::machine::{AUDIO, Machine, POLL_EVERY};
-use crate::menus::{Action, MenuName, Rules};
+use crate::menus::{Action, MenuName, RowAct, Rules};
 use crate::person::{Person, Places};
 use crate::pictures::{Own, Pictures, Portrait};
 use crate::preferences::{Pins, Preferences, set_dark};
+use crate::previews::{Previews, Strip};
 use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
 use crate::settings_pages::{self, Page};
 use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
 use crate::taskbar::ink::Ink;
+use crate::taskbar::measure::{Free, Measures};
 use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
 use crate::uninstall::{self, Data, ELEVATE, bundle_of};
 use crate::usage::Usage;
+use crate::views::View;
 use crate::wallpaper::behind::{Behind, Strips};
 use crate::wallpaper::slides::Slides;
 use crate::wallpaper::{self, Painter, Shown};
 
 mod copies;
+mod desktop_icons;
 mod own;
+mod previews;
 mod slides;
 mod startup;
-mod tray;
+mod views;
 
 pub use copies::CopiesCommand;
+pub use desktop_icons::{DesktopCommand, DesktopItem};
 pub use own::{Gone, OwnCommand};
+pub use previews::PreviewCommand;
 pub use slides::SlidesCommand;
 pub use startup::StartupCommand;
+pub use views::{SpreadInput, SwitcherInput, ViewCommand};
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
+
+/// How long the moving part of a busy button takes to cross it.
+const BUSY_ROUND: Duration = Duration::from_secs(2);
 
 /// How long after the window server closed the Super menu a press may come
 /// that closed it, which is one press for the person.
@@ -71,6 +87,15 @@ const ONE_PRESS: Duration = Duration::from_millis(100);
 
 /// How long a new picture behind the windows takes to come.
 const FADE: Duration = Duration::from_millis(400);
+
+/// How light the picture behind the windows is where something lies on it.
+#[derive(Clone, Debug)]
+struct Brightness {
+    /// Along each edge, where a taskbar can be.
+    strips: Strips,
+    /// All over, for the names of the icons on the desktop.
+    light: Light,
+}
 
 /// A picture for a screen, made.
 #[derive(Clone, Debug)]
@@ -83,7 +108,7 @@ pub struct Hung {
     shown: Shown,
     scheme: Scheme,
     picture: Result<Picture, String>,
-    strips: Strips,
+    brightness: Brightness,
     failed: bool,
 }
 
@@ -186,6 +211,9 @@ pub enum DeskCommand {
         app: String,
         /// The task's ID.
         task: Option<String>,
+        /// The folder to start it in, which only a program of the system's
+        /// takes.
+        folder: Option<PathBuf>,
         /// As whom.
         how: How,
         /// What was typed.
@@ -236,6 +264,8 @@ pub enum DeskCommand {
     Removed(String, Result<(), Text>),
     /// What was asked of another program was done, or was not, and why.
     Done(Result<(), Text>),
+    /// Make the volume of this name safe to pull out.
+    Eject(String),
     /// The person has read what was said.
     Read,
     /// It was kept that the first notice showed, or was not, and why.
@@ -247,9 +277,27 @@ pub enum DeskCommand {
     /// The opening of it with this number closed. Another can be open by
     /// then.
     Closed(u64),
-    /// The panel of the hidden icons opened, or its opening with this number
-    /// closed.
-    Tray(Result<Open, u64>),
+    /// Something was done in what lies over everything.
+    View(ViewCommand),
+    /// Something was done with a button's previews or the strip.
+    Preview(PreviewCommand),
+    /// Something was done with the icons on the desktop.
+    Desktop(DesktopCommand),
+}
+
+impl DeskCommand {
+    /// Runs the task `task` of the system's launcher for updates, as the
+    /// administrator that the person is.
+    #[must_use]
+    pub fn update(task: &str) -> DeskCommand {
+        DeskCommand::Open {
+            app: "updates".to_owned(),
+            task: Some(task.to_owned()),
+            folder: None,
+            how: How::Administrator,
+            typed: String::new(),
+        }
+    }
 }
 
 impl Commands for DeskCommand {
@@ -289,12 +337,15 @@ impl Commands for DeskCommand {
             DeskCommand::Remove { .. } => "desk.remove",
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
+            DeskCommand::Eject(_) => "desk.eject",
             DeskCommand::Read => "desk.read",
             DeskCommand::Marked(_) => "desk.marked",
             DeskCommand::DarkTheme => "desk.dark-theme",
             DeskCommand::Opened(_) => "desk.opened",
             DeskCommand::Closed(_) => "desk.closed",
-            DeskCommand::Tray(_) => "desk.tray",
+            DeskCommand::View(_) => "desk.view",
+            DeskCommand::Preview(_) => "desk.preview",
+            DeskCommand::Desktop(_) => "desk.desktop",
         }
     }
 
@@ -358,7 +409,6 @@ pub struct Desk {
     own_wrong: Vec<String>,
     /// Whether they were read since the desktop started.
     own_listed: bool,
-    tray: tray::Tray,
     runs: Runs,
     copies: Copies,
     startup: Startup,
@@ -388,8 +438,8 @@ pub struct Desk {
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
     hung: HashMap<ScreenId, Papers>,
-    /// How light that is along each edge, where a taskbar lies, by desktop.
-    strips: HashMap<ScreenId, BTreeMap<u32, Strips>>,
+    /// How light that is, by desktop.
+    brightness: HashMap<ScreenId, BTreeMap<u32, Brightness>>,
     slides: Slides,
     said: Option<Said>,
     /// The apps of the question what to open again, while another notice
@@ -404,6 +454,21 @@ pub struct Desk {
     super_menu: Result<Open, Option<Instant>>,
     /// How often it opened.
     openings: u64,
+    /// What the desktops are called.
+    names: Names,
+    /// What lies over everything.
+    view: Option<View>,
+    /// How many views opened.
+    views: u64,
+    /// How many steps on the choice of Alt+Tab is, while the window server
+    /// says that it is held.
+    held: Option<i32>,
+    previews: Previews,
+    strip: Strip,
+    /// How often Escape left previews.
+    escapes: u64,
+    /// The button that Escape went back to last.
+    escaped: Option<(ScreenId, taskbar::Which)>,
 }
 
 /// What the thread that waits on the settings' files waits for.
@@ -415,6 +480,16 @@ struct Waited {
 
 fn log_all(words: impl IntoIterator<Item = String>) {
     words.into_iter().for_each(|words| log::say(&words));
+}
+
+/// Where the moving part of a busy button is `since` the desk began, or
+/// where it stands while nothing is to move.
+fn busy_at(since: Duration, still: bool) -> f32 {
+    if still {
+        return 0.5;
+    }
+    let into = since.as_millis() % BUSY_ROUND.as_millis();
+    into as f32 / BUSY_ROUND.as_millis() as f32
 }
 
 /// `now` in seconds since 1970.
@@ -475,7 +550,6 @@ impl Desk {
             own: Vec::new(),
             own_wrong: Vec::new(),
             own_listed: false,
-            tray: tray::Tray::default(),
             runs,
             copies: Copies::default(),
             startup,
@@ -501,12 +575,20 @@ impl Desk {
             removals: HashMap::new(),
             painter: Arc::new(Mutex::new(painter)),
             hung: HashMap::new(),
-            strips: HashMap::new(),
+            brightness: HashMap::new(),
             slides: Slides::default(),
             said,
             unanswered: None,
             super_menu: Err(None),
             openings: 0,
+            names: Names::default(),
+            view: None,
+            views: 0,
+            held: None,
+            previews: Previews::default(),
+            strip: Strip::default(),
+            escapes: 0,
+            escaped: None,
         };
         // The system's own apps are there before bundled answers.
         desk.join(&[]);
@@ -546,6 +628,12 @@ impl Desk {
     #[must_use]
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|page| page.id == id)
+    }
+
+    /// What it follows.
+    #[must_use]
+    pub fn follows(&self) -> &Follows {
+        &self.follows
     }
 
     /// The person.
@@ -643,9 +731,11 @@ impl Desk {
     }
 
     /// What the person is to be told, such as why an app did not start.
+    /// What greets them waits while a scene covers the screen.
     #[must_use]
     pub fn said(&self) -> Option<&Said> {
-        self.said.as_ref()
+        let covered = matches!(self.view, Some(View::Spread(_) | View::Overview(_)));
+        self.said.as_ref().filter(|said| !covered || matches!(said, Said::Refused(_)))
     }
 
     /// What came of removing `bundle`, once it is known.
@@ -709,15 +799,47 @@ impl Desk {
         self.settings().taskbar.screens == BarScreens::All || self.main_screen() == Some(screen)
     }
 
+    /// How much of `screen` its taskbar covers, from its edge, at the text
+    /// size `text` as a factor.
+    #[must_use]
+    pub fn covered(&self, screen: ScreenId, text: f64) -> u32 {
+        if self.has_bar(screen) { Measures::of(&self.settings().taskbar, text).thick() } else { 0 }
+    }
+
+    /// What there is of `screen` beside its taskbar, whether that hides or
+    /// not.
+    #[must_use]
+    pub fn beside_bar(&self, screen: ScreenId, text: f64) -> Free {
+        self.free(screen, self.covered(screen, text))
+    }
+
+    /// What the taskbar of `screen` leaves to the windows: all of it where
+    /// it hides.
+    #[must_use]
+    pub fn work_area(&self, screen: ScreenId, text: f64) -> Free {
+        let hides = self.settings().taskbar.hide;
+        self.free(screen, if hides { 0 } else { self.covered(screen, text) })
+    }
+
+    /// What is left of `screen` without `thick` at the taskbar's edge.
+    fn free(&self, screen: ScreenId, thick: u32) -> Free {
+        let size = self.screen(screen).map_or((0, 0), |its| (its.size.width, its.size.height));
+        Free::of(size, self.settings().taskbar.edge, thick)
+    }
+
     /// The picture behind the windows of `screen`, as far as `deep` points
     /// from `edge`.
     #[must_use]
     pub fn behind(&self, screen: ScreenId, edge: Edge, deep: u32) -> Behind {
-        let shown = self.shown_desktop(screen);
-        let strips = self.strips.get(&screen).and_then(|its| {
-            shown.and_then(|desktop| its.get(&desktop)).or_else(|| its.get(&EVERY_DESKTOP))
-        });
-        strips.map_or_else(Behind::default, |strips| strips.under(edge, deep))
+        let brightness = self.brightness(screen);
+        brightness.map_or_else(Behind::default, |its| its.strips.under(edge, deep))
+    }
+
+    /// How light the picture is that shows behind the windows of `screen`.
+    fn brightness(&self, screen: ScreenId) -> Option<&Brightness> {
+        let its = self.brightness.get(&screen)?;
+        let own = self.shown_desktop(screen).and_then(|desktop| its.get(&desktop));
+        own.or_else(|| its.get(&EVERY_DESKTOP))
     }
 
     /// The buttons of the taskbar on `screen`: of its own windows, or of
@@ -749,6 +871,20 @@ impl Desk {
     pub fn filled(&self, until: Instant) -> f32 {
         let left = until.saturating_duration_since(self.now);
         1.0 - left.div_duration_f32(taskbar::STARTING_FOR).min(1.0)
+    }
+
+    /// Where the moving part of a busy button is, up to 1; it stands still
+    /// with reduced motion.
+    #[must_use]
+    pub fn busy_phase(&self) -> f32 {
+        let since = self.now.saturating_duration_since(self.clock.began.0);
+        busy_at(since, system::accessibility().reduce_motion())
+    }
+
+    /// Whether a button moves, as a window says that it is busy.
+    fn moves(&self) -> bool {
+        let busy = |window: &shell::ShellWindow| window.progress.0 == Progress::Busy;
+        self.list.windows.iter().any(busy) && !system::accessibility().reduce_motion()
     }
 
     /// What the Super menu shows at `now`.
@@ -800,6 +936,8 @@ impl Desk {
                 if self.open().is_some_and(|open| self.screen(open.screen).is_none()) {
                     self.super_menu = Err(None);
                 }
+                self.view_screens(cx);
+                self.name_desktops(cx);
                 self.draw_icons(&[], cx);
                 self.hang(cx);
             }
@@ -816,11 +954,20 @@ impl Desk {
                 self.list = list;
                 self.note_open();
                 self.answer_by_windows();
+                self.name_desktops(cx);
+                self.view_windows(cx);
+                self.preview_windows(cx);
             }
-            ShellEvent::Key(key) => self.key(key, cx),
+            ShellEvent::Key(key) => {
+                self.view_key(key, cx);
+                self.key(key, cx);
+            }
+            ShellEvent::Scene(screen, told) => self.view_scene(screen, told),
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
             ShellEvent::Pasted(how) => self.copy_pasted(how),
             ShellEvent::Caret(caret) => self.copies.caret = caret,
+            // The notifications' model and the taskbar have these.
+            ShellEvent::Notifications(_) | ShellEvent::Acting { .. } => {}
             ShellEvent::Launched { token, refused } => {
                 if self.ran(token, refused.as_deref(), cx) {
                     return;
@@ -869,27 +1016,37 @@ impl Desk {
             ShellKeyKind::Own => return self.own_key(key.number, cx),
             _ => return,
         };
-        let numbered = |button: &Button| button.number.map(u32::from) == Some(key.number);
+        let numbered = |button: &Button| button.number.map(i32::from) == Some(key.number);
         if let Some(button) = self.buttons(key.screen).iter().find(|button| numbered(button)) {
-            self.press(button, how, cx);
+            self.press(button, how, key.screen, true, cx);
         }
     }
 
     /// Starts what the person gave the key at `place` of their own to, from
     /// 1. The window server says why an app that is not there does not start.
-    fn own_key(&mut self, place: u32, cx: &mut ModelCx<Desk>) {
+    fn own_key(&mut self, place: i32, cx: &mut ModelCx<Desk>) {
         let at = usize::try_from(place).ok().and_then(|place| place.checked_sub(1));
         let own = at.and_then(|at| self.windows.keys().own().get(at)?.clone());
         if let Some(own) = own {
-            self.start_app(&own.launcher, own.task, How::Person, "", cx);
+            self.start_app(&own.launcher, own.task, None, How::Person, "", cx);
         }
     }
 
-    fn press(&mut self, button: &Button, how: Press, cx: &mut ModelCx<Desk>) {
+    /// Does what the press `how` asks of `button` on `screen`, where
+    /// `keyboard` says that a key pressed it.
+    fn press(
+        &mut self,
+        button: &Button,
+        how: Press,
+        screen: ScreenId,
+        keyboard: bool,
+        cx: &mut ModelCx<Desk>,
+    ) {
         match taskbar::press(button, how) {
-            Deed::Start { app, how } => self.start_app(&app, None, how, "", cx),
+            Deed::Start { app, how } => self.start_app(&app, None, None, how, "", cx),
             Deed::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             Deed::Minimize(window) => cx.ask_shell(ShellRequest::Minimize(window)),
+            Deed::Previews => self.open_previews(screen, button.key.clone().into(), keyboard, cx),
             Deed::Nothing => {}
         }
     }
@@ -898,6 +1055,7 @@ impl Desk {
         &mut self,
         app: &str,
         task: Option<String>,
+        folder: Option<PathBuf>,
         how: How,
         typed: &str,
         cx: &mut ModelCx<Desk>,
@@ -906,7 +1064,7 @@ impl Desk {
         self.launches.insert(self.launched, app.to_owned());
         self.history.starting(app, &self.list.windows, self.now);
         self.usage.opened(app, &self.index.typed(typed), seconds(cx.now()));
-        match self.request(app, task, how) {
+        match self.request(app, task, folder, how) {
             Ok(request) => cx.ask_shell(request),
             Err(why) => {
                 self.launches.remove(&self.launched);
@@ -919,7 +1077,7 @@ impl Desk {
     fn act(&mut self, action: Action, cx: &mut ModelCx<Desk>) {
         let done = match action {
             Action::Start { app, task, how } => {
-                self.start_app(&app, task, how, "", cx);
+                self.start_app(&app, task, None, how, "", cx);
                 Ok(())
             }
             Action::Pin(pins, id) => self.preferences.pin(pins, &id),
@@ -954,7 +1112,21 @@ impl Desk {
                 Ok(())
             }
             Action::Settings(page) => {
-                self.start_app("settings", Some(page), How::Person, "", cx);
+                self.start_app("settings", Some(page), None, How::Person, "", cx);
+                Ok(())
+            }
+            Action::Icons(act) => {
+                if let Some(command) = DesktopCommand::of(act) {
+                    self.desktop_command(command, cx);
+                }
+                Ok(())
+            }
+            Action::Arrange(screen, layout) => {
+                cx.ask_shell(ShellRequest::Arrange(screen, layout));
+                Ok(())
+            }
+            Action::Row(screen, act) => {
+                Desk::change_row(screen, act, cx);
                 Ok(())
             }
             // The panels open what shows these, and copy.
@@ -964,9 +1136,25 @@ impl Desk {
             | Action::Search
             | Action::Run
             | Action::CopyTime
-            | Action::Edit(..) => Ok(()),
+            | Action::Edit(..)
+            | Action::Notes(_)
+            | Action::EveryWindow => Ok(()),
         };
         self.changed(done, cx);
+    }
+
+    /// Asks the window server what `act` asks of the desktops of `screen`.
+    fn change_row(screen: ScreenId, act: RowAct, cx: &mut ModelCx<Desk>) {
+        cx.ask_shell(match act {
+            RowAct::Go(place) | RowAct::Show(place) => ShellRequest::ShowDesktop(screen, place),
+            RowAct::Move(from, to) => ShellRequest::MoveDesktop(screen, from, to),
+            RowAct::Close(place) | RowAct::CloseShown(place) => {
+                ShellRequest::CloseDesktop(screen, place)
+            }
+            RowAct::New => ShellRequest::AddDesktop(screen),
+            // The overview is the panels' to open.
+            RowAct::Name(_) | RowAct::NameShown(_) | RowAct::EveryDesktop => return,
+        });
     }
 
     /// The person asked for a change of the settings, or for something
@@ -988,6 +1176,8 @@ impl Desk {
         };
         log_all(self.preferences.wrote(change.as_ref()));
         self.changed(done, cx);
+        // The files were read again, with what another wrote meanwhile.
+        self.name_desktops(cx);
         // Another program may have changed the wallpaper meanwhile.
         self.hang(cx);
     }
@@ -1008,6 +1198,14 @@ impl Desk {
             if let Err(why) = self.preferences.unpin(pins, &gone) {
                 log::say(&english(&why));
             }
+        }
+        let icons = self.icon_settings().items.iter().map(|item| &item.launcher);
+        let off: Vec<String> =
+            icons.filter(|id| gone.contains(id) || removed(id)).cloned().collect();
+        if !off.is_empty()
+            && let Err(why) = self.preferences.change_icons(IconChange::Remove(off, Vec::new()))
+        {
+            log::say(&english(&why));
         }
         self.changed(Ok(()), cx);
     }
@@ -1061,6 +1259,7 @@ impl Desk {
         if let Some(work) = work {
             cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
         }
+        self.draw_desktop(cx);
     }
 
     /// Has the pictures behind the windows made that the screens do not
@@ -1082,7 +1281,7 @@ impl Desk {
             .collect();
         let there = |id: &ScreenId| self.screens.iter().any(|screen| screen.id == *id);
         self.hung.retain(|id, _| there(id));
-        self.strips.retain(|id, _| there(id));
+        self.brightness.retain(|id, _| there(id));
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
         let mut wallpaper = settings.wallpaper.clone();
@@ -1135,7 +1334,7 @@ impl Desk {
     }
 
     fn hung(&mut self, hung: Vec<Hung>, cx: &mut ModelCx<Desk>) {
-        for Hung { screen, desktop, still, shown, scheme, picture, strips, failed } in hung {
+        for Hung { screen, desktop, still, shown, scheme, picture, brightness, failed } in hung {
             // Another may be on its way already.
             let paper = (desktop, shown);
             let wanted = |(its, papers): &Papers| *its == scheme && papers.contains(&paper);
@@ -1148,11 +1347,11 @@ impl Desk {
                 self.hung.remove(&screen);
                 continue;
             }
-            let its = self.strips.entry(screen).or_default();
+            let its = self.brightness.entry(screen).or_default();
             if desktop == EVERY_DESKTOP {
                 its.clear();
             }
-            its.insert(desktop, strips);
+            its.insert(desktop, brightness);
             match picture {
                 Ok(picture) => cx.ask_shell(ShellRequest::Wallpaper {
                     screen,
@@ -1195,8 +1394,13 @@ impl Desk {
         self.windows = Windows::read(&self.places.windows, Some(&own));
         self.keys = self.windows.key_table();
         if other {
+            self.draw_desktop(cx);
             self.hang(cx);
         }
+        if self.preferences.take_edited() {
+            self.names.retry();
+        }
+        self.name_desktops(cx);
         // The volume is among the files, and the folder of the person's own
         // launchers is watched with them.
         if self.preferences.own_changed() {
@@ -1333,7 +1537,7 @@ impl Model for Desk {
             DeskCommand::Wrote(done) => self.wrote(done, cx),
             DeskCommand::Press { key, how, screen } => {
                 if let Some(button) = self.buttons(screen).iter().find(|b| b.key == key) {
-                    self.press(button, how, cx);
+                    self.press(button, how, screen, false, cx);
                 }
             }
             DeskCommand::Drop { key, from, place, screen } => {
@@ -1343,8 +1547,8 @@ impl Model for Desk {
                     self.changed(done, cx);
                 }
             }
-            DeskCommand::Open { app, task, how, typed } => {
-                self.start_app(&app, task, how, &typed, cx);
+            DeskCommand::Open { app, task, folder, how, typed } => {
+                self.start_app(&app, task, folder, how, &typed, cx);
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             DeskCommand::Do(action) => self.act(action, cx),
@@ -1384,6 +1588,10 @@ impl Model for Desk {
                     self.refused(why);
                 }
             }
+            DeskCommand::Eject(name) => {
+                let socket = self.places.sessiond.clone();
+                cx.spawn_blocking(move || session::eject(&socket, &name), DeskCommand::Done);
+            }
             DeskCommand::Read => self.read(cx),
             DeskCommand::Marked(Ok(())) => {}
             DeskCommand::Marked(Err(why)) => {
@@ -1414,7 +1622,9 @@ impl Model for Desk {
                 self.super_menu = Err(Some(self.now));
             }
             DeskCommand::Closed(_) => {}
-            DeskCommand::Tray(is) => self.tray_is(is),
+            DeskCommand::View(command) => self.view_command(command, cx),
+            DeskCommand::Preview(command) => self.preview_command(command, cx),
+            DeskCommand::Desktop(command) => self.desktop_command(command, cx),
         }
         if self.startup.finds() {
             self.sign_in();
@@ -1424,10 +1634,13 @@ impl Model for Desk {
     }
 
     fn subscriptions(&self) -> Subscriptions<DeskCommand> {
-        let starting = self.shows() && self.history.give_up_at().is_some();
+        let starting = self.shows() && (self.history.give_up_at().is_some() || self.moves());
         let keep = self.usage.save_at(self.now).map(|due| self.clock.time_of(due));
         let slide = self.slides_due();
+        let times = [self.previews.due(), self.strip.due()];
+        let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
         subscriptions![
+            previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),
             self.shows().then(|| every(POLL_EVERY, |_| DeskCommand::Look)),
@@ -1472,9 +1685,12 @@ fn paint(painter: &mut Painter, wanted: Vec<Wanted>) -> Vec<Hung> {
         log_all(drawn.said);
         let picture = shared(&shown, &drawn.pixels).map_err(|why| why.to_string());
         let size = (shown.screen.width, shown.screen.height);
-        let strips = Strips::of(&drawn.pixels, size, shown.screen.scale);
+        let brightness = Brightness {
+            strips: Strips::of(&drawn.pixels, size, shown.screen.scale),
+            light: Light::of(&drawn.pixels, size.0, size.1),
+        };
         let failed = drawn.failed;
-        Hung { screen, desktop, still, shown, scheme, picture, strips, failed }
+        Hung { screen, desktop, still, shown, scheme, picture, brightness, failed }
     };
     wanted.into_iter().map(paint).collect()
 }
@@ -1553,6 +1769,13 @@ mod tests {
         desk.join(&[]);
         assert!(desk.apps.get("t").is_some());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_busy_button_moves_in_rounds_and_stands_still_with_reduced_motion() {
+        let at = |millis, still| busy_at(Duration::from_millis(millis), still);
+        assert_eq!([at(0, false), at(500, false), at(2500, false)], [0.0, 0.25, 0.25]);
+        assert_eq!([at(0, true), at(500, true)], [0.5, 0.5]);
     }
 
     #[test]

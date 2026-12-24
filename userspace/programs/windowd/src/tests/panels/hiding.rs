@@ -5,7 +5,7 @@
 //! taskbar does: what brings it back, and what keeps it there or away.
 
 use display_pattern::pattern;
-use input::abi::{BTN_LEFT, KEY_LEFT};
+use input::abi::{BTN_LEFT, KEY_LEFT, KEY_TAB};
 use window_protocols::shell::edge::{BOTTOM, LEFT, RIGHT, TOP};
 use window_protocols::shell::surface;
 use window_test::panels::{Backdrop, Ink, Keyboard, Layer, Lies, PanelTold};
@@ -14,6 +14,7 @@ use super::{Desk, SURFACE, TASKBAR, corner, is_error, wrong};
 use crate::screens::BACKGROUND;
 use crate::tests::World;
 use crate::tests::direct::fills;
+use crate::tests::panels::driven::Driven;
 use crate::tests::snap::arrow;
 
 /// Lets `ms` thousandths of a second pass.
@@ -150,6 +151,26 @@ fn a_panel_that_hides_stays_while_a_panel_over_the_windows_is_open() {
     desk.does(&mut world, move |client| client.end_panel(menu));
     passes(&mut world, 600);
     assert!(is_away(&mut world));
+}
+
+#[test]
+fn a_panel_that_hides_does_not_come_for_a_switch_between_the_windows() {
+    let mut driven = Driven::with(&["One", "Two"]);
+    hides(&mut driven.world, &driven.desk);
+    driven.alt(true);
+    driven.world.tap(KEY_TAB);
+    driven.pass(160);
+    let serial = driven.pressed().remove(0).serial;
+    driven.answers();
+    driven.shows_panel(serial);
+    assert!(driven.panel_has_keys());
+    driven.pass(600);
+    assert!(is_away(&mut driven.world));
+    // Nor as the switch ends and its panel is there yet.
+    driven.alt(false);
+    driven.answers();
+    driven.pass(600);
+    assert!(is_away(&mut driven.world));
 }
 
 #[test]

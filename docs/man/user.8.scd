@@ -367,12 +367,15 @@ change goes in the audit log, and the person is told of it.
 A person signs in within their hours only, and only where their rules
 let them; a refusal says when they may sign in next (*ACC-109*). Ten and
 two minutes before their hours end, a notification says so. Then their
-programs are paused, not closed: nothing is lost, and they go on when a
+programs are told, as before the machine sleeps, and two seconds later
+are paused, not closed: nothing is lost, and they go on when a
 manager gives more time with *--more* or *user answer*, or when their next
 window starts. Their jobs (*crontab*(1)) run within their hours only.
 
 *user ask time* asks one's managers for more minutes, and prints *Sent.*
-on every account, managed or not. *bundle install* (*bundle*(1)) asks them
+on every account, managed or not. An ask for more minutes than the one
+that waits takes its place under a number of its own; one for fewer
+changes nothing. *bundle install* (*bundle*(1)) asks them
 for an app, when the rule is *ask* and no manager allowed it before; an
 update that asks for more than the version before asks again. *user asks*
 lists the asks of the accounts one manages, after one's password as above,
@@ -380,6 +383,13 @@ or for root every one; anyone else, the person who asked too, is refused.
 *user answer* says yes or no to one, with the manager's password; a yes to
 an app lets its person install it, and a yes to an AI client marks the
 ask. An ask waits seven days, and is kept 30.
+
+Each ask also reaches the managers as a notification from "Family" with
+*Allow* and *Not now*. *Allow* is *user answer* with *yes*: the secure screen
+asks for the manager's password, for that ask alone. *Not now* leaves the
+ask waiting. The notification goes once the ask is answered, wherever that
+was, or lapses, and the answer reaches the person who asked as a
+notification to them alone.
 
 An administrator does not disable, remove or rename the account they
 are signed in with: another administrator does. Nothing disables or

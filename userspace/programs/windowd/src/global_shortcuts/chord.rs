@@ -17,8 +17,8 @@
 use desktop_keys::shortcut::{self, Key, Named, Shortcut};
 use input::abi::{
     KEY_BACKSPACE, KEY_CAPSLOCK, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1,
-    KEY_F11, KEY_F12, KEY_F13, KEY_GRAVE, KEY_HOME, KEY_INSERT, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_PAGEDOWN, KEY_PAGEUP, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
+    KEY_F11, KEY_F12, KEY_F13, KEY_HOME, KEY_INSERT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
+    KEY_LEFTSHIFT, KEY_PAGEDOWN, KEY_PAGEUP, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
     KEY_RIGHTSHIFT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use keymap::{Keymap, Sym};
@@ -218,7 +218,7 @@ impl Chord {
             shift: self.shift == Some(true),
             logo: self.logo,
         };
-        let is_desktops = desktop_keys::is_desktops(held, self.code == KEY_GRAVE);
+        let is_desktops = desktop_keys::is_desktops(held);
         keyed || reader || (is_desktops && !table.freed(self))
     }
 
@@ -433,6 +433,7 @@ mod tests {
             // The desktop's own Super keys, and Alt and the key above Tab.
             "Super+D",
             "Super+Tab",
+            "Super+Space",
             "Super+B",
             "Super+Shift+S",
             "Alt+`",
@@ -469,7 +470,7 @@ mod tests {
         assert_eq!(kept("Ctrl+Alt+N"), Some(Reason::Kept));
         assert_eq!((kept("Super+L"), kept("Super+D")), (None, None));
         // One that no row is built with is the desktop's still.
-        assert_eq!(kept("Super+Tab"), Some(Reason::Kept));
+        assert_eq!(kept("Super+Q"), Some(Reason::Kept));
     }
 
     #[test]

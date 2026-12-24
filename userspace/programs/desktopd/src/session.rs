@@ -27,6 +27,9 @@ pub const SOCKET: &str = "/system/live/sessiond/socket";
 /// How long sessiond has to take a request and answer it.
 const WAIT: Duration = Duration::from_secs(2);
 
+/// How long sessiond has to eject, which writes what is left to the disk.
+const EJECT_WAIT: Duration = Duration::from_secs(60);
+
 /// The most bytes of an answer, which is a sentence.
 const ANSWER_MOST: u64 = 1024;
 
@@ -114,6 +117,28 @@ fn refused(ask: Ask, why: &str) -> Text {
     t!("session-refused", what = ask.name(), why = Text::data(&why))
 }
 
+/// Says `line` to sessiond at `socket` and gives the line it answers,
+/// waiting two seconds at the most.
+///
+/// # Errors
+///
+/// Why there is no answer, in words for the person that name `what`.
+pub fn line(socket: &Path, line: &str, what: Text) -> Result<String, Text> {
+    let said = UnixStream::connect(socket).and_then(|stream| {
+        let mut asked = Deadline::new(&stream, WAIT)?;
+        asked.write_all(format!("{line}\n").as_bytes())?;
+        let mut answer = String::new();
+        BufReader::new(asked.take(ANSWER_MOST)).read_line(&mut answer)?;
+        Ok(answer)
+    });
+    match said {
+        Ok(answer) if answer.is_empty() => Err(t!("session-closed", what = what)),
+        Ok(answer) => Ok(answer),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(t!("session-silent", what = what)),
+        Err(_) => Err(t!("session-gone", what = what)),
+    }
+}
+
 /// Asks sessiond at `socket`, which is [`SOCKET`] but in tests, and waits
 /// for its answer, two seconds at the most.
 ///
@@ -121,23 +146,49 @@ fn refused(ask: Ask, why: &str) -> Text {
 ///
 /// Why it was not done, in words for the person.
 pub fn ask(socket: &Path, ask: Ask) -> Result<(), Text> {
+    match Answer::decode(&line(socket, ask.word(), ask.name())?) {
+        Answer::Done(_) => Ok(()),
+        Answer::Refused(why) => Err(refused(ask, &why)),
+    }
+}
+
+/// Whether `why` says that programs still use the volume `name`.
+fn in_use(why: &str, name: &str) -> bool {
+    [" still uses ", " still use "].iter().any(|uses| why.ends_with(&format!("{uses}{name}.")))
+        || why == format!("{name} is still in use.")
+}
+
+/// Asks sessiond at `socket` to make the volume `name` safe to pull out. It
+/// waits for the disk, so it is not for the thread that draws.
+///
+/// A notification of authd's tells the person that the volume can be pulled
+/// out, or which programs still use it, so neither is anything to say here.
+///
+/// # Errors
+///
+/// Why it was not done otherwise, in words for the person.
+pub fn eject(socket: &Path, name: &str) -> Result<(), Text> {
+    let refused = |why: &str| {
+        let why: String = why.chars().filter(|c| !c.is_control()).take(WHY_MOST).collect();
+        Text::data(&why)
+    };
+    if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
+        return Err(t!("eject-gone"));
+    }
     let said = UnixStream::connect(socket).and_then(|stream| {
-        let mut asked = Deadline::new(&stream, WAIT)?;
-        asked.write_all(format!("{}\n", ask.word()).as_bytes())?;
+        let mut asked = Deadline::new(&stream, EJECT_WAIT)?;
+        asked.write_all(format!("eject {name}\n").as_bytes())?;
         let mut line = String::new();
         BufReader::new(asked.take(ANSWER_MOST)).read_line(&mut line)?;
         Ok(line)
     });
     match said {
-        Ok(line) if line.is_empty() => Err(t!("session-closed", what = ask.name())),
-        Ok(line) => match Answer::decode(&line) {
+        Ok(line) if !line.is_empty() => match Answer::decode(&line) {
             Answer::Done(_) => Ok(()),
-            Answer::Refused(why) => Err(refused(ask, &why)),
+            Answer::Refused(why) if in_use(&why, name) => Ok(()),
+            Answer::Refused(why) => Err(refused(&why)),
         },
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-            Err(t!("session-silent", what = ask.name()))
-        }
-        Err(_) => Err(t!("session-gone", what = ask.name())),
+        _ => Err(t!("eject-gone")),
     }
 }
 
@@ -226,5 +277,19 @@ mod tests {
     fn the_power_button_and_the_search_ask_the_same() {
         assert_eq!(Ask::from(PowerButton::ShutDown), Ask::ShutDown);
         assert_eq!(Action::ALL.into_iter().filter_map(Ask::of).collect::<Vec<_>>(), Ask::ALL);
+    }
+
+    #[test]
+    fn only_that_a_volume_is_in_use_is_left_to_its_notification() {
+        for why in [
+            "Terminal still uses HOLIDAY.",
+            "Cat and Terminal still use HOLIDAY.",
+            "A, B and 3 more still use HOLIDAY.",
+            "HOLIDAY is still in use.",
+        ] {
+            assert!(in_use(why, "HOLIDAY"), "{why}");
+        }
+        assert!(!in_use("there is no such volume to pull out", "HOLIDAY"));
+        assert!(!in_use("Terminal still uses CAMERA.", "HOLIDAY"));
     }
 }

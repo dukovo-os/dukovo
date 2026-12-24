@@ -164,6 +164,42 @@ impl Measures {
     }
 }
 
+/// What the taskbar leaves of a screen, in the points of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Free {
+    /// Its left side.
+    pub left: i32,
+    /// Its top.
+    pub top: i32,
+    /// Its right side.
+    pub right: i32,
+    /// Its bottom.
+    pub bottom: i32,
+}
+
+impl Free {
+    /// What a taskbar at `at`, `thick` deep, leaves of a screen of `size`.
+    #[must_use]
+    pub fn of(size: (u32, u32), at: Edge, thick: u32) -> Free {
+        let length = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
+        let (thick, right, bottom) = (length(thick), length(size.0), length(size.1));
+        let whole = Free { left: 0, top: 0, right, bottom };
+        match at {
+            Edge::Left => Free { left: thick, ..whole },
+            Edge::Top => Free { top: thick, ..whole },
+            Edge::Right => Free { right: right - thick, ..whole },
+            Edge::Bottom => Free { bottom: bottom - thick, ..whole },
+        }
+    }
+
+    /// How wide and how high it is.
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        let length = |from: i32, to: i32| u32::try_from(to - from).unwrap_or(0);
+        (length(self.left, self.right), length(self.top, self.bottom))
+    }
+}
+
 /// The size that a bar of the size `size` has once its inner edge is dragged
 /// `by` points away from the screen's edge.
 #[must_use]
@@ -253,6 +289,16 @@ mod tests {
         assert_eq!(thick(Edge::Top, 28, 2.0, false), 36);
         assert_eq!(thick(Edge::Right, 28, 1.0, true), 56);
         assert_eq!(thick(Edge::Right, 40, 1.5, true), 80);
+    }
+
+    #[test]
+    fn what_is_free_of_a_screen_is_what_the_bar_does_not_take() {
+        let size = |size, at| Free::of(size, at, 40).size();
+        assert_eq!(size((1280, 800), Edge::Left), (1240, 800));
+        assert_eq!(size((1280, 800), Edge::Top), (1280, 760));
+        assert_eq!(size((0, 0), Edge::Bottom), (0, 0));
+        let right = Free { left: 0, top: 0, right: 1240, bottom: 800 };
+        assert_eq!(Free::of((1280, 800), Edge::Right, 40), right);
     }
 
     #[test]

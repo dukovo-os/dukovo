@@ -14,13 +14,13 @@ use dukui::prelude::*;
 use dukui::shell::{Panel, PanelPlace, Pasted, ScreenId, ShellCaret, edge};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, Weight, icon, image};
-use settings_file::desktop::Edge;
 
 use super::{EDGE, app_icon, beside, lay, over, points};
 use crate::copies::{Entry, Shown};
 use crate::desk::{CopiesCommand, Desk, DeskCommand};
 use crate::icons::Side;
 use crate::look::{Face, Ground, Stroke, ground, link, plate, strokes, words};
+use crate::taskbar::measure::Free;
 
 /// How wide the panel is where the screen has the room.
 const WIDE: f64 = 380.0;
@@ -199,57 +199,33 @@ pub(super) fn open<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut
     cx.open_window(Window::new(show).panel(panel).unique(()));
 }
 
-/// What a screen leaves free, in its points, from its corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Free {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-impl Free {
-    /// What the taskbar at `at`, `thick` deep, leaves of a screen of `size`.
-    fn of(size: (u32, u32), at: Edge, thick: u32) -> Free {
-        let length = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
-        let (thick, right, bottom) = (length(thick), length(size.0), length(size.1));
-        let whole = Free { left: 0, top: 0, right, bottom };
-        match at {
-            Edge::Left => Free { left: thick, ..whole },
-            Edge::Top => Free { top: thick, ..whole },
-            Edge::Right => Free { right: right - thick, ..whole },
-            Edge::Bottom => Free { bottom: bottom - thick, ..whole },
-        }
-    }
-
-    /// The place of a panel that is `width` wide and wants to be `tall`: by
-    /// the text cursor `caret`, under its line if there is room, or in the
-    /// middle. Its margins count from what is free. Returns how high it can
-    /// be there too.
-    fn place(self, caret: Option<ShellCaret>, width: u32, tall: i32) -> (PanelPlace, i32) {
-        let size = (width, 0);
-        let inside = |caret: &ShellCaret| {
-            let (x, y) = caret.at;
-            (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
-        };
-        let Some(caret) = caret.filter(inside) else {
-            let place = PanelPlace { size, edges: 0, margin: [0; 4], reserve: 0 };
-            return (place, self.bottom - self.top);
-        };
-        let gap = FROM_LINE as i32;
-        let height = i32::try_from(caret.size.1).unwrap_or(0);
-        let under = caret.at.1.saturating_add(height).saturating_add(gap).min(self.bottom);
-        let above = caret.at.1 - gap;
-        let most = (self.right - self.left - i32::try_from(width).unwrap_or(i32::MAX)).max(0);
-        let left = (caret.at.0 - self.left).clamp(0, most);
-        let (below, over) = (self.bottom - under, (above - self.top).max(0));
-        let (edges, margin, room) = if below >= tall || below >= over {
-            (edge::LEFT | edge::TOP, [under - self.top, 0, 0, left], below)
-        } else {
-            (edge::LEFT | edge::BOTTOM, [0, 0, self.bottom - above, left], over)
-        };
-        (PanelPlace { size, edges, margin, reserve: 0 }, room)
-    }
+/// The place of a panel that is `width` wide and wants to be `tall`: by
+/// the text cursor `caret`, under its line if there is room, or in the
+/// middle. Its margins count from what is free. Returns how high it can
+/// be there too.
+fn by_caret(free: Free, caret: Option<ShellCaret>, width: u32, tall: i32) -> (PanelPlace, i32) {
+    let size = (width, 0);
+    let inside = |caret: &ShellCaret| {
+        let (x, y) = caret.at;
+        (free.left..=free.right).contains(&x) && (free.top..=free.bottom).contains(&y)
+    };
+    let Some(caret) = caret.filter(inside) else {
+        let place = PanelPlace { size, edges: 0, margin: [0; 4], reserve: 0 };
+        return (place, free.bottom - free.top);
+    };
+    let gap = FROM_LINE as i32;
+    let height = i32::try_from(caret.size.1).unwrap_or(0);
+    let under = caret.at.1.saturating_add(height).saturating_add(gap).min(free.bottom);
+    let above = caret.at.1 - gap;
+    let most = (free.right - free.left - i32::try_from(width).unwrap_or(i32::MAX)).max(0);
+    let left = (caret.at.0 - free.left).clamp(0, most);
+    let (below, over) = (free.bottom - under, (above - free.top).max(0));
+    let (edges, margin, room) = if below >= tall || below >= over {
+        (edge::LEFT | edge::TOP, [under - free.top, 0, 0, left], below)
+    } else {
+        (edge::LEFT | edge::BOTTOM, [0, 0, free.bottom - above, left], over)
+    };
+    (PanelPlace { size, edges, margin, reserve: 0 }, room)
 }
 
 /// Whether `text` is read letter by letter: a command, or one word such as
@@ -300,15 +276,10 @@ impl Show {
     /// Where it lies, and how high the copies can show there.
     fn place(&self) -> (PanelPlace, f64) {
         let desk = self.desk.get();
-        let size = desk
-            .screen(self.screen)
-            .map_or((u32::MAX, u32::MAX), |screen| (screen.size.width, screen.size.height));
-        let bar = &desk.settings().taskbar;
-        let thick = if bar.hide { 0 } else { lay::covered(&desk, self.screen) };
-        let free = Free::of(size, bar.edge, thick);
-        let width = points(WIDE).min(size.0).max(1);
+        let free = lay::work_area(&desk, self.screen);
+        let width = points(WIDE).min(free.size().0).max(1);
         let tall = i32::try_from(points(AROUND + self.high)).unwrap_or(i32::MAX);
-        let (place, room) = free.place(self.caret, width, tall);
+        let (place, room) = by_caret(free, self.caret, width, tall);
         let room = f64::from(room) / system::accessibility().text_size() - AROUND;
         (place, room.clamp(LIST_LEAST, LIST_MOST).min(self.high))
     }

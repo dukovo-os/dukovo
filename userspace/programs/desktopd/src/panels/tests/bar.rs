@@ -145,7 +145,7 @@ fn what_opens_beside_a_hidden_taskbar_leaves_it_room() {
     stage.app.press("Escape");
     stage.key(ShellKeyKind::Run, 0);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     assert_eq!(stage.app.panel().0.margin, [0, 0, 42, 2]);
 }
 
@@ -161,7 +161,7 @@ fn the_run_box_stands_by_the_super_button_at_every_edge() {
         let mut stage = stage(&format!(r#""edge": "{word}""#));
         stage.key(ShellKeyKind::Run, 0);
         stage.app.settle();
-        stage.app.window(1);
+        stage.app.window(2);
         let place = stage.app.panel().0;
         assert_eq!((place.edges, place.margin), (all & !without, margin), "{word}");
     }
@@ -245,7 +245,7 @@ fn every_row_of_the_time_is_read_on_a_clear_taskbar_that_hides() {
         let (scheme, text_size, direction) = look;
         stage.app.snapshot_in(name, Variants::one(scheme, text_size, direction));
         let time = if bar.contains("seconds") { "12:00:00" } else { "12:00" };
-        let clock = stage.app.find_containing(Role::Image, time).place().unwrap();
+        let clock = stage.app.find_containing(Role::PopupButton, time).place().unwrap();
         let name = match text_size {
             100 => name.to_owned(),
             _ => format!("{name}-dark-200-rtl"),
@@ -332,7 +332,7 @@ fn an_unlocked_taskbar_is_dragged_to_another_edge_by_an_empty_part() {
     stage.app.drag_by((700.0, 20.0), Vector::new(-690.0, -400.0));
     assert_eq!(stage.settings()["taskbar"]["edge"], json!("left"));
     assert_eq!(place(&mut stage).size, (62, 0));
-    assert_eq!(stage.open(), 1, "its outline is gone");
+    assert_eq!(stage.open(), 2, "its outline is gone");
 }
 
 #[test]
@@ -365,13 +365,12 @@ fn a_second_change_of_size_starts_the_rest_anew() {
 
 #[test]
 fn an_empty_parts_menu_unlocks_the_taskbar_and_hides_it() {
-    // A mark has no menu of its own.
-    let empty = "Connected by cable, 192.168.1.20";
+    let empty = (700.0, 20.0);
     let mut stage = stage("");
-    stage.app.right_click(Role::Image, empty);
+    stage.app.right_click_at(empty);
     stage.app.expect(Role::MenuItem, "Taskbar settings");
     stage.app.click(Role::CheckMenuItem, "Lock the taskbar");
-    stage.app.right_click(Role::Image, empty);
+    stage.app.right_click_at(empty);
     stage.app.click(Role::CheckMenuItem, "Hide it until I need it");
     let bar = &stage.settings()["taskbar"];
     assert_eq!((&bar["locked"], &bar["hide"]), (&json!(false), &json!(true)));
@@ -379,17 +378,20 @@ fn an_empty_parts_menu_unlocks_the_taskbar_and_hides_it() {
 }
 
 #[test]
-fn the_clocks_menu_shows_the_seconds_and_copies_the_time() {
+fn the_clocks_menu_shows_the_seconds_hides_the_date_and_copies_both() {
     let clock = "12:00, Saturday, December 12, 2026";
     let mut stage = stage("");
-    stage.app.right_click(Role::Image, clock);
+    stage.app.right_click(Role::PopupButton, clock);
     stage.app.click(Role::MenuItem, "Copy the date and time");
     assert_eq!(stage.app.clipboard(), Some(ClipboardData::text(clock)));
-    stage.app.right_click(Role::Image, clock);
+    stage.app.right_click(Role::PopupButton, clock);
     stage.app.click(Role::CheckMenuItem, "Show seconds");
     assert_eq!(stage.settings()["taskbar"]["seconds"], json!(true));
     stage.app.advance(Duration::from_secs(3));
-    stage.app.expect(Role::Image, "12:00:03, Saturday, December 12, 2026");
+    stage.app.expect(Role::PopupButton, "12:00:03, Saturday, December 12, 2026");
+    stage.app.right_click(Role::PopupButton, "12:00:03, Saturday, December 12, 2026");
+    stage.app.click(Role::CheckMenuItem, "Show the date");
+    assert_eq!(stage.settings()["taskbar"]["date"], json!(false));
 }
 
 #[test]
@@ -425,16 +427,18 @@ fn a_taskbar_on_the_main_screen_alone_has_every_window_and_the_others_keys() {
     let elsewhere = ShellWindow { screen: Some(ScreenId(2)), ..window(9, "music") };
     stage.windows(vec![elsewhere]);
     stage.app.expect(Role::Button, "Music, 1 window");
-    stage.app.window(1);
+    // After the first screen's taskbar and desktop.
+    stage.app.window(2);
     let second = stage.app.panel().0;
     assert_eq!((second.size, second.reserve), ((1, 1), 0));
-    let key = |kind| ShellEvent::Key(ShellKey { kind, number: 0, screen: ScreenId(2) });
+    let (phase, screen) = (ShellKeyPhase::Pressed, ScreenId(2));
+    let key = |kind| ShellEvent::Key(ShellKey { kind, phase, number: 0, screen });
     stage.app.window(0);
     stage.app.tell_shell(key(ShellKeyKind::Area));
-    assert!(stage.app.find(Role::Image, "Connected by cable, 192.168.1.20").has_focus());
+    assert!(stage.app.find(Role::Button, "Connected by cable, 192.168.1.20").has_focus());
     // The Super menu opens where the person is, in the corner.
     stage.app.tell_shell(key(ShellKeyKind::Menu));
-    assert_eq!(stage.open(), 3);
-    stage.app.window(2);
+    assert_eq!(stage.open(), 5);
+    stage.app.window(4);
     assert_eq!(stage.app.panel().0.margin, [0, 0, 2, 2]);
 }

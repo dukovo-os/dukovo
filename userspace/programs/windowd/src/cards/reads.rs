@@ -135,9 +135,18 @@ impl Sheet {
     }
 }
 
+/// `keys`, as `Super+A`, as they are said.
+fn spoken(keys: &str) -> String {
+    match keys.strip_suffix("++") {
+        Some(held) => format!("{} Plus", held.replace('+', " ")),
+        None => keys.replace('+', " "),
+    }
+}
+
 impl Reads {
-    /// What is said of the card as it appears: all it asks.
-    pub fn said(&self) -> String {
+    /// What is said of the card as it appears: all it asks, and the `keys`
+    /// that take the keyboard to it, if there are any.
+    pub fn said(&self, keys: Option<&str>) -> String {
         if self.pieces.is_empty() {
             return format!("{}: withdrawn", self.about);
         }
@@ -150,7 +159,9 @@ impl Reads {
                 said.push_str(end);
             }
         }
-        said.push_str(" Press Super A to answer.");
+        if let Some(keys) = keys {
+            said.push_str(&format!(" Press {} to answer.", spoken(keys)));
+        }
         said
     }
 }

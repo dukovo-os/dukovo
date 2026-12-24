@@ -434,6 +434,7 @@ impl LineKind<String> {
             max_length: None,
             submit,
             cancel: None,
+            selected: false,
             focus: None,
             error: None,
             numbers: Some(numbers),

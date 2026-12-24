@@ -392,7 +392,7 @@ static void notices(void) {
 	// Whose it is comes after its sender's name: root's, as this test is.
 	CHECK(strstr(output,
 			"\"name\":\"notify-send\",\"user\":0,\"urgency\":\"critical\",\"title\":\"Disk full\""));
-	CHECK(strstr(output, "\"seconds\":0}") && !strstr(output, "Backup"));
+	CHECK(strstr(output, "\"seconds\":0,") && !strstr(output, "Backup"));
 	STATUS(1, NOTIFY_SEND);
 	STATUS(1, NOTIFY_SEND, "-u", "loud", "x");
 	char answer[4096];

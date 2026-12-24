@@ -86,7 +86,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
@@ -104,12 +104,14 @@ use window_frame::{Bar, Edge};
 
 use crate::access;
 use crate::activation::Forward;
+use crate::answers::Answers;
 use crate::appearance::{self, Appearance};
 use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::consent::{self, Consents};
 use crate::constraints::{self, Held};
+use crate::drives::Drives;
 use crate::frame_clock;
 use crate::given_keys::GivenKeys;
 use crate::global_shortcuts::{self, Shortcuts};
@@ -118,20 +120,25 @@ use crate::manager::Asked;
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
 use crate::reader::{self, Reader};
+use crate::screen_picture;
 use crate::session_protocol::Sessions;
-use crate::settings::TitleBars;
+use crate::settings::{Choice, TitleBars};
+use crate::shake::Shaken;
 use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
+use crate::stuck::Stuck;
+use crate::taskbar_protocol;
 use crate::tearing;
 #[cfg(feature = "test-input")]
 use crate::test_input::{self, TestInput};
 use crate::text_input::TextInput;
 use crate::titlebar::{self, TitleBar, Tone};
 use crate::typed::Typed;
+use crate::windows::desks::Desk;
 use crate::windows::resize::answered;
 use crate::windows::zones::Fills;
-use crate::windows::{Desk, Known, Windows, elevated};
+use crate::windows::{Known, Windows, elevated};
 
 /// The version of xdg-shell that has the toplevel's suspended state.
 const SUSPENDED_SINCE: u32 = 6;
@@ -235,6 +242,18 @@ pub struct Shell {
     /// each with whether it may, until the choices are kept in the
     /// person's settings.
     pub chosen: Vec<(String, bool)>,
+    /// What else the person chose in a window's menu, until it is kept in
+    /// their settings.
+    pub chose: Vec<Choice>,
+    /// What the last shake of a window minimized.
+    pub shook: Option<Shaken>,
+    /// The counts that programs put on their taskbar buttons.
+    pub badges: taskbar_protocol::Badges,
+    /// Kept for as long as programs may say what their buttons show.
+    _taskbar: GlobalId,
+    /// The picture desktopd or a window's menu asked for, until the desktop
+    /// next settles: one at a time, as the person asks.
+    pub picture_asked: Option<screen_picture::Asked>,
     /// The programs' objects for the times of input events.
     pub stamps: Stamps,
     /// The files the programs' pixels are in.
@@ -265,12 +284,19 @@ pub struct Shell {
     pub consents: Consents,
     /// What desktopd, which draws the desktop's panels, has windowd do.
     pub desktopd: Desktopd,
+    /// What the person's hands are in the middle of that drives its views.
+    pub drives: Drives,
     /// The cards the person is asked with (ADR 1048).
     pub cards: Cards,
     /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
     /// Which shells the Enter the person pressed went to.
     pub typed: Typed,
+    /// Which programs answer windowd.
+    pub answers: Answers,
+    /// The programs the person ended because they did not answer, until the
+    /// session has them ended.
+    pub ends: Vec<Stuck>,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -326,6 +352,8 @@ impl Shell {
             #[cfg(feature = "test-input")]
             test_input: TestInput::new(display),
             reader: Reader::new(display),
+            badges: taskbar_protocol::Badges::default(),
+            _taskbar: taskbar_protocol::offer(display),
             stamps: Stamps::offer(display),
             files: Files::default(),
             held: None,
@@ -336,6 +364,7 @@ impl Shell {
             sessions: Sessions::new(display),
             consents: Consents::new(display),
             desktopd: Desktopd::new(display),
+            drives: Drives::default(),
             cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             typed: Typed::new(display),
@@ -351,6 +380,11 @@ impl Shell {
             pointer: CursorImageStatus::default_named(),
             title_bars: TitleBars::default(),
             chosen: Vec::new(),
+            chose: Vec::new(),
+            shook: None,
+            answers: Answers::default(),
+            ends: Vec::new(),
+            picture_asked: None,
             changed: Changed::default(),
             lights: None,
         }
@@ -577,8 +611,12 @@ impl Shell {
             None => self.end_popups(window),
         }
         if let Some(window) = window {
+            taskbar_protocol::seen(window);
             self.windows.unminimize(window);
             self.windows.used(window);
+            if let Some(toplevel) = window.toplevel() {
+                self.answers.ask(toplevel);
+            }
         }
         // Each window is told here whether it is the one the person
         // works in, and only when that changed.
@@ -634,11 +672,55 @@ impl Shell {
             pointer.unset_grab(self, next, now_ms());
         }
         if let Some(keyboard) = self.seat.get_keyboard()
-            && (keyboard.has_grab(serial) || before.is_some_and(|before| keyboard.has_grab(before)))
+            && self.holds_keyboard(&grab)
         {
             keyboard.unset_grab(self);
             let to = self.after_popups_of(root);
             keyboard.set_focus(self, to, next);
+        }
+    }
+
+    /// Whether the keyboard goes by `grab`, a grab of popups.
+    fn holds_keyboard(&self, grab: &PopupGrab<Shell>) -> bool {
+        self.seat.get_keyboard().is_some_and(|keyboard| {
+            keyboard.has_grab(grab.serial())
+                || grab.previous_serial().is_some_and(|before| keyboard.has_grab(before))
+        })
+    }
+
+    /// The keyboard goes from the popups that their program destroyed to the
+    /// one that is under them, or once there is none, to whom it is for after
+    /// them.
+    fn settle_popups(&mut self) {
+        self.popups.cleanup();
+        let Some((root, grab)) = self.grabbed.take() else { return };
+        let had_keys = self.holds_keyboard(&grab);
+        if grab.has_ended() {
+            self.popups_ended(root, had_keys);
+            return;
+        }
+        let top = grab.current_grab().filter(|_| had_keys);
+        self.grabbed = Some((root, grab));
+        if let Some(keyboard) = self.seat.get_keyboard()
+            && top.is_some()
+            && keyboard.current_focus() != top
+        {
+            keyboard.set_focus(self, top, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// The popups of `windows` are done: the windows go where nothing
+    /// reaches them.
+    pub fn close_popups(&mut self, windows: &[Window]) {
+        let roots = windows.iter().filter_map(|window| window.wl_surface().map(Cow::into_owned));
+        for root in roots {
+            self.end_popups_of(&root);
+            let popups: Vec<PopupKind> =
+                PopupManager::popups_for_surface(&root).map(|(popup, _)| popup).collect();
+            for popup in &popups {
+                // A window that is gone has none any more.
+                let _ = PopupManager::dismiss_popup(&root, popup);
+            }
         }
     }
 
@@ -713,14 +795,25 @@ impl Shell {
 
     /// Changes the desktops of the screen the pointer is on as
     /// `change` says, with the window the person works in for `along`
-    /// (ADR 0726). The window last used on the desktop that shows then
-    /// has the keyboard. If that desktop has no window, the window that
-    /// had the keyboard keeps it if it still shows, on another screen.
+    /// (ADR 0726).
     pub fn desk(&mut self, change: Desk, along: bool) {
-        let at = self.pointer_at();
+        let Some(screen) = self.windows.screen_name_at(self.pointer_at()) else { return };
         let along = self.active.clone().filter(|_| along);
-        if self.windows.desk(at, change, along.as_ref()) {
-            let last = self.windows.last_used_at(at);
+        self.change_desks(&screen, change, along.as_ref());
+    }
+
+    /// Changes the desktops of the screen named `screen` as `change` says,
+    /// with the window `along` ([`Windows::desk`]). Where another shows
+    /// then, the window last used there has the keyboard. If there is none,
+    /// the window that had the keyboard keeps it if it still shows, on
+    /// another screen.
+    pub fn change_desks(&mut self, screen: &str, change: Desk, along: Option<&Window>) {
+        let count = self.windows.desks().row(screen).count();
+        let Some((moved, turned)) = self.windows.desk(screen, change, along) else { return };
+        self.desktopd.wallpapers.desks_moved(screen, count, moved);
+        self.changed.windows = true;
+        if turned {
+            let last = self.windows.last_used_on(screen);
             let still = self.active.clone().filter(|window| self.windows.showing(window));
             self.focus(last.or(still).as_ref());
         }
@@ -771,6 +864,14 @@ impl Shell {
         let before = self.before(&window);
         let known = before.as_ref().map(|(place, back)| Known { place, back: *back });
         let parent = self.parent_of(&toplevel);
+        if let Some(Known { place, .. }) = known {
+            if place.above {
+                TitleBar::of(&window).keep_above(&self.display, true);
+            }
+            if place.everywhere {
+                Windows::begins_everywhere(&window);
+            }
+        }
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
@@ -823,10 +924,7 @@ impl Shell {
     pub fn refresh(&mut self) {
         self.windows.refresh();
         self.refresh_panels();
-        self.popups.cleanup();
-        if let Some((root, _)) = self.grabbed.take_if(|(_, grab)| grab.has_ended()) {
-            self.popups_ended(root);
-        }
+        self.settle_popups();
         if self.active.as_ref().is_some_and(|active| self.windows.framed(active).is_none()) {
             self.active = None;
         }
@@ -850,20 +948,29 @@ impl Shell {
     }
 
     /// The windows that show on `screen`, each once: on the first of
-    /// the screens it is on.
+    /// the screens it is on, or for one that only a view of the desktop's
+    /// shows, on its own.
     fn windows_on<'a>(&'a self, screen: &'a Output) -> impl Iterator<Item = &'a Window> {
         let space = &self.windows.space;
         let first = move |window: &&Window| {
             space.outputs_for_element(window).first().is_some_and(|its| its == screen)
         };
-        space.elements().filter(first)
+        let viewed = self.windows.opened().iter().filter(move |framed| {
+            framed.screen() == screen.name()
+                && space.element_location(&framed.window).is_none()
+                && self.windows.in_a_view(framed)
+        });
+        space.elements().filter(first).chain(viewed.map(|framed| &framed.window))
     }
 
     /// Whether a program with a window on `screen` waits to hear that a
-    /// frame was shown, or when.
+    /// frame was shown, or when. windowd itself does while windows move: a
+    /// frame that moves none by a whole pixel is followed by the next at the
+    /// next beat, and not at once.
     pub fn owes_frame(&self, screen: &Output) -> bool {
         let panels = self.desktopd.surfaces.owe_frame(screen);
         panels
+            || self.windows.views.go_on()
             || self.windows_on(screen).any(|window| {
                 let mut owed = false;
                 window.with_surfaces(|_, states| {
@@ -1055,6 +1162,10 @@ impl XdgShellHandler for Shell {
         &mut self.xdg
     }
 
+    fn client_pong(&mut self, client: ShellClient) {
+        self.answers.answered(&client);
+    }
+
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         if self.suspended {
             surface.with_pending_state(|state| {
@@ -1067,6 +1178,7 @@ impl XdgShellHandler for Shell {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let is = |window: &Window| window.toplevel().is_some_and(|its| *its == surface);
         self.waiting.retain(|window| !is(window));
+        taskbar_protocol::window_gone(self, &surface);
         let Some(window) = self.window(&surface) else { return };
         // The window it was a dialog of has the keyboard again, if it
         // had it.
@@ -1237,6 +1349,10 @@ impl XdgShellHandler for Shell {
         // What it was drawn over shows, whether or not its program takes
         // its buffer away first.
         self.changed.windows = true;
+        // At once, and not as the desktop settles: a program that asks for a
+        // round trip next takes what it hears before the answer for all that
+        // is said of its keyboard.
+        self.settle_popups();
     }
 
     fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
@@ -1250,6 +1366,13 @@ impl XdgShellHandler for Shell {
         // has them that is not a popup under this one. A popup that may
         // not have them is told it is done.
         let before = grab.previous_serial().unwrap_or(serial);
+        // One that the same press opened over another, as the menu beside a
+        // line that the pointer rests on, goes by that one's grab, which has
+        // both. Another in its place would take the keyboard from them, as a
+        // pointer's grab does when it ends.
+        let goes_on = self.grabbed.as_ref().is_some_and(|(of, under)| {
+            *of == root && under.serial() == serial && !under.has_ended()
+        });
         if let Some(keyboard) = seat.get_keyboard() {
             let under = keyboard.has_grab(serial) || keyboard.has_grab(before);
             if keyboard.is_grabbed() && !under {
@@ -1257,7 +1380,9 @@ impl XdgShellHandler for Shell {
                 return;
             }
             keyboard.set_focus(self, grab.current_grab(), serial);
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            if !(goes_on && keyboard.has_grab(serial)) {
+                keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            }
         }
         if let Some(pointer) = seat.get_pointer() {
             let under = pointer.has_grab(serial) || pointer.has_grab(before);
@@ -1265,7 +1390,9 @@ impl XdgShellHandler for Shell {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
-            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            if !(goes_on && pointer.has_grab(serial)) {
+                pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            }
         }
         self.grabbed = Some((root, grab));
     }

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0212. Notifications on the console, and the privacy promise
 
-- Status: Accepted; an account reads only its own and the system's since [1210](1210-an-account-reads-its-own-notifications-and-the-systems-and-a-sandboxed-app-none.md)
+- Status: Accepted; an account reads only its own and the system's since [1210](1210-an-account-reads-its-own-notifications-and-the-systems-and-a-sandboxed-app-none.md), and they are kept on the disk since [1205](1205-notifyd-keeps-notifications-for-each-account-and-only-the-desktop-answers-them.md)
 - Date: 2026-10-30
 
 ## Context

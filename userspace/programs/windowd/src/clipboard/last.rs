@@ -11,7 +11,8 @@
 //! as password managers do ([`SECRET_HINT`]).
 //!
 //! What desktopd itself holds for the person is no news to it, and is not
-//! told.
+//! told. A picture of the screen, which windowd copies itself, is told as
+//! any program's copy is, of no app.
 
 use std::os::fd::OwnedFd;
 
@@ -58,7 +59,7 @@ fn read_as(kinds: &[String], what: u32) -> Option<&String> {
 pub enum Last {
     /// There is none.
     Cleared,
-    /// Its program holds it.
+    /// Its program holds it, or windowd does.
     Held {
         /// The copy's number.
         number: u32,
@@ -89,7 +90,7 @@ impl Clipboard {
             return Some(self.ended.map_or(Last::Cleared, Last::Ended));
         };
         let number = copied.number?;
-        copied.source.client()?;
+        copied.source.by()?;
         if copied.hidden() {
             return Some(Last::Hidden);
         }
@@ -119,7 +120,7 @@ impl Clipboard {
     /// or ended with it. A copy that desktopd was not to have, or its own,
     /// leaves nothing to put back.
     pub(super) fn ends(&mut self, copied: &Copied) {
-        let ended = copied.source.client().is_none();
+        let ended = copied.source.by().is_none();
         self.ended = copied.number.filter(|_| ended && !copied.hidden());
     }
 }

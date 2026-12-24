@@ -9,7 +9,7 @@
 # service.toml(5) explains each setting. `service check bundled` checks
 # this file, and `service edit bundled` checks it as you save.
 
-service_version = 1
+service_version = 2
 description = "Bundles"
 program = "/system/commands/bundled"
 # Lower starts first: after authd, whose accounts say where each home is,
@@ -17,6 +17,13 @@ program = "/system/commands/bundled"
 order = 9
 # Started again whenever it ends: always, on-failure or never.
 restart = "always"
+
+# notifyd starts once it answers. The first start after an update may move
+# apps' folders first.
+[ready]
+when = "socket"
+path = "/system/live/bundled/socket"
+timeout = 300
 
 [limits]
 # Unpacking runs in a process of its own, in this domain.

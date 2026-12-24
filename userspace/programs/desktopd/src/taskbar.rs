@@ -20,7 +20,7 @@ pub mod titles;
 use std::time::{Duration, Instant};
 
 use window_protocols::client::ShellWindow as Window;
-use window_protocols::shell::{How, ScreenId, state};
+use window_protocols::shell::{How, Progress, ScreenId, state};
 
 use crate::apps::{App, Apps};
 
@@ -51,7 +51,7 @@ pub enum Who {
     Program(String),
 }
 
-/// What tells one button from another.
+/// What tells the button of one app from that of another.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
     /// Whose it is.
@@ -61,7 +61,7 @@ pub struct Key {
 }
 
 impl Key {
-    fn of(window: &Window) -> Key {
+    pub(crate) fn of(window: &Window) -> Key {
         let who = match &window.launcher {
             Some(id) => Who::Launcher(id.clone()),
             None => Who::Program(window.program.clone()),
@@ -76,6 +76,22 @@ impl Key {
             Who::Launcher(id) => Some(id),
             Who::Program(_) => None,
         }
+    }
+}
+
+/// A button on the bar: an app's, or that of one of its windows where each
+/// window has its own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Which {
+    /// The app.
+    pub key: Key,
+    /// The window that the button is alone for, if it is.
+    pub window: Option<u64>,
+}
+
+impl std::convert::From<Key> for Which {
+    fn from(key: Key) -> Which {
+        Which { key, window: None }
     }
 }
 
@@ -163,6 +179,12 @@ pub struct Button {
     pub number: Option<u8>,
     /// Whether it can be started as the administrator.
     pub can_elevate: bool,
+    /// How far something of its windows is, of
+    /// [`WHOLE`](window_protocols::shell::WHOLE); none while no window says
+    /// so.
+    pub progress: Option<(Progress, u32)>,
+    /// How much waits in its app, or 0.
+    pub badge: u32,
 }
 
 impl Button {
@@ -258,10 +280,27 @@ pub fn buttons(inputs: &Inputs<'_>, shown: &[(ScreenId, u32)]) -> Vec<Button> {
                 windows: windows.iter().map(|w| w.id).collect(),
                 number: u8::try_from(at + 1).ok().filter(|_| at < NUMBERED),
                 can_elevate: inputs.administrator && app.is_some_and(App::elevates),
+                progress: progress_of(&windows),
+                badge: windows.iter().map(|w| w.badge).max().unwrap_or(0),
                 key,
             }
         })
         .collect()
+}
+
+/// The progress of a button with the windows `windows`: the worst kind among
+/// them, and the average share of those that have a share. Failed is worse
+/// than paused, which is worse than normal; busy has no share.
+fn progress_of(windows: &[&Window]) -> Option<(Progress, u32)> {
+    let worst = [Progress::Failed, Progress::Paused, Progress::Normal, Progress::Busy];
+    let kind = worst.into_iter().find(|&kind| windows.iter().any(|w| w.progress.0 == kind))?;
+    let shares = windows
+        .iter()
+        .filter(|w| !matches!(w.progress.0, Progress::None | Progress::Busy))
+        .map(|w| w.progress.1);
+    let (sum, count) =
+        shares.fold((0_u64, 0_u64), |(sum, count), share| (sum + u64::from(share), count + 1));
+    Some((kind, sum.checked_div(count).unwrap_or(0) as u32))
 }
 
 /// How a button was pressed.
@@ -289,12 +328,14 @@ pub enum Deed {
     Show(u64),
     /// Minimize this window.
     Minimize(u64),
+    /// Open the previews of the button's windows.
+    Previews,
     /// Nothing can be done.
     Nothing,
 }
 
 /// What the press `how` on `button` does. With several windows a press
-/// shows the next one, in the order they opened.
+/// opens their previews.
 #[must_use]
 pub fn press(button: &Button, how: Press) -> Deed {
     let start = |how| match button.key.launcher() {
@@ -313,11 +354,8 @@ pub fn press(button: &Button, how: Press) -> Deed {
             ([], _) if button.starting.is_some() => Deed::Nothing,
             ([], _) => start(own),
             (&[one], Some(active)) if one == active => Deed::Minimize(one),
-            (&[first, ..], None) => Deed::Show(first),
-            (windows, Some(active)) => {
-                let after = windows.iter().copied().filter(|&id| id > active).min();
-                after.or_else(|| windows.iter().copied().min()).map_or(Deed::Nothing, Deed::Show)
-            }
+            (&[one], _) => Deed::Show(one),
+            _ => Deed::Previews,
         },
     }
 }

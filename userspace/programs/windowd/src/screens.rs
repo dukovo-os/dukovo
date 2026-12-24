@@ -68,6 +68,7 @@ use crate::magnify::{self, View};
 use crate::near::Near;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
+use crate::screen_picture::taking::On;
 use crate::settings::screens::{Places, ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use screen_colors::filter::{Filter, Part};
@@ -205,6 +206,8 @@ struct Screen<L: Link> {
     /// screen is drawn at more.
     tracker: OutputDamageTracker,
     tracked: Option<f64>,
+    /// How its last frame had pixels filled in that show at another size.
+    smoothed: Option<TextureFilter>,
     pace: Pace,
     pointer: Option<PointerPlane<L>>,
     /// What it shows straight from a program's memory.
@@ -664,14 +667,18 @@ where
             windows: &shell.windows,
             panels: &shell.desktopd.surfaces,
             wallpapers: &shell.desktopd.wallpapers,
-            over: None,
+            over: &[],
+            over_on: None,
+            offered: &[],
             help: None,
             preview: None,
             banners: &banners,
             level: None,
-            acting: None,
+            acting: &[],
             mark: None,
             locator: None,
+            plates: None,
+            picturing: None,
         };
         self.first_frames(renderer, &scene)?;
         // The change above stopped showing them.
@@ -805,6 +812,7 @@ where
             pictures,
             pace: Pace::default(),
             pointer,
+            smoothed: None,
             direct: Direct::default(),
             at_once: false,
             waiting: Waiting::default(),
@@ -938,6 +946,17 @@ where
         self.shown.iter().map(beat).collect()
     }
 
+    /// The screens as a picture is taken of them, in their order.
+    pub fn as_pictured(&self) -> Vec<On> {
+        let on = |screen: &Screen<L>| {
+            let (width, height) = (screen.on.mode.width as i32, screen.on.mode.height as i32);
+            let sideways = screen.named.turn.sideways();
+            let size = if sideways { (height, width) } else { (width, height) };
+            On { area: screen.area(), zoom: screen.named.zoom, size }
+        };
+        self.shown.iter().map(on).collect()
+    }
+
     /// When the next frame is to be drawn, on the monotonic clock, if
     /// one is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
@@ -945,6 +964,14 @@ where
             return None;
         }
         self.shown.iter().filter_map(|screen| screen.pace.due(now_ns)).min()
+    }
+
+    /// The output of each screen that [`Screens::draw`] draws a frame for at
+    /// `now_ns`.
+    pub fn drawn_at(&self, now_ns: u64) -> Vec<Output> {
+        let due = |screen: &&Screen<L>| screen.pace.due(now_ns).is_some_and(|due| due <= now_ns);
+        let shown = if self.front { &self.shown[..] } else { &[] };
+        shown.iter().filter(due).map(|screen| screen.output.clone()).collect()
     }
 
     /// Draws a frame for each screen that is due one at `now_ns`.
@@ -1317,6 +1344,11 @@ where
                 Onto::new(area, zoom.number())
             }
         };
+        let filter_of_all = scene.smoothing(&self.named.name, seen.smoothing(zoom));
+        if self.smoothed.replace(filter_of_all).is_some_and(|before| before != filter_of_all) {
+            // What did not change shows otherwise all the same.
+            self.pictures.forget();
+        }
         let age = self.pictures.age();
         let mut pieces = scene.pieces(renderer, area, onto)?;
         let lens = match seen {
@@ -1333,7 +1365,7 @@ where
                 SolidColorRenderElement::new(id, outer, commit, clear, PieceKind::Unspecified);
             pieces.insert(0, Piece::Solid(lens));
         }
-        renderer.upscale_filter(seen.smoothing(zoom))?;
+        renderer.upscale_filter(filter_of_all)?;
         let (picture, pixels) = self.pictures.target();
         let ground = ground_of(scene.windows.theme().ground);
         let mut changed = {
@@ -1560,7 +1592,12 @@ fn few(rects: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, Physical>> {
 /// frame that it stands for, byte by byte, so that the byte order is
 /// the frame's. A side of `to` that is more than the frame's repeats the
 /// frame's pixels, so that the result always has `to`'s size.
-fn scale_down(bytes: &[Cell<u8>], row_bytes: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+pub fn scale_down(
+    bytes: &[Cell<u8>],
+    row_bytes: usize,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Vec<u8> {
     let to = (to.0.max(1) as usize, to.1.max(1) as usize);
     let from = (from.0 as usize, from.1 as usize);
     let mut scaled = Vec::with_capacity(to.0 * to.1 * 4);

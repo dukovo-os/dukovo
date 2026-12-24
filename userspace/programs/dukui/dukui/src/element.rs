@@ -981,6 +981,23 @@ pub trait IntoElement<C>: Sized {
         crate::drag::drag(self.into_element(), method)
     }
 
+    /// Starts the element's drag only once the press has moved more to a
+    /// side than up or down, so that a drag up or down reaches the element
+    /// itself.
+    #[track_caller]
+    fn drag_sideways(self) -> Element<C> {
+        let across = Some(crate::layout::Axis::Across);
+        crate::drag::dragging(self.into_element(), |dragging| dragging.only = across)
+    }
+
+    /// As [`IntoElement::drag_sideways`], for a drag that has moved more up
+    /// or down than to a side.
+    #[track_caller]
+    fn drag_up_or_down(self) -> Element<C> {
+        let down = Some(crate::layout::Axis::Down);
+        crate::drag::dragging(self.into_element(), |dragging| dragging.only = down)
+    }
+
     /// Takes drops of `kinds`: a drop that lands on the element sends
     /// `make` with the data, served once, after the drop.
     #[track_caller]
@@ -991,6 +1008,13 @@ pub trait IntoElement<C>: Sized {
         F: Fn(crate::drag::DropData) -> G + 'static,
     {
         crate::drag::drop_target(self.into_element(), kinds, make)
+    }
+
+    /// Outlines nothing while a drop would go to the element: for a ground
+    /// that fills its window, where the outline would say nothing.
+    #[track_caller]
+    fn drop_unmarked(self) -> Element<C> {
+        crate::drag::dragging(self.into_element(), |dragging| dragging.unmarked = true)
     }
 
     /// The operations a drop on the element supports; all three when not

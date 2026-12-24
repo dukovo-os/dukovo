@@ -39,7 +39,7 @@ const WORTH_KNOWING: [(&str, Says); 6] = [
     ("super_menu", || t!("key-super-menu")),
     ("switch", || t!("key-switch")),
     ("clipboard", || t!("key-clipboard")),
-    ("notices", || t!("key-notices")),
+    ("center", || t!("key-center")),
     ("snap_left", || t!("key-half")),
     ("lock", || t!("key-lock")),
 ];
@@ -314,7 +314,7 @@ mod tests {
     fn the_keys_worth_knowing_are_as_the_person_has_them_and_one_that_is_off_is_left_out() {
         let folder = Folder::with("", "");
         let files = folder.files();
-        fs::write(&files.windows.1, r#"{"keys": {"changed": {"lock": "Super+Q", "notices": ""}}}"#)
+        fs::write(&files.windows.1, r#"{"keys": {"changed": {"lock": "Super+Q", "center": ""}}}"#)
             .unwrap();
         let known = known(&Store::new(files, false));
         let keys: Vec<&str> = known.iter().map(|(_, keys)| keys.as_str()).collect();

@@ -47,6 +47,7 @@ use std::time::Duration;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, WindowId};
 
+use super::input::Lent;
 use super::windows::AppAsk;
 use super::{Common, WindowHost};
 use crate::access::{Action, Politeness};
@@ -83,6 +84,9 @@ pub(super) struct Keys {
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
+    /// Whether the last press was a key's, and not a pointer's or a
+    /// finger's.
+    pub(super) used: bool,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
     /// Alt was pressed and nothing else since, so letting go opens the
@@ -191,6 +195,7 @@ impl WindowHost {
             self.drag_modifiers(app, key.modifiers);
         }
         self.keys.last = key.time;
+        self.keys.used |= key.pressed;
         let code = KeyCode::from_evdev(key.code);
         if key.pressed {
             self.keys.down.press(code);
@@ -506,6 +511,9 @@ impl WindowHost {
     pub(super) fn keyboard_left<P: Platform>(&mut self, app: &mut Common<P>) {
         self.keys.pending = None;
         self.keys.alt_alone = false;
+        if matches!(self.pointer.lent, Lent::Used(_)) {
+            self.pointer.lent = Lent::No;
+        }
         let mut paths: Vec<Vec<usize>> =
             self.keys.access.iter().map(|(_, path)| path.clone()).collect();
         paths.extend(self.surfaces.roots().into_iter().map(|root| vec![root]));
@@ -983,7 +991,6 @@ fn edit_key(kind: EditKind) -> &'static str {
     }
 }
 
-/// Whether `key` only modifies others.
 /// Whether `key` moves the keyboard's place within a widget: an arrow,
 /// Home, End or a page key.
 fn moves_the_place(key: &Key) -> bool {

@@ -526,6 +526,8 @@ pub struct Mount {
     pub read_only: bool,
     /// The filesystem's label, if it has one.
     pub label: Option<String>,
+    /// Whether its disk is gone and never saw changes it holds.
+    pub unwritten: bool,
 }
 
 /// The mounts.
@@ -546,6 +548,7 @@ pub fn parse_mounts(text: &[u8]) -> Vec<Mount> {
             kind: String::from_utf8_lossy(kind).into_owned(),
             read_only: *access == b"ro",
             label: label.map(|label| String::from_utf8_lossy(&unescape(label)).into_owned()),
+            unwritten: rest.contains(&&b"unwritten"[..]),
         });
     }
     mounts

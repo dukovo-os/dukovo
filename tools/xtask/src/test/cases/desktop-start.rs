@@ -69,6 +69,13 @@ pub(super) fn prepare_untouched(vm: &mut Vm, case: &Case) -> Result<(), String> 
     vm.expect_screen(&["untouched 0"])
 }
 
+/// A whole first boot that does [`prepare_untouched`] and no more. Without
+/// the shutdown at its end the second boot may not find what it wrote.
+pub(super) fn boot_untouched(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    prepare_untouched(vm, case)?;
+    powers_off(vm)
+}
+
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;

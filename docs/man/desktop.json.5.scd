@@ -5,7 +5,8 @@ desktop.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-desktop.json - how the desktop's taskbar, Super menu and wallpaper are set
+desktop.json - how the desktop's taskbar, Super menu, icons, wallpaper and
+desktops are set
 
 # SYNOPSIS
 
@@ -47,22 +48,58 @@ Each is one JSON object, which has no comments:
     "show_pinned": true,
     "show_recent": true,
     "show_all": true,
+    "show_person": true,
+    "places": {},
     "power_button": "shut-down"
+  },
+  "icons": {
+    "show": true,
+    "items": [{"launcher": "settings"}, {"launcher": "terminal"}],
+    "size": 48,
+    "grid": true,
+    "arrange": false,
+    "sort": "none",
+    "one_press": false,
+    "screens": "main"
   },
   "wallpaper": {
     "picture": "twilight",
     "fit": "fill",
     "span": false,
     "match_theme": true,
+    "slide_minutes": 0,
+    "slide_folder": null,
     "screens": {
       "virtio0/1": {"picture": "/users/ada/Pictures/hills.png", "fit": "fit"}
     }
+  },
+  "desktops": {
+    "DP-1": [{"name": "Work"}, {}, {"name": "Music"}]
+  },
+  "center": {
+    "tiles": ["do-not-disturb", "night-light", "dark-theme",
+              "accessibility", "power-mode", "network"]
+  },
+  "clock": {
+    "week_numbers": false
+  },
+  "clipboard": {
+    "history": false,
+    "hours": 8
+  },
+  "session": {
+    "open_again": true,
+    "startup": [],
+    "startup_off": []
+  },
+  "menus": {
+    "hidden": {}
   }
 }
 ```
 
 The example has each key with the value it has as built, but for
-*main_screen* and *wallpaper.screens*, which have none.
+*main_screen*, *wallpaper.screens* and *desktops*, which have none.
 
 A launcher is named by its ID: the ID of the bundle and the launcher's own,
 as _org.dukovo.mosaic/main_, or a word alone for a program of the system, as
@@ -121,8 +158,9 @@ monitor's maker and model, or by its name.
 
 *taskbar.date*, *taskbar.seconds*
 	Whether its clock has the date, *true* as built, and the seconds,
-	*false* as built. A bar lower than 36 points at the top or the bottom
-	has no room for the date.
+	*false* as built, which have the taskbar drawn once each second. A bar
+	lower than 36 points at the top or the bottom has no room for the date.
+	The clock's menu changes both.
 
 *taskbar.battery_percent*
 	Whether what the battery holds is written beside its mark. *false* as
@@ -133,7 +171,9 @@ monitor's maker and model, or by its name.
 	of the words *"network"*, *"volume"* and *"battery"*. They stand behind
 	an arrow at the inner end of the area, and a press on it shows them. A
 	word that is none of these is passed over, and stays in the file, 32
-	words at the most. The clock cannot be hidden. *[]* as built.
+	words at the most. The clock cannot be hidden. *Choose which icons
+	show...* in their menus opens the choice in *settings*(1). *[]* as
+	built.
 
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on
@@ -171,18 +211,56 @@ The menu that the Super button and the Super key open.
 	What the power button in it does: *"shut-down"*, *"restart"*,
 	*"sleep"*, *"sign-out"* or *"lock"*. *"shut-down"* as built.
 
-# CLIPBOARD
+# ICONS
 
-What is kept of what was copied (*desktop*(1)). The last copy stays when
-its program ends, whatever is here.
+The icons that stand on the desktop, under the windows (*desktop*(1),
+*THE DESKTOP*).
 
-*clipboard.history*
-	Whether the copies before the last one are kept too, for *Super+V*
-	to show. *false* as built. *false* empties the history at once.
+*icons.show*
+	Whether they show. *true* as built. With *false* the empty desktop
+	keeps its menu.
 
-*clipboard.hours*
-	How many hours a copy stays in the history, from 1 to 72. *8* as
-	built. A pinned copy stays until the person signs out.
+*icons.items*
+	The icons, in their order, 512 at the most. Each is an object:
+
+	*launcher*: the ID of what it opens.
+
+	*name*: what it is called in place of the launcher's own name, of 1
+	to 128 bytes without control characters. It is left out for the
+	launcher's own.
+
+	*at*: _[column, row]_, the cell it stands in, counted from the top
+	corner where reading starts, down and then across. Each is from 0 to
+	4096, and may lie between cells while *icons.grid* is *false*. An
+	icon without it takes the first free cell. On a screen too small for
+	its cell it takes a free one there, and keeps its own in the file.
+
+	A launcher's ID alone, as *"terminal"*, is an item too. A launcher
+	listed twice counts once. An ID that no launcher has shows nothing
+	and stays in the file. The items of an app that is removed are taken
+	out as its pins are. *settings* and then *terminal* as built.
+
+*icons.size*
+	How large a picture is, in points, from 32 to 96. The cells and the
+	names grow with it, and with the text size. *48* as built.
+
+*icons.grid*
+	Whether a dropped icon goes to the nearest free cell. *true* as built.
+
+*icons.arrange*
+	Whether the icons are kept in the order of the list with no gaps,
+	whatever their *at*. *false* as built.
+
+*icons.sort*
+	The order that was chosen last: *"none"*, *"name"* or *"kind"*. An
+	order is made once, when it is chosen. *"none"* as built.
+
+*icons.one_press*
+	Whether one press opens an icon, in place of two. *false* as built.
+
+*icons.screens*
+	The screens that show the icons: *"main"*, the main screen alone, or
+	*"all"*. *"main"* as built.
 
 # WALLPAPER
 
@@ -239,9 +317,51 @@ its program ends, whatever is here.
 *wallpaper.screens*
 	An object from a screen to what it has of its own: a *picture*, a
 	*fit* or both, 64 screens at the most, and *desktops*: an object from
-	a desktop's number, from 1, to that desktop's own picture, of which the
-	first 16 by number are shown. It has none as built. While
+	a desktop's number, from 1 to 16, to that desktop's own picture. It has none as built. While
 	*wallpaper.span* is *true* it is not looked at.
+
+# DESKTOPS
+
+*desktops*
+	An object from the name of a screen, as _DP-1_, to the list of its
+	desktops in the order of their row, 16 at the most and 64 screens at the
+	most. Each is an object, whose *name* is what the desktop is called, at
+	most 64 bytes without control characters; a desktop without one is
+	called by its number. At a sign-in the screen has at least as many
+	desktops as its list has. It has none as built. The person's list of a
+	screen takes the place of the system's. *desktopd*(8) writes it as
+	desktops are named, moved and closed, and leaves out the unnamed ones at
+	the end of a row.
+# QUICK SETTINGS
+
+*center.tiles*
+	The tiles of the quick settings that show, in their order:
+	*"do-not-disturb"*, *"night-light"*, *"dark-theme"*,
+	*"accessibility"*, *"power-mode"* and *"network"*. As built all six.
+	A name that is none of these is passed over. A tile that the
+	computer cannot have does not show and stays in the list. The
+	center's gear and a tile's menu change the list.
+
+# MONTH
+
+*clock.week_numbers*
+	Whether the month says the number of each week: *true* or *false*.
+	*false* as built. Where the week begins on Monday the numbers are
+	those of ISO 8601, and else the week with the first of January is
+	week 1. The month's menu changes it.
+
+# CLIPBOARD
+
+What is kept of what was copied (*desktop*(1)). The last copy stays when
+its program ends, whatever is here.
+
+*clipboard.history*
+	Whether the copies before the last one are kept too, for *Super+V*
+	to show. *false* as built. *false* empties the history at once.
+
+*clipboard.hours*
+	How many hours a copy stays in the history, from 1 to 72. *8* as
+	built. A pinned copy stays until the person signs out.
 
 # SIGN-IN
 
@@ -273,11 +393,16 @@ its program ends, whatever is here.
 	*"app"*, the menu of an app in the Super menu and on its button of
 	the taskbar: *"open"*, *"run-as-administrator"*, *"tasks"* (all of
 	the app's own), *"pin-menu"*, *"pin-taskbar"*,
-	*"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
+	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.
 
-	*"taskbar"*, the menu of an empty part of it: *"desktop"*, *"locked"*,
-	*"hide"*, *"icons"* (*Choose which icons show...*) and *"settings"*.
+	*"taskbar"*, the menu of an empty part of it: *"every-window"*,
+	*"desktop"*, *"arrange"*, *"locked"*, *"hide"*, *"icons"* (*Choose
+	which icons show...*) and *"settings"*.
+
+	*"desktop"*, the menu of the empty desktop: *"view"*, *"sort"*,
+	*"new"*, *"terminal"*, *"wallpaper"* and *"display"*.
+
 
 # KEYS THE SYSTEM FIXES
 
@@ -291,9 +416,18 @@ its program ends, whatever is here.
 # CHANGING THE SETTINGS
 
 *desktopd*(8) follows both files while it runs, and writes to the person's
-what the person does in the menus and by dragging: the pins, what the Super
-menu shows and the order of its places, the lines taken out of the menus,
-and the taskbar's edge, size, lock, hiding and clock.
+what the person does in the menus, by dragging and by typing: the pins,
+what the Super menu shows and the order of its places, the lines taken out of
+the menus, the taskbar's edge, size, lock, hiding and clock, the icons, the
+names and the order of the desktops, the tiles of the quick settings and the
+numbers of the weeks. Each change writes one key. In the lists of the icons
+and of a screen's desktops, an entry with a mistake and a key within an entry
+that it does not know stay as they are.
+
+Names of desktops that another writes into the file are taken by the
+desktops in the same places of the row. When the names cannot be written,
+*desktopd*(8) says so in the system log and tries again once they or the
+files change.
 
 A program that changes a key writes the whole file in the folder
 _.desktop.json.new_ beside the old one, which the new one then replaces,

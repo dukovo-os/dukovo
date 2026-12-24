@@ -3810,7 +3810,7 @@ mod held_tests;
 mod looking;
 #[cfg(test)]
 mod marks_tests;
-mod notifications;
+pub(crate) mod notifications;
 #[cfg(test)]
 mod reach_tests;
 mod recording;

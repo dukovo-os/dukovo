@@ -948,13 +948,16 @@ fn a_reader_is_told_of_every_part_and_of_what_the_person_made_of_it() {
         ]),
     );
     rig.pass(SECOND);
-    let said = |rig: &Rig| rig.cards.reads().unwrap().said();
+    let said = |rig: &Rig| rig.cards.reads().unwrap().said(Some("Super+A"));
     assert_eq!(
         said(&rig),
         "AI client: Terminal (Remote). Use an app? Warning: You can't undo this. \
          Notes says: “Hello” End of quote. To: Bo. https://a.org/x. Notes. Mail. None of these. \
          Press Super A to answer."
     );
+    let end = |keys| rig.cards.reads().unwrap().said(keys);
+    assert!(end(Some("Super++")).ends_with(" None of these. Press Super Plus to answer."));
+    assert!(end(None).ends_with(" Mail. None of these."));
     let of = |rig: &Rig, what: fn(&What) -> bool| -> Vec<(String, What, Option<&str>)> {
         let pieces = rig.cards.reads().unwrap().pieces.into_iter();
         let pieces = pieces.filter(|piece| what(&piece.what));

@@ -1264,7 +1264,7 @@ fn the_page_of_the_shortcuts_as_the_drawing_has_it() {
     assert!(!stage.app.holds_keys());
     stage.app.expect(Role::Label, "Super+E is taken: Show the desktop, and the windows again.");
     stage.app.snapshot("shortcuts-taken");
-    stage.app.resize(1040, 2200);
+    stage.app.resize(1040, 2600);
     stage.app.snapshot("shortcuts-all");
     stage.app.check_accessibility();
 }
@@ -1278,7 +1278,7 @@ fn a_shortcut_is_added_in_a_pane_with_what_it_opens_and_its_keys() {
     stage.app.settle();
     stage.app.expect_none(Role::Button, "Free space");
     stage.app.snapshot("shortcuts-add");
-    stage.app.resize(1040, 2400);
+    stage.app.resize(1040, 2800);
     stage.app.check_accessibility();
     assert!(!stage.app.find(Role::Button, "Add").is_enabled());
     stage.app.click(Role::Button, "Settings: Keyboard");
@@ -1366,7 +1366,7 @@ fn keys_that_are_taken_go_over_in_one_change_once_the_person_says_so() {
 #[test]
 fn what_was_added_is_removed_and_stays_when_the_page_is_put_back() {
     let mut stage = shortcuts(SHORTCUTS);
-    stage.app.resize(1040, 2100);
+    stage.app.resize(1040, 2600);
     stage.app.click(Role::Link, "Remove: Terminal");
     stage.app.settle();
     let left = json!([{"keys": "Super+F9", "launcher": "own/backup-photos"}]);

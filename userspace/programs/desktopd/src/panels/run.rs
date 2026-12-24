@@ -271,7 +271,13 @@ impl Run {
         }
         let elevated = how == As::Administrator;
         let how = if elevated { How::Administrator } else { How::Person };
-        let open = DeskCommand::Open { app: app.to_owned(), task: None, how, typed: String::new() };
+        let open = DeskCommand::Open {
+            app: app.to_owned(),
+            task: None,
+            folder: None,
+            how,
+            typed: String::new(),
+        };
         cx.send(&self.desk, open);
         cx.close_window();
     }

@@ -515,6 +515,10 @@ defines these:
 |  *notifications*
 :  Show notifications
 :  always, unless you turn it off
+|  *notifications.critical*
+:  Show urgent notifications that come through do not disturb
+   (notify-send(1)'s *critical*, unless you turn that off)
+:  at install
 |  *display*
 :  Show windows
 :  at install

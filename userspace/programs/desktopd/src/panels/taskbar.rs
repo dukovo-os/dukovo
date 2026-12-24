@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The taskbar of a screen: the Super button, the apps ([`apps`]), the
-//! notification area on the main screen and the clock ([`area`]), and the
-//! strip that clears the desktop. The one on the screen that the person is
+//! button of the desktops ([`desktops`]), the notification area on the main
+//! screen and the clock ([`area`]), and the strip that clears the desktop. The one on the screen that the person is
 //! on answers the keys of the taskbar and of the Super menu, and the one on
 //! the main screen shows what the person is to be told.
 //!
@@ -13,11 +13,13 @@
 
 mod apps;
 mod area;
+mod desktops;
 mod grip;
 mod outline;
-mod tray;
 
 use std::collections::HashSet;
+use std::net::IpAddr;
+use std::sync::{MutexGuard, PoisonError};
 
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
@@ -25,19 +27,26 @@ use dukui::shell::{
     self, Backdrop, Layer, Panel, PanelKeyboard, PanelManner, ScreenId, ShellEvent, ShellKey,
     ShellKeyKind, ShellRequest,
 };
-use dukui::{Attributes, Commands, WindowId};
+use dukui::{Attributes, CommandState, Commands, WindowId};
 use settings_file::desktop::{self, Edge};
 
+use self::area::NAMED_FOR;
 use self::grip::{Grip, Pull, grip};
+use super::previews::{self, Buttons};
 use super::super_menu::{self, At};
-use super::{Dragged, acts, copies, edit, lay, lines, notice, own_picture};
-use crate::desk::{Desk, DeskCommand, Said};
-use crate::look::{Asked, Face, Ground, Place, Under, asked, ground, plate};
+use super::{
+    Dragged, acts, banners, center, copies, edit, lay, lines, lists, notice, own_picture, views,
+};
+use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
+use crate::look::{Asked, Face, Ground, Under, asked, ground, plate};
 use crate::menus::{self, Action, Line};
+use crate::notes::Notes;
 use crate::pictures::Own;
 use crate::preferences::Bar;
+use crate::quick::{List, Quick, QuickCommand};
 use crate::taskbar::ink::Cover;
 use crate::taskbar::measure::{Measures, nearest, resized};
+use crate::taskbar::titles::Laid;
 use crate::taskbar::{From, Key, Press, Who};
 use crate::wallpaper::behind::Behind;
 
@@ -67,8 +76,10 @@ pub(super) enum TaskbarCommand {
     ListedWindow(u64, Text),
     /// The button of the apps that have no room was pressed.
     More,
-    /// The arrow of the notification area was.
-    Hidden,
+    /// A button was dragged away from the edge of the screen, at this place.
+    Lift(usize),
+    /// Something of the previews or of the strip.
+    Preview(PreviewCommand),
     /// An app's button was dropped on the place of another, or past them.
     Drop(Option<Dragged>, usize),
     /// The bar itself is dragged.
@@ -79,12 +90,40 @@ pub(super) enum TaskbarCommand {
     Act(Line),
     /// The strip at the end was pressed.
     Desktop,
+    /// The desktops button was pressed.
+    Overview,
+    /// The wheel on it: to the desktop so many places on.
+    Step(i32),
     /// The window server told something.
     Told(ShellEvent),
+    /// The clock, the bell or a sign that opens the center was pressed.
+    Center,
     /// The minute changed, or the second where the clock shows it.
     Tick(DateTime),
     /// The desktop's state changed.
     Look,
+    /// The sign of the volumes was pressed.
+    Volumes,
+    /// A sign or its menu changes a quick setting.
+    Quick(QuickCommand),
+    /// The sound on the output of this name, which is called the second.
+    Output(String, String),
+    /// Open the center at this list.
+    OpenAt(List),
+    /// Show the signs that are hidden, or hide them again.
+    HiddenSigns,
+    /// Copy the address of the computer.
+    CopyAddress(IpAddr),
+    /// Open a terminal in the volume of this name.
+    OpenVolume(String),
+    /// Make the volume of this name safe to pull out.
+    Eject(String),
+    /// A line that only says how something is.
+    Nothing(Text),
+    /// The AI clients' mark was pressed.
+    Clients,
+    /// The newest AI client's name has shown long enough.
+    Named,
 }
 
 impl Commands for TaskbarCommand {
@@ -96,21 +135,38 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Listed(..) => "taskbar.listed",
             TaskbarCommand::ListedWindow(..) => "taskbar.listed-window",
             TaskbarCommand::More => "taskbar.more",
-            TaskbarCommand::Hidden => "taskbar.hidden",
+            TaskbarCommand::Lift(_) => "taskbar.lift",
+            TaskbarCommand::Preview(_) => "taskbar.preview",
             TaskbarCommand::Drop(..) => "taskbar.drop",
             TaskbarCommand::Pull(_) => "taskbar.pull",
             TaskbarCommand::Rested => "taskbar.rested",
             TaskbarCommand::Act(_) => "taskbar.act",
             TaskbarCommand::Desktop => "taskbar.desktop",
+            TaskbarCommand::Overview => "taskbar.overview",
+            TaskbarCommand::Step(_) => "taskbar.step",
             TaskbarCommand::Told(_) => "taskbar.told",
+            TaskbarCommand::Center => "taskbar.center",
             TaskbarCommand::Tick(_) => "taskbar.tick",
             TaskbarCommand::Look => "taskbar.look",
+            TaskbarCommand::Volumes => "taskbar.volumes",
+            TaskbarCommand::Quick(_) => "taskbar.quick",
+            TaskbarCommand::Output(..) => "taskbar.output",
+            TaskbarCommand::OpenAt(_) => "taskbar.open-at",
+            TaskbarCommand::HiddenSigns => "taskbar.hidden-signs",
+            TaskbarCommand::CopyAddress(_) => "taskbar.copy-address",
+            TaskbarCommand::OpenVolume(_) => "taskbar.open-volume",
+            TaskbarCommand::Eject(_) => "taskbar.eject",
+            TaskbarCommand::Nothing(_) => "taskbar.nothing",
+            TaskbarCommand::Clients => "taskbar.clients",
+            TaskbarCommand::Named => "taskbar.named",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
             TaskbarCommand::Act(line) => lines::attributes(line),
+            TaskbarCommand::CopyAddress(_) => Attributes::new().icon("edit-copy"),
+            TaskbarCommand::OpenAt(List::Network) => Attributes::new().icon("network-workgroup"),
             _ => Attributes::new(),
         }
     }
@@ -121,6 +177,14 @@ impl Commands for TaskbarCommand {
                 Some(name.clone())
             }
             TaskbarCommand::Act(line) => lines::message(line),
+            TaskbarCommand::Nothing(said) => Some(said.clone()),
+            TaskbarCommand::Quick(command) => command.message(),
+            TaskbarCommand::Output(_, label) => Some(Text::data(label)),
+            TaskbarCommand::OpenAt(List::Network) => Some(t!("network-status")),
+            TaskbarCommand::OpenAt(List::Power) => Some(t!("what-uses-power")),
+            TaskbarCommand::CopyAddress(_) => Some(t!("address-copy")),
+            TaskbarCommand::OpenVolume(name) => Some(t!("open-volume", name = Text::data(name))),
+            TaskbarCommand::Eject(name) => Some(t!("eject-volume", name = Text::data(name))),
             _ => None,
         }
     }
@@ -133,8 +197,7 @@ enum Part {
     /// The app's button at this place.
     App(usize),
     More,
-    /// The arrow that the hidden icons stand behind.
-    Hidden,
+    Desktops,
     Area,
 }
 
@@ -163,13 +226,34 @@ pub(super) struct Taskbar {
     /// that at the time `rests`.
     reserve: u32,
     rests: Option<DateTime>,
-    /// Where the arrow of the notification area is drawn.
-    arrow: Place,
     /// Where on the bar a menu was asked for last.
     asked: Asked,
     /// The apps whose icons were asked for as large as a large bar shows
     /// them.
     enlarged: HashSet<String>,
+    /// Its buttons, for the previews over them.
+    buttons: Buttons,
+    /// How often previews had opened and Escape had left them when it last
+    /// looked.
+    seen: (u64, u64),
+    quick: Shared<Quick>,
+    /// Whether the signs the person hid show for now.
+    hidden_show: bool,
+    acting: Acting,
+    notes: Shared<Notes>,
+    /// The banners' panel, if this is the main screen's and it opened one.
+    banners: Option<WindowId>,
+}
+
+/// The AI clients that act for the person.
+#[derive(Default)]
+struct Acting {
+    names: Vec<String>,
+    more: u32,
+    /// Whether the newest name still shows.
+    named: bool,
+    /// Until when it does.
+    until: Option<DateTime>,
 }
 
 /// The taskbar on `screen`.
@@ -185,9 +269,15 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         lies: (measures.edge, measures.thick()),
         reserve: 0,
         rests: None,
-        arrow: Place::default(),
         asked: Asked::default(),
         enlarged: HashSet::new(),
+        buttons: Buttons::default(),
+        seen: (0, 0),
+        quick: Shared::of_app(),
+        hidden_show: false,
+        acting: Acting::default(),
+        notes: Shared::of_app(),
+        banners: None,
     };
     let bar = Taskbar { reserve: bar.wants(), ..bar };
     let place = bar_place(&bar);
@@ -199,6 +289,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::Glass,
         dismiss: false,
+        lent: true,
     })
 }
 
@@ -293,8 +384,7 @@ impl Taskbar {
         };
         let side = fixed(across);
         let pictures = pictures.map(|own| own_picture(&desk, own).width(side).height(side));
-        let menu =
-            menus::keyed(menus::orb(desk.apps(), desk.settings(), desk.rules()), desk.keys());
+        let menu = menus::orb(desk.apps(), desk.settings(), desk.rules());
         let place = fixed(f64::from(measures.orb_place()));
         let (width, height) =
             if measures.is_side() { (Length::Fill, place) } else { (place, Length::Fill) };
@@ -311,20 +401,24 @@ impl Taskbar {
             .id(Part::Orb)
     }
 
-    /// What clears the desktop, at the end.
+    /// What clears the desktop, at the end, and looks through the windows
+    /// while the pointer rests on it.
     fn strip(&self) -> Element<TaskbarCommand> {
         let desk = self.desk.get();
-        let menu = menus::keyed(menus::strip(), desk.keys());
         let deep = fixed(STRIP);
         let side = self.measures().is_side();
         let (width, height) = if side { (Length::Fill, deep) } else { (deep, Length::Fill) };
         plate(Face::Clear, t!("show-desktop"), TaskbarCommand::Desktop)
+            .rests(
+                TaskbarCommand::Preview(PreviewCommand::StripEnter(self.screen)),
+                TaskbarCommand::Preview(PreviewCommand::StripLeave),
+            )
             .in_points(point())
             .holds([])
             .width(width)
             .height(height)
             .tooltip(with_keys(t!("show-desktop"), desk.keys().shown("clear")))
-            .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
+            .context_menu(lines::menu(&desk, menus::strip(), TaskbarCommand::Act))
     }
 
     /// Whether `key` is for this one: it was pressed on its screen, or goes
@@ -345,6 +439,7 @@ impl Taskbar {
         }
         match key.kind {
             ShellKeyKind::Menu => self.open_or_close(cx),
+            ShellKeyKind::Center => self.center(cx),
             ShellKeyKind::OrbMenu => {
                 cx.take_keyboard();
                 // The menu of the key is the Super button's, not where a
@@ -374,7 +469,24 @@ impl Taskbar {
             ShellKeyKind::Clipboard => copies::open(self.screen, &self.desk, cx),
             // The desk presses these.
             ShellKeyKind::App | ShellKeyKind::NewWindow | ShellKeyKind::Own => {}
+            ShellKeyKind::Switch
+            | ShellKeyKind::SwitchApp
+            | ShellKeyKind::Spread
+            | ShellKeyKind::SpreadApp
+            | ShellKeyKind::Overview => views::open(key, &self.desk, cx),
+            // The icons on the desktop have this.
+            ShellKeyKind::Desk => {}
         }
+    }
+
+    /// The buttons as they were laid out last, if they were.
+    fn laid(&self) -> MutexGuard<'_, Option<Laid>> {
+        self.buttons.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens the center on this screen, or closes it.
+    fn center(&self, cx: &mut Cx<Taskbar>) {
+        center::toggle(self.screen, &self.notes, &self.quick, &self.desk, cx);
     }
 
     /// Shows what the desk has to say, if this is the main screen's.
@@ -392,33 +504,46 @@ impl Taskbar {
         }
     }
 
+    /// Opens the panel of previews that opened over this taskbar, and goes
+    /// back to the button that Escape left.
+    fn follow_previews(&mut self, cx: &mut Cx<Taskbar>) {
+        let (opened, here, escapes, back) = {
+            let desk = self.desk.get();
+            let here = desk.previews().is_some_and(|open| open.screen == self.screen);
+            let (escapes, escaped) = desk.escaped();
+            let back = escaped.filter(|(screen, _)| *screen == self.screen);
+            let back = back.and_then(|(_, which)| self.laid().as_ref()?.at(which));
+            (desk.previews_opened(), here, escapes, back)
+        };
+        if here && opened != self.seen.0 {
+            let panel = previews::on(self.screen, self.buttons.clone(), &self.desk);
+            // One of each screen, or the panel of the screen that the pointer
+            // left would stand for this one while it closes.
+            cx.open_window(panel.unique(self.screen.0));
+        }
+        if let Some(at) = back.filter(|_| escapes != self.seen.1) {
+            cx.take_keyboard();
+            cx.focus(Part::App(at));
+        }
+        self.seen = (opened, escapes);
+    }
+
+    /// Opens the banners, if this is the main screen's and some show.
+    fn show_banners(&mut self, cx: &mut Cx<Taskbar>) {
+        let main = self.desk.get().main_screen() == Some(self.screen);
+        let shows = !self.notes.get().banners().is_empty();
+        if main && shows && !self.banners.is_some_and(system::window_is_open) {
+            self.banners =
+                Some(banners::open(self.screen, &self.notes, &self.quick, &self.desk, cx));
+        }
+    }
+
     /// Opens the Super menu over this taskbar, or closes it.
     fn open_or_close(&mut self, cx: &mut Cx<Taskbar>) {
         let open = self.desk.get().open();
         match open {
             Some(open) if open.screen == self.screen => cx.close_window_id(open.window),
             _ => super_menu::open(&At::Top, self.screen, &self.desk, cx),
-        }
-    }
-
-    /// Opens the panel of the hidden icons over its arrow, or closes it.
-    fn open_or_close_hidden(&mut self, cx: &mut Cx<Taskbar>) {
-        let (open, just_closed) = {
-            let desk = self.desk.get();
-            (desk.tray(), desk.tray_just_closed(cx.now()))
-        };
-        match open {
-            _ if just_closed => {}
-            Some(open) if open.screen == self.screen => {
-                cx.close_window_id(open.window);
-                cx.send(&self.desk, DeskCommand::Tray(Err(open.number)));
-            }
-            open => {
-                if let Some(open) = open {
-                    cx.close_window_id(open.window);
-                }
-                tray::open(self.arrow.get(), self.screen, &self.desk, cx);
-            }
         }
     }
 
@@ -546,24 +671,32 @@ impl Component for Taskbar {
             return spacer().panel_place(lay::nowhere()).panel_manner(manner);
         }
         let desk = self.desk.get();
-        let (settings, measures) = (desk.settings(), self.measures());
+        let measures = self.measures();
         let apps = responsive(Taskbar::apps).width(Length::Fill).height(Length::Fill);
-        let parts = (self.orb(), apps, self.area(), self.strip());
+        let (orb, desktops) = (self.orb(), self.desktops());
+        let (area, strip) = (self.area(), self.strip());
         let bar = if measures.is_side() {
-            col![parts.0, parts.1, parts.2, parts.3]
+            col![orb, apps, desktops, area, strip]
         } else {
-            row![parts.0, parts.1, parts.2, parts.3]
+            row![orb, apps, desktops, area, strip]
         };
         let bar = bar.spacing(0.0).align(Align::Center).scheme(desk.on_frame());
         let bar = asked(grip(self.grip(), bar, TaskbarCommand::Pull), &self.asked);
-        let transparency = settings.taskbar.transparency;
-        let menu = menus::keyed(menus::taskbar(settings, desk.rules()), desk.keys());
+        let transparency = desk.settings().taskbar.transparency;
         ground(Ground::Bar { edge: measures.edge, transparency }, bar)
             .width(Length::Fill)
             .height(Length::Fill)
-            .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
+            .context_menu(lines::menu(&desk, self.bar_menu(&desk), TaskbarCommand::Act))
             .panel_place(bar_place(self))
             .panel_manner(self.manner())
+    }
+
+    fn command_state(&self, command: &TaskbarCommand) -> CommandState {
+        match command {
+            TaskbarCommand::Act(line) if line.dimmed => CommandState::unavailable(t!("no-windows")),
+            TaskbarCommand::Nothing(_) => CommandState::unavailable(t!("only-says")),
+            _ => CommandState::available(),
+        }
     }
 
     fn run(&mut self, command: TaskbarCommand, cx: &mut Cx<Taskbar>) {
@@ -584,7 +717,10 @@ impl Component for Taskbar {
                 self.press_window(window, cx);
             }
             TaskbarCommand::More => cx.show_menu(Part::More),
-            TaskbarCommand::Hidden => self.open_or_close_hidden(cx),
+            TaskbarCommand::Lift(at) => cx.show_menu(Part::App(at)),
+            TaskbarCommand::Preview(command) => {
+                cx.send(&self.desk, DeskCommand::Preview(command));
+            }
             TaskbarCommand::Drop(moved, place) => {
                 if let Some(moved) = moved {
                     let key = Key { who: Who::Launcher(moved.launcher), elevated: moved.elevated };
@@ -599,19 +735,58 @@ impl Component for Taskbar {
                     self.act(action, cx);
                 }
             }
-            TaskbarCommand::Desktop => cx.ask_shell(ShellRequest::Clear),
+            TaskbarCommand::Desktop => {
+                cx.send(&self.desk, DeskCommand::Preview(PreviewCommand::StripLeave));
+                cx.ask_shell(ShellRequest::Clear);
+            }
+            TaskbarCommand::Overview => views::overview(screen, None, &self.desk, cx),
+            TaskbarCommand::Step(by) => self.step(by, cx),
             TaskbarCommand::Told(ShellEvent::Key(key)) => self.told(key, cx),
+            TaskbarCommand::Told(ShellEvent::Acting { names, more }) => {
+                if names.first() != self.acting.names.first() {
+                    self.acting.named = !names.is_empty();
+                    self.acting.until = Some(cx.now().plus(NAMED_FOR));
+                }
+                (self.acting.names, self.acting.more) = (names, more);
+            }
             TaskbarCommand::Told(_) => {}
+            TaskbarCommand::Named => (self.acting.named, self.acting.until) = (false, None),
+            TaskbarCommand::Center => self.center(cx),
+            TaskbarCommand::Volumes => {
+                lists::volumes(screen, &self.quick, &self.desk, cx);
+            }
+            TaskbarCommand::Quick(command) => {
+                cx.send(&self.quick, command);
+            }
+            TaskbarCommand::Output(name, _) => {
+                cx.send(&self.quick, QuickCommand::Output(name));
+            }
+            TaskbarCommand::OpenAt(list) => {
+                center::open_at(list, screen, &self.notes, &self.quick, &self.desk, cx);
+            }
+            TaskbarCommand::HiddenSigns => self.hidden_show = !self.hidden_show,
+            TaskbarCommand::CopyAddress(address) => {
+                cx.copy(ClipboardData::text(address.to_string()));
+            }
+            TaskbarCommand::OpenVolume(name) => lists::open(&name, &self.quick, cx),
+            TaskbarCommand::Eject(name) => {
+                cx.send(&self.desk, DeskCommand::Eject(name));
+            }
+            TaskbarCommand::Nothing(_) => {}
+            TaskbarCommand::Clients => cx.ask_shell(ShellRequest::ShowClients),
             TaskbarCommand::Tick(now) => self.now = now,
             TaskbarCommand::Look => {
                 self.say(cx);
                 self.follow(cx);
+                self.follow_previews(cx);
+                self.show_banners(cx);
             }
         }
     }
 
     fn start(&self, cx: &mut Cx<Taskbar>) {
         cx.run_next(TaskbarCommand::Look);
+        cx.ask_shell(ShellRequest::Mark(Some("taskbar")));
     }
 
     fn subscriptions(&self) -> Subscriptions<TaskbarCommand> {
@@ -621,6 +796,8 @@ impl Component for Taskbar {
             self.is_there().then(|| every(Duration::from_secs(ticks), TaskbarCommand::Tick)),
             self.rests.map(|due| at(due, |_| TaskbarCommand::Rested)),
             changes(&self.desk, TaskbarCommand::Look),
+            self.acting.until.map(|until| at(until, |_| TaskbarCommand::Named)),
+            changes(&self.notes, TaskbarCommand::Look),
         ]
     }
 }

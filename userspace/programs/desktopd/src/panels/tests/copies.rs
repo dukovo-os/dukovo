@@ -71,7 +71,7 @@ fn filled() -> Stage {
 fn open(stage: &mut Stage) {
     stage.key(ShellKeyKind::Clipboard, 0);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.settle();
     stage.asked();
 }
@@ -81,7 +81,7 @@ fn opened_heard() -> Stage {
     let mut stage = filled();
     stage.key(ShellKeyKind::Clipboard, 0);
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage
 }
 
@@ -194,9 +194,9 @@ fn enter_pastes_the_chosen_copy_once_and_the_panel_closes_when_it_is_pasted() {
     stage.app.press("Enter");
     let offer = pasted(&mut stage);
     assert!(text_of(&offer).ends_with("stops working.") && offer.bytes("text/html").is_some());
-    assert_eq!(stage.open(), 2, "it waits for the answer");
+    assert_eq!(stage.open(), 3, "it waits for the answer");
     answer(&mut stage, Pasted::Pressed);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn a_refused_paste_leaves_the_panel_and_can_be_asked_for_again() {
     stage.app.press("Enter");
     pasted(&mut stage);
     answer(&mut stage, Pasted::Refused);
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.press("Enter");
     pasted(&mut stage);
 }
@@ -232,8 +232,8 @@ fn what_an_administrators_window_is_not_given_is_said() {
     stage.app.press("Enter");
     pasted(&mut stage);
     answer(&mut stage, Pasted::Elevated);
-    assert_eq!(stage.open(), 2, "the panel made room for the notice");
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3, "the panel made room for the notice");
+    stage.app.window(2);
     stage.app.find_containing(Role::Label, "Press Ctrl+V to paste it there.");
 }
 
@@ -307,7 +307,7 @@ fn enter_on_clear_all_clears_and_pastes_nothing() {
     stage.app.press("Enter");
     assert_eq!(rows(&mut stage), [""; 0]);
     assert!(!stage.asked().iter().any(|asked| matches!(asked, ShellRequest::Paste(_))));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
 }
 
 #[test]
@@ -334,8 +334,8 @@ fn a_paste_with_no_window_to_paste_into_says_that_the_copy_is_made() {
     stage.app.press("Enter");
     pasted(&mut stage);
     answer(&mut stage, Pasted::NoWindow);
-    assert_eq!(stage.open(), 2, "the panel made room for the notice");
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3, "the panel made room for the notice");
+    stage.app.window(2);
     stage.app.expect(Role::Label, "The copy is made. Press Ctrl+V where you want it.");
 }
 
@@ -351,6 +351,7 @@ fn clear_all_leaves_what_is_pinned() {
 #[test]
 fn the_last_copy_is_offered_again_when_its_program_ends() {
     let mut stage = Stage::with("{}");
+    stage.asked();
     words(&mut stage, 5, "notes", "kept");
     stage.app.advance(minutes(1));
     told(&mut stage, CopyState::ProgramEnded, 5, "", 0);
@@ -364,6 +365,7 @@ fn the_last_copy_is_offered_again_when_its_program_ends() {
 #[test]
 fn a_secret_copied_after_it_drops_the_last_copy() {
     let mut stage = Stage::with(ON);
+    stage.asked();
     words(&mut stage, 5, "notes", "kept");
     told(&mut stage, CopyState::Hidden, 0, "", 0);
     told(&mut stage, CopyState::ProgramEnded, 5, "", 0);
@@ -377,7 +379,7 @@ fn copy_makes_it_the_last_copy_and_removing_that_takes_it_off_the_clipboard() {
     stage.app.press("Down");
     stage.app.press("Shift+F10");
     stage.app.click(Role::MenuItem, "Copy");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     let asked = stage.asked();
     let [ShellRequest::OfferCopy { offer, instead: None }] = &asked[..] else {
         panic!("{asked:?}")
@@ -413,6 +415,6 @@ fn the_panel_lies_by_the_text_cursor_or_in_the_middle() {
 fn escape_closes_the_panel_with_nothing_pasted() {
     let mut stage = opened();
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     assert!(stage.asked().is_empty());
 }

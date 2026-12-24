@@ -4,9 +4,11 @@
 //! A setting as its file has it, by its key: what a program shows that
 //! changes any of them, as Settings does.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 
-use super::{Desktop, KEYS, Picture, ScreenWallpaper};
+use super::{Desktop, IconScreens, Item, KEYS, Picture, ScreenWallpaper};
 
 /// The word of `value` among `words`.
 fn word<T: PartialEq>(words: &[(&'static str, T)], value: &T) -> Value {
@@ -27,6 +29,16 @@ fn screen(own: &ScreenWallpaper) -> Value {
     parts.collect::<Map<_, _>>().into()
 }
 
+/// The desktops of each screen, one without a name as an empty object.
+fn names(desktops: &BTreeMap<String, Vec<String>>) -> Value {
+    let desktop = |name: &String| {
+        if name.is_empty() { json!({}) } else { json!({ "name": name }) }
+    };
+    let screens = desktops.iter();
+    let screens = screens.map(|(key, row)| (key.clone(), row.iter().map(desktop).collect()));
+    screens.collect::<Map<_, Value>>().into()
+}
+
 impl Desktop {
     /// The names of the keys, such as `taskbar.size`, but `fixed`.
     pub fn keys() -> impl Iterator<Item = &'static str> {
@@ -37,7 +49,7 @@ impl Desktop {
     /// the file's.
     #[must_use]
     pub fn value(&self, key: &str) -> Option<Value> {
-        use super::{BarScreens, BarWindows, Edge, Fit, Labels, PowerButton};
+        use super::{BarScreens, BarWindows, Edge, Fit, Labels, PowerButton, Sort};
         let (bar, menu, wallpaper) = (&self.taskbar, &self.super_menu, &self.wallpaper);
         Some(match key {
             "main_screen" => json!(self.main_screen),
@@ -74,6 +86,17 @@ impl Desktop {
                 let screens = wallpaper.screens.iter();
                 screens.map(|(key, own)| (key.clone(), screen(own))).collect::<Map<_, _>>().into()
             }
+            "center.tiles" => json!(self.center.tiles),
+            "clock.week_numbers" => json!(self.clock.week_numbers),
+            "icons.show" => json!(self.icons.show),
+            "icons.items" => self.icons.items.iter().map(Item::value).collect(),
+            "icons.size" => json!(self.icons.size),
+            "icons.grid" => json!(self.icons.grid),
+            "icons.arrange" => json!(self.icons.arrange),
+            "icons.sort" => word(&Sort::WORDS, &self.icons.sort),
+            "icons.one_press" => json!(self.icons.one_press),
+            "icons.screens" => word(&IconScreens::WORDS, &self.icons.screens),
+            "desktops" => names(&self.desktops),
             "menus.hidden" => json!(self.hidden_lines),
             "clipboard.history" => json!(self.clipboard.history),
             "clipboard.hours" => json!(self.clipboard.hours),
@@ -108,7 +131,13 @@ mod tests {
         "menus": {"hidden": {"app": ["details", "task:daily"]}},
         "clipboard": {"history": true, "hours": 24},
         "session": {"open_again": false, "startup": ["terminal", "help"],
-            "startup_off": ["help"]}
+            "startup_off": ["help"]},
+        "center": {"tiles": ["network"]},
+        "clock": {"week_numbers": true},
+        "icons": {"show": false, "items": [{"launcher": "help", "name": "Aid", "at": [1, 2.5]}],
+            "size": 96, "grid": false, "arrange": true, "sort": "kind", "one_press": true,
+            "screens": "all"},
+        "desktops": {"DP-1": [{"name": "Work"}, {}]}
     }"##;
 
     #[test]

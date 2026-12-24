@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The panels: the taskbar of each screen, and what opens over it. Each is
-//! a component that reads the one [`Desk`], and sends it what was pressed.
+//! The panels: the taskbar of each screen, what opens over it, and the
+//! desktop under the windows. Each is a component that reads the one
+//! [`Desk`], and sends it what was pressed.
 //!
 //! What opens another panel is [`acts::act`]'s to do, and the menus of a
 //! right press are drawn from their lines by [`lines::menu`], so that a
@@ -10,17 +11,26 @@
 //! to the taskbar is [`lay::place`]'s to say.
 
 mod acts;
+mod banners;
+mod center;
 mod copies;
+mod desktop;
 mod dialog;
 mod edit;
 mod lay;
 mod leave;
 mod lines;
+mod lists;
 mod notice;
+mod overview;
+mod previews;
 mod remove;
 mod run;
+mod spread;
 mod super_menu;
+mod switcher;
 mod taskbar;
+mod views;
 
 use dukui::drag::{DataKind, DragData};
 use dukui::prelude::*;
@@ -29,7 +39,9 @@ use dukui::{icon, image};
 
 use crate::desk::Desk;
 use crate::icons::Side;
+use crate::notes::Notes;
 use crate::pictures::Own;
+use crate::quick::Quick;
 
 /// The room between a panel's frame and what is in it.
 const EDGE: f64 = 8.0;
@@ -41,7 +53,18 @@ const ID: &str = "org.dukovo.desktop";
 /// it.
 #[must_use]
 pub fn desktop(desk: Desk) -> App {
-    App::new(ID).model(desk).shell(|screen| taskbar::on(screen.id))
+    let quick = Quick::of_desk(&desk);
+    let windows = vec![
+        "/system/settings/windowd.json".into(),
+        desk.places().home.join(".config/windowd.json"),
+    ];
+    let updates = desk.person().administrator;
+    App::new(ID)
+        .model(desk)
+        .model(quick)
+        .model(Notes::new(windows, updates))
+        .shell(|screen| taskbar::on(screen.id))
+        .shell(|screen| desktop::on(screen.id))
 }
 
 /// `length` in the points of a screen, which the person's text size does
@@ -61,6 +84,7 @@ fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::None,
         dismiss: false,
+        lent: false,
     }
 }
 

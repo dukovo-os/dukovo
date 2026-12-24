@@ -9,17 +9,17 @@
 //! does in the layout *us*. A digit is the key of its place in the row. Plus
 //! and Minus are the keys that type them, those of the number pad and those
 //! that do in the layout *us*, which are the consoles' keys for the size of
-//! their text (consoled(8)).
+//! their text (consoled(8)). The key above Tab is that key, whatever it types.
 
 use desktop_keys::{self as written, Held, Special};
 use input::abi::{
     KEY_1, KEY_BRIGHTNESS_CYCLE, KEY_BRIGHTNESS_ZERO, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP,
-    KEY_KPMINUS, KEY_KPPLUS, KEY_MUTE, KEY_NEXTSONG, KEY_NUMLOCK, KEY_PLAYPAUSE, KEY_PREVIOUSSONG,
-    KEY_SLEEP, KEY_SYSRQ, KEY_TOUCHPAD_TOGGLE, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
+    KEY_GRAVE, KEY_KPMINUS, KEY_KPPLUS, KEY_MUTE, KEY_NEXTSONG, KEY_NUMLOCK, KEY_PLAYPAUSE,
+    KEY_PREVIOUSSONG, KEY_SLEEP, KEY_SYSRQ, KEY_TOUCHPAD_TOGGLE, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
 };
 use keymap::Keymap;
 use smithay::input::keyboard::ModifiersState;
-use window_protocols::shell::Key;
+use window_protocols::shell::{Key, Shot};
 
 use super::{Aid, Ask, Chord, Does, does, key_typing};
 use crate::global_shortcuts::{Chord as Keys, code_of};
@@ -64,6 +64,7 @@ fn codes(key: written::Key, typing: &Keymap) -> Vec<u16> {
     match key {
         written::Key::Alone => Vec::new(),
         written::Key::Digit(digit) => vec![KEY_1 + u16::from((digit + 9) % 10)],
+        written::Key::AboveTab => vec![KEY_GRAVE],
         written::Key::Named(named) => vec![code_of(named)],
         written::Key::Character(sign @ ('+' | '-')) => {
             let pad = if sign == '+' { KEY_KPPLUS } else { KEY_KPMINUS };
@@ -173,13 +174,38 @@ impl Table {
 
     /// What pressing the key is to desktopd, if it is one of its keys, with
     /// the number of the button of the taskbar or of the person's own key,
-    /// or 0 for a key that is for none. `rests` is whether no window has the
-    /// keyboard.
-    pub fn desktop(&self, held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, u32)> {
+    /// for a switch between the windows how many it goes on, or 0 for a key
+    /// that is for none. `rests` is whether no window has the keyboard.
+    pub fn desktop(&self, held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, i32)> {
         match self.pressed(held, code)? {
-            (Does::Desktop(key), number) => Some((key, number)),
+            (Does::Desktop(key), number) => Some((key, number.cast_signed())),
+            (Does::Ask(Ask::Next), _) => Some((Key::Switch, 1)),
+            (Does::Ask(Ask::Previous), _) => Some((Key::Switch, -1)),
+            (Does::SwitchApp { back }, _) => Some((Key::SwitchApp, if back { -1 } else { 1 })),
             // What closes a window asks to leave while there is none.
             (Does::Ask(Ask::Close), _) if rests => Some((Key::Leave, 0)),
+            _ => None,
+        }
+    }
+
+    /// How many windows pressing the key goes on in a switch between them,
+    /// of all or of one app's, if it is a key of one.
+    pub fn switches(&self, held: &ModifiersState, code: u16) -> Option<i32> {
+        match self.desktop(held, code, false)? {
+            (Key::Switch | Key::SwitchApp, on) => Some(on),
+            _ => None,
+        }
+    }
+
+    /// Whether pressing the key looks through the windows.
+    pub fn looks(&self, held: &ModifiersState, code: u16) -> bool {
+        matches!(self.pressed(held, code), Some((Does::Look, _)))
+    }
+
+    /// What pressing the key takes a picture of, if it takes one (ADR 1211).
+    pub fn picture(&self, held: &ModifiersState, code: u16) -> Option<Shot> {
+        match self.pressed(held, code)? {
+            (Does::Picture(shot), _) => Some(shot),
             _ => None,
         }
     }
@@ -218,8 +244,8 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use input::abi::{
-        KEY_2, KEY_6, KEY_A, KEY_DELETE, KEY_E, KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F9, KEY_F12, KEY_L,
-        KEY_LEFTMETA, KEY_MINUS, KEY_Q, KEY_R,
+        KEY_2, KEY_6, KEY_A, KEY_DELETE, KEY_E, KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F9, KEY_F12, KEY_J,
+        KEY_K, KEY_L, KEY_LEFTMETA, KEY_MINUS, KEY_Q, KEY_R, KEY_SPACE, KEY_TAB, KEY_W,
     };
 
     use super::super::typing;
@@ -258,11 +284,43 @@ mod tests {
     }
 
     #[test]
+    fn what_shows_the_windows_follows_a_changed_key() {
+        let table = changed(&[
+            ("switch", "Super+J"),
+            ("switch_back", "Super+K"),
+            ("switch_app", "F9"),
+            ("look_through", "Ctrl+Alt+L"),
+            ("spread", "F12"),
+            ("picture_part", "Super+Q"),
+        ]);
+        let (logo, none) = (logo(), ModifiersState::default());
+        let alt = ModifiersState { alt: true, ..none };
+        let at = |held, code| table.desktop(held, code, false);
+        assert_eq!(at(&logo, KEY_J), Some((Key::Switch, 1)));
+        assert_eq!(at(&logo, KEY_K), Some((Key::Switch, -1)));
+        assert_eq!(at(&none, KEY_F9), Some((Key::SwitchApp, 1)));
+        assert_eq!(at(&none, KEY_F12), Some((Key::Spread, 0)));
+        assert_eq!(
+            (table.switches(&logo, KEY_K), table.switches(&none, KEY_F9)),
+            (Some(-1), Some(1))
+        );
+        for (held, code) in [(&alt, KEY_TAB), (&alt, KEY_GRAVE), (&logo, KEY_W)] {
+            assert_eq!((at(held, code), table.switches(held, code)), (None, None), "{code}");
+        }
+        assert!(table.looks(&ModifiersState { ctrl: true, ..alt }, KEY_L));
+        assert!(!table.looks(&logo, KEY_SPACE));
+        assert_eq!(table.picture(&logo, KEY_Q), Some(Shot::Part));
+        assert_eq!(table.picture(&none, KEY_SYSRQ), None);
+    }
+
+    #[test]
     fn a_letter_is_the_key_that_types_it_and_a_digit_the_key_of_its_place() {
         let french = Table::built(&typing("fr"));
         assert_eq!(french.aid(&logo(), KEY_Q), Some(Aid::Card));
         assert_eq!(french.aid(&logo(), KEY_A), None);
         assert_eq!(french.desktop(&logo(), KEY_6, false), Some((Key::App, 6)));
+        let alt = ModifiersState { alt: true, ..ModifiersState::default() };
+        assert_eq!(french.desktop(&alt, KEY_GRAVE, false), Some((Key::SwitchApp, 1)));
         // Minus is the 6 there. The key of the consoles is still one.
         for (code, out) in [(KEY_MINUS, true), (KEY_KPMINUS, true), (KEY_EQUAL, false)] {
             assert_eq!(french.aid(&logo(), code), Some(Aid::Magnify { out }), "{code}");

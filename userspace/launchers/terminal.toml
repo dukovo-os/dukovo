@@ -8,3 +8,7 @@ summary = "Run commands in a shell"
 program = "/system/commands/terminal"
 icon = "icons/terminal.svg"
 keywords = ["shell", "command", "console"]
+tasks = [
+  { id = "window", name = "New window" },
+  { id = "administrator", name = "New window as administrator" },
+]

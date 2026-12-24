@@ -129,10 +129,10 @@ fn a_tap_is_a_click_at_179_ms_and_none_at_181() {
 }
 
 #[test]
-fn two_fingers_tapped_are_the_right_button_three_the_middle_four_nothing() {
+fn two_fingers_tapped_are_the_right_button_three_the_middle_and_more_none() {
     let mut pad = Pad::dell();
     for (fingers, code, ms) in
-        [(2, Some(BTN_RIGHT), 0), (3, Some(BTN_MIDDLE), 1000), (4, None, 2000)]
+        [(2, Some(BTN_RIGHT), 0), (3, Some(BTN_MIDDLE), 1000), (4, None, 2000), (5, None, 3000)]
     {
         tap(&mut pad, ms, fingers, 100);
         pad.wait_until((ms + 500) * MS);
@@ -145,6 +145,26 @@ fn two_fingers_tapped_are_the_right_button_three_the_middle_four_nothing() {
     tap(&mut pad, 0, 3, 100);
     pad.wait_until(MS * 1000);
     assert_eq!(pad.buttons(), []);
+}
+
+#[test]
+fn four_fingers_tapped_are_told_as_that_once_and_no_other_touch_is() {
+    let four = |pad: &mut Pad| pad.take().iter().filter(|act| **act == Act::FourTap).count();
+    let mut pad = Pad::dell();
+    for (fingers, held_ms, told, ms) in
+        [(4, 100, 1, 0), (3, 100, 0, 2000), (5, 100, 0, 4000), (4, 900, 0, 6000)]
+    {
+        tap(&mut pad, ms, fingers, held_ms);
+        pad.wait_until((ms + 1500) * MS);
+        assert_eq!(four(&mut pad), told, "{fingers} fingers for {held_ms} ms");
+    }
+    swipe(&mut pad, 8000, 4, (-55.0, 0.0), 20);
+    pad.wait_until(10_000 * MS);
+    assert_eq!(four(&mut pad), 0, "they swiped");
+    let mut pad = Pad::new(dell(), Settings { tap: false, ..Settings::default() });
+    tap(&mut pad, 0, 4, 100);
+    pad.wait_until(1000 * MS);
+    assert_eq!(four(&mut pad), 0, "tapping is off");
 }
 
 #[test]
@@ -332,6 +352,56 @@ fn a_slow_swipe_is_armed_steps_and_acts_as_the_fingers_lift() {
     // Four fingers fast: done at once, and nothing at the lift.
     swipe(&mut pad, 2000, 4, (0.0, -30.0), 10);
     assert_eq!(swipes(&pad.take()), [(4, Toward::Up, Phase::Done)]);
+}
+
+/// Each swipe that ended, as it was said to: how many fingers, which way,
+/// how far they were, which was said with their last frame too, and how
+/// fast they went as they lifted.
+fn followed(acts: &[Act]) -> Vec<(usize, Toward, f64, Option<f64>)> {
+    let mut last = None;
+    let mut ends = Vec::new();
+    for act in acts {
+        match *act {
+            Act::SwipeMoved { share, .. } => last = Some(share),
+            Act::SwipeEnded { fingers, toward, share, speed } => {
+                assert_eq!(last.take(), Some(share), "it ends where it was");
+                ends.push((fingers, toward, share, speed));
+            }
+            _ => {}
+        }
+    }
+    ends
+}
+
+#[test]
+fn the_fingers_of_a_swipe_are_followed_until_they_lift_or_others_land_or_press() {
+    let mut pad = Pad::dell();
+    swipe(&mut pad, 0, 3, (-55.0, 0.0), 125);
+    let [(3, Toward::Left, share, Some(speed))] = followed(&pad.take())[..] else { panic!() };
+    assert!((2.15..2.25).contains(&share) && (0.0..FLICK).contains(&speed), "{share} {speed}");
+    // Three that are joined by a fourth, which swipe on together, and a
+    // press that ends that.
+    let row = |fingers: usize, x: f64| -> Vec<Contact> {
+        let at = (0..fingers).map(|slot| (slot, 60 + i32::try_from(slot).unwrap()));
+        at.map(|(slot, id)| finger(slot, id, 20.0 + 10.0 * f64::from(id - 60) + x, 40.0)).collect()
+    };
+    for frame in 0..=20_u32 {
+        pad.frame(2000 + 8 * u64::from(frame), &row(3, f64::from(frame)), false);
+    }
+    for frame in 21..=40_u32 {
+        pad.frame(2000 + 8 * u64::from(frame), &row(4, f64::from(frame)), false);
+    }
+    pad.frame(2400, &row(4, 40.0), true);
+    let ends = followed(&pad.take());
+    let expected = [(3, Toward::Right, None), (4, Toward::Right, None)];
+    assert_eq!(ends.iter().map(|end| (end.0, end.1, end.3)).collect::<Vec<_>>(), expected);
+    // A touchpad that is turned off says so too.
+    let mut pad = Pad::dell();
+    for frame in 0..=20_u32 {
+        pad.frame(8 * u64::from(frame), &row(3, f64::from(frame)), false);
+    }
+    pad.engine.stop(200 * MS, &mut pad.acts);
+    assert_eq!(followed(&pad.take()).len(), 1);
 }
 
 #[test]
@@ -777,6 +847,11 @@ fn the_dell_s_swipes_act_each_way() {
     ];
     assert_eq!(said, expected, "{said:?}");
     assert!(!acts.iter().any(|act| matches!(act, Act::Button { .. })));
+    // Of all of them that flick alone did not go far enough, and it was as
+    // fast as one that is meant.
+    let short = followed(&acts).into_iter().filter(|end| end.2 < 1.0);
+    let [(3, Toward::Up, _, Some(speed))] = short.collect::<Vec<_>>()[..] else { panic!() };
+    assert!(speed > FLICK, "{speed}");
 }
 
 #[test]

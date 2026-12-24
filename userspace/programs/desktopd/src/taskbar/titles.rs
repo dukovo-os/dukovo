@@ -10,7 +10,13 @@ use window_protocols::client::ShellWindow as Window;
 use window_protocols::shell::state;
 
 use super::measure::Measures;
-use super::{Button, Row, cut, fit};
+use super::{Button, Row, Which, cut, fit, progress_of};
+
+/// The room between two buttons, in points.
+pub const GAP: u32 = 4;
+
+/// The room before the first of them and after the last.
+pub const BESIDE: f64 = 6.0;
 
 /// A button on the bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +32,14 @@ pub struct Slot {
     pub place: usize,
 }
 
+impl Slot {
+    /// What tells it from the others.
+    #[must_use]
+    pub fn which(&self) -> Which {
+        Which { key: self.button.key.clone(), window: self.window }
+    }
+}
+
 /// The buttons, and which of them are on the bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Laid {
@@ -36,6 +50,34 @@ pub struct Laid {
     pub row: Row,
     /// How long one with words beside its icon is.
     pub long: u32,
+}
+
+impl Laid {
+    /// The place among the slots of the button `which`, or of the first of
+    /// its app where that is not there.
+    #[must_use]
+    pub fn at(&self, which: &Which) -> Option<usize> {
+        let own = self.slots.iter().position(|slot| slot.which() == *which);
+        own.or_else(|| self.slots.iter().position(|slot| slot.button.key == which.key))
+    }
+
+    /// How long the button `slot` of the bar `measures` is along it.
+    #[must_use]
+    pub fn length(&self, slot: &Slot, measures: &Measures) -> u32 {
+        if slot.label.is_some() && !measures.is_side() { self.long } else { self.row.size }
+    }
+
+    /// Where the middle of the button at `at` of the slots lies along the
+    /// bar, from its start; that of the "more" button for one that is in
+    /// its list.
+    #[must_use]
+    pub fn middle(&self, at: usize, measures: &Measures) -> f64 {
+        let length = |at: usize| self.slots.get(at).map_or(0, |slot| self.length(slot, measures));
+        let before = self.row.shown.iter().take_while(|&&shown| shown != at);
+        let start: u32 = before.map(|&at| length(at) + GAP).sum();
+        let own = if self.row.shown.contains(&at) { length(at) } else { self.row.size };
+        f64::from(measures.orb_place()) + BESIDE + f64::from(start) + f64::from(own) / 2.0
+    }
 }
 
 /// Lays `buttons`, whose windows are among `windows`, in `room` points of a
@@ -94,6 +136,8 @@ fn by_window(buttons: &[Button], windows: &[Window], wide: bool) -> Vec<Slot> {
                 active: button.active.filter(|active| *active == window.id),
                 attention: window.is(state::ATTENTION),
                 windows: vec![window.id],
+                progress: progress_of(&[window]),
+                badge: window.badge,
                 // The number presses the app, whose first button shows it.
                 number: button.number.filter(|_| nth == 0),
                 ..button.clone()
@@ -154,6 +198,8 @@ mod tests {
             windows: windows.to_vec(),
             number: Some(number),
             can_elevate: false,
+            progress: None,
+            badge: 0,
         };
         let window = |id, title: &str| Window { id, title: title.into(), ..Window::default() };
         let buttons =
