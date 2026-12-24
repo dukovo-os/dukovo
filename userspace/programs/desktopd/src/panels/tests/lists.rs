@@ -94,14 +94,14 @@ fn a_banner_is_over_the_open_list_and_in_the_corner_without_it() {
 }
 
 #[test]
-fn a_volume_opens_in_a_terminal_that_starts_in_its_folder() {
+fn a_volume_opens_in_atlas() {
     let mut stage = stage();
     open(&mut stage);
     stage.app.click(Role::Button, "Open CAMERA");
     let asked = stage.asked();
-    let [.., ShellRequest::Launch { launcher, folder, .. }] = &asked[..] else {
+    let [.., ShellRequest::Launch { launcher, task, folder, .. }] = &asked[..] else {
         panic!("{asked:?}")
     };
-    assert_eq!(launcher, "terminal");
+    assert_eq!((launcher.as_str(), task.as_deref()), ("atlas", Some("here")));
     assert_eq!(folder.as_deref(), Some(Path::new("/volumes/CAMERA")));
 }

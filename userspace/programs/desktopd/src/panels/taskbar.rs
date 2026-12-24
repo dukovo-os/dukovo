@@ -97,7 +97,7 @@ pub(super) enum TaskbarCommand {
     CopyAddress(IpAddr),
     /// Copy the date and the time.
     CopyClock,
-    /// Open a terminal in the volume of this name.
+    /// Open the volume of this name in Atlas.
     OpenVolume(String),
     /// Make the volume of this name safe to pull out.
     Eject(String),
@@ -395,7 +395,8 @@ impl Taskbar {
             plate = plate.administrator(press(Press::Administrator));
         }
         let icon = app_icon(&desk, id, Side::Bar, ICON * size / f64::from(SIZE) * point());
-        let menu = menus::button(button, desk.apps(), desk.settings(), desk.rules());
+        let menu =
+            menus::button(button, desk.apps(), desk.settings(), desk.folders(), desk.rules());
         let mirrored = Arc::clone(&self.shape.mirrored);
         let leave = TaskbarCommand::Preview(PreviewCommand::Unrest);
         let rest = if button.open() {
@@ -482,7 +483,7 @@ impl Taskbar {
                 acts::act(leave, self.screen, &self.desk, cx);
             }
             // The desk presses these.
-            ShellKeyKind::App | ShellKeyKind::NewWindow => {}
+            ShellKeyKind::App | ShellKeyKind::NewWindow | ShellKeyKind::Files => {}
             ShellKeyKind::Switch
             | ShellKeyKind::SwitchApp
             | ShellKeyKind::Spread
@@ -665,7 +666,9 @@ impl Component for Taskbar {
                 // Both are in the person's own way already.
                 cx.copy(ClipboardData::text(english(&copied)));
             }
-            TaskbarCommand::OpenVolume(name) => lists::open(&name, &self.quick, cx),
+            TaskbarCommand::OpenVolume(name) => {
+                lists::open(&name, &self.quick, &self.desk, cx);
+            }
             TaskbarCommand::Eject(name) => {
                 cx.send(&self.desk, DeskCommand::Eject(name));
             }

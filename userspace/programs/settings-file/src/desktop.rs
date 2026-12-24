@@ -251,14 +251,14 @@ impl Default for Desktop {
         let pins = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect();
         Desktop {
             taskbar: Taskbar {
-                pinned: pins(&["terminal"]),
+                pinned: pins(&["atlas", "terminal"]),
                 hidden_icons: Vec::new(),
                 date: true,
                 seconds: false,
             },
             main_screen: None,
             super_menu: SuperMenu {
-                pinned: pins(&["terminal", "help"]),
+                pinned: pins(&["atlas", "terminal", "help"]),
                 show_pinned: true,
                 show_recent: true,
                 show_all: true,

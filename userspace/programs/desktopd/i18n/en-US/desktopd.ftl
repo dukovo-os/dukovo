@@ -204,6 +204,13 @@ spread-found = { $count ->
 no-windows = No windows are open
 # Over what an app offers, in the menu of its button on the taskbar.
 tasks = Tasks
+# The list of the file manager's button on the taskbar.
+pinned-folders = Pinned
+recent-folders = Recent folders
+show-running-work = Show running work
+# Asks before it does.
+empty-the-trash = Empty the Trash...
+new-window = New window
 
 ## The overview of the desktops
 
