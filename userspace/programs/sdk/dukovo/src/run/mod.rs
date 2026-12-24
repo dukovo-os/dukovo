@@ -261,7 +261,8 @@ impl<'a> Options<'a> {
     }
 
     /// What is asked of an app of the kind `kind` through its environment
-    /// (`dukui`'s `app::past`), which `goes_on` where another stood, or not.
+    /// (`dukui`'s `app::past`), which `goes_on` where another stood, or not,
+    /// and which says when it shows.
     fn asks(&self, kind: Kind, goes_on: bool) -> Vec<String> {
         let mut asks = Vec::new();
         if self.watched && kind == Kind::App {
@@ -271,6 +272,9 @@ impl<'a> Options<'a> {
             // As the app sees its own folder.
             asks.push(format!("DUKUI_REPLAY={RECORDING}"));
             asks.extend(begins.to.map(|step| format!("DUKUI_REPLAY_TO={step}")));
+        }
+        if kind == Kind::App {
+            asks.push("DUKUI_TELL=1".into());
         }
         asks
     }
@@ -421,14 +425,14 @@ fn develop(
     making: File,
 ) -> Result<Option<u8>> {
     let asks = options.asks(app.kind, false);
-    let is_asked = !asks.is_empty();
     let words = with(asks, send(machine, app, options, true)?);
     drop(making);
 
     let turn = Turn::take(&app.keep(), machine.name())?;
     let command = app.kind == Kind::Command;
     let name = machine.name().to_string();
-    let shown = Shown { machine: name, command, told: false, asked: is_asked };
+    let asked = options.begins.is_some();
+    let shown = Shown { machine: name, command, told: false, asked };
     let mut log = Log::new(env.say, shown, seen_before(env, app));
     let mut hear = |stream, bytes: &[u8]| log.hear(stream, bytes);
     let code = machine.run(&words, &mut hear, &mut machine::ctrl_c())?;

@@ -281,7 +281,7 @@ impl Terminal {
     /// what the window server sent, what the tabs' programs wrote, the
     /// children that ended, and the clipboard's text.
     fn wait(&mut self) -> io::Result<()> {
-        let timeout = self.next_due().map(|due| due.saturating_duration_since(Instant::now()));
+        let due = self.next_due();
         let mut waited = Vec::new();
         waited.push(PollFd::new(self.children.as_fd(), libc::POLLIN));
         let sends = if self.full { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
@@ -292,7 +292,7 @@ impl Terminal {
         }
         let tabs_end = waited.len();
         waited.extend(self.clipboard.waited().map(|(pipe, events)| PollFd::new(pipe, events)));
-        match poll::poll(&mut waited, timeout) {
+        match poll::poll_until(&mut waited, due) {
             Ok(_) => {}
             // A signal: what it says is in its pipe, for the next wait.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(()),

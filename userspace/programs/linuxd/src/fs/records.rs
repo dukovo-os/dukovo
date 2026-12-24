@@ -317,12 +317,8 @@ fn seccomp_of(field: Option<&str>) -> (u8, u32) {
 }
 
 impl Thread {
-    /// The threads `text` lists, in its order.
-    pub fn parse_all(text: &[u8]) -> Vec<Thread> {
-        text.split(|&byte| byte == b'\n').filter_map(Thread::parse).collect()
-    }
-
-    fn parse(line: &[u8]) -> Option<Thread> {
+    /// The thread `line` describes.
+    pub fn parse(line: &[u8]) -> Option<Thread> {
         let (fields, name) = pairs(line, "name");
         let field = |key: &str| fields.iter().find(|(name, _)| *name == key).map(|(_, v)| *v);
         let count = |key: &str| field(key).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -354,24 +350,30 @@ pub struct Descriptor {
     pub kind: String,
     /// The node number of its file.
     pub id: u64,
+    /// Whether it reads and writes, as its link's mode shows.
+    pub access: (bool, bool),
     /// The path it was opened by, or a pipe's or socket's name.
     pub path: Option<Vec<u8>>,
 }
 
 impl Descriptor {
-    /// The descriptors `text` lists, in its order: the lines for slots
-    /// that are not descriptors are left out.
-    pub fn parse_all(text: &[u8]) -> Vec<Descriptor> {
-        text.split(|&byte| byte == b'\n').filter_map(Descriptor::parse).collect()
-    }
-
-    fn parse(line: &[u8]) -> Option<Descriptor> {
+    /// The descriptor `line` describes: none for the line of a slot that
+    /// is not one.
+    pub fn parse(line: &[u8]) -> Option<Descriptor> {
         let (fields, path) = pairs(line, "path");
         let field = |key: &str| fields.iter().find(|(name, _)| *name == key).map(|(_, v)| *v);
         Some(Descriptor {
             fd: field("fd")?.parse().ok()?,
             kind: field("kind")?.to_string(),
             id: field("id").and_then(|id| id.parse().ok()).unwrap_or(0),
+            access: match field("access") {
+                Some("r") => (true, false),
+                Some("w") => (false, true),
+                Some("-") => (false, false),
+                // An object that is no file has none: an event descriptor
+                // or a timer, which Linux opens to read and write.
+                _ => (true, true),
+            },
             path,
         })
     }
@@ -449,7 +451,8 @@ mod tests {
             involuntary_switches=8 policy=other priority=0 nice=0 name=main\n\
             number=10 run=sleeping cpu=1 user_ns=1 system_ns=2 voluntary_switches=3 \
             involuntary_switches=4 policy=batch priority=0 nice=5 waits=futex name=a b\n";
-        let threads = Thread::parse_all(text.as_bytes());
+        let threads: Vec<Thread> =
+            text.lines().filter_map(|line| Thread::parse(line.as_bytes())).collect();
         assert_eq!(threads.len(), 2);
         assert_eq!((threads[0].number, threads[0].state, threads[0].cpu), (9, State::Running, 2));
         assert_eq!(threads[1].name, "a b");
@@ -463,7 +466,7 @@ mod tests {
         let line = |seccomp: &str, nnp: &str| {
             let text =
                 format!("number=9 run=running seccomp={seccomp} no_new_privs={nnp} name=m\n");
-            let thread = Thread::parse_all(text.as_bytes()).remove(0);
+            let thread = Thread::parse(text.trim_end().as_bytes()).unwrap();
             (thread.seccomp, thread.no_new_privs)
         };
         assert_eq!(line("off", "no"), ((0, 0), false));
@@ -481,7 +484,8 @@ mod tests {
             fd=4 kind=pipe access=r id=77 size=0 fs=pipefs mount=2 rights=read path=pipe\n\
             fd=5 kind=socket access=rw id=78 rights=read\n\
             fd=6 kind=eventfd rights=read\n";
-        let descriptors = Descriptor::parse_all(text.as_bytes());
+        let descriptors: Vec<Descriptor> =
+            text.lines().filter_map(|line| Descriptor::parse(line.as_bytes())).collect();
         let targets: Vec<(u32, String)> =
             descriptors.iter().map(|d| (d.fd, String::from_utf8(d.target()).unwrap())).collect();
         assert_eq!(
@@ -494,6 +498,9 @@ mod tests {
                 (6, "anon_inode:[eventfd]".to_string()),
             ]
         );
+        let access: Vec<(bool, bool)> = descriptors.iter().map(|d| d.access).collect();
+        let (read, both) = ((true, false), (true, true));
+        assert_eq!(access, [both, read, read, both, both]);
     }
 
     #[test]

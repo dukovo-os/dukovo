@@ -7,6 +7,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use dukui::serde::{Deserialize, Serialize};
+
 /// The most notes kept: more than a person writes by hand, and few enough to
 /// hold them all in memory.
 pub const MOST_NOTES: usize = 1000;
@@ -18,8 +20,10 @@ pub const MOST_CHARS: usize = 65_536;
 /// characters.
 const MOST_BYTES: u64 = 4 * MOST_CHARS as u64;
 
-/// What the folder held.
-#[derive(Debug, Default)]
+/// What the folder held. A command carries it to the window, and a recording
+/// of the app, which `dukovo run --watch` makes, holds what commands carry.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(crate = "dukui::serde")]
 pub struct Loaded {
     pub notes: BTreeMap<u32, String>,
     /// The highest number a note's file has, read or not, so that a new

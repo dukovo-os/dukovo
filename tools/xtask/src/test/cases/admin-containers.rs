@@ -127,7 +127,7 @@ const CHANGES: [&str; 27] = [
 ];
 
 /// The changes that answer with a task.
-const TASKS: [&str; 15] = [
+const TASKS: [&str; 16] = [
     "stop",
     "restart",
     "remove",
@@ -141,6 +141,7 @@ const TASKS: [&str; 15] = [
     "run",
     "pull",
     "image-check",
+    "image-remove",
     "image-prune",
     "volume-prune",
 ];

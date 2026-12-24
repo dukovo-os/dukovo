@@ -53,19 +53,21 @@ the objects that TLA+ states and TLC checks.
   every capability in the new map when the rest are made. EINVAL for a flag
   that is not one of `CLONE_FILES`, `CLONE_FS`, `CLONE_SYSVSEM`,
   `CLONE_THREAD`, `CLONE_SIGHAND`, `CLONE_VM` and the `CLONE_NEW*` ones, for
-  `CLONE_NEWTIME` (one clock), for `CLONE_THREAD`, `CLONE_SIGHAND` and
-  `CLONE_VM` in a process of several threads as on Linux, and for
-  `CLONE_NEWUSER` and `CLONE_NEWNS` in one (Linux changes the calling
-  thread's; the user map and the root are the process's here). EPERM for
+  `CLONE_NEWTIME` (one clock), and for any flag in a process of several
+  threads: Linux refuses `CLONE_THREAD`, `CLONE_SIGHAND`, `CLONE_VM` and
+  `CLONE_NEWUSER` there and gives the calling thread alone what the others
+  name, but the namespaces, the root, the working directory and the
+  descriptors are the process's here, and an answer of 0 would leave the
+  thread sharing what it takes for its own, or move the others. EPERM for
   `CLONE_NEWUSER` from a chrooted process or one whose user or group its
   map has no id for, and for any other `CLONE_NEW*` without CAP_SYS_ADMIN.
-  ENOSPC for a user map 32 deep or a number space 8 deep (Linux allows 32;
-  ADR 0631's limit stays). `CLONE_FILES`, `CLONE_FS` and `CLONE_SYSVSEM`
-  alone are 0. `CLONE_NEWNS` copies the mount namespace (below),
-  `CLONE_NEWUTS` and `CLONE_NEWIPC` copy the host names and the System V
-  place, `CLONE_NEWPID` makes a number space for the process's children,
-  `CLONE_NEWCGROUP` a cgroup namespace of its resource domain, and
-  `CLONE_NEWNET` a network space (ADR 0638).
+  ENOSPC for a user map 32 deep, a number space 8 deep (Linux allows 32;
+  ADR 0631's limit stays) or a network space 32 deep. `CLONE_FILES`,
+  `CLONE_FS` and `CLONE_SYSVSEM` alone are 0. `CLONE_NEWNS` copies the mount
+  namespace (below), `CLONE_NEWUTS` and `CLONE_NEWIPC` copy the host names
+  and the System V place, `CLONE_NEWPID` makes a number space for the
+  process's children, `CLONE_NEWCGROUP` a cgroup namespace of its resource
+  domain, and `CLONE_NEWNET` a network space (ADR 0638).
 - **`clone` and `clone3`** with `CLONE_NEW*` do as `unshare` for the child
   before it runs; with `CLONE_NEWPID` the child is process 1 of the new
   number space. Linux's EINVALs stay: `CLONE_FS` with `CLONE_NEWNS` or
@@ -77,7 +79,7 @@ the objects that TLA+ states and TLC checks.
   that process, all or none (Linux 5.8). EBADF; EINVAL for a descriptor that
   is neither, for an `nstype` that is not the file's kind, for the process's
   own user map, for a number space that is neither its own nor below it,
-  and for a user or mount join in a process of several threads; EPERM
+  and for any join in a process of several threads; EPERM
   without CAP_SYS_ADMIN over the owner of the target and in the map it is
   in, and for a mount join without CAP_SYS_CHROOT too. After a user join the
   process has every capability in the map; after a mount join its root and
@@ -103,15 +105,16 @@ the objects that TLA+ states and TLC checks.
   A write is Linux's `map_write`: at most 340 lines of `inside outside
   count` in 4095 bytes, no overlaps, EINVAL for text it refuses, EPERM for a
   second write of the kind and for an outside range that is not within the
-  parent's ids, and, unless the writer holds CAP_SETUID (CAP_SETGID) in
-  the parent, only one line of one id, its own, and for `gid_map` only after
-  `setgroups` holds `deny`. A process in a map it made below the person's
-  acts for the ids that the maps compose, owns what they stand for, sees a
-  file's owner by its own ids (the overflow id for one it has none for) and
-  names the ids it gives by them (EINVAL for one it has none for); its
-  capabilities count only over a file whose owner and group it has ids for,
-  and it is never given a set-user-ID or set-group-ID program's ids. The
-  kernel's own checks see the real user alone (ADR 0632).
+  parent's ids, and, unless the writer and the process that opened the file
+  both hold CAP_SETUID (CAP_SETGID) in the parent (Linux's
+  `file_ns_capable`), only one line of one id, the opener's own, and for
+  `gid_map` only after `setgroups` holds `deny`. A process in a map it made
+  below the person's acts for the ids that the maps compose, owns what they
+  stand for, sees a file's owner by its own ids (the overflow id for one it
+  has none for) and names the ids it gives by them (EINVAL for one it has
+  none for); its capabilities count only over a file whose owner and group
+  it has ids for, and it is never given a set-user-ID or set-group-ID
+  program's ids. The kernel's own checks see the real user alone (ADR 0632).
 - **The view stack** (radix-directory(2), version 18). A name of a view
   keeps a stack of what is attached to it. `attach_over` puts a place on top
   of what is there, as a mount lies over a mount, making the folders on the
@@ -271,7 +274,8 @@ the objects that TLA+ states and TLC checks.
   mounting block devices; a `proc` mount that shows a nested number
   space's processes, where it shows the container's; joining a namespace
   by a bind-mounted file, which Hull's `/proc/<pid>/ns/<name>` paths
-  replace; per-thread mount namespaces; Linux's `verify_root_map`;
+  replace; namespaces, a working directory and descriptors of one thread;
+  Linux's `verify_root_map`;
   set-user-ID, set-group-ID and file capabilities for a program reached
   from a user map below the capability's; and joining another process's
   mount namespace by path. Each has a row in `docs/deferred.md`.

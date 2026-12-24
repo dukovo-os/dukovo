@@ -157,10 +157,10 @@ impl<'a, P: Platform> Kcs<'a, P> {
                     self.platform.out8(self.data, READ);
                 }
                 STATE_IDLE if count > 0 => {
-                    // The response is over; the BMC leaves a dummy byte,
-                    // which is read to clear OBF.
-                    self.wait_obf()?;
-                    self.platform.in8(self.data);
+                    // The response is over. The BMC leaves a dummy byte,
+                    // which is read to clear OBF; some leave none, and one
+                    // that comes late is read before the next message.
+                    self.clear_obf(status);
                     return Ok((header, count));
                 }
                 _ => return Err(Error::Interface),
@@ -189,8 +189,7 @@ impl<'a, P: Platform> Kcs<'a, P> {
         if state(status) != STATE_IDLE {
             return Err(Error::Interface);
         }
-        self.wait_obf()?;
-        self.platform.in8(self.data);
+        self.clear_obf(status);
         Ok(())
     }
 

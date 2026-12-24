@@ -7,10 +7,10 @@
 // the chip is a menu of them. admind sends the list of trials in the `trial`
 // event; the chip counts down from it by this browser's clock, which the next
 // list corrects. It says nothing aloud, since the page that owns the trial has
-// the polite region. The words are lib/trial-model.js's.
+// the polite region. The words are lib/trial-chip-model.js's.
 
 import { h, icon } from '../dom.js';
-import { chipWords, heldTrials, stillShown } from '../lib/trial-model.js';
+import { chipWords, heldTrials, stillShown } from '../lib/trial-chip-model.js';
 import { menu } from './menus.js';
 
 /** How often the countdown is drawn. */

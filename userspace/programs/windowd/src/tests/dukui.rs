@@ -13,7 +13,7 @@
 //! popups and dialogs are.
 
 use std::collections::VecDeque;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
@@ -35,6 +35,7 @@ use window_frame::Look;
 use window_frame::theme::Scheme as FrameScheme;
 use window_protocols::client::ConsentTold;
 use window_test::{KINDS, ReaderTold};
+use wire_times::{Input, Relay, SILENCE, What, answers, first_frame};
 
 use super::clipboard::app as reader_kind;
 use super::consent::Actionsd;
@@ -344,6 +345,24 @@ fn a_title_the_app_sets_is_the_one_the_window_list_and_the_reader_see() {
     world.settle();
     let told = world.ask(&reader, |client| client.reader_told().unwrap());
     assert!(told.iter().any(|told| matches!(told, ReaderTold::WindowGone(_))), "{told:?}");
+}
+
+#[test]
+fn an_app_that_was_busy_while_a_reader_stopped_and_began_is_told_that_one_began() {
+    let (mut world, app, _) = with_window();
+    let other = world.describing(8);
+    let began = |pump: &mut Pump| {
+        let told = pump.until(|event| matches!(event, Event::TreeWanted { wanted: true, .. }));
+        told.iter().filter(|event| matches!(event, Event::TreeWanted { .. })).count()
+    };
+    let reader = world.reads();
+    assert_eq!(ask(&mut world, &app, began), 1);
+    // The app reads nothing while the reader fails and the next begins.
+    drop(reader);
+    assert!((0..500).any(|_| !world.wants_tree(&other)), "the reader is still there");
+    let _next = world.reads();
+    assert!(world.wants_tree(&other));
+    assert_eq!(ask(&mut world, &app, began), 1, "the next reader has no tree of the window");
 }
 
 #[test]
@@ -815,6 +834,102 @@ fn a_popup_flips_at_the_screen_s_edge_takes_a_press_and_a_press_elsewhere_dismis
     assert_eq!(told.last(), Some(&Event::Dismissed { window: popup }));
 }
 
+/// Opens a menu of `app` at the last press, 100 by 30 under the point
+/// (40, 60) of `window`, which has the keyboard and the pointer.
+fn open_menu(world: &mut World, app: &App, window: WindowId) -> WindowId {
+    let size = Size { width: 100, height: 30 };
+    let placement = Placement {
+        anchor: Area { x: 40, y: 50, width: 20, height: 10 },
+        size,
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        ..Placement::default()
+    };
+    let menu = ask(world, app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: true, pointer: true };
+        let menu = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let menu = menu.expect("the desktop takes the menu");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == menu));
+        assert!(pump.platform.present(menu, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        pump.send();
+        menu
+    });
+    world.settle();
+    menu
+}
+
+#[test]
+fn a_press_after_an_app_closed_its_menu_is_where_the_pointer_went_and_the_next_menu_has_the_keys() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let press = |world: &mut World, x: i32, y: i32| {
+        // One motion, as a tablet's or a remote screen's pointer makes.
+        world.click(left as i32 + x, top as i32 + y);
+        let told = ask(world, &app, move |pump| pump.until(|event| pressed_on(event, window)));
+        let Some(Event::Pointer(press)) = told.last() else { panic!("{told:?}") };
+        (press.x as i32, press.y as i32)
+    };
+    assert_eq!(press(&mut world, 10, 20), (10, 20));
+    let menu = open_menu(&mut world, &app, window);
+    world.tap(KEY_ESC);
+    ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.window == menu && key.pressed));
+        pump.platform.close(menu);
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(press(&mut world, 200, 120), (200, 120));
+    let menu = open_menu(&mut world, &app, window);
+    world.tap(KEY_ESC);
+    let told = ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.pressed))
+    });
+    let Some(Event::Key(key)) = told.last() else { panic!("{told:?}") };
+    assert_eq!((key.window, key.code), (menu, u32::from(KEY_ESC)), "{told:?}");
+}
+
+#[test]
+fn a_popup_that_opens_and_closes_has_its_own_pixels_drawn_and_not_its_window_s() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let size = Size { width: 100, height: 30 };
+    let placement = Placement {
+        anchor: Area { x: 40, y: 50, width: 20, height: 10 },
+        size,
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        ..Placement::default()
+    };
+    let before = world.showed();
+    let popup = ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: false, pointer: false };
+        let popup = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let popup = popup.expect("the desktop takes the popup");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == popup));
+        assert!(pump.platform.present(popup, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        pump.send();
+        popup
+    });
+    world.settle();
+    let (x, y) = (left + 40, top + 60);
+    assert_eq!(world.colour(x + 99, y + 29), pattern::colour(21, 99, 29));
+    let drawn = |world: &World, from: usize| -> Vec<radix_display::Rect> {
+        world.showed_since(from).into_iter().flat_map(|showed| showed.damage).collect()
+    };
+    let place = radix_display::Rect { x: x as i32, y: y as i32, width: 100, height: 30 };
+    let opened = drawn(&world, before);
+    assert!(!opened.is_empty() && opened.iter().all(|rect| *rect == place), "{opened:?}");
+    let before = world.showed();
+    ask(&mut world, &app, move |pump| {
+        pump.platform.close(popup);
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(world.colour(x + 99, y + 29), pattern::colour(7, 139, 89));
+    let closed = drawn(&world, before);
+    assert!(!closed.is_empty() && closed.iter().all(|rect| *rect == place), "{closed:?}");
+}
+
 #[test]
 fn an_attached_dialog_dims_its_window_which_hears_no_press_while_it_shows() {
     let (mut world, app, window) = with_window();
@@ -1091,4 +1206,54 @@ fn an_app_is_told_of_a_newer_version_of_itself() {
         let told = pump.until(|event| matches!(event, Event::Updated { .. }));
         assert_eq!(told.last(), Some(&Event::Updated { version: "2.1.0".to_owned() }));
     });
+}
+
+#[test]
+fn a_relay_between_an_app_and_the_desktop_reads_its_input_and_its_frames() {
+    let name = format!("windowd-relayed-{}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let listener = UnixListener::bind(folder.join("windowd")).unwrap();
+    let relay = Relay::start(&folder.join("relay"), &folder.join("windowd")).unwrap();
+    let theirs = UnixStream::connect(folder.join("relay")).unwrap();
+    let (ours, _) = listener.accept().unwrap();
+    let mut world = World::one_screen();
+    world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
+    let app = on(theirs);
+    let window = ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        // The focus is told before the frame shows, or after.
+        let told = pump.show(window, SIZE, 7, 1);
+        if !told.iter().any(|event| matches!(event, Event::Focus { focused: true, .. })) {
+            pump.until(|event| matches!(event, Event::Focus { focused: true, .. }));
+        }
+        window
+    });
+    world.settle();
+    let opened = relay.take();
+    assert!(first_frame(&opened, 0).is_some(), "{opened:?}");
+
+    std::thread::sleep(SILENCE);
+    world.tap(KEY_A);
+    ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if !key.pressed));
+        pump.show(window, SIZE, 8, 2);
+    });
+    let typed = relay.take();
+    let answered = answers(&typed, Input::Key);
+    assert_eq!((answered.times.len(), answered.dropped), (1, 0), "{typed:?}");
+
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.point(left as i32 + 10, top as i32 + 20);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Pointer(_)));
+    });
+    let pointed = relay.take();
+    let on = |what: &What| match *what {
+        What::Motion { x, y, .. } => Some((x.floor(), y.floor())),
+        _ => None,
+    };
+    assert_eq!(pointed.iter().find_map(|passed| on(&passed.what)), Some((10.0, 20.0)));
+    drop(relay);
+    std::fs::remove_dir_all(folder).unwrap();
 }

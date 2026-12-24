@@ -21,6 +21,9 @@ use crate::say::hold;
 /// Anything happens within this time on the slowest computer that tests.
 const COMES: Duration = Duration::from_secs(60);
 
+/// What an app writes when its window opens.
+const SHOWS: &str = "dukovo-shown: {\"after_ms\":41,\"width\":760,\"height\":480}\n";
+
 /// How a run goes on the machine.
 #[derive(Clone, Copy)]
 enum Goes {
@@ -114,7 +117,7 @@ impl Machine for Desk {
                     asked: false,
                     frames: Vec::new(),
                 }));
-                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                say(Said::Err { text: SHOWS.into() });
                 self.there.send(()).unwrap();
                 stop.blocking_recv();
                 say(ended(143, None));
@@ -153,7 +156,7 @@ impl Machine for Desk {
             }
             Goes::PanicsAtItsEnd => {
                 say(started());
-                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                say(Said::Err { text: SHOWS.into() });
                 self.there.send(()).unwrap();
                 stop.blocking_recv();
                 say(ended(101, Some("panicked: too late")));
@@ -161,7 +164,7 @@ impl Machine for Desk {
             }
             Goes::WhenToldTwice => {
                 say(started());
-                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                say(Said::Err { text: SHOWS.into() });
                 self.there.send(()).unwrap();
                 stop.blocking_recv();
                 stop.blocking_recv();

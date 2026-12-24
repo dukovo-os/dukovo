@@ -60,7 +60,7 @@ impl Rig {
         let scale = self.0.zoom.number();
         let size = self.0.windows[&window].size.pixels(scale);
         let pixels = vec![0xff; stride_of(size.width) * size.height as usize];
-        let commit = Commit { number: 1, damage: &[], configure: None, scale };
+        let commit = Commit { number: 1, damage: &[], covers: false, configure: None, scale };
         self.0.commit(window, (size.width, size.height), &pixels, &commit).unwrap();
     }
 

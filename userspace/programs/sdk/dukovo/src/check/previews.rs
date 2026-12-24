@@ -23,7 +23,7 @@ use dukui_platform::{Scheme, Size};
 
 use super::allowed::{self, Marks};
 use super::weight::{Opening, Openings};
-use super::{Finding, Level, SOURCE_MAX, Source, Spot, sources, spot_in};
+use super::{Finding, Level, SOURCE_MAX, Source, Spot, spot_in, unrecorded};
 use crate::advice::Place;
 use crate::packages::{self, Part};
 use crate::preview::{programs, running, until_stopped};
@@ -99,17 +99,22 @@ pub struct Looked {
 /// What [`show`] gave: each preview's answer, and how long they take to open.
 type Answered = (Vec<Answer>, Openings);
 
-/// Builds the previews of `project`, the app of `ready`, for this computer,
-/// and gives what is wrong with them, and with `timed` how long they take to
-/// open. An app that has none, and is not made with DukUI, has nothing to
-/// look at.
+/// Builds the previews of `project`, the app of `ready`, whose files are
+/// `sources`, for this computer, and gives what is wrong with them, and with
+/// `timed` how long they take to open. An app that has none, and is not made
+/// with DukUI, has nothing to look at.
 ///
 /// # Errors
 ///
 /// If something of the SDK cannot be had, or a test program cannot be run.
 /// Code that does not build and a preview that does not show are findings.
-pub fn look(env: &Env, project: &Project, ready: &work::Ready, timed: bool) -> Result<Looked> {
-    let sources = sources(&project.folder)?;
+pub(super) fn look(
+    env: &Env,
+    project: &Project,
+    ready: &work::Ready,
+    sources: Vec<Source>,
+    timed: bool,
+) -> Result<Looked> {
     let app = ready.followed();
     let mut files = Files::new(&app.folder, &app.package.workspace, sources);
     if !files.own().any(|file| file.marks.previews) {
@@ -450,8 +455,13 @@ fn failed(name: &str, seen: &Seen, bears_the_rest: bool) -> Option<report::Findi
 /// has those that something does.
 fn unused(file: &File, used: &BTreeSet<(PathBuf, usize)>) -> Vec<Finding> {
     let idle = |line| !used.contains(&(file.file.clone(), line));
-    // What was not built for the previews could break no rule in one.
-    let allowed = file.marks.allowed.iter().filter(|allowed| !allowed.is_under_cfg);
+    // What was not built for the previews could break no rule in one, and
+    // what is no matter of a preview is looked at elsewhere.
+    let allowed = file
+        .marks
+        .allowed
+        .iter()
+        .filter(|allowed| !allowed.is_under_cfg && allowed.rule != unrecorded::RULE);
     allowed
         .filter(|allowed| idle(allowed.line))
         .map(|allowed| {

@@ -14,6 +14,10 @@
 //! program's last description of it goes, the connection is lost, and
 //! the mount's calls fail as not connected.
 //!
+//! A program that ends while another process holds a description of its
+//! connection may be started again on it: with `FUSE_NOTIFY_RESEND`, the
+//! new one is sent what the first had read and not answered.
+//!
 //! The device is Linux's number 10:229, which a device node made
 //! elsewhere opens too.
 
@@ -60,8 +64,13 @@ fn caller() -> Caller {
     let me = sched::running();
     let Some(user) = me.as_ref().and_then(|me| me.user()) else { return Caller::default() };
     let identity = user.process.identity();
-    let pid = u32::try_from(user.process.number()).unwrap_or(u32::MAX);
-    Caller { uid: identity.user, gid: identity.group, pid }
+    let number = |number| u32::try_from(number).unwrap_or(u32::MAX);
+    Caller {
+        uid: identity.user,
+        gid: identity.group,
+        pid: number(user.process.number()),
+        thread: me.as_ref().map_or(0, |me| number(me.id())),
+    }
 }
 
 /// A character device's attributes.

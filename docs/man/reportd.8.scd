@@ -90,9 +90,9 @@ home, in _/shared_ or on a volume, is not read, so that reportd, which
 runs as root, never parses a file a user could have made: its frames
 come from the chain of frame pointers alone, as its file and offset.
 
-A crash belongs to a service when the name of the resource domain of its
-process, which the kernel's record holds (*radix-crashes*(4)), is the name
-of a service that Spark lists (*radix-scheduling*(7)).
+A crash belongs to a service when the resource domain of its process,
+whose path the kernel's record holds (*radix-crashes*(4)), is
+_services/NAME_, NAME a service that Spark lists (*radix-scheduling*(7)).
 
 At most 100 crashes are kept, within 8 MiB. Each is deleted after 30 days,
 or at once by *report forget*.
@@ -240,10 +240,16 @@ The server answers *201* and *{"id": "<32 digits>", "counted_from":
 "YYYY-MM-DD"}*, the first day whose totals can count it. *DELETE
 /v1/profiles/ID*, with the key in *Profile-Key*, deletes it; no request
 reads one back. A profile that cannot be sent waits in
-_/system/state/reports/profiles/waiting_ and is tried as a report is, for
-30 days, and is then dropped, unless the server may have it. One that was sent is kept, with its key and its text, in
-_/system/state/reports/profiles/sent_ until *hardware share delete* has the
-server delete it. When the answer to a try was lost, the server may have a
+_/system/state/reports/profiles/waiting_ and is tried with the waits of a
+report, for 30 days, and is then dropped, unless the server may have it.
+So that the times of the connections tie no profile to another or to a
+report, each try after the first comes later by a time between 5 minutes
+and 3 hours that is chosen at random once for the profile; at most one
+waiting profile is tried in a look at the queue, and none in one that tried
+a report; and one whose time passed while nothing looked, as on a machine
+that was off, is put off by 5 to 20 minutes. One that was sent is kept, with
+its key and its text, in _/system/state/reports/profiles/sent_ until
+*hardware share delete* has the server delete it. When the answer to a try was lost, the server may have a
 profile that waits: it stays here with its key until it is deleted, which
 sends it again with the same key, which the server answers with the ID it has,
 and deletes that. With *profiles = false* in *report.toml*(5) nothing is sent

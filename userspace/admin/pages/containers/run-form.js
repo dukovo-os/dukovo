@@ -332,6 +332,8 @@ export function makeRunForm(view, initial, {
       say();
       apply();
     },
+    /** The value field of the secret called `name`, or null. */
+    secretInput: (name) => environment.rows.find((row) => row.secret.checked && row.read().name.trim() === name)?.value ?? null,
     /** Empties the secret values, once they have been sent. */
     clearSecrets() {
       for (const row of environment.rows) if (row.secret.checked) row.value.value = '';

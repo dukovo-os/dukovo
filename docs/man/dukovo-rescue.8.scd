@@ -311,7 +311,7 @@ that died. The line it holds names the person, what they do and where.
 
 _boot/rescue_ on each EFI system partition
 	Rescue: _startup/_ with the kernel, _system_, the boot archive of
-	the rest of the release, and _release/_, its signed metadata and
+	the rest of the release, its files packed (*radix-processes*(7)), and _release/_, its signed metadata and
 	list and _version_, the release it is. _boot/rescue.new_ and
 	_boot/rescue.old_ are there only while a new copy is switched in,
 	as *sysupdate*(8) writes one each time a newer release proves itself

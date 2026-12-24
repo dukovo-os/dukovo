@@ -227,6 +227,9 @@ mod asked {
         from: Receiver<BufReader<ChildStdout>>,
         picture: Vec<u32>,
         size: (u32, u32),
+        /// What it said last of how far it was played: it may say so before
+        /// or after it says what it shows.
+        played: Option<Say>,
     }
 
     impl Live {
@@ -259,7 +262,7 @@ mod asked {
                     let _ = program.lock().unwrap().kill();
                 }
             });
-            Live { program, to, from, picture: Vec::new(), size: (0, 0) }
+            Live { program, to, from, picture: Vec::new(), size: (0, 0), played: None }
         }
 
         /// Hears the preview until it says what `wanted` gives something
@@ -268,6 +271,9 @@ mod asked {
             loop {
                 match self.from.heard().unwrap().expect("the preview runs") {
                     Heard::Said(said) => {
+                        if matches!(said, Say::Played { .. }) {
+                            self.played = Some(said.clone());
+                        }
                         if let Some(found) = wanted(&said) {
                             return found;
                         }
@@ -455,7 +461,10 @@ mod asked {
 
     /// How far the app of `live` says that it was played.
     fn played(live: &mut Live) -> Say {
-        live.until(|said| matches!(said, Say::Played { .. }).then(|| said.clone()))
+        live.played.take().unwrap_or_else(|| {
+            live.until(|said| matches!(said, Say::Played { .. }).then_some(()));
+            live.played.take().unwrap()
+        })
     }
 
     #[test]

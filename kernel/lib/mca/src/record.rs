@@ -5,11 +5,13 @@
 //! parts of it that need no hardware, so that their tests run on the host.
 //!
 //! - [`Ring`]: the last [`RING_ENTRIES`] errors, each a fixed-size
-//!   [`Entry`], the oldest dropped first. Nothing is allocated. An entry
-//!   says where the report came from ([`Source`]: a machine-check bank,
-//!   one of the firmware's error sources, the boot error record, PCIe
-//!   AER), how bad it was ([`Severity`]), what kind of part ([`Kind`]),
-//!   and which part, by the name on the board where it is known.
+//!   [`Entry`], and the last [`SERIOUS_ENTRIES`] serious ones from before
+//!   those, which a flood of corrected errors so never pushes out. The
+//!   oldest is dropped first. Nothing is allocated. An entry says where
+//!   the report came from ([`Source`]: a machine-check bank, one of the
+//!   firmware's error sources, the boot error record, PCIe AER), how bad
+//!   it was ([`Severity`]), what kind of part ([`Kind`]), and which part,
+//!   by the name on the board where it is known.
 //! - [`RateLimit`]: how many log lines a part (a bank, a DIMM, a device)
 //!   may have in a minute, so that a failing DIMM does not fill the log.
 //!   The record and the counts take every error; only the log is
@@ -22,8 +24,12 @@
 
 use core::fmt::{self, Write};
 
-/// How many errors the record keeps.
+/// How many errors the record keeps, whatever they are.
 pub const RING_ENTRIES: usize = 256;
+
+/// How many serious errors ([`Entry::serious`]) the record keeps besides
+/// those.
+pub const SERIOUS_ENTRIES: usize = 32;
 
 /// The bytes of an entry's text; what does not fit is cut at a character.
 pub const TEXT_BYTES: usize = 160;
@@ -208,11 +214,37 @@ pub struct Entry {
     pub text: Text,
 }
 
-/// The last [`RING_ENTRIES`] errors.
+impl Entry {
+    /// An entry of no error's yet.
+    const NONE: Entry = Entry {
+        seq: 0,
+        time_ns: 0,
+        source: Source::MachineCheck,
+        severity: Severity::Corrected,
+        kind: Kind::Processor,
+        count: 0,
+        dimm: None,
+        part: Text::new(),
+        text: Text::new(),
+    };
+
+    /// Whether somebody has to hear of the error: it was not corrected, or
+    /// it may have ended the last boot.
+    pub fn serious(&self) -> bool {
+        !self.severity.corrected() || self.source == Source::LastBoot
+    }
+}
+
+/// The last [`RING_ENTRIES`] errors, and the last [`SERIOUS_ENTRIES`]
+/// serious ones of those before them.
 pub struct Ring {
     entries: [Entry; RING_ENTRIES],
     /// Errors pushed since boot.
     total: u64,
+    /// The serious errors that others took the place of in `entries`.
+    serious: [Entry; SERIOUS_ENTRIES],
+    /// How many went there since boot.
+    moved: u64,
 }
 
 impl Ring {
@@ -223,33 +255,32 @@ impl Ring {
     #[allow(clippy::large_stack_arrays, clippy::new_without_default)]
     pub const fn new() -> Ring {
         Ring {
-            entries: [Entry {
-                seq: 0,
-                time_ns: 0,
-                source: Source::MachineCheck,
-                severity: Severity::Corrected,
-                kind: Kind::Processor,
-                count: 0,
-                dimm: None,
-                part: Text::new(),
-                text: Text::new(),
-            }; RING_ENTRIES],
+            entries: [Entry::NONE; RING_ENTRIES],
             total: 0,
+            serious: [Entry::NONE; SERIOUS_ENTRIES],
+            moved: 0,
         }
     }
 
-    /// Adds an error, numbering it (`entry.seq` is set), and drops the
-    /// oldest if the record is full. Returns the number.
+    /// Adds an error, numbering it (`entry.seq` is set). If the record is
+    /// full, the oldest makes room: a serious one takes the place of the
+    /// oldest serious one kept apart, and any other is dropped. Returns the
+    /// number.
     pub fn push(&mut self, mut entry: Entry) -> u64 {
         self.total += 1;
         entry.seq = self.total;
-        self.entries[(self.total as usize - 1) % RING_ENTRIES] = entry;
+        let place = &mut self.entries[(self.total as usize - 1) % RING_ENTRIES];
+        if place.serious() {
+            self.serious[self.moved as usize % SERIOUS_ENTRIES] = *place;
+            self.moved += 1;
+        }
+        *place = entry;
         self.total
     }
 
     /// How many errors the record holds.
     pub fn len(&self) -> usize {
-        (self.total as usize).min(RING_ENTRIES)
+        (self.total as usize).min(RING_ENTRIES) + (self.moved as usize).min(SERIOUS_ENTRIES)
     }
 
     /// Whether it holds none.
@@ -262,21 +293,21 @@ impl Ring {
         self.total
     }
 
-    /// The number of the oldest error kept; 1 until the record is full.
+    /// The number of the first of the last [`RING_ENTRIES`] errors, which
+    /// are all there; 1 until there are more.
     pub fn first_seq(&self) -> u64 {
-        self.total - self.len() as u64 + 1
+        self.total.saturating_sub(RING_ENTRIES as u64) + 1
     }
 
-    /// The error numbered `seq`, if the record still holds it.
-    pub fn get(&self, seq: u64) -> Option<&Entry> {
-        (seq >= self.first_seq() && seq <= self.total)
-            .then(|| &self.entries[(seq as usize - 1) % RING_ENTRIES])
-    }
-
-    /// The first error numbered at least `seq` (the oldest kept if the
-    /// record dropped it), for a reader that goes on from where it was.
+    /// The first error the record holds that is numbered at least `seq`,
+    /// for a reader that goes on from where it was.
     pub fn from(&self, seq: u64) -> Option<&Entry> {
-        self.get(seq.max(self.first_seq()))
+        // Those kept apart came before all the others.
+        let apart = self.serious.iter().filter(|entry| entry.seq != 0 && entry.seq >= seq);
+        apart.min_by_key(|entry| entry.seq).or_else(|| {
+            let seq = seq.max(self.first_seq());
+            (seq <= self.total).then(|| &self.entries[(seq as usize - 1) % RING_ENTRIES])
+        })
     }
 }
 
@@ -550,12 +581,54 @@ mod tests {
         assert_eq!(ring.len(), RING_ENTRIES);
         assert_eq!(ring.total(), RING_ENTRIES as u64 + 10);
         assert_eq!(ring.first_seq(), 11);
-        assert!(ring.get(10).is_none());
-        assert_eq!(ring.get(11).map(|e| e.time_ns), Some(10));
-        assert_eq!(ring.get(ring.total()).map(|e| e.seq), Some(ring.total()));
-        assert!(ring.get(ring.total() + 1).is_none());
+        assert_eq!(ring.from(11).map(|e| e.time_ns), Some(10));
+        assert_eq!(ring.from(ring.total()).map(|e| e.seq), Some(ring.total()));
+        assert!(ring.from(ring.total() + 1).is_none());
         // A reader that was at 4 goes on from the oldest kept.
         assert_eq!(ring.from(4).map(|e| e.seq), Some(11));
+    }
+
+    /// The numbers of the errors `ring` holds, as a reader of all of them
+    /// finds them.
+    fn numbers(ring: &Ring) -> std::vec::Vec<u64> {
+        let mut next = 1;
+        core::iter::from_fn(|| {
+            let seq = ring.from(next)?.seq;
+            next = seq + 1;
+            Some(seq)
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_flood_of_corrected_errors_leaves_the_serious_ones() {
+        let mut ring = Ring::new();
+        ring.push(Entry { source: Source::LastBoot, ..entry("ended the last boot") });
+        ring.push(entry("corrected"));
+        ring.push(Entry { severity: Severity::Recoverable, ..entry("not corrected") });
+        for _ in 0..10 * RING_ENTRIES {
+            ring.push(entry("corrected"));
+        }
+        assert_eq!(ring.from(1).unwrap().text.as_str(), "ended the last boot");
+        assert_eq!(numbers(&ring)[..3], [1, 3, ring.first_seq()]);
+        assert_eq!(numbers(&ring).len(), ring.len());
+        assert_eq!(ring.len(), RING_ENTRIES + 2);
+        // A reader that has seen the first goes on with the second.
+        assert_eq!(ring.from(2).map(|e| e.seq), Some(3));
+        assert_eq!(ring.from(4).map(|e| e.seq), Some(ring.first_seq()));
+    }
+
+    #[test]
+    fn the_last_serious_errors_are_kept_in_order() {
+        let mut ring = Ring::new();
+        let all = (RING_ENTRIES + 3 * SERIOUS_ENTRIES) as u64;
+        for _ in 0..all {
+            ring.push(Entry { severity: Severity::Fatal, ..entry("fatal") });
+        }
+        // As if the ring were that much larger.
+        assert_eq!(ring.len(), RING_ENTRIES + SERIOUS_ENTRIES);
+        let kept: std::vec::Vec<u64> = (all - ring.len() as u64 + 1..=all).collect();
+        assert_eq!(numbers(&ring), kept);
     }
 
     #[test]

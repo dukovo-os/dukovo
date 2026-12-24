@@ -41,7 +41,7 @@ A test of a model alone needs no window. `testing::run(&mut model,
 command)` returns the effects the command asked for:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/tests.rs:test}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/tests.rs:test}}
 ```
 
 ## Files, power, network and memory
@@ -174,32 +174,43 @@ how many runs there were and with which seeds.
 
 ## Recordings
 
-A debug build of an app writes down what enters it: each command, the
-answers and results of its tasks, and the time. Played in another process,
-the app runs the same commands and stands where it stood, with no task
-started and no file written. `dukovo run --watch` and `dukovo preview` have
-each new version go on so.
-
-A test plays one with `replay`:
+A recording is what entered an app: what the person did, what its tasks
+brought, and the times and random numbers that `cx` gave. Played, the same
+app comes to the same state, with nothing done outside of it.
 
 ```rust
-let recording = Recording::read("tests/recordings/step-118.jsonl").unwrap();
-let mut app = TestApp::new(notes());
-let played = app.replay(&recording);
-assert!(played.is_whole(), "{played}");
-app.expect(Role::Button, "Undo");
+{{#include ../../../userspace/programs/dukui/dukui/examples/clock.rs:recording}}
 ```
 
-**Make a Test of This** in the [inspector](dukui-inspector.md) writes such a
-test and its recording into the project of an app that `dukovo` runs. It
-goes into the module `tests` beside the function that makes the app, one
-like `fn notes() -> App`, and fails until you write its last line.
-`app.recording().save(..)` writes a recording from a test.
+`Recording::save` writes one into a file and `Recording::read` reads it, so a
+person's way to a fault can be a test. **Make a Test of This** in the
+[inspector](dukui-inspector.md) writes such a test for the step you stand at,
+and its recording, into the project of an app that `dukovo` runs. The test
+goes into the module `tests` beside the function that makes the app, one like
+`fn notes() -> App`, and fails until you write its last line.
 
-What an internal command carries is in the recording when its type derives
-serde's `Serialize` and `Deserialize`, also inside a `Carried`. Playing ends
-at a command that carries anything else, and `played` names the type. A
-`Secret` is written down as an empty one.
+`is_whole()` is false when the recording no longer fits the app, and `played`
+says why. Three things keep a recording from fitting:
+
+- a command that carries a type which cannot be written down. DukUI's own
+  types can, and so can a type of yours with `#[derive(CommandArg)]` or with
+  serde's derives, as below. A `Secret` is written as an empty one;
+- an app that asks the clock or chance by itself and not through `cx`;
+- a command that was removed or takes something else since.
+
+```rust
+/// What the task brings once it has read the folder.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(crate = "dukui::serde")]
+struct Library {
+    notes: Vec<Note>,
+}
+```
+
+That a type is missing the derives is said when a recording is played, not
+when the app is compiled. So a test like the one above is worth having in each
+app whose tasks bring values of its own: `dukovo preview` and `dukovo run
+--watch` keep the app's place by the same recording.
 
 ## Troubleshooting
 

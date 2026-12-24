@@ -17,8 +17,9 @@ use window_frame::{Bar, Button, Canvas, Layout, Rect, Shape, Theme, Zoom, tip};
 use super::managed::{MENU_WIDTH, menu, on};
 use super::notices::{banner_of, notice, notify};
 use super::screens::{pixel, placed, point_in, set};
+use super::seeing::point_to;
 use super::snap::rest;
-use super::{World, look};
+use super::{Program, World, look};
 use crate::screens::BACKGROUND;
 
 /// The size of the windows of these tests, in points, and the shade
@@ -280,34 +281,63 @@ fn a_notice_is_drawn_anew_when_its_screen_s_zoom_changes() {
     shows(&mut world, zoom(1.25), 820);
 }
 
-#[test]
-fn what_lies_under_a_window_does_not_show_at_the_edges_of_its_content() {
-    let mut world = World::one_screen();
-    set(&mut world, r#"{"screens": {"virtio0/0": {"scale": 1.25}}}"#);
-    // A white window, and a dark one over it, a step down and right:
-    // the dark one's corner is over the white one's content. The dark
-    // one's pixels say how much each covers, which is all, and its
-    // program does not say that the window hides what is under it.
-    let (white, dark) = (world.program(), world.program());
-    world.ask(&white, |client| client.show_plain(SIZE, 255).unwrap());
-    world.settle();
-    world.ask(&dark, |client| {
-        client.cover(false);
-        let pixels = [40, 40, 40, 255].repeat((SIZE.0 * SIZE.1) as usize);
+/// A window of [`SIZE`] all of one shade, whose program says with
+/// `covers` that it hides what is under it. Its pixels say how much each
+/// covers, which is all.
+fn shaded(world: &mut World, shade: u8, covers: bool) -> Program {
+    let program = world.program();
+    world.ask(&program, move |client| {
+        client.cover(covers);
+        let pixels = [shade, shade, shade, 255].repeat((SIZE.0 * SIZE.1) as usize);
         client.show_pixels(SIZE, &pixels).unwrap();
     });
     world.settle();
-    let quarter_more = zoom(1.25);
-    let (corner, _) = placed((820, 615), SIZE);
-    let (left, top) = pixels(quarter_more, (corner.0 + 32, corner.1 + 32));
-    let (_, layout) = frame(quarter_more);
-    // The dark window's pixels are a point each, shown a pixel and a
-    // quarter: the last at each edge fade, into the line around the
-    // content and not into the white under it.
-    let own = layout.content;
-    for (x, y) in [(own.x, own.y), (own.x + 40, own.y), (own.x, own.y + 40)] {
-        let shows = pixel(&mut world, 0, (left + x, top + y));
-        assert!(shows.iter().all(|part| *part <= 40), "({x}, {y}): {shows:?}");
+    program
+}
+
+#[test]
+fn what_lies_under_a_window_does_not_show_at_the_edges_of_its_content() {
+    for covers in [false, true] {
+        let mut world = World::one_screen();
+        set(&mut world, r#"{"screens": {"virtio0/0": {"scale": 1.25}}}"#);
+        // The dark one is a step down and right: its corner is over the
+        // white one's content.
+        let _white = shaded(&mut world, 255, false);
+        let _dark = shaded(&mut world, 40, covers);
+        let quarter_more = zoom(1.25);
+        let (corner, _) = placed((820, 615), SIZE);
+        let (left, top) = pixels(quarter_more, (corner.0 + 32, corner.1 + 32));
+        let (_, layout) = frame(quarter_more);
+        // The dark window's pixels are a point each, shown a pixel and a
+        // quarter: the last at each edge fade, into the line around the
+        // content and not into the white under it.
+        let own = layout.content;
+        for (x, y) in [(own.x, own.y), (own.x + 40, own.y), (own.x, own.y + 40)] {
+            let shows = pixel(&mut world, 0, (left + x, top + y));
+            assert!(shows.iter().all(|part| *part <= 40), "({x}, {y}): {shows:?}, {covers}");
+        }
+        assert_eq!(pixel(&mut world, 0, (left + own.x + 40, top + own.y + 40)), [40; 3]);
     }
-    assert_eq!(pixel(&mut world, 0, (left + own.x + 40, top + own.y + 40)), [40; 3]);
+}
+
+#[test]
+fn what_lies_under_a_window_does_not_show_at_its_edges_under_a_smooth_magnifier() {
+    for covers in [false, true] {
+        let mut world = World::one_screen();
+        let _white = shaded(&mut world, 255, false);
+        let (corner, within) = placed((1024, 768), SIZE);
+        let (left, top) = (corner.0 + 32 + within.0, corner.1 + 32 + within.1);
+        point_to(&mut world, f64::from(left), f64::from(top));
+        set(&mut world, r#"{"magnifier": {"on": true, "percent": 800, "smooth": true}}"#);
+        // Where the dark one comes, the screen was white.
+        let _dark = shaded(&mut world, 40, covers);
+        // The pointer stays where it is, and the window's first point is
+        // eight pixels from there, the first four of which fade.
+        let shows = |world: &mut World, right, down| pixel(world, 0, (left + right, top + down));
+        for (right, down) in [(0, 0), (1, 1), (200, 0), (0, 200)] {
+            let shown = shows(&mut world, right, down);
+            assert!(shown.iter().all(|part| *part <= 40), "({right}, {down}): {shown:?}, {covers}");
+        }
+        assert_eq!(shows(&mut world, 200, 200), [40; 3]);
+    }
 }

@@ -477,6 +477,8 @@ containers-runtime kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/sr
 containers-runtime tools/xtask/src/test/containers-fixtures.toml tools/xtask/src/test/cases/containers-monitor.rs
 containers-runtime userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/
 containers-runtime userspace/programs/linuxd/ userspace/programs/systools/src/subvolume.rs
+containers-runtime userspace/linux/core.c tools/xtask/src/test/cases/linux-programs.rs
+containers-runtime kernel/radix/src/user/users.rs kernel/radix/src/user/memberships.rs
 containers-service ports/podman/ userspace/programs/systools/src/hull/ userspace/programs/linuxd/
 containers-service userspace/programs/manifest/src/service/ userspace/spark/src/
 containers-service userspace/programs/systools/src/service.rs userspace/programs/systools/src/servicefiles.rs
@@ -679,6 +681,8 @@ disk-raw-4k kernel/drivers/nvme/ kernel/fs/block/ userspace/programs/systools/sr
 disk-raw-4k userspace/storage/
 disk-readers kernel/drivers/ahci/ kernel/drivers/nvme/ kernel/drivers/virtio/ kernel/fs/block/
 disk-readers kernel/radix/src/fs/disk/queue.rs userspace/posix/diskread.c
+disk-writers kernel/drivers/scsi/ kernel/drivers/virtio/ kernel/fs/block/
+disk-writers kernel/radix/src/fs/disk/queue.rs kernel/radix/src/fs/disk/virtio_scsi.rs
 display-beat kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
 display-beat userspace/programs/display-test/ userspace/programs/display-pattern/ tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
 display-handover kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
@@ -1378,6 +1382,12 @@ sdk-machine userspace/programs/systools/src/netd.rs userspace/programs/systools/
 sdk-machine kernel/lib/random/ kernel/lib/uacpi/src/generation.rs kernel/radix/src/acpi/generation.rs kernel/arch/x86_64/src/generation.rs
 sdk-machine kernel/arch/x86_64/src/random.rs kernel/radix/src/fs/devfs.rs
 sdk-machine kernel/drivers/virtio/ kernel/radix/src/fs/disk/virtio.rs kernel/radix/src/fs/sysfs.rs
+sdk-watch userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-driver/
+sdk-watch userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/sdk/dukovo/templates/ userspace/programs/windowd/
+sdk-watch userspace/programs/dkv/ userspace/programs/systools/src/authd/runs.rs userspace/programs/systools/src/bundled/
+sdk-watch userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+sdk-watch tools/xtask/src/app.rs tools/xtask/src/bundles.rs tools/xtask/src/userspace.rs
+sdk-watch tools/xtask/src/test/cases/sdk-watch.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 secure-boot boot/efiapi/ boot/manager/ boot/stub/ boot/startup-image/ tools/xtask/src/secure_boot.rs
 secure-boot kernel/hal/src/cmdline.rs kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
 secure-boot userspace/programs/authenticode/ userspace/programs/systools/src/boot_setup.rs
@@ -1461,6 +1471,8 @@ signin userspace/programs/systools/src/last.rs userspace/programs/systools/src/l
 signin userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
 signin userspace/programs/systools/src/sessions.rs userspace/programs/systools/src/signin.rs
 signin userspace/programs/systools/src/last/
+slot-switch kernel/radix/src/pcie/ kernel/lib/hw/src/pcie/ kernel/radix/src/fs/disk/mod.rs
+slot-switch kernel/radix/src/fs/disk/nvme.rs kernel/radix/src/fs/sysfs/pci.rs
 smap kernel/arch/
 smb kernel/net/ userspace/posix/smbtest.c userspace/programs/smb/ userspace/programs/smbd/
 smb userspace/programs/systools/src/modes.rs userspace/programs/systools/src/mount.rs

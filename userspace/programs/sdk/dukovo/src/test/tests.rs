@@ -125,10 +125,15 @@ fn the_script_runs_the_app_then_each_program_and_ends_the_app() {
     let script = script("org.example.notes", &programs, &names(), &words);
     let lines: Vec<&str> = script.lines().collect();
     assert_eq!(
-        lines[1],
-        "bundle develop .cache/dukovo/org.example.notes \
-         >.cache/dukovo/org.example.notes-test/develop.log 2>&1 &"
+        lines[..2],
+        [
+            "bundle develop .cache/dukovo/org.example.notes \
+             >.cache/dukovo/org.example.notes-test/develop.log 2>&1 &",
+            "app=$!"
+        ]
     );
+    // A process that is started under a trap can miss a TERM.
+    assert!(lines[2].starts_with("trap 'kill $app $tests "), "{script}");
     assert!(script.contains("DUKOVO_TEST_APP=org.example.notes.dev"), "{script}");
     assert!(
         lines[5].ends_with(

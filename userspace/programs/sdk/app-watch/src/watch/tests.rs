@@ -6,11 +6,12 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use app_build::cargo::Package;
 
 use super::*;
+use crate::kept;
 use crate::testing::{Plain, Scratch, package_of};
 use crate::{Level, News, Problem};
 
@@ -78,7 +79,10 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     let project = Project::start(folder, commands, false);
     project.begins(&[]);
     let said = |project: &Project| match project.next() {
-        News::Built { programs, .. } => Command::new(&programs[0]).output().unwrap().stdout,
+        News::Built { programs, .. } => {
+            let program = kept::start(Command::new(&programs[0]).stdout(Stdio::piped()));
+            program.unwrap().wait_with_output().unwrap().stdout
+        }
         other => panic!("{other:?}"),
     };
     assert_eq!(said(&project).trim_ascii(), b"one");

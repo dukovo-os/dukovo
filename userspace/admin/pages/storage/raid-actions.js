@@ -8,7 +8,7 @@
 // change is refused, admind's words hold the kernel's, so they are shown as
 // they come; `journalctl -u admind` has the command that ran.
 
-import { bayWord, bayWords, disksOfVolume, volumeOfDisk } from './raid-actions-model.js';
+import { bayWord, bayWords, diskArgs, disksOfVolume, volumeOfDisk } from './raid-actions-model.js';
 
 /** `bay 4`, for the middle of a sentence. */
 export const bayOf = (disk) => disk.bay.charAt(0).toLowerCase() + disk.bay.slice(1);
@@ -64,9 +64,8 @@ export function makeActions(view, { reread, data, follow }) {
 
     /** Does the action `action` (raid-actions-model.js's `diskActions`) of `disk`. */
     async disk(entry, disk, action, where = {}) {
-      const bay = bayWord(entry, disk);
       const place = bayOf(disk);
-      const args = { controller: entry.n, bay };
+      const args = diskArgs(entry, disk);
       switch (action.id) {
         case 'blink':
           return blink(entry, [disk], where);

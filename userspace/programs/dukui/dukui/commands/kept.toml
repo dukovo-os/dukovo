@@ -36,6 +36,10 @@ value = "value"
 args = [{ name = "value", type = "list", of = "u8" }]
 value = "value"
 
+[internal.drawn]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.failed]
 args = [{ name = "value", type = "native" }]
 value = "value"

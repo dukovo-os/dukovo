@@ -36,15 +36,16 @@ use radix_abi::endpoint::MESSAGE_WORDS;
 use radix_abi::errors::{File, Kernel};
 use radix_abi::linux_call::{
     self as abi, COPY_MAX, FORWARDED, GiveArgs, GiveFlags, GiveResults, InfoArgs, InfoResults,
-    NetworkSpaceArgs, ReadArgs, ReadStringArgs, ReadStringResults, TakeArgs, TakeResults,
-    WriteArgs,
+    NetworkSpaceArgs, ReadArgs, ReadStringArgs, ReadStringResults, ServedNodeArgs,
+    ServedNodeResults, TakeArgs, TakeResults, WriteArgs,
 };
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_LINUX};
-use radix_cap::{CapError, Derivation, ObjectKind, Rights, SlotRef};
+use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_ipc::info::Info;
 use radix_ipc::range::user_bytes;
 use radix_linux::errno::{EIO, ENOSYS};
+use radix_linux::magic::Namespace;
 use radix_mm::Kmalloc;
 
 use super::super::ipc::{self, Message};
@@ -201,7 +202,7 @@ pub fn method(
         abi::INFO => Rights::NONE,
         abi::READ | abi::READ_STRING => Rights::READ,
         abi::WRITE => Rights::WRITE,
-        abi::GIVE | abi::TAKE | abi::NETWORK_SPACE => Rights::CONTROL,
+        abi::GIVE | abi::TAKE | abi::NETWORK_SPACE | abi::SERVED_NODE => Rights::CONTROL,
         _ => return Err(error(Kernel::NoSuchMethod)),
     };
     let (_, Object::LinuxCall(call)) =
@@ -258,28 +259,31 @@ pub fn method(
             network_space(user, &caller, a.to)?;
             answer(label, 0, [0; 8])
         }
+        abi::SERVED_NODE => {
+            let a = ServedNodeArgs::decode(args)?;
+            let node = served_node(user, &caller, a.descriptor, a.connection)?;
+            answer(label, ServedNodeResults::WORDS, ServedNodeResults { node }.encode())
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
 
 /// `network_space`: a capability to the network space the calling process's
 /// sockets are made in, in slot `to` of `user`, with the read right, and
-/// the control right too if the process has CAP_NET_ADMIN in its user map,
-/// as the netlink calls that change the space need it (ADR 0638).
+/// the control right too if the process has CAP_NET_ADMIN over the user map
+/// that owns the space, as the netlink calls that change the space need it
+/// (ADR 0638): in a map it entered since, it has the capability over
+/// nothing the space is of.
 ///
 /// # Errors
 ///
 /// invalid_argument if the process is in the machine's space.
 fn network_space(user: &UserRef, caller: &UserThread, to: u32) -> super::super::Result<()> {
     let space = caller.process.network().ok_or(error(Kernel::InvalidArgument))?;
-    let credentials = caller.process.credentials();
-    let own = credentials.inside.as_ref().map(|inside| inside.map.clone());
-    let admin = super::super::users::capable(
-        &credentials,
-        own.as_ref(),
-        radix_linux::credentials::CAP_NET_ADMIN,
-    );
-    let rights = if admin { Rights::READ.union(Rights::CONTROL) } else { Rights::READ };
+    let guard = super::namespaces::linked(&caller.process, Namespace::Net).guard;
+    let held =
+        super::super::network_space::rights_with(&caller.process.credentials(), guard.as_ref());
+    let rights = held.intersection(Rights::READ.union(Rights::CONTROL));
     let mut object = Some(Object::NetworkSpace(space));
     objects::create(
         SlotRef::new(user.cspace, to),
@@ -371,8 +375,7 @@ fn read_string(caller: &UserThread, address: u64, buffer: UserBuffer) -> super::
 
 /// `give`: a copy of the capability in `user`'s slot `from` into the
 /// caller's lowest free descriptor from `lowest`, below its limit of open
-/// files, closed on exec if `close_on_exec`; the descriptor. Another
-/// descriptor if a thread of the caller's took the one found first.
+/// files, closed on exec if `close_on_exec`; the descriptor.
 fn give(
     user: &UserRef,
     caller: &Arc<UserThread, Kmalloc>,
@@ -382,22 +385,12 @@ fn give(
 ) -> super::super::Result<u32> {
     let from = SlotRef::new(user.cspace, from);
     let flags = if close_on_exec { SlotFlags::CLOSE_ON_EXEC.bits() as u8 } else { 0 };
-    for _ in 0..files::TAKEN_TRIES {
-        let Ok(slot) = files::free_descriptor(caller, lowest) else {
-            return Err(error(Kernel::NoRoom));
-        };
-        let to = SlotRef::new(caller.cspace, slot);
-        match caps::derive(from, to, Derivation::COPY) {
-            Err(CapError::Occupied) => continue,
-            Err(err) => return Err(cap_error(err)),
-            Ok(()) => {}
-        }
-        // A slot keeps no flags once emptied; set them all the same, as
-        // the descriptor is new to the program.
-        caps::store().and_then(|store| store.set_slot_flags(to, flags)).map_err(cap_error)?;
-        return Ok(slot - SLOT_FD_BASE);
-    }
-    Err(error(Kernel::NoRoom))
+    let Ok(claim) = files::claim_descriptor(caller, lowest) else {
+        return Err(error(Kernel::NoRoom));
+    };
+    let to = SlotRef::new(caller.cspace, claim.slot());
+    caps::derive_flagged(from, to, Derivation::COPY, flags).map_err(cap_error)?;
+    Ok(claim.slot() - SLOT_FD_BASE)
 }
 
 /// `take`: a copy of the capability of the caller's descriptor
@@ -413,4 +406,28 @@ fn take(
     let kind = caps::get(from).map_err(cap_error)?.kind();
     caps::derive(from, SlotRef::new(user.cspace, to), Derivation::COPY).map_err(cap_error)?;
     AbiKind::from_raw(kind as u8).ok_or(error(Kernel::WrongKind))
+}
+
+/// `served_node`: the number of the file `caller`'s descriptor holds, if
+/// the filesystem served through the connection in `user`'s slot
+/// `connection` has it. Its server, which may be `user`'s own process, is
+/// not asked.
+fn served_node(
+    user: &UserRef,
+    caller: &UserThread,
+    descriptor: u32,
+    connection: u32,
+) -> super::super::Result<u64> {
+    let slot = SLOT_FD_BASE.checked_add(descriptor).ok_or(error(Kernel::NoSuchSlot))?;
+    let cap = caps::get(SlotRef::new(caller.cspace, slot)).map_err(cap_error)?;
+    let rights = Rights::READ.union(Rights::WRITE);
+    let (_, channel) = objects::file(user.cspace, connection, rights)?;
+    let conn =
+        crate::fs::fuse::channel_of(&channel.at.node).ok_or(error(Kernel::WrongKind))?.connection();
+    let Ok(Object::File(file)) = objects::object_of(&cap) else {
+        return Err(error(Kernel::WrongKind));
+    };
+    let served = radix_vfs::downcast::<radix_fuse::FuseNode>(&*file.at.node)
+        .is_some_and(|node| node.served_by(conn));
+    if served { Ok(file.at.node.stat_kept().id) } else { Err(error(Kernel::WrongKind)) }
 }

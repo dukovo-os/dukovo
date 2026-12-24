@@ -13,7 +13,7 @@ import {
 } from '../pages/hardware/errors-model.js';
 import { about, NOW, time } from './hardware-fixtures.mjs';
 import { error, noErrors, someErrors } from './hardware-errors-fixtures.mjs';
-import { openHardware, refusal } from './hardware-view.mjs';
+import { buttonOf, openHardware, refusal } from './hardware-view.mjs';
 
 const realObserver = globalThis.MutationObserver;
 beforeEach(() => {
@@ -47,11 +47,11 @@ test('a severity has its word and a tone of the state classes, and an unknown on
 
 test('a time is on the clock when the machine\'s uptime is known, and else how long after the start', () => {
   const up = 4 * 3600 + 52 * 60;
-  const now = Math.floor(NOW / 1000);
-  assert.equal(whenWords(error({ seconds: 7300 }), { up, now, time }), time.when(now - up + 7300));
+  const started = Math.floor(NOW / 1000) - up;
+  assert.equal(whenWords(error({ seconds: 7300 }), { started, time }), time.when(started + 7300));
   assert.equal(whenWords(error({ seconds: 40 })), 'In the first minute after the start');
   assert.equal(whenWords(error({ seconds: 3700 })), '1 hour 1 minute after the start');
-  assert.equal(whenWords(error({ seconds: 7300 }), { up: null, now, time }), '2 hours 1 minute after the start');
+  assert.equal(whenWords(error({ seconds: 7300 }), { started: null, time }), '2 hours 1 minute after the start');
   assert.equal(whenWords(error({ seconds: -1 })), 'At an unknown time');
   assert.equal(whenWords(error({ seconds: 'x' })), 'At an unknown time');
 });
@@ -59,7 +59,7 @@ test('a time is on the clock when the machine\'s uptime is known, and else how l
 test('an error of the firmware\'s record has no time of its own: its cell is blank unless the answer gives a date', () => {
   const bert = error({ source: 'bert', seconds: 12.345 });
   assert.equal(whenWords(bert), '');
-  assert.equal(whenWords(bert, { up: 100, now: 1000, time }), '');
+  assert.equal(whenWords(bert, { started: 900, time }), '');
   assert.equal(whenWords({ ...bert, at: 1_794_000_000 }, { time }), time.when(1_794_000_000));
 });
 
@@ -71,7 +71,7 @@ test('an error is found by the firmware for ghes and bert, by the kernel for mce
 });
 
 test('the rows are grouped, the firmware\'s record from before this start first and the rest newest first', () => {
-  const context = { up: 17_520, now: Math.floor(NOW / 1000), time };
+  const context = { started: Math.floor(NOW / 1000) - 17_520, now: Math.floor(NOW / 1000), time };
   const groups = errorGroups(someErrors(), context);
   assert.deepEqual(groups.map((group) => [group.key, group.title, group.rows.map((row) => row.key)]), [
     ['before', BEFORE, ['1']],
@@ -185,11 +185,12 @@ test('a machine with no error has the card with its one line, no table and no pi
   assert.equal(world.problems.length, 0);
 });
 
-test('the card is the third of what the machine says, after the last check, and not across both columns', async (context) => {
+test('the card is the third of what the machine says, after the last check, across both columns, with its buttons on the heading\'s line', async (context) => {
   const world = await openHardware(context);
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section' && !one.hidden);
   assert.deepEqual(cards.slice(0, 3).map((one) => one.id), ['machine', 'check', 'errors']);
-  assert.ok(!world.card('errors').classes.has('hw-wide'));
+  assert.ok(world.card('errors').classes.has('hw-wide'));
+  assert.ok(world.card('errors').querySelector('.hw-top .btns'));
 });
 
 test('a machine with errors has a visible caption, group rows, the five columns and the devices that have errors', async (context) => {
@@ -281,4 +282,37 @@ test('the page reads the errors again every minute, and the newest answer is dra
   await world.tick(60_000);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dataRows(world.card('errors')).length, 4);
+});
+
+test('an error keeps its time however long the page has been open', async (context) => {
+  const world = await openHardware(context, { world: { reads: { [ROUTE]: someErrors() } } });
+  const before = text(world.card('errors'));
+  context.mock.method(Date, 'now', () => NOW + 3600_000);
+  // Another error comes, so the card is drawn again an hour later.
+  const next = someErrors();
+  next.errors.push(error({ seq: 9, seconds: 200 }));
+  world.answers[ROUTE] = next;
+  await world.tick(60_000);
+  const after = text(world.card('errors'));
+  assert.notEqual(after, before);
+  assert.match(after, /Since this start, 5 hours 52 minutes ago/);
+  const whens = (words) => words.match(/\d{1,2}:\d{2} [AP]M/g);
+  for (const time of whens(before)) assert.ok(after.includes(time), time);
+});
+
+test('the errors card is left as it is while the machine says the same, with its focus', async (context) => {
+  const world = await openHardware(context, { world: { reads: { [ROUTE]: () => someErrors() } } });
+  const card = world.card('errors');
+  const record = buttonOf(card, 'Record');
+  record.focus();
+  await world.tick(60_000);
+  assert.equal(buttonOf(card, 'Record'), record);
+  assert.equal(world.document.activeElement, record);
+  // A new error draws it again, and the focus stays on the same error's button.
+  const next = someErrors();
+  next.errors.push(error({ seq: 9, seconds: 200 }));
+  world.answers[ROUTE] = next;
+  await world.tick(60_000);
+  assert.equal(world.document.activeElement.getAttribute('data-focus'), record.getAttribute('data-focus'));
+  assert.notEqual(world.document.activeElement, record);
 });
