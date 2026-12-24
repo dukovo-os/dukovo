@@ -656,7 +656,9 @@ mod tests {
         // The first three lines name the places of a machine under test.
         let functions = functions.splitn(4, '\n').nth(3).unwrap().replace(">$L", "");
         let start = "XDG_RUNTIME_DIR=$HOME\nD=$HOME\nW=/dev/null\n";
-        let script = format!("{start}{functions}\nsleep() {{ :; }}\n");
+        // A clock of its own, which is a second later each time it is read.
+        let clock = "date() { echo >>$HOME/clock; wc -l <$HOME/clock; }\nsleep() { :; }\n";
+        let script = format!("{start}{functions}\n{clock}");
         let (said, _) = ran("waits", &format!("{script}waits true\nsays 'over'\n"));
         assert_eq!(said, "desktop-yours: over\n");
         let (said, _) = ran("gives-up", &format!("{script}waits false\nsays 'over'\n"));
