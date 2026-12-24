@@ -127,15 +127,23 @@ impl Maps {
 /// Runs `argv`, a compiler and its arguments as Cargo gives them to its
 /// `RUSTC_WRAPPER`, with a `-C metadata` that `maps` keep free of paths:
 /// through `next`, the wrapper Cargo would have run otherwise, if there is
-/// one. `me` begins its messages. None when `argv` runs no compiler.
+/// one. What is compiled for the target `named` is given `maps` as flags
+/// too, with which it writes the names; none when Cargo's flags hold them.
+/// `me` begins its messages. None when `argv` runs no compiler.
 #[must_use]
-pub fn run(me: &str, argv: &[String], maps: &Maps, next: Option<OsString>) -> Option<ExitCode> {
+pub fn run(
+    me: &str,
+    argv: &[String],
+    maps: &Maps,
+    named: Option<&str>,
+    next: Option<OsString>,
+) -> Option<ExitCode> {
     let (compiler, args) = argv.split_first()?;
     if !is_compiler(compiler) {
         return None;
     }
     let mut args = args.to_vec();
-    if let Err(err) = rewrite(&mut args, maps, &|key| std::env::var(key).ok()) {
+    if let Err(err) = rewrite(&mut args, maps, named, &|key| std::env::var(key).ok()) {
         eprintln!("{me}: rustc wrapper: {err}");
         return Some(ExitCode::FAILURE);
     }
@@ -183,11 +191,13 @@ fn is_compiler(path: &str) -> bool {
 
 /// Gives `args`, rustc's arguments, the `-C metadata` of what they
 /// compile, keeps it beside the crate's output for the crates that depend
-/// on it, and names a build script's output folder. Arguments that do not
-/// compile a crate of Cargo's, such as `-vV`, stay as they are.
+/// on it, and names a build script's output folder and, for the target
+/// `named`, the folders of `maps`. Arguments that do not compile a crate of
+/// Cargo's, such as `-vV`, stay as they are.
 fn rewrite(
     args: &mut Vec<String>,
     maps: &Maps,
+    named: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), String> {
     let given = args.clone();
@@ -218,6 +228,10 @@ fn rewrite(
             keep(Path::new(&out_dir), &kept, &hash)?;
         }
     }
+    if named.is_some() && flag_value(args, "--target").as_deref() == named {
+        args.extend(maps.flags("--remap-path-prefix"));
+    }
+    // It is in one of them, and the last map that matches counts.
     if let Some(out_dir) = env("OUT_DIR") {
         let package = env("CARGO_PKG_NAME").unwrap_or_default();
         args.push(format!("--remap-path-prefix={out_dir}={OUT_DIR_NAME}/{package}"));
@@ -574,8 +588,8 @@ mod tests {
             let at = args.iter().position(|arg| arg.starts_with("dep=")).unwrap();
             args[at] = format!("dep={}", file.display());
         }
-        rewrite(&mut first, &maps(a, "/home/runner/.cargo"), &env(a)).unwrap();
-        rewrite(&mut second, &maps(b, "/home/builder/.cargo"), &env(b)).unwrap();
+        rewrite(&mut first, &maps(a, "/home/runner/.cargo"), None, &env(a)).unwrap();
+        rewrite(&mut second, &maps(b, "/home/builder/.cargo"), None, &env(b)).unwrap();
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(metadata(&first), metadata(&second));
         assert_ne!(metadata(&first), "1111222233334444");
@@ -591,7 +605,7 @@ mod tests {
         let maps = maps(&root, "/home/x/.cargo");
         let identity_of = |feature: &str, dep: &str| {
             let mut args = compile(&root, "1111222233334444", dep, feature);
-            rewrite(&mut args, &maps, &env(&root)).unwrap();
+            rewrite(&mut args, &maps, None, &env(&root)).unwrap();
             metadata(&args)
         };
         let plain = identity_of("std", "/nowhere/libdep-aaaa.rlib");
@@ -614,7 +628,7 @@ mod tests {
         let identity_with = |extra: &[&str]| {
             let mut args = compile(&root, "1111222233334444", "/nowhere/libdep-aaaa.rlib", "std");
             args.extend(strings(extra));
-            rewrite(&mut args, &maps, &env(&root)).unwrap();
+            rewrite(&mut args, &maps, None, &env(&root)).unwrap();
             metadata(&args)
         };
         let ci = identity_with(&["--error-format=json", "--json=artifacts,future-incompat"]);
@@ -650,7 +664,7 @@ mod tests {
         let mut args = strings(&["--crate-name", "dep", "src/lib.rs", "-C", "metadata=ffff"]);
         args.extend(strings(&["-C", "extra-filename=-0a0b0c0d0e0f1011", "--out-dir"]));
         args.push(out.display().to_string());
-        rewrite(&mut args, &Maps::default(), &|_| None).unwrap();
+        rewrite(&mut args, &Maps::default(), None, &|_| None).unwrap();
         let rlib = out.join("libdep-0a0b0c0d0e0f1011.rlib");
         let kept = std::fs::read_to_string(kept_beside(&rlib).unwrap()).unwrap();
         let read = dependency(rlib.to_str().unwrap(), &Maps::default());
@@ -668,7 +682,7 @@ mod tests {
         let mut args = strings(&["--crate-name", "dep", "src/lib.rs", "-C", "metadata=ffff"]);
         args.extend(strings(&["--crate-type", "staticlib", "--crate-type", "rlib", "--out-dir"]));
         args.push(out.display().to_string());
-        rewrite(&mut args, &Maps::default(), &|_| None).unwrap();
+        rewrite(&mut args, &Maps::default(), None, &|_| None).unwrap();
         let rlib = out.join("libdep.rlib");
         let read = dependency(rlib.to_str().unwrap(), &Maps::default());
         let elsewhere = dependency("/elsewhere/libdep.rlib", &Maps::default());
@@ -682,7 +696,7 @@ mod tests {
     fn a_command_that_builds_no_crate_of_cargos_is_left_alone() {
         for list in [&["-vV"][..], &["-", "--crate-name", "___", "--print=file-names"]] {
             let mut args = strings(list);
-            rewrite(&mut args, &Maps::default(), &|_| Some("/somewhere".into())).unwrap();
+            rewrite(&mut args, &Maps::default(), None, &|_| Some("/somewhere".into())).unwrap();
             assert_eq!(args, strings(list));
         }
     }
@@ -711,11 +725,31 @@ mod tests {
             "CARGO_PKG_NAME" => Some("radix-abi".to_string()),
             _ => None,
         };
-        rewrite(&mut args, &Maps::default(), &env).unwrap();
+        rewrite(&mut args, &Maps::default(), None, &env).unwrap();
         assert_eq!(
             args.last().unwrap(),
             "--remap-path-prefix=/w/target/build/radix-abi/0123/out=/dukovo-out/radix-abi"
         );
+    }
+
+    #[test]
+    fn the_folders_are_named_for_the_target_alone_and_before_the_one_inside_them() {
+        let maps = Maps::decode("/w\t/app\n/w/target\t/app-target\n");
+        let env = |key: &str| (key == "OUT_DIR").then(|| "/w/target/build/x/out".to_string());
+        let compile = |more: &[&str]| {
+            let mut args = strings(&["--crate-name", "x", "-C", "metadata=aa"]);
+            args.extend(strings(more));
+            let before = args.len();
+            rewrite(&mut args, &maps, Some("the-target"), &env).unwrap();
+            args.split_off(before)
+        };
+        let out_dir = "--remap-path-prefix=/w/target/build/x/out=/dukovo-out/";
+        let folders = ["--remap-path-prefix=/w=/app", "--remap-path-prefix=/w/target=/app-target"];
+        let all = [folders[0], folders[1], out_dir];
+        assert_eq!(compile(&["--target", "the-target"]), all);
+        // A build script or a macro, which this computer runs.
+        assert_eq!(compile(&[]), [out_dir]);
+        assert_eq!(compile(&["--target", "another"]), [out_dir]);
     }
 
     #[test]
@@ -733,7 +767,7 @@ mod tests {
         let file = dir.join("args");
         std::fs::write(&file, "--crate-name\nx\n-C\nmetadata=aa\n").unwrap();
         let mut args = vec![format!("@{}", file.display())];
-        rewrite(&mut args, &Maps::default(), &|_| None).unwrap();
+        rewrite(&mut args, &Maps::default(), None, &|_| None).unwrap();
         let ours = args[0].strip_prefix('@').unwrap().to_string();
         let text = std::fs::read_to_string(&ours).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -762,7 +796,7 @@ mod tests {
             args.push(format!("--out-dir={}", dir.display()));
             args.extend(strings(machine));
             let env = |key: &str| (key != "OUT_DIR").then(|| "1".to_string());
-            rewrite(&mut args, &Maps::default(), &env).unwrap();
+            rewrite(&mut args, &Maps::default(), None, &env).unwrap();
             let own = codegen_values(&args, "metadata")[0];
             let own = args[own.0][own.1..].to_string();
             (own, std::fs::read_to_string(dir.join(".repro-bb")).unwrap())

@@ -340,13 +340,12 @@ impl Cargo<'_> {
 
     /// rustc's flags for Dukovo's target. rustc takes a target that is not
     /// its own only among unstable options. A crate that names the C
-    /// library itself finds it in the target's folder.
+    /// library itself finds it in the target's folder. The maps are left to
+    /// [`run_rustc`]: Cargo builds every crate again when a flag is another,
+    /// so two apps with one folder of builds would build DukUI in turns.
     fn flags(&self) -> Vec<String> {
         let libraries = self.toolchain.join("lib").join("rustlib").join(TARGET).join("lib");
-        let mut flags =
-            vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())];
-        flags.extend(self.maps().flags("--remap-path-prefix"));
-        flags
+        vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())]
     }
 
     /// The folders that are not the same on another computer, by name.
@@ -402,7 +401,7 @@ pub fn run_rustc(argv: &[String]) -> Option<ExitCode> {
     if is_of_the_sdk(&crate_folder, &maps) && !argv.iter().any(|arg| arg.starts_with(CAP_LINTS)) {
         argv.push(format!("{CAP_LINTS}=allow"));
     }
-    identity::run("dukovo", &argv, &maps, std::env::var_os(NEXT))
+    identity::run("dukovo", &argv, &maps, Some(TARGET), std::env::var_os(NEXT))
 }
 
 /// rustc's option for how much of a crate's warnings is said. Cargo has none
