@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
@@ -25,6 +26,34 @@ const TTL: Duration = Duration::from_secs(1);
 
 /// The root's number, as the protocol fixes it.
 const ROOT: u64 = 1;
+
+/// What a file starts with whose reads are answered late: those that come
+/// while reads are held back wait until they are let go.
+pub const HELD_BACK: &[u8] = b"held back";
+
+/// A read not answered yet, and the bytes it gets.
+type HeldRead = (ReplyData, Vec<u8>);
+
+/// The reads held back: `None` while none are to be.
+static HELD: Mutex<Option<Vec<HeldRead>>> = Mutex::new(None);
+
+/// Holds back the reads of files that start with [`HELD_BACK`].
+pub fn hold_back() {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default();
+}
+
+/// How many reads are held back.
+pub fn held_back() -> usize {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map_or(0, Vec::len)
+}
+
+/// Answers the reads held back, and holds back no more.
+pub fn let_go() {
+    let held = HELD.lock().unwrap_or_else(PoisonError::into_inner).take();
+    for (reply, data) in held.into_iter().flatten() {
+        reply.data(&data);
+    }
+}
 
 /// A file, directory, link or device node.
 struct Inode {
@@ -441,6 +470,12 @@ impl Filesystem for MemFs {
         let Some(node) = self.nodes.get(&ino) else { return reply.error(ENOENT) };
         let start = usize::try_from(offset).unwrap_or(usize::MAX).min(node.data.len());
         let end = start.saturating_add(size as usize).min(node.data.len());
+        if node.data.starts_with(HELD_BACK)
+            && let Some(held) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+        {
+            held.push((reply, node.data[start..end].to_vec()));
+            return;
+        }
         reply.data(&node.data[start..end]);
     }
 

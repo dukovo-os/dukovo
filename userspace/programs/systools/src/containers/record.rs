@@ -89,6 +89,18 @@ pub struct Config {
     pub annotations: BTreeMap<String, String>,
     #[serde(deserialize_with = "nullable")]
     pub create_command: Vec<String>,
+    pub healthcheck: Option<Healthcheck>,
+}
+
+/// How its health is checked.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Healthcheck {
+    /// `CMD` and the words, `CMD-SHELL` and a shell's line, or `NONE`.
+    #[serde(deserialize_with = "nullable")]
+    pub test: Vec<String>,
+    /// In nanoseconds.
+    pub interval: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -139,7 +151,20 @@ pub struct Mount {
 #[serde(rename_all = "PascalCase", default)]
 pub struct NetworkSettings {
     #[serde(deserialize_with = "nullable")]
-    pub networks: BTreeMap<String, serde_json::Value>,
+    pub networks: BTreeMap<String, Option<Joined>>,
+}
+
+/// What a container has on a network it is on. The addresses are empty while
+/// it does not run.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Joined {
+    #[serde(rename = "IPAddress")]
+    pub ipv4: String,
+    #[serde(rename = "GlobalIPv6Address")]
+    pub ipv6: String,
+    #[serde(rename = "Aliases", deserialize_with = "nullable")]
+    pub aliases: Vec<String>,
 }
 
 /// A published port.
@@ -187,6 +212,8 @@ pub struct Detail {
     pub limits: Limits,
     pub mounts: Vec<MountShown>,
     pub environment: Vec<Variable>,
+    pub network_details: Vec<NetworkShown>,
+    pub health_check: Option<HealthCheck>,
     pub health_log: Vec<HealthEntry>,
     pub checkpointed: bool,
     pub can_checkpoint: bool,
@@ -210,6 +237,24 @@ pub struct MountShown {
     pub source: String,
     pub destination: String,
     pub read_only: bool,
+}
+
+/// A network it is on: the addresses it has there, none while it does not
+/// run, and the names the others on the network find it by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NetworkShown {
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub names: Vec<String>,
+}
+
+/// The check of its health.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HealthCheck {
+    /// The words it runs; a shell's line is one word.
+    pub command: Vec<String>,
+    /// The seconds between two checks; `None` when only a person asks for one.
+    pub every: Option<u64>,
 }
 
 /// An environment variable; `value` is `None` in `inspect`, and in `env`
@@ -249,6 +294,43 @@ impl Inspected {
     /// The networks it is on.
     pub fn networks(&self) -> Vec<String> {
         self.network_settings.networks.keys().cloned().collect()
+    }
+
+    /// The networks it is on, with its addresses and names there. Podman
+    /// gives it its own ID as a name on each, which nobody looks for.
+    fn network_details(&self) -> Vec<NetworkShown> {
+        let shown = |(name, joined): (&String, &Option<Joined>)| {
+            let joined = joined.clone().unwrap_or_default();
+            NetworkShown {
+                name: name.clone(),
+                addresses: [joined.ipv4, joined.ipv6]
+                    .iter()
+                    .filter_map(|one| filled(one))
+                    .collect(),
+                names: joined
+                    .aliases
+                    .into_iter()
+                    .filter(|name| !self.id.starts_with(name))
+                    .collect(),
+            }
+        };
+        self.network_settings.networks.iter().map(shown).collect()
+    }
+
+    /// What checks its health, if anything does.
+    fn health_check(&self) -> Option<HealthCheck> {
+        let check = self.config.healthcheck.as_ref()?;
+        let (kind, words) = check.test.split_first()?;
+        let command = match kind.as_str() {
+            "NONE" => return None,
+            "CMD" | "CMD-SHELL" => words,
+            // Podman takes words that name no kind for a command.
+            _ => &check.test,
+        };
+        Some(HealthCheck {
+            command: command.to_vec(),
+            every: Some(check.interval / 1_000_000_000).filter(|seconds| *seconds > 0),
+        })
     }
 
     /// Why it cannot be checkpointed, as words that follow "it cannot be
@@ -430,6 +512,8 @@ impl Inspected {
             },
             mounts: mounts.collect(),
             environment: environment.collect(),
+            network_details: self.network_details(),
+            health_check: self.health_check(),
             health_log: health_log
                 .map(|run| HealthEntry {
                     start: run.start.clone(),
@@ -464,13 +548,15 @@ pub mod tests {
             "Labels": {"com.docker.compose.project": "shop"},
             "Annotations": {"io.dukovo.asker": "alice"},
             "CreateCommand": ["podman", "run", "--name=shop", "--secret", "shop-KEY,type=env,target=API_KEY",
-                "--secret=shop-TOKEN,type=env,target=TOKEN", "--secret", "file-one", "nginx"]},
+                "--secret=shop-TOKEN,type=env,target=TOKEN", "--secret", "file-one", "nginx"],
+            "Healthcheck": {"Test": ["CMD-SHELL", "curl -fs http://localhost/"], "Interval": 60000000000}},
         "HostConfig": {"NetworkMode": "bridge", "IpcMode": "shareable", "PidMode": "private",
             "PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8083"}], "53/udp": null},
             "RestartPolicy": {"Name": "", "MaximumRetryCount": 0},
             "Memory": 67108864, "NanoCpus": 1500000000, "PidsLimit": 0},
         "Mounts": [{"Type": "volume", "Name": "data", "Source": "/x/_data", "Destination": "/data", "RW": false}],
-        "NetworkSettings": {"Networks": {"podman": {}}}
+        "NetworkSettings": {"Networks": {"podman": {"IPAddress": "10.88.0.4", "GlobalIPv6Address": "",
+            "Aliases": ["shop", "0123456789ab"]}}}
     }]"#;
 
     pub fn web() -> Inspected {
@@ -526,6 +612,51 @@ pub mod tests {
         assert_eq!(value["health_log"][0]["output"], "no");
         assert_eq!(value["can_checkpoint"], true);
         assert!(value.get("why").is_none());
+    }
+
+    #[test]
+    fn inspect_says_where_it_is_on_each_network() {
+        let on = |inspected: &Inspected| inspected.detail(&BTreeMap::new(), false).network_details;
+        let shown = |addresses: &[&str], names: &[&str]| {
+            let owned = |words: &[&str]| words.iter().map(ToString::to_string).collect();
+            [NetworkShown {
+                name: "podman".into(),
+                addresses: owned(addresses),
+                names: owned(names),
+            }]
+        };
+        let mut inspected = web();
+        assert_eq!(on(&inspected), shown(&["10.88.0.4"], &["shop"]));
+        // Podman's answer for a container that never ran.
+        inspected.network_settings =
+            serde_json::from_str(r#"{"Networks": {"podman": {"Aliases": null}}}"#).unwrap();
+        assert_eq!(on(&inspected), shown(&[], &[]));
+        inspected.network_settings =
+            serde_json::from_str(r#"{"Networks": {"podman": null}}"#).unwrap();
+        assert_eq!(on(&inspected), shown(&[], &[]));
+    }
+
+    #[test]
+    fn inspect_says_how_the_health_is_checked() {
+        let checked = |test: &[&str], interval: u64| {
+            let mut inspected = web();
+            inspected.config.healthcheck = Some(Healthcheck {
+                test: test.iter().map(ToString::to_string).collect(),
+                interval,
+            });
+            let check = inspected.detail(&BTreeMap::new(), false).health_check;
+            check.map(|check| (check.command.join(" "), check.every))
+        };
+        let shell = web().detail(&BTreeMap::new(), false).health_check.unwrap();
+        assert_eq!(shell.command, ["curl -fs http://localhost/"]);
+        assert_eq!(shell.every, Some(60));
+        assert_eq!(checked(&["CMD", "true", "-x"], 0), Some(("true -x".into(), None)));
+        assert_eq!(
+            checked(&["/check", "now"], 1_500_000_000),
+            Some(("/check now".into(), Some(1)))
+        );
+        assert_eq!(checked(&["NONE"], 1), None);
+        assert_eq!(checked(&[], 1), None);
     }
 
     #[test]

@@ -19,17 +19,17 @@ storage - show the disks and the filesystems on them, grow a disk's last partiti
 
 *storage raid create* *--level* _level_ *--bays* _bay_,_bay_... [*--size* _size_] [*--name* _name_] [*--stripe* _size_] [*--spans* _n_] [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--full*]
 
-*storage raid delete* _volume_ [*--yes*]
+*storage raid delete* _volume_ [*--size* _size_] [*--yes*]
 
 *storage raid rename* _volume_ _name_ [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--disk-cache* *on*|*off*|*default*]
 
 *storage raid cache* _volume_ [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--disk-cache* *on*|*off*|*default*]
 
-*storage raid spare* _bay_ [*--for* _volume_]
+*storage raid spare* _bay_ [*--for* _volume_] [*--serial* _number_]
 
-*storage raid unspare*|*online*|*rebuild*|*without-raid*|*remove* _bay_
+*storage raid unspare*|*online*|*rebuild*|*without-raid*|*remove* _bay_ [*--serial* _number_]
 
-*storage raid offline*|*with-raid* _bay_ [*--yes*]
+*storage raid offline*|*with-raid* _bay_ [*--serial* _number_] [*--yes*]
 
 *storage raid patrol* [*start*|*stop*]
 
@@ -170,6 +170,13 @@ a script.
 
 *raid delete* _volume_
 	Deletes the volume and everything on it.
+
+	The kernel deletes only the volume the command found: if another has
+	taken its number while its name was typed, the command fails and
+	nothing is changed. *--size* says in the same way what a program saw
+	before it ran the command: a volume that does not hold exactly so
+	much is not deleted. The commands that change the disk in a bay check
+	its serial number in the same way, and take it with *--serial*.
 
 *raid rename* _volume_ _name_ [_options_]
 	Gives the volume a name, and with the options of *raid cache*, sets

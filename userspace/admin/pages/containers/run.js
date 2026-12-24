@@ -20,7 +20,7 @@ import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { actionId, addressOf, OWNERS } from './model.js';
 import { makeRunForm } from './run-form.js';
 import {
-  emptyForm, fieldOf, formLike, notCopied, secretsOf, specOf, suggestedName,
+  emptyForm, fieldOf, formLike, notCopied, secretsOf, secretToGive, specOf, suggestedName,
 } from './run-model.js';
 import { makeServiceBox, serviceSteps } from './run-service.js';
 
@@ -67,6 +67,8 @@ export async function openRun(view, { owner: asked = OWNERS.mine, like = null, i
 }
 
 function dialogFor(view, first, { form: initial, left }) {
+  // The values of another container's secrets are not read, so each is typed again.
+  const secrets = initial.environment.filter((row) => row.secret).map((row) => row.name);
   let owner = first;
   let timer = null;
   let loaded = 0;
@@ -96,11 +98,12 @@ function dialogFor(view, first, { form: initial, left }) {
     },
     onInput: () => changed(),
   });
-  const lead = left.length > 0
-    ? h('div', { class: 'small muted' },
-      h('p', {}, 'These do not come over. Where the image sets its own, the new one has that.'),
-      h('ul', {}, left.map((one) => h('li', {}, one))))
-    : null;
+  const notes = [
+    left.length > 0 && [h('p', {}, 'These do not come over. Where the image sets its own, the new one has that.'),
+      h('ul', {}, left.map((one) => h('li', {}, one)))],
+    secrets.length > 0 && h('p', {}, `The values of the secrets do not come over: give ${secrets.join(', ')} again.`),
+  ].filter(Boolean);
+  const lead = notes.length > 0 ? h('div', { class: 'small muted' }, notes) : null;
 
   // The images and networks of the owner, to choose from. Without them the fields take any name.
   async function offer() {
@@ -216,19 +219,25 @@ function dialogFor(view, first, { form: initial, left }) {
 
   async function go() {
     if (working) return;
-    working = true;
     fill(problems);
     const state = form.read();
+    const missing = secretToGive(state, secrets);
+    if (missing !== null) {
+      fill(problems, h('div', { class: 'banner warn', role: 'alert' }, h('p', {}, `Give the value of the secret ${missing}. It was not copied.`)));
+      form.secretInput(missing)?.focus();
+      return;
+    }
+    working = true;
     let steps;
     if (state.service) {
       steps = serviceSteps(state, service.outbound());
     } else {
-      const secrets = secretsOf(state);
+      const typed = secretsOf(state);
       const label = state.name.trim() || state.image.trim();
       steps = [{
         title: `Run ${label}`,
         action: actionId(owner, 'run'),
-        args: { spec: JSON.stringify(specOf(state)), ...(secrets === null ? {} : { secrets }) },
+        args: { spec: JSON.stringify(specOf(state)), ...(typed === null ? {} : { secrets: typed }) },
         wait: 'task',
         words: {
           unlock: `run ${label}`, running: `Starting ${label}`, done: `${label} was started.`, failed: `${label} did not run`, stands: 'Nothing was kept: a run that fails leaves neither the container nor its secrets.',

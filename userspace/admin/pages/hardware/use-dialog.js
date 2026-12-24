@@ -21,6 +21,8 @@ export function openProfile(view, report) {
     lead: [`It counts at once, for everything ${view.host} does. Nothing restarts.`],
     fields: [profile.element, saver?.element].filter(Boolean),
     label: 'Save',
+    // The words of a profile are a line of their own.
+    wide: true,
     command: () => profileCall(report, wanted()),
     async submit(confirm, slot) {
       const call = profileCall(report, wanted());

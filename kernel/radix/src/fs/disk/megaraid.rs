@@ -35,6 +35,12 @@
 //! What root asks of the controller there, and of its physical disks, is
 //! in [`control`].
 //!
+//! A firmware that faults answers nothing more. The thread looks for that
+//! every 5 seconds, and so does whoever waits for a command too long
+//! ([`Adapter::faulted`]): the controller's DMA is turned off, and every
+//! command in flight fails, as does each new one, until the machine starts
+//! again.
+//!
 //! A volume's write cache is the controller's: a firmware that does not
 //! take SYNCHRONIZE CACHE for a volume keeps its cache with a battery or
 //! flash, and the volume is said to have none, as Linux answers the
@@ -47,16 +53,19 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_hal::Devices;
 use radix_hw::Dma;
 use radix_hw::pci::{Bar, Function, Msi, MsiX};
-use radix_klog::{TextBuf, info, warn};
+use radix_klog::{Limit, TextBuf, error, info, warn};
 use radix_megaraid::change::{Kind, Refusal};
 use radix_megaraid::dcmd::{
     Class, CtrlInfo, EventDetail, EventLogState, event, locale, mbox, opcode,
 };
+use radix_megaraid::follow::{self, Follow};
+use radix_megaraid::frame;
 use radix_megaraid::ids::IdSet;
 use radix_megaraid::regs::{REGISTERS, State};
 use radix_megaraid::report::{self, Files, Place, Summary};
@@ -92,19 +101,16 @@ const STEP_NS: u64 = 10_000_000;
 const MANAGE_BYTES: usize = report::SCRATCH;
 /// The events the `events` file keeps.
 const EVENTS: usize = 256;
-/// How long after an event the report is gathered, so that a burst of
-/// them is gathered once.
-const SETTLE_NS: u64 = 500_000_000;
-/// How often the report is gathered while a task runs: its progress moves
-/// without an event.
-const TASK_REFRESH_NS: u64 = 30_000_000_000;
-/// How often it is gathered otherwise, in case an event was missed.
-const IDLE_REFRESH_NS: u64 = 300_000_000_000;
+/// How often the thread looks whether the firmware faulted, which no
+/// interrupt tells of.
+const WATCH_NS: u64 = 5_000_000_000;
 /// How long the thread waits before it asks for events again after the
 /// controller refused the wait.
 const EVENT_RETRY_NS: u64 = 10_000_000_000;
 /// The event waits refused in a row before the thread stops asking.
 const EVENT_TRIES: u32 = 5;
+/// Why a command to a controller whose firmware faulted fails.
+const FAULTED: &str = "the controller's firmware faulted";
 
 /// Whose a command in flight is.
 #[derive(Clone, Copy)]
@@ -127,9 +133,47 @@ enum Owner {
     Event,
 }
 
+/// A controller's firmware and queues. The memory the controller may reach
+/// goes back to the kernel only with its DMA off: when this is dropped, its
+/// DMA stops before its queues' memory goes.
+struct Firmware {
+    raid: MegaRaid,
+    function: Function,
+}
+
+impl Firmware {
+    /// Gives up a firmware that faulted: every command in flight ends, and
+    /// their memory is their owners' again.
+    fn give_up(&mut self) {
+        self.function.stop_dma();
+        self.raid.give_up();
+    }
+}
+
+impl Deref for Firmware {
+    type Target = MegaRaid;
+
+    fn deref(&self) -> &MegaRaid {
+        &self.raid
+    }
+}
+
+impl DerefMut for Firmware {
+    fn deref_mut(&mut self) -> &mut MegaRaid {
+        &mut self.raid
+    }
+}
+
+impl Drop for Firmware {
+    fn drop(&mut self) {
+        self.raid.reset();
+        self.function.stop_dma();
+    }
+}
+
 /// A controller's commands and what its disks have to collect.
 struct Shared {
-    raid: MegaRaid,
+    raid: Firmware,
     /// The disks whose volume or disk the controller has no more, a bit
     /// each: they start no command.
     gone: u32,
@@ -305,6 +349,8 @@ impl Events {
 
 /// A MegaRAID controller that its disks share.
 pub struct Adapter {
+    /// First, as it is dropped first: its DMA is off before the memory
+    /// below goes ([`Firmware`]).
     shared: SpinLock<Shared>,
     /// Where it is, for the log and the report.
     place: radix_hw::pci::Address,
@@ -323,6 +369,12 @@ pub struct Adapter {
     events: Mutex<Events>,
     /// When the report was last gathered, by the scheduler's clock.
     gathered_at: AtomicU64,
+    /// Whether that failed, for the log.
+    untold: AtomicBool,
+    /// How many looks for its volumes and disks failed since one did not.
+    failed_looks: AtomicU32,
+    /// The limit on the warnings of its own that the log tells of.
+    warnings: Limit,
     marks: Mutex<Marks>,
     /// Its volumes and pass-through disks as disks of the kernel's, each at
     /// its number: [`MAX_DISKS`] places. The interrupt takes the lock.
@@ -346,6 +398,31 @@ impl Adapter {
     fn service(&self) {
         let (mail, managed, evented) = self.shared.lock_irq().drain();
         self.deliver(mail, managed, evented);
+    }
+
+    /// Whether the firmware faulted. The first to find it so gives the
+    /// controller up: each command in flight ends as failed, and no other
+    /// is taken.
+    fn faulted(&self) -> bool {
+        let (code, (mail, managed, evented)) = {
+            let mut shared = self.shared.lock_irq();
+            if shared.raid.given_up() {
+                return true;
+            }
+            let status = shared.raid.status();
+            if status.state() != State::Fault {
+                return false;
+            }
+            shared.raid.give_up();
+            (status.fault_code(), shared.drain())
+        };
+        error!(
+            "Disk: MegaRAID controller at {}: its firmware faulted (code {code:#x}); its volumes \
+             and disks fail until the machine starts again",
+            self.place
+        );
+        self.deliver(mail, managed, evented);
+        true
     }
 
     /// Wakes whoever the replies just taken were for: the disks with mail
@@ -414,8 +491,10 @@ impl Adapter {
             let mut shared = self.shared.lock_irq();
             shared.managed = None;
             self.managed.store(false, Ordering::Release);
-            let context = send(&mut shared.raid, runs, direction)
-                .map_err(|_| "the command could not be sent")?;
+            let context = send(&mut shared.raid, runs, direction).map_err(|error| match error {
+                radix_megaraid::Error::GivenUp => FAULTED,
+                _ => "the command could not be sent",
+            })?;
             if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
                 *owner = Owner::Manage;
             }
@@ -428,14 +507,13 @@ impl Adapter {
                 self.managed.load(Ordering::Acquire)
             });
             self.service();
-            {
-                let mut shared = self.shared.lock_irq();
-                if let Some(answer) = shared.managed.take() {
-                    return Ok(answer);
-                }
-                if shared.raid.status().state() == State::Fault {
-                    return Err("the controller's firmware faulted");
-                }
+            let answer = self.shared.lock_irq().managed.take();
+            // One given back unanswered is the fault's.
+            if let Some(answer) = answer.filter(|answer| answer.status != frame::PENDING) {
+                return Ok(answer);
+            }
+            if self.faulted() {
+                return Err(FAULTED);
             }
             if sched::now_ns() >= deadline {
                 return Err("the controller did not answer");
@@ -531,6 +609,8 @@ impl Adapter {
         let gathered = report::gather(&mut fetch, scratch, &place, &os, &mut files);
         drop(manage);
         self.gathered_at.store(sched::now_ns(), Ordering::Relaxed);
+        // Told of once, however often it is asked again.
+        let told = self.untold.swap(gathered.is_err(), Ordering::Relaxed);
         match gathered {
             Ok(summary) if !report.failed() => {
                 report.summary = summary;
@@ -541,6 +621,7 @@ impl Adapter {
             Ok(_) => {
                 warn!("Disk: MegaRAID controller at {}: out of memory for its report", self.place);
             }
+            Err(report::Failed) if told => {}
             Err(report::Failed) => {
                 warn!("Disk: MegaRAID controller at {}: it did not say what it has", self.place);
             }
@@ -636,7 +717,9 @@ impl Adapter {
             | event::FOREIGN_CFG_IMPORTED
             | event::CFG_CLEARED => info!("Disk: MegaRAID controller at {place}: {text}"),
             _ => match parsed.class() {
-                Class::Warning | Class::Critical | Class::Fatal | Class::Dead => {
+                Class::Warning | Class::Critical | Class::Fatal | Class::Dead
+                    if self.warnings.take(sched::now_ns()) =>
+                {
                     warn!("Disk: MegaRAID controller at {place}: {text}");
                 }
                 _ => {}
@@ -668,8 +751,11 @@ impl Adapter {
                 writeln!(text, "pci {}", self.place)?;
             }
         }
-        let status = self.shared.lock_irq().raid.status();
-        if status.state() == State::Fault {
+        let (status, given_up) = {
+            let shared = self.shared.lock_irq();
+            (shared.raid.status(), shared.raid.given_up())
+        };
+        if given_up || status.state() == State::Fault {
             writeln!(text, "state fault")?;
             writeln!(text, "fault {:#x}", status.fault_code())
         } else {
@@ -846,36 +932,28 @@ pub fn bind(function: &Function, index: usize, disks: &mut usize) -> Result<(), 
     let place = function.address();
     let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(place, pages, true);
     let mut wait = |ms: u32| queue::delay(ms.saturating_mul(1000));
-    let mut raid = MegaRaid::new(regs, device, msix, &mut alloc, &mut wait).map_err(|err| {
+    let mut stop_dma = || function.stop_dma();
+    let raid = MegaRaid::new(regs, device, msix, &mut alloc, &mut wait, &mut stop_dma);
+    let raid = raid.map_err(|err| {
         warn!("Disk: MegaRAID controller at {place}: {err}");
         "its firmware did not come up"
     })?;
+    let raid = Firmware { raid, function: function.clone() };
     // QEMU's models move their reply queue only with their interrupts on.
     raid.enable_interrupts();
-    let held = (|| {
-        let memory = <Arch as Devices>::alloc_dma(place, MANAGE_BYTES / PAGE, true)?;
-        let event_page = <Arch as Devices>::alloc_dma(place, 1, true)?;
-        Some((memory, event_page))
-    })();
-    let Some((memory, event_page)) = held else {
-        raid.reset();
-        return Err("out of memory");
-    };
+    let memory =
+        <Arch as Devices>::alloc_dma(place, MANAGE_BYTES / PAGE, true).ok_or("out of memory")?;
+    let event_page = <Arch as Devices>::alloc_dma(place, 1, true).ok_or("out of memory")?;
     let made = new_adapter(raid, (memory, event_page), place, (kind, vector))?;
-    let facts = match made.facts() {
-        Ok(facts) => facts,
-        Err(refusal) => {
-            made.shared.lock_irq().raid.reset();
-            return Err(refusal.why);
-        }
-    };
+    let facts = made.facts().map_err(|refusal| refusal.why)?;
     let _ = ADAPTERS[index].set(made);
     let adapter = adapter(index).ok_or("a controller has its number")?;
     // Its interrupts are handled from here; what came before is taken now.
     on_interrupt(index);
     let mut known = adapter.known.lock();
     match adapter.exposed() {
-        Ok(targets) => {
+        Ok(exposed) => {
+            let targets = &exposed.targets;
             let volumes = targets.iter().filter(|t| matches!(t, Target::Volume(_))).count();
             let passed = targets.len() - volumes;
             info!(
@@ -887,15 +965,18 @@ pub fn bind(function: &Function, index: usize, disks: &mut usize) -> Result<(), 
                 if volumes == 1 { "volume" } else { "volumes" },
                 if passed == 1 { "disk" } else { "disks" },
             );
-            *disks += adapter.follow(&mut known, &targets);
+            *disks += adapter.follow(&mut known, &exposed);
         }
-        Err(refusal) => warn!(
-            "Disk: MegaRAID {} controller at {place}: {}, firmware package {}; it did not say \
-             which volumes and disks it has: {refusal}",
-            family.name(),
-            facts.model,
-            facts.package,
-        ),
+        Err(refusal) => {
+            adapter.failed_looks.store(1, Ordering::Relaxed);
+            warn!(
+                "Disk: MegaRAID {} controller at {place}: {}, firmware package {}; it did not \
+                 say which volumes and disks it has: {refusal}",
+                family.name(),
+                facts.model,
+                facts.package,
+            );
+        }
     }
     drop(known);
     adapter.gather();
@@ -919,7 +1000,7 @@ pub fn bind(function: &Function, index: usize, disks: &mut usize) -> Result<(), 
 /// channel's and the event wait's. Kept out of [`bind`]'s frame.
 #[inline(never)]
 fn new_adapter(
-    raid: MegaRaid,
+    raid: Firmware,
     (memory, event_page): (Dma, Dma),
     place: radix_hw::pci::Address,
     interrupt: (&'static str, u32),
@@ -934,7 +1015,9 @@ fn new_adapter(
     let heap = HEAP.with(Flags::MAY_SLEEP);
     let mut details = Vec::new_in(heap);
     details.try_reserve_exact(EVENTS).map_err(|_| "out of memory")?;
+    let home = Box::try_new_uninit_in(heap).map_err(|_| "out of memory")?;
     let (family, commands) = (raid.family(), raid.commands());
+    // Made where it stays, and not on the stack first.
     let adapter = Adapter {
         place,
         family,
@@ -958,11 +1041,14 @@ fn new_adapter(
         report: Mutex::new(Report::new()),
         events: Mutex::new(Events { details, next: 0 }),
         gathered_at: AtomicU64::new(0),
+        untold: AtomicBool::new(false),
+        failed_looks: AtomicU32::new(0),
+        warnings: Limit::new(),
         marks: Mutex::new(Marks { blinking: IdSet::new(), spun_down: IdSet::new() }),
         disks: SpinLock::new(disks),
         known: Mutex::new(Known::new()),
     };
-    Box::try_new_in(adapter, heap).map_err(|_| "out of memory")
+    Ok(Box::write(home, adapter))
 }
 
 /// `len` of what `value` gives, on the heap.
@@ -979,7 +1065,8 @@ fn list<T>(len: usize, value: impl Fn() -> T) -> Result<Vec<T, Kmalloc>, &'stati
 
 /// The controller's thread: reads its log of events, then follows them.
 /// After each burst, and every while, the kernel's disks follow what the
-/// controller has, and its report is gathered.
+/// controller has, and its report is gathered ([`Follow`]). It ends with
+/// the firmware.
 fn events_main(index: usize) {
     let Some(adapter) = adapter(index) else { return };
     let mut next = adapter.read_history();
@@ -987,10 +1074,8 @@ fn events_main(index: usize) {
     adapter.gather();
     let (mut refused, mut retry_at) = (0, 0);
     let mut waiting = false;
-    let mut settle: Option<u64> = None;
-    // Whether an event may have changed which volumes and disks it has.
-    let mut changed = false;
-    loop {
+    let mut follow = Follow::default();
+    while !adapter.faulted() {
         let now = sched::now_ns();
         if !waiting
             && refused < EVENT_TRIES
@@ -998,13 +1083,13 @@ fn events_main(index: usize) {
             && let Some(seq) = next
         {
             waiting = adapter.wait_event(seq);
+            retry_at = now.saturating_add(EVENT_RETRY_NS);
         }
-        let every = if adapter.task() { TASK_REFRESH_NS } else { IDLE_REFRESH_NS };
-        let due = adapter.gathered_at.load(Ordering::Relaxed).saturating_add(every);
-        let mut deadline = settle.map_or(due, |settle| settle.min(due));
-        if !waiting && refused < EVENT_TRIES {
-            deadline = deadline.min(retry_at.max(now));
-        }
+        follow.task = adapter.task();
+        follow.failed = adapter.failed_looks.load(Ordering::Relaxed);
+        let due = |follow: &Follow| follow.next(adapter.gathered_at.load(Ordering::Relaxed));
+        // Often enough to ask for the events again too.
+        let deadline = due(&follow).min(now.saturating_add(WATCH_NS));
         sched::wait::wait_until_or_timeout(adapter.event_key(), "megaraid", deadline, || {
             adapter.evented.load(Ordering::Acquire)
         });
@@ -1012,12 +1097,12 @@ fn events_main(index: usize) {
         if let Some(answer) = adapter.take_event() {
             waiting = false;
             if answer.good() {
-                refused = 0;
-                if let Some((seq, disks)) = adapter.note_event() {
+                (refused, retry_at) = (0, 0);
+                let noted = adapter.note_event();
+                if let Some((seq, _)) = noted {
                     next = Some(seq.wrapping_add(1));
-                    changed |= disks;
                 }
-                settle.get_or_insert(sched::now_ns().saturating_add(SETTLE_NS));
+                follow.event(sched::now_ns(), noted.is_some_and(|(_, disks)| disks));
             } else {
                 refused += 1;
                 retry_at = sched::now_ns().saturating_add(EVENT_RETRY_NS);
@@ -1027,19 +1112,16 @@ fn events_main(index: usize) {
                          what it has is asked every {} minutes",
                         adapter.place,
                         answer.why(),
-                        IDLE_REFRESH_NS / 60_000_000_000
+                        follow::IDLE_NS / 60_000_000_000
                     );
                 }
             }
         }
-        let now = sched::now_ns();
-        if settle.is_some_and(|settle| now >= settle) || now >= due {
-            // Without an event too, when the machine is not at a task, in
-            // case one was missed.
-            if core::mem::take(&mut changed) || (settle.is_none() && !adapter.task()) {
+        if sched::now_ns() >= due(&follow) {
+            if follow.looks() {
                 adapter.sync();
             }
-            settle = None;
+            follow = Follow::default();
             adapter.gather();
         }
     }
@@ -1050,6 +1132,10 @@ fn events_main(index: usize) {
 /// powered off, restarted or halted.
 pub fn shutdown() {
     for adapter in ADAPTERS.iter().filter_map(Once::get) {
+        // One whose firmware faulted has no cache to write out any more.
+        if adapter.faulted() {
+            continue;
+        }
         let manage = adapter.manage.lock();
         let steps = [
             (opcode::CTRL_CACHE_FLUSH, mbox::cache_flush(), "its cache could not be written out"),

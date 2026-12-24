@@ -372,8 +372,10 @@ pub fn create(
         let kind = ObjectKind::AddressSpace;
         let mut object = Some(Object::Space(space.clone()));
         objects::create(SlotRef::new(keep, 0), kind, kind.rights(), &mut object, None)?;
+        // Its maker's place in a user map too, with the maker's credentials
+        // there: a process in a map makes none outside it, as on Linux.
         let credentials = match maker {
-            Some(maker) => Credentials::of_made(&maker.credentials())?,
+            Some(maker) => maker.credentials(),
             None => Credentials::record(Identity::ROOT, None)?,
         };
         let process =
@@ -963,6 +965,11 @@ impl ProcessObject {
         self.keep
     }
 
+    /// Whether it is its domain's server (ADR 0953).
+    pub fn is_server(&self) -> bool {
+        self.domain().server() == self.number
+    }
+
     /// The account the objects it makes are charged to.
     pub fn account(&self) -> &AccountRef {
         &self.account
@@ -1371,6 +1378,8 @@ impl ProcessObject {
         }
         out.write_str("domain: ")?;
         self.account.domain().write_path(out)?;
+        out.write_str("\ndomain_id: ")?;
+        self.account.domain().write_identity(out)?;
         out.write_char('\n')?;
         writeln!(out, "kernel_memory: {} bytes", self.account.bytes())
     }
@@ -1460,6 +1469,7 @@ impl ProcessObject {
         let space = process.space().ok_or(error(Kernel::Gone))?;
         let signals = ThreadSignals::new(mask).ok_or(error(Kernel::NoMemory))?;
         let scheduling = posix::priority::inherited();
+        let policy = scheduling.policy();
         let user = UserThread {
             cspace: process.cspace,
             space,
@@ -1479,12 +1489,17 @@ impl ProcessObject {
         };
         let user: UserRef =
             Arc::try_new_in(user, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
+        // Made as one that might become its domain's server, it runs as
+        // one that did not (`create_in`).
+        if process.account.serves() && !process.is_server() {
+            process.account.set_serves(false);
+        }
         // Held until it is set up, so that no CPU switches to it before
         // its thread pointer and extended state are in its context.
         let mut options = Options::new()
             .domain(process.account.domain().clone())
             .user(user.clone())
-            .policy(scheduling.policy())
+            .policy(policy)
             .stack_pages(sched::USER_STACK_PAGES)
             .held();
         if let Some(cpu) = cpu {
@@ -1566,9 +1581,10 @@ impl ProcessObject {
             err
         };
         prepare(&thread).map_err(fail)?;
-        // The filter `exec_filter` set, for the first thread of the Linux
-        // program the process has just begun to run (ADR 0634).
-        let exec_filter = super::linux::take_exec_filter(process);
+        // What waits for the first thread of the program the process has
+        // just begun to run.
+        let restores = restored.is_some();
+        let exec_filter = super::linux::prepare_start(process, &user.linux.seccomp, restores);
         if to != NO_SLOT {
             install(
                 SlotRef::new(process.cspace, to),
@@ -1758,8 +1774,8 @@ impl ProcessObject {
         if self.sem_undo.load(Ordering::Acquire) {
             crate::fs::shm::ipc::process_gone(self.number);
         }
-        // A filter set for an exec that never came goes with it.
-        drop(super::linux::forget_exec_filter(self.number));
+        // Filters no thread ever took go with it.
+        self.linux.forget_filters();
         // The processes made for it end too. Those with no thread left are
         // finished through the pending list, as released ones are, so that
         // a long line of processes made for each other is finished one
@@ -2136,6 +2152,12 @@ pub fn method(
         }
         process::SAVE => super::checkpoint::save(target, label, args),
         process::SAVE_THREAD => super::checkpoint::save_thread(target, label, args),
+        // A record gives a process any credentials within its bounding set,
+        // and its threads no `no_new_privs`: a container's keeper's to give,
+        // which is in no user map, and not a process's in one.
+        process::RESTORE | process::RESTORE_THREAD if user.process.in_user_map() => {
+            Err(error(Kernel::NotPermitted))
+        }
         process::RESTORE => super::checkpoint::restore(user, target, label, args),
         process::RESTORE_THREAD => super::checkpoint::restore_thread(target, label, args),
         process::DESCRIBE => super::checkpoint::describe(user, target, label, args),
@@ -2215,7 +2237,12 @@ pub fn create_in(maker: &ProcessRef, domain: DomainRef, slots: u32, to: SlotRef)
     if !(MIN_SLOTS..=MAX_SLOTS).contains(&slots) {
         return Err(Kernel::InvalidArgument.status(0));
     }
+    // The process may be the domain's server to be, made because the last
+    // one ended, in a domain whose others have used all its limit: it
+    // charges as the server until it runs.
+    let serves = domain.server() == 0;
     let account = Account::new(domain).ok_or(error(Kernel::NoMemory))?;
+    account.set_serves(serves);
     let charge = Account::charge(&account, bytes_of(slots))?;
     create(Some(to), "process", slots, account, Some(charge), Some(&**maker), None).map(|_| ())
 }

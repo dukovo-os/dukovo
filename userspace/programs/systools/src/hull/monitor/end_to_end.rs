@@ -384,6 +384,54 @@ fn a_container_with_pipes_is_attached_logged_and_ended() {
 }
 
 #[test]
+fn a_log_that_cannot_start_again_still_leaves_the_exit_status() {
+    let fx = Fixture::new("full-log", RUNTIME_SCRIPT);
+    let log = fx.path("container.log");
+    fs::create_dir(format!("{log}.tmp")).expect("a folder in the new file's way");
+    let args = fx.arguments(&[
+        "--persist-dir",
+        &fx.path("persist"),
+        "--exit-dir",
+        &fx.path("exits"),
+        "--log-size-max",
+        "100",
+        "-l",
+        &format!("k8s-file:{log}"),
+    ]);
+    let mut monitor = fx.start(&args, "echo one; echo two; sleep 0.3; echo three; exit 3");
+    monitor.signal_start();
+    monitor.sync_line();
+    wait_until("the exit files", || contents(&fx.path("exits/ctr1")) == "3");
+    assert_eq!(monitor.status(), Some(0));
+}
+
+#[test]
+fn the_keepers_word_that_memory_ran_out_makes_the_oom_files() {
+    let fx = Fixture::new("oom", RUNTIME_SCRIPT);
+    let state = fx.path("state/ctr1");
+    fs::create_dir_all(&state).expect("the state folder");
+    fs::write(format!("{state}/memory-end"), "limit").expect("what the keeper leaves");
+    let args = fx.arguments(&[
+        "--persist-dir",
+        &fx.path("persist"),
+        "--exit-dir",
+        &fx.path("exits"),
+        "--runtime-arg",
+        "--root",
+        "--runtime-arg",
+        &fx.path("state"),
+        "-l",
+        "none",
+    ]);
+    let mut monitor = fx.start(&args, "kill -9 $$");
+    monitor.signal_start();
+    monitor.sync_line();
+    wait_until("the exit files", || contents(&fx.path("exits/ctr1")) == "137");
+    assert!(fx.dir.join("persist/oom").exists() && fx.dir.join("bundle/oom").exists());
+    assert_eq!(monitor.status(), Some(0));
+}
+
+#[test]
 fn a_runtime_that_fails_gives_its_words_on_the_sync_pipe_and_ends_the_monitor() {
     let fx = Fixture::new("fails", RUNTIME_SCRIPT);
     let mut args = fx.arguments(&["-l", "none"]);

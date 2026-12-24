@@ -25,7 +25,7 @@ use crate::hull::assemble::{Failed, Spaces};
 use crate::hull::network::Prefixes;
 use crate::hull::places::{Lan, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{Protocol, Publish};
-use crate::hull_dns::files::Entry;
+use crate::hull_dns::files::{self, Entry};
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -99,7 +99,13 @@ impl Spaces for Fake {
         Ok(())
     }
 
-    fn unpublish(&mut self, _: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
+    fn unpublish(
+        &mut self,
+        _: u32,
+        protocol: Protocol,
+        host: u16,
+        _: Option<IpAddr>,
+    ) -> Result<(), Failed> {
         self.log.borrow_mut().push(format!("unpublish {} {host}", protocol.name()));
         Ok(())
     }
@@ -148,6 +154,7 @@ impl Spaces for Fake {
             segment: spec.name,
             macvlan: matches!(spec.lan, Some(Lan::Macvlan(_))),
             lan: spec.lan.is_some(),
+            internal: spec.internal,
             v4,
             v6: place.v6,
             mac,
@@ -204,17 +211,10 @@ impl FakeNames {
 }
 
 impl Names for FakeNames {
-    fn add(
-        &mut self,
-        network: &str,
-        segment: &str,
-        subnets: &[String],
-        gateways: &[IpAddr],
-        servers: &[IpAddr],
-        entry: Entry,
-    ) -> Result<(), String> {
+    fn add(&mut self, network: &files::Network, entry: Entry) -> Result<(), String> {
+        let files::Network { name, segment, subnets, gateways, servers, .. } = network;
         self.log.borrow_mut().push(format!(
-            "names add {network} {segment} {subnets:?} {gateways:?} {servers:?} {}",
+            "names add {name} {segment} {subnets:?} {gateways:?} {servers:?} {}",
             entry.id
         ));
         if self.fail_add {
@@ -1712,4 +1712,98 @@ fn the_networks_of_the_options_may_be_a_map_as_netavark_reads_them() {
     let read = options(&value.to_string());
     assert!(read.port_mappings.is_empty() && read.networks[0].options.aliases.is_empty());
     let _: BTreeMap<String, ()> = BTreeMap::new();
+}
+
+#[test]
+fn the_family_of_an_unspecified_address_is_kept_and_both_are_every_address() {
+    let read = |hosts: &[&str]| {
+        let mappings: Vec<_> = hosts
+            .iter()
+            .map(|host| {
+                serde_json::from_value(json!({
+                    "host_ip": host, "container_port": 80, "host_port": 8080, "range": 1,
+                    "protocol": "tcp"
+                }))
+                .unwrap()
+            })
+            .collect();
+        let ports = setup::publications(&mappings).unwrap();
+        ports.iter().map(|port| port.address.map(|a| a.to_string())).collect::<Vec<_>>()
+    };
+    let one = |text: &str| Some(text.to_owned());
+    assert_eq!(read(&[""]), [None]);
+    assert_eq!(read(&["0.0.0.0"]), [one("0.0.0.0")]);
+    assert_eq!(read(&["::"]), [one("::")]);
+    assert_eq!(read(&["0.0.0.0", "::"]), [None]);
+    assert_eq!(read(&["127.0.0.1", "::"]), [one("127.0.0.1"), one("::")]);
+}
+
+#[test]
+fn a_container_on_internal_networks_alone_runs_without_its_ports() {
+    let (log, mut sys, _) = rig();
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["network_info"]["lab"]["internal"] = json!(true);
+    setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
+    assert_eq!(sys.links.len(), 1);
+    assert_eq!(published(&log), (0, 0), "{:?}", lines(&log));
+    // `network connect` of one that is not internal publishes them, and its
+    // disconnect takes them back.
+    let other = other_alone_input();
+    setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&other)).unwrap();
+    assert_eq!(published(&log), (3, 0), "{:?}", lines(&log));
+    setup::teardown(&mut sys, None, "/proc/9/ns/net", 5, &options(&other)).unwrap();
+    assert_eq!(sys.links.len(), 1);
+    assert_eq!(published(&log), (3, 3), "{:?}", lines(&log));
+    setup::teardown(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
+    assert_eq!(published(&log), (3, 3), "{:?}", lines(&log));
+}
+
+#[test]
+fn an_internal_network_connected_beside_a_place_leaves_the_ports_as_they_are() {
+    let mut internal: Value = serde_json::from_str(&other_alone_input()).unwrap();
+    internal["network_info"]["other"]["internal"] = json!(true);
+    let internal = internal.to_string();
+    let lan = Link { segment: "lan0123456789ab".into(), lan: true, ..its_link() };
+    for beside in [its_link(), lan] {
+        let (log, mut sys, _) = rig();
+        sys.next_index = 3;
+        sys.links = vec![beside.clone()];
+        setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&internal)).unwrap();
+        setup::teardown(&mut sys, None, "/proc/9/ns/net", 5, &options(&internal)).unwrap();
+        assert_eq!(sys.links, [beside]);
+        assert_eq!(published(&log), (0, 0), "{:?}", lines(&log));
+    }
+}
+
+#[test]
+fn a_dns_server_on_one_of_the_containers_networks_is_refused() {
+    for (network, server) in [("lab", "10.89.1.9"), ("other", "10.90.1.9")] {
+        let (_, mut sys, mut names) = rig();
+        let mut value = two_networks_input();
+        value["network_info"]["lab"]["network_dns_servers"] = json!([server]);
+        let why = setup::setup(
+            &mut sys,
+            Some(&mut names),
+            "/proc/9/ns/net",
+            5,
+            &options(&value.to_string()),
+        )
+        .unwrap_err();
+        assert!(why.contains(&format!("{server} is on network {network}")), "{why}");
+        assert!(sys.links.is_empty());
+    }
+}
+
+#[test]
+fn an_internal_networks_name_server_is_given_beside_the_others() {
+    let (_, mut sys, mut names) = rig();
+    let mut value = two_networks_input();
+    value["network_info"]["other"]["internal"] = json!(true);
+    let got =
+        setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&value.to_string()))
+            .unwrap();
+    // A disconnect of lab leaves the container the other's.
+    let status = serde_json::to_value(&got).unwrap();
+    assert_eq!(status["lab"]["dns_server_ips"], json!(["10.89.1.1"]));
+    assert_eq!(status["other"]["dns_server_ips"], json!(["10.90.1.1"]));
 }

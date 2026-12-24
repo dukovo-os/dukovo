@@ -90,7 +90,9 @@ On each port it runs one of these, and again each time it ends:
   (*consoled*(8), ADR 0504).
 
 One that ends within 2 seconds five times in a row waits 10 seconds
-before the next. While a session's programs have the line open, the
+before the next. Each session starts with the line root's alone, mode
+0600, and a sign-in gives it to who signed in (*authd*(8)). While a
+session's programs have the line open, the
 kernel's log stays off it, as it would draw over them; *dmesg*(1) and
 *log*(1) show it meanwhile, and a panic report and *kdb* still go out
 on the line. On a port other than COM1, which the kernel sends its log

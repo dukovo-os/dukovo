@@ -77,10 +77,12 @@ The program's root holds, each at its path:
   _/devices/shm_ is, whose files the program's processes map and share
   and which goes when the run ends, and the links _fd_, _stdin_,
   _stdout_ and _stderr_. When one of the descriptors 0 to
-  2 is a terminal it has _tty_, and in a pseudo-terminal, as every pane
-  and SSH session has, _ptmx_ and _pts_, so that the program may make a
-  terminal of its own. They are in _/devices_ too, which the view holds
-  with those names alone.
+  2 is a terminal it has _tty_, which opens it and is in _/devices_ too,
+  the one name there, and in a pseudo-terminal, as every pane and SSH
+  session has, _ptmx_ and _pts_, a folder of the run's own, as a
+  container has, for the terminals the program makes. Your other
+  terminals are not there, and nor is the program's own by its name
+  (*tty*(1) finds none): it is _/dev/tty_.
 - _/etc_: _passwd_ and _group_, which hold root, you and *nobody* (your
   home there is the program's data folder, and your shell _/bin/sh_),
   _hosts_ and _hostname_, _resolv.conf_ (the resolver's, as
@@ -105,7 +107,10 @@ The program's root holds, each at its path:
   not (*bundle*(1), APPS' DATA). No app is named _linux_: *bundled*(8)
   never gives an app that name, so _org.example.linux_ is _linux-2_.
 - the folder the program's file is in, read-only, at its real path, unless
-  the folder it was started in holds it.
+  the folder it was started in holds it. If a place the program may change
+  is inside that folder, as its data folder is inside your home, the view
+  has the program's file alone, not what lies beside it: a program that
+  comes with files of its own needs a folder of its own.
 - what you allow it (below).
 - the folders of the network that a bundle that connects out and reaches
   the local network is given (*bundle*(1), PERMISSIONS), and the network
@@ -123,9 +128,10 @@ and nothing can be added to its view once it runs.
 	Give the program _path_, a file or folder, read-only, at its real
 	path. It may be given more than once. A path in one of the program's
 	own places, _/usr_, _/etc_, _/tmp_, _/dev_, _/proc_, _/sys_ or
-	_/system_, is refused. A place the program may change inside a folder given to read
-	is refused too, as the kernel does not attach beneath what is
-	attached: give the outer folder with *--allow-write*.
+	_/system_, is refused. So is a folder that holds a place the program
+	may change, as your home holds its data folder: the kernel does not
+	attach beneath what is attached. Give the places in it that the
+	program reads, one by one.
 
 *--allow-write* _path_
 	The same, and the program may change it.
@@ -172,6 +178,9 @@ each, a folder for the files in it that were named too:
 Let hello read /users/alice/docs/report.txt? [y/N]
 ```
 
+A character of a name that a terminal does not show as it is, or takes for
+an order, is written out, as _\\u{1b}_ for the escape character.
+
 *y* or *yes* gives it to the program, read-only, at its real path; anything
 else, an empty line included, does not, and the program starts without it.
 A folder that holds a place the program may change cannot be given
@@ -199,7 +208,7 @@ does not serve to. If linuxd
 ends while the program runs, *linux* starts it again, on the same
 filesystem and endpoint, at most 5 times in a minute; after that the
 program goes on without it, and what it asks of linuxd fails as an unknown
-call does, with ENOSYS, and the filesystem's files with an I/O error.
+call does, with ENOSYS, and the filesystem's files with ENOTCONN.
 *linux* says so on the standard error each time.
 
 linuxd and the program run in a resource domain of the run's own,

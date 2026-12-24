@@ -284,7 +284,7 @@ fn refuses_writes(path: &Path) -> bool {
 /// turns the text's direction or takes no room, shows as `?`, so that no
 /// file's name or app's name can move the cursor or make a line read as
 /// another.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     let unprintable = |c: char| {
         c.is_control()
             || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}')

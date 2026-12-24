@@ -46,6 +46,10 @@ const WHITEOUT_META: &[u8] = b".wh..wh.";
 
 /// The attribute SELinux sets, which containers/storage never copies.
 const SELINUX: &str = "security.selinux";
+/// The start of the names of a POSIX access list. A list would change the
+/// real mode that hull forces, and its ids are the container's, which the
+/// machine would read as its own.
+const ACCESS_LIST: &str = "system.posix_acl_";
 
 /// What a whiteout entry asks for.
 enum Whiteout {
@@ -97,8 +101,9 @@ pub(crate) fn apply<R: Read>(
     Ok(size)
 }
 
-/// The record of the root folder of an image's first layer when its
-/// archive has no entry for it, as containers/storage gives it.
+/// The record of a folder that the archive has no entry for: the root
+/// folder of an image's first layer, and a folder that another entry's
+/// path goes through, as containers/storage gives them.
 pub(crate) const ROOT_RECORD: Record = Record { uid: 0, gid: 0, mode: 0o755, kind: Kind::Dir };
 
 struct Unpacker<'a> {
@@ -187,11 +192,7 @@ impl Unpacker<'_> {
             return self.root_entry(header);
         };
         let parent = self.resolve(parents)?;
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&parent)
-            .map_err(|why| Error::io(parent.display(), why))?;
+        self.make_folders(&parent)?;
         if let Some(whiteout) = whiteout_of(base)? {
             return self.whiteout(&parent, whiteout);
         }
@@ -204,6 +205,26 @@ impl Unpacker<'_> {
         // when `d` is opaque.
         for made in path.ancestors().take_while(|made| *made != self.root) {
             self.seen.insert(made.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// Makes `folder` and the folders above it that an entry's path goes
+    /// through and no entry has made. Each gets the record of a folder of
+    /// root's that all may search, as containers/storage gives it: without
+    /// one it shows the real owner and mode, which shut out every user of
+    /// the container but root.
+    fn make_folders(&self, folder: &Path) -> Result<(), Error> {
+        let missing: Vec<&Path> = folder
+            .ancestors()
+            .take_while(|at| *at != self.root && fs::symlink_metadata(at).is_err())
+            .collect();
+        for made in missing.into_iter().rev() {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(made)
+                .map_err(|why| Error::io(made.display(), why))?;
+            self.set_record(made, &ROOT_RECORD)?;
         }
         Ok(())
     }
@@ -398,13 +419,19 @@ impl Unpacker<'_> {
         self.set_record(path, &record)
     }
 
+    /// Sets the attributes of `header` that are kept. The kernel keeps the
+    /// `security.` and `trusted.` names from everyone but root (ADR 0214):
+    /// a person's layer goes without them, so that a file there has no
+    /// capabilities, as rootless containers/storage leaves it.
     fn set_extended(&self, path: &Path, header: &Header) -> Result<(), Error> {
         for (name, value) in &header.xattrs {
-            if name == SELINUX {
+            if name == SELINUX || name.starts_with(ACCESS_LIST) {
                 continue;
             }
+            let privileged = name.starts_with("security.") || name.starts_with("trusted.");
             match self.store.set_attribute(path, name, value) {
                 Err(why) if why.raw_os_error() == Some(libc::ENOTSUP) => {}
+                Err(why) if privileged && why.raw_os_error() == Some(libc::EPERM) => {}
                 Err(why) => return Err(Error::io(format!("{}, {name}", path.display()), why)),
                 Ok(()) => {}
             }

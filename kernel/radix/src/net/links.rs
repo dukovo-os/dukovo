@@ -30,8 +30,9 @@
 //! capability's control right ([`add`], radix-network(2)'s `add_link`),
 //! and its stack on a thread of its own with a stack large enough to make
 //! one on. One taken away (`remove_link`) is gone from every listing and
-//! takes no more frames; its place among the interfaces is not used
-//! again until the machine restarts.
+//! takes no more frames; its place among the interfaces is kept for a link
+//! of its name, which has it again with nothing of the one before, and is
+//! no other's until the machine restarts: sockets have places on its stack.
 //!
 //! A tunnel (ADR 0339) is made and taken away the same way, its stack on
 //! a thread of its own; its packets go through its program
@@ -46,13 +47,14 @@ mod bond;
 mod lan;
 mod mtu;
 
+pub(super) use bond::readdress;
 pub use bond::{
     Standing as BondStanding, bond_port, set_bond, standing as bond_standing, tend,
     wire as bond_wire,
 };
 pub use lan::{
-    Lan, LanMode, PortId, Wanted, add_port, announce, attach_port, filters_due, log_filter,
-    port_stack, remove_port, set_port_addresses,
+    Lan, LanMode, PortId, Wanted, add_port, announce, attach_port, filters_due, is_port_address,
+    log_filter, port_stack, remove_port, set_port_addresses,
 };
 pub use mtu::{add_card as add_card_mtu, mtu_most, set_mtu, settle as settle_mtus};
 
@@ -280,6 +282,12 @@ impl State {
         }
     }
 
+    /// Whether interface `number` is a card, whose own MTU is known, or a
+    /// link that was made and not taken away.
+    fn is_there(&self, number: usize) -> bool {
+        self.roles[number].is_some() || self.own_mtu[number].is_some()
+    }
+
     /// Whether a VLAN is on interface `number`.
     fn has_vlans(&self, number: usize) -> bool {
         let on_it = |role: &Option<Role>| matches!(role, Some(Role::Vlan { parent, .. }) if *parent == number);
@@ -316,7 +324,7 @@ fn rename(number: usize, mac: [u8; 6]) {
     };
     for at in (0..MAX_INTERFACES).filter(|at| renamed & (1 << at) != 0) {
         if let Some(interface) = numbered(at) {
-            bond::readdress(interface, mac);
+            readdress(interface, mac);
         }
     }
     lan::rename_ports(renamed, mac);
@@ -447,8 +455,8 @@ pub enum LinkError {
     NoDevice,
     /// The VLAN number is not 1 to 4094.
     Vlan,
-    /// It cannot be done: a bridge in a bridge, a bond of anything but
-    /// cards, `lo`, or taking a card away.
+    /// It cannot be done: a bridge in a bridge, itself through its VLANs or
+    /// not, a bond of anything but cards, `lo`, or taking a card away.
     NotSupported,
     /// The MTU is not one that the interface can have.
     Mtu,
@@ -609,6 +617,14 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
     let number = interface.number;
     {
         let mut state = STATE.lock();
+        // The parent may have been taken away since it was asked for.
+        if let Role::Vlan { parent, .. } = asked.role
+            && !state.is_there(parent)
+        {
+            drop(state);
+            interface.go();
+            return Err(LinkError::NoDevice);
+        }
         state.roles[number] = Some(asked.role);
         state.macs[number] = mac;
         state.up[number] = Some(up);
@@ -696,6 +712,15 @@ pub fn set_master(port: usize, master: Option<usize>) -> Result<(), LinkError> {
         if was == master {
             return Ok(());
         }
+        // Either may have been taken away since it was looked at.
+        if !state.is_there(port) || master.is_some_and(|master| !state.is_there(master)) {
+            return Err(LinkError::NoDevice);
+        }
+        // What a bridge sends out of a VLAN on itself comes back to it with
+        // a tag more, to be sent again.
+        if master.is_some_and(|master| state.above(1 << master, |_| true) & (1 << port) != 0) {
+            return Err(LinkError::NotSupported);
+        }
         // A port hands every frame to its bridge or bond: its LAN ports
         // would hear nothing, nor would VLANs on a bond's.
         if master.is_some() && (state.has_ports(port) || (is_bond && state.has_vlans(port))) {
@@ -770,7 +795,7 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
             return Err(LinkError::Taken);
         }
     }
-    // The VLANs on it go first.
+    // The VLANs on it go first, as far as no space joins one meanwhile.
     let vlans: Vec<usize, Kmalloc> = {
         let state = STATE.lock();
         let mut vlans = Vec::new_in(kmalloc());
@@ -792,6 +817,15 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
     }
     {
         let mut state = STATE.lock();
+        if state.roles[number].is_none() {
+            return Err(LinkError::NoDevice);
+        }
+        // A space may have joined it, or a VLAN been made on it, since it
+        // was asked above; one that comes from here on finds it gone
+        // ([`lan::add_port`], [`make_link`]).
+        if state.has_ports(number) || state.has_vlans(number) {
+            return Err(LinkError::Taken);
+        }
         for port in 0..MAX_INTERFACES {
             if state.master[port] == Some(number) {
                 state.leave(port, number);
@@ -803,8 +837,13 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
         state.roles[number] = None;
         state.set_bond(number, None);
         state.own_mtu[number] = None;
+        // It goes by nothing now, so the MTU it was told is within it.
+        state.mtus.tell(number, None, u32::MAX);
         state.up[number] = None;
+        state.out[number] = None;
+        state.inward[number] = None;
         state.fdb[number] = None;
+        state.lost[number] = 0;
     }
     wake_given();
     {
@@ -812,9 +851,11 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
         stack.configure(&[], None);
         stack.configure_ipv6(None, &[], None);
     }
-    interface.go();
     settle_mtus();
     super::capture::gone(number);
+    // The last of it, as from here on a link of its name may be made in
+    // its place.
+    interface.go();
     info!("Net: {} was taken away", interface.name);
     super::changed();
     Ok(())

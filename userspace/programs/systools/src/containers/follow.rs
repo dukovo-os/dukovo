@@ -14,18 +14,17 @@
 use std::io;
 use std::os::fd::AsFd;
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysapi::poll::{PollFd, poll};
-use sysapi::signal::{self, Caught};
 
 use super::logs::{self, Line, Stream};
-use super::output;
 use super::podman::{Podman, failure};
 use super::read::{self, Meter, Usage};
+use super::{output, stop};
 use crate::util::{self, Fail, fail};
 
 /// The time between two `stats` lines.
@@ -37,8 +36,10 @@ const STATE_EVERY: Duration = Duration::from_secs(1);
 /// How long the last lines of a stopped container's log are waited for.
 const LAST_LINES: Duration = Duration::from_secs(2);
 
-/// A signal that asks for the end of the follow.
-static STOP: Caught = Caught::new();
+/// How many lines of the log wait to be printed. A container that writes
+/// faster than its lines are read waits at its pipe once there are as many,
+/// so that a follow never holds more of its log than this.
+const LINES_WAITING: usize = 1_000;
 
 /// What a follow shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +118,7 @@ impl Watch<'_> {
         if ends.is_none() {
             let child = self
                 .podman
-                .command(&["container", "wait", self.container])
+                .command(&["container", "wait", self.container])?
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -151,13 +152,13 @@ impl Tail {
     fn start(podman: &Podman, container: &str, count: u32) -> Result<Tail, Fail> {
         let count = count.to_string();
         let mut child = podman
-            .command(&["logs", "--follow", "--timestamps", "--tail", &count, container])
+            .command(&["logs", "--follow", "--timestamps", "--tail", &count, container])?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
-        let (sender, lines) = channel();
+        let (sender, lines) = sync_channel(LINES_WAITING);
         if let Some(out) = child.stdout.take() {
             read_into(out, Stream::Out, sender.clone());
         }
@@ -175,7 +176,7 @@ impl Tail {
         // A container may write faster than its lines are printed, so that
         // there is always one more.
         while let Some(left) = until.checked_duration_since(Instant::now())
-            && !STOP.is_set()
+            && !stop::asked()
         {
             match self.lines.recv_timeout(left) {
                 Ok((stream, raw)) => match logs::line(&raw, stream) {
@@ -202,11 +203,12 @@ impl Drop for Tail {
     }
 }
 
-/// Reads `pipe` on a thread of its own into `sender`.
+/// Reads `pipe` on a thread of its own into `sender`, no further than the
+/// channel has room.
 fn read_into(
     pipe: impl std::io::Read + Send + 'static,
     stream: Stream,
-    sender: Sender<(Stream, Vec<u8>)>,
+    sender: SyncSender<(Stream, Vec<u8>)>,
 ) {
     thread::spawn(move || logs::forward(pipe, |raw| sender.send((stream, raw)).is_ok()));
 }
@@ -222,16 +224,16 @@ fn emit_stats(podman: &Podman, container: Option<&str>, meter: &mut Meter) -> Re
 /// `containers follow`: until the container ends, the reader of its lines is
 /// gone, or a signal asks for its end.
 pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
-    let container = asked.container.as_deref();
+    podman.streams()?;
     // A container that is not there fails before anything is printed.
-    let found = container.map(|name| read::inspect_one(podman, name)).transpose()?;
-    let running = found.is_none_or(|found| goes_on(&found.state.status));
+    let found = asked.container.as_ref().map(|name| read::inspect_one(podman, name)).transpose()?;
+    let running = found.as_ref().is_none_or(|found| goes_on(&found.state.status));
+    // By its ID, which no other container ever has, whatever is renamed or
+    // removed while the follow lasts.
+    let container = found.as_ref().map(|found| found.id.as_str());
     // A signal that ended this program would leave its Podmans, of
     // which one waits for as long as the container runs.
-    for number in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-        signal::catch(number, &STOP, 0)
-            .map_err(|error| fail(format!("cannot catch signal {number}: {error}")))?;
-    }
+    stop::hold()?;
     let mut tail = match (container, asked.logs) {
         (Some(name), Some(count)) => Some(Tail::start(podman, name, count)?),
         _ => None,
@@ -239,7 +241,7 @@ pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
     let mut watch = container.map(|container| Watch { podman, container, waiting: None });
     let mut next_stats = Instant::now();
     let mut meter = Meter::default();
-    while !reader_gone() && !STOP.is_set() {
+    while !reader_gone() && !stop::asked() {
         if asked.stats && running && Instant::now() >= next_stats {
             match emit_stats(podman, container, &mut meter) {
                 Ok(true) => {}
@@ -266,7 +268,7 @@ pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
             }
         };
         // Ctrl-C ends Podman's follow too, which is no failure of it.
-        if STOP.is_set() {
+        if stop::asked() {
             break;
         }
         if let Some(why) = ends {
@@ -289,15 +291,47 @@ pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
     fn a_container_that_never_stops_writing_does_not_hold_the_follow() {
-        let (sender, lines) = channel();
+        let (sender, lines) = sync_channel(LINES_WAITING);
         thread::spawn(move || while sender.send((Stream::Out, b"no time".to_vec())).is_ok() {});
         let child = std::process::Command::new("true").spawn().unwrap();
         let mut tail = Tail { child, lines, said: String::new() };
         assert_eq!(tail.print(Duration::from_millis(50)).unwrap(), Some(true));
+    }
+
+    /// A log that never ends, which counts what is read of it.
+    struct Endless(Arc<AtomicUsize>);
+
+    impl io::Read for Endless {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            into.fill(b'\n');
+            self.0.fetch_add(into.len(), Ordering::SeqCst);
+            Ok(into.len())
+        }
+    }
+
+    #[test]
+    fn a_log_that_nobody_prints_is_read_no_further_than_the_bound() {
+        let read = Arc::new(AtomicUsize::new(0));
+        let (sender, lines) = sync_channel(LINES_WAITING);
+        read_into(Endless(Arc::clone(&read)), Stream::Out, sender);
+        // Until two looks some time apart see the same: the reader waits.
+        let mut before = 0;
+        let settled = (0..100).find_map(|_| {
+            thread::sleep(Duration::from_millis(50));
+            let now = read.load(Ordering::SeqCst);
+            (std::mem::replace(&mut before, now) == now && now > 0).then_some(now)
+        });
+        // An empty line is one byte, and the reader's buffer is 8 KiB.
+        let most = LINES_WAITING + (16 << 10);
+        assert!(settled.is_some_and(|bytes| bytes <= most), "{settled:?} bytes read");
+        assert_eq!(lines.try_iter().take(LINES_WAITING).count(), LINES_WAITING);
     }
 
     #[test]

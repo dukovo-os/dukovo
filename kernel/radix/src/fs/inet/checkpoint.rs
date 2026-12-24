@@ -33,8 +33,8 @@ use radix_abi::errors::Kernel;
 use radix_abi::process::PipeFlags;
 use radix_cap::Rights;
 use radix_checkpoint::socket::{
-    Address, Connection, Endpoint as Ends, Options as Kept, SocketKind, SocketRecord, TcpState,
-    write_socket,
+    Address, BUFFER_MAX, Connection, Endpoint as Ends, Options as Kept, SocketKind, SocketRecord,
+    TcpState, write_socket,
 };
 use radix_checkpoint::tags::socket as tag;
 use radix_checkpoint::{RecordError, Writer};
@@ -382,6 +382,11 @@ pub fn restore(
     super::install(user, to, made, PipeFlags::NONE)
 }
 
+const _: () = assert!(BUFFER_MAX as usize == BUFFERS_MOST, "a record's buffers are a socket's");
+
+/// The bytes a connection has to read, and those it has to send.
+type Queued = [Vec<u8, Kmalloc>; 2];
+
 /// The data file a restore reads, from where it is.
 struct Data<'a> {
     node: &'a NodeRef,
@@ -389,6 +394,12 @@ struct Data<'a> {
 }
 
 impl Data<'_> {
+    /// The bytes of `connection`, each buffer's on its own: the two
+    /// together may be longer than the heap's longest block.
+    fn queued(&mut self, connection: &Connection) -> Result<Queued, Status> {
+        Ok([self.take(connection.receive_len)?, self.take(connection.send_len)?])
+    }
+
     /// The next `len` bytes: invalid_argument if the file holds fewer.
     fn take(&mut self, len: u32) -> Result<Vec<u8, Kmalloc>, Status> {
         let len = len as usize;
@@ -413,10 +424,8 @@ impl Data<'_> {
     }
 }
 
-/// smoltcp's repair of `connection`, with `bytes`: those it has to read,
-/// then those it has to send.
-fn repair_of<'a>(connection: &Connection, bytes: &'a [u8]) -> tcp::Repair<'a> {
-    let (receive, send) = bytes.split_at(connection.receive_len as usize);
+/// smoltcp's repair of `connection`, with its bytes.
+fn repair_of<'a>(connection: &Connection, [receive, send]: &'a Queued) -> tcp::Repair<'a> {
     let endpoint = |ends: Ends| {
         let (address, port) = endpoint_of(ends);
         // Each end has an address, as the record was checked.
@@ -465,7 +474,7 @@ fn repair(
     stack: &mut Stack<Card>,
     handle: SocketHandle,
     connection: &Connection,
-    bytes: &[u8],
+    bytes: &Queued,
 ) -> bool {
     let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(handle) else { return false };
     socket.repair_load(&repair_of(connection, bytes), now()).is_ok()
@@ -499,7 +508,7 @@ fn closed_socket(
 fn repaired_part(
     interface: InterfaceRef,
     (connection, field): (&Connection, u32),
-    bytes: &[u8],
+    bytes: &Queued,
     options: &Options,
     wakers: Option<&Wakers>,
 ) -> Result<Part, Status> {
@@ -568,7 +577,7 @@ impl InetSocket {
         }
         self.listen(read.backlog)?;
         for connection in read.waiting() {
-            let bytes = data.take(connection.receive_len.saturating_add(connection.send_len))?;
+            let bytes = data.queued(&connection)?;
             let state = self.locked();
             let (local, port) = endpoint_of(connection.local);
             let versions = state.versions();
@@ -612,7 +621,7 @@ impl InetSocket {
         own_port: bool,
         data: &mut Data<'_>,
     ) -> Result<(), Status> {
-        let bytes = data.take(connection.receive_len.saturating_add(connection.send_len))?;
+        let bytes = data.queued(connection)?;
         let mut state = self.locked();
         let ((local, port), (remote, remote_port)) =
             (endpoint_of(connection.local), endpoint_of(connection.remote));

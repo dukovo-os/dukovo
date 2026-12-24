@@ -48,6 +48,18 @@ impl Machine {
         self.profiles.delete(id, &self.settings, reach, NOW)
     }
 
+    /// The time of the next try of the only profile that waits.
+    fn due(&self) -> u64 {
+        let waiting = self.profiles.waiting();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        waiting[0].next
+    }
+
+    /// A look at the queue at `now`, with no report sent in it.
+    fn look(&self, reach: &dyn Reach, now: u64) {
+        self.profiles.send_due(&self.settings, reach, now, false);
+    }
+
     fn waits(&self, id: &str) -> Entry {
         self.profiles.waits(id).unwrap()
     }
@@ -228,16 +240,19 @@ fn a_profile_that_did_not_get_there_is_tried_again() {
     assert_eq!(shared.counted_from, None);
     let waiting = machine.list("1.0.0", vec![]).waiting;
     assert_eq!((waiting[0].id.as_str(), waiting[0].tries), (shared.id.as_str(), 1));
-    assert_eq!(waiting[0].next, NOW + wait_after(1));
+    let hold = machine.waits(&shared.id).hold;
+    assert!((HOLD_MIN..HOLD_MAX).contains(&hold), "{hold}");
+    assert_eq!(waiting[0].next, NOW + wait_after(1) + hold);
 
     // Not before it is due.
     let desk = Desk::saying(vec![refused(503), taken(ID)]);
-    machine.profiles.send_due(&machine.settings, &desk, NOW + wait_after(1) - 1);
+    machine.look(&desk, machine.due() - 1);
     assert!(desk.asked.borrow().is_empty());
-    let second = NOW + wait_after(1);
-    machine.profiles.send_due(&machine.settings, &desk, second);
-    assert_eq!(machine.list("1.0.0", vec![]).waiting[0].next, second + wait_after(2));
-    machine.profiles.send_due(&machine.settings, &desk, second + wait_after(2));
+    let second = machine.due();
+    machine.look(&desk, second);
+    // The time of its own is chosen once.
+    assert_eq!(machine.due(), second + wait_after(2) + hold);
+    machine.look(&desk, machine.due());
     let asked = desk.asked.borrow();
     // The same bytes with the same key each time.
     assert_eq!((asked.len(), &asked[0]), (2, &asked[1]));
@@ -251,9 +266,10 @@ fn a_profile_is_tried_for_30_days() {
     let machine = Machine::new("dropped");
     machine.send(&machine.draft(), &Desk::saying(vec![unreachable()])).unwrap();
     let desk = Desk::saying(vec![unreachable()]);
-    machine.profiles.send_due(&machine.settings, &desk, NOW + 30 * DAY);
+    machine.look(&desk, NOW + 30 * DAY - HOLD_MAX);
+    machine.look(&desk, machine.due());
     assert_eq!(count(&machine, "waiting"), 1);
-    machine.profiles.send_due(&machine.settings, &desk, NOW + 30 * DAY + 1);
+    machine.look(&desk, NOW + 30 * DAY + 1);
     assert_eq!((count(&machine, "waiting"), desk.asked.borrow().len()), (0, 1));
     assert!(machine.profiles.is_first());
 }
@@ -264,10 +280,14 @@ fn one_the_server_may_have_is_kept_after_its_last_try() {
     let machine = Machine::new("dropped-there");
     let shared = machine.send(&machine.draft(), &Desk::saying(vec![unanswered()])).unwrap();
     for later in [1, DAY] {
-        machine.profiles.send_due(&machine.settings, &Desk::default(), NOW + 30 * DAY + later);
+        machine.look(&Desk::default(), NOW + 30 * DAY + later);
         assert_eq!(machine.waits(&shared.id).next, 0);
     }
     assert!(!machine.profiles.is_first());
+    // It waits for nothing: a changed device is a reason to ask, held
+    // against what it says.
+    let offer = machine.list("1.0.1", vec![device(State::Working)]).offer;
+    assert!(matches!(offer, Some(Offer::Changed { .. })), "{offer:?}");
     machine.delete(&shared.id, &Desk::saying(vec![taken(ID), taken(ID)])).unwrap();
     assert_eq!((count(&machine, "waiting"), count(&machine, "sent")), (0, 0));
 }
@@ -297,7 +317,7 @@ fn a_try_is_noted_before_it_goes_out() {
     let machine = Machine::new("noted");
     let shared = machine.send(&machine.draft(), &Looks(&machine, unreachable())).unwrap();
     assert!(!machine.waits(&shared.id).may_be_there);
-    machine.profiles.send_due(&machine.settings, &Looks(&machine, taken(ID)), NOW + DAY);
+    machine.look(&Looks(&machine, taken(ID)), machine.due());
     assert_eq!(count(&machine, "sent"), 1);
 }
 
@@ -309,7 +329,7 @@ fn a_try_that_cannot_be_noted_is_not_made() {
     // It can be read, and not written: a folder is where its next text goes.
     let new = machine.dir.join(format!("profiles/waiting/.{}.json.new", entry.id));
     fs::create_dir(&new).unwrap();
-    machine.profiles.send_due(&machine.settings, &Desk::default(), NOW + DAY);
+    machine.look(&Desk::default(), entry.next);
     fs::remove_dir(new).unwrap();
     assert_eq!(machine.waits(&shared.id), entry);
 }
@@ -322,7 +342,60 @@ fn a_try_set_by_a_wrong_clock_is_due() {
     let mut entry = machine.waits(&shared.id);
     entry.next = NOW + 3650 * DAY;
     machine.profiles.put(&entry).unwrap();
-    machine.profiles.send_due(&machine.settings, &Desk::saying(vec![taken(ID)]), NOW);
+    // It is held as when reportd was not there to look.
+    machine.look(&Desk::default(), NOW);
+    assert!((NOW + HOLD_MIN..NOW + LATE_HOLD_MAX).contains(&machine.due()));
+    machine.look(&Desk::saying(vec![taken(ID)]), machine.due());
+    assert_eq!((count(&machine, "waiting"), count(&machine, "sent")), (0, 1));
+}
+
+/// Their times would tell whoever sees the connections that they are one
+/// machine's, and whose report the profile goes with.
+#[test]
+fn profiles_that_waited_do_not_go_together_nor_with_a_report() {
+    let machine = Machine::new("together");
+    for _ in 0..2 {
+        machine.send(&machine.draft(), &Desk::saying(vec![unreachable()])).unwrap();
+    }
+    let due = |at: u64| {
+        for mut entry in machine.profiles.waiting() {
+            entry.next = at;
+            machine.profiles.put(&entry).unwrap();
+        }
+    };
+    let held = |from: u64| {
+        let waiting = machine.profiles.waiting();
+        waiting.iter().filter(|entry| entry.next == from + entry.hold).count()
+    };
+
+    due(NOW + DAY);
+    let desk = Desk::saying(vec![unreachable()]);
+    machine.look(&desk, NOW + DAY);
+    assert_eq!((desk.asked.borrow().len(), held(NOW + DAY)), (1, 1));
+    // With a report sent in the same look, neither goes.
+    due(NOW + 2 * DAY);
+    machine.profiles.send_due(&machine.settings, &Desk::default(), NOW + 2 * DAY, true);
+    assert_eq!(held(NOW + 2 * DAY), 2);
+    // Nor when the look is late, as after the machine was off.
+    due(NOW + 3 * DAY);
+    let late = NOW + 3 * DAY + LATE + 1;
+    machine.look(&Desk::default(), late);
+    let soon = late + HOLD_MIN..late + LATE_HOLD_MAX;
+    assert!(machine.profiles.waiting().iter().all(|entry| soon.contains(&entry.next)));
+}
+
+/// The time a profile is held may be longer than any the machine is on.
+#[test]
+fn a_machine_that_is_on_for_half_an_hour_a_day_sends_what_waits() {
+    let machine = Machine::new("short");
+    let shared = machine.send(&machine.draft(), &Desk::saying(vec![unreachable()])).unwrap();
+    let mut entry = machine.waits(&shared.id);
+    entry.hold = HOLD_MAX - 1;
+    machine.profiles.put(&entry).unwrap();
+    let desk = Desk::saying(vec![taken(ID)]);
+    for minute in 0..30 {
+        machine.look(&desk, NOW + DAY + minute * 60);
+    }
     assert_eq!((count(&machine, "waiting"), count(&machine, "sent")), (0, 1));
 }
 
@@ -375,7 +448,7 @@ fn report_toml_keeps_every_profile_here() {
     ];
     assert!(refusals.iter().all(|why| why.contains("RPT-107")), "{refusals:?}");
     // One that waits is not sent either, and can still be deleted.
-    machine.profiles.send_due(settings, &desk, NOW + DAY);
+    machine.profiles.send_due(settings, &desk, NOW + DAY, false);
     assert!(desk.asked.borrow().is_empty());
     let list = machine.list("1.0.0", vec![]);
     assert!(!list.enabled && list.offer.is_none());
@@ -413,7 +486,7 @@ fn deleting_one_the_server_may_have_asks_the_server() {
     let machine = Machine::new("delete-there");
     let shared = machine.send(&machine.draft(), &Desk::saying(vec![unanswered()])).unwrap();
     // A later try that did not get there changes nothing of that.
-    machine.profiles.send_due(&machine.settings, &Desk::saying(vec![unreachable()]), NOW + DAY);
+    machine.look(&Desk::saying(vec![unreachable()]), machine.due());
 
     let desk = Desk::saying(vec![unreachable(), taken(ID), taken(ID)]);
     let why = machine.delete(&shared.id, &desk).unwrap_err();

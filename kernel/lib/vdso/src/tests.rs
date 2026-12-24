@@ -369,12 +369,16 @@ fn getcpu_reads_the_cpus_number_as_the_page_says() {
         wall.set_counter(Counter { start: 0, ns_per_tick: 1 << 32, flags: flag });
         mapped.set_page(wall.page());
         let (mut cpu, mut node) = (u32::MAX, u32::MAX);
-        // SAFETY: each pointer is to a place for the number it gets.
-        assert_eq!(unsafe { getcpu(&raw mut cpu, &raw mut node, ptr::null_mut()) }, 0);
+        // SAFETY: the pointer is to a place for the number it gets.
+        assert_eq!(unsafe { getcpu(&raw mut cpu, ptr::null_mut(), ptr::null_mut()) }, 0);
         // The host's Linux keeps its node in the bits above 12.
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         assert!(((cpu & 0xfff) as usize) < threads.max(4096), "flag {flag}: cpu {cpu}");
-        assert!(flag != 0 || node < 64, "node {node}");
+        // Asked for the node too, the host's call answers both, with no
+        // bits of one in the other.
+        // SAFETY: each pointer is to a place for the number it gets.
+        assert_eq!(unsafe { getcpu(&raw mut cpu, &raw mut node, ptr::null_mut()) }, 0);
+        assert!(cpu < 4096 && node < 64, "flag {flag}: cpu {cpu}, node {node}");
         // SAFETY: null pointers ask for nothing.
         assert_eq!(unsafe { getcpu(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) }, 0);
     }

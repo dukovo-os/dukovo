@@ -39,7 +39,7 @@ as below.
 | Crash records of programs: the registers and up to 64 KiB of the stack of a program that a signal ended | The kernel's memory, read from `/devices/crashes` by reportd, which only root can do; never written to a disk | Until reportd reads them, and the 8 newest at most; `crashrecords=off` on the kernel's command line makes none |
 | Crashes: what crashed, when, as which user, and the functions on the stack, with a signature of them; no registers, stack bytes or environment | `/system/state/reports/crashes`, kept by reportd, in files that root alone reads | At most 100, in 8 MiB, each for 30 days or until `report forget` |
 | Reports: the number the server gave, a key that asks about it, the title and the time of each sent, and the text of each that waits for the network | `/system/state/reports`, kept by reportd | A report that waits is tried for 30 days and then dropped; `report delete` forgets a sent one |
-| Hardware profiles: the text of each that an administrator sent, the ID the server gave it, the day it counts from and the key that deletes it | `/system/state/reports/profiles`, kept by reportd, in files that root alone reads | Until `hardware share delete`; one that waits for the network is tried for 30 days and then dropped. An empty file that says that one was sent stays |
+| Hardware profiles: the text of each that an administrator sent, the ID the server gave it, the day it counts from and the key that deletes it | `/system/state/reports/profiles`, kept by reportd, in files that root alone reads | Until `hardware share delete`; one that waits for the network is tried for 30 days and then dropped, but one that the server may have all the same is kept until it is deleted. An empty file that says that one was sent stays |
 | Notifications | notifyd's memory only, for you and root to read | The last 64, until notifyd stops |
 | The machine's history: processors, memory, disks, networks, temperatures and services | `/system/state/metrics`, kept by metricsd | A reading a minute for two weeks, and each hour's average, least and greatest for 13 months ("Metrics and early warnings") |
 | Alerts | `/system/state/alerts`, kept by alertd, in files that root alone reads | The active alerts, the newest 1000 to 2000 changes, for 24 hours at most the messages not yet delivered, the key that signs notices to browsers, and the subscription of each browser that gets alerts until it is turned off ("Alerts: email, ntfy and webhooks") |
@@ -142,7 +142,7 @@ and monitors. dukovo-privacy(7) lists every field. It holds no name of yours or
 the machine's, no address, no Wi-Fi network, no serial number, no machine ID,
 nothing about where you are or what is installed, and nothing you type. If a
 model name happens to have one of those in it, it is left out and the preview
-says so. What is plugged in by USB can say something about you, so the preview
+says so; dukovo-privacy(7) says where this check ends. What is plugged in by USB can say something about you, so the preview
 shows those devices apart. One that declares the USB class for personal health
 is always left out. Many medical and assistive devices declare another class, so
 leave out by hand any that you would rather not share; you can leave out every
@@ -152,8 +152,10 @@ Nothing ties a profile to you, to the machine or to the one you sent before.
 The server gives each a random ID, and your machine keeps a key that deletes
 it: `hardware share delete`, or **Delete** under **Sent profiles**. The server
 keeps the day a profile came, not the time and no address, for a year.
-<https://dukovo.org/hardware/> shows only totals: single facts that at least 5
-profiles share, in multiples of 5. A profile is never published, sold or given
+<https://dukovo.org/hardware/> shows only totals that at least 5 profiles
+share, in multiples of 5. A row counts one device (with whether it works, and
+under which release), one machine's model (with its kind) or one processor,
+and no row joins one part of a machine with another. A profile is never published, sold or given
 to anyone, and the project does not try to find out whose one is.
 
 To take the offer away on every screen, put `profiles = false` in

@@ -10,6 +10,7 @@
 
 import { h, icon } from '../../dom.js';
 import { keep, recall } from '../../lib/store.js';
+import { withCode } from '../../lib/with-code.js';
 import { linkable, reader } from './card.js';
 import { hide, visibleNotices } from './model.js';
 
@@ -40,7 +41,7 @@ export function makeNotices(view) {
     banner.append(
       icon(notice.kind === 'warn' ? 'warn' : 'info'),
       h('div', {},
-        h('p', {}, h('b', {}, first), rest.length > 0 && ' ', rest.join(' ')),
+        h('p', {}, h('b', {}, withCode(first)), rest.length > 0 && ' ', withCode(rest.join(' '))),
         h('div', { class: 'btns' }, ...buttons, dismisser)));
     return banner;
   }

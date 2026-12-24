@@ -24,11 +24,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde_json::Value;
 use sysapi::dir::Dir;
+use sysapi::fs::{Lock, lock};
 
+use super::change::Checkpoint;
 use super::dumps::Allowed;
 use super::podman::Podman;
+use super::record::Inspected;
 use super::rules::{self, Caller};
-use super::{archive, dumps, output, resources};
+use super::{archive, dumps, output, resources, stop};
 use crate::hull::assemble::layout::ROOT_CHECKPOINTS;
 use crate::util::{self, Fail, fail};
 
@@ -37,7 +40,9 @@ const OWN: &str = "checkpoints";
 
 /// The work folder, in the checkpoints folder: on its file system, so that
 /// a file made there gets its name in the checkpoints folder by a link,
-/// and as private as it is.
+/// and as private as it is. Whoever uses it holds a lock on it, by which a
+/// file of a command that was killed is told from one in use: a lock goes
+/// with its process, where a process's number is given out again.
 const WORK: &str = ".work";
 
 /// The time in a checkpoint file's name, in UTC.
@@ -66,6 +71,7 @@ struct Folder {
     /// Its clean path.
     path: String,
     dir: Dir,
+    /// Held with a lock for as long as it is open ([`WORK`]).
     work: Dir,
 }
 
@@ -87,11 +93,13 @@ impl Folder {
 
     /// The folder at `path` and its work folder, each made when missing,
     /// each `owner`'s with mode 0700, reached from `/` with no link at any
-    /// part.
+    /// part. What commands that were killed left in the work folder goes.
     fn open(path: &str, owner: u32) -> Result<Folder, Fail> {
         let (clean, parent) = above(path)?;
         let dir = own_folder(&parent, name_of(&clean), owner, &clean)?;
-        let work = own_folder(&dir, WORK, owner, &format!("{clean}/{WORK}"))?;
+        let work_path = format!("{clean}/{WORK}");
+        let work = own_folder(&dir, WORK, owner, &work_path)?;
+        hold_work(&work).map_err(|error| refused(trouble(&work_path, &error)))?;
         Ok(Folder { path: clean, dir, work })
     }
 
@@ -99,6 +107,24 @@ impl Folder {
     fn work_path(&self, name: &str) -> String {
         format!("{}/{WORK}/{name}", self.path)
     }
+}
+
+/// Takes a lock on the work folder `work`, one of any number, once the files
+/// in it are removed if nobody else has one. A command makes its files only
+/// after it has its lock, so none in use is ever removed.
+fn hold_work(work: &Dir) -> io::Result<()> {
+    match lock(work, Lock::Exclusive, false) {
+        Ok(()) => {
+            for name in work.names()? {
+                // One that stays, as a folder somebody made there does,
+                // only takes room.
+                let _ = work.unlink(&name);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+        Err(error) => return Err(error),
+    }
+    lock(work, Lock::Shared, true)
 }
 
 /// The clean form of `path`, and the folder above it, reached from `/` with
@@ -155,7 +181,8 @@ struct WorkFile<'a> {
 }
 
 impl<'a> WorkFile<'a> {
-    /// The work file `name`, with nothing left at it by an earlier run.
+    /// The work file `name`, with nothing left at it by a killed command
+    /// that had this process's number, while others use the folder.
     fn new(folder: &'a Folder, name: String) -> Result<WorkFile<'a>, Fail> {
         match folder.work.unlink(&name) {
             Ok(()) => {}
@@ -199,7 +226,9 @@ fn now() -> i64 {
 /// Checkpoints the caller's `container` to a file in their checkpoints
 /// folder, `NAME-YYYYMMDD-HHMMSS.tar.gz` with mode 0600, and gives its path.
 /// The folder is checked first, so a refused one leaves the container as
-/// it was.
+/// it was. Once Podman has written the file it gets its name whatever
+/// signal came meanwhile, as the container may have ended with its state
+/// nowhere else.
 ///
 /// # Errors
 ///
@@ -207,22 +236,23 @@ fn now() -> i64 {
 pub fn save(
     podman: &Podman,
     caller: &Caller,
-    container: &str,
-    leave_running: bool,
-    tcp_established: bool,
+    inspected: &Inspected,
+    options: Checkpoint,
 ) -> Result<String, Fail> {
+    let container = inspected.name.trim_start_matches('/');
     rules::check_name("container", container)?;
+    stop::hold()?;
     let folder = Folder::of(caller)?;
     let work = WorkFile::new(&folder, format!("{container}-{}.tar.gz", std::process::id()))?;
     let path = work.path();
     let mut args = vec!["container", "checkpoint", "--export", &path, "--compress", "gzip"];
-    if leave_running {
+    if options.leave_running {
         args.push("--leave-running");
     }
-    if tcp_established {
+    if options.tcp_established {
         args.push("--tcp-established");
     }
-    args.push(container);
+    args.push(&inspected.id);
     podman.output(&args)?;
     // Podman made it as the caller, mode 0600; the descriptor, open for
     // writing as a change of mode needs (ADR 0213), makes sure.
@@ -338,6 +368,7 @@ pub fn restore(
     if let Some(name) = name {
         rules::check_name("container", name)?;
     }
+    stop::hold()?;
     let folder = Folder::of(caller)?;
     let entry = name_in(&folder.path, file)?;
     let source = own_file(folder.dir.open_at(entry, false), caller.uid, file)?;
@@ -347,7 +378,9 @@ pub fn restore(
     let copy = File::from(copy.map_err(|error| refused(trouble(&path, &error)))?);
     let not_restored = |why: String| refused(format!("{file} is not restored: {why}"));
     let own = (caller.uid, sysapi::process::gid());
-    let read = archive::copy(source, copy, own).map_err(not_restored)?;
+    let read = archive::copy(stop::Until::new(source, stop::asked), copy, own);
+    stop::check()?;
+    let read = read.map_err(not_restored)?;
     let config = &read.config;
     let secrets = match &config["secret_env"] {
         Value::Null => BTreeMap::new(),
@@ -360,6 +393,7 @@ pub fn restore(
     };
     dumps::check(&read, &allowed).map_err(not_restored)?;
     volumes_are_new(podman, &config["namedVolumes"])?;
+    stop::check()?;
     let mut args = vec!["container", "restore", "--import", &path];
     if let Some(name) = name {
         args.extend(["--name", name]);
@@ -494,6 +528,21 @@ mod tests {
         let theirs = own_file(dir.open_at("file", false), own() + 1, "file").err().unwrap().message;
         assert!(theirs.contains("not to the caller"), "{theirs}");
         std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn what_a_killed_command_left_goes_when_nobody_uses_the_folder() {
+        let home = scratch("left");
+        let path = format!("{home}/{OWN}");
+        let is_there = |folder: &Folder| folder.work.stat_at("restore-1.tar").unwrap().is_some();
+        // Its process has the number 1, which is always some process's.
+        let killed = Folder::open(&path, own()).unwrap();
+        drop(killed.work.create_new("restore-1.tar", 0o600).unwrap());
+        let second = Folder::open(&path, own()).unwrap();
+        assert!(is_there(&second), "another command may use it");
+        drop((killed, second));
+        assert!(!is_there(&Folder::open(&path, own()).unwrap()), "nobody uses it");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

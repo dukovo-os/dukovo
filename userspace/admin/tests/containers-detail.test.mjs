@@ -31,8 +31,7 @@ test('the page reads the container and follows it, with its numbers and its log'
   assert.deepEqual(world.follows.map((follow) => follow.path), ['/api/1/containers/follow?owner=machine&name=blog-web-1&stats=true&logs=true&lines=200']);
   for (const title of ['Overview', 'Usage', 'Ports', 'Networks', 'Storage', 'Environment', 'Health', 'Processes', 'Logs']) assert.ok(card(world.view.main, title), title);
   assert.match(card(world.view.main, 'Storage').textContent, /\/shared\/www\/blog/);
-  assert.match(card(world.view.main, 'Ports').textContent, /8080/);
-  assert.match(card(world.view.main, 'Ports').querySelector('.ct-portline').textContent, / TCP/, 'the protocol stands on the port\'s own line');
+  assert.equal(card(world.view.main, 'Ports').querySelector('dl').textContent, '8080 → 80 TCPAll addresses · Open');
   await world.follow().send('line', { at: '2026-11-14T10:11:00Z', stream: 'err', text: 'listen failed' });
   await world.follow().send('stats', { at: '2026-11-14T10:12:00Z', rows: [stat(idOf(4))] });
   assert.match(card(world.view.main, 'Logs').textContent, /listen failed/);
@@ -140,6 +139,18 @@ test('removing a running container asks first, stops it, and can take its volume
   await settle();
   assert.deepEqual(world.went, ['/containers']);
   assert.match(world.notices[0][0], /blog-web-1 was removed\./);
+});
+
+test('the networks say where the container is on them, and the health card what it runs', async (context) => {
+  const at = '/api/1/containers/machine/container/blog-web-1';
+  let answer = web();
+  const world = await open(context, { world: { reads: { [at]: () => answer } } });
+  const networks = card(world.view.main, 'Networks');
+  assert.equal(networks.querySelector('dl').textContent, 'default10.89.1.4 · names web, blog-web-1 · Disconnect');
+  assert.match(card(world.view.main, 'Health').textContent, /Runs curl -fs http:\/\/localhost\/ every 60 s\./);
+  answer = inspected(machine()[0], { network_mode: 'host', networks: [] });
+  await world.emit('change');
+  assert.equal(buttonOf(networks, 'Connect…').hidden, true, 'one on the machine\'s network joins no other');
 });
 
 test('another network is connected from the list of networks', async (context) => {
