@@ -11,11 +11,9 @@
 service_version = 2
 description = "Notifications"
 program = "/system/commands/notifyd"
-# As soon as bundled answers on its socket, which this service's view
-# holds only if it is there at the start: bundled says which app sent a
-# notification.
+# Before consoled, alertd and whatever else has something to tell at the
+# start, so that they find it.
 order = 7
-after = ["bundled"]
 # Started again whenever it ends: always, on-failure or never.
 restart = "always"
 
@@ -34,7 +32,10 @@ memory = "192M"
 # account. Every other service may only connect there. Every process,
 # since a notification is shown with the name of the program that sent
 # it, which notifyd reads from the sender's process (ADR 0473). And
-# bundled's socket, where it asks which app a process is of.
+# bundled's folder, for its socket, where it asks which app a process is
+# of. bundled makes the socket later, and a view holds a socket by itself
+# only if it is there at the start. The apps' folders for each person that
+# lie there too are theirs alone.
 [permissions]
 files.read-write = ["/system/live/notify", "/system/state/notifyd"]
-files.read = ["/processes", "/system/live/bundled/socket"]
+files.read = ["/processes", "/system/live/bundled"]
