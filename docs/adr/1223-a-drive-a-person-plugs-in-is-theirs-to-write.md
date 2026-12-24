@@ -49,8 +49,12 @@ whose session is in front and whether it is locked.
   tomorrow what it reads today. So does every drive of
   a machine without a graphical sign-in.
 - **With nobody there, it is mounted as before, and becomes the next
-  person's who comes**: volumed unmounts it and mounts it again in its
-  place, as theirs. This is what happens to a stick that was in at boot.
+  person's who comes**: volumed unmounts it and mounts it again as theirs.
+  This is what happens to a stick that was in at boot. Spark mounted that
+  by its device's name; it is at its label from then on, where it would be
+  if it had been plugged in. A copy that a power cut ended, a favorite and
+  a script find it in one place, whether or not it was in when the machine
+  started.
   The kernel refuses to unmount a filesystem on which anything is open, so
   a drive in use stays as it is, volumed says so, and the next person who
   comes to the screen is given it.
