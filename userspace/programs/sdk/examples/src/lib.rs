@@ -20,6 +20,7 @@ use std::thread::{self, Thread};
 
 use dukui::prelude::*;
 
+mod design;
 mod guides;
 mod reference;
 

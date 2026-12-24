@@ -56,3 +56,70 @@ at = "coming-from/react"
 [[tree.group.page]]
 title = "Electron"
 at = "coming-from/electron"
+
+[[tree]]
+
+[[tree.group]]
+title = "Design"
+kind = "Design"
+tab = "Design"
+
+[[tree.group.page]]
+title = "Design"
+at = "design/index"
+
+[[tree.group.page]]
+title = "Windows and glass"
+at = "design/windows"
+
+[[tree.group.page]]
+title = "Layout and spacing"
+at = "design/layout"
+
+[[tree.group.page]]
+title = "Words"
+at = "design/words"
+
+[[tree.group.page]]
+title = "Commands and menus"
+at = "design/commands"
+
+[[tree.group.page]]
+title = "Keys"
+at = "design/keys"
+
+[[tree.group.page]]
+title = "Lists"
+at = "design/lists"
+
+[[tree.group.page]]
+title = "Settings"
+at = "design/settings"
+
+[[tree.group.page]]
+title = "Questions and undo"
+at = "design/questions"
+
+[[tree.group.page]]
+title = "Empty places"
+at = "design/empty"
+
+[[tree.group.page]]
+title = "Errors"
+at = "design/errors"
+
+[[tree.group.page]]
+title = "Notifications"
+at = "design/notifications"
+
+[[tree.group.page]]
+title = "Icons"
+at = "design/icons"
+
+[[tree.group.page]]
+title = "Accessibility"
+at = "design/accessibility"
+
+[[tree.group.page]]
+title = "Asking for permission"
+at = "design/permission"
