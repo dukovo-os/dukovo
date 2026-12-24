@@ -32,11 +32,10 @@ use super::spec::{Ask, Check, Link, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
-use crate::controls::look::{
-    Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut, underline,
-};
+use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
+use crate::keymap::{self, Shortcut};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
@@ -107,15 +106,9 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .zip(labels.iter().zip(keys))
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
-            let shortcut = match spec {
-                Spec::Command { act, .. } => spoken_shortcut(&*act.command),
-                Spec::Standard { standard, .. } => spoken_shortcut(standard),
-                _ => None,
-            };
             let kind = ItemKind {
                 spec: spec.clone(),
                 label: label.clone(),
-                shortcut,
                 access,
                 index,
                 link: Rc::clone(link),
@@ -300,7 +293,6 @@ fn lower(letter: char) -> char {
 pub(crate) struct ItemKind {
     spec: Spec,
     label: String,
-    shortcut: Option<String>,
     pub(crate) access: Option<AccessKey>,
     /// Where it is among the menu's items.
     index: usize,
@@ -339,6 +331,7 @@ impl ElementKind for ItemKind {
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
+            keys: None,
             hint: None,
             translations: Rc::clone(&cx.env.translations),
             sub: None,
@@ -355,6 +348,8 @@ struct ItemWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
+    /// The first shortcut of its command.
+    keys: Option<Vec<Shortcut>>,
     hint: Option<Arc<Laid>>,
     translations: Rc<Translations>,
     /// The submenu while it is open.
@@ -377,6 +372,11 @@ impl ItemWidget {
             }
             // A standard command nothing answers for is not asked yet.
             _ => Shown { available: true, reason: None },
+        };
+        self.keys = match &self.kind.spec {
+            Spec::Command { act, .. } => env.keymap.first(&*act.command),
+            Spec::Standard { standard, .. } => env.keymap.first(standard),
+            _ => None,
         };
         self.translations = Rc::clone(&env.translations);
     }
@@ -459,8 +459,8 @@ impl AnyWidget for ItemWidget {
         }
         let label = cx.line(&self.kind.label, &TextStyle::body(), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.kind.shortcut.as_deref().map(|keys| {
-            let hint = cx.line(keys, &TextStyle::body(), Some(MOST));
+        self.hint = self.keys.as_deref().map(|keys| {
+            let hint = cx.line(&keymap::spelled(keys), &TextStyle::body(), Some(MOST));
             width += GAP + hint.size().width;
             hint
         });
@@ -533,7 +533,7 @@ impl AnyWidget for ItemWidget {
             // An item that is not a choice shows its command's icon in the
             // place a mark would have.
             Spec::Command { check: Check::None, act, .. } => {
-                if let Some(icon) = act.command.attributes().icon {
+                if let Some(icon) = act.command.attributes().menu_icon() {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
             }
@@ -677,8 +677,8 @@ impl AnyWidget for ItemWidget {
             _ => Role::MenuItem,
         });
         node.set_name(crate::Text::from(self.kind.label.clone()));
-        if let Some(keys) = &self.kind.shortcut {
-            node.set_shortcut(keys.clone());
+        if let Some(keys) = &self.keys {
+            node.set_shortcut(keymap::spoken(keys));
         }
         if matches!(
             self.kind.spec,

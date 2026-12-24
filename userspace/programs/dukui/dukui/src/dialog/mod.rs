@@ -197,9 +197,8 @@ impl<C> Dialog<C> {
     /// What the dialog shows and what its dismissal does.
     pub(crate) fn into_open(self) -> Open {
         let dismissal = self.cancel.clone().map(Press::Act);
-        let is_a_button = |cancel: &Act| {
-            self.buttons.iter().any(|choice| choice.command.same(&*cancel.command))
-        };
+        let is_a_button =
+            |cancel: &Act| self.buttons.iter().any(|choice| choice.command.same(&*cancel.command));
         let own_cancel = self.cancel.filter(|cancel| !is_a_button(cancel));
         let order = order(
             self.buttons.iter().map(|choice| (&*choice.command, choice.primary)),

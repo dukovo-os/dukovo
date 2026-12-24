@@ -43,8 +43,7 @@ use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
 use crate::access::{self, Action, Role, State};
 use crate::command::label_message;
 use crate::controls::look::{
-    LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act,
-    spoken_shortcut, two_stops,
+    LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
 use crate::controls::menu::{Check, Entry, MenuArg, MenuSource, Spec, flat_menu_button};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
@@ -826,7 +825,7 @@ impl ItemWidget {
             Some(label) => env.text(label),
             None => env.label(command),
         };
-        self.shortcut = spoken_shortcut(command);
+        self.shortcut = env.spoken_shortcut(command);
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
         self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());

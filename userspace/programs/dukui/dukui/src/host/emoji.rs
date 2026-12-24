@@ -196,7 +196,8 @@ impl WindowHost {
 
     /// Whether `key` is a shortcut of `EmojiAndSymbols`.
     fn emoji_style_keys(&self, key: &PlatformKey) -> bool {
-        self.keys
+        self.tree
+            .env()
             .keymap
             .style_keys(COMMAND)
             .iter()

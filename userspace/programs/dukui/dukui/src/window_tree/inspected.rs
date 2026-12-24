@@ -17,6 +17,7 @@ use super::{WindowTree, access, focused, paint, window_place};
 use crate::Text;
 use crate::access::Role;
 use crate::element::Act;
+use crate::keymap::Keymap;
 use crate::reconcile::Retained;
 use crate::render::Painter;
 
@@ -132,14 +133,28 @@ impl WindowTree {
         let mut nodes = Vec::new();
         let content = root.children.get_mut(layer)?.children.get_mut(0)?;
         if content.laid.placed {
-            access::describe(content, points, &mut vec![layer, 0], &mut self.numbers, &mut nodes);
+            access::describe(
+                content,
+                points,
+                &mut vec![layer, 0],
+                &self.env.keymap,
+                &mut self.numbers,
+                &mut nodes,
+            );
         }
         let own = nodes.len();
         for &popup in popups {
             let Some(child) = root.children.get_mut(popup).filter(|child| child.laid.placed) else {
                 continue;
             };
-            access::describe(child, points, &mut vec![popup], &mut self.numbers, &mut nodes);
+            access::describe(
+                child,
+                points,
+                &mut vec![popup],
+                &self.env.keymap,
+                &mut self.numbers,
+                &mut nodes,
+            );
         }
         super::link_tips(&mut nodes, &self.tips);
         Some((nodes, own))
@@ -231,9 +246,9 @@ impl WindowTree {
 /// What the widget of `node` writes of itself for the reader.
 fn written(node: &Retained) -> Option<crate::access::Node> {
     let mut written = crate::access::Node::default();
-    node.state
-        .as_ref()?
-        .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
+    // Nobody here reads its keys.
+    let cx = crate::widget::AccessCx { bounds: node.content, keymap: Keymap::default() };
+    node.state.as_ref()?.accessibility(&cx, &mut written);
     Some(written)
 }
 

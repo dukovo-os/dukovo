@@ -78,8 +78,6 @@ pub(super) struct Keys {
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
-    /// Which keys reach which commands.
-    pub(super) keymap: Keymap,
     /// Alt was pressed and nothing else since, so letting go opens the
     /// menu bar.
     pub(super) alt_alone: bool,
@@ -590,7 +588,7 @@ impl WindowHost {
         focus: &[usize],
         scope: Option<usize>,
     ) -> Vec<Reachable> {
-        let keymap = &self.keys.keymap;
+        let keymap = &self.tree.env().keymap;
         let within = |path: &[usize]| scope.is_none_or(|scope| path.first() == Some(&scope));
         // The focused widget's edit commands are the nearest offers of
         // all.

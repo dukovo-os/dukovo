@@ -34,6 +34,7 @@ use crate::Text;
 use crate::access::{Action, Node, PartNode, Role};
 use crate::command::label_message;
 use crate::element::Act;
+use crate::keymap::Keymap;
 use crate::reconcile::Retained;
 use crate::widget::AccessCx;
 
@@ -117,6 +118,7 @@ pub(crate) fn describe(
     node: &mut Retained,
     to_window: geometry::Transform,
     path: &mut Vec<usize>,
+    keymap: &Keymap,
     numbers: &mut Numbers,
     out: &mut Vec<AccessNode>,
 ) {
@@ -126,7 +128,7 @@ pub(crate) fn describe(
     for (index, child) in node.children.iter_mut().enumerate() {
         if child.laid.placed {
             path.push(index);
-            describe(child, inner, path, numbers, &mut children);
+            describe(child, inner, path, keymap, numbers, &mut children);
             path.pop();
         }
     }
@@ -139,7 +141,8 @@ pub(crate) fn describe(
     }
     let mut written = Node::default();
     if let Some(widget) = &node.state {
-        widget.accessibility(&AccessCx { bounds: node.content }, &mut written);
+        let cx = AccessCx { bounds: node.content, keymap: keymap.clone() };
+        widget.accessibility(&cx, &mut written);
     }
     for run in written.text_runs_mut() {
         run.rect = bounds(inner, run.rect);
