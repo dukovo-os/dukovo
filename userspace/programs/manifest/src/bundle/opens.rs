@@ -186,7 +186,12 @@ fn check_ending(ending: &str) -> Result<(), String> {
     }
 }
 
-fn check_related(related: &str) -> Result<(), String> {
+/// Checks what goes along with a file: `NAME.srt`, or `.` for its folder.
+///
+/// # Errors
+///
+/// When `related` is neither, saying what one is.
+pub fn check_related(related: &str) -> Result<(), String> {
     match related.strip_prefix(RELATED_NAME) {
         Some(ending) => check_ending(ending),
         None if related == RELATED_FOLDER => Ok(()),

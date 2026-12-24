@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The text editor of the terminal (launchers(5), nano(1)). Unlisted: it is
+# what opens a text file in a terminal window for a person who chose that.
+id = "nano"
+name = "nano"
+summary = "Edit text in a terminal"
+program = "/system/commands/nano"
+icon = "icons/nano.svg"
+keywords = ["editor", "text"]
+terminal = true
+listed = false
+opens = [{ types = ["text/plain", "text/*"], role = "edit" }]

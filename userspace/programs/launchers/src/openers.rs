@@ -1,0 +1,350 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Which apps open a kind of files or links (ADR 0760), as bundled(8) says
+//! it.
+//!
+//! [`request`] asks for one kind and [`all_request`] for every kind that
+//! some app opens. The answer, which [`read`] reads, has a `kind` line for
+//! each with its `opener` lines after it, and `end`. An `error` line says
+//! why there is none.
+//!
+//! [`choose_request`] makes an app the one that opens a kind, which bundled
+//! has the person say yes to unless Settings or Atlas asks. It is answered
+//! with an `ok` or an `error` line.
+
+use std::io::{self, BufRead};
+
+use manifest::bundle::launchers::NAME_MAX;
+use manifest::bundle::opens::{RELATED_MAX, TYPE_MAX, check_related, check_scheme, check_type};
+
+use crate::{LINE_MAX, bad, check_id, either, field, line, text};
+
+/// The most characters of what a kind is called.
+const WORDS_MAX: usize = 80;
+
+/// The most kinds of an answer: the system's list, and what apps bring.
+const KINDS_MAX: usize = 1 << 13;
+
+/// The most apps for one kind.
+const OPENERS_MAX: usize = 1 << 10;
+
+/// Where a file is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// On a desktop, where an app that runs in a terminal opens a file only
+    /// when the person chose it.
+    Desktop,
+    /// At a console with no desktop, which shows no other apps.
+    Console,
+}
+
+impl At {
+    fn word(self) -> &'static str {
+        match self {
+            At::Desktop => "desktop",
+            At::Console => "console",
+        }
+    }
+
+    /// The one its word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<At> {
+        [At::Desktop, At::Console].into_iter().find(|at| at.word() == word)
+    }
+}
+
+/// Why an app is the one that opens a kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The person chose it.
+    Person,
+    /// An administrator chose it for everyone.
+    Everyone,
+    /// It is the system's own.
+    System,
+    /// It was installed before the others that open the kind.
+    First,
+}
+
+impl Step {
+    const ALL: [Step; 4] = [Step::Person, Step::Everyone, Step::System, Step::First];
+
+    fn word(self) -> &'static str {
+        match self {
+            Step::Person => "person",
+            Step::Everyone => "everyone",
+            Step::System => "system",
+            Step::First => "first",
+        }
+    }
+}
+
+/// An app that opens a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opener {
+    /// Its launcher, `BUNDLE/LAUNCHER`, and a bare word for a program of
+    /// the system's, which alone runs outside a sandbox.
+    pub launcher: String,
+    /// What people call it.
+    pub name: String,
+    /// Whether it changes such files, or only shows them.
+    pub change: bool,
+    /// Whether it runs in a terminal window.
+    pub terminal: bool,
+    /// Why it is the one that opens the kind by itself. At most one of a
+    /// kind has it, the first.
+    pub step: Option<Step>,
+    /// What goes along with a file it is handed, if it is there: `NAME.srt`
+    /// for the one beside it with that ending, `.` for its folder.
+    pub related: Vec<String>,
+}
+
+/// The apps that open a kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Openers {
+    /// The kind, a media type or the scheme of a link. It is another than
+    /// was asked for if an app brings the kind that a name's ending tells.
+    pub kind: String,
+    /// What a person calls such a file; empty for links.
+    pub words: String,
+    /// The apps: the one that opens it by itself, then those that name the
+    /// kind, then those that name one it is a kind of.
+    pub apps: Vec<Opener>,
+}
+
+impl Openers {
+    /// The app that opens it by itself, if one does.
+    #[must_use]
+    pub fn first(&self) -> Option<&Opener> {
+        self.apps.first().filter(|app| app.step.is_some())
+    }
+}
+
+/// The request for the apps that open `kind`, a media type or the scheme
+/// of a link, with its newline. `ending` is that of the file's name if the
+/// system's list does not have it, for a kind that an app brings.
+#[must_use]
+pub fn request(kind: &str, ending: Option<&str>, at: At) -> String {
+    let ending = ending.map_or_else(String::new, |ending| field(ending, WORDS_MAX));
+    format!("openers\t{}\t{kind}\t{ending}\n", at.word())
+}
+
+/// The request for every kind that some app opens, with its newline.
+#[must_use]
+pub fn all_request(at: At) -> String {
+    format!("openers\t{}\n", at.word())
+}
+
+/// The request that has the app `launcher` open `kind` by itself, or with
+/// none takes back what was chosen, for `everyone` or the person who asks,
+/// with its newline.
+#[must_use]
+pub fn choose_request(kind: &str, launcher: Option<&str>, everyone: bool) -> String {
+    let whose = if everyone { "everyone" } else { "me" };
+    launcher.map_or_else(
+        || format!("unchoose\t{whose}\t{kind}\n"),
+        |launcher| format!("choose\t{whose}\t{kind}\t{launcher}\n"),
+    )
+}
+
+/// Checks a kind: a media type or the scheme of a link.
+///
+/// # Errors
+///
+/// When it is neither, saying what is wrong.
+pub fn check_kind(kind: &str) -> Result<(), String> {
+    if kind.contains('/') { check_type(kind) } else { check_scheme(kind) }
+}
+
+/// The answer's lines for `kinds`, and `end`.
+#[must_use]
+pub fn write(kinds: &[Openers]) -> Vec<u8> {
+    let mut out = String::new();
+    for kind in kinds {
+        out += &format!("kind\t{}\t{}\n", kind.kind, field(&kind.words, WORDS_MAX));
+        for app in &kind.apps {
+            let fields = [
+                "opener",
+                &app.launcher,
+                if app.change { "edit" } else { "view" },
+                if app.terminal { "terminal" } else { "window" },
+                app.step.map_or("-", Step::word),
+                &field(&app.name, NAME_MAX),
+            ];
+            out += &fields.join("\t");
+            for related in &app.related {
+                out.push('\t');
+                out += related;
+            }
+            out.push('\n');
+        }
+    }
+    out += "end\n";
+    out.into_bytes()
+}
+
+/// Reads an answer from `input`. It passes over `changed`, which bundled
+/// says between the answers of a connection that speaks for an account.
+///
+/// # Errors
+///
+/// When `input` fails or ends, when the answer is an `error` line, with what
+/// it says, and when a line is not of an answer.
+pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
+    let mut kinds: Vec<Openers> = Vec::new();
+    while let Some(line) = line(input)? {
+        if let Some(why) = line.strip_prefix("error ") {
+            return Err(io::Error::other(field(why, LINE_MAX)));
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["changed"] => {}
+            ["end"] => return Ok(kinds),
+            ["kind", kind, words] if kinds.len() < KINDS_MAX => {
+                if kind.len() > TYPE_MAX {
+                    return Err(bad("a kind with too long a name"));
+                }
+                check_kind(kind).map_err(bad)?;
+                let words = text(words, WORDS_MAX)?;
+                kinds.push(Openers { kind: (*kind).into(), words, apps: Vec::new() });
+            }
+            ["opener", rest @ ..] => {
+                let last = kinds.last_mut().filter(|kind| kind.apps.len() < OPENERS_MAX);
+                last.ok_or_else(|| bad("an app of no kind"))?.apps.push(opener(rest)?);
+            }
+            _ => return Err(bad("a line that is not of the apps that open a kind")),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::UnexpectedEof, "bundled went away as it answered"))
+}
+
+/// The app that the fields after `opener` say.
+fn opener(fields: &[&str]) -> io::Result<Opener> {
+    let [launcher, role, place, step, name, related @ ..] = fields else {
+        return Err(bad("an opener line with too few fields"));
+    };
+    check_id(launcher).map_err(bad)?;
+    if related.len() > RELATED_MAX {
+        return Err(bad("an app with too many related files"));
+    }
+    for name in related {
+        check_related(name).map_err(bad)?;
+    }
+    let step = match *step {
+        "-" => None,
+        word => Some(
+            Step::ALL
+                .into_iter()
+                .find(|step| step.word() == word)
+                .ok_or_else(|| bad("an app that opens a kind for no known reason"))?,
+        ),
+    };
+    Ok(Opener {
+        launcher: (*launcher).into(),
+        name: text(name, NAME_MAX)?,
+        change: either(role, "edit", "view")?,
+        terminal: either(place, "terminal", "window")?,
+        step,
+        related: related.iter().map(|name| (*name).to_owned()).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player() -> Opener {
+        Opener {
+            launcher: "org.example.player/main".into(),
+            name: "Player".into(),
+            change: false,
+            terminal: false,
+            step: Some(Step::First),
+            related: vec!["NAME.srt".into(), ".".into()],
+        }
+    }
+
+    fn nano() -> Opener {
+        Opener {
+            launcher: "nano".into(),
+            name: "nano".into(),
+            change: true,
+            terminal: true,
+            step: None,
+            related: Vec::new(),
+        }
+    }
+
+    fn openers(kind: &str, words: &str, apps: Vec<Opener>) -> Openers {
+        Openers { kind: kind.into(), words: words.into(), apps }
+    }
+
+    #[test]
+    fn an_answer_reads_as_it_was_written() {
+        let kinds = [
+            openers("video/mp4", "MP4 video", vec![player(), nano()]),
+            openers("application/x-odd", "Odd file", Vec::new()),
+            openers("https", "", vec![Opener { step: Some(Step::Person), ..player() }]),
+        ];
+        let bytes = [b"changed\n".to_vec(), write(&kinds)].concat();
+        let read_back = read(&mut bytes.as_slice()).unwrap();
+        assert_eq!(read_back, kinds);
+        assert_eq!(read_back[0].first(), Some(&player()));
+        assert_eq!(read_back[1].first(), None);
+        assert_eq!(openers("text/plain", "", vec![nano()]).first(), None, "none by itself");
+        assert_eq!(read(&mut write(&[]).as_slice()).unwrap(), []);
+    }
+
+    #[test]
+    fn lines_that_are_not_of_an_answer_are_refused() {
+        let good = String::from_utf8(write(&[openers("video/mp4", "MP4", vec![player()])]));
+        let good = good.unwrap();
+        let bad = [
+            String::new(),
+            good.replace("end\n", ""),
+            good.replace("kind\tvideo/mp4\tMP4\n", ""),
+            good.replace("video/mp4", "video/"),
+            good.replace("video/mp4", "file"),
+            good.replace("video/mp4", &format!("video/{}", "x".repeat(TYPE_MAX))),
+            good.replace("\tview\t", "\topen\t"),
+            good.replace("\twindow\t", "\tscreen\t"),
+            good.replace("\tfirst\t", "\tlast\t"),
+            good.replace("org.example.player/main", "Player"),
+            good.replace("NAME.srt", "../secret"),
+            good.replace("NAME.srt", &["."; RELATED_MAX + 1].join("\t")),
+            good.replace("Player", "Play\u{1b}er"),
+            format!("nonsense\n{good}"),
+        ];
+        for text in bad {
+            assert!(read(&mut text.as_bytes()).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_line_says_why_there_is_no_answer() {
+        let why = read(&mut b"error there is no kind a/b\n".as_slice()).unwrap_err();
+        assert_eq!(why.to_string(), "there is no kind a/b");
+    }
+
+    #[test]
+    fn each_request_is_one_line() {
+        let asked = [
+            request("text/plain", Some("odd\nkind"), At::Desktop),
+            request("mailto", None, At::Console),
+            all_request(At::Desktop),
+            choose_request("text/plain", Some("nano"), false),
+            choose_request("https", None, true),
+        ];
+        let lines = [
+            "openers\tdesktop\ttext/plain\toddkind\n",
+            "openers\tconsole\tmailto\t\n",
+            "openers\tdesktop\n",
+            "choose\tme\ttext/plain\tnano\n",
+            "unchoose\teveryone\thttps\n",
+        ];
+        assert_eq!(asked, lines);
+        assert_eq!(At::from_word("console"), Some(At::Console));
+        assert_eq!(At::from_word("screen"), None);
+    }
+}
