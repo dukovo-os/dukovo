@@ -27,7 +27,7 @@ use crate::boot::{self, Boot, Part, Release, Source};
 use crate::process;
 use crate::release::UPDATES_FROM;
 use crate::userspace::BOOTFS_WORD;
-use crate::{Context, Ctx, Error, Result, kernel, release, secure_boot};
+use crate::{Context, Ctx, Error, Result, VERSION, kernel, release, secure_boot};
 
 /// The slot's startup image in the slot's startup folder.
 pub(super) const SLOT_IMAGE: &str = "dukovo.efi";
@@ -127,7 +127,7 @@ pub(super) fn start_files(
     modules: &[(&str, &str)],
 ) -> Result<StartFiles> {
     let date = boot::date_of(image_time(ctx));
-    let release = Release { version: spec.version, date: &date };
+    let release = Release { version: VERSION, date: &date };
     let (kind, flags, image_path) = match spec.menu {
         Menu::Live => (Kind::Live, "live", "boot/live.efi"),
         Menu::Tests => (Kind::Tests, spec.cmdline.trim(), "boot/tests.efi"),
@@ -226,7 +226,7 @@ pub(super) fn write_installed_start(
     let image = boot::startup_image(
         boot,
         Kind::Slot,
-        Release { version: spec.version, date: &date },
+        Release { version: VERSION, date: &date },
         "",
         Part { name: SLOT_KERNEL, from: Source::File(&kernel) },
         &[(BOOTFS_WORD, Part { name: SLOT_ARCHIVE, from: Source::File(&archive) })],

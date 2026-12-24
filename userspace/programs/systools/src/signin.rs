@@ -382,13 +382,6 @@ impl Spares {
     pub fn slot(&self, index: usize) -> u32 {
         sysapi::kernel::slot_of(&self.0[index])
     }
-
-    /// The last of them alone, as the file that a call put in its slot; the
-    /// others go.
-    #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
-    pub fn into_last(mut self) -> Option<File> {
-        self.0.pop()
-    }
 }
 
 /// The environment variable that names the console a session is at, by
