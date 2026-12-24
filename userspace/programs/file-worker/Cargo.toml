@@ -34,8 +34,11 @@ lzxd = "0.2"
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 rar-reader = "0.1.0"
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
-# Office documents and books are XML in a ZIP file.
-quick-xml = "0.41"
+# Office documents and books are XML in a ZIP file; books' XHTML names
+# letters as HTML does.
+quick-xml = { version = "0.41", features = ["escape-html"] }
+# The code pages of RTF's text.
+encoding_rs = { version = "0.8", default-features = false, features = ["alloc"] }
 # DukUI's readers of pictures (ADR 1054).
 dukui-render = { path = "../dukui/dukui-render" }
 file-inside = { path = "../file-inside" }

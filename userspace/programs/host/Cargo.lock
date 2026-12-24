@@ -2379,6 +2379,7 @@ dependencies = [
  "ctr 0.10.1",
  "deflate64",
  "dukui-render",
+ "encoding_rs",
  "file-inside",
  "file-work",
  "flate2",

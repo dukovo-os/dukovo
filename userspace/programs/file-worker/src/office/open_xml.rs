@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use file_work::inside::{Nothing, What};
 
+use super::numbers::Styles;
 use super::xml::{Node, Xml};
 use super::{Format, Meta, Page, part, shown};
 use crate::archives::zip::Zip;
@@ -233,8 +234,27 @@ fn column(name: &str) -> Option<usize> {
     number.checked_sub(1).filter(|&column| column < COLUMNS_MOST)
 }
 
+/// How the workbook's numbers are shown; without its styles, as they are.
+fn styles(zip: &Zip, main: &str) -> Styles {
+    let styles = part(zip, "xl/styles.xml").ok().flatten();
+    let mut styles = styles.map_or_else(Styles::default, |part| Styles::read(&part));
+    if let Ok(Some(workbook)) = part(zip, main) {
+        let mut xml = Xml::new(&workbook);
+        while let Some(node) = xml.next() {
+            if let Node::Open(element) = node
+                && element.name == b"workbookPr"
+            {
+                styles.from_1904 = matches!(element.get("date1904"), Some("1" | "true"));
+                break;
+            }
+        }
+    }
+    styles
+}
+
 fn workbook(zip: &Zip, main: &str, page: &mut Page) -> Result<(), Nothing> {
     let shared = shared(zip)?;
+    let styles = styles(zip, main);
     for (name, sheet) in listed(zip, main, b"sheet")? {
         if page.is_full() {
             break;
@@ -243,8 +263,10 @@ fn workbook(zip: &Zip, main: &str, page: &mut Page) -> Result<(), Nothing> {
         page.push(&name, Some(What::Heading));
         page.end_line();
         let mut xml = Xml::new(&sheet);
-        // The kind of the cell, and the column the line has reached.
+        // The kind and style of the cell, and the column the line has
+        // reached.
         let mut kind = String::new();
+        let mut style = None;
         let (mut at, mut next) = (0, 0);
         while !page.is_full() {
             let Some(node) = xml.next() else { break };
@@ -253,15 +275,24 @@ fn workbook(zip: &Zip, main: &str, page: &mut Page) -> Result<(), Nothing> {
                     b"row" => (at, next) = (0, 0),
                     b"c" => {
                         element.get("t").unwrap_or_default().clone_into(&mut kind);
+                        style = element.get("s").map(str::to_owned);
                         next = element.get("r").and_then(column).unwrap_or(next).max(next);
                     }
                     b"v" | b"t" => {
                         let value = xml.text();
-                        let value = if kind == "s" {
-                            let number = value.trim().parse::<usize>().ok();
-                            number.and_then(|number| shared.get(number)).map_or("", String::as_str)
-                        } else {
-                            &value
+                        let number;
+                        let value = match kind.as_str() {
+                            "s" => {
+                                let at = value.trim().parse::<usize>().ok();
+                                at.and_then(|at| shared.get(at)).map_or("", String::as_str)
+                            }
+                            "b" if value.trim() == "1" => "TRUE",
+                            "b" => "FALSE",
+                            "" | "n" => {
+                                number = styles.show(&value, style.as_deref());
+                                number.as_deref().unwrap_or(&value)
+                            }
+                            _ => &value,
                         };
                         while at < next && !page.is_full() {
                             page.tab();

@@ -111,8 +111,8 @@ fn book() -> Vec<u8> {
         ),
         (
             "o/c 1.xhtml",
-            b"<html><head><title>no</title></head><body><h1>One</h1><p>two\n   <em>three</em> \
-              <b>four</b>.</p></body></html>",
+            b"<html><head><title>no</title></head><body><h1>One</h1><p>two&nbsp;\n   <em>three</em> \
+              <b>four</b>.</p><p>caf&eacute;&mdash;&unheard;no</p></body></html>",
         ),
         ("cover.png", &png(2, 2, [0; 3])),
     ])
@@ -155,6 +155,29 @@ fn a_sheet_is_cells_with_tabs_between() {
 }
 
 #[test]
+fn a_sheet_s_dates_and_truths_are_shown_as_it_shows_them() {
+    let types = types("spreadsheetml.sheet", "xl/workbook.xml");
+    let file = package(&[
+        ("[Content_Types].xml", &types),
+        (
+            "xl/workbook.xml",
+            b"<w><workbookPr date1904=\"1\"/><sheets><sheet name=\"One\" r:id=\"r1\"/></sheets></w>",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            b"<r><Relationship Id=\"r1\" Target=\"s.xml\"/></r>",
+        ),
+        ("xl/styles.xml", b"<s><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/></cellXfs></s>"),
+        (
+            "xl/s.xml",
+            b"<w><row><c s=\"1\"><v>44918</v></c><c t=\"b\"><v>1</v></c><c t=\"b\"><v>0</v></c>\
+              <c t=\"str\" s=\"1\"><v>5</v></c><c t=\"n\"><v>0.30000000000000004</v></c></row></w>",
+        ),
+    ]);
+    assert_eq!(lines("a.xlsx", &file).0, "One\n2026-12-24\tTRUE\tFALSE\t5\t0.3");
+}
+
+#[test]
 fn slides_open_documents_books_and_rtf_give_their_text() {
     let (text, parts) = lines("a.pptx", &slides());
     assert_eq!(text, "Top\nstrong");
@@ -163,7 +186,7 @@ fn slides_open_documents_books_and_rtf_give_their_text() {
     assert_eq!(text, "Head\na  b\n1\t\t2");
     assert_eq!(parts, owned(&[("Head", What::Heading), ("b", What::Emphasis)]));
     let (text, parts) = lines("a.epub", &book());
-    assert_eq!(text, "One\ntwo three four.");
+    assert_eq!(text, "One\ntwo three four.\ncafé—no");
     let expected = [("One", What::Heading), ("three", What::Emphasis), ("four", What::Strong)];
     assert_eq!(parts, owned(&expected));
     assert!(picture(given("a.epub", &book()), 64).is_ok());
@@ -172,6 +195,18 @@ fn slides_open_documents_books_and_rtf_give_their_text() {
     assert_eq!(parts, owned(&[("two", What::Strong)]));
     let look = preview(given("a.rtf", RTF), 64).unwrap();
     assert_eq!(look.preview.facts, [Fact::Title("T".into()), Fact::Author("Cy".into())]);
+}
+
+#[test]
+fn rtf_s_bytes_are_in_the_code_page_of_their_font_or_file() {
+    let rtf = b"{\\rtf1\\ansi\\ansicpg1251\\deff0{\\fonttbl{\\f0 A;}{\\f1\\fcharset128 B;}\
+        {\\*\\f2\\fcharset161{\\*\\panose 0}C;}}{\\info{\\title \\'cc\\'e8\\'f0}}\
+        \\'cc\\'e8\\'f0 {\\f1 \\'93\\'fa\\'96{\\b }\\'83n\\'83\r\n\\'8d} {\\f2 \\'e1}\\f0  \\'e1\\par\
+        \\uc1\\u-10179?\\u-8704?\\u-10179?x\\u-8704?\\u233 e}";
+    let text = preview(given("a.rtf", rtf), 64).unwrap();
+    assert_eq!(text.preview.facts, [Fact::Title("Мир".into())]);
+    // A letter cut in two by a group is lost, as is half of one.
+    assert_eq!(text.preview.text.unwrap().text, "Мир 日ハロ α б\n😀xé");
 }
 
 #[test]
@@ -209,7 +244,9 @@ fn deep_nesting_ends_the_reading() {
 
 #[test]
 fn no_cut_and_no_changed_byte_is_more_than_damage() {
-    let samples = [sample(), workbook(), slides(), open_document(), book(), RTF.to_vec()];
+    let two_bytes = b"{\\rtf1\\ansicpg932 \\'93\\'fa\\u-10179?\\u-8704?}".to_vec();
+    let samples =
+        [sample(), workbook(), slides(), open_document(), book(), RTF.to_vec(), two_bytes];
     for whole in samples {
         for at in 0..whole.len() {
             let _ = preview(given("a", &whole[..at]), 16);
