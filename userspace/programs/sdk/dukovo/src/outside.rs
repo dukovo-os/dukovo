@@ -138,6 +138,29 @@ impl Lines {
     }
 }
 
+/// The most bytes of a line of a program that is run here: longer than any
+/// that a person reads.
+pub const LINE_MOST: usize = 4096;
+
+/// Hands each line of `out`, which is cut after [`LINE_MOST`] bytes, to
+/// `line`.
+///
+/// # Errors
+///
+/// If `out` cannot be read.
+pub fn each_line(mut out: impl Read, mut line: impl FnMut(&str)) -> std::io::Result<()> {
+    let mut lines = Lines::new(LINE_MOST);
+    let mut chunk = [0; 4096];
+    loop {
+        let count = out.read(&mut chunk)?;
+        if count == 0 {
+            lines.finish(&mut line);
+            return Ok(());
+        }
+        lines.push(&chunk[..count], &mut line);
+    }
+}
+
 /// A folder of a test's own, gone when the test ends.
 #[cfg(test)]
 pub struct Scratch(pub PathBuf);

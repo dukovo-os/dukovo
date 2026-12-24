@@ -67,7 +67,7 @@ use super::advice::{Developed, Listener};
 use super::data::{self, Asking};
 use super::data_ask::Reach;
 use super::develop::end;
-use super::developed::opened;
+use super::developed::{asks, opened};
 use super::protocol::{self, Answer, Found};
 use super::run::{self, ACTIVATION_TOKEN, By, Choice, ChoiceOptions, Ended};
 use super::{answer, grants::Grant};
@@ -264,6 +264,7 @@ pub(super) fn ask(
     let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
     let mut order = Order { choice: choice.clone(), args, ..Order::here(caller) };
     order.env.extend(token);
+    order.env.extend(asks::of(found, caller));
     order.news = news.is_some();
     let request = Request::RunApp { id: found.id.clone(), display: elevate::own_display() };
     beside(&request, &order, |said| {

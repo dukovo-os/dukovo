@@ -91,7 +91,7 @@ impl Copies {
     /// `waker` wakes. Where the app's folders are made for the run, `home`
     /// is the variable of the environment that names them, and their folder.
     pub(crate) fn of_this_program(data: &Path, waker: Waker, home: Option<Home>) -> Copies {
-        let for_dukovo = std::env::var_os("DUKUI_RECORD").is_some_and(|value| value == "1");
+        let for_dukovo = std::env::var_os("DUKUI_RECORD").is_some_and(|value| value != "0");
         let start = move |file: &Path, step| start_again_at(file, step, home.as_ref());
         Copies::new(data, waker, for_dukovo, start)
     }

@@ -20,8 +20,10 @@
 //! holds no more than [`APPS_MAX`] apps and [`KEYS_MAX`] keys of a person's.
 //!
 //! [`folder`] is the check of such a folder, which bundled and an app's
-//! runner both make, and [`opened`] what the runner opens.
+//! runner both make, and [`opened`] what the runner opens. [`asks`] is what
+//! their developer asks of such an app, and nobody of another.
 
+pub mod asks;
 pub mod folder;
 pub mod opened;
 

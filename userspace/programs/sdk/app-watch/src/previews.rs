@@ -36,7 +36,7 @@ const WORDS_MOST: usize = 5;
 /// another.
 const FOLDERS_MOST: u32 = 1000;
 
-/// A test program of an app's.
+/// A program of an app's for this computer, mostly a test program.
 #[derive(Clone, Debug)]
 pub struct Program {
     /// Its file.
@@ -373,6 +373,17 @@ pub enum End {
 }
 
 impl Program {
+    /// The command that runs it, which finds here what a Dukovo has.
+    #[must_use]
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.path);
+        cmd.env(report::PROJECT, &self.project);
+        if let Some(resources) = &self.resources {
+            cmd.env(report::RESOURCES, resources);
+        }
+        cmd
+    }
+
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
     /// what they are to do, as [`Self::run`] does.
     fn previews(
@@ -403,14 +414,10 @@ impl Program {
         mut heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
         let Some(own) = stop.next() else { return Ok(End::Stopped) };
-        let mut cmd = Command::new(&self.path);
+        let mut cmd = self.command();
         cmd.args(words)
             .current_dir(&self.project)
-            .env(report::PROJECT, &self.project)
             .envs(variables.iter().map(|(name, value)| (name, value)));
-        if let Some(resources) = &self.resources {
-            cmd.env(report::RESOURCES, resources);
-        }
         let (answers, answered) = mpsc::channel();
         let (ran, silent) = thread::scope(|scope| {
             let (own, answered) = (&own, answered);

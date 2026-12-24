@@ -215,6 +215,22 @@ impl Cargo<'_> {
         cmd
     }
 
+    /// Builds the app's program for the developer's own computer with
+    /// `features`, as [`Self::host_with`] and with [`Profile::Watch`], and
+    /// gives its file.
+    ///
+    /// # Errors
+    ///
+    /// If it does not build. Cargo has then said why.
+    pub fn host_program(&self, features: &str) -> Result<PathBuf> {
+        let mut cmd = self.host_with("build", Profile::Watch);
+        cmd.args(["--bin", &self.package.program, "--features", features]);
+        let built = messages_of(&mut cmd)?;
+        let wrong = || Error::new(format!("{} does not build", self.package.name));
+        let built = built.ok_or_else(wrong)?;
+        programs_of(&built, false).pop().ok_or_else(wrong)
+    }
+
     /// Builds the app's program for Dukovo and gives its file. `say` is
     /// told of each crate that is moved to the version Dukovo changes.
     ///
@@ -254,17 +270,12 @@ impl Cargo<'_> {
     pub fn test_programs(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<Vec<PathBuf>> {
         let crates = self.settle(say)?;
         let mut cmd = self.radix("test", profile, &crates);
-        cmd.args(["--no-run", "--message-format", "json-render-diagnostics"]);
-        let built = cmd
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
-        if !built.status.success() {
+        cmd.arg("--no-run");
+        let built = messages_of(&mut cmd)?.ok_or_else(|| {
             let what = format!("the tests of {} do not build for Dukovo", self.package.name);
-            return Err(not_built(what, &crates.settled));
-        }
-        Ok(test_programs_of(&String::from_utf8_lossy(&built.stdout)))
+            not_built(what, &crates.settled)
+        })?;
+        Ok(programs_of(&built, true))
     }
 
     /// Settles which crates the app takes and writes the lock of its builds
@@ -486,13 +497,27 @@ fn is_of_the_sdk(folder: &str, maps: &Maps) -> bool {
     maps.normalize(folder).strip_prefix(SDK).is_some_and(|below| below.starts_with('/'))
 }
 
-/// The test programs among the messages `cargo` wrote as it built them.
-fn test_programs_of(messages: &str) -> Vec<PathBuf> {
+/// Runs `cargo`, which builds, and gives its messages, of which those for a
+/// person are shown. None if it does not build.
+fn messages_of(cargo: &mut Command) -> Result<Option<String>> {
+    let built = cargo
+        .args(["--message-format", "json-render-diagnostics"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
+    let messages = || String::from_utf8_lossy(&built.stdout).into_owned();
+    Ok(built.status.success().then(messages))
+}
+
+/// The programs among the `messages` that `cargo` wrote as it built them:
+/// those of tests, or the others.
+fn programs_of(messages: &str, tests: bool) -> Vec<PathBuf> {
     messages
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|message| {
-            message["reason"] == "compiler-artifact" && message["profile"]["test"] == true
+            message["reason"] == "compiler-artifact" && message["profile"]["test"] == tests
         })
         .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
         .collect()
@@ -686,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_programs_of_tests_are_taken_from_what_cargo_built() {
+    fn the_programs_of_tests_are_told_from_the_others_that_cargo_built() {
         let artifact = |test: bool, executable: &str| {
             format!(
                 "{{\"reason\":\"compiler-artifact\",\"profile\":{{\"test\":{test}}},\
@@ -700,7 +725,8 @@ mod tests {
             "{\"reason\":\"build-finished\",\"success\":true}".to_string(),
             "not JSON".to_string(),
         ];
-        let found = test_programs_of(&messages.join("\n"));
-        assert_eq!(found, [PathBuf::from("/t/deps/notes-1f")]);
+        let messages = messages.join("\n");
+        assert_eq!(programs_of(&messages, true), [PathBuf::from("/t/deps/notes-1f")]);
+        assert_eq!(programs_of(&messages, false), [PathBuf::from("/t/notes")]);
     }
 }
