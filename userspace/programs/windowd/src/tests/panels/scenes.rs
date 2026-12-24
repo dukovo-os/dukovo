@@ -320,13 +320,16 @@ fn a_view_turns_round_from_where_the_windows_are() {
     viewed.scene.commit(200).unwrap();
     is_heard(&mut viewed.world, &viewed.desktopd);
     pass(&mut viewed.world, 40);
-    let row = |shot: &Shot| shot.reaches(400).map(|(left, _)| left);
-    let left = row(&viewed.shot()).unwrap();
+    // The window goes down as it goes right, so no row shows it all the way.
+    let edge = |shot: &Shot| {
+        (0..700).step_by(20).filter_map(|y| shot.reaches(y)).map(|(left, _)| left).min()
+    };
+    let left = edge(&viewed.shot()).unwrap();
     assert!((AT.0..THERE.0).contains(&left), "{left}");
     viewed.scene.leave(200).unwrap();
     is_heard(&mut viewed.world, &viewed.desktopd);
     let (shots, _) = frames(&mut viewed.world);
-    let lefts: Vec<i32> = shots.iter().filter_map(row).collect();
+    let lefts: Vec<i32> = shots.iter().filter_map(edge).collect();
     // The first frame may be one more of the way there.
     assert!(lefts[1..].is_sorted_by(|one, other| one >= other), "{lefts:?}");
     // The view did not arrive.
