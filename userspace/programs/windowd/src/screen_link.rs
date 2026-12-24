@@ -15,6 +15,9 @@
 //! which is answered once nothing holds it back or the person signs out
 //! all the same (`session_protocol`), `access AID on|off`, which turns
 //! on at the window server's first start what was on at the sign-in,
+//! `reader comes`, which comes with the connection what the desktop's screen
+//! reader has said and shown in braille goes on while something reads
+//! ([`screen_loan::Borrowed::read_over`]),
 //! `prompt waiting` and `prompt none`, which show and take away the
 //! notice that a prompt waits for the secure key, `verified` and
 //! `updated`, which are passed on to the programs, `picture W H`, which
@@ -62,9 +65,9 @@ impl ScreenLink {
     ///
     /// What fcntl(2) fails with.
     pub fn new(end: OwnedFd) -> io::Result<ScreenLink> {
-        // One memory file comes with a `picture` line and two descriptors
-        // with an `ai-service` one, and each line's are taken before the
-        // next line's.
+        // One memory file comes with a `picture` line, two descriptors with
+        // an `ai-service` one and one with a `reader` one, and each line's
+        // are taken before the next line's.
         LineLink::new("desktop", "sessiond".to_owned(), end)
             .map(|link| ScreenLink(link.keeping_fds(4)))
     }

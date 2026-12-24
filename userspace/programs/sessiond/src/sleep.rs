@@ -17,7 +17,7 @@
 
 use ::display::loan::reader::Speech;
 use ::display::screen_link::{Rest, Said};
-use session_screens::view::{Aid, PowerItem};
+use session_screens::view::PowerItem;
 use spark_api::power::{Event, Reply, Sleep, Woken};
 
 use crate::link::Link;
@@ -352,7 +352,7 @@ impl Sessiond {
                     CRITICAL_WAIT,
                 );
                 let words = format!("{}. {}", words.title, words.body);
-                if self.sessions.shows_own() && self.aids[Aid::ScreenReader.index()] {
+                if self.sessions.shows_own() && self.read_out.is_on() {
                     self.borrowed.say(Speech::Now(words.clone()));
                 }
                 self.ui.tell(words, at);

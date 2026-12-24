@@ -9,6 +9,12 @@
 //! know is dropped with a line in the log; whether a line it knows is in
 //! turn is the session table's to say ([`crate::sessions`]).
 //!
+//! While something reads the screens to the person, the window server has
+//! a second connection, for what its screen reader has said and shown in
+//! braille ([`Aloud`], ADR 1188), which it is handed over the first. A
+//! window server that ends takes that one with it, and the next, which the
+//! keeper hands the link on to, is handed another once it serves.
+//!
 //! The picture under a prompt comes in a memory file of sessiond's own,
 //! lent to the window server with `picture`, and read back with read(2)
 //! once the window server says it drew it: a file a window server chose
@@ -20,9 +26,12 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 
+use display::loan::Told;
+use display::loan::reader::{Readers, Screen};
 use display::screen_link::{PICTURE_SIDE_MOST, Said, Says};
 use launchers::run::Command;
-use screen_loan::LineLink;
+use screen_loan::aloud::Heard;
+use screen_loan::{Aloud, LineLink};
 use sysapi::memory::MemoryFile;
 
 use crate::sessions::Number;
@@ -41,6 +50,11 @@ pub struct Link {
     /// The memory file lent for the picture under a prompt, made at the
     /// first and kept for the next, and the size last asked for.
     picture: Option<(File, (u32, u32))>,
+    /// Whether a window server serves that was not handed `aloud` yet, or
+    /// has it.
+    serves: bool,
+    /// The connection of its screen reader, while something reads.
+    aloud: Option<Aloud>,
 }
 
 impl Link {
@@ -53,7 +67,7 @@ impl Link {
     pub fn new(number: Number, end: OwnedFd, holder: OwnedFd) -> io::Result<Link> {
         let line = LineLink::new("sessiond", format!("session {number}"), end)?;
         let line = line.keeping_fds(COMMANDS_MOST);
-        Ok(Link { line, holder, picture: None })
+        Ok(Link { line, holder, picture: None, serves: false, aloud: None })
     }
 
     /// The session's holder.
@@ -142,6 +156,72 @@ impl Link {
         Command::unseal(self.line.take_fd().ok_or("The command could not be read.")?)
     }
 
+    /// A window server serves from now on, maybe another than before: it is
+    /// handed a connection for its screen reader of its own.
+    pub fn served(&mut self) {
+        (self.serves, self.aloud) = (true, None);
+    }
+
+    /// Has the window server know that `readers` read the screens: it is
+    /// handed a connection for its screen reader when something does, and
+    /// hung up on when nothing does any more.
+    pub fn read_by(&mut self, readers: Readers) {
+        if !readers.any() {
+            self.aloud = None;
+            return;
+        }
+        // The line goes with its descriptor once nothing waits before it.
+        if self.aloud.is_none() && self.serves && !self.line.writes() {
+            match Aloud::pair() {
+                Ok((aloud, theirs)) => {
+                    if self.say_with(&Said::Reader, &[theirs.as_fd()]) {
+                        self.aloud = Some(aloud);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("sessiond: no connection for a session's screen reader: {err}");
+                    self.serves = false;
+                }
+            }
+        }
+        if let Some(aloud) = &mut self.aloud {
+            aloud.tell(readers);
+        }
+    }
+
+    /// The connection of the screen reader, to wait on, if it has one.
+    pub fn aloud_waited_on(&self) -> Option<BorrowedFd<'_>> {
+        self.aloud.as_ref()?.waited_on()
+    }
+
+    /// What the screen reader of session `number` has said, and whether it
+    /// has another text screen shown. A window server that hung up, or
+    /// wrote what is no line of a reader's, is handed no other connection
+    /// until one says that it serves.
+    pub fn hear_aloud(&mut self, number: Number) -> Heard {
+        let Some(aloud) = &mut self.aloud else { return Heard::default() };
+        let heard = aloud.hear();
+        if aloud.is_gone() {
+            eprintln!("sessiond: the screen reader of session {number} is heard no more");
+            (self.aloud, self.serves) = (None, false);
+        }
+        heard
+    }
+
+    /// The text screen the session's reader last had a braille display
+    /// show, if it had one shown.
+    pub fn text_screen(&self) -> Option<&Screen> {
+        self.aloud.as_ref()?.screen()
+    }
+
+    /// Passes on `typed`, what a braille display typed or the console it
+    /// asked for, to the window server.
+    pub fn pass(&mut self, typed: Told) {
+        if let Some(aloud) = &mut self.aloud {
+            aloud.pass(typed);
+        }
+    }
+
     /// What the window server said that sessiond knows. The rest is
     /// dropped, with a line in the log.
     pub fn hear(&mut self, number: Number) -> Vec<Says> {
@@ -170,7 +250,9 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
+    use display::loan::reader::Speech;
     use display::screen_link::Why;
+    use screen_loan::Borrowed;
 
     use super::*;
     use crate::testing::soon;
@@ -213,6 +295,83 @@ mod tests {
         assert_eq!(link.hear(40), [says(1), says(2)]);
         assert_eq!(link.take_command(), Ok(command));
         assert!(link.take_command().is_err() && link.take_command().is_err());
+    }
+
+    /// A link, and its window server's end, which keeps a descriptor.
+    fn linked() -> (Link, LineLink) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (holder, _) = UnixStream::pair().unwrap();
+        let link = Link::new(40, OwnedFd::from(ours), OwnedFd::from(holder)).unwrap();
+        let windowd = LineLink::new("desktop", "sessiond".into(), OwnedFd::from(theirs)).unwrap();
+        (link, windowd.keeping_fds(1))
+    }
+
+    /// Takes in the connection for the screen reader that came to `windowd`.
+    fn read_over(windowd: &mut LineLink) -> Borrowed {
+        assert_eq!(windowd.hear(), ["reader comes"]);
+        let mut borrowed = Borrowed::none();
+        borrowed.read_over(windowd.take_fd().unwrap()).unwrap();
+        borrowed
+    }
+
+    const SPEECH: Readers = Readers { speech: true, braille: false };
+
+    #[test]
+    fn a_window_server_is_handed_a_way_to_speak_only_while_something_reads() {
+        let (mut link, mut windowd) = linked();
+        // None serves yet, or nothing reads: nothing is handed over.
+        link.read_by(SPEECH);
+        link.served();
+        link.read_by(Readers::default());
+        assert_eq!(windowd.hear(), [""; 0]);
+        assert!(link.aloud_waited_on().is_none());
+        link.read_by(SPEECH);
+        let mut borrowed = read_over(&mut windowd);
+        assert_eq!(borrowed.hear(0), [Told::Reader(SPEECH)]);
+        // It has its own, and is handed no other.
+        link.read_by(SPEECH);
+        assert_eq!(windowd.hear(), [""; 0]);
+        borrowed.say(Speech::Now("hello".to_owned()));
+        assert_eq!(link.hear_aloud(40).speech, [Speech::Now("hello".to_owned())]);
+        // Nothing reads any more: it is hung up on, until something does.
+        link.read_by(Readers::default());
+        assert_eq!(borrowed.hear(0), [Told::Reader(Readers::default())]);
+        assert_eq!(link.hear_aloud(40), Heard::default());
+        link.read_by(SPEECH);
+        read_over(&mut windowd);
+    }
+
+    #[test]
+    fn the_window_server_after_one_that_ended_has_a_way_to_speak_of_its_own() {
+        let (mut link, mut windowd) = linked();
+        link.served();
+        link.read_by(SPEECH);
+        // The first ends, and its end of the connection with it.
+        drop(read_over(&mut windowd));
+        assert!(soon(|| {
+            link.hear_aloud(40);
+            link.aloud_waited_on().is_none()
+        }));
+        link.read_by(SPEECH);
+        assert_eq!(windowd.hear(), [""; 0]);
+        link.served();
+        link.read_by(SPEECH);
+        assert_eq!(read_over(&mut windowd).hear(0), [Told::Reader(SPEECH)]);
+    }
+
+    #[test]
+    fn a_window_server_that_writes_more_than_a_reader_may_speaks_no_more() {
+        let (mut link, mut windowd) = linked();
+        link.served();
+        link.read_by(SPEECH);
+        assert_eq!(windowd.hear(), ["reader comes"]);
+        let mut end = UnixStream::from(windowd.take_fd().unwrap());
+        end.write_all(b"power off\n").unwrap();
+        assert_eq!(link.hear_aloud(40), Heard::default());
+        assert!(link.aloud_waited_on().is_none());
+        // It is handed no other for having asked.
+        link.read_by(SPEECH);
+        assert_eq!(windowd.hear(), [""; 0]);
     }
 
     #[test]

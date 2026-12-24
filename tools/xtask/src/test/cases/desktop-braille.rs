@@ -62,10 +62,10 @@ pub const CASE: Case = Case {
 
 /// How long the display is served after a routing key, for BRLTTY to
 /// type the keys that move the cursor and see it moved.
-const ROUTING: Duration = Duration::from_secs(4);
+pub(super) const ROUTING: Duration = Duration::from_secs(4);
 
 /// Serves the display's line for `time`.
-fn serve_for(display: &mut Display, time: Duration) -> Result<(), String> {
+pub(super) fn serve_for(display: &mut Display, time: Duration) -> Result<(), String> {
     let until = Instant::now() + time;
     while Instant::now() < until {
         display.serve()?;

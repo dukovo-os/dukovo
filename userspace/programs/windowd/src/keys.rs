@@ -93,6 +93,9 @@ pub enum Chord {
     /// The sleep key: sessiond is asked to put the machine to sleep (ADR
     /// 1183).
     Sleep,
+    /// The screen reader is to go on, or off if it is on (Super+Ctrl+S):
+    /// sessiond is asked, as for the same keys at its own screens.
+    Reader,
 }
 
 /// What a key asks of the desktop's aids for seeing and for typing.
@@ -247,6 +250,7 @@ fn does(id: &str) -> Option<Does> {
         "smaller" => Does::Aid(Aid::Scale { down: true }),
         "mouse_keys" => Does::Aid(Aid::MouseKeys),
         "touchpad" => Does::Aid(Aid::Touchpads),
+        "reader" => Does::Chord(Chord::Reader),
         "brighter" => Does::Chord(Chord::Brightness(Step::Up)),
         "darker" => Does::Chord(Chord::Brightness(Step::Down)),
         "brightness_next" => Does::Chord(Chord::Brightness(Step::Cycle)),
@@ -417,6 +421,13 @@ mod tests {
         assert_eq!(chord(&held(false, false, true), KEY_L), None);
         let without_super = ModifiersState::default();
         assert_eq!(chord(&without_super, KEY_L), None);
+    }
+
+    #[test]
+    fn the_screen_reader_has_the_keys_it_has_at_the_sign_in() {
+        let held = |ctrl| ModifiersState { logo: true, ctrl, ..ModifiersState::default() };
+        assert_eq!(chord(&held(true), KEY_S), Some(Chord::Reader));
+        assert_ne!(chord(&held(false), KEY_S), Some(Chord::Reader));
     }
 
     #[test]

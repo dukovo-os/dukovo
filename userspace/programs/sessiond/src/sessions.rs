@@ -607,7 +607,8 @@ impl Sessions {
             | Says::WhoAsked { .. }
             | Says::Picture
             | Says::Brightness(_)
-            | Says::Sleep => {
+            | Says::Sleep
+            | Says::Reader => {
                 return Err(OutOfTurn("not the table's"));
             }
         }

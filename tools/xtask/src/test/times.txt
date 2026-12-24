@@ -316,6 +316,7 @@ services-at-rest 115
 session-guest 260
 session-laptop 288
 session-prompts 320
+session-reader 400
 session-sign-in 332
 session-sleep 389
 session-switching 330

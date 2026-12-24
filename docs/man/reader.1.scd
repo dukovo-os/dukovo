@@ -55,8 +55,8 @@ what it says and forgets what was to come.
 
 Only root changes the settings, starts and stops the service, and talks
 to readerd. A person at the screen turns the reader on and off for
-themselves at the sign-in screen, or in their session with *session reader*
-(*session*(1)). *off* turns that switch off as well, so that the reader is
+themselves with Super+Ctrl+S, at the sign-in screen and in their session, or
+with *session reader* (*session*(1)) or in Settings. *off* turns that switch off as well, so that the reader is
 quiet after the next start too. While *sessiond*(8), which keeps the switch,
 does not run, it cannot be turned off.
 

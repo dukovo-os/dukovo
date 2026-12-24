@@ -1448,6 +1448,13 @@ session-guest userspace/programs/systools/src/authd.rs userspace/programs/systoo
 session-prompts userspace/programs/systools/src/elevate.rs
 session-guest userspace/programs/accounts/ userspace/programs/systools/src/session_settings.rs userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
 session-guest userspace/programs/desktopd/ userspace/programs/desktop-keys/ userspace/programs/launchers/ userspace/programs/settings-file/
+session-reader userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
+session-reader userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
+session-reader userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
+session-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ userspace/programs/desktop-keys/
+session-reader ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml userspace/programs/audio/ userspace/programs/systools/src/reader.rs kernel/radix/src/audio/
+session-reader ports/brltty/ userspace/defaults/spark/services/brailled.toml userspace/programs/systools/src/braille.rs
+session-reader tools/xtask/src/test/cases/braille.rs tools/xtask/src/test/cases/desktop-braille.rs tools/xtask/src/test/cases/desktop-reader.rs tools/xtask/src/test/cases/session-sign-in.rs
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/

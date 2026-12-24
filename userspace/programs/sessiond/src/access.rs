@@ -5,7 +5,9 @@
 //! (section 4.13 of the design): one line an aid that is on, its word
 //! (`screen-reader`, `magnifier`, `high-contrast`, `larger-text`,
 //! `sticky-keys`). What is on at a sign-in is told to the new session's
-//! window server, and the person's own settings take over after that.
+//! window server, and the person's own settings take over after that. Who
+//! reads the screens is told whenever it changes ([`crate::link`]): the
+//! screen reader is the computer's, not the account's.
 
 use std::io;
 use std::path::Path;

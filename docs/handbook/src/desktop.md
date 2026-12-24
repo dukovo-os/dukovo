@@ -170,6 +170,7 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Plus, Super+Minus, Super+Esc | Turn the magnifier on or make it larger, make it smaller, and turn it off ([Colors and the magnifier](#colors-and-the-magnifier)). Super with the mouse's wheel does the first two. |
 | Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
 | Super+Ctrl+C | Turns the color filter you chose on and off. |
+| Super+Ctrl+S | Turns the screen reader on and off, in a desktop you signed in to at the screen ([The screen reader and braille](#the-screen-reader-and-braille)). |
 | Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
 | Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
@@ -819,8 +820,8 @@ may do is yours to say ([What AI clients may do](ai-clients.md)).
 With the screen reader on, or a braille display plugged in, the
 desktop is read to you: the window that has the keyboard, the thing in
 it the keyboard is on, what a terminal's programs write, and each
-notification. Nothing is set in the desktop for it; `reader on` is
-enough ([The screen reader](screen-reader.md),
+notification. Super+Ctrl+S turns the reader on and off, and `reader on`
+has it start with the computer ([The screen reader](screen-reader.md),
 [Braille displays](braille-displays.md)). Super+N has the reader
 say the notifications that show.
 
