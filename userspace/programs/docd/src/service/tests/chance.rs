@@ -14,6 +14,7 @@ use file_work::said::{Answer as Choices, Choice, Ended, How, Left, Limits, Repor
 
 use super::{Does, Heard, ONE, TWO, World, ended, made};
 use crate::desk::Conn;
+use crate::who::Who;
 
 /// Numbers by chance, the same for the same seed.
 struct Chance(u64);
@@ -147,7 +148,7 @@ impl Play {
                 }
                 self.world.hears(Heard::Left { conn });
                 self.owed.retain(|(whose, _)| *whose != conn);
-                self.world.hears(Heard::Connected { conn, program: 1 });
+                self.world.hears(Heard::Connected { conn, who: Who::Person(1) });
                 return self
                     .world
                     .hears(Heard::Greeted { conn, hello: Hello { version: VERSION } });

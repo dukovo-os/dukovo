@@ -9,6 +9,10 @@
 //! and sends what comes of it: each connection two, one that reads and one
 //! that writes, and each job likewise. A drive or a computer that does not
 //! answer holds up only those who asked for it.
+//!
+//! The thread at the socket for apps asks which app connected before it
+//! passes a connection on, so the service hears of none that it cannot tell
+//! apart ([`crate::who`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read};
@@ -23,7 +27,7 @@ use std::time::{Duration, SystemTime};
 
 use file_job::files::{Files, reach};
 use file_job::system::System;
-use file_work::allow::{self, Refused, Running, Told};
+use file_work::allow::{self, Refused, Running, Socket, Told};
 use file_work::ask::{Answer, Answered, Hello, VERSION};
 use file_work::lines::LINE_MAX;
 use file_work::plan::{Moment, Person, Seen, Word};
@@ -40,9 +44,13 @@ use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
 use crate::service::{Does, Heard, Now, Service};
 use crate::trash::Trash;
+use crate::who::{App, Who};
 
-/// How many connections there are at the most.
+/// How many connections the programs outside a sandbox have at the most, and
+/// how many all apps have. Neither can take what the other needs.
 const CONNS_MAX: usize = 64;
+/// How many connections one app has at the most.
+const APP_CONNS_MAX: usize = 16;
 /// How many events wait at the most before those who send them do.
 const EVENTS_MAX: usize = 64;
 /// How long the last answers wait for a program that is let go.
@@ -73,14 +81,26 @@ pub struct Given {
     /// Who is at the other end of a connection: the number of the process
     /// and of its account.
     pub peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
+    /// How apps are told apart.
+    pub apps: Apps,
+}
+
+/// How the apps that connect are told apart.
+pub struct Apps {
+    /// Has the kernel keep, from now on, which processes are above the one
+    /// that connects to this socket.
+    pub keep: fn(&UnixListener) -> io::Result<()>,
+    /// Which app is at the other end of a connection, if that can be told.
+    pub name: Box<dyn Fn(&UnixStream) -> io::Result<Option<App>> + Send + Sync>,
 }
 
 /// What comes to the one thread.
 enum Event {
     Heard(Heard),
-    /// The socket to serve from now on.
-    Serves(UnixListener),
-    Connected(UnixStream),
+    /// The sockets to serve from now on.
+    Serves(Vec<(Socket, UnixListener)>),
+    /// A program connected; an app with which one it is.
+    Connected(UnixStream, Option<Who>),
     /// An administrator was asked, by the prompt of this number.
     Allowed {
         job: u64,
@@ -91,6 +111,7 @@ enum Event {
 
 /// A program's connection.
 struct Program {
+    who: Who,
     stream: UnixStream,
     outbox: Arc<Outbox>,
     /// When it is over though not all was read.
@@ -112,6 +133,7 @@ pub struct Outside {
     trash: Arc<Trash>,
     authd: Authd,
     peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
+    apps: Arc<Apps>,
     events: Receiver<Event>,
     /// For the threads.
     to: SyncSender<Event>,
@@ -120,9 +142,9 @@ pub struct Outside {
     programs: BTreeMap<Conn, Program>,
     /// The number given last, to a connection or a prompt.
     last: u64,
-    /// The socket that is served, by the end of a pair that ends the thread
-    /// at it.
-    serves: Option<UnixStream>,
+    /// The sockets that are served, each by the end of a pair that ends the
+    /// thread at it.
+    serves: Vec<UnixStream>,
     processes: Arc<Processes>,
     /// Where the words of the jobs go that run.
     words: BTreeMap<u64, Sender<Word>>,
@@ -155,7 +177,7 @@ impl Outside {
     ///
     /// Why it cannot go on.
     pub fn new(given: Given) -> io::Result<Outside> {
-        let Given { person, state, trash, authd, start, peer } = given;
+        let Given { person, state, trash, authd, start, peer, apps } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
         let (records, cut_off) = match opened(&state.join("jobs")) {
             Ok((records, cut_off)) => (Some(records), cut_off),
@@ -182,12 +204,13 @@ impl Outside {
             trash: Arc::new(trash),
             authd,
             peer,
+            apps: Arc::new(apps),
             events,
             to,
             heard: VecDeque::new(),
             programs: BTreeMap::new(),
             last: 0,
-            serves: None,
+            serves: Vec::new(),
             processes: Arc::new(Processes::new(start)),
             words: BTreeMap::new(),
             prompts: BTreeMap::new(),
@@ -202,11 +225,11 @@ impl Outside {
     ///
     /// # Errors
     ///
-    /// Why authd has no socket for it.
+    /// Why authd has no sockets for it.
     pub fn serve(mut self) -> io::Result<()> {
         let mut authd = self.authd.connect()?;
-        let listener = authd.serve()?;
-        self.listen(listener)?;
+        let listeners = authd.serve()?;
+        self.listen(listeners)?;
         let (at, to) = (self.authd.clone(), self.to.clone());
         thread("authd", move || attend_authd(&at, authd, &to))?;
         let processes = self.processes.clone();
@@ -262,13 +285,13 @@ impl Outside {
                 }
                 self.heard.push_back(heard);
             }
-            Event::Serves(listener) => {
-                if let Err(why) = self.listen(listener) {
-                    report(&format!("the socket cannot be served: {why}"));
+            Event::Serves(listeners) => {
+                if let Err(why) = self.listen(listeners) {
+                    report(&format!("the sockets cannot be served: {why}"));
                 }
             }
-            Event::Connected(stream) => {
-                if let Err(why) = self.connected(stream) {
+            Event::Connected(stream, app) => {
+                if let Err(why) = self.connected(stream, app) {
                     report(&format!("a program cannot connect: {why}"));
                 }
             }
@@ -309,18 +332,33 @@ impl Outside {
 
     // Programs.
 
-    fn listen(&mut self, listener: UnixListener) -> io::Result<()> {
-        let (here, there) = UnixStream::pair()?;
-        let to = self.to.clone();
-        thread("socket", move || accept(&listener, &there, &to))?;
-        // The thread at the one before ends as its other end closes.
-        self.serves = Some(here);
+    fn listen(&mut self, listeners: Vec<(Socket, UnixListener)>) -> io::Result<()> {
+        let mut serves = Vec::new();
+        for (socket, listener) in listeners {
+            let (here, there) = UnixStream::pair()?;
+            let (to, apps) = (self.to.clone(), self.apps.clone());
+            thread("socket", move || match socket {
+                Socket::Files => accept(&listener, &there, &to, |_| None),
+                Socket::Apps => {
+                    if let Err(why) = (apps.keep)(&listener) {
+                        report(&format!("no app can be told from another: {why}"));
+                    }
+                    accept(&listener, &there, &to, |stream| Some(named(&apps, stream)));
+                }
+            })?;
+            serves.push(here);
+        }
+        // The threads at the ones before end as their other ends close.
+        self.serves = serves;
         Ok(())
     }
 
-    fn connected(&mut self, stream: UnixStream) -> io::Result<()> {
+    /// Takes in a program that connected: `app` says which app it is, if it
+    /// came by the socket for apps.
+    fn connected(&mut self, stream: UnixStream, app: Option<Who>) -> io::Result<()> {
         let (program, account) = (self.peer)(&stream)?;
-        if account != self.person.uid || self.programs.len() >= CONNS_MAX {
+        let who = app.unwrap_or(Who::Person(program));
+        if account != self.person.uid || !self.has_room(&who) {
             return Ok(());
         }
         self.last += 1;
@@ -329,8 +367,9 @@ impl Outside {
         let (from, to) = (stream.try_clone()?, stream.try_clone()?);
         // It is in the list first, so that whatever its threads say finds
         // it there.
-        self.programs.insert(conn, Program { stream, outbox: outbox.clone(), ends: None });
-        self.heard.push_back(Heard::Connected { conn, program });
+        let program = Program { who: who.clone(), stream, outbox: outbox.clone(), ends: None };
+        self.programs.insert(conn, program);
+        self.heard.push_back(Heard::Connected { conn, who });
         let sends = self.to.clone();
         let threads = thread("answers", move || {
             outbox.write_to(&to);
@@ -342,6 +381,17 @@ impl Outside {
             self.programs.remove(&conn).inspect(Program::end);
             self.heard.push_back(Heard::Left { conn });
         })
+    }
+
+    /// Whether one more connection of `who` is taken.
+    fn has_room(&self, who: &Who) -> bool {
+        let count = |is: &dyn Fn(&Who) -> bool| {
+            self.programs.values().filter(|program| is(&program.who)).count()
+        };
+        let is_person = |who: &Who| matches!(who, Who::Person(_));
+        let app = |who: &Who| who.app().map(|app| app.key.clone());
+        count(&|other| is_person(other) == is_person(who)) < CONNS_MAX
+            && (is_person(who) || count(&|other| app(other) == app(who)) < APP_CONNS_MAX)
     }
 
     // What the service wants done.
@@ -462,8 +512,26 @@ fn send(to: &SyncSender<Event>, heard: Heard) {
     let _ = to.send(Event::Heard(heard));
 }
 
-/// Takes the connections to `listener`, until `until` closes.
-fn accept(listener: &UnixListener, until: &UnixStream, to: &SyncSender<Event>) {
+/// Which app connected by `stream`.
+fn named(apps: &Apps, stream: &UnixStream) -> Who {
+    match (apps.name)(stream) {
+        Ok(Some(app)) => Who::App(Arc::new(app)),
+        Ok(None) => Who::Unknown,
+        Err(why) => {
+            report(&format!("an app cannot be told from others: {why}"));
+            Who::Unknown
+        }
+    }
+}
+
+/// Takes the connections to `listener`, until `until` closes, and passes
+/// each on with what `name` says of it.
+fn accept(
+    listener: &UnixListener,
+    until: &UnixStream,
+    to: &SyncSender<Event>,
+    name: impl Fn(&UnixStream) -> Option<Who>,
+) {
     loop {
         let mut fds =
             [PollFd::new(listener.as_fd(), libc::POLLIN), PollFd::new(until.as_fd(), libc::POLLIN)];
@@ -475,7 +543,8 @@ fn accept(listener: &UnixListener, until: &UnixStream, to: &SyncSender<Event>) {
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                if to.send(Event::Connected(stream)).is_err() {
+                let app = name(&stream);
+                if to.send(Event::Connected(stream, app)).is_err() {
                     return;
                 }
             }
@@ -529,7 +598,7 @@ fn hear(conn: Conn, from: UnixStream, to: &SyncSender<Event>) {
     send(to, Heard::Left { conn });
 }
 
-/// Waits for what authd tells, and asks it for the socket again when it was
+/// Waits for what authd tells, and asks it for the sockets again when it was
 /// started again.
 fn attend_authd(at: &Authd, mut line: Line, to: &SyncSender<Event>) {
     loop {
@@ -544,11 +613,11 @@ fn served_again(at: &Authd, to: &SyncSender<Event>) -> Line {
     loop {
         std::thread::sleep(ASKS_EVERY);
         let served = at.connect().and_then(|mut line| {
-            let listener = line.serve()?;
-            Ok((line, listener))
+            let listeners = line.serve()?;
+            Ok((line, listeners))
         });
-        if let Ok((line, listener)) = served {
-            let _ = to.send(Event::Serves(listener));
+        if let Ok((line, listeners)) = served {
+            let _ = to.send(Event::Serves(listeners));
             return line;
         }
     }

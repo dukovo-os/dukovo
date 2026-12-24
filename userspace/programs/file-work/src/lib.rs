@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod allow;
+pub mod apps;
 pub mod ask;
 pub mod drives;
 pub mod lines;
