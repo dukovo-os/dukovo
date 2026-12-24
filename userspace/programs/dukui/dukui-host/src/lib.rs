@@ -36,6 +36,8 @@ pub mod shown;
 mod stage;
 mod still;
 mod wallpaper;
+#[cfg(feature = "window")]
+pub mod window;
 pub mod wire;
 
 pub use desk::{Cursor, Desk, Dress, Field, Input, News, Placed, Room, Side};

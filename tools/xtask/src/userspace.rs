@@ -731,14 +731,15 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// comma-separated list, as Cargo's `--features` takes), so that code no
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
-/// apps' tests, its previews only in what `dukovo` builds of an app (ADR
-/// 1246), its widget API only in system apps (ADR 1091), commands by their
-/// IDs only in what sends them (ADR 1023) and the desktop's panels only in
-/// desktopd (ADR 1202), and dukui-text's test fonts only in DukUI's.
-/// DukUI's run together: the custom widget's test needs two, and every
-/// other test runs with them all.
+/// apps' tests, its previews and dukui-host's window of the developer's own
+/// system only in what `dukovo` builds of an app (ADR 1246), its widget API
+/// only in system apps (ADR 1091), commands by their IDs only in what sends
+/// them (ADR 1023) and the desktop's panels only in desktopd (ADR 1202),
+/// and dukui-text's test fonts only in DukUI's. DukUI's run together: the
+/// custom widget's test needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
     ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,preview"),
+    ("dukui-host", "window"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
 ];
