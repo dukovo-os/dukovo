@@ -193,16 +193,7 @@ fn find(env: &Env, computer: &dyn Computer) -> Result<Found> {
         }
     });
     let folder = env.home.sdk(&number);
-    let sdk = if folder.join("rust").is_dir() {
-        match Kit::open(&folder.join("rust")) {
-            Ok(kit) => {
-                Sdk::Here { folder: shown_path(&folder, home.as_deref()), rust: kit.about.rust }
-            }
-            Err(why) => Sdk::Broken(why.message),
-        }
-    } else {
-        Sdk::Missing
-    };
+    let sdk = sdk_in(&folder, home.as_deref());
     let (sdk_bytes, images) = measure(&env.home.sdks(), "machine");
     let (machines, _) = measure(&env.home.machines(), "");
     Ok(Found {
@@ -215,6 +206,20 @@ fn find(env: &Env, computer: &dyn Computer) -> Result<Found> {
         key: developer_key(env)?,
         app,
     })
+}
+
+/// The SDK in `folder`. One whose package is not whole, as after a removal
+/// that was cut short, counts as broken: the other commands fetch it again.
+fn sdk_in(folder: &Path, home: Option<&Path>) -> Sdk {
+    let rust = folder.join("rust");
+    if !rust.is_dir() {
+        return Sdk::Missing;
+    }
+    match Kit::open(&rust) {
+        Ok(kit) if kit.archive().is_none() => Sdk::Broken("only a part of it is here".into()),
+        Ok(kit) => Sdk::Here { folder: shown_path(folder, home), rust: kit.about.rust },
+        Err(why) => Sdk::Broken(why.message),
+    }
 }
 
 /// Every row, under its heading.
