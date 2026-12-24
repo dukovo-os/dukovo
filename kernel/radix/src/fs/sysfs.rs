@@ -37,8 +37,7 @@
 //!   disk, in its `queue`, the sizes and flags of radix-block(2)'s
 //!   requests as Linux names them (`rotational`, `logical_block_size`,
 //!   `discard_max_bytes` and the rest), and in its `device` the `model`,
-//!   `serial` and `firmware_rev` it gives, for SATA, NVMe and USB disks,
-//!   and a virtio disk's `serial` with the other two empty;
+//!   `serial` and `firmware_rev` it gives, for SATA, NVMe and USB disks;
 //!   and its `transport`, how it is attached, as lsblk's TRAN names it
 //!   (`sata`, `nvme`, `usb`, `raid`; Radix's own); and its `stat`, what it has done, in the 17 numbers of Linux's
 //!   `/sys/block/<disk>/stat` (block/stat.rst), which iostat(1) reads;
