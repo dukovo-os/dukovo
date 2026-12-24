@@ -60,10 +60,17 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     set_up(vm, case, 0, &["screen-off = 0", "sign-in-screen-off = 0"])
 }
 
+/// Waits until the screens show the people and sessiond hears the keyboard,
+/// which inputd may hand out only a moment later: a key before that is lost.
+pub(super) fn people_in_front(vm: &mut Vm) -> Result<(), String> {
+    vm.expect("sessiond: the screens show the people")?;
+    vm.expect_anywhere("sessiond: inputd is back: ")
+}
+
 /// Alice signs in at her tile, the first, once the people show after the
 /// start: her session's number.
 pub(super) fn alice_in_front(vm: &mut Vm) -> Result<u64, String> {
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     alice_signs_in(vm)
 }
 

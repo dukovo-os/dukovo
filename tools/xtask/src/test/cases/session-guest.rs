@@ -25,6 +25,7 @@
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
+use super::session_prompts::people_in_front;
 use super::session_sign_in::{DISKS, opened, prepare};
 use super::session_switching::alice_at_console;
 
@@ -87,7 +88,7 @@ fn guest(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect(&format!("sessiond: session {bob} is locked"))?;
     vm.expect(&format!("sessiond: the screens show the lock of session {bob}"))?;
     vm.press(&["tab", "tab", "ret"])?;
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     // The tiles are drawn, bob's picture with them, once the screens show
     // the people; a picture that did not decode would be said then.
     std::thread::sleep(Duration::from_secs(3));
