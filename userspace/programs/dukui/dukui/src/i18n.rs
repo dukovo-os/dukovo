@@ -57,7 +57,7 @@ struct Written {
 /// DukUI's own messages, in English.
 const DUKUI_ENGLISH: &str = include_str!("../i18n/en-US/dukui.ftl");
 
-/// The Fluent files of the languages an app's bundle ships.
+/// Holds the Fluent files of the languages an app's bundle ships.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     /// The app's files by language, each file's text.
@@ -153,8 +153,8 @@ pub fn direction_of(tag: &str) -> Direction {
     if right_to_left { Direction::RightToLeft } else { Direction::LeftToRight }
 }
 
-/// The person's languages and the messages of each: formats a [`Text`]
-/// where it is read.
+/// Formats a [`Text`] in the person's languages, from the messages of
+/// each.
 pub struct Translations {
     /// The person's languages, in order.
     requested: Vec<LanguageIdentifier>,

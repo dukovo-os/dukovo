@@ -1,0 +1,8 @@
+format = 1
+prefix = "courier"
+
+[commands.retry]
+description = "Sends the message again."
+
+[commands.ok]
+description = "Puts the message away."

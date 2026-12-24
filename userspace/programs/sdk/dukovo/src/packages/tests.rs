@@ -141,6 +141,7 @@ impl Scene {
             home: Home::in_folder(&self.dir.join("home")),
             here,
             package: None,
+            confined: None,
         }
     }
 

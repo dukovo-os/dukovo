@@ -389,6 +389,21 @@ app's name, version and SDK.
 	is named in the last week before its feed ends. With *--json* each row is
 	an object.
 
+*docs* [_words_]... [*--open*]
+	Shows the developer pages, those of developer.dukovo.org, which come
+	with the SDK, so it needs no network. _words_ is what a page is
+	called, such as *button*, or any words in it: one page is shown,
+	several are listed, each with where it is, and a page is shown by that
+	too, as in *dukovo docs reference/button*. Without words it says what
+	there is. In an app's folder the pages are those of the app's SDK, and
+	elsewhere those of the newest SDK here. *--open* opens the page in the
+	browser, with its pictures, from the disk, and says its address.
+
+*mcp*
+	Gives AI clients the developer pages, and in an app's folder its
+	check, its tests and pictures of its previews. The client starts it,
+	as *AI CLIENTS* below says.
+
 *completions* _shell_
 	Prints the script with which _shell_ completes the commands and
 	options: *bash*, *zsh*, *fish*, *powershell* or *nukesh*.
@@ -396,6 +411,49 @@ app's name, version and SDK.
 *build* [*--release*]
 	Builds the app for Dukovo and prints where its program is. *run* and
 	*pack* do this by themselves. *--release* builds what *pack* packs.
+
+# AI CLIENTS
+
+*dukovo mcp* speaks the Model Context Protocol on standard input and
+output, and ends when its input does. It opens no socket and uses no
+network. A client is told once how to start it, in its settings or in a
+file of the project's. Most clients read this JSON:
+
+```
+{
+  "mcpServers": {
+    "dukovo": {
+      "command": "dukovo",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Two tools are always there: *search_docs* finds developer pages by a name
+or by words, and *read_doc* gives one as Markdown. It reads no other file
+for a client.
+
+Four more are there when the client starts it in an app's folder, which is
+the only one they work on: *check* and *test* say what the commands of these
+names say, *list_previews* names the app's previews, and
+*picture_of_preview* gives the picture of one in the theme, text size and
+language that are asked for. Many clients start it in the folder they have
+open, and others have a setting for the folder.
+
+*Those four build the app, which runs its build scripts, its macros and its
+tests with your own access, on this computer and without a sandbox*, as
+*cargo test* does. Connect a client in the folder of an app only if you
+would build that app yourself, and remember that a client which can write
+the app's code can have that code run this way.
+
+Of its own, *dukovo mcp* writes only in the project's _target/_ folder,
+besides what Cargo notes in its own folder at each build. It fetches nothing: what an app needs and is not here yet is an error that
+says which command brings it. It starts no test machine, so *test* leaves
+out the tests that need one, and it corrects, signs, packs and publishes
+nothing. One call builds at a time, and the others wait. A call that the
+client cancels ends with what it started. An answer has 64 KiB of text at
+most: of a longer one the middle is left out, and the answer says so.
 
 # OPTIONS
 
@@ -475,8 +533,9 @@ _target/dukovo/_
 	app was refused and which permissions its last runs used, the reports
 	of runs that ended badly, the pictures that differed in the last tests,
 	the recordings of tests that failed as they explored, the last trace
-	(_latest.dktrace_), and in _packed/_
-	the manifest of the version last packed and what it weighs.
+	(_latest.dktrace_), and in _packed/_ the manifest of the version last
+	packed and what it weighs. _mcp/_ is there while an AI client's call
+	builds the app.
 
 _~/.local/share/dukovo_
 	SDKs, toolchains and test machines on Linux and Dukovo;
@@ -527,6 +586,13 @@ A first app:
 dukovo new notes
 cd notes
 dukovo run
+```
+
+How a button is made, and every page about saving files:
+
+```
+dukovo docs button
+dukovo docs save files
 ```
 
 A permission and a second language:

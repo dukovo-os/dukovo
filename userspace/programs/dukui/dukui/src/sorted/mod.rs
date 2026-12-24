@@ -47,8 +47,8 @@ use crate::Keys;
 /// Gives the section a sort key falls in.
 type SectionFn<S, X> = Arc<dyn Fn(&S) -> X + Send + Sync>;
 
-/// The keys of a window's items in the order of a sort key `S` that the
-/// app makes from each item, which stays up to date as items change.
+/// Keeps the keys of a window's items in order as items change, by a sort key `S` that the app
+/// makes from each item.
 ///
 /// `K` is the items' key and `S` any `Ord` value that no two items share.
 /// `X` is the key of a section, `()` for a list without sections.

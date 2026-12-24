@@ -1,0 +1,24 @@
+format = 1
+prefix = "packing"
+
+[commands.add]
+description = "Adds a thing to pack."
+
+[commands.ask-empty]
+description = "Asks whether to empty the list."
+
+[commands.empty]
+flags = ["destructive"]
+description = "Empties the list."
+
+[commands.keep]
+description = "Keeps the list as it is."
+
+[commands.name]
+flags = ["view"]
+description = "Types the name of the list."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.rename]
+description = "Names the list."

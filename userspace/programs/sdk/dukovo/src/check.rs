@@ -45,7 +45,7 @@ mod takes;
 mod unrecorded;
 mod weight;
 
-pub use previews::{CLOCK, Looked};
+pub use previews::{CLOCK, Looked, NARROW};
 pub use weight::{Openings, Weight, computer, grown, in_words, slower};
 
 /// The most source files that are read for places, and the biggest of them:
@@ -923,7 +923,12 @@ fn place_of(text: &str, edit: &Edit) -> Option<std::ops::Range<usize>> {
 const FIXES_MAX: usize = 32;
 
 /// `dukovo check`.
-fn check(env: &Env, given: &Given) -> Result<()> {
+///
+/// # Errors
+///
+/// If something is wrong with the app that keeps it from being packed, or it
+/// cannot be looked at.
+pub fn check(env: &Env, given: &Given) -> Result<()> {
     let folder = work::app_folder(env)?;
     let mut read = of_project(&folder)?;
     if given.has("fix") {
@@ -945,9 +950,12 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         let built = pack::build(env, project, Profile::Run)?;
         findings.extend(built.look(env, &read)?.0);
         let last = Weight::last(built.builds(), &project.bundle.id);
-        // A time is worth something only beside another of this computer.
+        // A time is worth something only beside another of this computer,
+        // whose number is kept in the home folder.
         let timed = match &last {
-            Some(last) if !last.openings.is_empty() => last.computer == computer(env)?,
+            Some(last) if !last.openings.is_empty() && env.confined.is_none() => {
+                last.computer == computer(env)?
+            }
             _ => false,
         };
         let looked = built.closer(env, &read, timed)?;

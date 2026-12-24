@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# "What an app can use of the system" on developer.dukovo.org (ADR 1254).
+# Every permission that an app's manifest can name has a row here. A row
+# with `since` has its page, and a sample or an example that uses what
+# `code` names. One without is not there yet: `note` says what an app does
+# until then, without a date.
+
+before = "Each line has a page and an example. What is not there yet says what an app does until then."
+after = "Not yet carries no date. When it comes, the code stays as it is."
+
+[[service]]
+what = "Windows"
+permission = ["display"]
+code = ["App::window"]
+since = "1.0"
+page = "reference:App"
+used-by = "userspace/programs/sdk/samples/counter/src/main.rs"

@@ -25,7 +25,7 @@ use crate::host::LONG_PRESS;
 use crate::keymap;
 use crate::layout::Vector;
 
-/// Keys held down while the pointer acts: `Modifiers::CTRL | Modifiers::SHIFT`.
+/// Names the keys held down while the pointer acts: `Modifiers::CTRL | Modifiers::SHIFT`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers(u8);
 
@@ -416,10 +416,10 @@ impl TestApp {
         self.tap_at(at);
     }
 
-    /// Has a finger tap the window at `at`, in points, as section 16.3's
-    /// touch targets take it: beside a small control, the tap is the
-    /// nearest control's. A tap where a popup that takes the pointer is
-    /// lands on the popup, from its corner, as windowd sends it there.
+    /// Has a finger tap the window at `at`, in points. A tap beside a small
+    /// control is the nearest control's. A tap where a popup that takes the
+    /// pointer is lands on the popup, from its corner, as windowd sends it
+    /// there.
     pub fn tap_at(&mut self, at: (f64, f64)) {
         self.start();
         for down in [true, false] {

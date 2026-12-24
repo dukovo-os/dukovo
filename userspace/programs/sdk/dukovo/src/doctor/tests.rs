@@ -174,6 +174,7 @@ fn found_with(name: &str, text: &str, chosen: &str) -> Found {
         home: Home::in_folder(&folder.0),
         here: folder.0.join("app"),
         package: None,
+        confined: None,
     };
     find(&env, &ubuntu()).unwrap()
 }
@@ -383,6 +384,7 @@ fn the_key_s_row_shows_the_start_of_its_public_half_and_when_it_was_copied() {
         home: Home::in_folder(&folder.0),
         here: folder.0.clone(),
         package: None,
+        confined: None,
     };
     assert_eq!(developer_key(&env).unwrap(), None);
     let key = key::get(&env).unwrap();

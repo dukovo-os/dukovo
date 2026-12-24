@@ -6,8 +6,10 @@
 
 grocery-add = Add
     .card = Add { $name } to the list
+# ANCHOR: order
 grocery-order = Order
     .card = Order { $item } from the shop
+# ANCHOR_END: order
 grocery-clear = Empty the List
     .card = Empty the list
 grocery-list = List

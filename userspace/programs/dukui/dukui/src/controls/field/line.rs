@@ -284,8 +284,7 @@ pub struct Field<C, G, V> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A one-line field showing `value`, whose change sends the command `make`
-/// gives for the text.
+/// Shows a one-line field holding `value`. A change sends the command `make` gives for the text.
 ///
 /// # Panics
 ///
@@ -299,8 +298,8 @@ where
     field(value.to_owned(), Look::Line, Content::Text, make)
 }
 
-/// A search field showing `value`: a field with a magnifier and a button
-/// that clears it. Its accessible name is its command's label.
+/// Shows a search field holding `value`: a field with a magnifier and a button that clears it. Its
+/// accessible name is its command's label.
 ///
 /// # Panics
 ///
@@ -313,10 +312,9 @@ where
     field(value.to_owned(), Look::Search, Content::Search, make)
 }
 
-/// A field showing the dots of `value`, a secret that it never copies,
-/// never offers as the primary selection and never reads aloud letter by
-/// letter. It holds the current password unless `.content(Content::NewPassword)`
-/// says it holds a password being chosen.
+/// Shows a field for a secret, drawn as dots. The field never copies it, never offers as the
+/// primary selection and never reads aloud letter by letter. It holds the current password unless
+/// `.content(Content::NewPassword)` says it holds a password being chosen.
 ///
 /// # Panics
 ///
@@ -329,8 +327,8 @@ where
     field(value.clone(), Look::Line, Content::Password, make)
 }
 
-/// A field of several lines showing `value`, plain text of up to about
-/// 64 KB: the whole text crosses on each change.
+/// Shows a field of several lines holding `value`, plain text of up to about 64 KB: the whole text
+/// crosses on each change.
 ///
 /// # Panics
 ///
@@ -343,9 +341,9 @@ where
     field(value.to_owned(), Look::Area, Content::Text, make)
 }
 
-/// A one-line field showing `value` that lists the suggestions `method`
-/// makes for the text as the person types it: the person may type anything,
-/// or pick one (an address bar, a "To" field). Alt+Down opens the list.
+/// Shows a one-line field holding `value` that lists the suggestions `method` makes for the text as
+/// the person types it: the person may type anything, or pick one (an address bar, a "To" field).
+/// Alt+Down opens the list.
 ///
 /// `method` is a method of the component whose view holds the field, as
 /// `submenu(label, Self::items)` takes one. It is called with the field's
@@ -475,8 +473,7 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
         self
     }
 
-    /// Accepts the choice of checking spelling. Nothing is checked until
-    /// the system's spelling service comes with the Text editor.
+    /// Takes the choice of checking spelling. The field checks none, whatever the value.
     #[must_use]
     pub fn spell_check(self, _checked: bool) -> Field<C, G, V> {
         self

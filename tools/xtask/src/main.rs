@@ -25,6 +25,7 @@ mod config;
 mod corpus;
 mod deploy;
 mod desktop_bench;
+mod developer;
 mod disc_drive;
 mod docs;
 mod doctor;
@@ -145,7 +146,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "disc-drive",
         "Plug an emulated USB CD drive or burner into a machine in QEMU, for the lab's tests",
     ),
-    ("docs", "Build the man pages, the handbook and the support center into out/docs"),
+    (
+        "docs",
+        "Build the man pages, the handbook, the support center and the developer site into out/docs",
+    ),
     ("lint", "Check formatting and run Clippy with warnings denied"),
     ("fmt", "Format all Rust code"),
     ("signoff", "Check new commits for a Developer Certificate of Origin sign-off"),
@@ -939,6 +943,7 @@ something of the drive:
         "docs" => {
             "Usage: ./ob docs [--check]
        ./ob docs site [--check] [--version <name>]
+       ./ob docs developer [--check] [--out <folder>]
 
 Builds the man pages from docs/man/*.scd into out/docs/man (checked with
 mandoc -T lint) and the handbook from docs/handbook into out/docs/handbook.
@@ -955,7 +960,19 @@ and the tutorials, guides, runbooks and error pages, with search.
   --check      Also fail when a link between pages or to a part of a page
                leads nowhere, or searching for a command, one of its other
                names or an error ID does not show its page
-  --version    The release the pages describe (default: this tree's version)"
+  --version    The release the pages describe (default: this tree's version)
+
+`ob docs developer` builds the developer site into out/docs/developer: the
+tutorial and the guides, the design pages, the reference from the SDK's doc
+comments, what an app can use of the system, and the samples. It builds
+the code of every page and takes the pages' pictures from it.
+
+  --check      Also run the tests of that code, and fail when a link leads
+               nowhere, a public name has no group or no example, a page
+               shows code that is not built, a permission has no row, search
+               does not find a page by its name, or the front page or the
+               search index is too big
+  --out        The folder to write the site into"
         }
         "lint" => {
             "Usage: ./ob lint
@@ -1679,6 +1696,12 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 let version = args.value("--version")?;
                 args.finish()?;
                 site::build(&ctx, version.as_deref(), check)
+            }
+            Some("developer") => {
+                let check = args.flag("--check");
+                let out = args.value("--out")?;
+                args.finish()?;
+                developer::build(&ctx, out.as_deref().map(Path::new), check)
             }
             Some(other) => bail!("unknown `./ob docs` command `{other}`; see `./ob help docs`"),
             None => {

@@ -1,0 +1,23 @@
+format = 1
+prefix = "viewer"
+
+[commands.import]
+description = "Imports a photo."
+
+[commands.captions]
+flags = ["view"]
+description = "Shows or hides the captions."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.order]
+flags = ["view"]
+description = "Sorts the photos."
+args = [{ name = "value", type = "photo-order" }]
+value = "value"
+
+[commands.remove]
+description = "Removes the last photo."
+
+[types.photo-order]
+variants = ["date", "name"]

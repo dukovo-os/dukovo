@@ -19,7 +19,7 @@ use std::fmt;
 use super::{Encoding, LegacyEncoding, LineEnding, TextDocument};
 use crate::{Reason, Text};
 
-/// A file's text read from its bytes, with what the bytes were.
+/// Holds a file's text read from its bytes, with what the bytes were.
 #[derive(Clone, Debug)]
 pub struct Decoded {
     document: TextDocument,
@@ -62,7 +62,7 @@ impl Decoded {
     }
 }
 
-/// Why a document cannot be written in a legacy encoding: the first
+/// Says why a document cannot be written in a legacy encoding: the first
 /// character that encoding has no spelling for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unencodable {

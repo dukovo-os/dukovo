@@ -70,6 +70,7 @@ fn files_without_an_sdk_are_told_to_name_it() {
         home: Home::in_folder(&scratch.0.join("home")),
         here: scratch.0.clone(),
         package: None,
+        confined: None,
     };
     let error = stage_app(&env, Profile::Release, For::Pack).unwrap_err();
     assert_eq!(error.message, "1 to fix before the app can be packed");
@@ -103,6 +104,7 @@ fn a_record_of_the_last_version_that_does_not_read_is_said_to_be_none() {
         home: Home::in_folder(&scratch.0.join("home")),
         here: scratch.0.clone(),
         package: None,
+        confined: None,
     };
     let manifest = manifest::bundle::template(ID, "Counter", "Example", "MIT");
     let last = || check::last_packed(&env, &scratch.0, "org.example.counter");

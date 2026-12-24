@@ -74,6 +74,10 @@ const BESIDE: [&str; 7] = [
     "abi",
 ];
 
+/// The most bytes of the packed `dev` package, which a developer fetches
+/// before the first preview.
+const DEV_MOST: u64 = 60 * 1000 * 1000;
+
 /// The folders of a crate that no build of an app reads.
 const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
 
@@ -141,7 +145,27 @@ fn pack(ctx: &Ctx, part: &str) -> Result<()> {
     let archive = archive(ctx, part);
     step(&format!("Packing {}", ctx.display(&archive)));
     make::pack(&folder(ctx).join(part), &archive).map_err(Error::new)?;
-    Ok(())
+    let size = std::fs::metadata(&archive).context(|| format!("reading {}", archive.display()))?;
+    size_allowed(part, size.len()).inspect_err(|_| {
+        // No index may list it.
+        let _ = std::fs::remove_file(&archive);
+    })
+}
+
+/// Says why the package `part` cannot be given out when `packed` bytes are
+/// too many for it.
+fn size_allowed(part: &str, packed: u64) -> Result<()> {
+    if part != "dev" || packed <= DEV_MOST {
+        return Ok(());
+    }
+    let tenths = |bytes: u64| format!("{}.{}", bytes / 1_000_000, bytes / 100_000 % 10);
+    Err(Error::new(format!(
+        "the package dev is {} MB packed, and it may be {} MB: look for what grew in it, such as \
+         the pictures in {}/",
+        tenths(packed),
+        tenths(DEV_MOST),
+        dev_pages::FOLDER
+    )))
 }
 
 /// The folder of this tree's SDK.
@@ -375,6 +399,14 @@ mod tests {
         for file in ours["pre-link-objects"]["static-pic-exe"].as_array().unwrap() {
             assert!(LIBRARIES.contains(&file.as_str().unwrap()), "{file} is not in the package");
         }
+    }
+
+    #[test]
+    fn a_dev_package_that_is_too_large_is_not_given_out() {
+        assert!(size_allowed("dev", DEV_MOST).is_ok());
+        assert!(size_allowed("rust", DEV_MOST * 9).is_ok());
+        let why = size_allowed("dev", 61_250_000).unwrap_err().to_string();
+        assert!(why.contains("dev is 61.2 MB packed, and it may be 60.0 MB"), "{why}");
     }
 
     #[test]
