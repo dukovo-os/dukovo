@@ -199,7 +199,7 @@ mod tests {
     use file_kit::places::Where;
     use file_kit::work::{Jobs, JobsNews};
     use file_work::ask::{Doing, End, Row, State};
-    use file_work::plan::Act;
+    use file_work::plan::{Act, Moment};
     use file_work::said::{Checked, Ended, How, Left, Why};
 
     use super::{Asked, Working};

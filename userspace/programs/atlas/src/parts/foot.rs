@@ -46,8 +46,8 @@ fn strong() -> TextStyle {
 }
 
 /// An icon, a name with a line under it, and facts in pairs.
-fn put(icon: &str, name: Text, below: Text, facts: Vec<(Text, Text)>) -> Element<AtlasCommand> {
-    beside(sized(icon::decorative(icon), ICON), name, below, &facts)
+fn put(icon: &str, name: Text, below: Text, facts: &[(Text, Text)]) -> Element<AtlasCommand> {
+    beside(sized(icon::decorative(icon), ICON), name, below, facts)
 }
 
 /// The same beside the picture `icon`.
@@ -92,7 +92,7 @@ fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand>
     } else {
         t!("atlas-at-least", size = names::size(of.bytes, common.units()))
     };
-    put("edit-copy", t!("atlas-chosen", count = count), size, Vec::new())
+    put("edit-copy", t!("atlas-chosen", count = count), size, &[])
 }
 
 fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
@@ -100,11 +100,11 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (name, icon) = name_of(pane, common.places());
     if let Some(drive) = common.drive_chosen(pane) {
         let below = drive.note().unwrap_or_else(|| drive.kind());
-        return put(drive.icon(), drive.words(), below, places::facts(drive, &common));
+        return put(drive.icon(), drive.words(), below, &places::facts(drive, &common));
     }
     let Some(rows) = pane.rows() else {
         let count = common.drives().all().len();
-        return put(icon, name, t!("atlas-drives-line", count = count), Vec::new());
+        return put(icon, name, t!("atlas-drives-line", count = count), &[]);
     };
     let count = rows.count();
     let below = t!("atlas-line", count = count.folders + count.files);
@@ -119,5 +119,5 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .path()
         .and_then(|path| common.places().place(path))
         .and_then(file_kit::places::Place::line);
-    put(icon, name, plain.unwrap_or(below), free.into_iter().collect())
+    put(icon, name, plain.unwrap_or(below), free.as_slice())
 }

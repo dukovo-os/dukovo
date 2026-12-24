@@ -178,7 +178,7 @@ mod tests {
     use file_kit::work::{Jobs, JobsNews};
     use file_work::ask::{Doing, Row, State};
     use file_work::drives::{Ask, Refused};
-    use file_work::plan::Act;
+    use file_work::plan::{Act, Moment};
 
     use super::{Asked, Asker, Asking, At};
 
