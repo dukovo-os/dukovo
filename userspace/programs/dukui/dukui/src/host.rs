@@ -789,6 +789,7 @@ impl WindowHost {
             Event::Act { request, .. } => {
                 app.runtime.person_input();
                 self.guard.arrives(Some(By::Reader));
+                self.find_before_press(app, None);
                 self.lay_out(app);
                 app.runtime.arrives_by(Via::Reader);
                 if !self.list_act(app, &request) {

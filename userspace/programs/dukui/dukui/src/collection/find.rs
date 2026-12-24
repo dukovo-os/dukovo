@@ -9,8 +9,10 @@
 //!
 //! A search over more than [`SLICED`] items runs in slices of at most
 //! [`SLICE`] a frame, so typing stays within its budget over a million
-//! names and the focus moves in the frame the match is found. Letters
-//! typed within [`TYPED_TOGETHER`] of the last make one word, which shows
+//! names and the focus moves in the frame the match is found. What the
+//! person does before that waits for the rest of the search, in one longer
+//! frame: it is meant for the item whose name was typed. Letters typed
+//! within [`TYPED_TOGETHER`] of the last make one word, which shows
 //! at the list's foot meanwhile; a pause starts another.
 
 use std::time::Duration;
@@ -112,6 +114,12 @@ impl Find {
     pub(crate) fn typing(&self, time: u64) -> bool {
         let pause = u64::try_from(TYPED_TOGETHER.as_nanos()).unwrap_or(u64::MAX);
         !self.word.is_empty() && time.saturating_sub(self.typed_at) <= pause
+    }
+
+    /// Ends the search with no answer, for a person who points at the item
+    /// they mean instead.
+    pub(crate) fn stop(&mut self) {
+        self.search = None;
     }
 
     /// Whether a search waits for its next slice.

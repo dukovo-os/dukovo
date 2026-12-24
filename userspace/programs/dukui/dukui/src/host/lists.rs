@@ -19,9 +19,9 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use dukui_platform::Platform;
+use dukui_platform::{KeyEvent as PlatformKey, Platform};
 use dukui_render::layer::{LayerId, Property};
 
 use crate::collection::{
@@ -33,6 +33,7 @@ use crate::element::{Act, Kind, Node};
 use crate::holders::component_in;
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
+use crate::layout::Point;
 use crate::log;
 use crate::modifiers::Modifiers;
 use crate::origin::Origin;
@@ -40,13 +41,22 @@ use crate::render::Arrived;
 use crate::text::Text;
 use crate::widget::DraftEnd;
 
-use super::keys::{named_path, owner_at};
+use super::keys::{is_modifier, named_path, owner_at};
 use super::{Common, WindowHost};
 
 /// How many times one layout fills its lists again with the rows they
 /// want, so rows whose heights move what shows are described in the same
 /// frame; the fills after those wait for the next frame.
 pub(super) const REFILLS: usize = 3;
+
+/// How many names a search reads before it lets the frame go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reads {
+    /// Those of one slice of time.
+    Slice,
+    /// All there are.
+    All,
+}
 
 impl WindowHost {
     /// `view` with each list in it filled with the rows its widget wants.
@@ -577,20 +587,76 @@ impl WindowHost {
         }
     }
 
-    /// Goes on with typing to find in each list that searches. A list with
-    /// `.row_name` reads each item's name with the component whose view
-    /// holds the list, for one slice of time each frame, passing over the
-    /// items of folded sections; a search that goes on has the list laid
-    /// out again, so the next frame comes for its next slice. A list
-    /// without searches the rows it described, by the names the screen
-    /// reader reads.
+    /// Goes on with typing to find in each list that searches, for a slice
+    /// of time; a search that goes on has the list laid out again, so the
+    /// next frame comes for its next slice.
     pub(super) fn find_in_lists<P: Platform>(&mut self, app: &mut Common<P>) {
-        let mut searching = Vec::new();
+        let searching = self.lists_that(|list| list.find.searching());
+        self.search_in(app, searching, Reads::Slice);
+    }
+
+    /// Ends the searches of typing to find before the press of `key`, which
+    /// is for the item whose name was typed: F2 and Delete would be done to
+    /// the one the keyboard is still on. A key that goes on with the word
+    /// has its search begin again and waits for none.
+    pub(super) fn find_before_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
+        if !key.pressed || is_modifier(&key.key) {
+            return;
+        }
+        let held = key.modifiers;
+        let types = !(held.control || held.alt || held.logo)
+            && key.text.as_ref().is_some_and(|text| !text.is_empty());
+        let time = u64::try_from(key.time.as_nanos()).unwrap_or(u64::MAX);
+        let waits =
+            self.lists_that(|list| list.find.searching() && !(types && list.find.typing(time)));
+        self.search_in(app, waits, Reads::All);
+    }
+
+    /// Ends the searches of typing to find before a press of the pointer or
+    /// a finger, or what the screen reader asks for, which may be for the
+    /// item whose name was typed, as a press on Delete is. The press on a
+    /// list says itself which item is meant: a search there ends with no
+    /// answer, and its rows stay under the pointer. `at` is the place in the
+    /// window's content that is pressed, if one is.
+    pub(super) fn find_before_press<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        at: Option<Point>,
+    ) {
+        for path in self.lists_that(|list| list.find.searching()) {
+            let place = self.tree.window_place(&path);
+            if at.is_some_and(|at| place.is_some_and(|place| place.contains(at)))
+                && let Some(list) = self.tree.list_mut(&path)
+            {
+                list.find.stop();
+            } else {
+                self.search_in(app, vec![path], Reads::All);
+            }
+        }
+    }
+
+    /// The paths of the window's lists that are as `wanted` says.
+    fn lists_that(&mut self, wanted: impl Fn(&ListWidget) -> bool) -> Vec<Vec<usize>> {
+        let mut paths = Vec::new();
         self.tree.each_list(|path, list| {
-            if list.find.searching() {
-                searching.push(path.to_vec());
+            if wanted(list) {
+                paths.push(path.to_vec());
             }
         });
+        paths
+    }
+
+    /// Searches in the lists at `searching`, reading as many names as
+    /// `reads` says. A list with `.row_name` reads each item's name with the
+    /// component whose view holds the list, passing over the items of folded
+    /// sections. A list without searches the rows it described, by the names
+    /// the screen reader reads.
+    fn search_in<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        searching: Vec<Vec<usize>>,
+        reads: Reads,
+    ) {
         let Some(view) = self.view.clone() else { return };
         for path in searching {
             let owner = owner_at(&view, self.root, &path);
@@ -612,7 +678,11 @@ impl WindowHost {
                         }
                         source.item_name(component, &snapshot, index).map(|name| env.text(&name))
                     };
-                    find.search(source.items(&snapshot), name_of, || began.elapsed())
+                    let taken = || match reads {
+                        Reads::Slice => began.elapsed(),
+                        Reads::All => Duration::ZERO,
+                    };
+                    find.search(source.items(&snapshot), name_of, taken)
                 });
                 let Some(widget) = self.tree.list_mut(&path) else { continue };
                 widget.find = find;
