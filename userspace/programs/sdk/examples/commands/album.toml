@@ -1,0 +1,22 @@
+format = 1
+prefix = "album"
+
+[commands.add]
+description = "Asks for photos to add."
+
+[commands.folder]
+description = "Asks for the folder to read photos from."
+
+[commands.cover]
+description = "Asks for a picture for the cover."
+
+[commands.export]
+description = "Asks where to save a list of the photos."
+
+[internal.added]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -209,6 +209,7 @@ mod tests {
             home: Home::in_folder(&folder.0),
             here: folder.0.clone(),
             package: None,
+            confined: None,
         };
         let read = |line: &str| {
             let words: Vec<String> = line.split(' ').map(String::from).collect();

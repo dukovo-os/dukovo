@@ -12,9 +12,8 @@
 
 use dukui_render::geometry::{self, Point, Size, Vector};
 
-/// An element's move, scale and turn: scale by `scale` and turn by
-/// `rotation` about the element's center (or its `.anchor_point`), then
-/// move by `offset`. The default is the identity.
+/// Moves, sizes and turns an element: scale by `scale` and turn by `rotation` about the element's
+/// center (or its `.anchor_point`), then move by `offset`. The default is the identity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     /// How far it moves, in logical pixels.

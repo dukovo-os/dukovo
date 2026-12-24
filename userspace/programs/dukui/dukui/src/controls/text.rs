@@ -35,7 +35,7 @@ use crate::widget::{
 };
 use crate::window_tree::env::Env;
 
-/// How a range of a text from the person's data is marked (section 14.4).
+/// Says how a range of a text from the person's data is marked (section 14.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     /// Heavier: a mention, a name.
@@ -96,7 +96,7 @@ impl WordsKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Words(WordsKind, MadeAt);
 
-/// Words on screen: body text, until a method says another role.
+/// Shows words on screen, as body text until a method gives another role.
 #[track_caller]
 pub fn text(words: impl Into<Text>) -> Words {
     let kind = WordsKind {
@@ -211,7 +211,7 @@ impl Words {
         self
     }
 
-    /// Marks byte ranges of the text, as `text::find` gives them.
+    /// Marks byte ranges of the text, such as those of the letters a search matched.
     ///
     /// # Panics
     ///

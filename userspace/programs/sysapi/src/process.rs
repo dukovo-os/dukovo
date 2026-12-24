@@ -338,6 +338,24 @@ pub fn process_group() -> Pid {
     unsafe { libc::getpgrp() }
 }
 
+/// The calling thread's number, which no other thread of the system has: the
+/// one the kernel's trace names it by (radix-trace(2)).
+#[must_use]
+pub fn thread() -> u64 {
+    #[cfg(target_os = "radix")]
+    {
+        use radix_abi::{process, startup};
+        // It fails for no thread.
+        process::thread_id(&crate::kernel::SYS, startup::SLOT_PROCESS)
+            .map_or(0, |answer| answer.thread)
+    }
+    #[cfg(not(target_os = "radix"))]
+    {
+        // SAFETY: gettid takes nothing and cannot fail.
+        u64::from(unsafe { libc::gettid() }.unsigned_abs())
+    }
+}
+
 /// The calling thread's name as the system keeps it, which
 /// `std::thread::Builder::name` sets: its first 15 bytes, as
 /// pthread_getname_np(3) gives them.

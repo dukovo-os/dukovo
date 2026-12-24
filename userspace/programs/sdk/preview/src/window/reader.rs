@@ -6,10 +6,10 @@
 
 use dukui::layout::Edge;
 use dukui::prelude::*;
+use window_parts::ground::{ground, lined};
 
 use super::Window;
 use super::command::PreviewCommand;
-use super::ground::{ground, lined};
 use super::words::{Look, said};
 use crate::session::reading::Line;
 use crate::session::screen::Starts;

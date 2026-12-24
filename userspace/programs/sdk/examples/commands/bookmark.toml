@@ -1,0 +1,11 @@
+format = 1
+prefix = "bookmark"
+owner = "model"
+
+[commands.save]
+description = "Saves a link."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.remove-newest]
+description = "Removes the newest link."

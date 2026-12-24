@@ -189,6 +189,14 @@ pub fn settle(
     }))
 }
 
+/// Whether [`settle`] would leave `lock`, the text of the app's
+/// `Cargo.lock`, as it is: it names `package`, and every crate there is a
+/// change for at the version of one of `patches`.
+#[must_use]
+pub fn is_settled(lock: &str, package: &str, patches: &[Patch]) -> bool {
+    lock::reached(lock, package).is_ok_and(|found| drifted(&found, patches).is_empty())
+}
+
 /// What an app that takes `found` is built with. A crate of a change's name
 /// that is in no registry is one the app changes itself, unless it is
 /// `given`.
@@ -396,6 +404,23 @@ source = "registry+https://example.org/index"
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_lock_is_settled_when_no_crate_of_it_would_be_moved() {
+        let lock = |version: &str| {
+            format!(
+                "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\
+                 dependencies = [\n \"mio\",\n]\n\n[[package]]\nname = \"mio\"\n\
+                 version = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            )
+        };
+        let patches = [patch("mio", "1.2.4", None)];
+        assert!(is_settled(&lock("1.2.4"), "app", &patches));
+        assert!(!is_settled(&lock("1.3.0"), "app", &patches));
+        assert!(!is_settled(&lock("1.2.4"), "other", &patches), "it is not the app's lock yet");
+        assert!(!is_settled("not a lock [", "app", &patches));
     }
 
     #[test]

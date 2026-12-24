@@ -1,0 +1,13 @@
+format = 1
+prefix = "document"
+
+[commands.copy-list]
+description = "Copies the list of files."
+
+[internal.sort]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.layout]
+args = [{ name = "value", type = "native" }]
+value = "value"

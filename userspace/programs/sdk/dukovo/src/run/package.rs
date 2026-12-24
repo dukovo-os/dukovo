@@ -73,7 +73,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
         target: package.target,
         asked: None,
     };
-    develop(env, machine.as_ref(), &app, &options, making)
+    Ok(develop(env, machine.as_ref(), &app, &options, making)?.code)
 }
 
 /// What is said of who signed a package, to the person whose key is `own`.

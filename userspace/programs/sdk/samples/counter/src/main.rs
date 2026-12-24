@@ -28,14 +28,16 @@ impl Component for Counter {
 
     fn view(&self) -> Element<CounterCommand> {
         col![
+            spacer(),
             text(t!("counter-count", count = self.count)).heading(),
             row![
                 button(CounterCommand::Decrement),
                 button(CounterCommand::Increment),
                 button(CounterCommand::Reset),
             ],
+            spacer(),
         ]
-        .padding(Space::Margin)
+        .align(Align::Center)
     }
 
     fn run(&mut self, command: CounterCommand, _cx: &mut Cx<Self>) {
@@ -67,7 +69,7 @@ fn nothing_counted() -> Counter {
     Counter::default()
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn a_large_count() -> Counter {
     Counter { count: 1_234_567 }
 }

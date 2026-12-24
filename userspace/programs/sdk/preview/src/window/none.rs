@@ -6,9 +6,9 @@
 
 use dukui::layout::Edge;
 use dukui::prelude::*;
+use window_parts::ground::ground;
 
 use super::command::PreviewCommand;
-use super::ground::ground;
 use super::{Width, Window};
 use crate::session::screen::Starts;
 

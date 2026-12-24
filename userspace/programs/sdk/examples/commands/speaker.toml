@@ -1,0 +1,10 @@
+format = 1
+prefix = "speaker"
+
+[commands.volume]
+description = "Sets how loud the speaker is."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.mute]
+description = "Turns the sound off."

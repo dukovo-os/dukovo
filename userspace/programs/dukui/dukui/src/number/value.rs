@@ -9,8 +9,8 @@ pub(super) mod sealed {
     pub trait Sealed {}
 }
 
-/// A type a number field's value can have: an integer type, an `f64`, or
-/// a [`Decimal`](super::Decimal). A [`NumberFormat`](super::NumberFormat)
+/// Marks a type that a number field's value can have: an integer type, an
+/// `f64`, or a [`Decimal`](super::Decimal). A [`NumberFormat`](super::NumberFormat)
 /// is generic over it, so a field's bounds and step are of its own type.
 pub trait Number: Copy + PartialOrd + sealed::Sealed {
     /// The value a text writes with ASCII digits, an optional leading `-`

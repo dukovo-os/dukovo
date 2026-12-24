@@ -44,7 +44,8 @@ pub fn check() -> Result<(), Vec<String>> {
     check_folder(&root)
 }
 
-/// As [`check`], for the crate whose `Cargo.toml` is in `root`.
+/// Checks the translations of the crate whose `Cargo.toml` is in `root`,
+/// as [`check`] does for the crate under test.
 ///
 /// # Errors
 ///

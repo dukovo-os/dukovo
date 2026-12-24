@@ -685,6 +685,15 @@ const SDK_WATCH_FILES: u8 = 80;
 /// `desktop-yours` test ([`cases::desktop_yours::make_disk`]).
 const DESKTOP_YOURS_FILES: u8 = 76;
 
+/// [`Disk::fat`] for a bundle that the host's `dukovo publish` put out, for
+/// the `sdk-publish` test ([`cases::sdk_publish::make_disk`]).
+const SDK_PUBLISH_FILES: u8 = 81;
+
+/// [`Disk::fat`] for the window server, the driver, the reader of traces
+/// and a counter that is slow, with the script of the `sdk-trace` test
+/// ([`cases::sdk_trace::make_disk`]).
+const SDK_TRACE_FILES: u8 = 82;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -2287,6 +2296,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_TEXT_FILES
                 | DUKUI_TIME_FILES
                 | DUKUI_WIDGETS_FILES
+                | SDK_TRACE_FILES
                 | SDK_WATCH_FILES
         )
     })
@@ -2296,6 +2306,12 @@ fn needs_dukui_programs(case: &Case) -> bool {
 /// before any test runs: its image, and the host's `dukovo`.
 fn needs_test_machine(case: &Case) -> bool {
     case.name == cases::sdk_machine::CASE.name
+}
+
+/// Whether `case` runs the host's `dukovo`, which the first such test of a
+/// run builds.
+fn needs_dukovo(case: &Case) -> bool {
+    case.name == cases::sdk_publish::CASE.name
 }
 
 /// What a run makes once, for the first of its tests that needs it.
@@ -2308,12 +2324,13 @@ struct Preparation {
 
 /// The preparations test/times.txt leaves out of the lines of the tests
 /// that need them, as only the first test of a run waits for one.
-const PREPARATIONS: [Preparation; 3] = [
+const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
     Preparation { needed: needs_dukui_programs, seconds: 240 },
     Preparation { needed: needs_test_machine, seconds: 240 },
+    Preparation { needed: needs_dukovo, seconds: 150 },
 ];
 
 /// How long `cases` take on CI by test/times.txt, with what they need made
@@ -6443,6 +6460,16 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == SDK_TRACE_FILES {
+            cases::sdk_trace::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == SDK_PUBLISH_FILES {
+            cases::sdk_publish::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_TIME_FILES {
             cases::dukui_time::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -7507,7 +7534,7 @@ fi
 
 /// Makes a [`FEED_FILES`] disk, almanac 1.0.0's file, and what the host
 /// serves of almanac's feed (ADR 0390), in out/test/bundle-feed: `serve`,
-/// which QEMU runs; `feed`, the feed's repository, which `bundle feed`
+/// which QEMU runs; `feed`, the folder of the feed, which `bundle feed`
 /// signed with the build key twice, listing 1.0.0 and 1.1.0, and
 /// `site/almanac`, what it serves; and in `feeds`, what the test serves
 /// in its place: `old`, as the feed was signed the first time; `rebuilt`,

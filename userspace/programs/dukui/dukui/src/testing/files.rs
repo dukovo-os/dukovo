@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::TestApp;
 use crate::{DateTime, FileRef};
 
-/// A file handed to the app as the person hands one over, by choosing or
-/// opening it.
+/// Makes a file handed to the app as the person hands one over, by choosing
+/// or opening it.
 #[must_use]
 pub fn file_ref(path: impl Into<PathBuf>) -> FileRef {
     FileRef::chosen(path.into())
@@ -32,8 +32,8 @@ impl Drop for Root {
     }
 }
 
-/// A folder of the test's own ([`TestApp::test_folder`]), removed when the
-/// test ends.
+/// Holds a folder of the test's own ([`TestApp::test_folder`]), removed when
+/// the test ends.
 #[derive(Debug)]
 pub struct TestFolder {
     root: Rc<Root>,
@@ -99,8 +99,8 @@ impl TestFolder {
     }
 }
 
-/// A file or folder of a [`TestFolder`], which a test changes as another
-/// program would.
+/// Names a file or folder of a [`TestFolder`], which a test changes as
+/// another program would.
 #[derive(Debug)]
 pub struct TestFile {
     path: PathBuf,

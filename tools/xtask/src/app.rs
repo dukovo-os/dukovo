@@ -107,21 +107,27 @@ fn project(folder: &Path) -> Result<Project> {
 
 /// Packs the app in `folder` as [`bundle`] does, built with what `dukovo run`
 /// builds with: the checks of a debug build in the app's own code, which has
-/// DukUI write down what enters it, and none in the crates it uses.
+/// DukUI write down what enters it, none in the crates it uses, and DukUI's
+/// marks for a trace.
 ///
 /// # Errors
 ///
 /// As for [`bundle`].
 pub(crate) fn bundle_as_run(ctx: &Ctx, folder: &Path) -> Result<PathBuf> {
     let app = project(folder)?;
-    let program = build(ctx, &app, &CHECKED)?;
+    let program = build(ctx, &app, &AS_RUN)?;
     pack(ctx, &app, &program)
 }
 
-/// The settings of Cargo's that check the app's own code as it runs.
-const CHECKED: [&str; 2] = [
+/// What Cargo is told beside the rest to check the app's own code as it runs
+/// and to have DukUI mark what it does.
+const AS_RUN: [&str; 6] = [
+    "--config",
     "profile.release.debug-assertions=true",
+    "--config",
     "profile.release.package.\"*\".debug-assertions=false",
+    "--features",
+    "dukui/marks",
 ];
 
 /// The package of `app`, whose program is built.
@@ -150,9 +156,9 @@ fn bundle_of(ctx: &Ctx, app: &Project) -> Result<PathBuf> {
     pack(ctx, app, &program)
 }
 
-/// Builds the app's program for Dukovo, with `settings` of Cargo's, and gives
-/// its file.
-fn build(ctx: &Ctx, app: &Project, settings: &[&str]) -> Result<PathBuf> {
+/// Builds the app's program for Dukovo, with `more` arguments of Cargo's, and
+/// gives its file.
+fn build(ctx: &Ctx, app: &Project, more: &[&str]) -> Result<PathBuf> {
     userspace::install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
     let target = target_of(ctx, app)?;
@@ -188,7 +194,7 @@ fn build(ctx: &Ctx, app: &Project, settings: &[&str]) -> Result<PathBuf> {
         .arg("--config")
         .arg(format!("resolver.lockfile-path={:?}", lock.display().to_string()))
         .args(patches::configs(&used))
-        .args(settings.iter().flat_map(|setting| ["--config", setting]));
+        .args(more);
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release").join(name))
 }

@@ -1,0 +1,268 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# "What an app can use of the system" on developer.dukovo.org (ADR 1254).
+# Every permission that an app's manifest can name has a row here. A row
+# with `since` has its page, and where DukUI or Rust has a name for it in
+# `code`, a sample or an example that uses that. One without `since` is not
+# there yet: `note` says what an app does until then, without a date.
+
+before = "Each line has a page and an example. What is not there yet says what an app does until then."
+after = "Not yet carries no date. When it comes, the code stays as it is."
+
+[[service]]
+what = "Windows"
+permission = ["display"]
+code = ["App::window"]
+since = "1.0"
+page = "reference:App"
+used-by = "userspace/programs/sdk/samples/counter/src/main.rs"
+
+[[service]]
+what = "Files that a person picks, drops or opens"
+code = ["Cx::choose_file", "Cx::save_file", "FileRef"]
+since = "1.0"
+note = "The picking is the consent, so no permission is needed."
+page = "../handbook/src/dukui-files.md"
+used-by = "userspace/programs/sdk/examples/src/reference/windows/choosers.rs"
+
+[[service]]
+what = "The app's own files"
+code = ["dukui::data_folder"]
+since = "1.0"
+page = "../handbook/src/dukui-files.md"
+used-by = "userspace/programs/sdk/samples/notes/src/store.rs"
+
+[[service]]
+what = "A person's folders, such as Documents, and the shared ones"
+permission = ["files.folder", "files.shared"]
+since = "1.0"
+note = "`std::fs` reads them at their usual places, once `bundle.toml` names them."
+page = "../man/bundle.toml.5.scd"
+
+[[service]]
+what = "Drives that are plugged in"
+permission = ["files.volumes"]
+since = "1.0"
+note = "`std::fs` reads them where they are mounted."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "All of a person's files, or another app's"
+permission = ["files.home", "files.app-data"]
+since = "1.0"
+note = "For tools such as a backup. Most apps need only what a person picks."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "The app's settings"
+code = ["#[settings]"]
+since = "1.0"
+page = "../handbook/src/dukui-settings.md"
+used-by = "userspace/programs/sdk/samples/preferences/src/main.rs"
+
+[[service]]
+what = "Secrets in the person's keyring"
+permission = ["keyring.shared"]
+asked = "No for the app's own, and with a warning for other apps'"
+since = "1.0"
+note = "The program `keyring` keeps and gives them."
+page = "../man/keyring.1.scd"
+
+[[service]]
+what = "The clipboard"
+code = ["Cx::copy", "Cx::paste", "ClipboardData"]
+permission = ["clipboard.read"]
+asked = "Only to read it while the app is not in front, once"
+since = "1.0"
+page = "reference:ClipboardData"
+used-by = "userspace/programs/sdk/examples/src/reference/clipboard/links.rs"
+
+[[service]]
+what = "Notifications"
+code = ["Cx::notify", "Notification"]
+permission = ["notifications"]
+since = "1.0"
+page = "../handbook/src/dukui-notifications.md"
+used-by = "userspace/programs/sdk/examples/src/guides/notifications.rs"
+
+[[service]]
+what = "Notifications that come through do not disturb"
+code = ["Urgency::TimeSensitive"]
+permission = ["notifications.critical"]
+since = "1.0"
+note = "For what cannot wait, such as an alarm."
+page = "reference:Urgency"
+used-by = "userspace/programs/sdk/examples/src/reference/system/notifications.rs"
+
+[[service]]
+what = "Sounds of the system"
+code = ["Cx::play_sound", "Sound"]
+since = "1.0"
+page = "reference:Sound"
+used-by = "userspace/programs/sdk/examples/src/reference/motion/sounds.rs"
+
+[[service]]
+what = "Links, and other apps' files"
+code = ["Cx::open_url"]
+since = "1.0"
+note = "They open in the app that the person chose for them."
+page = "../handbook/src/dukui-files.md"
+used-by = "userspace/programs/sdk/examples/src/reference/testing/chores.rs"
+
+[[service]]
+what = "Commands for scripts and AI clients"
+code = ["Commands"]
+since = "1.0"
+asked = "Each client, once"
+page = "../handbook/src/dukui-ai-clients.md"
+used-by = "userspace/programs/sdk/samples/tasks/src/main.rs"
+
+[[service]]
+what = "The internet, and services on this computer"
+code = ["std::net::TcpStream"]
+permission = ["network.outbound"]
+since = "1.0"
+page = "../handbook/src/dukui-subscriptions.md"
+used-by = "userspace/programs/sdk/examples/src/reference/app/start.rs"
+
+[[service]]
+what = "A server that others connect to"
+code = ["std::net::TcpListener"]
+permission = ["network.listen"]
+since = "1.0"
+page = "page:samples/hello-http"
+used-by = "userspace/programs/sdk/samples/hello-http/src/main.rs"
+
+[[service]]
+what = "Devices on the local network"
+permission = ["network.local"]
+since = "1.0"
+note = "`std::net` reaches them, at the addresses a person gives."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Raw packets, and what goes over the network"
+permission = ["network.raw"]
+since = "1.0"
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "A serial port, or a USB serial device"
+permission = ["devices.serial"]
+since = "1.0"
+note = "It is a file in `/dev`, which `std::fs` opens."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Starting when the person signs in"
+permission = ["start-at-login"]
+since = "1.0"
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Machine code made as the app runs"
+permission = ["memory.jit"]
+since = "1.0"
+note = "For engines of languages such as JavaScript."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Running with no sandbox"
+permission = ["runs-with-your-access"]
+since = "1.0"
+note = "For terminals and tools for developers, whose programs a person starts by name."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Looking into other programs"
+permission = ["processes.debug"]
+since = "1.0"
+note = "A program in a sandbox is not given it. A debugger runs without one."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Administering the computer"
+permission = [
+    "admin.users", "admin.services", "admin.network", "admin.firewall", "admin.storage",
+    "admin.updates", "admin.apps", "admin.logs", "admin.settings", "admin.power",
+    "admin.printers", "admin.hardware", "admin.time", "admin.users-files",
+]
+since = "1.0"
+note = "One permission for each part, such as `admin.network`. A program in a sandbox is given none of them: use the commands of the manuals in a terminal."
+page = "../man/manifest.json.5.scd"
+
+[[service]]
+what = "Its own shortcuts while another app is in front"
+code = ["Cx::global_shortcut"]
+permission = ["shortcuts.global"]
+note = "The call says at once that it was refused, and the app shows no shortcut."
+
+[[service]]
+what = "Signing in on a web page"
+code = ["Cx::authenticate"]
+note = "The call answers at once with why. Open the page with `Cx::open_url` and take the code in a field."
+
+[[service]]
+what = "Printing"
+note = "Save a file that a person can print."
+
+[[service]]
+what = "Where the computer is"
+permission = ["location"]
+note = "Ask for a place in a field."
+
+[[service]]
+what = "The camera"
+permission = ["devices.camera"]
+note = "Take a picture that a person picks or drops."
+
+[[service]]
+what = "The microphone"
+permission = ["devices.microphone"]
+note = "Take a recording that a person picks."
+
+[[service]]
+what = "Recording or sharing the screen"
+permission = ["screen.capture"]
+note = "Take a picture that a person picks or pastes."
+
+[[service]]
+what = "Contacts, calendars, reminders and mail"
+permission = ["contacts", "calendar", "reminders", "mail"]
+note = "Read the files that other apps export."
+
+[[service]]
+what = "Working on with no window open"
+permission = ["background"]
+note = "Finish what was begun, and quit with the last window."
+
+[[service]]
+what = "Bluetooth"
+permission = ["devices.bluetooth"]
+note = "An app cannot reach it."
+
+[[service]]
+what = "USB devices and scanners"
+permission = ["devices.usb", "devices.scanner"]
+note = "A device that shows as a drive or a serial port works today."
+
+[[service]]
+what = "The GPU without a window"
+permission = ["devices.gpu-compute"]
+note = "Compute on the processor, with `Cx::spawn_compute`."
+
+[[service]]
+what = "Drivers for hardware"
+permission = ["devices.hardware"]
+note = "An app cannot be one."
+
+[[service]]
+what = "Typing and pressing in other apps"
+permission = ["input.control"]
+note = "Use the commands that an app offers to scripts."
+
+[[service]]
+what = "Asking the local assistant"
+permission = ["ai.ask"]
+note = "An AI client that a person runs can use the app's commands."

@@ -391,6 +391,7 @@ mod tests {
             file: "src/main.rs".into(),
             line: 1,
             golden: false,
+            page: false,
         };
         let (programs, into) = ([(program, vec![listed])], FileRef::at(&folder.0));
         let mut writing = Writing::default();

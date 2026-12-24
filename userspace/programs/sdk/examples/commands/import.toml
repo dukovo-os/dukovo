@@ -1,0 +1,24 @@
+format = 1
+prefix = "import"
+
+[commands.start]
+description = "Copies the photos of a camera."
+
+[commands.stop]
+description = "Stops the copy."
+
+[internal.reported]
+args = [{ name = "value", type = "report" }]
+value = "value"
+
+[internal.found]
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.copied]
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.ended]
+args = [{ name = "value", type = "task-end" }]
+value = "value"

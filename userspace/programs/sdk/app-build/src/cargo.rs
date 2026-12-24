@@ -65,11 +65,11 @@ const NOT_THE_CALLERS: [&str; 14] = [
 /// Whether the variable `name`, which is right for a build for the
 /// developer's own computer, would change a `profile` build for Dukovo:
 /// flags for that computer's C code, such as those of its processor, and
-/// for what is packed the settings of a profile, which are the project's to
-/// make.
+/// for what is packed, or looks at that, the settings of a profile, which
+/// are the project's to make.
 fn is_of_the_host(name: &str, profile: Profile) -> bool {
     ["CFLAGS", "CXXFLAGS"].contains(&name)
-        || (profile == Profile::Release
+        || (matches!(profile, Profile::Release | Profile::Trace)
             && (name == "CARGO_INCREMENTAL" || name.starts_with("CARGO_PROFILE_")))
 }
 
@@ -97,6 +97,9 @@ pub enum Profile {
     /// Seeing the app on the developer's own computer while its code
     /// changes: built again the quickest.
     Watch,
+    /// Seeing where a version for others spends its time: the project's own
+    /// release profile, with the lines of its code and DukUI's marks.
+    Trace,
     /// A version for others: the project's own release profile.
     Release,
 }
@@ -107,6 +110,7 @@ impl Profile {
         match self {
             Profile::Run => "dukovo-run",
             Profile::Watch => "dukovo-watch",
+            Profile::Trace => "dukovo-trace",
             Profile::Release => "release",
         }
     }
@@ -142,8 +146,20 @@ impl Profile {
                 "package.\"*\".debug=false",
                 "build-override.opt-level=3",
             ],
+            Profile::Trace => &[
+                "inherits=\"release\"",
+                "debug=\"line-tables-only\"",
+                "strip=\"none\"",
+                "package.\"*\".debug=false",
+            ],
             Profile::Release => &[],
         }
+    }
+
+    /// Whether DukUI marks what an app built with it does, for `dukovo
+    /// trace`. In what is for others there is none of it.
+    const fn has_marks(self) -> bool {
+        matches!(self, Profile::Run | Profile::Trace)
     }
 }
 
@@ -258,6 +274,10 @@ impl Cargo<'_> {
     pub fn build_command(&self, profile: Profile, crates: &Crates) -> Command {
         let mut cmd = self.radix("build", profile, crates);
         cmd.args(["--bin", &self.package.program]);
+        let manifest = profile.has_marks().then(|| read(&self.package.manifest).ok()).flatten();
+        if let Some(dukui) = manifest.as_deref().and_then(dukui_in) {
+            cmd.args(["--features", &format!("{dukui}/marks")]);
+        }
         cmd
     }
 
@@ -302,6 +322,15 @@ impl Cargo<'_> {
         self.forget_another_kits()?;
         let own_lock = self.lock_of_builds(&lock)?;
         Ok(Crates { settled, lock: own_lock })
+    }
+
+    /// Whether a build leaves the app's own `Cargo.lock` as it is: there is
+    /// one, and [`Self::settle`] has nothing to change in it.
+    #[must_use]
+    pub fn keeps_the_lock(&self) -> bool {
+        let patches = [self.kit.given(), self.kit.changed()].concat();
+        let lock = std::fs::read_to_string(self.package.workspace.join(kit::LOCK));
+        lock.is_ok_and(|lock| patches::is_settled(&lock, &self.package.name, &patches))
     }
 
     /// The lock of the builds for Dukovo, which begins as the app's own,
@@ -459,6 +488,21 @@ impl Cargo<'_> {
                 .map(|(folder, name)| (folder.display().to_string(), name.to_string())),
         )
     }
+}
+
+/// The name that `manifest`, the text of a `Cargo.toml`, has for DukUI, if
+/// the program takes it.
+fn dukui_in(manifest: &str) -> Option<String> {
+    let manifest: toml::Table = manifest.parse().ok()?;
+    let needs = manifest.get("dependencies")?.as_table()?;
+    let of = |need: &toml::Value, key: &str| need.get(key).cloned();
+    let is_dukui = |(name, need): &(&String, &toml::Value)| {
+        let package = of(need, "package");
+        let package = package.as_ref().and_then(toml::Value::as_str).unwrap_or(name);
+        // One that may be left out would be taken in by the feature.
+        package == "dukui" && of(need, "optional") != Some(toml::Value::Boolean(true))
+    };
+    needs.iter().find(is_dukui).map(|(name, _)| name.clone())
 }
 
 /// The error that `what` did not build, with the crates that are there
@@ -627,6 +671,35 @@ mod tests {
         }
         assert!(is_of_the_host("CFLAGS", Profile::Run));
         assert!(!is_of_the_host("CARGO_INCREMENTAL", Profile::Run));
+    }
+
+    #[test]
+    fn dukui_marks_what_an_app_does_in_every_build_but_one_for_others() {
+        let scratch = Scratch::new("marks");
+        let settled = Settled { used: Vec::new(), unchanged: Vec::new() };
+        let crates = Crates { settled, lock: scratch.folder.join(kit::LOCK) };
+        let features = |profile, needs: &str| -> Option<String> {
+            write(&scratch.package.manifest, &format!("[dependencies]\n{needs}\n")).unwrap();
+            let cmd = scratch.cargo().build_command(profile, &crates);
+            let args: Vec<_> =
+                cmd.get_args().map(|arg| arg.to_str().unwrap().to_string()).collect();
+            let at = args.iter().position(|arg| arg == "--features")?;
+            args.get(at + 1).cloned()
+        };
+        let dukui = "dukui = \"0.9\"";
+        for profile in [Profile::Run, Profile::Trace] {
+            assert_eq!(features(profile, dukui).as_deref(), Some("dukui/marks"));
+        }
+        assert_eq!(features(Profile::Release, dukui), None);
+        let renamed = "ui = { package = \"dukui\", version = \"0.9\" }";
+        assert_eq!(features(Profile::Run, renamed).as_deref(), Some("ui/marks"));
+        for other in [
+            "serde = \"1\"",
+            "dukui = { package = \"mine\", version = \"1\" }",
+            "dukui = { version = \"0.9\", optional = true }",
+        ] {
+            assert_eq!(features(Profile::Run, other), None, "{other}");
+        }
     }
 
     #[test]

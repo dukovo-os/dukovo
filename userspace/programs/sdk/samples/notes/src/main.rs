@@ -11,8 +11,9 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use dukui::app;
+use dukui::menu::{self, MenuBar};
 use dukui::prelude::*;
+use dukui::{app, menu_bar};
 
 use store::{Loaded, MOST_CHARS, MOST_NOTES};
 
@@ -66,6 +67,10 @@ struct Notes {
 }
 
 impl Notes {
+    fn menus() -> MenuBar<NotesCommand> {
+        menu_bar![menu::file![], menu::edit![], menu::help![]]
+    }
+
     /// The note that is open: the only one selected.
     fn open(&self) -> Option<(u32, &str)> {
         let &note = self.selection.only()?;
@@ -163,7 +168,7 @@ impl Component for Notes {
             col![self.editor()].padding(Space::Margin),
         ]
         .height(Length::Fill);
-        col![problems, panes]
+        col![Notes::menus(), problems, panes]
     }
 
     fn run(&mut self, command: NotesCommand, cx: &mut Cx<Notes>) {
@@ -244,4 +249,24 @@ fn notes() -> App {
 
 fn main() -> dukui::Result {
     notes().launch()
+}
+
+/// The app over a few notes, one of them open, for `dukovo preview`.
+#[dukui::preview]
+fn library() -> App {
+    let window = || {
+        let words = [
+            "Packing list\nPassport, charger, walking boots",
+            "Ideas for Sunday\nThe market, then the river path",
+            "Shopping\nMilk, eggs, coffee",
+        ];
+        let folder = app::data_folder();
+        for (note, text) in (1..).zip(words) {
+            store::save(&folder, note, text).expect("the preview's folder takes a note");
+        }
+        let mut notes = Notes::default();
+        notes.selection.select(3);
+        Window::new(notes).size(640.0, 400.0)
+    };
+    App::new("org.example.notes").window(window).single_window()
 }

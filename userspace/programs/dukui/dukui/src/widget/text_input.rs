@@ -22,9 +22,8 @@ use dukui_text::edit::{Editing, Source};
 use crate::Secret;
 use crate::layout::{Point, Rect};
 
-/// What a field holds, which decides the on-screen keyboard's layout,
-/// what autofill and the password manager offer, and the defaults of
-/// capitals and correction (section 14.6).
+/// Says what a field holds, which decides the on-screen keyboard's layout, what autofill and the
+/// password manager offer, and the defaults of capitals and correction (section 14.6).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Content {
@@ -57,7 +56,7 @@ pub enum Content {
     Search,
 }
 
-/// Where the on-screen keyboard starts with a capital.
+/// Says where the on-screen keyboard starts with a capital.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Capitalize {
@@ -72,7 +71,7 @@ pub enum Capitalize {
     Characters,
 }
 
-/// What the on-screen keyboard's Enter key says for a field that submits.
+/// Says what the on-screen keyboard's Enter key reads for a field that submits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SubmitLabel {

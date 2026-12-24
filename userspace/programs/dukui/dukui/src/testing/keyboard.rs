@@ -15,7 +15,7 @@
 use dukui_platform::Named;
 use dukui_platform::keys::us_latin;
 
-/// The layout of the keyboard a [`TestApp`](super::TestApp) types on.
+/// Names the layout of the keyboard a [`TestApp`](super::TestApp) types on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardLayout {
     /// The US layout, whose letters name the keys.

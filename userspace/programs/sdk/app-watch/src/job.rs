@@ -205,8 +205,8 @@ pub fn in_a_group(cmd: &mut Command) {
     }
 }
 
-/// Ends `child` and the programs it started.
-pub(crate) fn end(child: &mut Child) {
+/// Ends `child`, which [`in_a_group`] started, and the programs it started.
+pub fn end(child: &mut Child) {
     #[cfg(unix)]
     {
         let group = rustix::process::Pid::from_child(child);

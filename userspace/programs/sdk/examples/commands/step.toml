@@ -1,0 +1,6 @@
+format = 1
+prefix = "step"
+
+[internal.read]
+args = [{ name = "value", type = "native" }]
+value = "value"

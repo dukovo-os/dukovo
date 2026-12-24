@@ -365,6 +365,19 @@ fn check_host(system: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a test machine of this computer runs on.
+fn accel() -> qemu::Accel {
+    let kvm = std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok();
+    qemu::Accel::of(std::env::consts::OS, std::env::consts::ARCH, kvm)
+}
+
+/// Whether a test machine runs on this computer's processor itself, and not
+/// translated, which takes about ten times as long.
+#[must_use]
+pub fn is_fast() -> bool {
+    accel() != qemu::Accel::Tcg
+}
+
 /// The programs a test machine runs by, on this computer.
 fn find_tools() -> Result<Tools> {
     let system = std::env::consts::OS;
@@ -372,8 +385,7 @@ fn find_tools() -> Result<Tools> {
     let (qemu, image_tool) = qemu::locate(system, &folders)?;
     let version = qemu::version(&qemu, system)?;
     let firmware = qemu::firmware(system, &qemu, &Path::is_file)?;
-    let kvm = std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok();
-    let accel = qemu::Accel::of(system, std::env::consts::ARCH, kvm);
+    let accel = accel();
     // Translated, a boot takes about ten times as long.
     let minutes = if accel == qemu::Accel::Tcg { 20 } else { 5 };
     Ok(Tools {

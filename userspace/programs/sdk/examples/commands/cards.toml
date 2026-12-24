@@ -1,0 +1,28 @@
+format = 1
+prefix = "cards"
+
+[commands.answer]
+flags = ["view"]
+description = "Types an answer."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.turn]
+flags = ["view"]
+description = "Turns the card over."
+shortcut = ["Ctrl+Enter"]
+
+[commands.next]
+flags = ["view"]
+description = "Shows the next card."
+shortcut = ["Ctrl+J"]
+
+[commands.rate]
+description = "Says how hard the card was."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+bind = { "Ctrl+1" = 1, "Ctrl+2" = 2, "Ctrl+3" = 3 }
+
+[internal.dial]
+args = [{ name = "value", type = "u8" }]
+value = "value"

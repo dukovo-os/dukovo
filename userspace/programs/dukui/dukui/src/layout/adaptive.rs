@@ -28,7 +28,7 @@ use crate::layout::Size;
 #[cfg(test)]
 mod tests;
 
-/// The room a layout is given, which `responsive`'s method reads.
+/// Says how much room a layout is given, which `responsive`'s method reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     size: Size,
@@ -85,11 +85,10 @@ pub struct Adaptive<C, T> {
     couch: Option<ForCouch<C, T>>,
 }
 
-/// An element that shows the layout `compact` makes in a compact room.
-/// `.regular(..)`, `.expanded(..)` and `.couch(..)` give the layouts of
-/// the wider classes; a class without a method uses the one of the next
-/// smaller class. The method is called with the component whose view
-/// holds the element, only for the class that shows.
+/// Shows the layout `compact` makes in a compact room. `.regular(..)`, `.expanded(..)` and
+/// `.couch(..)` give the layouts of the wider classes; a class without a method uses the one of the
+/// next smaller class. The method is called with the component whose view holds the element, only
+/// for the class that shows.
 pub fn adaptive<C, T>(compact: impl Fn(&T) -> Element<C> + 'static) -> Adaptive<C, T>
 where
     T: Component<Command = C>,
@@ -176,11 +175,10 @@ struct Responsive<C, T> {
     method: ForRoom<C, T>,
 }
 
-/// An element whose layout `method` makes for the room the element has,
-/// and again whenever the room's size changes: the general form of
-/// [`adaptive`], for a layout that depends on the height, or on a width
-/// between classes. On the first build, before the element has a room,
-/// the window's size is the room.
+/// Shows the layout `method` makes for the room the element has, and makes it again whenever the
+/// room's size changes: the general form of [`adaptive`], for a layout that depends on the height,
+/// or on a width between classes. On the first build, before the element has a room, the window's
+/// size is the room.
 #[track_caller]
 pub fn responsive<C, T>(method: impl Fn(&T, Room) -> Element<C> + 'static) -> Element<C>
 where

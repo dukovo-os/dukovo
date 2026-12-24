@@ -765,12 +765,14 @@ pub const HOST_TESTED: &[&str] = &[
     "app-watch",
     "audio",
     "authenticode",
+    "bundle-feed",
     "catalog-repo",
     "consent",
     "consoled",
     "desktop-keys",
     "desktop-reader",
     "desktopd",
+    "dev-pages",
     "disk",
     "display",
     "display-pattern",
@@ -779,8 +781,10 @@ pub const HOST_TESTED: &[&str] = &[
     "dukovo",
     "dukovo-install",
     "dukovo-preview",
+    "dukovo-trace",
     "dukui",
     "dukui-driver",
+    "dukui-examples",
     "dukui-gallery",
     "dukui-host",
     "dukui-macros",
@@ -832,9 +836,12 @@ pub const HOST_TESTED: &[&str] = &[
     "terminal",
     "test-machine",
     "touchpad",
+    "trace-model",
+    "trace-told",
     "tuf",
     "volumes",
     "window-frame",
+    "window-parts",
     "window-protocols",
     "window-test",
     "windowd",
@@ -2085,6 +2092,16 @@ mod tests {
                 "userspace/programs/Cargo.lock lists {name} {version} under [[patch.unused]], \
                  which no port patches"
             );
+        }
+        // Cargo takes one of two versions that could stand for each other. A
+        // lock put together from two others may hold both, the patched one
+        // and the newest, and then builds nowhere but on a host.
+        let mut kept = BTreeMap::new();
+        for (name, version, _) in &packages {
+            let numbers: Vec<&str> = version.split('.').collect();
+            let first = numbers.iter().position(|number| *number != "0").unwrap_or(2);
+            let other = kept.insert((name, numbers[..=first.min(2)].join(".")), version);
+            assert_eq!(other, None, "userspace/programs/Cargo.lock has {name} {version} as well");
         }
     }
 

@@ -46,48 +46,15 @@ there is Git:
 SDK and is not on crates.io, so build and test with `dukovo`, which gives
 Cargo the SDK's copy.
 
-`src/main.rs` is the whole app:
+`src/main.rs` is the whole app, with its test at the end, and
+`i18n/en-US/main.ftl` holds its words:
 
 ```rust
-use dukui::prelude::*;
+{{#include ../../../userspace/programs/sdk/dukovo/templates/app/src/main.rs}}
+```
 
-#[derive(Default)]
-struct Counter {
-    count: i64,
-}
-
-#[derive(Commands)]
-enum CounterCommand {
-    /// Adds one to the count.
-    #[command(shortcut = "Ctrl+Up")]
-    Increment,
-    /// Takes one from the count.
-    #[command(shortcut = "Ctrl+Down")]
-    Decrement,
-}
-
-impl Component for Counter {
-    type Command = CounterCommand;
-
-    fn view(&self) -> Element<CounterCommand> {
-        col![
-            text(t!("counter-count", count = self.count)).heading(),
-            row![button(CounterCommand::Decrement), button(CounterCommand::Increment)],
-        ]
-        .padding(Space::Margin)
-    }
-
-    fn run(&mut self, command: CounterCommand, _cx: &mut Cx<Self>) {
-        match command {
-            CounterCommand::Increment => self.count += 1,
-            CounterCommand::Decrement => self.count -= 1,
-        }
-    }
-}
-
-fn main() -> dukui::Result {
-    App::new("org.example.counter").window(Counter::default).launch()
-}
+```ftl
+{{#include ../../../userspace/programs/sdk/dukovo/templates/app/i18n/en-US/main.ftl}}
 ```
 
 The parts of it:
@@ -99,8 +66,8 @@ The parts of it:
   its description, and checks at compile time that the label exists and
   the shortcut parses.
 - `view` describes the window from the state. `col!` stacks its children
-  down and `row!` along the reading direction. `button(..)` takes
-  its label, tooltip, shortcut hint and accessible name from the command.
+  down and `row!` along the reading direction, and a `spacer()` at
+  each end keeps what is between them in the middle. `button(..)` takes its label, tooltip, shortcut hint and accessible name from the command.
 - `run` is the only place the state changes. After it returns, DukUI
   calls `view` again and draws what changed.
 - `t!` looks up a message, checked at compile time against the English
@@ -108,42 +75,15 @@ The parts of it:
 - `App::new` names the app with the ID in `bundle.toml`, and `launch`
   refuses to start, naming both, if the two differ.
 
-The messages are in `i18n/en-US/main.ftl`:
-
-```
-app-name = Counter
-counter-count = Count: { $count }
-counter-increment = Increment
-    .tooltip = Add one to the count
-counter-decrement = Decrement
-    .tooltip = Take one from the count
-```
-
 Other languages are more files of the same kind, in `i18n/<language>/`
 in the bundle. A message that a language lacks shows in English.
 
 ## Test it
 
 The test at the end of `src/main.rs` finds what a person sees, by role and
-name, and drives it as a person would:
-
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dukui::access::Role;
-    use dukui::testing::TestApp;
-
-    #[test]
-    fn the_buttons_and_the_shortcuts_count() {
-        let mut app = TestApp::showing(Counter::default());
-        app.click(Role::Button, "Increment");
-        app.press("Ctrl+Up");
-        app.press("Ctrl+Down");
-        app.expect(Role::Heading, "Count: 1");
-    }
-}
-```
+name, and drives it as a person would. `TestApp::showing` opens the
+component, `click` and `press` use it, and `expect` fails with a list of
+what the window shows if the words are not there.
 
 Run it in the app's folder. It runs on the headless engine, on your own
 computer, with no display:
@@ -225,7 +165,7 @@ one that opened it, and `.unique(key)`, with which a second ask for the
 same key brings the open window forward rather than opening another:
 
 ```rust
-cx.open_window(Window::new(Inspector::default()).min_size(320.0, 240.0).unique("inspector"));
+{{#include ../../../userspace/programs/sdk/examples/src/guides/first_app.rs:open_window}}
 ```
 
 The view says what the window shows beside its content:

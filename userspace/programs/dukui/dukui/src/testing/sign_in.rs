@@ -7,7 +7,7 @@
 use super::TestApp;
 use crate::{Text, Url};
 
-/// A sign-in that waits for the person.
+/// Holds a sign-in that waits for the person.
 #[derive(Clone, Debug)]
 pub struct PendingAuthentication {
     url: Url,

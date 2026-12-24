@@ -1,0 +1,5 @@
+format = 1
+prefix = "luggage"
+
+[commands.add-item]
+description = "Adds a thing to pack."

@@ -13,7 +13,7 @@ fn no_glasses() -> App {
     counted(0)
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn half_of_the_goal() -> App {
     counted(4)
 }
@@ -23,7 +23,7 @@ fn more_than_the_goal() -> App {
     counted(12)
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn the_preferences() -> App {
     app().window(PrefsWindow::new)
 }
