@@ -60,8 +60,8 @@ or told apart, with the line that made it.
 
 ```
 $ dukovo check
-error: "Saved" is #8a8f98 on #ffffff, a contrast of 3.25 to 1 where words
-of its size need 4.5: #72767e is the nearest color that is enough
+error[contrast]: "Saved" is #8a8f98 on #ffffff, a contrast of 3.25 to 1
+where words of its size need 4.5: #72767e is the nearest color that is enough
   src/editor.rs:31    text(t!("saved")).color(QUIET)
   Seen in "Empty" and "Long titles", in light.
 ```

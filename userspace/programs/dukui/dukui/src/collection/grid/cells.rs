@@ -161,7 +161,7 @@ impl AnyWidget for CellWidget {
         if self.kind.selected {
             painter.fill(&cx.bounds(), cx.color_named("selection"));
         }
-        cx.paint_children(painter);
+        cx.paint_children_of_item(self.kind.selected, painter);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

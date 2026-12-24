@@ -6,17 +6,17 @@
 
 use dukui_host::report::{Finding, Level};
 use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
-use dukui_platform::{Scheme, Size as Points};
+use dukui_platform::{Button as MouseButton, PointerKind, Scheme, Size as Points};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size, Vector};
 use dukui_render::image::Alpha;
 use dukui_text::{TextStyle, Weight};
 
 use crate::access::Role;
-use crate::collection::{Selection, SelectionChange, list};
+use crate::collection::{Selection, SelectionChange, grid_list, list};
 use crate::layout::{Align, Anchor, scroll};
 use crate::style::Outline;
-use crate::testing::TestApp;
+use crate::testing::{Modifiers, TestApp};
 use crate::widget::Length;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Mark, Part, Text,
@@ -546,9 +546,10 @@ fn a_picture_and_a_ring_know_the_line_that_made_them() {
     }
 }
 
-/// Notes in a list, the first of them selected.
+/// Notes in a list or in a grid.
 struct Notes {
     chosen: Selection<u32>,
+    in_a_grid: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -578,6 +579,13 @@ impl Component for Notes {
 
     fn view(&self) -> Element<NotesCommand> {
         let caption = |_: &Notes, _: &u32| text(Text::verbatim("Yesterday")).caption();
+        if self.in_a_grid {
+            return grid_list(Notes::notes, |_: &Notes, note: &u32| {
+                text(Text::verbatim(["Tea", "Bread"][*note as usize - 1]))
+            })
+            .selection(&self.chosen, NotesCommand::Choose)
+            .accessible_name(Text::verbatim("Notes"));
+        }
         list(Notes::notes, caption)
             .selection(&self.chosen, NotesCommand::Choose)
             .row_name(|_: &Notes, note: &u32| Text::verbatim(["Tea", "Bread"][*note as usize - 1]))
@@ -590,18 +598,54 @@ impl Component for Notes {
     }
 }
 
+/// What is wrong in `scheme` with the notes when the first of them is
+/// selected.
+fn wrong_when_selected(scheme: Scheme, in_a_grid: bool) -> Vec<Finding> {
+    let shown = Shown { scheme, ..Shown::default() };
+    let mut app = TestApp::showing(Notes { chosen: Selection::default(), in_a_grid });
+    app.look = shown.look();
+    app.apply_look();
+    let role = if in_a_grid { Role::GridCell } else { Role::ListItem };
+    app.click(role, "Tea");
+    assert!(app.find(role, "Tea").is_selected());
+    app.wrong(&shown, true)
+}
+
 /// The color of a caption is faint on the selection's color, where a list
 /// draws it with more contrast.
 #[test]
 fn a_caption_on_a_selected_row_has_the_contrast_it_needs() {
     for scheme in [Scheme::Light, Scheme::Dark, Scheme::HighContrast] {
-        let shown = Shown { scheme, ..Shown::default() };
-        let mut app = TestApp::showing(Notes { chosen: Selection::default() });
+        assert_eq!(wrong_when_selected(scheme, false), [], "{scheme:?}");
+    }
+}
+
+#[test]
+fn the_words_of_a_selected_cell_have_the_contrast_they_need() {
+    for scheme in [Scheme::Light, Scheme::Dark, Scheme::HighContrast] {
+        assert_eq!(wrong_when_selected(scheme, true), [], "{scheme:?}");
+    }
+}
+
+/// The face of a held button is yellow in high contrast, where the other
+/// words are white.
+#[test]
+fn the_words_of_a_held_button_have_the_contrast_they_need() {
+    let shown = Shown { scheme: Scheme::HighContrast, ..Shown::default() };
+    let views: [fn() -> Element<Press>; 2] = [
+        || button(Press::Save).into_element(),
+        || button(Press::Save).content(label("Save")).into_element(),
+    ];
+    for view in views {
+        let mut app = TestApp::showing(Page(view));
         app.look = shown.look();
         app.apply_look();
-        app.click(Role::ListItem, "Tea");
-        assert!(app.find(Role::ListItem, "Tea").is_selected());
-        assert_eq!(app.wrong(&shown, true), [], "{scheme:?}");
+        let at = app.middle_of(Role::Button, "Save the note");
+        app.pointer(PointerKind::Move, at, Modifiers::NONE);
+        let down = PointerKind::Button { button: MouseButton::Primary, pressed: true };
+        app.pointer(down, at, Modifiers::NONE);
+        app.show();
+        assert_eq!(app.wrong(&shown, true), []);
     }
 }
 

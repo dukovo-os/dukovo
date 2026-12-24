@@ -753,13 +753,15 @@ pub fn print(env: &Env, findings: &[Finding]) {
     }
 }
 
-/// A finding as a person reads it.
+/// A finding as a person reads it, with the name of its rule: `#[dukui::allow]`
+/// and dukovo-check(7) have it by that.
 fn shown(env: &Env, finding: &Finding) -> String {
     let tone = match finding.level {
         Level::Error => Tone::Bad,
         Level::Advice => Tone::Notice,
     };
-    let mut text = format!("{}: {}", env.say.tone(tone, finding.level.word()), finding.message);
+    let level = format!("{}[{}]", finding.level.word(), finding.rule);
+    let mut text = format!("{}: {}", env.say.tone(tone, &level), finding.message);
     if let Some(place) = &finding.place {
         let at = printable(&format!("{}:{}", place.file, place.line), MESSAGE_MAX);
         text.push_str(&format!("\n  {}", env.say.tone(Tone::Place, &at)));

@@ -10,8 +10,11 @@
 //! linked again. A crate that is a macro runs in the compiler, and neither it
 //! nor what it alone uses is looked at.
 //!
-//! This is no legal advice, and says only what the well known licenses ask
-//! for; of any other it says that somebody has to read it.
+//! All of it is advice, and keeps no app from being packed: whoever hands the
+//! app to nobody owes nothing, and who holds the rights to a crate may have
+//! given its use to a developer under other terms. Nor is it legal advice: it
+//! says only what the well known licenses ask for, and of any other that
+//! somebody has to read it.
 
 use app_build::{Result, stage};
 use serde_json::Value;
@@ -52,9 +55,8 @@ const CARRIED: [&str; 23] = [
     "Unicode-DFS-2016",
 ];
 /// What the names begin with of those that ask for the source of the whole
-/// program. An error keeps an app from being packed, so what lawyers do not
-/// agree on, such as whether a program that links a crate under the EUPL or
-/// the OSL is made from it, is none of these.
+/// program. What lawyers do not agree on, such as whether a program that links
+/// a crate under the EUPL or the OSL is made from it, is none of these.
 const OPEN: [&str; 5] = ["AGPL-", "CECILL-2", "GPL-", "RPL-", "SSPL-"];
 /// The same of those that ask only that a person can link the program again,
 /// with a version of the crate of their own.
@@ -243,12 +245,14 @@ fn found(metadata: &Value, app: &str, license: &str) -> Result<Vec<Finding>> {
     let mut findings = Vec::new();
     if !open.is_empty() && is_closed(license) {
         let what = format!(
-            "the app does not say that it is open, and holds what only an open app may: {}",
+            "the license wants whoever gets the app to get its source, and the app does not say \
+             that it is open: {}",
             listed(&open)
         );
-        findings.push(Finding::new(Level::Error, "licenses", what).fixed_by(
+        findings.push(Finding::new(Level::Advice, "licenses", what).fixed_by(
             "Give the app a license that goes with it, as `license = \"..\"` in Cargo.toml,\n\
-             or use another crate.",
+             or use another crate, unless you give the app to nobody or may use the crate\n\
+             under other terms.",
         ));
     }
     if !relinked.is_empty() && is_closed(license) {
@@ -388,8 +392,11 @@ mod tests {
         let crates = [("strict", "GPL-3.0-or-later", true, true)];
         for closed in ["", "LicenseRef-Proprietary"] {
             let found = found_in("closed", &crates, closed);
-            assert_eq!((found.len(), found[0].level), (1, Level::Error));
-            assert!(found[0].message.contains("strict 2.0.0"), "{found:?}");
+            assert_eq!((found.len(), found[0].level), (1, Level::Advice));
+            assert!(
+                found[0].message.ends_with("open: strict 2.0.0 (GPL-3.0-or-later)"),
+                "{found:?}"
+            );
         }
         for open in ["GPL-3.0-or-later", "LicenseRef-Paid OR GPL-3.0-only"] {
             assert_eq!(found_in("open", &crates, open), [], "{open}");

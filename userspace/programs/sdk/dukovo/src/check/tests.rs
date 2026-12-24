@@ -322,7 +322,7 @@ fn a_finding_is_shown_without_what_would_steer_the_terminal() {
     let finding = Finding::new(Level::Advice, "words", "it says \x07")
         .at(place)
         .fixed_by("Take it away:\n\x1b]0;b");
-    let wanted = "advice: it says  \n  src/a [2J.rs:3\n  Take it away:\n   ]0;b";
+    let wanted = "advice[words]: it says  \n  src/a [2J.rs:3\n  Take it away:\n   ]0;b";
     assert_eq!(shown(&env, &finding), wanted);
 }
 

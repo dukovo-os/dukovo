@@ -37,7 +37,7 @@ use dukui_render::glyph::Antialias;
 use dukui_text::TextStyle;
 use dukui_tokens::Token;
 
-use super::look::{Touch, button_face};
+use super::look::{Touch, button_face, face_ink};
 use crate::access::{self, Action, Role};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::image::{
@@ -758,14 +758,15 @@ impl AnyWidget for RetryButton {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        button_face(cx, painter, bounds, self.touch.face(), false);
+        let face = self.touch.face();
+        button_face(cx, painter, bounds, face, false);
         if let Some(laid) = &self.label {
             let size = laid.size();
             let origin = Point::new(
                 bounds.left() + ((bounds.width() - size.width) / 2.0).round(),
                 bounds.top() + ((bounds.height() - size.height) / 2.0).round(),
             );
-            laid.paint(painter, origin, cx.color(Token::Text), Antialias::Gray);
+            laid.paint(painter, origin, face_ink(cx, face, true), Antialias::Gray);
         }
     }
 

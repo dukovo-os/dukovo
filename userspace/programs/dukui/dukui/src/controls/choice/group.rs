@@ -24,7 +24,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act, two_stops,
+    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act, two_stops,
 };
 use super::super::toggle::{BOX, GAP, paint_box};
 use crate::access::{self, Action, Role, State};
@@ -368,10 +368,7 @@ impl ItemWidget {
         let size = laid.size();
         let x = bounds.left() + (bounds.width() - size.width) / 2.0;
         let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
-        // The pressed face of high contrast is yellow, which takes black text.
-        let ink =
-            if cx.high_contrast() && face == Face::Pressed { Token::OnAccent } else { Token::Text };
-        laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
     }
 
     fn paint_boxed(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {

@@ -26,8 +26,9 @@ and *dukovo pack*, which looks for the same, packs nothing. Advice is for
 you to weigh, and changes nothing. *--fix* makes the changes that have one
 right answer, and says each before it makes it.
 
-Each finding has the name of its rule. The rules are below, first those a
-preview is held to, then those of the project.
+Each finding begins with the name of its rule, as in *error[contrast]*. The
+rules are below, first those a preview is held to, then those of the
+project.
 
 # PREVIEWS
 
@@ -59,7 +60,8 @@ same app has the same findings tomorrow. An animation that the app draws is
 shown at its end.
 
 The same line of code often makes the same mistake in many variants and in
-several previews. It is one finding, which says where it was seen. A finding
+several previews. It is one finding, which says where it was seen: its words
+and colors are those of the first preview and variant it names. A finding
 about something that no line of yours made is at the preview that shows it.
 
 A state that no preview shows is not looked at. Write one for each state a
@@ -218,13 +220,16 @@ reason does not compile.
 	with DukUI that has no preview is told so. (That one is advice.)
 
 *licenses*
-	A crate of the app is under a license that wants the source of the
-	whole app open, as the GPL does, and the app does not say that it is.
-	Give the app a license that goes with it, or take another crate. It is
-	advice when a crate came without the text that its license wants
-	carried along, and when a license is one that *dukovo* does not know:
-	somebody has to read it. *dukovo pack* writes the licenses of all
-	crates into the bundle by itself. This is no legal advice.
+	A crate of the app is under a license that asks for something. (Advice,
+	and no legal advice.) *dukovo pack* writes the licenses of all crates
+	into the bundle by itself. What it cannot do for you:
+
+	- The GPL and those like it want whoever gets the app to get its source.
+	  Give the app a license that goes with it, or take another crate.
+	- The LGPL wants whoever has the app to be able to link it again with
+	  their own version of the crate.
+	- A crate came without the text that its license wants carried along.
+	- *dukovo* does not know the license: somebody has to read it.
 
 *size*
 	The bundle is more than a tenth and a megabyte larger than that of the

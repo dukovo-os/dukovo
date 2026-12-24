@@ -35,7 +35,8 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act, underline,
+    Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+    underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -803,7 +804,9 @@ impl AnyWidget for ButtonWidget {
         let open = self.shell.is_open();
         let face = |touch: Touch| if open { Face::Pressed } else { touch.face() };
         let edge = Self::arrow_width();
-        let mut ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
+        let available = self.shown.available;
+        // The words' and the arrow's, which are on two faces when split.
+        let mut inks = [face(self.touch); 2].map(|face| face_ink(cx, face, available));
         let arrow_left = from_start(bounds, direction, bounds.width() - edge, edge);
         if self.kind.split.is_some() {
             let main_left = from_start(bounds, direction, 0.0, bounds.width() - edge);
@@ -815,12 +818,13 @@ impl AnyWidget for ButtonWidget {
                 Rect::new(Point::new(arrow_left, bounds.top()), Size::new(edge, bounds.height()));
             button_face(cx, painter, main, face(self.touch), false);
             button_face(cx, painter, arrow, face(self.arrow), false);
+            inks[1] = face_ink(cx, face(self.arrow), available);
         } else if self.kind.flat {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
             cx.item(painter, state, bounds);
-            if self.shown.available {
-                ink = cx.item_ink(state);
+            if available {
+                inks = [cx.item_ink(state); 2];
             }
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
@@ -830,14 +834,14 @@ impl AnyWidget for ButtonWidget {
             for at in [-1.0, 0.0, 1.0] {
                 let x = middle.x + at * (DOT + DOT_GAP) - DOT / 2.0;
                 let place = Rect::new(Point::new(x, middle.y - DOT / 2.0), Size::new(DOT, DOT));
-                painter.fill(&RoundedRect::new(place, DOT / 2.0), ink);
+                painter.fill(&RoundedRect::new(place, DOT / 2.0), inks[0]);
             }
             return;
         }
         if let Some(laid) = &self.text {
             let x = from_start(bounds, direction, PADDING, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
+            laid.paint(painter, Point::new(x, top), inks[0], Antialias::Gray);
         }
         let middle = Point::new(arrow_left + edge / 2.0, bounds.center().y);
         let mut chevron = Path::new();
@@ -845,7 +849,7 @@ impl AnyWidget for ButtonWidget {
         chevron.line_to(Point::new(middle.x, middle.y + 2.0));
         chevron.line_to(Point::new(middle.x + 3.5, middle.y - 1.5));
         let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
-        painter.stroke(&chevron, ink, &style);
+        painter.stroke(&chevron, inks[1], &style);
     }
 
     fn focus(&self) -> Focus {

@@ -32,7 +32,9 @@ use dukui_tokens::Token;
 use serde::{Deserialize, Serialize};
 
 use crate::access::{self, Action, Role};
-use crate::controls::look::{Face, LookState, Touch, button_face, control_height, from_start};
+use crate::controls::look::{
+    Face, LookState, Touch, button_face, control_height, face_ink, from_start,
+};
 use crate::controls::text;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::keep;
@@ -413,10 +415,11 @@ impl AnyWidget for ActionWidget {
         let bounds = cx.bounds();
         let dim = if self.kind.enabled { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
-            match self.kind.shape {
+            let face = match self.kind.shape {
                 Shape::Button => {
                     let face = if self.kind.enabled { self.touch.face() } else { Face::Rest };
                     button_face(cx, painter, bounds, face, false);
+                    face
                 }
                 Shape::Item => {
                     let state = LookState {
@@ -424,18 +427,14 @@ impl AnyWidget for ActionWidget {
                         ..LookState::default()
                     };
                     cx.item(painter, state, bounds);
+                    Face::Rest
                 }
-            }
+            };
             let Some(laid) = &self.text else { return };
             let x = from_start(bounds, cx.direction(), PADDING, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            let ink = if self.kind.enabled { Token::Text } else { Token::Muted };
-            laid.paint(
-                painter,
-                Point::new(x, top),
-                cx.color(ink),
-                dukui_render::glyph::Antialias::Gray,
-            );
+            let ink = face_ink(cx, face, self.kind.enabled);
+            laid.paint(painter, Point::new(x, top), ink, dukui_render::glyph::Antialias::Gray);
         });
     }
 

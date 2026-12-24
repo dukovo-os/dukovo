@@ -25,8 +25,8 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act, spoken_shortcut,
-    two_stops,
+    Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face, same_act,
+    spoken_shortcut, two_stops,
 };
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
@@ -350,7 +350,7 @@ impl ToggleWidget {
         };
         button_face(cx, painter, bounds, face, false);
         if self.has_content {
-            cx.paint_children(painter);
+            paint_on_face(cx, painter, face);
             return;
         }
         let Some(laid) = &self.text else { return };
@@ -358,10 +358,7 @@ impl ToggleWidget {
         let start = ((bounds.width() - width) / 2.0).round().max(10.0);
         let x = from_start(bounds, cx.direction(), start, width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-        // The pressed face of high contrast is yellow, which takes black text.
-        let ink =
-            if cx.high_contrast() && face == Face::Pressed { Token::OnAccent } else { Token::Text };
-        laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
     }
 
     /// Draws the label and the indicator `draw` makes, which are at the
