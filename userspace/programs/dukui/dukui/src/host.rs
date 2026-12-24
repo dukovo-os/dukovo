@@ -1090,8 +1090,6 @@ impl WindowHost {
             relaid |= self.tree.layout(size);
         }
         self.lists_go_on = self.tree.lists_go_on();
-        // A row whose renaming began has its field once it is filled.
-        self.focus_fields();
         if self.show_named_menus(app) {
             relaid |= self.tree.layout(size);
         }
@@ -1110,6 +1108,9 @@ impl WindowHost {
             self.tell_focus_within(app);
             relaid |= self.tree.layout(size);
         }
+        // A row whose renaming began has its field once it is filled, and the
+        // menu it was chosen in is closed by now.
+        self.focus_fields();
         self.open_surfaces(app);
         self.give_focus_back();
         self.return_lent_keyboard(app);

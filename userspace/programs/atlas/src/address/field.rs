@@ -368,9 +368,8 @@ mod tests {
         let near = astray.near.expect("a folder with a name that is near");
         assert_eq!(said(&near.question), "Did you mean Taxes 2025?");
         assert_eq!(near.at, Where::Folder(scratch.path("documents/Taxes 2025")));
-        let turned = look("~/documents/txaes", &ground).unwrap_err();
-        let meant = turned.near.map(|turned| turned.at);
-        assert_eq!(meant, Some(near.at), "two letters that changed places are one mistake");
+        let swapped = look("~/documents/txaes", &ground).unwrap_err();
+        assert_eq!(swapped.near.map(|near| near.at), Some(near.at));
         let wrong = |typed: &str| {
             let astray = look(typed, &ground).unwrap_err();
             assert_eq!(astray.near, None, "{typed}");
