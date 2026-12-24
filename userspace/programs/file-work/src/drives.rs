@@ -189,14 +189,6 @@ pub enum Ask {
         /// Everyone may.
         everyone: bool,
     },
-    /// Bring a window of the program `process` to the front, which a
-    /// [`Refused::InUse`] just named.
-    Show {
-        /// The drive that it uses.
-        name: String,
-        /// Its number.
-        process: u32,
-    },
 }
 
 /// Why it was not done.
@@ -228,11 +220,8 @@ pub enum Refused {
 pub struct User {
     /// Its app's name, or its own if it is no app.
     pub name: String,
-    /// Its number.
+    /// Its number, by which the window server finds its window.
     pub process: u32,
-    /// It has a window on the screen, so that [`Ask::Show`] can bring it to
-    /// the front.
-    pub window: bool,
 }
 
 #[cfg(test)]
@@ -293,7 +282,7 @@ mod tests {
         let line = serde_json::to_string(&ask).unwrap();
         assert_eq!(line, r#"{"rename":{"name":"A\nB","to":"C"}}"#);
         assert_eq!(serde_json::from_str::<Ask>(&line).unwrap(), ask);
-        let users = vec![User { name: "Terminal".into(), process: 40, window: true }];
+        let users = vec![User { name: "Terminal".into(), process: 40 }];
         let line = serde_json::to_string(&Refused::InUse(users.clone())).unwrap();
         assert_eq!(serde_json::from_str::<Refused>(&line).unwrap(), Refused::InUse(users));
     }

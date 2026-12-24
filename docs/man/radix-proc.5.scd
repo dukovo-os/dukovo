@@ -290,7 +290,9 @@ _/processes/mounts_
 	*ro*,
 	*label=*_label_, and
 	*owner=* with the number of the user whose alone all on it is, which
-	the filesystem itself does not say (ADR 1223). The
+	the filesystem itself does not say (ADR 1223). A line ends with
+	*unwritten* once the disk it was mounted from is gone and never saw
+	changes that the filesystem still holds: they are lost. The
 	first four fields are those of Linux's _/proc/mounts_, and as there,
 	a space, tab, newline or backslash in a field is written *\\040*,
 	*\\011*, *\\012* or *\\134*.

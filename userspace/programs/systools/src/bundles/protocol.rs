@@ -817,6 +817,8 @@ pub struct RunOf {
     pub key: PublicKey,
     pub how: Started,
     pub version: String,
+    /// Its manifest asks to send urgent notifications (ADR 1205).
+    pub critical: bool,
 }
 
 /// An app the account can run, as `apps` says.
@@ -1087,11 +1089,12 @@ impl Answer {
             .into_bytes(),
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Run(run) => format!(
-                "run\t{}\t{}\t{}\t{}\n",
+                "run\t{}\t{}\t{}\t{}{}\n",
                 run.id,
                 run.key.encoded(),
                 run.how.word(),
-                one_line(&run.version)
+                one_line(&run.version),
+                if run.critical { "\tcritical" } else { "" }
             )
             .into_bytes(),
             Answer::Asks(number) => format!("asks\t{number}\n").into_bytes(),
@@ -1295,12 +1298,17 @@ impl Answer {
         if words == ["changed"] {
             return Ok(Some(Answer::Changed));
         }
-        if let ["run", id, key, how, version] = words.as_slice() {
+        if let ["run", id, key, how, version, rest @ ..] = words.as_slice() {
             return Ok(Some(Answer::Run(RunOf {
                 id: checked_id(id).map_err(|why| bad(&why))?,
                 key: PublicKey::decode(key).map_err(|why| bad(&why))?,
                 how: Started::from_word(how).map_err(|why| bad(&why))?,
                 version: one_line(version),
+                critical: match rest {
+                    [] => false,
+                    ["critical"] => true,
+                    _ => return Err(bad("words after a run's version")),
+                },
             })));
         }
         if let ["asks", number] = words.as_slice() {
@@ -1935,6 +1943,14 @@ mod tests {
                 key: key(),
                 how: Started::Launched,
                 version: "1.2.0".into(),
+                critical: false,
+            }),
+            Answer::Run(RunOf {
+                id: "org.example.b".into(),
+                key: key(),
+                how: Started::Asked,
+                version: "1.2.0".into(),
+                critical: true,
             }),
             Answer::Asks(4),
             Answer::App(Offering {

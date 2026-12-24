@@ -158,6 +158,36 @@ fn starting_ends_after_five_seconds_or_when_a_new_window_shows() {
 }
 
 #[test]
+fn a_button_says_the_worst_progress_of_its_windows_and_their_average_share() {
+    let case = |list: &[(Progress, u32)]| {
+        let windows: Vec<Window> = list
+            .iter()
+            .enumerate()
+            .map(|(at, &progress)| Window { progress, ..window(at as u64 + 1, "a/x") })
+            .collect();
+        made(&[], &windows, &history(&windows))[0].progress
+    };
+    assert_eq!(case(&[(Progress::None, 0)]), None);
+    let two = [(Progress::Normal, 200), (Progress::None, 900), (Progress::Normal, 600)];
+    assert_eq!(case(&two), Some((Progress::Normal, 400)));
+    let worse = [(Progress::Normal, 200), (Progress::Failed, 800)];
+    assert_eq!(case(&worse), Some((Progress::Failed, 500)));
+    let paused = [(Progress::Busy, 0), (Progress::Paused, 300)];
+    assert_eq!(case(&paused), Some((Progress::Paused, 300)));
+    assert_eq!(case(&[(Progress::Busy, 0)]), Some((Progress::Busy, 0)));
+}
+
+#[test]
+fn a_button_says_the_most_that_waits_in_its_app() {
+    let windows: Vec<Window> = [3, 120, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(at, badge)| Window { badge, ..window(at as u64 + 1, "a/x") })
+        .collect();
+    assert_eq!(made(&[], &windows, &history(&windows))[0].badge, 120);
+}
+
+#[test]
 fn only_the_first_nine_buttons_have_a_number() {
     let windows: Vec<Window> = (1..=11).map(|id| window(id, &format!("~p{id}"))).collect();
     let got = made(&[], &windows, &history(&windows));
@@ -165,7 +195,7 @@ fn only_the_first_nine_buttons_have_a_number() {
 }
 
 #[test]
-fn a_press_starts_shows_minimizes_or_goes_on_to_the_next_window() {
+fn a_press_starts_shows_minimizes_or_opens_the_previews() {
     let start = |app: &str, how| Deed::Start { app: app.into(), how };
     // The windows by number and state, the press, and what it asks.
     type Case<'a> = (&'a [(u64, u32)], Press, Deed);
@@ -173,9 +203,9 @@ fn a_press_starts_shows_minimizes_or_goes_on_to_the_next_window() {
         (&[], Press::Plain, start("terminal", How::Person)),
         (&[(1, 0)], Press::Plain, Deed::Show(1)),
         (&[(1, state::ACTIVE)], Press::Plain, Deed::Minimize(1)),
-        (&[(1, 0), (2, 0)], Press::Plain, Deed::Show(2)),
-        (&[(1, state::ACTIVE), (2, 0), (3, 0)], Press::Plain, Deed::Show(2)),
-        (&[(1, 0), (2, 0), (3, state::ACTIVE)], Press::Plain, Deed::Show(1)),
+        (&[(1, 0), (2, 0)], Press::Plain, Deed::Previews),
+        (&[(1, state::ACTIVE), (2, 0), (3, 0)], Press::Plain, Deed::Previews),
+        (&[(1, 0), (2, 0), (3, state::ACTIVE)], Press::Plain, Deed::Previews),
         (&[(1, state::ACTIVE)], Press::Another, start("terminal", How::Person)),
         (&[(1, 0)], Press::Administrator, start("terminal", How::Administrator)),
         (&[], Press::Another, start("terminal", How::Person)),

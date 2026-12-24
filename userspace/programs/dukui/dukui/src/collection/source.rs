@@ -36,7 +36,7 @@ use super::moves::{Move, Place, Step};
 use super::row_edit::{Renames, RowEdit};
 use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
-use super::state::RowLook;
+use super::state::{Apart, RowLook};
 use super::tree::Branches;
 use super::visible::Visible;
 
@@ -234,6 +234,18 @@ pub(crate) trait ListSource {
         snapshot: &Snapshot,
         entries: &[Entry],
     ) -> Vec<(usize, Act)>;
+
+    /// How the item `item` stands apart from the rest, as `.row_state`
+    /// says of it with `owner`.
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook>;
+
+    /// Those of `items` that are busy.
+    fn busy(&self, owner: &dyn Any, snapshot: &Snapshot, items: &[usize]) -> HashSet<usize> {
+        let busy = |item: &usize| {
+            self.look(owner, snapshot, *item).is_some_and(|look| look.apart() == Apart::Busy)
+        };
+        items.iter().copied().filter(busy).collect()
+    }
 
     /// Whether `.reorder` was given, and whether its moves may cross
     /// sections.
@@ -1125,6 +1137,11 @@ where
                 Entry::Header(_) => None,
             })
             .collect()
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        let (owner, state) = (owner.downcast_ref::<T>()?, self.row_state.as_ref()?);
+        state(owner, Self::held(snapshot)?.items.get(item)?)
     }
 
     fn reorders(&self) -> Option<bool> {

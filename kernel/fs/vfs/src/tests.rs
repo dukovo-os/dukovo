@@ -1212,6 +1212,8 @@ fn a_mount_whose_disk_is_gone_unmounts_though_its_sync_fails() {
     assert_eq!(vfs.unmount(&K, &root, "stick"), Err(Error::Io));
     assert_eq!(vfs.lose(|source| source == "sdb"), 0);
     assert_eq!(vfs.lose(|source| source == "sdb1"), 1);
+    // It held nothing that the disk had not seen.
+    vfs.mounts(|mount| assert!(!mount.is_cut_short()));
     vfs.unmount(&K, &root, "stick").unwrap();
     assert_eq!(vfs.lose(|source| source == "sdb1"), 0);
     vfs.remove(&K, &root, "stick").unwrap();
@@ -1266,6 +1268,18 @@ fn powering_off_syncs_changes_the_writeback_thread_leaves_for_later() {
     vfs.sync_all().unwrap();
     assert_eq!(waiting.syncs.load(Ordering::Relaxed), 1);
     vfs.unmount(&K, &root, "data").unwrap();
+}
+
+#[test]
+fn a_mount_is_cut_short_once_its_disk_is_gone_with_changes_it_never_saw() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "stick", DIR).unwrap();
+    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let mount = vfs.mount(&K, &root, "stick", waiting, "sdb1", false).unwrap();
+    assert!(!mount.is_cut_short());
+    vfs.lose(|source| source == "sdb1");
+    assert!(mount.is_cut_short());
 }
 
 #[test]

@@ -564,17 +564,32 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator* _name_ [_task_]
+*screen-program* _N_ *person*|*administrator* _name_ [_task_ [_folder_]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
 	asker names a launcher and never a command. One that runs in a
 	terminal is started in one. As *administrator* the command runs through
-	*elevate*(8), which has the secure screen ask for a password. The
-	answer is *ok* and the process number, with the word *terminal* after
-	the number of a terminal, and the start is in the audit log. Refused
+	*elevate*(8), which has the secure screen ask for a password. It
+	starts in _folder_, an absolute path of at most 1024 bytes, which is
+	entered with the person's own rights, and in their home folder without
+	one or where they may not enter it. The answer is *ok* and the process
+	number, with the word *terminal* after the number of a terminal, and
+	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask.
+
+*end-program* _N_ _process_
+	Ends the program that _process_ is of, in session _N_: its window
+	does not answer, and the person chose *End it* (*windowd*(1), *A
+	WINDOW THAT DOES NOT ANSWER*). The program of an app is all that its
+	runner started; another is the process and all it started. They are
+	killed at once. Refused for a process of another session or another
+	account, so for what runs through *elevate*(8), and for the desktop's
+	own programs. What a program started as another account keeps
+	running. The answer is *ok* and how many processes were ended, or
+	why it was not, and both are in the audit log. Refused for a session
+	that is not ready or is ending. Only *sessiond* may ask.
 
 *screen-ai-service* _N_
 	What session _N_'s window server starts *actionsd* with
@@ -583,6 +598,14 @@ closes the connection, but for a session (below):
 	the person, and a connection to *bundled*(8) that authd opened for
 	them. authd makes both anew for each start. Refused for a session
 	that is not ready or is ending. Only *sessiond* may ask.
+
+*screen-notifications* _N_
+	A connection to *notifyd*(8) for the desktop of session _N_: the
+	answer *ok* comes with one descriptor, on which authd has said, as
+	root, which account and session it speaks for. The desktop needs no
+	right of its own to show and answer the person's notifications.
+	Refused as *screen-ai-service* is, and while notifyd does not run.
+	Only *sessiond* may ask.
 
 *run-app* _id_ _display_
 	Runs the app _id_ for the person who asks, or the guest, with four
@@ -640,6 +663,11 @@ closes the connection, but for a session (below):
 	(1 to 240), made at the time-up
 	lock of their screen session with their own password, as *ask-time*
 	does from them (ADR 1111). Only *sessiond* may ask.
+	Each ask reaches the managers as a notification from "Family". A
+	press of its *Allow*, which *notifyd*(8) tells authd of, is the
+	manager's own *answer-ask* with *yes*, from the session they pressed
+	in, where the secure screen asks for their password for that ask
+	alone.
 
 *end-screen-session* _N_ *asked*|*forced*
 	Ends session _N_: with *asked* its processes are hung up, with
@@ -653,12 +681,13 @@ closes the connection, but for a session (below):
 	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
 	(its keeper ended, SES-102); *guest-wiping*, as the guest's last
 	session is being erased and the guest cannot sign in;
-	*frozen* _N_ _until_ and *thawed* _N_, as a managed person's programs
-	are paused at the end of their hours, until the Unix time _until_,
-	and run again (ADR 1111); *working* _N_ [_work_], what the file
-	service of a person does whose last session _N_ is, a line of JSON,
-	and without _work_ once it does nothing (FILE SERVICES), at most once a
-	second; and *guest-ready*, once the guest may
+	*pausing* _N_, *frozen* _N_ _until_ and *thawed* _N_, as a managed
+	person's programs are to be paused at the end of their hours two
+	seconds from then, are paused until the Unix time _until_, and run
+	again (ADR 1111); *working* _N_ [_work_], what the file service of a
+	person does whose last session _N_ is, a line of JSON, and without
+	_work_ once it does nothing (FILE SERVICES), at most once a second;
+	and *guest-ready*, once the guest may
 	sign in again, or went off or on, when the tiles are to be asked
 	again (GUEST). A guest session ended as authd
 	started is told as *ended* _N_ *forced* on the first such
@@ -850,6 +879,11 @@ child of its own, *authd --drive*, does what is asked, as root with the tree
 alone, and answers the program by itself. It goes on when that program ends, so
 that a drive is not left unmounted half way. One thing is done with a drive at a
 time, and with 8 drives at once.
+
+A drive that is ejected goes with every other volume on its disk, and once all
+is written, a notification says that it can be pulled out. While a program uses
+something on the disk, nothing is unmounted, and the answer names the programs,
+each by its app's name or else by its process's.
 
 To say that a drive is for everyone here, or no longer, takes an administrator's
 password, on the same prompt as for work with files. It is in the audit log.
@@ -1354,8 +1388,9 @@ the guest's sign-in meanwhile (SES-103), telling *sessiond*
   goes on answering;
 . it drops the keyring and the notices for the guest, removes the
   number's sign-in records (the machine's own keep their lines) and its
-  grants file, has *bundled*(8) forget its grants (*forget-person*), and
-  removes the number's shared memory objects in _/devices/shm_;
+  grants file, has *bundled*(8) forget its grants (*forget-person*) and
+  *notifyd*(8) its notifications, and removes the number's shared memory
+  objects in _/devices/shm_;
 . it gives the account the next number of the block and a fresh home,
   or, when the guest is turned off, removes the account; and tells
   *sessiond* *guest-ready*.

@@ -413,6 +413,8 @@ struct Authd {
     people: people::People,
     /// The time of the managed people with sessions (ADR 1112).
     times: managing::Times,
+    /// The notifications of the managed people's asks (ADR 1111).
+    family: family::Family,
     /// The ends of the accounts of the people signed in (ADR 1115).
     ends: lifecycle::Ends,
     /// The screen sessions (ADR 1120).
@@ -423,6 +425,8 @@ struct Authd {
     file_services: file_service::FileServices,
     /// What is being done with drives (ADR 1223).
     drive_jobs: drives::Jobs,
+    /// The work for the desktop under way (ADR 1209).
+    desktop: desktop::Desktop,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -517,7 +521,10 @@ mod ai_store;
 mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
+mod desktop;
 mod drives;
+mod ending;
+mod family;
 mod file_service;
 mod groups;
 mod guest;
@@ -1099,12 +1106,15 @@ impl Authd {
                 Request::ScreenApp { number, id, opens, launched } => {
                     (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)
                 }
-                Request::ScreenProgram { number, name, task, administrator } => {
-                    let launcher = (&**name, task.as_deref());
+                Request::ScreenProgram { number, name, task, folder, administrator } => {
+                    let launcher = (&**name, task.as_deref(), folder.as_deref());
                     (self.screen_program(&files, *number, launcher, *administrator, peer), now)
                 }
                 Request::ScreenAiService { number } => {
                     (self.screen_ai_service(i, &files, *number, peer), now)
+                }
+                Request::ScreenNotifications { number } => {
+                    (self.screen_notifications(i, &files, *number, peer), now)
                 }
                 Request::RunApp { id, display } => {
                     (self.run_app(i, &files, id, display, peer), now)
@@ -1118,9 +1128,16 @@ impl Authd {
                 Request::EndScreenSession { number, forced } => {
                     (self.end_screen_session(&files, *number, *forced, peer), now)
                 }
+                Request::EndProgram { number, process } => {
+                    (self.end_program(&files, *number, *process, peer), now)
+                }
                 Request::ScreenEvents => (self.screen_events(i, &files, peer), now),
                 Request::ScreenSessions { numbers } => {
                     (self.screen_sessions(&files, numbers, peer), now)
+                }
+                Request::PowerMode { profile } => self.power_mode(i, &files, profile, peer, now),
+                Request::EjectVolume { name, account } => {
+                    self.eject_volume(i, &files, name, account, peer, now)
                 }
                 Request::SessionOf { login } => (self.session_of(&files, *login, peer), now),
                 Request::Guest { on, now: forced } => {
@@ -1268,8 +1285,14 @@ impl Authd {
                 Request::Rules { name, change, password, ask } => {
                     self.rules(&files, name, change.as_ref(), password.as_deref(), *ask, peer, now)
                 }
-                Request::AskTime { minutes } => (managing::ask_time(&files, *minutes, peer), now),
-                Request::InstallCheck(check) => (managing::install_check(&files, check, peer), now),
+                Request::AskTime { minutes } => {
+                    self.family.look_again();
+                    (managing::ask_time(&files, *minutes, peer), now)
+                }
+                Request::InstallCheck(check) => {
+                    self.family.look_again();
+                    (managing::install_check(&files, check, peer), now)
+                }
                 Request::Asks { password, ask } => {
                     self.asks(&files, password.as_deref(), *ask, peer, now)
                 }
@@ -1277,6 +1300,7 @@ impl Authd {
                     (managing::ai_actions(*number, client, peer), now)
                 }
                 Request::AskAiActions { number, client } => {
+                    self.family.look_again();
                     (managing::ask_ai_actions(&files, *number, client, peer), now)
                 }
                 Request::AnswerAsk { id, yes, password, ask } => {
@@ -1885,6 +1909,7 @@ impl Authd {
             if self.screen_process_ended(process, ended)
                 || self.file_service_ended(process, ended, now)
                 || self.drive_job_ended(process, now)
+                || self.tune_ended(process, ended)
             {
                 continue;
             }
@@ -3227,6 +3252,7 @@ impl Authd {
         self.remove_keyring(&user);
         // The number may come back to another person: the picture does not.
         pictures::forget(user.uid);
+        guest::forget_notifications(user.uid);
         console::removed(name);
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255), and its apps', and what it
@@ -4425,6 +4451,7 @@ impl Authd {
             self.tidy_prompts(now);
             self.clients.retain(|c| !c.done);
             let time_next = self.keep_time(now);
+            let family_next = self.keep_family(now);
             let ends_next = self.keep_ends(now);
             let guest_next = self.keep_guest(now);
             let files_next = self.keep_file_services(now);
@@ -4463,6 +4490,7 @@ impl Authd {
             for (_, listener) in waiting {
                 fds.push(PollFd::new(listener.as_fd(), libc::POLLIN));
             }
+            fds.push(PollFd::optional(self.family.wakes(), libc::POLLIN));
             let next = self
                 .clients
                 .iter()
@@ -4479,6 +4507,7 @@ impl Authd {
                 .chain(self.helps.iter().map(help::Help::next))
                 .chain(self.console.next_check(now))
                 .chain(time_next)
+                .chain(family_next)
                 .chain(ends_next)
                 .chain(guest_next)
                 .chain(files_next)
@@ -4524,6 +4553,9 @@ impl Authd {
                 if events != 0 {
                     self.start_file_service(uid, now);
                 }
+            }
+            if revents.last().is_some_and(|&events| events != 0) {
+                self.take_pressed(now);
             }
             if revents[0] != 0 {
                 self.accept(now);
@@ -4743,11 +4775,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         helps: Vec::new(),
         people: people::People::default(),
         times: managing::Times::default(),
+        family: family::Family::default(),
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
         guest: guest::Guest::default(),
         file_services: file_service::FileServices::default(),
         drive_jobs: drives::Jobs::default(),
+        desktop: desktop::Desktop::default(),
     };
     authd.start_blocking();
     if !rescue::is_rescue() {

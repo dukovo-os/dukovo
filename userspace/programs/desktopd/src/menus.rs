@@ -1,21 +1,28 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The right-press menus of the Super button, the Super menu and the
-//! taskbar, as lists of lines that one component draws, each line with what
-//! it asks to be done.
+//! The right-press menus of the Super button, the Super menu, the taskbar
+//! and the desktop ([`desktop`]), as lists of lines that one component
+//! draws, each line with what it asks to be done.
 //!
-//! A line that cannot be done is left out, never dimmed: what a fixed key,
-//! an app that is not there or the person's [`Rules`] do not allow has no
-//! line. Rows that open a page of Settings are left out, since there is no
-//! such window.
+//! A line that cannot be done is left out: what a fixed key, an app that is
+//! not there or the person's [`Rules`] do not allow has no line. One that
+//! only waits for a window to be there is dimmed instead. Rows that open a
+//! page of Settings are left out, since there is no such window.
+
+pub mod desktop;
 
 use dukui::{Text, t};
+use notifications::{Does, Group, Notification, Show, Switch};
 use settings_file::desktop::Desktop;
 use uninstall::bundle_of;
-use window_protocols::shell::How;
+use window_protocols::shell::{How, Layout, ScreenId};
+
+pub use desktop::IconsAct;
 
 use crate::apps::{App, Apps};
+use crate::files::{self, ATLAS, Folders, Opens};
+use crate::pictures::Own;
 use crate::preferences::{Part, Pins};
 use crate::session::Ask;
 use crate::taskbar::Button;
@@ -26,6 +33,9 @@ const SHIELD: &str = "shield";
 /// The most tasks of an app that a menu has.
 const TASKS_MOST: usize = 8;
 
+/// The ID of a system program's task that it runs as the administrator.
+const ADMINISTRATOR: &str = "administrator";
+
 /// What the person's account may do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rules {
@@ -34,6 +44,32 @@ pub struct Rules {
     pub administrator: bool,
     /// Whether they may remove apps, which a guest may not.
     pub uninstall: bool,
+}
+
+/// What is done with the desktops of a screen, each named by its place in
+/// the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAct {
+    /// Go to one, from its own menu.
+    Go(u32),
+    /// Go to one, from the list of them by name.
+    Show(u32),
+    /// Type its name, from its own menu.
+    Name(u32),
+    /// Type the name of the one that shows, from the list, where F2 does not
+    /// reach it.
+    NameShown(u32),
+    /// Put one at another place of the row.
+    Move(u32, u32),
+    /// Close one, from its own menu.
+    Close(u32),
+    /// Close the one that shows, from the list, where Delete does not reach
+    /// it.
+    CloseShown(u32),
+    /// Have one more.
+    New,
+    /// Open the overview.
+    EveryDesktop,
 }
 
 /// What a line asks to be done.
@@ -72,8 +108,45 @@ pub enum Action {
     Search,
     /// Show the desktop.
     Desktop,
+    /// Show every window side by side.
+    EveryWindow,
+    /// Lay the windows of a screen into a layout, or with none put them
+    /// back.
+    Arrange(ScreenId, Option<Layout>),
+    /// Something of the desktops of a screen.
+    Row(ScreenId, RowAct),
     /// Ask the session.
     Session(Ask),
+    /// Something of the icons on the desktop.
+    Icons(IconsAct),
+    /// Open Atlas.
+    Files(Opens),
+    /// Ask notifyd.
+    Notes(NoteAsk),
+}
+
+/// What a line of a menu asks of notifyd.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteAsk {
+    /// What a press on the button of this ID asks, of the notification with
+    /// this number.
+    Press(u64, String),
+    /// How an app's notifications show.
+    Show(Group, Show),
+    /// Do not disturb.
+    Quiet(Switch),
+    /// Be done with this one.
+    Remove(u64),
+    /// Be done with these.
+    Clear(Vec<u64>),
+    /// Be done with all.
+    ClearAll,
+}
+
+impl From<Opens> for Action {
+    fn from(opens: Opens) -> Action {
+        Action::Files(opens)
+    }
 }
 
 /// The icon of a line.
@@ -83,6 +156,8 @@ pub enum Icon {
     Set(&'static str),
     /// The own icon of the app with this launcher.
     App(String),
+    /// One of the desktop's own.
+    Own(Own),
 }
 
 impl Action {
@@ -93,19 +168,29 @@ impl Action {
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
             Action::Uninstall(_) => "edit-delete",
-            Action::Forget(_) => "list-remove",
+            Action::Forget(_) | Action::Notes(NoteAsk::Remove(_)) => "list-remove",
             Action::AllApps => "view-grid",
             Action::Search => "edit-find",
             Action::Desktop => "user-desktop",
+            Action::EveryWindow => "view-grid",
+            Action::Arrange(_, None) => "edit-undo",
+            Action::Row(_, RowAct::Go(_)) => "folder-open",
+            Action::Row(_, RowAct::Name(_) | RowAct::NameShown(_)) => "edit-rename",
+            Action::Row(_, RowAct::Close(_) | RowAct::CloseShown(_)) => "list-remove",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
             // A task has its app's icon.
             Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
+            Action::Icons(act) => return act.icon().map(Icon::Set),
+            Action::Files(opens) => opens.icon(),
             Action::Raise(_)
             | Action::Close(_)
             | Action::ClearRecent
             | Action::Show(..)
-            | Action::Session(_) => return None,
+            | Action::Arrange(..)
+            | Action::Row(..)
+            | Action::Session(_)
+            | Action::Notes(_) => return None,
         }))
     }
 
@@ -115,9 +200,20 @@ impl Action {
         match self {
             Action::Search => &["Super+S"],
             Action::Desktop => &["Super+D"],
+            Action::EveryWindow => &["Super+W"],
+            Action::Row(_, RowAct::Go(_)) => &["Enter"],
+            Action::Row(_, RowAct::Name(_)) => &["F2"],
+            Action::Row(_, RowAct::Close(_)) => &["Delete"],
             Action::Session(Ask::Lock) => &["Super+L"],
+            Action::Icons(act) => act.keys(),
             _ => &[],
         }
+    }
+
+    /// The key that asks it of what the menu is of, which the panel takes.
+    #[must_use]
+    pub fn key_here(&self) -> Option<&'static str> {
+        matches!(self, Action::Notes(NoteAsk::Remove(_))).then_some("Delete")
     }
 }
 
@@ -128,8 +224,12 @@ pub struct Line {
     pub id: String,
     /// Its words.
     pub words: Text,
+    /// Whether it shows but cannot be chosen.
+    pub dimmed: bool,
     /// Whether it is ticked, for a line that can be.
     pub ticked: Option<bool>,
+    /// Whether it shows the keys that ask the same.
+    pub keys: bool,
     /// Its icon: the shield where an administrator is asked.
     pub icon: Option<Icon>,
     /// What it asks; none for one that opens a submenu.
@@ -143,29 +243,41 @@ pub struct Line {
 pub enum Entry {
     /// A line.
     Line(Line),
+    /// One of a few lines of which one holds, and whether it is this one.
+    Choice(bool, Line),
+    /// What the lines below it are about.
+    Heading(Text),
     /// A rule between two groups.
     Separator,
 }
 
-fn line(id: &str, words: Text, action: Action) -> Line {
+impl From<Line> for Entry {
+    fn from(line: Line) -> Entry {
+        Entry::Line(line)
+    }
+}
+
+pub(crate) fn line(id: &str, words: Text, action: Action) -> Line {
     Line {
         id: id.to_owned(),
         words,
+        dimmed: false,
         ticked: None,
+        keys: true,
         icon: action.icon(),
         action: Some(action),
         submenu: Vec::new(),
     }
 }
 
-/// The groups that have a line, with a separator between two.
-fn joined(groups: impl IntoIterator<Item = Vec<Line>>) -> Vec<Entry> {
+/// The groups that have an entry, with a separator between two.
+fn joined<E: Into<Entry>>(groups: impl IntoIterator<Item = Vec<E>>) -> Vec<Entry> {
     let mut menu = Vec::new();
     for group in groups.into_iter().filter(|group| !group.is_empty()) {
         if !menu.is_empty() {
             menu.push(Entry::Separator);
         }
-        menu.extend(group.into_iter().map(Entry::Line));
+        menu.extend(group.into_iter().map(Into::into));
     }
     menu
 }
@@ -175,23 +287,35 @@ fn start(app: &App, how: How) -> Action {
 }
 
 fn administrator_line(app: &App, rules: Rules) -> Option<Line> {
-    // Only a program of the system's runs as the administrator.
+    // Only a program of the system's runs as the administrator, and Atlas
+    // never does: it asks for each job that needs one.
+    let may = rules.administrator && app.systems && app.launcher.id != ATLAS;
     let action = start(app, How::Administrator);
     let mut run = line("run-as-administrator", t!("run-as-administrator"), action);
     run.icon = Some(Icon::Set(SHIELD));
-    (rules.administrator && app.systems).then_some(run)
+    may.then_some(run)
 }
 
-fn tasks(app: &App) -> Vec<Line> {
-    let tasks = app.launcher.tasks.iter().take(TASKS_MOST);
+/// The tasks of `app`'s launcher. A system program's task "administrator"
+/// starts it as the administrator, and shows only to one who may.
+fn tasks(app: &App, rules: Rules) -> Vec<Line> {
+    let has_line = |id: &str| app.launcher.id != ATLAS || files::is_in_menus(id);
+    let tasks = app.launcher.tasks.iter().filter(|task| has_line(&task.id));
     tasks
-        .map(|task| {
-            let action = Action::Start {
-                app: app.launcher.id.clone(),
-                task: Some(task.id.clone()),
-                how: How::Person,
-            };
-            line(&format!("task:{}", task.id), Text::data(&task.name), action)
+        .take(TASKS_MOST)
+        .filter_map(|task| {
+            let asks = app.systems && task.id == ADMINISTRATOR;
+            if asks && !rules.administrator {
+                return None;
+            }
+            let how = if asks { How::Administrator } else { How::Person };
+            let action =
+                Action::Start { app: app.launcher.id.clone(), task: Some(task.id.clone()), how };
+            let mut line = line(&format!("task:{}", task.id), Text::data(&task.name), action);
+            if asks {
+                line.icon = Some(Icon::Set(SHIELD));
+            }
+            Some(line)
         })
         .collect()
 }
@@ -239,10 +363,11 @@ pub fn app(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry>
     let open =
         [Some(line("open", t!("open"), start(app, How::Person))), administrator_line(app, rules)];
     let pins = [Pins::SuperMenu, Pins::Taskbar].map(|pins| pin_line(id, pins, desktop));
+    let on_desktop = desktop::add_line(id, desktop);
     joined([
         open.into_iter().flatten().collect(),
-        tasks(app),
-        pins.into_iter().flatten().collect(),
+        tasks(app, rules),
+        pins.into_iter().flatten().chain(on_desktop).collect(),
         [Some(details(app)), uninstall_line(app, rules)].into_iter().flatten().collect(),
     ])
 }
@@ -336,7 +461,9 @@ pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
     let leave = Line {
         id: "leave".into(),
         words: t!("leave"),
+        dimmed: false,
         ticked: None,
+        keys: false,
         icon: None,
         action: None,
         submenu: power(),
@@ -353,9 +480,16 @@ pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
     ])
 }
 
-/// The menu of an app's button on the taskbar, pinned or running.
+/// The menu of an app's button on the taskbar, pinned or running. Atlas's
+/// has the `folders` too.
 #[must_use]
-pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+pub fn button(
+    button: &Button,
+    apps: &Apps,
+    desktop: &Desktop,
+    folders: &Folders,
+    rules: Rules,
+) -> Vec<Entry> {
     let close = button.open().then(|| {
         let words = t!("close-windows", count = button.windows.len());
         line("close", words, Action::Close(button.windows.clone()))
@@ -365,25 +499,189 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     };
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
-    let more = Line {
-        icon: Some(Icon::App(id.clone())),
-        ..line("open", Text::data(&app.launcher.name), start(app, own))
+    let is_atlas = id == ATLAS;
+    let words = if is_atlas { t!("new-window") } else { Text::data(&app.launcher.name) };
+    let more = Line { icon: Some(Icon::App(id.clone())), ..line("open", words, start(app, own)) };
+    let asks = app.systems && app.launcher.tasks.iter().any(|task| task.id == ADMINISTRATOR);
+    // The app's own task says the same, where it has one.
+    let run = administrator_line(app, rules).filter(|_| !button.key.elevated && !asks);
+    let mut menu = if is_atlas {
+        files::list(folders)
+    } else {
+        let tasks = tasks(app, rules);
+        let heading = (!tasks.is_empty()).then_some(Entry::Heading(t!("tasks")));
+        heading.into_iter().chain(tasks.into_iter().map(Entry::Line)).collect()
     };
-    let run = administrator_line(app, rules).filter(|_| !button.key.elevated);
+    if !menu.is_empty() {
+        menu.push(Entry::Separator);
+    }
+    let own = [Some(more), run, pin_line(id, Pins::Taskbar, desktop), Some(details(app))];
+    menu.extend(joined([own.into_iter().flatten().collect(), close.into_iter().collect()]));
+    menu
+}
+
+/// What the taskbar's menu goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desk<'a> {
+    /// The screen of the taskbar.
+    pub screen: ScreenId,
+    /// Whether the window server can put the windows of the screen back.
+    pub arranged: bool,
+    /// The layouts that suit the screen.
+    pub layouts: &'a [Layout],
+    /// Whether a window of the screen's desktop shows.
+    pub windows: bool,
+}
+
+/// What laying the windows of a screen side by side opens.
+fn layouts(desk: Desk<'_>) -> Vec<Entry> {
+    let lay = |&layout: &Layout| {
+        let (id, words) = match layout {
+            Layout::Halves => ("halves", t!("lay-halves")),
+            Layout::TwoThirds => ("two-thirds", t!("lay-two-thirds")),
+            Layout::Columns => ("columns", t!("lay-columns")),
+            Layout::Quarters => ("quarters", t!("lay-quarters")),
+            Layout::Stacked => ("stacked", t!("lay-stacked")),
+            Layout::Middle => ("middle", t!("lay-middle")),
+        };
+        let lay = line(id, words, Action::Arrange(desk.screen, Some(layout)));
+        Line { dimmed: !desk.windows, ..lay }
+    };
+    let back = line("back", t!("put-them-back"), Action::Arrange(desk.screen, None));
     joined([
-        tasks(app),
-        [Some(more), run, pin_line(id, Pins::Taskbar, desktop), Some(details(app))]
-            .into_iter()
-            .flatten()
-            .collect(),
-        close.into_iter().collect(),
+        desk.layouts.iter().map(lay).collect(),
+        desk.arranged.then_some(back).into_iter().collect(),
     ])
 }
 
 /// The menu of an empty part of the taskbar.
 #[must_use]
-pub fn taskbar() -> Vec<Entry> {
-    joined([vec![line("desktop", t!("show-desktop"), Action::Desktop)]])
+pub fn taskbar(desk: Desk<'_>) -> Vec<Entry> {
+    let arrange = Line {
+        id: "arrange".into(),
+        words: t!("arrange-windows"),
+        dimmed: false,
+        ticked: None,
+        keys: false,
+        icon: Some(Icon::Own(Own::Layouts)),
+        action: None,
+        submenu: layouts(desk),
+    };
+    let arrange = (!arrange.submenu.is_empty()).then_some(arrange);
+    let every = line("every-window", t!("every-window"), Action::EveryWindow);
+    let clear = line("desktop", t!("show-desktop"), Action::Desktop);
+    joined([[Some(every), Some(clear), arrange].into_iter().flatten().collect::<Vec<_>>()])
+}
+
+/// The menu of a desktop in the overview, at `place` of `count` on `screen`.
+#[must_use]
+pub fn desktop(screen: ScreenId, place: u32, count: u32) -> Vec<Entry> {
+    let row = |act| Action::Row(screen, act);
+    let left =
+        (place > 0).then(|| line("left", t!("move-left"), row(RowAct::Move(place, place - 1))));
+    let after = place + 1;
+    let right =
+        (after < count).then(|| line("right", t!("move-right"), row(RowAct::Move(place, after))));
+    let close = (count > 1).then(|| line("close", t!("close-it"), row(RowAct::Close(place))));
+    joined([
+        vec![
+            line("go", t!("go-to-it"), row(RowAct::Go(place))),
+            line("name", t!("name-it"), row(RowAct::Name(place))),
+        ],
+        [left, right].into_iter().flatten().collect(),
+        close.into_iter().collect(),
+    ])
+}
+
+/// The menu of the taskbar's desktops button: the desktops of `screen` by
+/// their `names`, with the one at `shown` ticked, and what is done with
+/// them, up to `most` desktops.
+#[must_use]
+pub fn desktops(screen: ScreenId, names: Vec<Text>, shown: u32, most: usize) -> Vec<Entry> {
+    let row = |act| Action::Row(screen, act);
+    let count = names.len();
+    let listed = (0u32..).zip(names).map(|(place, name)| {
+        let id = format!("desktop:{place}");
+        Line { ticked: Some(place == shown), ..line(&id, name, row(RowAct::Show(place))) }
+    });
+    let new = (count < most).then(|| line("new", t!("new-desktop"), row(RowAct::New)));
+    let close =
+        (count > 1).then(|| line("close", t!("close-this-one"), row(RowAct::CloseShown(shown))));
+    let name = line("name", t!("name-this-one"), row(RowAct::NameShown(shown)));
+    joined([
+        listed.collect(),
+        [new, Some(name), close].into_iter().flatten().collect(),
+        vec![line("every-desktop", t!("every-desktop"), row(RowAct::EveryDesktop))],
+    ])
+}
+
+/// The menu of `note`, which is from `sender`: its own buttons, how that
+/// one's show, which is `shown`, and the ways to be done with it and with
+/// `all` of theirs.
+#[must_use]
+pub fn notification(note: &Notification, sender: &str, shown: Show, all: Vec<u64>) -> Vec<Entry> {
+    let ask = |id: &str, words: Text, ask: NoteAsk| line(id, words, Action::Notes(ask));
+    let own = note.actions.iter().map(|action| {
+        let icon = match action.does {
+            Some(Does::OpenFolder(_)) => Some("folder-open"),
+            Some(Does::Eject(_)) => Some("media-eject"),
+            _ => (note.open.as_ref() == Some(&action.id)).then_some("folder-open"),
+        };
+        let press = NoteAsk::Press(note.id, action.id.clone());
+        let line = ask(&format!("own:{}", action.id), Text::data(&action.label), press);
+        Line { icon: icon.map(Icon::Set), ..line }
+    });
+    let mut menu = joined([own.collect()]);
+    if !menu.is_empty() {
+        menu.push(Entry::Separator);
+    }
+    // The person chooses about all of the system's at once.
+    let group = note.group();
+    menu.push(Entry::Heading(match group {
+        Group::System => t!("from-system"),
+        _ => t!("from-app", app = Text::data(sender)),
+    }));
+    for (id, words, show) in [
+        ("banners", t!("show-banners"), Show::Banner),
+        ("quietly", t!("show-quietly"), Show::Center),
+        ("off", t!("turn-off"), Show::Off),
+    ] {
+        menu.push(Entry::Choice(show == shown, ask(id, words, NoteAsk::Show(group.clone(), show))));
+    }
+    menu.push(Entry::Separator);
+    let remove = ask("remove", t!("remove-note"), NoteAsk::Remove(note.id));
+    let all = ask("remove-all", t!("remove-all-of-app"), NoteAsk::Clear(all));
+    menu.extend([remove, all].map(Entry::Line));
+    menu
+}
+
+/// For how long do not disturb is to be on, and while it is `on` that it is
+/// not to be: the lines of the bell's menu and of the tile's.
+#[must_use]
+pub fn quiet(on: bool) -> Vec<Entry> {
+    let switch = |name: &str, words: Text, switch: Switch| {
+        Entry::Line(line(name, words, Action::Notes(NoteAsk::Quiet(switch))))
+    };
+    let mut lines = vec![
+        switch("quiet-hour", t!("quiet-hour"), Switch::Hour),
+        switch("quiet-tomorrow", t!("quiet-tomorrow"), Switch::Tomorrow),
+        switch("quiet-on", t!("quiet-on"), Switch::On),
+    ];
+    if on {
+        lines.push(switch("quiet-off", t!("quiet-off"), Switch::Off));
+    }
+    lines
+}
+
+/// The menu of the bell while do not disturb is `on` or not.
+#[must_use]
+pub fn bell(on: bool) -> Vec<Entry> {
+    let mut clear = line("clear-all", t!("clear-all"), Action::Notes(NoteAsk::ClearAll));
+    clear.icon = Some(Icon::Set("list-remove"));
+    let mut menu = vec![Entry::Heading(t!("do-not-disturb"))];
+    menu.extend(quiet(on));
+    menu.extend([Entry::Separator, Entry::Line(clear)]);
+    menu
 }
 
 #[cfg(test)]

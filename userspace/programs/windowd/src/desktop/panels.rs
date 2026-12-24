@@ -2,18 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the desktop does for desktopd's panels and its pictures: it lays
-//! them, gives a panel the keys that were held for it, and steps a
-//! picture that comes ([`crate::shell_protocol`], ADR 1202).
+//! them, gives a panel the keys that were held for it, steps a picture
+//! that comes, and has the small pictures of windows drawn
+//! ([`crate::shell_protocol`], ADR 1202).
 
 use smithay::backend::input::KeyState;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
-use smithay::utils::SERIAL_COUNTER;
+use smithay::desktop::Window;
+use smithay::output::Output;
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
 
 use super::{Desktop, ms};
 use crate::constraints::{Held, Kind};
+use crate::copies::sources::Sources;
+use crate::copies::{Asked, Of};
+use crate::keys;
 use crate::link::Link;
 use crate::reader;
+use crate::scene::desk::at_rest;
+use crate::screens::Failed;
+use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::surfaces::keyboard::Key;
 use crate::windows::Under;
 
@@ -63,8 +72,40 @@ where
 
     /// Gives the keys that were held to the program that has the keyboard,
     /// in their order, each with the modifiers that were down with it.
-    fn give_held(&mut self) {
+    pub(super) fn give_held(&mut self) {
         let keys = self.shell.take_held();
+        self.give_all(keys);
+    }
+
+    /// The keys that were held for the panel of a switch are nobody's. The
+    /// program that has the keyboard hears of the modifiers among them, and
+    /// of the release of what it was told went down.
+    pub(super) fn drop_held(&mut self) {
+        let mut keys = self.shell.take_held();
+        let mut down: Vec<u16> = Vec::new();
+        keys.retain(|key| {
+            let was = down.iter().position(|code| *code == key.code);
+            match (keys::modifier(key.code), key.pressed, was) {
+                (true, ..) | (false, false, None) => true,
+                (false, true, None) => {
+                    down.push(key.code);
+                    false
+                }
+                (false, true, Some(_)) => false,
+                (false, false, Some(at)) => {
+                    down.swap_remove(at);
+                    false
+                }
+            }
+        });
+        self.give_all(keys);
+        // Those that are down still go up unheard as well.
+        self.kept.extend(down);
+    }
+
+    /// Gives `keys` to the program that has the keyboard, as
+    /// [`Desktop::give_held`] does.
+    fn give_all(&mut self, keys: Vec<Key>) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         // What the program was told as it was given the keyboard.
         let mut told = keyboard.modifier_state();
@@ -113,7 +154,9 @@ where
     /// program and no input brings about, on the monotonic clock.
     pub(super) fn panels_due(&self) -> Option<u64> {
         let desktopd = &self.shell.desktopd;
-        [desktopd.surfaces.keys_due(), desktopd.wallpapers.due()].into_iter().flatten().min()
+        let surfaces = &desktopd.surfaces;
+        let due = [surfaces.keys_due(), surfaces.copies.due(), desktopd.wallpapers.due()];
+        due.into_iter().flatten().min()
     }
 
     /// Does what of that is due at `now_ns`. Returns whether a picture
@@ -122,7 +165,64 @@ where
         if self.shell.held_keys_are_due(now_ns) {
             self.give_held();
         }
+        if self.shell.desktopd.surfaces.copies.wake(now_ns) {
+            self.screens.stale();
+        }
         self.shell.desktopd.wallpapers.step(now_ns)
+    }
+
+    /// Has the small pictures be there that the screens show which draw a
+    /// frame at `now_ns`: those in the panels, those of the windows that are
+    /// `offered`, with where each lies on the desktop, and those in the
+    /// place of windows that a view shows small.
+    ///
+    /// # Errors
+    ///
+    /// What the renderer fails with.
+    pub(super) fn renew_copies(
+        &mut self,
+        offered: &[(Window, Rectangle<i32, Logical>)],
+        now_ns: u64,
+    ) -> Result<(), Failed> {
+        let screens = self.screens.drawn_at(now_ns);
+        let windows = &self.shell.windows;
+        let Desktopd { surfaces, wallpapers, .. } = &mut self.shell.desktopd;
+        let mut asked = surfaces.asks(&screens);
+        for (window, place) in offered {
+            let shows = |screen: &&Output| {
+                windows.space.output_geometry(screen).is_some_and(|area| area.overlaps(*place))
+            };
+            let on = |screen| Asked::on(screen, Of::Window(window.clone()), place.size);
+            asked.extend(screens.iter().filter(shows).map(on));
+        }
+        for screen in screens.iter().filter(|_| windows.views.scenes.any()) {
+            let stack = windows.stack_on(&screen.name());
+            asked.extend(stack.windows().filter_map(|placed| at_rest(screen, placed)));
+        }
+        let sources = Sources { windows, wallpapers };
+        surfaces.copies.renew(&mut self.renderer, sources, (&screens, asked), now_ns)
+    }
+
+    /// Draws anew what changed of the small pictures, once the frames of
+    /// `now_ns` are on their way. The screens are due another if any was.
+    ///
+    /// # Errors
+    ///
+    /// What the renderer fails with.
+    pub(super) fn freshen_copies(&mut self, now_ns: u64) -> Result<(), Failed> {
+        let Desktopd { surfaces, wallpapers, .. } = &mut self.shell.desktopd;
+        let sources = Sources { windows: &self.shell.windows, wallpapers };
+        if surfaces.copies.freshen(&mut self.renderer, sources, now_ns)? {
+            self.screens.stale();
+        }
+        Ok(())
+    }
+
+    /// How many small pictures are kept, and how many of them have something
+    /// to show.
+    #[cfg(test)]
+    pub fn copies(&self) -> (usize, usize) {
+        self.shell.desktopd.surfaces.copies.count()
     }
 
     /// What windowd does as it sends desktopd, at `now_ns`, a key that

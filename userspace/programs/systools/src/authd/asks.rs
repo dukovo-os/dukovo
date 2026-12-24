@@ -207,20 +207,27 @@ impl Asks {
         self.asks.iter().filter(same).max_by_key(|ask| ask.id).map(|ask| ask.state)
     }
 
-    /// Files `what` for `account` at `now`, and gives its number: the
-    /// number of the same ask when one waits, whose minutes, for more
-    /// time, become these.
+    /// Files `what` for `account` at `now`, and gives its number: that of
+    /// the same ask when one waits.
+    ///
+    /// An ask for more minutes than the one that waits takes its place
+    /// under a number of its own, so that a yes to the few that a manager
+    /// was told of gives no more. One for fewer is the one that waits.
     ///
     /// # Errors
     ///
     /// When the account has [`WAITING_MAX`] asks waiting.
     pub(super) fn file(&mut self, account: u32, what: What, now: i64) -> Result<u64, String> {
-        let waiting = |ask: &&mut Ask| ask.account == account && ask.state == State::Waiting;
-        if let Some(same) =
-            self.asks.iter_mut().filter(waiting).find(|ask| same_subject(&ask.what, &what))
-        {
-            same.what = what;
-            return Ok(same.id);
+        if let Some(same) = self.waiting_for(account, &what).and_then(|id| self.get(id)) {
+            let id = same.id;
+            let more = match (&same.what, &what) {
+                (What::Time { minutes: few }, What::Time { minutes }) => minutes > few,
+                _ => false,
+            };
+            if !more {
+                return Ok(id);
+            }
+            self.asks.retain(|ask| ask.id != id);
         }
         let count =
             self.asks.iter().filter(|a| a.account == account && a.state == State::Waiting).count();
@@ -263,6 +270,18 @@ impl Asks {
         ask.answered = Some(now);
         ask.by = Some(by);
         Ok(ask.clone())
+    }
+
+    /// The asks that wait for an answer, oldest first.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = &Ask> {
+        self.asks.iter().filter(|ask| ask.state == State::Waiting)
+    }
+
+    /// In how many seconds from `now` the next ask that waits lapses;
+    /// none when none waits.
+    pub(super) fn next_lapse(&self, now: i64) -> Option<u64> {
+        let first = self.waiting().map(|ask| ask.asked.saturating_add(LAPSE)).min()?;
+        Some(u64::try_from(first.saturating_sub(now)).unwrap_or(0).max(1))
     }
 
     /// The asks of the accounts `shown` picks, oldest first.
@@ -362,11 +381,23 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_the_minutes_a_manager_saw_gives_no_more_of_them() {
+        let mut asks = Asks::default();
+        let first = asks.file(1002, What::Time { minutes: 15 }, 100).unwrap();
+        let more = asks.file(1002, What::Time { minutes: 45 }, 110).unwrap();
+        assert_ne!(more, first);
+        assert!(asks.answer(first, true, 1000, 120).is_err());
+        assert_eq!(asks.waiting().count(), 1);
+        // Fewer are the ask that waits, so that nobody is told again for
+        // each of them.
+        assert_eq!(asks.file(1002, What::Time { minutes: 5 }, 130).unwrap(), more);
+        assert_eq!(asks.answer(more, true, 1000, 140).unwrap().what, What::Time { minutes: 45 });
+    }
+
+    #[test]
     fn asking_again_for_what_waits_gives_the_ask_that_waits() {
         let mut asks = Asks::default();
         let first = asks.file(1002, What::Time { minutes: 15 }, 100).unwrap();
-        assert_eq!(asks.file(1002, What::Time { minutes: 45 }, 110).unwrap(), first);
-        assert_eq!(asks.get(first).unwrap().what, What::Time { minutes: 45 });
         let install = asks.file(1002, meander("1.0"), 120).unwrap();
         assert_eq!(asks.file(1002, meander("1.0"), 130).unwrap(), install);
         assert_ne!(asks.file(1002, meander("1.1"), 140).unwrap(), install);

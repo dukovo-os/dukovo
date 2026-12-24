@@ -10,6 +10,7 @@
 //! them, described by `row`, before the view is shown.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -638,6 +639,8 @@ pub(crate) struct Filled {
     /// The commands `.on_activate` made for the items among the entries,
     /// by item, when it was given a method of the component.
     pub(crate) activations: Vec<(usize, Act)>,
+    /// Which of the items among the entries are busy.
+    pub(crate) busy: HashSet<usize>,
     /// Where each entry's first text is, from its row's wrapper down, in a
     /// list that renames its rows (`.edit_row`): a click there after a
     /// pause renames the row.

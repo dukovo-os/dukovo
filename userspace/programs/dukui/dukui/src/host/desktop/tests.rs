@@ -20,6 +20,7 @@ fn panel(edges: u32, reserve: u32) -> Placed {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::Glass,
         dismiss: false,
+        lent: false,
     })
 }
 

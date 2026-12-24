@@ -157,6 +157,12 @@ impl Window {
         format!("{:02}:{:02}", minutes / 60, minutes % 60)
     }
 
+    /// When it ends, as `03:00`.
+    #[must_use]
+    pub fn end(self) -> String {
+        Window::clock(self.end)
+    }
+
     /// "between 02:00 and 03:00".
     #[must_use]
     pub fn words(self) -> String {

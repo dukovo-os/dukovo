@@ -587,13 +587,13 @@ fn no_lock_of_a_program_s_puts_the_pointer_on_a_banner_a_mark_or_under_a_panel()
     hinted(&mut world, &program, (from, from), |world| {
         actionsd.consent.client(1, "Assistant", "reading Notes").unwrap();
         actionsd.catches_up(world);
-        let area = world.desktop.status().unwrap().area();
+        let area = world.desktop.status()[0].area();
         mark = (area.loc.x + area.size.w / 2, area.loc.y + 1);
     });
     assert_eq!(hinted(&mut world, &program, (from, mark), |_| ()), from);
     drop(actionsd);
     world.settle();
-    assert!(world.desktop.status().is_none());
+    assert!(world.desktop.status().is_empty());
     assert_eq!(hinted(&mut world, &program, (from, mark), |_| ()), mark);
     let at = hinted(&mut world, &program, (from, (512, 384)), |world| {
         world.key(KEY_LEFTALT, true);

@@ -275,6 +275,7 @@ pub struct Field<C, G, V> {
     max_length: Option<usize>,
     submit: Option<Act>,
     cancel: Option<Act>,
+    selected: bool,
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
@@ -396,6 +397,7 @@ where
         max_length: None,
         submit: None,
         cancel: None,
+        selected: false,
         focus: None,
         error: None,
         suggestions: None,
@@ -406,6 +408,14 @@ where
 }
 
 impl<C, G: Commands, V: Value> Field<C, G, V> {
+    /// Has all of the value selected when the field opens, so that typing
+    /// replaces it, as for a name that is being changed.
+    #[must_use]
+    pub fn selected(mut self) -> Field<C, G, V> {
+        self.selected = true;
+        self
+    }
+
     /// Shows `text`, in the placeholder's color, while the field is empty.
     #[must_use]
     pub fn placeholder(mut self, text: impl Into<Text>) -> Field<C, G, V> {
@@ -585,6 +595,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             max_length: self.max_length,
             submit: self.submit,
             cancel: self.cancel,
+            selected: self.selected,
             focus: self.focus,
             error: self.error,
             numbers: None,
@@ -622,6 +633,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) max_length: Option<usize>,
     pub(super) submit: Option<Act>,
     pub(super) cancel: Option<Act>,
+    /// Whether all of the value is selected when it opens.
+    pub(super) selected: bool,
     /// The commands for the focus gained and lost.
     pub(super) focus: Option<(Act, Act)>,
     pub(super) error: Option<Text>,
@@ -741,6 +754,10 @@ impl<V: Value> LineWidget<V> {
         };
         widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
+        if widget.kind.selected {
+            let all = vec![Selection::new(0, widget.text.len())];
+            widget.input.editing.select(all, &widget.text);
+        }
         widget.select_draft();
         widget
     }

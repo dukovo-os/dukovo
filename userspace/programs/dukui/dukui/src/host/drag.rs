@@ -455,7 +455,10 @@ impl WindowHost {
             (State::Dragging(session), _) if session.carrier == Carrier::Desktop => false,
             (State::Pressed(press), PointerKind::Move) => {
                 let (dx, dy) = (at.x - press.at.x, at.y - press.at.y);
-                dx.hypot(dy) >= START && self.start_drag(app, event, at, widget_event)
+                let steep = dy.abs() > dx.abs();
+                dx.hypot(dy) >= START
+                    && !(steep && self.drags_sideways_only(&press.source))
+                    && self.start_drag(app, event, at, widget_event)
             }
             (
                 State::Pressed(_),
@@ -532,6 +535,26 @@ impl WindowHost {
         true
     }
 
+    /// Has the list at `source` learn which of the items it has selected
+    /// are busy, out of view too: those are not dragged.
+    fn note_busy<P: Platform>(&mut self, app: &mut Common<P>, view: &Rc<Node>, source: &[usize]) {
+        let Some(list) = self.tree.list_mut(source) else { return };
+        let Some(snapshot) = list.snapshot().cloned() else { return };
+        let (rows, chosen) = (Rc::clone(list.source()), list.chosen());
+        let owner = owner_at(view, self.root, source);
+        let busy =
+            app.runtime.with_component(owner, |component| rows.busy(component, &snapshot, &chosen));
+        list.note_busy(busy.unwrap_or_default());
+    }
+
+    /// Whether the element at `source` drags only to a side.
+    fn drags_sideways_only(&self, source: &NodeRef) -> bool {
+        let found = self.tree.find(source);
+        let view = self.view.as_ref().zip(found);
+        view.and_then(|(view, path)| dragging_at(view, &path))
+            .is_some_and(|dragging| dragging.sideways)
+    }
+
     /// Begins the drag the press noted: the source's method gives what it
     /// carries, and the widgets the press went to lose it.
     fn start_drag<P: Platform>(
@@ -554,9 +577,11 @@ impl WindowHost {
         let Some(dragging) = dragging_at(&view, &source).cloned() else { return false };
         // The rows of a list that only puts them in another order carry
         // nothing that another element takes.
+        let carries = dragging.source.is_some();
         let Some(method) = dragging.source.or_else(|| dragging.reorder.clone()) else {
             return false;
         };
+        self.note_busy(app, &view, &source);
         let below = part.as_deref().and_then(|part| part.strip_prefix(&source[..]));
         let keys = below.and_then(|below| self.tree.drag_keys(&source, below));
         let owner = owner_at(&view, self.root, &source);
@@ -565,6 +590,7 @@ impl WindowHost {
             .with_component(owner, |component| method.build(component, keys.as_deref()))
             .flatten();
         let data = match built {
+            Some(Some(data)) if carries && data.kinds().is_empty() => return false,
             Some(Some(data)) => data,
             // A press that carries nothing never becomes a drag.
             Some(None) => return false,

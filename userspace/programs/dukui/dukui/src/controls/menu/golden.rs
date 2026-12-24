@@ -58,4 +58,6 @@ fn a_picture_stands_where_the_icon_would_and_a_check_mark_stays() {
     assert_eq!(middle(&shown(menu::item(Cmd::Save).picture(&red))), [255, 0, 0, 255]);
     let marked = shown(menu::check_item(true, Cmd::Pin).picture(&red));
     assert_eq!(marked, shown(menu::check_item(true, Cmd::Pin)));
+    let under = menu::submenu_of(Text::verbatim("More"), |more| more.push(menu::item(Cmd::Save)));
+    assert_eq!(middle(&shown(under.picture(&red))), [255, 0, 0, 255]);
 }

@@ -15,10 +15,14 @@ use crate::element::{ElementKind, Kind, MadeAt, Node};
 use crate::layout::{Point, Size};
 use crate::modifiers::Modifiers;
 use crate::render::Painter;
+use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
+use super::super::busy::{over_cell, room_in_cell};
+use super::super::rename::first_text;
+use super::super::state::Apart;
 use super::Shape;
 
 /// A row of a grid list, whose children are its cells.
@@ -98,20 +102,41 @@ impl AnyWidget for RowWidget {
 }
 
 /// One cell of a grid list's row: what the app described for the item, set
-/// in the middle of its column.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// in the middle of its column, with the chip of an item that is busy over
+/// it.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct CellKind {
     /// The item's place among the items, from 1, of `count`.
     pub(super) position: usize,
     pub(super) count: usize,
     pub(super) selected: bool,
+    pub(super) apart: Apart,
+    /// Where the first words of what it holds are, from the cell down,
+    /// which a chip leaves clear.
+    pub(super) name: Option<Vec<usize>>,
 }
 
 impl CellKind {
     /// The node of the cell that holds `content`, which the reader reads
-    /// as one thing.
-    pub(super) fn node(self, content: Rc<Node>) -> Rc<Node> {
-        let modifiers = Modifiers { read_as_one: true, ..Modifiers::default() };
+    /// as one thing, as a list's row is: by `named`, the item's
+    /// `.row_name`, or its first text, and described by the rest; and `chip`
+    /// where the item is busy.
+    pub(super) fn node(
+        mut self,
+        content: Rc<Node>,
+        named: Option<Text>,
+        chip: Option<Rc<Node>>,
+    ) -> Rc<Node> {
+        if chip.is_some() {
+            let below = |path: Vec<usize>| std::iter::once(0).chain(path).collect();
+            self.name = first_text(&content).map(below);
+        }
+        let modifiers = Modifiers {
+            read_as_one: true,
+            accessible_name: named,
+            description: content.wrapped().modifiers.description.clone(),
+            ..Modifiers::default()
+        };
         Rc::new(Node {
             kind: Kind::Widget(Rc::new(self)),
             key: None,
@@ -120,7 +145,7 @@ impl CellKind {
             models: Vec::new(),
             modifiers: Rc::new(modifiers),
             made: content.made,
-            children: vec![content],
+            children: std::iter::once(content).chain(chip).collect(),
             from_iterator: false,
         })
     }
@@ -132,7 +157,7 @@ impl ElementKind for CellKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(CellWidget { kind: *self })
+        Box::new(CellWidget { kind: self.clone() })
     }
 }
 
@@ -146,7 +171,10 @@ impl AnyWidget for CellWidget {
         if let Some(kind) = element.downcast_ref::<CellKind>()
             && *kind != self.kind
         {
-            self.kind = *kind;
+            if kind.name != self.kind.name {
+                cx.relayout();
+            }
+            self.kind = kind.clone();
             cx.accessibility_changed();
             cx.repaint();
         }
@@ -162,14 +190,26 @@ impl AnyWidget for CellWidget {
             Constraints { min: Size::new(0.0, 0.0), max: Size::new(width, f64::INFINITY) },
         );
         cx.place(0, Point::new(((width - content.width) / 2.0).max(0.0), 0.0), content);
-        room.fit(Size::new(width, content.height))
+        let size = room.fit(Size::new(width, content.height));
+        if cx.len() > 1 {
+            let name = self.kind.name.as_ref().and_then(|path| cx.place_below(path));
+            let most = room_in_cell(size, name, cx.token_size("control-size.row"));
+            let chip = cx.measure(1, Constraints::loose(most));
+            cx.place(1, over_cell(size, chip, name), chip);
+        }
+        size
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let state = LookState { selected: self.kind.selected, ..LookState::default() };
         cx.item(painter, state, cx.bounds());
-        for child in 0..cx.len() {
-            cx.paint_child_of_item(child, self.kind.selected, painter);
+        if cx.len() > 0 {
+            painter.opacity(self.kind.apart.opacity(), |painter| {
+                cx.paint_child_of_item(0, self.kind.selected, painter);
+            });
+        }
+        if cx.len() > 1 {
+            cx.paint_child(1, painter);
         }
     }
 
@@ -179,10 +219,14 @@ impl AnyWidget for CellWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::GridCell);
+        node.set_row();
         node.set_position(self.kind.position, self.kind.count);
         node.add_action(access::Action::ScrollIntoView);
         if self.kind.selected {
             node.set_state(State::Selected);
+        }
+        if self.kind.apart == Apart::Busy {
+            node.set_state(State::Busy);
         }
     }
 }

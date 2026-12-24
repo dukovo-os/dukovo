@@ -49,6 +49,7 @@ use super::rename::{Renaming, SlowClick};
 use super::reveal::Revealing;
 use super::row::RowKind;
 use super::source::{Folds, Gesture, ListSource, Snapshot};
+use super::state::Apart;
 use super::visible::Reports;
 
 /// How tall a row is taken to be before one is measured.
@@ -167,6 +168,9 @@ pub(crate) struct ListWidget {
     /// The commands `.on_activate` made, with the component, for the items
     /// shown.
     pub(super) activations: Vec<(usize, Act)>,
+    /// The items something is being done to (`RowState::busy`), among those
+    /// the host described and those chosen when a drag began.
+    pub(super) busy: HashSet<usize>,
     /// Where the first text of each child's row is, from the child down,
     /// in a list that renames its rows.
     pub(super) texts: Vec<Vec<Option<Vec<usize>>>>,
@@ -234,6 +238,7 @@ impl ListWidget {
             marks: Marks::default(),
             index: Index::default(),
             activations: Vec::new(),
+            busy: HashSet::new(),
             texts: Vec::new(),
             renaming: None,
             slow_click: None,
@@ -287,6 +292,7 @@ impl ListWidget {
                 expanded: None,
                 activates: false,
                 checks: false,
+                apart: Apart::No,
             };
         };
         let checks = self.check_room() > 0.0;
@@ -294,8 +300,9 @@ impl ListWidget {
             Entry::Item(index) => {
                 let role = self.source.item_role();
                 let selected = self.source.selected(snapshot, index);
-                let activates =
-                    activated.contains(&index) || self.source.activate(snapshot, index).is_some();
+                let activates = !self.busy.contains(&index)
+                    && (activated.contains(&index)
+                        || self.source.activate(snapshot, index).is_some());
                 match self.source.tree().and_then(|tree| tree.place(snapshot, index)) {
                     Some(place) => RowKind::Item {
                         role,
@@ -306,6 +313,7 @@ impl ListWidget {
                         expanded: place.expanded,
                         activates,
                         checks,
+                        apart: Apart::No,
                     },
                     None => RowKind::Item {
                         role,
@@ -316,6 +324,7 @@ impl ListWidget {
                         expanded: None,
                         activates,
                         checks,
+                        apart: Apart::No,
                     },
                 }
             }
@@ -326,6 +335,21 @@ impl ListWidget {
                 selects: self.source.selecting().headers,
             },
         }
+    }
+
+    /// Takes which of the items the host is to describe are `busy`.
+    pub(crate) fn set_busy(&mut self, busy: HashSet<usize>) {
+        self.busy = busy;
+    }
+
+    /// Notes that the items `busy` are too, wherever they are.
+    pub(crate) fn note_busy(&mut self, busy: HashSet<usize>) {
+        self.busy.extend(busy);
+    }
+
+    /// The items a drag could take: the selected ones.
+    pub(crate) fn chosen(&self) -> Vec<usize> {
+        self.snapshot.as_ref().map_or_else(Vec::new, |shown| self.source.selected_indices(shown))
     }
 
     /// Takes what a view's element holds: its source, and the rows the
@@ -354,6 +378,7 @@ impl ListWidget {
             self.take_aids(aids);
         }
         self.activations.clone_from(&filled.activations);
+        self.busy.clone_from(&filled.busy);
         self.texts.clone_from(&filled.texts);
     }
 

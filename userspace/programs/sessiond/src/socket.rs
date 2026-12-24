@@ -27,6 +27,7 @@ use accounts::request::Answer;
 use radix_abi::file;
 use radix_abi::process::LoginKind;
 use session_screens::view::PowerItem;
+use supplies::mode::Mode;
 use sysapi::{kernel, net};
 
 use crate::sessions::Number;
@@ -133,6 +134,17 @@ pub enum Request {
     /// person in front, root): `brightness`, `brightness up`, `brightness
     /// down`, `brightness 60`.
     Brightness(Option<Brighten>),
+    /// Read the volume, or change it by the line of audiod's socket (the
+    /// person in front, root): `volume`, `volume 40%`, `volume up`,
+    /// `volume down`, `volume mute`, `volume unmute`, `volume output
+    /// NAME`.
+    Volume(Option<String>),
+    /// Read the power mode (anyone in a screen session), or set it (the
+    /// person in front): `power-mode`, `power-mode saver`.
+    PowerMode(Option<Mode>),
+    /// Make a volume safe to pull out (the person in front): `eject
+    /// NAME`.
+    Eject(String),
     /// session.toml was changed: what it says of idle, sleep and shutting
     /// down counts from now on (root, `session settings`).
     Settings,
@@ -186,6 +198,15 @@ impl Request {
                 }
                 _ => return Err("updated needs a bundle's ID and its version".to_owned()),
             },
+            ("volume", "") => Request::Volume(None),
+            ("volume", rest) => Request::Volume(Some(sound_line(rest)?)),
+            ("power-mode", "") => Request::PowerMode(None),
+            ("power-mode", name) => {
+                Request::PowerMode(Some(Mode::of(name).ok_or("no such power mode")?))
+            }
+            ("eject", name) if !name.is_empty() && !name.contains(['/', '\0']) => {
+                Request::Eject(name.to_owned())
+            }
             ("brightness", "") => Request::Brightness(None),
             ("brightness", "up") => Request::Brightness(Some(Brighten::Step(Step::Up))),
             ("brightness", "down") => Request::Brightness(Some(Brighten::Step(Step::Down))),
@@ -209,6 +230,24 @@ impl Request {
             }
         };
         Ok(request)
+    }
+}
+
+/// The line of audiod's socket for `volume REST`.
+fn sound_line(rest: &str) -> Result<String, String> {
+    let percent = |digits: &str| {
+        digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.parse::<u8>().is_ok_and(|percent| percent <= 100)
+    };
+    match rest.split_once(' ') {
+        None if matches!(rest, "mute" | "unmute") => Ok(rest.to_owned()),
+        None if matches!(rest, "up" | "down") || rest.strip_suffix('%').is_some_and(percent) => {
+            Ok(format!("volume {rest}"))
+        }
+        Some(("output", name)) if !name.is_empty() && !name.contains(char::is_control) => {
+            Ok(rest.to_owned())
+        }
+        _ => Err("volume takes 0% to 100%, up, down, mute, unmute or output NAME".to_owned()),
     }
 }
 
@@ -458,6 +497,14 @@ mod tests {
             ("brightness", Request::Brightness(None)),
             ("brightness up", Request::Brightness(Some(Brighten::Step(Step::Up)))),
             ("brightness down", Request::Brightness(Some(Brighten::Step(Step::Down)))),
+            ("volume", Request::Volume(None)),
+            ("volume 40%", Request::Volume(Some("volume 40%".into()))),
+            ("volume up", Request::Volume(Some("volume up".into()))),
+            ("volume mute", Request::Volume(Some("mute".into()))),
+            ("volume output usb0", Request::Volume(Some("output usb0".into()))),
+            ("power-mode", Request::PowerMode(None)),
+            ("power-mode saver", Request::PowerMode(Some(Mode::Saver))),
+            ("eject My Stick", Request::Eject("My Stick".into())),
             ("brightness 0", Request::Brightness(Some(Brighten::To(0)))),
             ("brightness 060", Request::Brightness(Some(Brighten::To(60)))),
             ("brightness 100", Request::Brightness(Some(Brighten::To(100)))),
@@ -486,6 +533,12 @@ mod tests {
             "brightness 60%",
             "brightness cycle",
             "brightness up now",
+            "volume 40",
+            "volume 101%",
+            "volume output",
+            "power-mode turbo",
+            "eject",
+            "eject ../etc",
         ] {
             assert!(Request::parse(wrong).is_err(), "{wrong:?}");
         }

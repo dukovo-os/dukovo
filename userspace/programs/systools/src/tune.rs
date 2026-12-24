@@ -627,6 +627,11 @@ fn recommend() -> Result<i32, Fail> {
     Ok(0)
 }
 
+/// The profile an administrator chose, if one did and the file reads.
+pub(crate) fn chosen_profile() -> Option<String> {
+    chosen().ok()?.profile
+}
+
 /// `elevate tune set [NAME] [--saver-below PERCENT]`: chooses a profile, or
 /// the charge at which a low battery has [`SAVER`] in use, and has the
 /// `tune` service apply what that comes to.

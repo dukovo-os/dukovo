@@ -33,11 +33,16 @@
 //!   must do to prove itself, and `update checks add`, `remove` and
 //!   `essential` change that ([`checks`]).
 //! - `update apply --only system|firmware|apps|ID` does one part alone.
+//! - `update apply --restart` restarts into what it staged, and `update
+//!   apply --tonight` has updated do so at the end of tonight's window
+//!   ([`tonight`]); the buttons of the notification that says what waits
+//!   ([`notice`]) ask for them.
 //!
 //! updated(8), a service, checks once a day, ten minutes after the
 //! machine starts, and does what updates.toml(5) says: by default it
 //! tells whoever is signed in. It never restarts the machine, unless it
-//! is unattended and has a restart time. A staged release the release
+//! is unattended and has a restart time, or an administrator asked for
+//! tonight. A staged release the release
 //! keys withdraw is unstaged at the next check; just before an
 //! unattended restart into a staged release, updated asks the server
 //! once more, and waits while its waves are held (ADRs 0456, 0469). A
@@ -60,16 +65,21 @@ mod documents;
 mod held;
 pub(crate) mod last;
 mod later;
+mod notice;
 mod settings;
+mod tonight;
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use sysapi::signal::{self, Caught};
 
 use crate::alerts::client::Screen;
 use crate::alerts::protocol::{About, Alert, Severity};
 use crate::args::{Arg, Args};
+use crate::bundles::tonight::Window;
 use crate::notifyd::{self, Urgency};
 use crate::sysupdate::checked::Found;
 use crate::sysupdate::later::{self as reminder, Later};
@@ -78,9 +88,13 @@ use crate::sysupdate::reasons::{Reason, Reasons};
 use crate::sysupdate::starts::{self, Outcome};
 use crate::sysupdate::{self, firmware, place, request, stage};
 use crate::util::{self, Fail, fail};
-use crate::{bundles, power};
+use crate::wake::Wake;
+use crate::{bundles, power, service, session};
 
-const USAGE: &str = "usage: update [check [--json] | apply [--only PART] [--yes] | undo ITEM \
+use self::notice::Waiting;
+
+const USAGE: &str = "usage: update [check [--json] | apply [--only PART | --restart | \
+                     --tonight] [--yes] [--tell] | undo ITEM \
                      [--settings-from-before | --keep-settings] | hold ITEM [--why TEXT] | \
                      unhold ITEM | later ITEM (--for 1d | --for 7d | --off) | \
                      history [--json] | advisories [--json] | last [--json] | settings [--json] | \
@@ -107,6 +121,9 @@ fn every(settings: &Settings) -> Duration {
     if settings.canary { EVERY_CANARY } else { EVERY }
 }
 
+/// SIGHUP, with which `update apply` has updated look again at once.
+static RELOAD: Caught = Caught::new();
+
 /// What netd(8) says of the connection: `yes` on the first line while the
 /// one that carries the default route is metered.
 const METERED: &str = "/system/live/netd/metered";
@@ -124,6 +141,8 @@ pub fn update(args: &mut Args) -> Result<i32, Fail> {
         _ => {}
     }
     let mut yes = false;
+    let mut then = Then::Nothing;
+    let mut tells = false;
     let mut json = false;
     let mut item = None;
     let mut only = None;
@@ -146,6 +165,14 @@ pub fn update(args: &mut Args) -> Result<i32, Fail> {
                 json = true;
             }
             Arg::Long(name) if name == "yes" && action.as_deref() == Some("apply") => yes = true,
+            Arg::Long(name) if name == "tell" && action.as_deref() == Some("apply") => tells = true,
+            Arg::Long(name)
+                if (name == "restart" || name == "tonight")
+                    && action.as_deref() == Some("apply")
+                    && then == Then::Nothing =>
+            {
+                then = if name == "restart" { Then::Restart } else { Then::Tonight };
+            }
             Arg::Long(name)
                 if name == "only" && action.as_deref() == Some("apply") && only.is_none() =>
             {
@@ -171,10 +198,19 @@ pub fn update(args: &mut Args) -> Result<i32, Fail> {
     if why.as_deref().is_some_and(|why| !bundles::protocol::why_ok(why)) {
         return Err(util::usage("--why takes one line of at most 200 characters".into()));
     }
+    if only.is_some() && then != Then::Nothing {
+        return Err(util::usage("--only goes with neither --restart nor --tonight".into()));
+    }
     let needs_item = || item.clone().ok_or_else(|| util::usage(USAGE.into()));
     match action.as_deref() {
         None | Some("check") => check(json),
-        Some("apply") => apply(yes, only.as_deref()),
+        Some("apply") => {
+            let done = apply(yes, only.as_deref(), then);
+            if tells {
+                tell_asker(&done);
+            }
+            done
+        }
         Some("undo") => undo(&needs_item()?, keep),
         Some("hold") => hold(&needs_item()?, true, why.as_deref()),
         Some("unhold") => hold(&needs_item()?, false, None),
@@ -475,15 +511,55 @@ impl<'a> Only<'a> {
     }
 }
 
+/// When what `update apply` staged starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// At the next restart someone chooses.
+    Nothing,
+    /// At once: the machine restarts.
+    Restart,
+    /// At the end of tonight's window.
+    Tonight,
+}
+
+/// Tells who asked how `update apply` went, when it did not go well: the
+/// window that the desktop ran it in closes as it ends.
+fn tell_asker(done: &Result<i32, Fail>) {
+    let why = match done {
+        Ok(0) => return,
+        Ok(_) => "`log updated` and `update history` say more.",
+        Err(why) => &why.message,
+    };
+    let (urgency, to) = (Urgency::Normal, [asker()]);
+    let title = "The update was not installed";
+    if let Err(why) = notifyd::send_to(notice::APP, title, why, urgency, &to) {
+        println!("update: cannot tell of it: {}", why.message);
+    }
+}
+
+/// Has updated look again at what waits, if it runs.
+fn wake_updated() {
+    if let Err(why) = service::ask("reload updated") {
+        println!("update: updated was not told: {}", why.message);
+    }
+}
+
 /// `update apply`: stages the system update, or the firmware set, and
-/// updates the apps; or, with `only`, one part of that. Nothing restarts.
-fn apply(yes: bool, only: Option<&str>) -> Result<i32, Fail> {
+/// updates the apps; or, with `only`, one part of that. Nothing restarts,
+/// unless `then` says so.
+fn apply(yes: bool, only: Option<&str>, then: Then) -> Result<i32, Fail> {
     let only = Only::of(only);
     let part = match only {
         Only::System => Part::System,
         Only::Firmware => Part::Firmware,
         Only::All => Part::Either,
-        Only::Apps | Only::App(_) => return apps_only(yes, only),
+        Only::Apps | Only::App(_) => {
+            let done = apps_only(yes, only);
+            if last::is_root() {
+                wake_updated();
+            }
+            return done;
+        }
     };
     match &stage_offered(part)? {
         Some(Staged { what, said }) => {
@@ -505,13 +581,42 @@ fn apply(yes: bool, only: Option<&str>) -> Result<i32, Fail> {
         return Ok(0);
     }
     let mut words = vec!["update", "--for-everyone"];
+    if then == Then::Tonight {
+        words.push("--tonight");
+    }
     if yes {
         words.push("--yes");
     }
     if let Err(why) = bundle(&words) {
         println!("update: the apps were not updated: {}", why.message);
     }
+    match then {
+        // The apps it told of may be done.
+        Then::Nothing if last::is_root() => wake_updated(),
+        Then::Nothing => {}
+        _ if !staged_before() => println!("update: nothing needs a restart"),
+        Then::Restart => {
+            restart().map_err(|why| {
+                fail(format!("the update waits for a restart, which was refused: {}", why.message))
+            })?;
+        }
+        Then::Tonight => {
+            tonight::want()?;
+            let end = Window::of(Settings::load()?.restart.as_deref()).end();
+            println!("update: Dukovo restarts into it tonight at {end}");
+            wake_updated();
+        }
+    }
     Ok(0)
+}
+
+/// Restarts the computer. In a session at the screens every app is asked to
+/// save first, as when the desktop restarts it; a console, a program over
+/// SSH and a computer without screens restart as with reboot(8).
+fn restart() -> Result<(), Fail> {
+    let asked =
+        if session::is_at_the_screens()? { session::ask("restart") } else { power::ask("reboot") };
+    asked.map(|_| ())
 }
 
 /// `update apply --only apps` or `--only ID`: the apps alone. Unlike the
@@ -766,8 +871,13 @@ pub fn updated(args: &mut Args) -> Result<i32, Fail> {
             other => return Err(args.unknown(&other)),
         }
     }
+    let wake = Wake::on_each(&[&RELOAD]).map_err(|err| util::failed(&"a pipe", err))?;
+    let _ = signal::catch(libc::SIGHUP, &RELOAD, 0);
+    if let Ok(running) = place::root().and_then(|root| stage::running_version(&root)) {
+        notice::started(&format!("Dukovo {running}"), tonight::is_wanted());
+    }
     if !once {
-        std::thread::sleep(FIRST);
+        pause(&wake, FIRST);
     }
     let mut first = true;
     loop {
@@ -798,24 +908,66 @@ pub fn updated(args: &mut Args) -> Result<i32, Fail> {
             (Some(restart), true) if settings.unattended => {
                 let wait = until(restart);
                 println!("updated: restarting into the update at {restart}");
-                std::thread::sleep(wait);
-                // A pause or a withdrawal since the stage stops the
-                // restart.
-                match staged_since(&settings) {
-                    Some(Since::Withdrawn { version, reason }) => {
-                        unstage_withdrawn(&version, &reason);
-                    }
-                    Some(Since::Held { version, why }) => tell(&format!(
-                        "the waves of Dukovo {version} are held: {why}; the restart into it waits"
-                    )),
-                    None => {
-                        if let Err(why) = power::request("reboot") {
-                            println!("updated: cannot ask Spark to restart: {}", why.message);
-                        }
-                    }
+                if pause(&wake, wait) {
+                    restart_into_staged(&settings);
+                    // It is that time for a minute, and a restart that
+                    // waits is asked for again tomorrow.
+                    pause(&wake, Duration::from_mins(1));
                 }
             }
-            _ => std::thread::sleep(every(&settings)),
+            _ => {
+                pause(&wake, every(&settings));
+            }
+        }
+    }
+}
+
+/// Restarts into the staged update, unless a pause or a withdrawal since
+/// the stage stops that, or it was unstaged. It is tonight's restart too,
+/// if one was asked for, so that the machine does not restart twice.
+fn restart_into_staged(settings: &Settings) {
+    tonight::forget();
+    match staged_since(settings) {
+        Some(Since::Withdrawn { version, reason }) => unstage_withdrawn(&version, &reason),
+        Some(Since::Held { version, why }) => tell(&format!(
+            "the waves of Dukovo {version} are held: {why}; the restart into it waits"
+        )),
+        None if !staged_before() => println!("updated: nothing is staged: no restart"),
+        None => match power::ask("reboot") {
+            // Nothing is checked or asked while the machine goes down.
+            Ok(_) => std::thread::sleep(FIRST),
+            Err(why) => println!("updated: Spark does not restart: {}", why.message),
+        },
+    }
+}
+
+/// Waits `time`, and does meanwhile what `update apply` asks for: the
+/// restart it wants tonight. Whether the time passed; not when `update
+/// apply` changed what waits, which a check then tells of at once.
+fn pause(wake: &Wake, time: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        let left = time.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return true;
+        }
+        let settings = Settings::load().unwrap_or_default();
+        let wait = match tonight::next(settings.restart.as_deref()) {
+            Some(tonight::Due::Now) => {
+                println!("updated: restarting into the update, as asked for tonight");
+                notice::withdraw();
+                restart_into_staged(&settings);
+                left
+            }
+            Some(tonight::Due::In(wait)) => wait.min(left),
+            None => left,
+        };
+        wake.wait(Some(wait));
+        if RELOAD.take() {
+            if !tonight::is_wanted() {
+                return false;
+            }
+            notice::tell_tonight(&Window::of(settings.restart.as_deref()).end());
         }
     }
 }
@@ -892,6 +1044,13 @@ fn staged_before() -> bool {
     place::root()
         .and_then(|root| place::state(&root))
         .is_ok_and(|(_, state)| state.trying.is_some())
+}
+
+/// The release of the update staged before, if one waits to be tried.
+fn staged_release() -> Option<String> {
+    let root = place::root().ok()?;
+    let (_, state) = place::state(&root).ok()?;
+    Some(root.about(state.trying?)?.version)
 }
 
 /// Unstages the withdrawn release `version`, and says so.
@@ -1010,11 +1169,22 @@ fn round(settings: &Settings) -> bool {
         advisories::gather(later.later.iter().any(|entry| reminder::is_app(&entry.item)))
     };
     let put_off = PutOff { later: &later, advice: &advice, now_ms: util::now_ns() / 1_000_000 };
+    // What is not looked at below waits as it did.
+    let mut waiting = Waiting {
+        metered: waits(settings, metered),
+        system_unseen: true,
+        apps_unseen: true,
+        ..Waiting::default()
+    };
     if !staged {
-        staged = system_round(settings, metered, &put_off);
+        staged = system_round(settings, metered, &put_off, &mut waiting);
     }
     security_round();
-    apps_round(settings, metered, &put_off);
+    apps_round(settings, metered, &put_off, &mut waiting);
+    // While the notification says that tonight is chosen, it stays.
+    if !tonight::is_wanted() {
+        notice::tell(waiting);
+    }
     keep_last();
     staged
 }
@@ -1153,15 +1323,26 @@ fn to_tell(
 }
 
 /// The system and firmware part of a check.
-fn system_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>) -> bool {
+fn system_round(
+    settings: &Settings,
+    metered: bool,
+    put_off: &PutOff<'_>,
+    waiting: &mut Waiting,
+) -> bool {
     let choice = choice(settings, metered);
     if choice == Choice::Stage {
         return match stage_offered(Part::Either) {
             Ok(Some(Staged { what, .. })) => {
-                tell(&format!("{what} is staged: it starts at the next restart"));
+                println!("updated: {what} is staged: it starts at the next restart");
+                let set = what.strip_prefix("firmware ").map(|set| format!("Firmware {set}"));
+                waiting.system = Some(set.unwrap_or(what));
+                waiting.staged = true;
                 true
             }
-            Ok(None) => false,
+            Ok(None) => {
+                waiting.system_unseen = false;
+                false
+            }
             Err(why) => {
                 tell(&format!("the update could not be staged: {}", why.message));
                 tell_alertd(&not_staged_alert(&why.message));
@@ -1169,24 +1350,34 @@ fn system_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>) -> boo
             }
         };
     }
-    let waiting = place::root().and_then(|root| {
+    let plan = place::root().and_then(|root| {
         let running = stage::running_version(&root)?;
         let mut client = online::Client::connect(settings.clone())?;
         online::plan(&mut client, &running, None)
     });
-    let system = match waiting {
+    waiting.system_unseen = plan.is_err();
+    let system = match plan {
         Ok(Plan::Update { offered, .. }) => Some(offered),
         _ => None,
     };
-    let firmware = || firmware_offer().ok().and_then(|offer| offer.take);
+    let firmware = || {
+        let offer = firmware_offer();
+        waiting.system_unseen |= offer.is_err();
+        offer.ok()?.take
+    };
     match to_tell(system, firmware, put_off) {
         Some(Told::System(offered)) => {
             if choice == Choice::Download {
                 let _ = sysupdate::check(None, true);
             }
-            tell(&system_notice(&offered, choice));
+            println!("updated: {}", system_notice(&offered, choice));
+            waiting.staged = staged_release().as_ref() == Some(&offered);
+            waiting.system = Some(format!("Dukovo {offered}"));
         }
-        Some(Told::Firmware(set)) => tell(&firmware_notice(&set, choice)),
+        Some(Told::Firmware(set)) => {
+            println!("updated: {}", firmware_notice(&set, choice));
+            waiting.system = Some(format!("Firmware {set}"));
+        }
         None => {}
     }
     false
@@ -1204,7 +1395,9 @@ fn security_round() {
 /// What a check tells of the apps' updates, from what `bundle update
 /// --check` printed in `text`: its summary, or the summary of those that
 /// are not put off, or nothing when it listed none or all are put off.
-fn apps_to_tell(text: &str, put_off: &PutOff<'_>) -> Option<String> {
+///
+/// With it, those that wait, each with the version on offer.
+fn apps_to_tell(text: &str, put_off: &PutOff<'_>) -> Option<(String, Vec<String>)> {
     let summary = text.lines().last().unwrap_or_default().to_string();
     let mut lines = text.lines().skip_while(|line| !line.starts_with("ID "));
     lines.next()?;
@@ -1217,19 +1410,22 @@ fn apps_to_tell(text: &str, put_off: &PutOff<'_>) -> Option<String> {
         })
         .collect();
     if rows.is_empty() {
-        return Some(summary);
+        return Some((summary, Vec::new()));
     }
-    let told = rows.iter().filter(|(id, to)| !put_off.stands(id, to)).count();
-    match told {
+    let told: Vec<String> = rows
+        .iter()
+        .filter(|(id, to)| !put_off.stands(id, to))
+        .map(|(id, to)| format!("{id} {to}"))
+        .collect();
+    match told.len() {
         0 => None,
-        n if n == rows.len() => Some(summary),
-        n => Some(format!("{n} to update")),
+        n if n == rows.len() => Some((summary, told)),
+        n => Some((format!("{n} to update"), told)),
     }
 }
 
 /// The apps part of a check: updated for everyone, or told of.
-fn apps_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>) {
-    let waiting = waits(settings, metered);
+fn apps_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>, waiting: &mut Waiting) {
     let takes = takes_apps(settings, metered);
     let mut words = vec!["update", "--for-everyone"];
     words.push(if takes { "--yes" } else { "--check" });
@@ -1238,8 +1434,13 @@ fn apps_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>) {
     let text = String::from_utf8_lossy(&output.stdout);
     let summary = text.lines().last().unwrap_or_default().to_string();
     println!("updated: apps: {summary}");
-    if !takes && let Some(summary) = apps_to_tell(&text, put_off) {
-        tell(&apps_notice(&summary, waiting));
+    // Its last line names each catalog that could not be read. While the
+    // update server is reached, one that is not is that catalog's trouble.
+    let unread = !output.status.success() || waiting.system_unseen && summary.contains("; ");
+    waiting.apps_unseen = unread;
+    if !takes && let Some((summary, apps)) = apps_to_tell(&text, put_off) {
+        println!("updated: {}", apps_notice(&summary, waiting.metered));
+        waiting.apps = apps;
     }
 }
 
@@ -1408,13 +1609,16 @@ mod tests {
     fn a_check_tells_of_the_apps_that_are_not_put_off_and_nothing_when_all_are() {
         let none = advice(None, None);
         let told = |later: &Later, advice: &advisories::Advisories, now_ms: u64| {
-            apps_to_tell(APPS_CHECKED, &PutOff { later, advice, now_ms })
+            apps_to_tell(APPS_CHECKED, &PutOff { later, advice, now_ms }).map(|told| told.0)
         };
         let summary = "2 to update, 5 up to date";
         assert_eq!(told(&Later::default(), &none, NOW_MS).as_deref(), Some(summary));
         // One of the two is put off: the summary counts the other.
         let tomorrow = put_off_until(NOW_MS + DAY_MS);
         assert_eq!(told(&tomorrow, &none, NOW_MS).as_deref(), Some("1 to update"));
+        let put_off = PutOff { later: &tomorrow, advice: &none, now_ms: NOW_MS };
+        let (_, apps) = apps_to_tell(APPS_CHECKED, &put_off).unwrap();
+        assert_eq!(apps, ["org.example.tea 0.9.1"]);
         // Its time past, or an advisory fixed by the update, and it is told of again.
         assert_eq!(told(&tomorrow, &none, NOW_MS + DAY_MS).as_deref(), Some(summary));
         assert_eq!(told(&tomorrow, &advice(None, Some("1.3.0")), NOW_MS).as_deref(), Some(summary));
@@ -1432,7 +1636,7 @@ mod tests {
         let put_off = PutOff { later: &both, advice: &none, now_ms: NOW_MS };
         assert_eq!(apps_to_tell("0 to update, 7 up to date", &put_off), None);
         let odd = "ID  INSTALLED  NEWEST\nnot an id\n1 to update";
-        assert_eq!(apps_to_tell(odd, &put_off).as_deref(), Some("1 to update"));
+        assert_eq!(apps_to_tell(odd, &put_off), Some(("1 to update".into(), Vec::new())));
     }
 
     fn said(version: &str, text: &str) -> Reason {

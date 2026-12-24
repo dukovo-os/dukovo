@@ -9,4 +9,12 @@ summary = "Your files and folders"
 program = "/system/commands/atlas"
 icon = "icons/atlas.svg"
 keywords = ["files", "folders", "trash", "drives"]
-tasks = [{ id = "new-window", name = "New window", arguments = [] }]
+tasks = [
+  { id = "window", name = "New window" },
+  { id = "home", name = "Home folder", arguments = ["atlas:home"] },
+  { id = "computer", name = "This computer", arguments = ["atlas:computer"] },
+  { id = "trash", name = "Trash", arguments = ["atlas:trash"] },
+  { id = "work", name = "Running work", arguments = ["atlas:work"] },
+  { id = "empty-trash", name = "Empty the Trash", arguments = ["atlas:empty-trash"] },
+  { id = "here", name = "Files of this folder", arguments = ["."] },
+]

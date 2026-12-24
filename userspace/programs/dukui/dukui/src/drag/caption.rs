@@ -18,19 +18,17 @@ use std::sync::Arc;
 use dukui_render::geometry::RoundedRect;
 use dukui_render::glyph::Antialias;
 use dukui_text::{Laid, TextStyle, Weight};
-use dukui_tokens::Token;
 
 use crate::access;
 use crate::controls::badge;
-use crate::controls::look::two_stops;
+use crate::controls::look::tip_ground;
 use crate::controls::{Mark, text};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
-use crate::layout::{Point, Rect, Size};
-use crate::render::{Painter, StrokeStyle};
+use crate::layout::{Point, Size};
+use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
-use crate::window_tree::env::Direction;
 
 /// The caption's room around its words, across and down.
 const PAD: Size = Size::new(8.0, 2.0);
@@ -87,29 +85,15 @@ impl AnyWidget for Caption {
         let words = cx.measure(0, loose(widest - after));
         let size =
             Size::new(words.width + after + 2.0 * PAD.width, words.height + 2.0 * PAD.height);
-        let from_start = |start: f64, width: f64| match cx.inherited.direction {
-            Direction::LeftToRight => start,
-            Direction::RightToLeft => size.width - start - width,
-        };
-        let words_at = from_start(PAD.width, words.width);
-        let hint_at =
-            hint.map(|hint| (from_start(PAD.width + words.width + apart, hint.width), hint));
-        cx.place(0, Point::new(words_at, PAD.height), words);
-        if let Some((start, hint)) = hint_at {
-            cx.place(1, Point::new(start, PAD.height), hint);
+        cx.place(0, Point::new(PAD.width, PAD.height), words);
+        if let Some(hint) = hint {
+            cx.place(1, Point::new(PAD.width + words.width + apart, PAD.height), hint);
         }
         room.fit(size)
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        let (top, bottom) = (cx.color_named("tooltip.fill.1"), cx.color_named("tooltip.fill.2"));
-        painter.fill(&rounded(bounds), two_stops(&bounds, top, bottom));
-        painter.stroke(
-            &rounded(bounds.inset(0.5)),
-            cx.color(Token::Control),
-            &StrokeStyle::new(1.0),
-        );
+        tip_ground(cx, painter, cx.bounds(), RADIUS);
         cx.paint_children(painter);
     }
 
@@ -118,10 +102,6 @@ impl AnyWidget for Caption {
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
-}
-
-fn rounded(bounds: Rect) -> RoundedRect {
-    RoundedRect::new(bounds, RADIUS)
 }
 
 /// How many things are in hand, `count`, in a pill with an outline.

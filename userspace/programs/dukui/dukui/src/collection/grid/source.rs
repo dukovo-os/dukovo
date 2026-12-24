@@ -34,6 +34,7 @@ use super::super::moves::Step;
 use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
+use super::super::state::{Apart, RowLook};
 use super::cells::{CellKind, RowKind};
 use super::rows::Rows;
 use super::{Across, Grid, GridColumns, Shape};
@@ -148,7 +149,16 @@ impl ListSource for Cells {
                 let item = held.rows.item(row, cell)?;
                 let content = self.list.describe(owner, &held.items, Entry::Item(item))?;
                 let selected = self.list.selected(&held.items, item);
-                Some(CellKind { position: item + 1, count: held.items.len, selected }.node(content))
+                let look = self.list.look(owner, &held.items, item);
+                let kind = CellKind {
+                    position: item + 1,
+                    count: held.items.len,
+                    selected,
+                    apart: look.as_ref().map_or(Apart::No, RowLook::apart),
+                    name: None,
+                };
+                let name = self.list.row_name(owner, &held.items, item);
+                Some(kind.node(content, name, look.and_then(|look| look.chip())))
             })
             .collect::<Option<Vec<_>>>()?;
         Some(RowKind { shape: self.shape }.node(cells))
@@ -242,6 +252,10 @@ impl ListSource for Cells {
 
     fn activate(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
         self.list.activate(&Self::grid_of(snapshot)?.items, item)
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        self.list.look(owner, &Self::grid_of(snapshot)?.items, item)
     }
 
     fn activations(

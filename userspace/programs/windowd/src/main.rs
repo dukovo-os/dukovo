@@ -34,6 +34,7 @@
 
 mod access;
 mod activation;
+mod answers;
 mod app_list;
 mod appearance;
 mod apps;
@@ -44,10 +45,12 @@ mod clients;
 mod clipboard;
 mod consent;
 mod constraints;
+mod copies;
 mod curve;
 mod desktop;
 mod desktop_program;
 mod devices;
+mod drives;
 mod frame_clock;
 mod global_shortcuts;
 mod handed;
@@ -62,30 +65,41 @@ mod log;
 mod look;
 mod magnify;
 mod manager;
+mod motion;
 mod mouse_keys;
 mod near;
 mod notices;
+mod offers;
 mod osd;
+mod outlines;
 mod panel;
 mod picker;
 mod picture;
 mod places;
+mod plates;
 mod pointer;
 mod power;
 mod reader;
 mod scene;
+mod scenes;
 mod screen_link;
+mod screen_picture;
 mod screens;
 mod session;
 mod session_protocol;
 mod settings;
+mod shake;
 mod shell;
 mod shell_protocol;
 mod shm;
 mod sign_out;
+mod slides;
+mod snap_bar;
 mod socket;
 mod stamps;
 mod starts;
+mod stuck;
+mod taskbar_protocol;
 mod tearing;
 mod terminal;
 #[cfg(feature = "test-input")]
@@ -97,6 +111,7 @@ mod titlebar;
 #[cfg(feature = "test-input")]
 mod tree_kept;
 mod typed;
+mod window_menu;
 mod windows;
 
 #[cfg(test)]
@@ -404,6 +419,7 @@ fn serve_on(
         says_shown: None,
         up,
         screen,
+        saver: None,
     };
     // The desktop is up: `desktop` starts the person's command in it, and
     // sessiond lends the screens, which it is told once desktopd has drawn

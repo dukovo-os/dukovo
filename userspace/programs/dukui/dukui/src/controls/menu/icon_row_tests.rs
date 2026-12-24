@@ -100,7 +100,7 @@ fn open() -> TestApp {
 }
 
 fn focused(app: &mut TestApp) -> String {
-    app.focused().map(|found| found.text()).unwrap_or_default()
+    app.focused().map_or_else(String::new, |found| found.text())
 }
 
 #[test]

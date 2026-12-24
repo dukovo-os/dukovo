@@ -4,6 +4,7 @@
 //! What the screen reader and the magnifier hear of a panel: it is a
 //! window of desktopd's to them.
 
+use display::loan::reader::Speech;
 use display_pattern::pattern;
 use window_protocols::reader::Kind;
 use window_protocols::shell::SAID_MOST;
@@ -12,6 +13,7 @@ use window_test::panels::{Backdrop, Ink, Keyboard, Layer};
 use window_test::{Action, Spot};
 
 use super::{Desk, TASKBAR, is_error, wrong};
+
 use crate::tests::screens::set;
 use crate::tests::{Program, World};
 
@@ -95,16 +97,22 @@ fn what_desktopd_has_the_reader_say_is_said_with_a_window_in_front_and_only_whil
     let window = world.program();
     world.show(&window, (320, 200), 5);
     let desk = Desk::on(&mut world);
-    desk.does(&mut world, |client| client.has_said("Nobody hears this"));
+    desk.does(&mut world, |client| client.has_said("Nobody hears this", true));
     let reader = world.reader();
     world.ask(&reader, |client| client.read_desktop().unwrap());
     assert_eq!(world.own_words(&reader), [""; 0]);
-    desk.does(&mut world, |client| client.has_said("Maps\tis removed"));
+    desk.does(&mut world, |client| client.has_said("Maps\tis removed", false));
     assert_eq!(world.own_words(&reader), ["Maps is removed"]);
     let long = "é".repeat(SAID_MOST);
-    desk.does(&mut world, move |client| client.has_said(&long));
+    desk.does(&mut world, move |client| client.has_said(&long, false));
     let said = world.own_words(&reader);
     assert_eq!(said, ["é".repeat(SAID_MOST / 2)]);
+    // What cannot wait is said by the window server itself.
+    world.desktop.read_out();
+    desk.does(&mut world, |client| client.has_said("The battery is almost empty", true));
+    assert_eq!(world.own_words(&reader), [""; 0]);
+    let now = Speech::Now("The battery is almost empty".to_owned());
+    assert_eq!(world.desktop.read_out().0, [now]);
 }
 
 #[test]

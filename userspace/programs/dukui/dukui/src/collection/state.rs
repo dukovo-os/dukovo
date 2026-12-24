@@ -8,8 +8,10 @@
 use std::rc::Rc;
 
 use crate::command::{Commands, Route};
-use crate::element::Act;
+use crate::element::{Act, Node};
 use crate::text::Text;
+
+use super::busy::{FAINT, chip};
 
 /// How an item is shown beside the rest, which `.row_state`'s method gives
 /// for each: as it is, fainter, or busy with words of its own.
@@ -82,11 +84,40 @@ impl<C: Commands> RowState<C> {
     }
 }
 
+/// How the row or the cell of an item draws what the app described.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Apart {
+    /// As it is.
+    #[default]
+    No,
+    /// Fainter.
+    Faint,
+    /// Fainter, with a chip over it that says what is being done.
+    Busy,
+}
+
+impl Apart {
+    pub(super) fn opacity(self) -> f32 {
+        if self == Apart::No { 1.0 } else { FAINT }
+    }
+}
+
 /// How an item that is not as the rest is shown: fainter, and busy where it
 /// has words.
 #[derive(Clone)]
 pub(crate) struct RowLook {
     pub(crate) busy: Option<BusyLook>,
+}
+
+impl RowLook {
+    pub(crate) fn apart(&self) -> Apart {
+        if self.busy.is_some() { Apart::Busy } else { Apart::Faint }
+    }
+
+    /// The chip over an item that is busy.
+    pub(crate) fn chip(&self) -> Option<Rc<Node>> {
+        self.busy.as_ref().map(chip)
+    }
 }
 
 /// What a busy item says, and its button.

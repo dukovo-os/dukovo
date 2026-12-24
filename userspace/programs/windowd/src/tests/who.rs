@@ -16,6 +16,7 @@ use window_test::{Heard, Open};
 
 use super::kept::{closes, drags, file, opens, world_on};
 use super::shared::{FULL_BAR, SHARED_BAR};
+use super::window_menu::menu_of;
 use super::{World, framed, look, middle, pattern};
 use crate::clients::{App, Kind};
 use crate::screens::BACKGROUND;
@@ -25,9 +26,6 @@ const SIZE: (u32, u32) = (600, 400);
 
 /// How far from a window the next one first shows.
 const STEP: i32 = 32;
-
-/// How wide the window menu is.
-const MENU_WIDTH: i32 = 330;
 
 /// How wide the list of windows is.
 const LIST_WIDTH: i32 = 480;
@@ -115,22 +113,13 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
     let (layout, corner) = framed(SIZE);
     world.shows_frame(&layout, corner, &elevated(true));
     world.shows_own(&layout, corner, 7);
-    // Its menu has no line to let it: the lines of a window that never
-    // asked.
+    // Its menu has no line to let it, nor one to take its picture: the
+    // other lines of a window that never asked.
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    let menu = [
-        line("Restore", "", true),
-        line("Move", "", false),
-        line("Size", "", false),
-        line("Minimize", "", false),
-        line("Maximize", "", false),
-        line("Keep Above", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ];
-    world.shows_panel(MENU_WIDTH, &menu, None, (corner.0, corner.1 + 36));
+    let mut menu = menu_of(&["Restore"], &[], false);
+    menu.retain(|entry| !matches!(entry, Entry::Choice(line) if line.words.contains("picture")));
+    world.shows_menu(&menu, None, (corner.0, corner.1 + 36));
 }
 
 #[test]
@@ -217,7 +206,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 31] = [
+    const EVERY: [&str; 32] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_app_actions_v1",
         "dukovo_frame_clock_manager_v1",
@@ -225,6 +214,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         "dukovo_look_v1",
         "dukovo_power_v1",
         "dukovo_session_manager_v1",
+        "dukovo_taskbar_v1",
         "dukovo_title_bar_manager_v1",
         "wl_compositor",
         "wl_data_device_manager",
