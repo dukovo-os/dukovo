@@ -250,12 +250,40 @@ order and with its white space.
 	bar with the layouts to snap into (*desktop*(1), *SNAPPING*): *true*
 	or *false*. *true* as built.
 
+*windows.picker*
+	Whether the pointer resting on a window's maximize button opens the
+	layouts to snap into: *true* or *false*. The keys open them all the
+	same. *true* as built.
+
+*windows.assist*
+	Whether the free parts of a layout show the other windows once one is
+	snapped, to fill them with a press: *true* or *false*. *true* as built.
+
+*windows.groups*
+	Whether windows that are snapped side by side are a group, which shows
+	and hides as one: *true* or *false*. *true* as built.
+
 *windows.shake*
 	Whether a window that is dragged by its title bar and shaken from
 	side to side minimizes the other windows that show on its screen,
 	and brings them back when it is shaken again: *true* or *false*. A
 	shake is three changes of direction within 600 milliseconds, each
 	after at least 40 points one way. *false* as built.
+
+*windows.corner*
+	What the pointer does that is pushed into the top left corner of a
+	screen, or the top right one where the desktop's language is written
+	from the right: *"off"* for nothing, *"spread"* to see every window side
+	by side, *"overview"* to see every desktop, or *"desktop"* to clear the
+	desktop and bring the windows back. *"off"* as built.
+
+*windows.desktops_together*
+	Whether every screen goes to its desktop of the same place in the row
+	when one of them does: *true* or *false*. *false* as built.
+
+*windows.keep_desktops*
+	Whether the desktops of each screen, and the windows' places on them,
+	are kept when you sign out: *true* or *false*. *true* as built.
 
 # PREVIEWS
 

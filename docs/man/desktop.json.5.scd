@@ -175,11 +175,59 @@ monitor's maker and model, or by its name.
 	show...* in their menus opens the choice in *settings*(1). *[]* as
 	built.
 
+*taskbar.desktops_button*
+	When it has the button of the desktops, before the notification area:
+	*"when-used"* once its screen has two desktops, *"always"* or *"never"*.
+	*"when-used"* as built.
+
+*taskbar.show_desktop*
+	Whether its end has the strip that shows the desktop when it is
+	pressed. *true* as built.
+
+*taskbar.look_through*
+	Whether the pointer resting on that strip shows the desktop through
+	the windows until it leaves. *false* as built.
+
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on
 	which the desktop's own notice shows, by a name of 128 bytes at the
 	most. Without the key, or while that screen is not there, it is the
 	largest one.
+
+# SEEING THE WINDOWS
+
+*previews.show*
+	Whether the windows of an app show over its button of the taskbar
+	while the pointer rests there. A press on the button of an app with
+	several windows, and the keys, show them all the same. *true* as built.
+
+*previews.size*
+	How large each of them is there: *"small"*, *"medium"* or *"large"*.
+	*"medium"* as built.
+
+*previews.wait_ms*
+	How long the pointer rests before they show, in milliseconds, from 0 to
+	2000. *400* as built.
+
+*previews.peek*
+	Whether the pointer resting on one of them shows its window in place,
+	with the others as outlines. *true* as built.
+
+*switcher.desktops*, *switcher.screens*
+	The windows that *Alt+Tab* goes through: *"this"* for those of the
+	desktop, or of the screen, that you are on, or *"all"*. *"this"* desktop
+	and *"all"* screens as built.
+
+*switcher.minimized*
+	Whether *Alt+Tab* has minimized windows too, after the others. *true* as
+	built.
+
+*spread.minimized*
+	Whether the view of every window side by side has minimized windows.
+	*false* as built.
+
+*spread.titles*
+	Whether each window has its icon and title there. *true* as built.
 
 # SUPER MENU
 
