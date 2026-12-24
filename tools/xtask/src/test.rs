@@ -2506,11 +2506,13 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "power-button",
-        about: "a normal boot under BIOS; pressing the ACPI power button stops the services and powers the machine off",
+        about: "a normal boot under BIOS, with the lock checker on; pressing the ACPI power button stops the services and powers the machine off",
         firmware: Firmware::Bios,
         media: Media::Usb,
-        // No program: Spark starts the services, as on a normal boot.
-        cmdline: "",
+        // No program: Spark starts the services, as on a normal boot. The
+        // checker sees each lock and wait of the machine's end, with the
+        // USB stick's own thread at work.
+        cmdline: "lockdep",
         cpus: 2,
         memory: "1G",
         reboot: false,

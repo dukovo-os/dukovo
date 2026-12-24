@@ -14,6 +14,8 @@
 //!   the sleeping, see [`Hooks::mutex_wait`]);
 //! - [`RawSpinLock`], a spin lock the lock checker does not see, for the
 //!   checker's own state and the scheduler's innermost bookkeeping;
+//! - [`Duty`], work one thread does and others wait for, which only the lock
+//!   checker sees;
 //! - [`rcu`], read-copy-update: readers that never wait, for data that is
 //!   read far more often than it changes.
 //!
@@ -56,6 +58,7 @@ extern crate alloc;
 pub mod barrier;
 pub mod cpu;
 pub mod cpu_ref;
+mod duty;
 mod hooks;
 mod mutex;
 pub mod nospec;
@@ -64,6 +67,7 @@ pub mod rcu;
 pub mod rcu_map;
 mod spin;
 
+pub use duty::{Duty, OnDuty};
 pub use hooks::{Acquire, Hooks, LockKind, LockSite, set_checking, set_hooks};
 pub use mutex::{Mutex, MutexGuard, RawMutex};
 pub use once::{Once, TakeOnce};
