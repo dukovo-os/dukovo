@@ -263,6 +263,20 @@ fn a_version_beside_cargos_is_advice_as_nothing_reads_it() {
 }
 
 #[test]
+fn fix_takes_away_the_line_of_a_version_that_nothing_reads() {
+    let bundle = BUNDLE.replace("icon =", "version = \"9.0.0\"\nicon =");
+    let folder = project("version-line", &bundle, &[]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!(apply(&folder.0, &findings, &|_| ()).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(folder.0.join("bundle.toml")).unwrap(), BUNDLE);
+
+    let bundle = BUNDLE.replace("icon =", "version = \"9.0.0\" # as the web site\nicon =");
+    let folder = project("version-word", &bundle, &[]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!((findings.len(), &findings[0].edit), (1, &None), "the comment is somebody's");
+}
+
+#[test]
 fn a_damaged_fluent_file_is_said_once_at_its_line() {
     let words = "app-name = Counter\n\n= x\n";
     let folder = project("fluent", BUNDLE, &[("i18n/en-US/main.ftl", words)]);

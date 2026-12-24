@@ -13,6 +13,8 @@ use crate::testing::Scratch;
 
 /// Previews that show nothing, and end as an app's might.
 mod stand_ins {
+    use std::time::Duration;
+
     use dukui_host::report::{MODE, Seen, Told};
 
     use super::*;
@@ -37,7 +39,8 @@ mod stand_ins {
             show(&variant);
             let picture = PathBuf::from(format!("{}-{variant}.png", report::stem(&test)));
             std::fs::write(ask.out.join(&picture), "a picture").unwrap();
-            let seen = Seen { variant, picture: Some(picture), findings: vec![], failed: None };
+            let (findings, opened) = (vec![], Duration::from_millis(1));
+            let seen = Seen { variant, picture: Some(picture), findings, failed: None, opened };
             println!("{}", Told::Seen { test: test.clone(), seen }.line().unwrap());
         }
     }
@@ -84,7 +87,7 @@ fn program(folder: &Scratch) -> Program {
 fn question() -> Question {
     let variant = |name: &str| Variant { name: name.to_owned(), shown: Shown::default() };
     let variants = ["dark", "light", "small"].map(variant).to_vec();
-    Question { variants, pictures: true, findings: true }
+    Question { variants, pictures: true, findings: true, in_turn: false }
 }
 
 /// The previews of this program with these names.

@@ -10,8 +10,9 @@
 //! reads the built program too: a permission the code uses that
 //! `bundle.toml` does not ask for, and a command of the last packed version
 //! that is gone or takes something else while the major version is the
-//! same. [`of_previews`] shows the app's previews on this computer and holds
-//! what is drawn to rules. An [`Level::Error`] keeps `dukovo pack` from
+//! same. [`closer`] is for an app that is handed out: it shows the app's
+//! previews on this computer and holds what is drawn to rules, and reads what
+//! the licenses of its crates ask for. An [`Level::Error`] keeps `dukovo pack` from
 //! packing; advice does not.
 //!
 //! What a macro already refuses at compile time is not checked again: `t!`
@@ -37,10 +38,13 @@ use crate::say::{Tone, printable};
 use crate::{outside, work};
 
 mod allowed;
+mod licenses;
 mod previews;
 mod takes;
+mod weight;
 
-pub use previews::{Looked, look as of_previews};
+pub use previews::Looked;
+pub use weight::{Openings, Weight, computer, grown, in_words, slower};
 
 /// The most source files that are read for places, and the biggest of them:
 /// more than any app has, so that a folder cannot take all of the memory.
@@ -124,7 +128,7 @@ impl Level {
     }
 }
 
-/// A change `--fix` makes: a word of one line.
+/// A change `--fix` makes: a word of one line, or the whole line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     /// The file, below the project's folder.
@@ -133,7 +137,7 @@ pub struct Edit {
     pub at: At,
     /// What is there.
     pub from: String,
-    /// What is put there.
+    /// What is put there. A line that has nothing left goes too.
     pub to: String,
 }
 
@@ -277,11 +281,17 @@ pub fn of_project(folder: &Path) -> Result<Read> {
     if project.cargo.is_some() && project.bundle.version.is_some() {
         let spot = spot_in(&text, Path::new(bundle::FILE), project.bundle.at("version"));
         let what = "the version is Cargo.toml's, and this line is not read";
-        findings.push(
-            Finding::new(Level::Advice, "project", what)
-                .found_at(spot)
-                .fixed_by("Take the line away."),
-        );
+        let mut finding = Finding::new(Level::Advice, "project", what)
+            .found_at(spot)
+            .fixed_by("Take the line away.");
+        let at = project.bundle.at("version");
+        let line = text.lines().nth(at.line - 1).unwrap_or_default();
+        // A comment in it is somebody's, who may want it elsewhere.
+        if at.column == 1 && !line.contains('#') {
+            let (file, from) = (bundle::FILE.into(), line.to_string());
+            finding.edit = Some(Edit { file, at, from, to: String::new() });
+        }
+        findings.push(finding);
     }
     match project.made(&defaults()) {
         Ok(manifest) => {
@@ -579,6 +589,21 @@ pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
     Some(of_wrong(&project.folder, "icon", &wrong))
 }
 
+/// What there is to say of the app of `read` before it is handed out, and that
+/// a run does not wait for: what its previews show, with `timed` how long they
+/// take to open, and what the licenses of its crates ask for. `ready` has
+/// built it.
+///
+/// # Errors
+///
+/// If something of the SDK cannot be had, or a program cannot be run.
+pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Result<Looked> {
+    let Some(project) = &read.project else { return Ok(Looked::default()) };
+    let mut looked = previews::look(env, project, ready, timed)?;
+    looked.findings.extend(licenses::look(read, ready)?);
+    Ok(looked)
+}
+
 /// What `used` is of, to end "does not ask for ...".
 const fn of(used: Use) -> &'static str {
     match used {
@@ -838,7 +863,11 @@ fn apply(folder: &Path, findings: &[Finding], say: &dyn Fn(&Edit)) -> Result<usi
         let text = outside::read(&path, SOURCE_MAX)?;
         let Some(range) = place_of(&text, edit) else { continue };
         say(edit);
-        let (before, after) = (&text[..range.start], &text[range.end..]);
+        let (before, mut after) = (&text[..range.start], &text[range.end..]);
+        if edit.to.is_empty() && (before.is_empty() || before.ends_with('\n')) {
+            let rest = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n'));
+            after = rest.unwrap_or(after);
+        }
         outside::replace(&path, [before, &edit.to, after].concat().as_bytes())?;
         made += 1;
     }
@@ -874,7 +903,8 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     if given.has("fix") {
         let say = |edit: &Edit| {
             let place = Place::new(&edit.file, edit.at.line);
-            let text = format!("{}:{}: `{}` to `{}`", place.file, place.line, edit.from, edit.to);
+            let to = if edit.to.is_empty() { "nothing".into() } else { format!("`{}`", edit.to) };
+            let text = format!("{}:{}: `{}` to {to}", place.file, place.line, edit.from);
             env.say.done("changing", &text);
         };
         let mut made = 0;
@@ -888,9 +918,16 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     if let Some(project) = read.project.as_ref().filter(|_| errors(&findings) == 0) {
         let built = pack::build(env, project, Profile::Run)?;
         findings.extend(built.look(env, &read)?.0);
-        let looked = built.previews(env, project)?;
+        let last = Weight::last(built.builds(), &project.bundle.id);
+        let here = computer(env)?;
+        let timed = last.as_ref().is_some_and(|last| last.computer == here);
+        let looked = built.closer(env, &read, timed)?;
         findings.extend(looked.findings);
         previews = looked.count;
+        if let Some(last) = last {
+            findings.extend(grown(&last, &Weight::of_files(project), false));
+            findings.extend(slower(&last, &looked.openings));
+        }
     }
     cut(&mut findings);
     print(env, &findings);

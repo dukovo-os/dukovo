@@ -23,7 +23,8 @@ use dukui_host::shown::{Allowed, Clock, LONG_WORDS, Shown};
 use dukui_platform::{Scheme, Size};
 
 use super::allowed::{self, Marks};
-use super::{Finding, Level, SOURCE_MAX, Shows, Source, Spot, sources, spot_in};
+use super::weight::{Opening, Openings};
+use super::{Finding, Level, SOURCE_MAX, Source, Spot, sources, spot_in};
 use crate::advice::Place;
 use crate::packages::{self, Part};
 use crate::{Env, machine, outside, work};
@@ -38,6 +39,9 @@ const NARROW: Size = Size { width: 400, height: 700 };
 const REFUSED: &str = "refused";
 /// The rule that every preview can be shown.
 const PREVIEWS: &str = "previews";
+/// The previews of a program that are timed, by their places in the code,
+/// since each is opened a few times by itself.
+const TIMED_MOST: usize = 50;
 /// The previews a finding names. It counts the others.
 const NAMED_MOST: usize = 3;
 
@@ -84,17 +88,23 @@ pub struct Looked {
     pub findings: Vec<Finding>,
     /// How many previews there are.
     pub count: usize,
+    /// How long they take to open, if that was asked for.
+    pub openings: Openings,
 }
 
+/// What [`show`] gave: each preview's answer, and how long they take to open.
+type Answered = (Vec<Answer>, Openings);
+
 /// Builds the previews of `project`, the app of `ready`, for this computer,
-/// and gives what is wrong with them. An app that has none, and is not made
-/// with DukUI, has nothing to look at.
+/// and gives what is wrong with them, and with `timed` how long they take to
+/// open. An app that has none, and is not made with DukUI, has nothing to
+/// look at.
 ///
 /// # Errors
 ///
 /// If something of the SDK cannot be had, or a test program cannot be run.
 /// Code that does not build and a preview that does not show are findings.
-pub fn look(env: &Env, project: &Project, ready: &work::Ready) -> Result<Looked> {
+pub fn look(env: &Env, project: &Project, ready: &work::Ready, timed: bool) -> Result<Looked> {
     let sources = sources(&project.folder)?;
     let app = ready.followed();
     let mut files = Files::new(&app.folder, &app.package.workspace, sources);
@@ -111,7 +121,7 @@ pub fn look(env: &Env, project: &Project, ready: &work::Ready) -> Result<Looked>
                  #[dukui::preview] on it. dukovo-check(7) has more.",
             )
         });
-        return Ok(Looked { findings: findings.into_iter().collect(), count: 0 });
+        return Ok(Looked { findings: findings.into_iter().collect(), ..Looked::default() });
     }
     packages::need(env, &project.bundle.sdk, &[Part::Rust, Part::Dev])?;
     let resources = ready.kit.resources()?;
@@ -119,16 +129,17 @@ pub fn look(env: &Env, project: &Project, ready: &work::Ready) -> Result<Looked>
     let mut languages: BTreeSet<String> = messages.into_iter().map(|m| m.language).collect();
     languages.remove(&Shown::default().language);
     let looks = looks(&languages);
-    let shown = until_stopped(|stop| show(env, &app, &resources, &looks, stop))?;
+    let shown = until_stopped(|stop| show(env, &app, &resources, &looks, timed, stop))?;
     env.say.progress("");
-    Ok(match shown.ok_or_else(|| Error::new("the check was stopped"))? {
-        Ok(answers) => {
-            Looked { findings: found(&mut files, &looks, &answers), count: answers.len() }
+    let shown = shown.ok_or_else(|| Error::new("the check was stopped"))?;
+    Ok(match shown {
+        Ok((answers, openings)) => {
+            Looked { findings: found(&mut files, &looks, &answers), count: answers.len(), openings }
         }
-        Err(problems) => Looked {
-            findings: problems.iter().map(|p| of_build(&app.folder, p)).collect(),
-            count: 0,
-        },
+        Err(problems) => {
+            let findings = problems.iter().map(|problem| of_build(&app.folder, problem)).collect();
+            Looked { findings, ..Looked::default() }
+        }
     })
 }
 
@@ -162,8 +173,9 @@ fn show(
     app: &app_watch::Project,
     resources: &Path,
     looks: &[Look],
+    timed: bool,
     stop: &Stop,
-) -> Result<Option<std::result::Result<Vec<Answer>, Vec<Problem>>>> {
+) -> Result<Option<std::result::Result<Answered, Vec<Problem>>>> {
     let news = |news| {
         if let News::Said(line) = news {
             env.say.progress(line.trim());
@@ -188,6 +200,7 @@ fn show(
         variants: looks.iter().map(|look| look.variant.clone()).collect(),
         pictures: false,
         findings: true,
+        in_turn: false,
     };
     let count = programs.iter().map(|(_, listed)| listed.len()).sum::<usize>() * looks.len();
     let mut done = 0;
@@ -201,7 +214,37 @@ fn show(
         let Some(answered) = answered else { return Ok(None) };
         answers.extend(answered.answers);
     }
-    Ok(Some(Ok(answers)))
+    let mut openings = Openings::new();
+    if timed {
+        env.say.progress("timing how the previews open");
+        for (program, listed) in &programs {
+            let listed = &listed[..listed.len().min(TIMED_MOST)];
+            let timed = previews::ask(program, listed, &thrice(), stop, |_, _| {});
+            let Some(timed) = timed.context(running)? else { return Ok(None) };
+            openings.extend(timed.answers.iter().filter_map(opening));
+        }
+    }
+    Ok(Some(Ok((answers, openings))))
+}
+
+/// The question that times a preview, which is opened a few times.
+fn thrice() -> Question {
+    let variants = ["first", "second", "third"].map(|name| Variant {
+        name: name.into(),
+        shown: Shown { clock: Clock::From(CLOCK.into()), ..Shown::default() },
+    });
+    Question { variants: variants.into(), pictures: false, findings: false, in_turn: true }
+}
+
+/// The time the preview of `answer` takes to open: the shortest there was, as
+/// whatever else the computer did only adds to it. None for one that failed.
+fn opening(answer: &Answer) -> Option<(String, Opening)> {
+    if answer.seen.iter().any(|seen| seen.failed.is_some()) {
+        return None;
+    }
+    let shortest = answer.seen.iter().map(|seen| seen.opened).min()?;
+    let ms = u64::try_from(shortest.as_millis()).ok()?;
+    Some((answer.preview.test.clone(), Opening { name: answer.preview.name.clone(), ms }))
 }
 
 /// The finding of `problem`, which keeps the previews of the app in `folder`
@@ -435,7 +478,7 @@ impl Mistake {
         let seen: Vec<_> = self.looks.iter().map(|at| &looks[*at]).collect();
         let words = words(&previews, &seen, seen.len() == looks.len(), self.most);
         let mut finding = Finding::new(self.level, rule, self.what).found_at(self.spot);
-        finding.shows = Some(Shows {
+        finding.shows = Some(super::Shows {
             previews,
             variants: seen.iter().map(|look| look.variant.name.clone()).collect(),
             words: super::printable(&words, super::MESSAGE_MAX),

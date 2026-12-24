@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::time::Duration;
+
 use dukui_host::report::Listed;
 
 use super::*;
@@ -56,6 +58,7 @@ fn answer(name: &str, findings: &[(&str, report::Finding)], failed: &[(&str, &st
             findings: of.map(|(_, finding)| finding.clone()).collect(),
             failed: why.map(|(_, why)| (*why).to_string()),
             variant,
+            opened: Duration::from_millis(12),
         }
     });
     let preview = Listed {
@@ -202,4 +205,16 @@ fn each_language_is_a_variant_and_the_names_differ() {
     assert_eq!(names.len(), looks.len());
     let german = looks.iter().find(|look| look.variant.name == "de-DE").unwrap();
     assert_eq!((&*german.words, &*german.variant.shown.language), ("in de-DE", "de-DE"));
+}
+
+#[test]
+fn a_preview_opens_in_the_shortest_time_it_took_and_one_that_fails_has_none() {
+    let mut answer = answer("Empty", &[], &[]);
+    for (seen, ms) in answer.seen.iter_mut().zip([90, 31, 44, 60, 70, 80, 99, 40]) {
+        seen.opened = Duration::from_millis(ms);
+    }
+    let (test, taken) = opening(&answer).unwrap();
+    assert_eq!((&*test, &*taken.name, taken.ms), ("Empty::dukui_preview", "Empty", 31));
+    answer.seen[3].failed = Some("it ended".into());
+    assert_eq!(opening(&answer), None);
 }

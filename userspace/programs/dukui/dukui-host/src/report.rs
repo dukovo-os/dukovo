@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{fs, io};
 
 use serde::de::DeserializeOwned;
@@ -132,6 +133,9 @@ pub struct Seen {
     pub findings: Vec<Finding>,
     /// Why it could not be shown, if it could not.
     pub failed: Option<String>,
+    /// How long it took from making the app until its window stood still and
+    /// could be drawn.
+    pub opened: Duration,
 }
 
 /// What a program tells of the previews it was asked for, each in a line of
@@ -263,6 +267,7 @@ mod tests {
                     made: Some(("src/editor.rs".into(), 31)),
                 }],
                 failed: None,
+                opened: Duration::from_millis(12),
             },
         };
         let line = told.line().unwrap();

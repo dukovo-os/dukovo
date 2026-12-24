@@ -12,8 +12,8 @@
 //! start of 1980.
 //!
 //! The builds' folder, `target/dukovo/`, keeps the manifest of the last
-//! version packed, in `packed/`, so that the next one can say what it asks
-//! for that this one did not.
+//! version packed and what it weighs, in `packed/`, so that the next one can
+//! say what it asks for that this one did not, and what grew.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use dkv::minisign::SecretKey;
 use serde_json::{Value, json};
 
 use crate::Env;
-use crate::check;
+use crate::check::{self, Weight};
 use crate::cli::{Command, Given, Group, flag};
 use crate::outside;
 use crate::packages::{self, Part};
@@ -106,6 +106,8 @@ pub struct Staged {
     /// The program that was built, with the lines of its code; none for a
     /// bundle of files.
     pub program: Option<PathBuf>,
+    /// How long the previews take to open, for an app that is packed.
+    pub openings: check::Openings,
 }
 
 /// An app that was built, and what of the SDK its bundle takes.
@@ -174,17 +176,24 @@ impl Built {
         Ok((findings, before))
     }
 
-    /// What the previews of `project`, the app that was built, show to be
-    /// wrong. A bundle of files has none.
+    /// What there is to say of the app of `read`, which was built, before it
+    /// is handed out ([`check::closer`]). A bundle of files has neither
+    /// previews nor crates.
     ///
     /// # Errors
     ///
-    /// As for [`check::of_previews`].
-    pub fn previews(&self, env: &Env, project: &Project) -> Result<check::Looked> {
+    /// As for [`check::closer`].
+    pub fn closer(&self, env: &Env, read: &check::Read, timed: bool) -> Result<check::Looked> {
         match &self.ready {
-            Some(ready) => check::of_previews(env, project, ready),
+            Some(ready) => check::closer(env, read, ready, timed),
             None => Ok(check::Looked::default()),
         }
+    }
+
+    /// The folder of builds for Dukovo.
+    #[must_use]
+    pub fn builds(&self) -> &Path {
+        &self.builds
     }
 }
 
@@ -204,8 +213,11 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     };
     let built = build(env, project, profile)?;
     // A run is there to look at the app, and does not wait for this.
+    let mut openings = check::Openings::new();
     if purpose == For::Pack {
-        read.findings.extend(built.previews(env, project)?.findings);
+        let looked = built.closer(env, &read, true)?;
+        read.findings.extend(looked.findings);
+        openings = looked.openings;
     }
     let licenses = match &built.ready {
         Some(ready) => {
@@ -220,12 +232,13 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
         }
         None => None,
     };
-    make_folder(env, &read, built, licenses.as_deref(), purpose, &mut Vec::new())
+    let staged = make_folder(env, &read, built, licenses.as_deref(), purpose, &mut Vec::new())?;
+    Ok(Staged { openings, ..staged })
 }
 
 /// The licenses of the crates the app of `cargo` is built from.
 fn licenses(cargo: &Cargo<'_>) -> Result<String> {
-    let metadata = metadata(&mut cargo.host("metadata"))?;
+    let metadata = metadata(cargo.host("metadata").args(["--format-version", "1"]))?;
     stage::licenses(&metadata, &cargo.package.name, &cargo.kit.folder)
 }
 
@@ -318,7 +331,8 @@ fn make_folder(
     let kept = builds.join("manifest.json");
     std::fs::write(&kept, &manifest).context(|| format!("writing {}", kept.display()))?;
     let project = project.clone();
-    Ok(Staged { folder: out, project, manifest, before, builds, program })
+    let openings = check::Openings::new();
+    Ok(Staged { folder: out, project, manifest, before, builds, program, openings })
 }
 
 /// Says the findings and ends with an error if one of them is an error.
@@ -337,9 +351,12 @@ pub fn stop_on_errors(env: &Env, findings: &[check::Finding], purpose: For) -> R
 }
 
 /// What `cargo metadata` says, from `cargo`, a command for it.
-fn metadata(cargo: &mut std::process::Command) -> Result<Value> {
-    let said =
-        cargo.args(["--format-version", "1"]).output().context(|| "running cargo".to_string())?;
+///
+/// # Errors
+///
+/// If Cargo cannot read the app.
+pub fn metadata(cargo: &mut std::process::Command) -> Result<Value> {
+    let said = cargo.output().context(|| "running cargo".to_string())?;
     if !said.status.success() {
         let why = String::from_utf8_lossy(&said.stderr);
         return Err(Error::new(format!("Cargo cannot read the app:\n{}", why.trim_end())));
@@ -351,8 +368,21 @@ fn metadata(cargo: &mut std::process::Command) -> Result<Value> {
 /// `dukovo pack`.
 fn pack(env: &Env, given: &Given) -> Result<()> {
     let staged = stage_app(env, Profile::Release, For::Pack)?;
+    let (id, version) = (&staged.project.bundle.id, staged.project.version()?);
+    let weight = Weight {
+        version: version.to_string(),
+        parts: Weight::of_bundle(&staged.folder)?,
+        computer: check::computer(env)?,
+        openings: staged.openings,
+    };
+    if let Some(last) = Weight::last(&staged.builds, id) {
+        let mut heavier: Vec<_> = check::grown(&last, &weight.parts, true).into_iter().collect();
+        if last.computer == weight.computer {
+            heavier.extend(check::slower(&last, &weight.openings));
+        }
+        check::print(env, &heavier);
+    }
     let key = key::get(env)?;
-    let version = staged.project.version()?;
     let name = format!("{}-{version}.{}", staged.project.program(), dkv::EXTENSION);
     let out = match given.value("out") {
         Some(file) => env.here.join(file),
@@ -366,8 +396,8 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     {
         env.say.news(Tone::Notice, "asks", &text, &[]);
     }
-    let packed = check::packed(&staged.builds, &staged.project.bundle.id);
-    keep(&packed, &staged.manifest)?;
+    keep(&check::packed(&staged.builds, id), &staged.manifest)?;
+    weight.keep(&staged.builds, id)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
     let file = out.file_name().map(|name| name.to_string_lossy().into_owned());
@@ -378,10 +408,12 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
         &[
             ("file", json!(out.display().to_string())),
             ("bytes", json!(size)),
-            ("id", json!(staged.project.bundle.id)),
+            ("id", json!(id)),
             ("version", json!(version)),
+            ("parts", json!(weight.parts)),
         ],
     );
+    env.say.lines(&format!("  {}", check::in_words(&weight.parts)));
     env.say.lines(&out.display().to_string());
     Ok(())
 }

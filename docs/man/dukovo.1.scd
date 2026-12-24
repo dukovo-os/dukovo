@@ -101,7 +101,9 @@ app's name, version and SDK.
 	Looks for what a compiler cannot see, such as a permission the code
 	uses and _bundle.toml_ does not ask for, or a word the app shows that
 	no Fluent file holds, and for what would keep the app from being packed
-	or installed. *--fix* corrects what has one right answer, and says each
+	or installed. Then it shows every preview in each theme, size and
+	language, and says what a person could not read, reach or make out.
+	*dukovo-check*(7) has every rule. *--fix* corrects what has one right answer, and says each
 	change before it makes it. *--sarif* writes the findings as SARIF, with
 	the paths that the files have in the Git repository, and code hosts show
 	them beside the code.
@@ -148,8 +150,8 @@ app's name, version and SDK.
 	Takes the permission _name_ out of _bundle.toml_.
 
 *pack* [*--out* _file_]
-	Builds the app for release and writes the signed _.dkv_, the same
-	bytes on every system.
+	Looks for what *check* does, builds the app for release and writes the
+	signed _.dkv_, the same bytes on every system.
 
 *key*
 	Shows the developer key, which signs what you pack: its public half,
@@ -300,8 +302,9 @@ _bundle.toml_
 
 _target/dukovo/_
 	What a build and the runs leave: _advice.json_, which says what the
-	app was refused and which permissions its last runs used, and the
-	reports of runs that ended badly.
+	app was refused and which permissions its last runs used, the reports
+	of runs that ended badly, and in _packed/_ the manifest of the version
+	last packed and what it weighs.
 
 _~/.local/share/dukovo_
 	SDKs, toolchains and test machines on Linux and Dukovo;
@@ -359,5 +362,5 @@ dukovo words add de
 
 # SEE ALSO
 
-*bundle*(1), *bundle.toml*(5), *devbox*(1), *dukui*(7), *dukovo-sdk*(7),
-*manifest.json*(5), *nukesh*(1)
+*bundle*(1), *bundle.toml*(5), *devbox*(1), *dukui*(7), *dukovo-check*(7),
+*dukovo-sdk*(7), *manifest.json*(5), *nukesh*(1)
