@@ -35,11 +35,20 @@
 //!   ([`settings_file::written_in`]), whose name has [`NOTHING`] on it too:
 //!   in a folder that the app has, it could open the file, or give it a
 //!   second name, before it is the settings file.
+//! - **The writers are kept out.** Each holds the lock of a file beside the
+//!   settings file ([`settings_file::locked_by`]), whose name has [`NOTHING`]
+//!   on it as well. An app that had it could hold the lock for good or put a
+//!   link there, and nobody could change a setting, also after the app has
+//!   ended; or take it away, and two would write at once.
 //! - **The way goes through links,** as for a person who keeps their
 //!   settings elsewhere. Each link and each folder that the desktop goes
 //!   through is held, and the file is guarded where it is as well as by the
 //!   name of the link. In the view a link on the way is the folder it leads
 //!   to. A launcher's file that is a link is followed in the same way.
+//! - **A link leads out of what the app is given,** as a `~/.config` does
+//!   that is a folder of `/shared`, for an app that has the home alone. The
+//!   name has [`NOTHING`] on it: the person gave the app no file there. If
+//!   they gave it the folder to read, it reads all of it there.
 //! - **Another path to the same folder.** A home is found by its real path,
 //!   so its name in the accounts' list may go through a link. Every other
 //!   folder that the app may change (a folder of the person's or of
@@ -49,7 +58,11 @@
 //!   home, and a link that the app makes in it leads through the view as
 //!   any other.
 //! - **A second name for the file.** `link` refuses a file reached through a
-//!   read-only place (ADR 1214).
+//!   read-only place (ADR 1214). One that is there before the app starts, as
+//!   in a copy of the home that shares its files, is another name of the same
+//!   file, which the app may write by it. So each such file gets a file of
+//!   its own first ([`leave_one_name`]), and the other name keeps the old
+//!   one.
 //! - **A view of the app's own making.** A copy of its view keeps a locked
 //!   place locked, and so does a Linux program's mount namespace; a bind of
 //!   a folder takes the locked places in it along, or is refused (ADR 0639).
@@ -59,15 +72,18 @@
 //! permission's card says. Nor does it hold a place that the person moves
 //! somewhere else while the app runs, or a file that some other program,
 //! such as an editor, writes under another name in `~/.config` and then
-//! renames: the app sees that file until it has its name.
+//! renames: the app sees that file until it has its name. A file that could
+//! not get one of its own, as on a full disk, keeps its second name, and
+//! `bundle` says so as the app starts.
 //!
 //! If an app cannot write where it should, or starts with "attaching", look
 //! at what [`Guarded::within`] gives for the home. The boot test
 //! `desktop-files` tries each way round.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use launchers::own;
@@ -154,6 +170,71 @@ pub fn make_folders(home: &str) {
     }
 }
 
+/// Gives each file of the places in `home` that has a second name (a hard
+/// link) a file of its own, so that an app does not write it by the other
+/// name. Returns why one could not get it, each in words for the person: such
+/// a file stops no app.
+#[must_use]
+pub fn leave_one_name(home: &str) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (place, kind) in PLACES {
+        let place = joined(home, place);
+        if kind == Kind::Settings {
+            failed.extend(settings_file::leave_one_name(Path::new(&place)).err());
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&place) else { continue };
+        // As many as a reader of the launchers looks at.
+        for entry in entries.take(own::NAMES_MAX).filter_map(Result::ok) {
+            let path = entry.path();
+            if let Err(why) = one_name(&place, &path) {
+                failed.push(format!("{}: {why}", path.display()));
+            }
+        }
+    }
+    failed
+}
+
+/// Gives the file at `path`, which is in the place `folder`, a file of its
+/// own if it has a second name.
+fn one_name(folder: &str, path: &Path) -> io::Result<()> {
+    // Where a link leads: the link stays.
+    let Ok(file) = fs::canonicalize(path) else { return Ok(()) };
+    let found = fs::metadata(&file)?;
+    if !found.is_file() || found.nlink() < 2 {
+        return Ok(());
+    }
+    let Some(text) = settings_file::read_within(&file, settings_file::FILE_MOST)? else {
+        return Ok(());
+    };
+    // Written in the place, which no app may change, and not beside a file
+    // that a link leads to: an app that runs could open it there. Its name
+    // starts with a dot, so that no reader takes it for one of the place's.
+    let new = Path::new(folder).join(format!(".own.{}", std::process::id()));
+    // One of this name is what a run that was cut left.
+    let _ = fs::remove_file(&new);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)
+        .and_then(|mut opened| {
+            opened.write_all(text.as_bytes())?;
+            opened.set_permissions(found.permissions())?;
+            opened.sync_all()
+        })
+        .and_then(|()| {
+            // One that Settings has written meanwhile is a new file already.
+            let now = fs::metadata(&file)?;
+            if now.ino() == found.ino() { fs::rename(&new, &file) } else { fs::remove_file(&new) }
+        });
+    if written.is_err() {
+        // The failure is returned, and the old file is whole.
+        let _ = fs::remove_file(&new);
+    }
+    written
+}
+
 /// The real path of `path`, in the text that every name on Dukovo is.
 fn real(path: &str) -> Option<String> {
     fs::canonicalize(path).ok()?.into_os_string().into_string().ok()
@@ -172,6 +253,19 @@ fn joined(folder: &str, name: &str) -> String {
 /// The folder that `path` is in, empty for the root.
 fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// What a run finds where a place, or a folder on the way to one, is at the
+/// real path `from`, and whether it goes under what is on top (`way`): what is
+/// there only as far as the run is given it. `given` is each folder of the
+/// person's that the run has, by its real path, with whether it may change it.
+fn as_given(from: String, way: bool, given: &[(String, bool)]) -> (String, bool) {
+    let holding = |(folder, _): &&(String, bool)| *folder == from || is_in(&from, folder);
+    let writes: Vec<bool> = given.iter().filter(holding).map(|(_, write)| *write).collect();
+    if writes.is_empty() {
+        return (NOTHING.into(), false);
+    }
+    (from, way && writes.contains(&true))
 }
 
 /// Whether `path` is in the folder `folder`.
@@ -298,11 +392,12 @@ impl Guarded {
         }
     }
 
-    /// The folder beside the settings file `name` of `within` that a new
-    /// version of it is written in.
+    /// What a writer of the settings file `name` of `within` has beside it:
+    /// the folder that a new version is written in, and the lock's file.
     fn written_beside(&mut self, folder: &str, within: &str, name: &str, kind: Kind) {
         if kind == Kind::Settings {
             self.nothing(folder, joined(within, &settings_file::written_in(name)));
+            self.nothing(folder, joined(within, &settings_file::locked_by(name)));
         }
     }
 
@@ -331,9 +426,11 @@ impl Guarded {
     /// What goes on top of the folder `root`, which an app may change and
     /// finds at its path, outer places first: nothing for one that none of
     /// the places is in. `root` itself, to read alone, when it is one of the
-    /// places or in one.
+    /// places or in one. `given` is every folder of the person's that the app
+    /// has, `root` among them, with whether it may change it: a link that
+    /// leads to none of them has [`NOTHING`] in its place.
     #[must_use]
-    pub fn within(&self, root: &str) -> Vec<Shown> {
+    pub fn within(&self, root: &str, given: &[(String, bool)]) -> Vec<Shown> {
         if self.places.is_empty() {
             return Vec::new();
         }
@@ -361,11 +458,14 @@ impl Guarded {
                 above = folder_of(above);
             }
         }
+        let given: Vec<(String, bool)> =
+            given.iter().filter_map(|(folder, write)| Some((real(folder)?, *write))).collect();
         let mut shown: Vec<Shown> = Vec::new();
         for ((_, at, way), from) in found {
             // Nothing goes beneath what is attached, which holds all of it.
             let held = |over: &Shown| over.at == at || (!over.way && is_in(&at, &over.at));
             if !shown.iter().any(held) {
+                let (from, way) = as_given(from, way, &given);
                 shown.push(Shown { at, from, way });
             }
         }
@@ -376,7 +476,7 @@ impl Guarded {
     /// real path `path` in it to read alone.
     #[must_use]
     pub fn reads_alone(&self, root: &str, path: &str) -> bool {
-        let shown = self.within(root);
+        let shown = self.within(root, &[(root.into(), true)]);
         shown.iter().any(|place| !place.way && (place.at == path || is_in(path, &place.at)))
     }
 }
@@ -408,9 +508,10 @@ pub fn laid(given: &Given, home: &str, guarded: &Guarded) -> Vec<Laid> {
     let there = |(path, _): &(String, bool)| fs::symlink_metadata(path).is_ok();
     folders.extend(volumes.into_iter().chain(shared).filter(there));
     folders
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|(path, write)| {
-            let shown = if write { guarded.within(&path) } else { Vec::new() };
+            let shown = if write { guarded.within(&path, &folders) } else { Vec::new() };
             // One that is a place itself is read, with nothing on top.
             let whole = shown.first().is_some_and(|first| first.at == path);
             Laid { write: write && !whole, shown: if whole { Vec::new() } else { shown }, path }

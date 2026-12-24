@@ -162,16 +162,15 @@ impl Measures {
         let least = if self.titled { TITLED } else { self.size + BESIDE };
         least.max(even_up(clock * self.text + CLOCK_BESIDE))
     }
+}
 
-    /// The size of the bar whose inner edge is `from` points from its outer
-    /// one, as the person drags it.
-    #[must_use]
-    pub fn size_at(&self, from: f64) -> u32 {
-        let size = from - if self.is_side() { f64::from(BESIDE) } else { 0.0 };
-        let step = f64::from(SIZE_STEP);
-        let whole = (size / step).round().max(0.0) as u32 * SIZE_STEP;
-        whole.clamp(*SIZES.start(), *SIZES.end())
-    }
+/// The size that a bar of the size `size` has once its inner edge is dragged
+/// `by` points away from the screen's edge.
+#[must_use]
+pub fn resized(size: u32, by: f64) -> u32 {
+    let step = f64::from(SIZE_STEP);
+    let whole = ((f64::from(size) + by) / step).round().max(0.0) as u32 * SIZE_STEP;
+    whole.clamp(*SIZES.start(), *SIZES.end())
 }
 
 /// The edge of a screen of `width` by `height` that `at` is nearest to.
@@ -258,11 +257,9 @@ mod tests {
 
     #[test]
     fn a_dragged_edge_sets_the_size_in_steps_within_what_there_is() {
-        let size = |edge, from| Measures::of(&bar(edge, 40), 1.0).size_at(from);
-        assert_eq!([0.0, 28.9, 47.2, 48.9, 400.0].map(|from| size(Edge::Bottom, from)), {
-            [28, 28, 48, 48, 72]
+        assert_eq!([-40.0, -11.1, 0.0, 7.2, 8.9, 360.0].map(|by| resized(40, by)), {
+            [28, 28, 40, 48, 48, 72]
         });
-        assert_eq!([62.0, 70.0].map(|from| size(Edge::Right, from)), [40, 48]);
     }
 
     #[test]

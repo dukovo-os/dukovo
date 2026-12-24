@@ -338,8 +338,9 @@ impl Running<'_> {
         self.world.settle();
     }
 
+    /// What was chosen, and the screens that went back, are in the file.
     fn keeps(&mut self) {
-        kept::keep(&mut self.world.desktop, &mut self.files);
+        kept::finish(&mut self.world.desktop, &mut self.files);
     }
 
     fn turned(&mut self) -> u32 {

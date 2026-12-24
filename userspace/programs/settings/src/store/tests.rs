@@ -317,3 +317,19 @@ fn a_reading_that_is_older_than_a_change_is_read_again() {
     store.read(stamp, read);
     assert!(store.is_on(HIDE) && store.stale);
 }
+
+#[test]
+fn the_launchers_are_read_with_the_other_files_and_not_as_the_window_draws() {
+    let folder = Folder::with("", "");
+    let system = folder.files().launchers.1;
+    fs::create_dir_all(&system).unwrap();
+    let launcher = system.join("terminal.toml");
+    let text = "id = \"terminal\"\nname = \"Terminal\"\nsummary = \"It\"\n\
+                program = \"/system/commands/terminal\"\nicon = \"icons/terminal.svg\"\n";
+    fs::write(&launcher, text).unwrap();
+    let store = Store::new(folder.files(), false);
+    fs::remove_file(launcher).unwrap();
+    // The folder is not read again for this.
+    assert_eq!(store.apps().iter().map(|app| &app.id[..]).collect::<Vec<_>>(), ["terminal"]);
+    assert!(store.has_app("terminal"));
+}

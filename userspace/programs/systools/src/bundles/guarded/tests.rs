@@ -43,12 +43,18 @@ impl Users {
         symlink(target, self.path(&format!("ana/{name}"))).unwrap();
     }
 
-    /// What goes on top of `root`, each as `NAME = WHAT` below it, with `way
-    /// WHAT` for a folder on the way and paths below her home.
+    /// What goes on top of `root` for an app that has it to change and no
+    /// more, each as `NAME = WHAT` below it, with `way WHAT` for a folder on
+    /// the way and paths below her home.
     fn within(&self, root: &str) -> Vec<String> {
+        self.within_given(root, &[(root.into(), true)])
+    }
+
+    /// The same for an app that has the folders `given`.
+    fn within_given(&self, root: &str, given: &[(String, bool)]) -> Vec<String> {
         let home = format!("{}/", self.home());
         let short = |path: &str| path.strip_prefix(&home).unwrap_or(path).to_string();
-        let shown = Guarded::of(&self.home()).within(root);
+        let shown = Guarded::of(&self.home()).within(root, given);
         let line = |shown: &Shown| {
             let at = shown.at.strip_prefix(&format!("{root}/")).unwrap_or(&shown.at);
             let way = if shown.way { "way " } else { "" };
@@ -65,10 +71,12 @@ impl Drop for Users {
 }
 
 /// What a home has on top that has each place, and no links.
-const PLAIN: [&str; 10] = [
+const PLAIN: [&str; 12] = [
     ".config = way .config",
     ".local = way .local",
+    ".config/.desktop.json.lock = /devices/null",
     ".config/.desktop.json.new = /devices/null",
+    ".config/.windowd.json.lock = /devices/null",
     ".config/.windowd.json.new = /devices/null",
     ".config/desktop.json = .config/desktop.json",
     ".config/windowd.json = .config/windowd.json",
@@ -100,8 +108,8 @@ fn a_file_that_is_not_there_yet_cannot_be_made_and_its_folder_is_the_persons_alo
     let users = Users::new("missing");
     make_folders(&users.home());
     let mut shown = PLAIN.map(String::from);
-    shown[4] = ".config/desktop.json = /devices/null".into();
-    shown[5] = ".config/windowd.json = /devices/null".into();
+    shown[6] = ".config/desktop.json = /devices/null".into();
+    shown[7] = ".config/windowd.json = /devices/null".into();
     assert_eq!(users.within(&users.home()), shown);
     for folder in [".config", ".local/share/launchers", ".local/state/desktopd"] {
         let found = fs::metadata(users.path(&format!("ana/{folder}"))).unwrap();
@@ -145,6 +153,7 @@ fn a_folder_that_is_a_link_is_held_by_both_its_names() {
         ".config = way dotfiles/config",
         ".config/desktop.json = dotfiles/config/desktop.json",
         ".config/.desktop.json.new = /devices/null",
+        ".config/.desktop.json.lock = /devices/null",
         ".config/windowd.json = /devices/null",
         "dotfiles = way dotfiles",
         "dotfiles/config = way dotfiles/config",
@@ -152,6 +161,7 @@ fn a_folder_that_is_a_link_is_held_by_both_its_names() {
         "dotfiles/config/.desktop.json.new = /devices/null",
         "dotfiles/config/windowd.json = /devices/null",
         "dotfiles/config/.windowd.json.new = /devices/null",
+        "dotfiles/config/.windowd.json.lock = /devices/null",
     ] {
         assert!(shown.iter().any(|line| line == held), "{held}: {shown:#?}");
     }
@@ -175,6 +185,7 @@ fn a_file_that_is_a_link_is_held_and_so_is_what_it_leads_to() {
         "dotfiles = way dotfiles",
         "dotfiles/mine.json = dotfiles/mine.json",
         "dotfiles/.mine.json.new = /devices/null",
+        "dotfiles/.mine.json.lock = /devices/null",
     ] {
         assert!(shown.iter().any(|line| line == held), "{held}: {shown:#?}");
     }
@@ -187,12 +198,99 @@ fn a_file_that_is_a_link_is_held_and_so_is_what_it_leads_to() {
 }
 
 #[test]
+fn a_link_out_of_what_an_app_is_given_shows_it_nothing_there() {
+    let users = plain("out");
+    let (home, family) = (users.home(), users.path("family"));
+    fs::create_dir_all(users.path("family/config")).unwrap();
+    fs::write(users.path("family/config/others.txt"), "theirs").unwrap();
+    fs::remove_dir_all(users.path("ana/.config")).unwrap();
+    symlink(users.path("family/config"), users.path("ana/.config")).unwrap();
+    let launchers = users.path("ana/.local/share/launchers");
+    // The home alone: neither the folder nor a name in it.
+    let config = |shown: &[String]| -> Vec<String> {
+        shown.iter().filter(|line| line.starts_with(".config")).cloned().collect()
+    };
+    let alone = users.within(&home);
+    assert_eq!(config(&alone), [".config = /devices/null"]);
+    // The folder is given as well, to change: the places in it are held.
+    let given = |write| [(home.clone(), true), (family.clone(), write)];
+    let both = users.within_given(&home, &given(true));
+    assert_eq!(both[0], format!(".config = way {family}/config"));
+    assert!(both.contains(&".config/desktop.json = /devices/null".into()), "{both:#?}");
+    let there = users.within_given(&family, &given(true));
+    assert!(there.contains(&"config/desktop.json = /devices/null".into()), "{there:#?}");
+    // To read: it is read by this name too, and not changed by it.
+    let to_read = users.within_given(&home, &given(false));
+    assert_eq!(config(&to_read), [format!(".config = {family}/config")]);
+    // And a place itself that is a link: a folder of launchers.
+    fs::remove_dir(&launchers).unwrap();
+    symlink(&family, &launchers).unwrap();
+    let alone = users.within(&home);
+    assert!(alone.contains(&".local/share/launchers = /devices/null".into()), "{alone:#?}");
+    let to_read = users.within_given(&home, &given(false));
+    assert!(to_read.contains(&format!(".local/share/launchers = {family}")), "{to_read:#?}");
+}
+
+#[test]
+fn a_file_with_a_second_name_gets_its_own_before_an_app_could_write_it_by_the_other() {
+    let users = plain("second-name");
+    users.file(".local/share/launchers/backup.json");
+    users.file(".local/state/desktopd/run.json");
+    users.file("dotfiles/mail.json");
+    users.link("../../../dotfiles/mail.json", ".local/share/launchers/mail.json");
+    users.folder("before");
+    let held = [
+        ".config/desktop.json",
+        ".local/share/launchers/backup.json",
+        ".local/state/desktopd/run.json",
+        "dotfiles/mail.json",
+    ];
+    let path = |name: &str| users.path(&format!("ana/{name}"));
+    let second = |name: &str| path(&format!("before/{}", name.replace('/', "-")));
+    for name in held {
+        fs::set_permissions(path(name), fs::Permissions::from_mode(0o640)).unwrap();
+        fs::hard_link(path(name), second(name)).unwrap();
+    }
+    let single = fs::metadata(path(".config/windowd.json")).unwrap().ino();
+    assert_eq!(leave_one_name(&users.home()), [""; 0]);
+    for name in held {
+        fs::write(second(name), "what the app writes").unwrap();
+        assert_eq!(fs::read_to_string(path(name)).unwrap(), "{}", "{name}");
+        assert_eq!(fs::metadata(path(name)).unwrap().mode() & 0o777, 0o640, "{name}");
+    }
+    // A link stays one, a file with one name stays the file it is, and
+    // nothing of the writing is left.
+    let link = path(".local/share/launchers/mail.json");
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    assert_eq!(fs::metadata(path(".config/windowd.json")).unwrap().ino(), single);
+    assert_eq!(fs::read_dir(path(".local/share/launchers")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(path("dotfiles")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_file_that_cannot_have_one_name_alone_is_told_and_the_others_get_theirs() {
+    let users = plain("no-copy");
+    let path = |name: &str| users.path(&format!("ana/{name}"));
+    let (big, small) = (".local/share/launchers/big.json", ".local/share/launchers/small.json");
+    users.file(big);
+    users.file(small);
+    let long = usize::try_from(settings_file::FILE_MOST).unwrap() + 1;
+    fs::write(path(big), vec![b' '; long]).unwrap();
+    for name in [big, small] {
+        fs::hard_link(path(name), path(&format!("{}.kept", name.replace('/', "-")))).unwrap();
+    }
+    let failed = leave_one_name(&users.home());
+    assert_eq!(failed, [format!("{}: more than {} bytes", path(big), long - 1)]);
+    assert_eq!(fs::metadata(path(small)).unwrap().nlink(), 1);
+}
+
+#[test]
 fn a_link_that_leads_round_is_held_as_it_is() {
     let users = plain("loop");
     fs::remove_file(users.path("ana/.config/desktop.json")).unwrap();
     users.link("desktop.json", ".config/desktop.json");
     let mut shown = PLAIN.map(String::from);
-    shown[4] = ".config/desktop.json = /devices/null".into();
+    shown[6] = ".config/desktop.json = /devices/null".into();
     assert_eq!(users.within(&users.home()), shown);
 }
 
@@ -203,7 +301,7 @@ fn a_launchers_file_that_is_a_link_is_read_alone_where_it_is() {
     users.link("../../../dotfiles/backup.json", ".local/share/launchers/backup.json");
     let mut shown: Vec<String> = PLAIN.map(String::from).into();
     shown.insert(2, "dotfiles = way dotfiles".into());
-    shown.insert(9, "dotfiles/backup.json = dotfiles/backup.json".into());
+    shown.insert(11, "dotfiles/backup.json = dotfiles/backup.json".into());
     assert_eq!(users.within(&users.home()), shown);
 }
 
@@ -235,10 +333,11 @@ fn a_home_is_known_by_its_real_path() {
     let users = plain("home-link");
     symlink("ana", users.path("nickname")).unwrap();
     let guarded = Guarded::of(&users.path("nickname"));
-    let shown = guarded.within(&users.path("nickname"));
+    let within = |root: &str| guarded.within(root, &[(root.into(), true)]);
+    let shown = within(&users.path("nickname"));
     assert_eq!(shown.len(), PLAIN.len());
     assert!(shown.iter().all(|place| place.at.starts_with(&users.path("nickname/"))));
-    assert_eq!(guarded.within(&users.home()).len(), PLAIN.len());
+    assert_eq!(within(&users.home()).len(), PLAIN.len());
     assert_eq!(Guarded::of(&users.path("nobody")), Guarded::NONE);
 }
 
@@ -267,7 +366,8 @@ fn a_run_is_given_the_home_under_its_places_and_a_folder_given_to_read_as_it_is(
     let guarded = Guarded::of(&home);
     let mut given = Given { home: true, ..Given::default() };
     let all = laid(&given, &home, &guarded);
-    let expected = Laid { path: home.clone(), write: true, shown: guarded.within(&home) };
+    let shown = guarded.within(&home, &[(home.clone(), true)]);
+    let expected = Laid { path: home.clone(), write: true, shown };
     assert_eq!(all, [expected]);
     given.home = false;
     given.folders = vec![("documents".into(), true), (".local/share".into(), false)];

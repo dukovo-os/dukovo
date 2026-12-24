@@ -105,7 +105,7 @@ fn rows() -> Vec<Row> {
 
 /// What the person made themselves stays when the page is put back: the
 /// favorites, and the lines they took out of the desktop's own menus.
-fn stays(key: Key, built: &Value, value: &Value) -> Option<Value> {
+fn stays(key: Key, built: &Value, value: &Value, _plugged: Option<&[String]>) -> Option<Value> {
     if key == sidebar::FAVORITES {
         return Some(value.clone());
     }

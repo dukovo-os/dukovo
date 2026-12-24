@@ -3,9 +3,10 @@
 
 //! The pictures of the screens: a box with a picture of each where it
 //! stands on the desktop, in scale. A press picks one and a drag moves it;
-//! each picture takes the keyboard too, and the arrow keys move it. Where
-//! a dragged one comes to stand is the component's to say, which gives the
-//! box the places.
+//! each picture takes the keyboard too, where the arrow keys choose the
+//! screen before or after it and Alt with an arrow moves it. The box is a
+//! list of them to a screen reader. Where a dragged one comes to stand is
+//! the component's to say, which gives the box the places.
 //!
 //! The box takes the pointer, not the pictures: its corner stays while a
 //! picture moves under the pointer. It is not mirrored for a language that
@@ -45,12 +46,19 @@ pub(super) struct Card {
     pub(super) main: bool,
     pub(super) chosen: bool,
     pub(super) used: bool,
+    /// Whether it can be moved.
+    pub(super) movable: bool,
 }
+
+/// What a picture is focused by: its screen's name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct CardOf(pub(super) String);
 
 impl Card {
     fn element(self) -> Element<ScreensCommand> {
         let key = self.key.clone();
-        <Picture as Widget<ScreensCommand>>::element(self).key(key)
+        let id = CardOf(key.clone());
+        <Picture as Widget<ScreensCommand>>::element(self).key(key).id(id)
     }
 }
 
@@ -166,15 +174,27 @@ impl Widget<ScreensCommand> for Picture {
         let pick = ScreensCommand::Pick(self.card.key.clone());
         match event {
             Event::Key(key) if matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat) => {
+                let held = key.modifiers();
+                if held.control || held.shift || held.logo {
+                    return Handled::No;
+                }
                 let way = match key.code() {
-                    KeyCode::ArrowLeft => Some(Side::Left),
-                    KeyCode::ArrowRight => Some(Side::Right),
-                    KeyCode::ArrowUp => Some(Side::Above),
-                    KeyCode::ArrowDown => Some(Side::Below),
-                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => None,
+                    KeyCode::ArrowLeft => Side::Left,
+                    KeyCode::ArrowRight => Side::Right,
+                    KeyCode::ArrowUp => Side::Above,
+                    KeyCode::ArrowDown => Side::Below,
+                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space if !held.alt => {
+                        cx.send(pick);
+                        return Handled::Yes;
+                    }
                     _ => return Handled::No,
                 };
-                cx.send(way.map_or(pick, |way| ScreensCommand::Toward(self.card.key.clone(), way)));
+                let its = self.card.key.clone();
+                cx.send(if held.alt {
+                    ScreensCommand::Toward(its, way)
+                } else {
+                    ScreensCommand::Step(its, matches!(way, Side::Right | Side::Below))
+                });
             }
             Event::Focus(true) | Event::Action(Action::Default) => cx.send(pick),
             _ => return Handled::No,
@@ -183,11 +203,16 @@ impl Widget<ScreensCommand> for Picture {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
-        node.set_role(Role::RadioButton);
+        node.set_role(Role::ListItem);
         node.set_name(self.card.said.clone());
-        node.set_description(self.card.place.clone());
+        let place = self.card.place.clone();
+        node.set_description(if self.card.movable {
+            dukui::t!("screen-place-moves", place = place)
+        } else {
+            place
+        });
         if self.card.chosen {
-            node.set_state(State::Checked);
+            node.set_state(State::Selected);
         }
         node.add_action(Action::Default);
     }
@@ -298,7 +323,7 @@ impl Widget<ScreensCommand> for Held {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
-        node.set_role(Role::Group);
+        node.set_role(Role::List);
         node.set_name(dukui::t!("your-screens"));
     }
 }

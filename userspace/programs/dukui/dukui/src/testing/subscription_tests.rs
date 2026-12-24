@@ -248,6 +248,7 @@ impl Model for Agenda {
             SystemEvent::Sleep => "sleep".to_owned(),
             SystemEvent::Wake => format!("wake at {}", cx.now()),
             SystemEvent::Returned => "returned".to_owned(),
+            SystemEvent::ScreensChanged => "screens".to_owned(),
         });
     }
 }

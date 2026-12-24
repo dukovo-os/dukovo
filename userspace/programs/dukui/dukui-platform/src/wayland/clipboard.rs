@@ -56,7 +56,7 @@ pub(super) const DRAG_KIND: &str = "application/x-dukovo-drag";
 /// How many sources the app has offered at most without word of which the
 /// window server holds. windowd answers each within a turn of its loop, and
 /// the app makes no more copies than this in one.
-const SOURCES_MOST: usize = 16;
+pub(super) const SOURCES_MOST: usize = 16;
 
 /// What the clipboard's objects heard, and what the handle needs to
 /// speak for them.

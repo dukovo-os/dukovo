@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1213. One table has every key of the desktop's, and a person's changes are laid over it
 
-- Status: Accepted
+- Status: Accepted; after Super+Esc a program gets the desktop's keys again
+  when the person comes back to it, and no longer when it asks anew
 - Date: 2026-12-23
 
 ## Context
@@ -61,7 +62,10 @@ keys would have been one more list.
   a sandbox can read what is typed at its own window anyway, and a question
   that is always answered with yes teaches a person to say yes. The person
   leaves by the pointer, or by Super+Esc, which gives the desktop its keys back
-  until the program asks anew. A program in a sandbox is not offered the
+  until the person comes to the program again: from another window, or by a
+  press of the pointer in one of the program's. What the program asks for in
+  the meantime waits until then, so that one which asks again as soon as it is
+  told keeps nobody in its window. A program in a sandbox is not offered the
   protocol: which keys of the desktop's an app has is for the person to say
   (ADR 1087).
 

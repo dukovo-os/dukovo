@@ -234,6 +234,8 @@ removed = { $app } was removed
 notice-of = Dukovo
 begin = Press the Super key to begin
 begin-says = It is between Ctrl and Alt. The round button in the corner opens the same menu.
+# For who has no Super key that opens the menu.
+begin-button = Press the round button in the corner to begin
 key-control = Ctrl
 key-alt = Alt
 moved = Your desktop has a taskbar and a menu now

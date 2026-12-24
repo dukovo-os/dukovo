@@ -73,7 +73,7 @@ fn rows() -> Vec<Row> {
 /// The places as built with the folders that the person added, which are
 /// theirs as the pins are, so putting the page back leaves them. The person's
 /// value is laid whole over the system's, so it starts from the system's.
-fn stays(key: Key, built: &Value, value: &Value) -> Option<Value> {
+fn stays(key: Key, built: &Value, value: &Value, _plugged: Option<&[String]>) -> Option<Value> {
     let words = |list: &Value| list.get("added").and_then(Value::as_array).cloned();
     let mut folders = (key == PLACES).then(|| words(value)).flatten()?;
     folders.retain(|place| place.as_str().is_some_and(|place| place.starts_with('/')));
@@ -447,9 +447,9 @@ mod tests {
         let value = json!({ "order": ["/data", "help"], "added": ["run", "/data"] });
         let built = json!({ "order": [], "hidden": ["help"], "added": ["run"] });
         let kept = json!({ "order": [], "hidden": ["help"], "added": ["run", "/data"] });
-        assert_eq!(stays(PLACES, &built, &value), Some(kept));
+        assert_eq!(stays(PLACES, &built, &value, None), Some(kept));
         let none = json!({ "added": ["run"], "hidden": ["help"] });
-        assert_eq!(stays(PLACES, &built, &none), None);
-        assert_eq!(stays(Desktop("super_menu.show_all"), &built, &json!(false)), None);
+        assert_eq!(stays(PLACES, &built, &none, None), None);
+        assert_eq!(stays(Desktop("super_menu.show_all"), &built, &json!(false), None), None);
     }
 }

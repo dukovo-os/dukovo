@@ -230,12 +230,9 @@ pub(crate) fn with_layout(
         }
     });
     // The corner of the whole desktop is at 0, 0, as it is side by side.
-    let left = areas.iter().map(|area| area.x).min().unwrap_or(0);
-    let top = areas.iter().map(|area| area.y).min().unwrap_or(0);
-    let places: Places = keys
-        .zip(areas)
-        .map(|(key, area)| (key.to_owned(), (area.x - left, area.y - top)))
-        .collect();
+    let areas = cornered(areas);
+    let places: Places =
+        keys.zip(&areas).map(|(key, area)| (key.to_owned(), (area.x, area.y))).collect();
     // Every layout that would place these screens gives way to this one, as
     // the window server takes the first that does.
     let mut kept: Vec<Value> = layouts.as_array().cloned().unwrap_or_default();
@@ -304,10 +301,178 @@ pub(crate) fn snapped(others: &[Area], moving: Area, near: i32) -> Option<Area> 
     places.into_iter().filter(good).min_by_key(far)
 }
 
-/// Where an arrow key to `way` puts `moving` among `others`: at that side
-/// of the screen that reaches furthest there, their tops or their left
-/// edges level. None where it is on that side of all already.
-pub(crate) fn moved(others: &[Area], moving: Area, way: Side) -> Option<Area> {
+/// `areas` with the desktop in one piece again: as they are if it is, else
+/// each from the left moved to the nearest place where it touches those
+/// before it.
+pub(crate) fn joined(areas: &[Area]) -> Vec<Area> {
+    let mut all = areas.to_vec();
+    if screens::check(&all).is_ok() {
+        return all;
+    }
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by_key(|&at| (all[at].x, all[at].y));
+    let mut placed: Vec<Area> = Vec::new();
+    for at in order {
+        let mut one = all[at];
+        let with: Vec<Area> = placed.iter().copied().chain([one]).collect();
+        if screens::check(&with).is_err() {
+            let right = placed.iter().map(|area| area.right()).max().unwrap_or(0);
+            one = snapped(&placed, one, 0).unwrap_or(Area { x: right, ..one });
+        }
+        all[at] = one;
+        placed.push(one);
+    }
+    all
+}
+
+/// `others` with `moving` at the side `side` of the one at `at`, and all of
+/// them together. The screens that are in the way there make room: they and
+/// those beyond them move on by its width, or its height. None if no good
+/// desktop comes of that.
+fn put_beside(others: &[Area], at: usize, side: Side, moving: Area) -> Option<Vec<Area>> {
+    let by = others[at];
+    let mut place = moving;
+    match side {
+        Side::Left => place.x = by.x - moving.width,
+        Side::Right => place.x = by.right(),
+        Side::Above => place.y = by.y - moving.height,
+        Side::Below => place.y = by.bottom(),
+    }
+    let mut others = others.to_vec();
+    if others.iter().any(|other| other.overlaps(place)) {
+        match side {
+            Side::Left => place.x = by.x,
+            Side::Above => place.y = by.y,
+            Side::Right | Side::Below => {}
+        }
+        for other in &mut others {
+            match side {
+                Side::Left | Side::Right if other.x >= place.x => other.x += moving.width,
+                Side::Above | Side::Below if other.y >= place.y => other.y += moving.height,
+                _ => {}
+            }
+        }
+    }
+    others.push(place);
+    screens::check(&others).is_ok().then_some(others)
+}
+
+/// The areas of `others` with that of the moving screen, which is last, put
+/// at its place `at` among them.
+fn with_moving(mut areas: Vec<Area>, at: usize) -> Vec<Area> {
+    if let Some(moving) = areas.pop() {
+        areas.insert(at.min(areas.len()), moving);
+    }
+    areas
+}
+
+/// Where the screens of `areas` come to stand when the one at `at` is let go
+/// of at `wanted`. Dropped on another, it goes to the side of that one which
+/// it is nearest, and what is there makes room; dropped elsewhere, to the
+/// nearest good place, as [`snapped`] has it. Unless it is still where it
+/// stood, the others first close the gap that it leaves. None if there is no
+/// such place.
+pub(crate) fn dropped(areas: &[Area], at: usize, wanted: Area, near: i32) -> Option<Vec<Area>> {
+    let mut others = areas.to_vec();
+    others.remove(at);
+    // Twice the middle, so that the numbers stay whole.
+    let middle = |area: Area| {
+        let twice = |from: i32, length: i32| 2 * i64::from(from) + i64::from(length);
+        (twice(area.x, area.width), twice(area.y, area.height))
+    };
+    let (x, y) = middle(wanted);
+    let is_over = |area: &Area| {
+        let across = 2 * i64::from(area.x)..2 * i64::from(area.right());
+        let down = 2 * i64::from(area.y)..2 * i64::from(area.bottom());
+        across.contains(&x) && down.contains(&y)
+    };
+    let placed = |others: Vec<Area>| {
+        let place = snapped(&others, wanted, near)?;
+        Some(with_moving(others.into_iter().chain([place]).collect(), at))
+    };
+    // Moved no further than onto its own place, it is between the same ones.
+    if areas.get(at).is_some_and(is_over) {
+        return placed(others);
+    }
+    let on = others.iter().position(is_over);
+    let by = on.map(|on| (on, others[on]));
+    let others = joined(&others);
+    if let Some((on, other)) = by {
+        let (its_x, its_y) = middle(other);
+        let (dx, dy) = (x - its_x, y - its_y);
+        // Which of its four sides, each measured by its own length.
+        let side = if dx.abs() * i64::from(other.height) >= dy.abs() * i64::from(other.width) {
+            if dx < 0 { Side::Left } else { Side::Right }
+        } else if dy < 0 {
+            Side::Above
+        } else {
+            Side::Below
+        };
+        // Along that side it stays where the pointer has it, or in line
+        // with the other's edge if it is near.
+        let along = |wanted: i32, line: i32, first: i32, last: i32| {
+            if wanted.abs_diff(line) <= near.unsigned_abs() {
+                line
+            } else {
+                wanted.clamp(first, last)
+            }
+        };
+        let other = others[on];
+        let mut moving = wanted;
+        match side {
+            Side::Left | Side::Right => {
+                let first = other.y - wanted.height + 1;
+                moving.y = along(wanted.y, other.y, first, other.bottom() - 1);
+            }
+            Side::Above | Side::Below => {
+                let first = other.x - wanted.width + 1;
+                moving.x = along(wanted.x, other.x, first, other.right() - 1);
+            }
+        }
+        if let Some(all) = put_beside(&others, on, side, moving) {
+            return Some(with_moving(all, at));
+        }
+    }
+    placed(others)
+}
+
+/// Where an arrow key to `way` puts the screens of `areas`, of which it
+/// moves the one at `at`: past the nearest screen that is wholly to that
+/// side of it, or, with none there, at that side of the screen that reaches
+/// furthest there, their tops or their left edges level. None where nothing
+/// moves, as it is on that side of all already.
+pub(crate) fn stepped(areas: &[Area], at: usize, way: Side) -> Option<Vec<Area>> {
+    let moving = *areas.get(at)?;
+    let mut others = areas.to_vec();
+    others.remove(at);
+    // How far from it a screen wholly to that side is.
+    let gap = |other: Area| match way {
+        Side::Left => moving.x - other.right(),
+        Side::Right => other.x - moving.right(),
+        Side::Above => moving.y - other.bottom(),
+        Side::Below => other.y - moving.bottom(),
+    };
+    let next = (0..others.len())
+        .filter(|&other| gap(others[other]) >= 0)
+        .min_by_key(|&other| gap(others[other]));
+    let others = joined(&others);
+    let level = |by: Area| match way {
+        Side::Left | Side::Right => Area { y: by.y, ..moving },
+        Side::Above | Side::Below => Area { x: by.x, ..moving },
+    };
+    let all = match next {
+        Some(next) => put_beside(&others, next, way, level(others[next]))?,
+        None => {
+            let place = moved(&others, moving, way)?;
+            others.into_iter().chain([place]).collect()
+        }
+    };
+    Some(with_moving(all, at))
+}
+
+/// Where `moving` goes at the side `way` of all of `others`. None where it
+/// is there already.
+fn moved(others: &[Area], moving: Area, way: Side) -> Option<Area> {
     let there = others.iter().all(|other| match way {
         Side::Left => moving.right() <= other.x,
         Side::Right => moving.x >= other.right(),
@@ -331,6 +496,14 @@ pub(crate) fn moved(others: &[Area], moving: Area, way: Side) -> Option<Area> {
         Side::Below => (other.x, other.bottom()),
     };
     snapped(others, Area { x, y, ..moving }, 0)
+}
+
+/// `areas` with the corner of the whole of them at 0, 0, as a layout is
+/// written.
+pub(crate) fn cornered(areas: &[Area]) -> Vec<Area> {
+    let left = areas.iter().map(|area| area.x).min().unwrap_or(0);
+    let top = areas.iter().map(|area| area.y).min().unwrap_or(0);
+    areas.iter().map(|area| Area { x: area.x - left, y: area.y - top, ..*area }).collect()
 }
 
 /// Where the screen `at` of `placed` stands: at which side of which other,

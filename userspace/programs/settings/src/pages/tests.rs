@@ -14,6 +14,7 @@ use settings_file::{windows, with};
 use super::*;
 use crate::key::Held;
 use crate::search;
+use crate::store::Store;
 
 /// Whether `key` takes `value`: laid over the settings, it is there.
 fn takes(key: Key, value: &Value) -> bool {
@@ -94,13 +95,28 @@ fn the_pages_are_in_the_order_of_the_tree() {
 
 #[test]
 fn a_search_finds_every_page_by_its_title_and_a_row_by_its_words() {
+    let folder = crate::tests::Folder::with("", "");
+    let store = Store::new(folder.files(), false);
     for page in PAGES {
         let title = (page.title)().in_english();
-        assert_eq!(search::found(&title)[0].page, page.id, "{title}");
+        assert_eq!(search::found(&title, &store)[0].page, page.id, "{title}");
     }
-    let found = search::found("date show");
+    let found = search::found("date show", &store);
     assert_eq!((found[0].page, found[0].row), ("taskbar", Some("taskbar.date")));
-    assert!(search::found("  ").is_empty() && search::found("no such thing").is_empty());
+    assert!(search::found("  ", &store).is_empty());
+    assert!(search::found("no such thing", &store).is_empty());
+}
+
+#[test]
+fn a_search_leaves_out_the_rows_that_the_computer_does_not_have() {
+    let folder = crate::tests::Folder::with("", "");
+    let of = |store: &Store, row| {
+        let found = search::found("brightness", store);
+        found.iter().any(|found| found.row == Some(row))
+    };
+    assert!(!of(&Store::new(folder.files(), false), "brightness"));
+    fs::create_dir_all(folder.files().computer.backlight.join("acpi_video0")).unwrap();
+    assert!(of(&Store::new(folder.files(), false), "brightness"));
 }
 
 /// The file `name` of the repository.

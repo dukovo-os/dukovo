@@ -6,6 +6,7 @@
 
 use dukui::clipboard::ClipboardData;
 use dukui::shell::{PanelPlace, Screen, Size as Points, edge};
+use dukui_render::image::Image;
 use serde_json::json;
 
 use super::*;
@@ -177,6 +178,45 @@ fn what_stands_over_the_super_button_mirrors_with_the_taskbar() {
     assert_eq!(stage.app.panel_area().right(), 1280.0 - 2.0);
 }
 
+/// How light the channel `value` of a picture is, as WCAG reckons it.
+fn linear(value: f64) -> f64 {
+    let value = value / 255.0;
+    if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+}
+
+/// The contrast of each of the first `rows` rows of the time's digits to
+/// what they are on, in the golden picture `name`, over a black window: the
+/// worst that dark words on a clear bar can lie over. The clock is at
+/// `place` in the picture.
+fn contrasts(name: &str, [left, top, width, height]: [i32; 4], rows: usize) -> Vec<f64> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.png"));
+    let picture = Image::decode(&fs::read(file).unwrap()).unwrap();
+    let pixels = picture.drawn_pixels();
+    let across = usize::from(picture.width());
+    // The file holds pixels that are laid over their alpha, which the
+    // decoder lays over it once more. Laid over black, a pixel is what the
+    // file holds.
+    let light = |x: i32, y: i32| {
+        let at = (y as usize * across + x as usize) * 4;
+        let alpha = f64::from(pixels[at + 3]).max(1.0);
+        let of = |channel: usize| linear(f64::from(pixels[at + channel]) * 255.0 / alpha);
+        0.2126 * of(0) + 0.7152 * of(1) + 0.0722 * of(2)
+    };
+    // The middle of the clock has digits and the ground between them, and
+    // none of the shade's soft ends.
+    let middle = left + width / 2;
+    let row = |y: i32| {
+        let mut row: Vec<f64> = (middle - 12..middle + 12).map(|x| light(x, y)).collect();
+        row.sort_by(f64::total_cmp);
+        (row[row.len() / 2] + 0.05) / (row[0] + 0.05)
+    };
+    let all: Vec<f64> = (top..top + height).map(row).collect();
+    // The digits begin where two rows are read: one alone is the edge of a
+    // mark over them.
+    let begins = all.windows(2).position(|two| two.iter().all(|&contrast| contrast >= 4.0));
+    all.into_iter().skip(begins.unwrap_or_default()).take(rows).collect()
+}
+
 #[test]
 fn words_on_a_taskbar_that_hides_have_a_shade_behind_them() {
     let settings = r##"{"taskbar": {"pinned": ["terminal"], "hide": true, "transparency": 100},
@@ -184,6 +224,38 @@ fn words_on_a_taskbar_that_hides_have_a_shade_behind_them() {
     let mut stage = Stage::with(settings);
     stage.app.settle();
     stage.app.snapshot("taskbar-hides-clear");
+}
+
+#[test]
+fn every_row_of_the_time_is_read_on_a_clear_taskbar_that_hides() {
+    let usual = (Scheme::Dark, 100, Direction::LeftToRight);
+    let large = (Scheme::Dark, 200, Direction::RightToLeft);
+    for (name, bar, look, rows) in [
+        ("taskbar-clock-hides", "", usual, 8),
+        ("taskbar-clock-hides-left", r#", "edge": "left""#, usual, 8),
+        ("taskbar-clock-hides-seconds", r#", "edge": "left", "seconds": true"#, large, 12),
+    ] {
+        let settings = format!(
+            r##"{{"taskbar": {{"hide": true, "transparency": 100{bar}}},
+                "wallpaper": {{"picture": "#000000"}}}}"##
+        );
+        let mut stage = Stage::with(&settings);
+        stage.look(look);
+        stage.app.settle();
+        let (scheme, text_size, direction) = look;
+        stage.app.snapshot_in(name, Variants::one(scheme, text_size, direction));
+        let time = if bar.contains("seconds") { "12:00:00" } else { "12:00" };
+        let clock = stage.app.find_containing(Role::Image, time).place().unwrap();
+        let name = match text_size {
+            100 => name.to_owned(),
+            _ => format!("{name}-dark-200-rtl"),
+        };
+        let contrasts = contrasts(&name, clock, rows);
+        assert_eq!(contrasts.len(), rows, "{name}");
+        // The shade gives a digit's ink 4.5 to 1. A row at a digit's end, of
+        // which the ink covers only a part, reads a little lower.
+        assert!(contrasts.iter().all(|&contrast| contrast >= 4.2), "{name}: {contrasts:?}");
+    }
 }
 
 #[test]
@@ -211,6 +283,44 @@ fn the_inner_edge_of_an_unlocked_taskbar_sets_its_size() {
     assert_eq!((place(&mut stage).size, place(&mut stage).reserve), ((0, 54), 40));
     stage.app.advance(Duration::from_millis(310));
     assert_eq!(place(&mut stage).reserve, 54);
+}
+
+#[test]
+fn a_slip_on_the_inner_edge_changes_nothing() {
+    for (bar, text, at) in [
+        (r#""locked": false"#, 100, (700.0, 1.0)),
+        (r#""locked": false, "edge": "left", "labels": "always""#, 100, (239.0, 500.0)),
+        // The column is as wide as the clock, which the text size widens.
+        (r#""locked": false, "edge": "left""#, 200, (95.0, 300.0)),
+    ] {
+        let mut stage = stage(bar);
+        stage.look((Scheme::Dark, text, Direction::LeftToRight));
+        stage.app.settle();
+        let before = (stage.settings(), place(&mut stage).size);
+        // A drag is counted in the text's size.
+        let slip = 100.0 / f64::from(text);
+        stage.app.drag_by(at, Vector::new(slip, -slip));
+        assert_eq!((stage.settings(), place(&mut stage).size), before, "{bar}");
+    }
+}
+
+#[test]
+fn the_inner_edge_of_a_column_with_titles_sets_no_size() {
+    let mut stage = stage(r#""locked": false, "edge": "left", "labels": "always""#);
+    stage.app.drag_by((239.0, 500.0), Vector::new(-40.0, 0.0));
+    assert!(stage.settings()["taskbar"]["size"].is_null());
+    assert_eq!(place(&mut stage).size, (240, 0));
+}
+
+#[test]
+fn a_column_that_the_clock_holds_wide_is_sized_from_that_width() {
+    let mut stage = stage(r#""locked": false, "edge": "left""#);
+    stage.look((Scheme::Dark, 200, Direction::LeftToRight));
+    stage.app.settle();
+    assert_eq!(place(&mut stage).size, (96, 0));
+    // Ten points of the screen outward are ten on the size.
+    stage.app.drag_by((95.0, 300.0), Vector::new(5.0, 0.0));
+    assert_eq!(stage.settings()["taskbar"]["size"], json!(50));
 }
 
 #[test]

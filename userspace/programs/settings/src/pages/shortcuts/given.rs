@@ -94,6 +94,16 @@ fn shown_id(id: &str) -> String {
     id.chars().filter(|letter| !letter.is_control()).take(ID_MOST).collect()
 }
 
+/// `first`, the keys of a row, as they show for a row of `run` keys: from
+/// the first of them to the last.
+fn of_several(first: String, run: u8) -> String {
+    match run {
+        1 => first,
+        of if first.ends_with("F1") => format!("{first} to F{of}"),
+        of => format!("{first} to {of}"),
+    }
+}
+
 /// Whether `icon`, that of a launcher of the person's own, is a name of the
 /// set and not a picture's path.
 fn is_of_the_set(icon: &str) -> bool {
@@ -169,17 +179,41 @@ impl Given {
         written.is_some_and(|written| written != self.built_with(row))
     }
 
+    /// Whether `keys`, as a person typed them to search, are among those of
+    /// `what`: also one of several, such as Super+3, and in any order.
+    pub(super) fn holds(&self, what: &What, keys: Keys) -> bool {
+        match (self.table.holder(keys), what) {
+            (Some(held), What::Row(row)) => held.row == Some(row),
+            (Some(held), What::Own(place)) => held.row.is_none() && held.number == *place,
+            _ => {
+                let its = match what {
+                    What::App(bundle, command) => self.app_key(bundle, command),
+                    _ => None,
+                };
+                its.and_then(Keys::read).is_some_and(|its| its.clashes(keys))
+            }
+        }
+    }
+
+    /// The keys that `written` writes as they show once `what` has them.
+    pub(super) fn shows(what: &What, written: &str) -> Text {
+        match Keys::read(written) {
+            Some(keys) => {
+                let first = keys.to_string();
+                let shown = match what {
+                    What::Row(row) => of_several(first, row.run),
+                    _ => first,
+                };
+                Text::data(&shown)
+            }
+            None => t!("shortcut-none"),
+        }
+    }
+
     /// The keys that do `what` now, as they show; none if none does.
     pub(super) fn keys(&self, what: &What) -> Option<String> {
         match what {
-            What::Row(row) => {
-                let first = self.table.shown(row.id)?;
-                Some(match row.run {
-                    1 => first,
-                    of if first.ends_with("F1") => format!("{first} to F{of}"),
-                    of => format!("{first} to {of}"),
-                })
-            }
+            What::Row(row) => Some(of_several(self.table.shown(row.id)?, row.run)),
             What::Own(place) => {
                 let held = self.table.held().iter();
                 let mut its = held.filter(|held| held.row.is_none() && held.number == *place);

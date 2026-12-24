@@ -5,8 +5,9 @@
 //! on the one connection that is offered it: its panels, the screens, the
 //! windows, the keys that are its own, and what it asks for.
 //!
-//! The screens are told of only here: an app has no use for them yet, and
-//! binds none. Every length is in points.
+//! What the screens are is told of only here: any other app binds none, and
+//! hears no more than that one came or went ([`Event::ScreensChanged`]).
+//! Every length is in points.
 //!
 //! What works a window or starts an app is done for the person alone, so
 //! such a request names the last thing they did, by the serial of its
@@ -94,6 +95,9 @@ pub(super) struct Screens {
     outputs: BTreeMap<u32, Output>,
     /// Something of them changed that was not told yet.
     changed: bool,
+    /// The screens that were there as the link came up were offered: one
+    /// that comes or goes from here on is a change.
+    pub(super) listed: bool,
 }
 
 /// A screen, as the window server tells it.
@@ -151,6 +155,7 @@ impl Told {
     pub(super) fn screen_offered(&mut self, global: Global) {
         if self.screens.offered.len() + self.screens.outputs.len() < SCREENS_MOST {
             self.screens.offered.push(global);
+            self.screens_changed();
         }
     }
 
@@ -162,8 +167,20 @@ impl Told {
     /// The window server no longer offers the global `name`, which may be a
     /// screen's.
     pub(super) fn screen_gone(&mut self, name: u32) {
+        let offered = self.screens.offered.len();
         self.screens.offered.retain(|(offered, _)| *offered != name);
-        self.screens.changed |= self.screens.outputs.remove(&name).is_some();
+        let bound = self.screens.outputs.remove(&name).is_some();
+        self.screens.changed |= bound;
+        if bound || offered != self.screens.offered.len() {
+            self.screens_changed();
+        }
+    }
+
+    /// Tells the app that the screens are other ones than before.
+    fn screens_changed(&mut self) {
+        if self.screens.listed {
+            self.events.push_back(Event::ScreensChanged);
+        }
     }
 
     /// Binds the screens that were offered, once this is known to be the
@@ -525,6 +542,20 @@ mod tests {
         assert_eq!(screen_name("HDMI-A-1"), "HDMI-A-1");
         assert_eq!(screen_name("DP\n-\u{1b}1"), "DP-1");
         assert_eq!(screen_name(&"é".repeat(4000)), "é".repeat(SCREEN_NAME_MOST));
+    }
+
+    #[test]
+    fn a_screen_that_comes_or_goes_after_the_link_is_up_is_told_of() {
+        let mut told = Told::default();
+        told.screen_offered((1, OUTPUT));
+        assert!(told.events.is_empty(), "a screen that was there is no change");
+        told.screens.listed = true;
+        told.screen_offered((2, OUTPUT));
+        told.screen_gone(1);
+        // A global that is no screen's.
+        told.screen_gone(9);
+        let changes = told.events.iter().filter(|event| **event == Event::ScreensChanged);
+        assert_eq!((changes.count(), told.events.len()), (2, 2));
     }
 
     #[test]

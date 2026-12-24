@@ -282,3 +282,39 @@ fn a_writer_that_waits_too_long_for_the_lock_says_so_and_writes_nothing() {
     drop(held);
     assert!(change_within(&file, wait, |_| Ok(Some("{}".into()))).unwrap().is_some());
 }
+
+#[test]
+fn a_lock_that_another_program_holds_is_the_file_with_its_own_name_beside_the_settings() {
+    let folder = Folder::new("lock-name");
+    let file = folder.file();
+    let held = File::create(folder.0.join(locked_by("windowd.json"))).unwrap();
+    held.lock().unwrap();
+    let wait = Duration::from_millis(20);
+    change_within(&file, wait, |_| Ok(Some("{}".into()))).unwrap_err();
+    drop(held);
+    change_within(&file, wait, |_| Ok(Some("{}".into()))).unwrap();
+}
+
+#[test]
+fn a_file_with_a_second_name_gets_a_file_of_its_own_with_the_same_text_and_mode() {
+    let folder = Folder::new("names");
+    let file = folder.file();
+    // None there, and one with a single name, stay as they are.
+    assert_eq!(leave_one_name(&file), Ok(false));
+    fs::write(&file, "{\"a\": 1}").unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o640)).unwrap();
+    let was = fs::metadata(&file).unwrap().ino();
+    assert_eq!(leave_one_name(&file), Ok(false));
+    assert_eq!(fs::metadata(&file).unwrap().ino(), was);
+    let second = folder.0.join("kept");
+    fs::hard_link(&file, &second).unwrap();
+    // By a link to it as well, which stays one.
+    let link = folder.0.join("link.json");
+    symlink("windowd.json", &link).unwrap();
+    assert_eq!(leave_one_name(&link), Ok(true));
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    fs::write(&second, "written by the second name").unwrap();
+    assert_eq!(read(&file).unwrap().unwrap(), "{\"a\": 1}");
+    let now = fs::metadata(&file).unwrap();
+    assert_eq!((now.nlink(), now.mode() & 0o777), (1, 0o640));
+}

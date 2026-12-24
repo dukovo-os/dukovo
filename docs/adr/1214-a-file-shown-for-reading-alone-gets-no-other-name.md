@@ -6,7 +6,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # 1214. A file shown for reading alone gets no other name
 
 - Status: Accepted; extended with the places of the home that an app with
-  `files.home` only reads
+  `files.home` only reads, the locks of the settings files, links that lead
+  out of what an app is given, and files that have a second name already
 - Date: 2026-12-23
 
 ## Context
@@ -47,12 +48,24 @@ view (ADR 0640), in every folder through which the app reaches it:
   goes on reading the old one: the name stays the view's, so what it writes
   is never what the desktop reads. The folder in which Settings writes the
   next version is held the same way.
+- So is the file whose lock each writer of a settings file holds. An app that
+  had it could hold the lock for good or put a link in its place, and no
+  setting could be changed any more, also after the app was removed.
 - The places are locked, so that a program of the app's that makes a view of
   its own from this one cannot take them off and find the real file below.
 - A link in a place's way is followed as the app starts, and where it leads is
   held too, if the app has that. A folder the app was given beside the home,
   or a shared folder, that is or holds one of the places by another path has
   them held in it as well.
+- A link that leads out of what the app is given shows it an empty file. A
+  `~/.config` that is a folder of `/shared` is no more given by `files.home`
+  than any other link out of the home. An app that has the folder there to read
+  reads it by the link too.
+- A file of these places that has a second name in the home, as in a copy that
+  shares its files (`cp -al`), gets a file of its own before the app starts, and
+  the other name keeps the old one. The copy is made under the lock, or in a
+  folder that no app writes. Where it cannot be made, as on a full disk, the app
+  starts and `bundle` says which file it may change.
 
 A bundle's Linux programs have the same places as read-only mounts. reach(1)
 shows them as read only, and the permission's words say what stays: an app

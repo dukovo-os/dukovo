@@ -1824,9 +1824,10 @@ _target/userspace/_).
 		and run share _part_: *--shard 2/5* runs the second of five. The
 		times come from _tools/xtask/src/test/times.txt_, how long each
 		test takes on CI; a test it does not name counts as 40 seconds.
-		Tests that install the catalog's bundles tend to land together,
-		as the first of them in a run packs the bundles, and so do those
-		of DukUI's windows, whose programs the first of them builds. CI
+		Tests that install the catalog's bundles are in one share, as the
+		first of them in a run packs the bundles, and so are those of
+		DukUI's windows, whose programs the first of them builds; tests
+		that together take longer than a share are split. CI
 		runs the boot tests in up to twenty-four jobs this way. It needs
 		*boot*.
 

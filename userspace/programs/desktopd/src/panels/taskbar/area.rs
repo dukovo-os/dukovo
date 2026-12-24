@@ -62,12 +62,10 @@ fn drawn<C: Commands>(desk: &Desk, own: Own, ink: Ink) -> Element<C> {
     }
 }
 
-/// `text` on a line of the bar, over what `under` says.
-fn line<C: Commands>(under: Under, text: &Text, size: f32) -> Element<C> {
-    toned(under, |ink| {
-        let style = TextStyle::caption().size(size);
-        words(text.clone()).style(style).in_ink(ink).centered().into_element()
-    })
+/// `text` on a line of the bar in `ink`.
+fn line<C: Commands>(ink: Ink, text: &Text, size: f32) -> Element<C> {
+    let style = TextStyle::caption().size(size);
+    words(text.clone()).style(style).in_ink(ink).centered().into_element()
 }
 
 /// The number of the ISO week that `day` is in: the week of its Thursday,
@@ -124,15 +122,19 @@ fn state<C: Commands>(
     beside: Option<Text>,
 ) -> Element<C> {
     let side = fixed(MARK);
-    let mark_of = toned(under, |ink| drawn(ink).width(side).height(side));
+    let mark_of = |ink| drawn(ink).width(side).height(side);
     let plate = mark(Face::Tray, said.clone()).in_points(point());
     let place = match beside {
         Some(beside) => {
-            let words = line(under, &beside, WORDS);
-            let row = row![gap(PERCENT), mark_of, gap(PERCENT), words, gap(PERCENT)];
+            // One shade under both, so that none lies over the mark.
+            let both = toned(under, |ink| {
+                let words = line(ink, &beside, WORDS);
+                row![mark_of(ink), gap(PERCENT), words].spacing(0.0).align(Align::Center)
+            });
+            let row = row![gap(PERCENT), both, gap(PERCENT)];
             plate.holds([row.spacing(0.0).align(Align::Center)])
         }
-        None => plate.holds([mark_of]).width(fixed(PLACE.width)),
+        None => plate.holds([toned(under, mark_of)]).width(fixed(PLACE.width)),
     };
     place.height(fixed(high)).tooltip(said)
 }
@@ -251,23 +253,27 @@ impl Taskbar {
         let bar = &desk.settings().taskbar;
         let (now, day, under) = (time(self.now.time(), bar.seconds), self.now.date(), self.under());
         let lies = self.measures().clock(bar.date);
-        let date = |date: Text, size| bar.date.then(|| line(under, &date, size));
-        let short = || date(format::date(day, DateStyle::Digits), WORDS);
-        let lines = match lies {
-            Clock::Lines => col![line(under, &now, WORDS), short()].spacing(0.0),
-            Clock::Row => row![line(under, &now, WORDS), short()].spacing(BESIDE),
-            Clock::Time => row![line(under, &now, WORDS)],
-            Clock::Short => {
-                // "PM" has a line of its own.
-                let words = format::in_words(&now);
-                let words =
-                    words.split_whitespace().map(|word| line(under, &Text::data(word), WORDS));
-                let day = date(format::month_day(day), SMALL);
-                let lines = words.chain(day).enumerate().map(|(at, line)| line.key(at));
-                dukui::col(lines).spacing(0.0)
-            }
-        };
-        let lines = lines.align(Align::Center);
+        // One shade under all the words: a shade reaches past what it lies
+        // behind, and one for each line would lie over the line before it.
+        let lines = toned(under, |ink| {
+            let date = |date: Text, size| bar.date.then(|| line(ink, &date, size));
+            let short = || date(format::date(day, DateStyle::Digits), WORDS);
+            let lines = match lies {
+                Clock::Lines => col![line(ink, &now, WORDS), short()].spacing(0.0),
+                Clock::Row => row![line(ink, &now, WORDS), short()].spacing(BESIDE),
+                Clock::Time => row![line(ink, &now, WORDS)],
+                Clock::Short => {
+                    // "PM" has a line of its own.
+                    let words = format::in_words(&now);
+                    let words =
+                        words.split_whitespace().map(|word| line(ink, &Text::data(word), WORDS));
+                    let day = date(format::month_day(day), SMALL);
+                    let lines = words.chain(day).enumerate().map(|(at, line)| line.key(at));
+                    dukui::col(lines).spacing(0.0)
+                }
+            };
+            lines.align(Align::Center)
+        });
         let full = format::date(day, DateStyle::Full);
         let clock =
             mark(Face::Tray, t!("clock", time = now, date = full.clone())).in_points(point());

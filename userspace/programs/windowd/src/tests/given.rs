@@ -6,8 +6,9 @@
 //! which never.
 
 use input::abi::{
-    KEY_BRIGHTNESSUP, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_E, KEY_ESC, KEY_F2, KEY_L, KEY_LEFTALT,
-    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_R, KEY_S, KEY_T, KEY_TAB, KEY_VOLUMEUP,
+    BTN_LEFT, KEY_BRIGHTNESSUP, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_E, KEY_ESC, KEY_F2, KEY_L,
+    KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_R, KEY_S, KEY_T, KEY_TAB,
+    KEY_VOLUMEUP,
 };
 use window_frame::consent::Spot;
 use window_protocols::shell::Key;
@@ -18,7 +19,7 @@ use super::desktopd::{Desktopd, titled};
 use super::shell_windows::told;
 use super::shortcuts::proposes;
 use super::who::app;
-use super::{Program, World};
+use super::{Program, World, middle};
 use crate::keys::Chord;
 use crate::screen_link::Step;
 
@@ -139,21 +140,57 @@ fn what_a_person_gets_out_of_trouble_with_is_no_program_s_whatever_it_asks() {
 }
 
 #[test]
-fn super_and_escape_give_the_desktop_its_keys_back_until_the_program_asks_anew() {
+fn super_and_escape_give_the_desktop_its_keys_back_though_the_program_asks_again_at_once() {
     let mut world = World::one_screen();
+    let other = titled(&mut world, "Letter");
     let desktopd = Desktopd::on(&mut world);
     let program = that_asked(&mut world);
     chord(&mut world, &[KEY_LEFTMETA], KEY_S);
     assert!(hears(&mut world, &program, KEY_S) && desktopd.pressed(&mut world).is_empty());
     chord(&mut world, &[KEY_LEFTMETA], KEY_ESC);
     keys(&mut world, &program);
-    chord(&mut world, &[KEY_LEFTMETA], KEY_S);
-    assert!(!hears(&mut world, &program, KEY_S));
-    assert_eq!(desktopd.pressed(&mut world)[0].key, Key::Menu);
-    asks(&mut world, &program, false);
-    asks(&mut world, &program, true);
+    for asks_again in [false, true] {
+        if asks_again {
+            asks(&mut world, &program, false);
+            asks(&mut world, &program, true);
+        }
+        chord(&mut world, &[KEY_LEFTMETA], KEY_S);
+        assert!(!hears(&mut world, &program, KEY_S), "{asks_again}");
+        assert_eq!(desktopd.pressed(&mut world)[0].key, Key::Menu, "{asks_again}");
+    }
+    // The way out by the keyboard is the desktop's, and the person who comes
+    // back to the window has it with the keys that its program asked for.
+    chord(&mut world, &[KEY_LEFTALT], KEY_TAB);
+    assert!(active(&mut world, &other));
+    chord(&mut world, &[KEY_LEFTALT], KEY_TAB);
+    assert!(active(&mut world, &program));
+    keys(&mut world, &program);
     chord(&mut world, &[KEY_LEFTMETA], KEY_S);
     assert!(hears(&mut world, &program, KEY_S) && desktopd.pressed(&mut world).is_empty());
+}
+
+#[test]
+fn a_press_of_the_pointer_in_the_window_gives_its_program_the_keys_again() {
+    let mut world = World::one_screen();
+    world.desktop.serve_a_screen_session();
+    let program = that_asked(&mut world);
+    let has_them = |world: &mut World| {
+        chord(world, &[], KEY_BRIGHTNESSUP);
+        hears(world, &program, KEY_BRIGHTNESSUP)
+    };
+    assert!(has_them(&mut world));
+    chord(&mut world, &[KEY_LEFTMETA], KEY_ESC);
+    asks(&mut world, &program, false);
+    asks(&mut world, &program, true);
+    // The pointer that only rests there is no press.
+    let (left, top) = middle((320, 200));
+    world.point(left as i32 + 20, top as i32 + 20);
+    world.settle();
+    assert!(!has_them(&mut world));
+    world.button(BTN_LEFT, true);
+    world.button(BTN_LEFT, false);
+    world.settle();
+    assert!(has_them(&mut world));
 }
 
 #[test]

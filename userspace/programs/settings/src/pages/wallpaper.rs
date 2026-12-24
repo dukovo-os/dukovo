@@ -253,11 +253,14 @@ struct Pictures {
     /// Whether the last choice ended the slide show, which the row says
     /// until there is one again.
     ended: bool,
+    /// The last picture of the person's own that was chosen over here. Its
+    /// tile stays, so that an arrow key that passes it does not lose it.
+    own: Option<PathBuf>,
 }
 
 impl Pictures {
     fn new(store: Shared<Store>) -> Pictures {
-        Pictures { store, colors: false, typed: String::new(), ended: false }
+        Pictures { store, colors: false, typed: String::new(), ended: false, own: None }
     }
 
     /// The picture called `name` with its name under it, lit if it is the
@@ -279,13 +282,14 @@ impl Pictures {
             (word.to_owned(), name, path.to_string_lossy().into_owned())
         });
         let now = self.store.get().desktop().wallpaper.picture.clone();
-        let own = match &now {
-            Picture::File(path) => {
-                let path = path.to_string_lossy().into_owned();
-                Some((path.clone(), t!("your-picture"), path))
-            }
-            _ => None,
+        let file = match &now {
+            Picture::File(path) => Some(path),
+            _ => self.own.as_ref(),
         };
+        let own = file.map(|path| {
+            let path = path.to_string_lossy().into_owned();
+            (path.clone(), t!("your-picture"), path)
+        });
         let pictures: Vec<_> = system.into_iter().chain(own).collect();
         let now = now.word();
         let its = |word: &String| pictures.iter().find(|(its, ..)| its == word);
@@ -326,6 +330,9 @@ impl Pictures {
         let ends = wallpaper.slide_minutes > 0
             && !store.is_fixed(MINUTES)
             && !pictures::in_set(folder, &store.computer().wallpapers, picture);
+        if let Picture::File(before) = &wallpaper.picture {
+            self.own = Some(before.clone());
+        }
         drop(store);
         let word = json!(picture.word());
         if !ends {
@@ -604,7 +611,8 @@ impl Component for Screens {
 
     fn start(&self, cx: &mut Cx<Screens>) {
         let computer = self.store.get().computer().clone();
-        cx.spawn_blocking(move || host::screens(&computer), ScreensCommand::Found);
+        let work = move || host::screens(&computer).unwrap_or_default();
+        cx.spawn_blocking(work, ScreensCommand::Found);
     }
 
     fn command_state(&self, command: &ScreensCommand) -> CommandState {

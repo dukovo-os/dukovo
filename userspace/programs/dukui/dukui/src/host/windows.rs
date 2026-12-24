@@ -527,6 +527,9 @@ impl<P: Platform> AppHost<P> {
             Event::Shell(event) => self.shell_told(event),
             Event::Sleep => self.app.runtime.tell_of_system(SystemEvent::Sleep),
             Event::Wake => self.app.runtime.tell_of_system(SystemEvent::Wake),
+            Event::ScreensChanged => {
+                self.app.runtime.tell_of_system(SystemEvent::ScreensChanged);
+            }
             event => {
                 let Some(window) = window_of(&event) else { return };
                 if let Some(index) = self.index_showing(window) {
@@ -1061,6 +1064,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Power { .. }
         | Event::Sleep
         | Event::Wake
+        | Event::ScreensChanged
         | Event::Shell(_) => None,
     }
 }

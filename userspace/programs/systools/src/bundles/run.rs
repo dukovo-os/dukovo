@@ -1350,6 +1350,11 @@ fn start_chosen(
         }
     }
     let laid = guarded::laid(&given, home, &Guarded::of(home));
+    if laid.iter().any(|folder| folder.write) {
+        for why in guarded::leave_one_name(home) {
+            eprintln!("bundle: {}: it may change this file by its other name: {why}", found.id);
+        }
+    }
     let serial = if given.serial { serial_ports() } else { Vec::new() };
     let version = &sealed.manifest.version.0;
     let folders = by.folders(Wanted { found, version, given: &given, home }).map_err(fail)?;

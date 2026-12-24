@@ -37,7 +37,7 @@ use crate::menus::{self, Action, Line};
 use crate::pictures::Own;
 use crate::preferences::Bar;
 use crate::taskbar::ink::Cover;
-use crate::taskbar::measure::{Measures, nearest};
+use crate::taskbar::measure::{Measures, nearest, resized};
 use crate::taskbar::{From, Key, Press, Who};
 use crate::wallpaper::behind::Behind;
 
@@ -440,8 +440,9 @@ impl Taskbar {
     /// The person drags the bar, as `pull` says.
     fn pulled(&mut self, pull: Pull, cx: &mut Cx<Taskbar>) {
         match pull {
-            Pull::Size(from) => {
-                self.held = Some(Held::Size(self.measures().size_at(from)));
+            Pull::Size(by) => {
+                let size = self.desk.get().settings().taskbar.size;
+                self.held = Some(Held::Size(resized(size, by)));
                 self.follow(cx);
             }
             Pull::To(at) => self.pulled_to(at, cx),
@@ -501,7 +502,9 @@ impl Taskbar {
         let loose = |key| !settings.taskbar.locked && !settings.is_fixed(key);
         Grip {
             edge: measures.edge,
-            sizes: loose("taskbar.size"),
+            // A column with titles is as wide whatever the size is, so that
+            // its edge has nothing to set.
+            sizes: loose("taskbar.size") && !measures.is_wide(),
             moves: loose("taskbar.edge"),
             point: point(),
         }

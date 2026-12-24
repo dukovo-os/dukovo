@@ -6,7 +6,8 @@
 //!
 //! windowd is one thread that waits in poll(2) for the display layer,
 //! consoled, inputd, notifyd, each device, each program and the next
-//! frame's time. Nothing it does between two waits waits itself.
+//! frame's time. Nothing it does between two waits waits itself: what the
+//! person's settings file is to hold is written on a thread of its own.
 //!
 //! It goes on without consoled, inputd and notifyd, and asks each
 //! again when it is away (ADRs 0845 and 0849).
@@ -716,6 +717,8 @@ impl Session {
             PollFd::optional(self.files.waited_on(), heard),
             PollFd::optional(self.app_list.as_ref().and_then(AppList::waited_on), heard),
             PollFd::optional(self.clock.as_ref().map(ClockSet::waited_on), heard),
+            // The next turn of the loop settles what was written.
+            PollFd::optional(self.files.writer_waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -899,7 +902,10 @@ impl Session {
         if AGAIN.take() {
             return Ok(Some(Ended::ToStartAgain));
         }
-        if RELOAD.take() || self.files.changed(woke.settings, time::monotonic_ns()) {
+        if RELOAD.take() {
+            self.files.read_again();
+        }
+        if self.files.changed(woke.settings, time::monotonic_ns()) {
             self.lay_settings(Some(self.files.own_screens()))?;
         }
         if woke.clock {
@@ -1032,13 +1038,14 @@ impl Session {
             // In the back there is nothing to give back.
             let _ = self.desktop.holder().give_back();
         }
-        // Last, as it may take a moment.
+        // Last, as each may take a moment.
         if let Some(service) = &mut self.service {
             service.end();
         }
         if let Some(desktopd) = &mut self.desktopd {
             desktopd.end();
         }
+        kept::finish(&mut self.desktop, &mut self.files);
     }
 }
 
