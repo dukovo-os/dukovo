@@ -20,6 +20,8 @@ use crate::words;
 const ICON: f64 = 18.0;
 /// The least height of a row.
 const ROW: f64 = 24.0;
+/// The least a name has before the other columns leave.
+const NAME: f64 = 250.0;
 /// The bar that shows a row's part of the whole.
 const BAR: (f64, f64) = (56.0, 6.0);
 
@@ -46,10 +48,12 @@ fn described(id: ListId, column: Column, at: usize) -> dukui::TableColumn<Atlas,
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)
     });
     let described = described.id(column).sort_key(column).width(columns::width(column));
+    // The icon shows the kind too, so that leaves first.
+    let turn = if column == Column::Kind { 1 } else { 20 - at as u32 };
     match column {
-        Column::Name => described.required().least_width(140.0),
-        Column::Size => described.cell_align(Align::End).leaves(10 - at as u32),
-        _ => described.leaves(20 - at as u32),
+        Column::Name => described.required().least_width(NAME),
+        Column::Size => described.cell_align(Align::End).leaves(turn),
+        _ => described.leaves(turn),
     }
 }
 

@@ -40,7 +40,7 @@ use crate::working::Working;
 /// How large a window opens, in points.
 const SIZE: (f64, f64) = (980.0, 620.0);
 /// How small it can be made: every command can still be reached.
-const LEAST: (f64, f64) = (480.0, 320.0);
+const LEAST: (f64, f64) = (360.0, 240.0);
 
 /// A sheet of the window with something to type.
 #[derive(Clone, Debug, PartialEq)]

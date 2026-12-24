@@ -9,10 +9,12 @@ use dukui::layout::Anchor;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{RowEdit, RowState, Weight, icon, row_edit};
+use file_kit::kinds::Class;
 use file_kit::list::{Item, What};
 use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
 use file_kit::order::{Column, Group};
+use file_kit::places::Place;
 use file_kit::{kinds, marks};
 use file_work::names::stem_and_ending;
 
@@ -37,21 +39,35 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
     // large one.
     let size = (points / 3.0).clamp(9.0, 32.0);
     let corners = [Anchor::BottomStart, Anchor::BottomEnd];
-    let picture = sized(icon::decorative(kinds::icon(item)), points);
+    let place = place_of(atlas, &common, list, item);
+    let name = place.map_or_else(|| kinds::icon(item), Place::icon);
+    let picture = sized(icon::decorative(name), points);
     marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
         // The reader hears the marks among the words of the row.
         picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)
     })
 }
 
+/// The place that `item` in the list `list` is, if it is one: a folder that
+/// each home has, or one at the top of the main disk.
+fn place_of(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Place> {
+    let folder = atlas.listed(list)?.path()?;
+    common.places().place_in(folder, &item.name).filter(|_| item.kind.class() == Class::Folder)
+}
+
+/// What people call `item` in the list `list`, if that is not its name: the
+/// words of a place, or of the app that it is.
+fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Text> {
+    let app = atlas.app(common, list, item).map(|app| Text::data(&app.name));
+    app.or_else(|| place_of(atlas, common, list, item).map(Place::words))
+}
+
 /// The name of `item` in the list `list` as the settings show it, or what
-/// people call the app that it is.
+/// people call it.
 pub fn name_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     let common = atlas.common.get();
-    match atlas.app(&common, list, item) {
-        Some(app) => Text::data(&app.name),
-        None => Text::data(&names::in_row(item, common.files().endings)),
-    }
+    let called = called(atlas, &common, list, item);
+    called.unwrap_or_else(|| Text::data(&names::in_row(item, common.files().endings)))
 }
 
 /// The kind of `item` in the list `list`.
@@ -73,26 +89,24 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     };
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
-    let place = atlas.listed(list).and_then(|listed| {
-        let path = item.path(listed.path()?);
-        common.places().place(&path)?.line()
-    });
+    let place = place_of(atlas, &common, list, item).and_then(Place::line);
     let lines = place.into_iter().chain([what]).chain(when).chain(marks::of(item).map(Mark::words));
-    let name = match atlas.app(&common, list, item) {
-        Some(app) => Text::data(&app.name),
-        None => Text::data(&names::shown(&item.name)),
-    };
-    lines.fold(name, |above, below| t!("atlas-tip", above = above, below = below))
+    lines.fold(whole_name(atlas, &common, list, item), |above, below| {
+        t!("atlas-tip", above = above, below = below)
+    })
 }
 
 /// What a reader says of the row `key`, and what typing finds it by: its
 /// whole name.
 pub fn spoken(atlas: &Atlas, list: ListId, key: &Name) -> Text {
     let Some(item) = atlas.row(list, key) else { return words::none() };
-    match atlas.app(&atlas.common.get(), list, item) {
-        Some(app) => Text::data(&app.name),
-        None => Text::data(&names::shown(&item.name)),
-    }
+    whole_name(atlas, &atlas.common.get(), list, item)
+}
+
+/// What people call `item` in the list `list`, else its whole name.
+fn whole_name(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Text {
+    let called = called(atlas, common, list, item);
+    called.unwrap_or_else(|| Text::data(&names::shown(&item.name)))
 }
 
 /// How the row `key` stands: dimmed while it is cut or hidden, and with what
