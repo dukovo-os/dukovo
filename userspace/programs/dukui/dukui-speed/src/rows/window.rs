@@ -22,8 +22,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "tabs",
         about: "a switch between two tabs that each hold a list of 1,000 rows",
         play: Play::Steps {
-            counted: Some(Pace::counted(THERE_AND_BACK)),
-            timed: Some(Pace::timed(100)),
+            counted: Some(Pace::slow(THERE_AND_BACK)),
+            timed: Some(Pace::slow(100)),
             wire: None,
             set: tabs,
         },
@@ -32,8 +32,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "full_screen",
         about: "the window enters full screen or leaves it",
         play: Play::Steps {
-            counted: Some(Pace::counted(THERE_AND_BACK)),
-            timed: Some(Pace::timed(40)),
+            counted: Some(Pace::slow(THERE_AND_BACK)),
+            timed: Some(Pace::slow(40)),
             wire: None,
             set: full_screen,
         },
@@ -42,8 +42,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "layout",
         about: "the pointer drags the edge of a masonry of 200 pictures, a layout of the app's own",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * DRAGS)),
-            timed: Some(Pace::timed(8 * DRAGS)),
+            counted: Some(Pace::slow(2 * DRAGS)),
+            timed: Some(Pace::slow(8 * DRAGS)),
             wire: None,
             set: masonry,
         },

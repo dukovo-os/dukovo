@@ -479,7 +479,10 @@ fn the_badge_and_the_attention_are_kept_for_the_taskbar_until_the_person_comes()
     assert_eq!(app.badge(), Some(3));
     app.click(Role::Button, "Attention");
     assert!(app.attention());
+    app.settle();
     let window = app.engine().window();
+    let taskbar = app.engine().host.platform();
+    assert_eq!((taskbar.badge(), taskbar.on_taskbar(window).1), (3, true));
     app.engine_mut().host.platform_mut().push(Event::Focus { window, focused: true });
     app.settle();
     assert!(!app.attention());

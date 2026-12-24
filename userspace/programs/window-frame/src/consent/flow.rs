@@ -17,7 +17,7 @@ const PROBE: usize = 8;
 
 /// A piece of a sentence.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Piece<'a> {
+pub(crate) struct Piece<'a> {
     pub text: &'a str,
     pub face: Face,
     pub color: Colour,
@@ -27,7 +27,7 @@ pub(super) struct Piece<'a> {
 /// What is written in one go: the words of one piece that stand on one
 /// line.
 #[derive(Clone, Debug)]
-pub(super) struct Run {
+pub(crate) struct Run {
     /// Which piece of the sentence it is of.
     pub piece: usize,
     /// How far right of the line's start it is.
@@ -41,7 +41,7 @@ pub(super) struct Run {
 
 /// One line of a sentence.
 #[derive(Clone, Debug)]
-pub(super) struct Line {
+pub(crate) struct Line {
     pub rows: i32,
     pub runs: Vec<Run>,
 }
@@ -199,7 +199,7 @@ fn prefix(letters: &dyn Letters, face: Face, room: i32, text: &str) -> usize {
 
 /// The lines of the sentence `pieces` in a room `room` wide, wrapped at
 /// its words.
-pub(super) fn wrapped(letters: &dyn Letters, room: i32, pieces: &[Piece<'_>]) -> Vec<Line> {
+pub(crate) fn wrapped(letters: &dyn Letters, room: i32, pieces: &[Piece<'_>]) -> Vec<Line> {
     let mut flow = Flow { letters, pieces, room, done: Vec::new(), line: Vec::new() };
     for word in words(pieces) {
         flow.word(&word);

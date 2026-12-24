@@ -221,9 +221,18 @@ impl Terminal {
         }
     }
 
+    /// Tells the taskbar what each window's button is to show.
+    fn tell_taskbar(&mut self) {
+        let Some(taskbar) = self.desktop.as_mut().and_then(Desktop::taskbar) else { return };
+        for window in &mut self.windows {
+            window.tell_taskbar(taskbar);
+        }
+    }
+
     /// Draws the windows that changed and sends what is to be sent.
     fn show(&mut self) {
         self.point();
+        self.tell_taskbar();
         let Some(desktop) = &self.desktop else { return };
         if self.ready {
             for window in &mut self.windows {

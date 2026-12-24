@@ -21,7 +21,7 @@ pub const DETAILS: &str = "Details";
 /// The sizes a card is set in, which all follow the size of the body's
 /// letters: 1 em.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Set<'a> {
+pub(crate) struct Set<'a> {
     pub theme: &'a Theme,
     pub letters: &'a dyn Letters,
 }

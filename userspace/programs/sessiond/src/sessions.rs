@@ -188,6 +188,9 @@ pub enum Do {
         /// How it starts.
         how: Launches,
     },
+    /// Ask authd to end the program that this process is of, in the session
+    /// (`end-program`).
+    EndProgram(Number, u64),
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
     AiService(Number),
@@ -199,6 +202,10 @@ pub enum Do {
     /// (`ask-ai-actions`).
     AskManager(Number, String),
 }
+
+/// Why nothing is done of what a person asked in a session that is locked
+/// or behind another.
+const NOT_IN_FRONT: &str = "The session is not in front, or it is locked.";
 
 /// A line of a window server that came out of turn, for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -497,12 +504,19 @@ impl Sessions {
             // Asked before the window server heard that the session was
             // locked or left, so it is answered and not out of turn.
             Says::Launch { serial, .. } if !in_front || session.locked => {
-                let process = Err("The session is not in front, or it is locked.".to_owned());
+                let process = Err(NOT_IN_FRONT.to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
             Says::Launch { serial, launcher, task, how } => {
                 return Ok(vec![Do::Launch { number, serial, launcher, task, how }]);
             }
+            // The person's press on the box over its window, which may have
+            // come just before a lock, too.
+            Says::EndProgram(process) if !in_front || session.locked => {
+                let why = NOT_IN_FRONT.to_owned();
+                return Ok(vec![Do::Say(number, Said::NotEnded { process, why })]);
+            }
+            Says::EndProgram(process) => return Ok(vec![Do::EndProgram(number, process)]),
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             Says::AiActions(serial, client) => {
                 return Ok(vec![Do::AiActions(number, serial, client)]);
@@ -1193,6 +1207,22 @@ mod tests {
         refused(sessions.said(41, launch.clone(), 5 * S), 41);
         sessions.lock(40, Locks::Asked, 6 * S);
         refused(sessions.said(40, launch, 6 * S), 40);
+    }
+
+    #[test]
+    fn a_program_is_ended_in_the_session_in_front_and_any_other_hears_why_not() {
+        let mut sessions = ana_in_front();
+        let end = || Says::EndProgram(803);
+        assert_eq!(sessions.said(40, end(), 2 * S), Ok(vec![Do::EndProgram(40, 803)]));
+        let refused = |number| {
+            let said = Said::NotEnded { process: 803, why: NOT_IN_FRONT.to_owned() };
+            Ok(vec![Do::Say(number, said)])
+        };
+        sessions.opened(41, "ben", 3 * S);
+        sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
+        assert_eq!(sessions.said(41, end(), 5 * S), refused(41));
+        sessions.lock(40, Locks::Asked, 6 * S);
+        assert_eq!(sessions.said(40, end(), 6 * S), refused(40));
     }
 
     #[test]

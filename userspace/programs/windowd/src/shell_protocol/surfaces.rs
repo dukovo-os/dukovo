@@ -19,7 +19,8 @@
 //! **The parts.** [`keyboard`] has which panel the keys go to and when
 //! one is told that the person is done with it, [`shown`] what a frame
 //! and the pointer meet of a panel, [`glass`] what shows blurred behind
-//! one, and [`spoken`] what the screen reader is told of one.
+//! one, [`pictures`] the small pictures of windows in one, and [`spoken`]
+//! what the screen reader is told of one.
 //!
 //! **When desktopd ends,** its panels are gone, and what they reserved
 //! stays reserved until the next one has a panel on that screen: the
@@ -48,6 +49,7 @@ use window_protocols::shell::{
 
 use super::{Fault, send, text_of};
 use crate::access::PanelSays;
+use crate::copies::Copies;
 use crate::frame_clock::Clock;
 use crate::shell::Shell;
 use crate::windows::{self, work::Reserved};
@@ -55,6 +57,7 @@ use place::{Edges, Wanted};
 
 pub mod glass;
 pub mod keyboard;
+pub mod pictures;
 pub mod place;
 pub mod shown;
 pub mod spoken;
@@ -105,6 +108,8 @@ pub struct Panel {
     pub clock: Clock,
     /// The blurred picture behind it.
     glass: glass::Glass,
+    /// The small pictures of windows in it.
+    pictures: pictures::Pictures,
     /// What desktopd says it holds.
     says: PanelSays,
 }
@@ -125,6 +130,9 @@ pub struct Surfaces {
     last: bool,
     /// Whether something changed that decides where the panels lie.
     changed: bool,
+    /// The small pictures of windows and desktops that show in the panels,
+    /// and in windowd's own boxes.
+    pub copies: Copies,
 }
 
 /// What desktopd asked for with `get_shell_surface`.
@@ -205,6 +213,7 @@ pub fn get(
         dismissed: false,
         clock: Clock::default(),
         glass: glass::Glass::default(),
+        pictures: pictures::Pictures::default(),
         says: PanelSays::default(),
     });
     Ok(data)
@@ -355,6 +364,7 @@ impl Shell {
         }
         let before = (panel.now, panel.mapped, panel.committed);
         (panel.now, panel.mapped, panel.committed) = (panel.pending, mapped, true);
+        panel.pictures.committed();
         if mapped && !before.1 {
             panel.dismissed = false;
         }
@@ -428,7 +438,8 @@ impl Shell {
         left
     }
 
-    /// Lets go of the panels whose surface is gone.
+    /// Lets go of the panels whose surface is gone, and of the pictures of
+    /// windows that are.
     pub fn refresh_panels(&mut self) {
         let dead = |panel: &&Panel| !panel.surface.alive();
         let gone: Vec<WlSurface> = self
@@ -442,6 +453,7 @@ impl Shell {
         for surface in gone {
             self.take_off(&surface);
         }
+        self.desktopd.surfaces.refresh_pictures(&self.windows);
     }
 }
 
@@ -514,6 +526,9 @@ impl Object {
                     return Err(Fault(surface::BAD_SERIAL, never));
                 }
                 panel.acked = true;
+            }
+            (surface::CLEAR_PICTURES | surface::ADD_PICTURE | surface::ADD_DESKTOP_PICTURE, _) => {
+                shell.set_pictures(&self.surface, opcode, args);
             }
             _ => {
                 // The arguments are held to the protocol for a panel that
