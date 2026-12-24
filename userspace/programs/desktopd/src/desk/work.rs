@@ -120,7 +120,7 @@ impl Desk {
         let docd = self.work.docd.clone();
         let jobs = is_system.then(|| {
             let jobs = stream("work", move || docd.jobs());
-            jobs.map(|news| DeskCommand::Work(WorkCommand::Heard(news))).in_background()
+            jobs.map(|news| DeskCommand::Work(WorkCommand::Heard(news)))
         });
         let due = self.work.watch.due().filter(|_| !self.atlas_is_in_front());
         let due = due.map(|due| {

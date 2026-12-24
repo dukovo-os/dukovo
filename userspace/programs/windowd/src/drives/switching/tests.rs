@@ -114,6 +114,17 @@ fn every_key_that_moves_the_choice_is_counted_with_the_panel_there_or_not() {
 }
 
 #[test]
+fn left_and_right_go_the_other_way_where_the_panel_is_read_from_the_right_and_tab_does_not() {
+    for mut switch in [asked(), shown()] {
+        switch.reads_from_the_right(true);
+        for (code, chosen) in [(KEY_LEFT, 'c'), (KEY_TAB, 'd'), (KEY_RIGHT, 'c')] {
+            let _ = switch.key(code, false, AT + 500 * MS);
+            assert_eq!(switch.chosen(), Some(&chosen), "{code}");
+        }
+    }
+}
+
+#[test]
 fn escape_ends_a_switch_and_reaches_the_panel_alone_that_has_the_keyboard() {
     assert_eq!(pressed(1).key(KEY_ESC, false, AT), (false, Vec::new()));
     assert_eq!(asked().key(KEY_ESC, false, AT), (false, vec![Do::Cancel(KEY)]));

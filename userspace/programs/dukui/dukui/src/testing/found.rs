@@ -684,7 +684,7 @@ impl<'a> Found<'a> {
     /// Its place among a list's rows, from 1, and how many there are, as
     /// the screen reader says them: "3 of 41". A tree's items count their
     /// parent's children.
-    pub(crate) fn position(&mut self) -> Option<(usize, usize)> {
+    pub fn position(&mut self) -> Option<(usize, usize)> {
         self.written(crate::access::Node::position)
     }
 

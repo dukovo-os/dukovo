@@ -206,4 +206,27 @@ impl Docd {
     pub(crate) async fn look(&self, path: String) -> Result<Vec<Entry>, NoLook> {
         self.0.look(path).await
     }
+
+    /// Takes that a view shows what is in the folder `path` and beneath it
+    /// as an administrator let the person see it. docd ends the look when
+    /// the last view that shares it lets go of what this returns, and in
+    /// any case when its time is over.
+    #[must_use = "the look ends with it"]
+    pub fn keep_look(&self, path: &str) -> KeptLook {
+        self.0.looks(path);
+        KeptLook { docd: self.clone(), path: path.to_owned() }
+    }
+}
+
+/// A look into a folder as an administrator that a view goes on with.
+#[derive(Debug)]
+pub struct KeptLook {
+    docd: Docd,
+    path: String,
+}
+
+impl Drop for KeptLook {
+    fn drop(&mut self) {
+        self.docd.0.looks_no_longer(&self.path);
+    }
 }

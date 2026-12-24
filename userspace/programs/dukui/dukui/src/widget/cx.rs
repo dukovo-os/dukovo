@@ -39,7 +39,7 @@ use crate::render::ScrollLayer;
 use crate::standard::Standard;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
-use crate::window_tree::drawings::paint_or_repeat;
+use crate::window_tree::drawings::{Stamp, paint_or_repeat};
 use crate::window_tree::env::{Direction, Env, Inherited};
 use crate::window_tree::paint::{self as painting, PaintWalk};
 use crate::window_tree::pass::{self, Measure, Pass};
@@ -657,6 +657,21 @@ impl PaintCx<'_> {
             .paint_child(index, painter);
     }
 
+    /// Calls `draw` to draw `stamp` at `place`, or draws again what an
+    /// element of that size drew for it before in this frame.
+    pub(crate) fn stamp(
+        &self,
+        stamp: Stamp,
+        place: Rect,
+        painter: &mut Painter<'_>,
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        match self.walk.stamps {
+            Some(stamps) => stamps.draw(stamp, place, painter, draw),
+            None => draw(painter),
+        }
+    }
+
     /// Paints child `index` as [`PaintCx::paint_child_of_item`] does, or
     /// draws again what it drew before, while nothing in it changes: what
     /// the items of a list hold, most of which stay as they are when the
@@ -776,6 +791,8 @@ pub struct EventCx<'a, C = ()> {
     pub(crate) now: Duration,
     /// Whether the person reduces motion.
     pub(crate) reduce_motion: bool,
+    /// Whether the focus ring shows as the event comes.
+    pub(crate) ring_shown: bool,
     /// The path, from this widget's children down, of the widget the
     /// event was meant for, when the event comes up to this widget from
     /// inside it.
@@ -808,6 +825,7 @@ impl EventCx<'_> {
             cursor: &mut *self.cursor,
             now: self.now,
             reduce_motion: self.reduce_motion,
+            ring_shown: self.ring_shown,
             below: self.below,
             target: self.target,
             sought: self.sought,

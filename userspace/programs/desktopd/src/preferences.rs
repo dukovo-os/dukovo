@@ -21,10 +21,13 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, ICONS_MOST, Item, PINS_MOST, Whose, names_a_launcher};
+use settings_file::desktop::{
+    Desktop, ICONS_MOST, PINS_MOST, Whose, desktops_over, items_over, names_a_launcher,
+};
 use settings_file::{Change, Watched, change, read, with};
 
 use crate::desktop_icons::edit::Change as IconChange;
+use crate::log;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,13 +109,18 @@ pub fn set_dark(home: &Path, dark: bool) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// What a key is to be, of the settings the files have and of what the
+/// person's file has at the key, which a list keeps what it does not know
+/// from.
+type Made = Box<dyn Fn(&Desktop, Option<&Value>) -> Value + Send>;
+
 /// A change of the person's file that is to be written.
 pub struct Write {
     system: PathBuf,
     person: PathBuf,
     within: &'static str,
     key: String,
-    value: Box<dyn Fn(&Desktop) -> Value + Send>,
+    value: Made,
 }
 
 impl fmt::Debug for Write {
@@ -128,8 +136,21 @@ impl Write {
     ///
     /// # Errors
     ///
-    /// Why the file was not written, in words for the person.
+    /// Why the file was not written, in words for the person. The names of
+    /// the desktops are written without the person asking, so their failure
+    /// is logged and is no error.
     pub fn write(self) -> Result<Option<Change>, String> {
+        let unasked = self.within == "desktops";
+        self.put().or_else(|why| {
+            if !unasked {
+                return Err(why);
+            }
+            log::say(&format!("the names of the desktops are not kept: {why}"));
+            Ok(None)
+        })
+    }
+
+    fn put(self) -> Result<Option<Change>, String> {
         let mut under = Desktop::default();
         if let Some(text) =
             read(&self.system).map_err(|e| format!("{}: {e}", self.system.display()))?
@@ -141,7 +162,9 @@ impl Write {
             if let Some(text) = before {
                 let _ = under.lay("the person's", text, Whose::Person);
             }
-            with(before, &[self.within], &self.key, &(self.value)(&under)).map(Some)
+            let file = before.and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let old = file.as_ref().and_then(|file| file.get(self.within)?.get(&self.key));
+            with(before, &[self.within], &self.key, &(self.value)(&under, old)).map(Some)
         })
     }
 }
@@ -152,6 +175,9 @@ pub struct Preferences {
     system: PathBuf,
     person: PathBuf,
     desktop: Desktop,
+    /// Whether one of the two files was changed by another since this was
+    /// last asked.
+    edited: bool,
     watched: Watched,
     /// What was wrong in the files when they were read last.
     wrong: Vec<String>,
@@ -175,6 +201,7 @@ impl Preferences {
         let preferences = Preferences {
             system,
             person,
+            edited: false,
             desktop,
             watched,
             wrong: wrong.clone(),
@@ -188,6 +215,11 @@ impl Preferences {
     #[must_use]
     pub fn desktop(&self) -> &Desktop {
         &self.desktop
+    }
+
+    /// Whether another changed one of the two files since this was asked.
+    pub fn take_edited(&mut self) -> bool {
+        std::mem::take(&mut self.edited)
     }
 
     /// The descriptor to wait on, as [`Watched::waited_on`].
@@ -212,7 +244,9 @@ impl Preferences {
     /// what else is wrong in the files. While something of the person's is
     /// still to be written they are read after it.
     pub fn changed(&mut self, now_ns: u64) -> (bool, Vec<String>) {
-        if self.watched.changed(now_ns).is_empty() || self.writes() {
+        let changed = self.watched.changed(now_ns);
+        self.edited |= changed.iter().any(|path| *path == self.system || *path == self.person);
+        if changed.is_empty() || self.writes() {
             return (false, Vec::new());
         }
         self.again()
@@ -257,15 +291,21 @@ impl Preferences {
         &mut self,
         within: &'static str,
         key: &str,
-        value: impl Fn(&Desktop) -> Value + Send + 'static,
+        value: impl Fn(&Desktop, Option<&Value>) -> Value + Send + 'static,
     ) -> Result<(), Text> {
         let name = format!("{within}.{key}");
         if self.desktop.is_fixed(&name) || self.desktop.is_fixed(within) {
             return Err(t!("setting-fixed", name = name, file = self.system.display().to_string()));
         }
         let key = key.to_owned();
-        let shown = json!({ within: { (key.as_str()): value(&self.desktop) } }).to_string();
-        let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
+        // The names of the desktops show from the session's own list, and
+        // these settings keep what the files have, to tell when another
+        // writes them.
+        if within != "desktops" {
+            let shown =
+                json!({ within: { (key.as_str()): value(&self.desktop, None) } }).to_string();
+            let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
+        }
         let (system, person) = (self.system.clone(), self.person.clone());
         self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
         Ok(())
@@ -282,11 +322,8 @@ impl Preferences {
         if self.desktop.is_fixed("desktops") {
             return Ok(());
         }
-        let row: Vec<Value> = names
-            .iter()
-            .map(|name| if name.is_empty() { json!({}) } else { json!({ "name": name }) })
-            .collect();
-        self.set("desktops", screen, move |_| Value::from(row.clone()))
+        let names = names.to_vec();
+        self.set("desktops", screen, move |_, old| desktops_over(old, &names))
     }
 
     /// Has the list of pins `pins` be as `edit` leaves it.
@@ -296,7 +333,7 @@ impl Preferences {
         edit: impl Fn(&mut Vec<String>) + Send + 'static,
     ) -> Result<(), Text> {
         let (within, key) = pins.key();
-        self.set(within, key, move |desktop| {
+        self.set(within, key, move |desktop, _| {
             let mut list = pins.of(desktop).to_vec();
             edit(&mut list);
             Value::from(list)
@@ -360,7 +397,7 @@ impl Preferences {
     ///
     /// As [`Preferences::pin`].
     pub fn show(&mut self, part: Part, shown: bool) -> Result<(), Text> {
-        self.set("super_menu", part.key(), move |_| Value::from(shown))
+        self.set("super_menu", part.key(), move |_, _| Value::from(shown))
     }
 
     /// Sets the key `icons`.`key`, which is not the list of the icons.
@@ -369,7 +406,7 @@ impl Preferences {
     ///
     /// Why it cannot be, in words for the person.
     pub fn set_icons(&mut self, key: &'static str, value: Value) -> Result<(), Text> {
-        self.set("icons", key, move |_| value.clone())
+        self.set("icons", key, move |_, _| value.clone())
     }
 
     /// Has the icons be as `change` leaves them. A change of nothing is not
@@ -395,10 +432,10 @@ impl Preferences {
         if after == *there {
             return Ok(());
         }
-        self.set("icons", "items", move |desktop| {
+        self.set("icons", "items", move |desktop, old| {
             let mut items = desktop.icons.items.clone();
             change.apply(&mut items);
-            items.iter().map(Item::value).collect()
+            items_over(old, &desktop.icons.items, &items)
         })
     }
 
@@ -444,7 +481,10 @@ mod tests {
             assert!(set.next_write().is_none(), "one after another");
             let change = write.write().unwrap();
             set.wrote(change.as_ref());
-            assert_eq!(*set.desktop(), shown, "it showed so before it was written");
+            let mut now = set.desktop().clone();
+            // The names of the desktops show from the session's own list.
+            now.desktops.clone_from(&shown.desktops);
+            assert_eq!(now, shown, "it showed so before it was written");
         }
     }
 
@@ -452,7 +492,9 @@ mod tests {
     fn a_screen_s_desktops_are_written_by_their_places_and_not_over_a_fixed_key() {
         let (mut set, _) = files("desktops", "{}", r#"{"desktops": {"DP-2": [{"name": "Play"}]}}"#);
         set.keep_desktops("DP-1", &["Work".into(), String::new(), "Music".into()]).unwrap();
+        assert!(!set.desktop().desktops.contains_key("DP-1"), "the settings are the files'");
         write(&mut set);
+        assert_eq!(set.desktop().desktops["DP-1"], ["Work", "", "Music"]);
         let text = fs::read_to_string(set.file()).unwrap();
         let file: serde_json::Value = serde_json::from_str(&text).unwrap();
         let row = serde_json::json!([{"name": "Work"}, {}, {"name": "Music"}]);
@@ -461,6 +503,38 @@ mod tests {
         let (mut set, _) = files("fixed-desktops", r#"{"fixed": ["desktops"]}"#, "");
         set.keep_desktops("DP-1", &["Work".into()]).unwrap();
         assert!(set.next_write().is_none());
+    }
+
+    #[test]
+    fn a_change_of_the_icons_or_names_keeps_what_the_desktop_does_not_understand() {
+        let text = r#"{"icons": {"items": [{"launcher": "a", "color": "red"}, {"note": 1}]},
+            "desktops": {"DP-1": [{"name": "Play", "color": "blue"}]}}"#;
+        let (mut set, _) = files("unknown", "{}", text);
+        set.change_icons(IconChange::Rename("a".into(), Some("Mine".into()))).unwrap();
+        set.keep_desktops("DP-1", &["Work".into()]).unwrap();
+        while let Some(write) = set.next_write() {
+            let change = write.write().unwrap();
+            set.wrote(change.as_ref());
+        }
+        let file: Value = serde_json::from_str(&fs::read_to_string(set.file()).unwrap()).unwrap();
+        let items = json!([{"launcher": "a", "color": "red", "name": "Mine"}, {"note": 1}]);
+        assert_eq!(file["icons"]["items"], items);
+        assert_eq!(file["desktops"]["DP-1"], json!([{"name": "Work", "color": "blue"}]));
+    }
+
+    #[test]
+    fn names_of_desktops_that_cannot_be_written_are_no_error_for_the_person() {
+        for (name, text) in [("comma", r#"{"a": 1,}"#), ("list", r#"{"desktops": []}"#)] {
+            let (mut set, _) = files(name, "{}", text);
+            set.keep_desktops("DP-1", &["Work".into()]).unwrap();
+            let write = set.next_write().unwrap();
+            assert!(write.write().unwrap().is_none(), "{name}");
+            set.wrote(None);
+            set.pin(Pins::Taskbar, "a/x").unwrap();
+            let pin = set.next_write().unwrap().write();
+            assert_eq!(pin.is_err(), name == "comma", "what the person asked for is said");
+            assert_eq!(fs::read_to_string(set.file()).unwrap() == text, name == "comma");
+        }
     }
 
     #[test]

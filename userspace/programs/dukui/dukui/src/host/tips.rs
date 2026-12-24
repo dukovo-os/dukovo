@@ -13,13 +13,13 @@
 //! one shows or within 500 ms of one leaving). A tip leaves 100 ms (a card
 //! 300 ms) after the pointer and the focus leave its element, a press hides
 //! it until the pointer or the focus is on another element, and Escape
-//! closes it and does nothing else, but over a menu, which it closes too. A tip is a popup that never has the
-//! keyboard. A tooltip takes no pointer either, which goes through it to
-//! the window; a card takes the pointer, so the person moves into it and
-//! uses its controls, and it stays while the pointer is over it. From the
-//! keyboard its controls are reached from Show Details, which opens the
-//! card as a popup that grabs and takes the focus, as a popover does
-//! (`WindowHost::show_details`).
+//! closes it and does nothing else, but over a menu, which it closes too.
+//! A tip is a popup that never has the keyboard. A tooltip takes no pointer
+//! either, which goes through it to the window; a card takes the pointer,
+//! so the person moves into it and uses its controls, and it stays while
+//! the pointer is over it. From the keyboard its controls are reached from
+//! Show Details, which opens the card as a popup that grabs and takes the
+//! focus, as a popover does (`WindowHost::show_details`).
 //!
 //! When a tip never shows, compare the element's path with the pointer's
 //! hovered paths and the time `due` answers; when one shows on the wrong
@@ -159,7 +159,8 @@ impl WindowHost {
 
     /// The element a tip is wanted for now, and its tip: under the
     /// pointer, or else under the focus while its ring shows. An element
-    /// whose popover is open wants none.
+    /// whose popover is open wants none, and under an open menu only what
+    /// is in a menu does.
     fn tip_wanted(&self) -> Option<(NodeRef, Tip)> {
         if let Some(shown) = &self.tips.shown
             && self.hovers_card(shown)
@@ -174,11 +175,13 @@ impl WindowHost {
                 .is_some_and(|node| node.modifiers.popover.is_some())
                 || details.as_deref() == Some(path)
         };
+        let covered = self.under_menu();
+        let covered = |path: &[usize]| covered && !path.first().is_some_and(|&at| self.on_menu(at));
         let focused = self.tree.focus().filter(|_| self.tree.ring_shown());
         let hovered = self.hovered();
         let paths = hovered.iter().map(Vec::as_slice).chain(focused);
         paths
-            .filter(|path| !open(path))
+            .filter(|path| !open(path) && !covered(path))
             .find_map(|path| Some((self.tree.node_ref(path)?, self.tip_of(path)?)))
     }
 
@@ -300,6 +303,10 @@ impl WindowHost {
         let now = self.tip_now(app);
         self.tips.target = None;
         if self.hide_tip(now) {
+            // The person did not go from one to the next: what the press
+            // brings the pointer or the focus to, as a menu that closes
+            // does, waits its whole rest.
+            self.tips.gone = None;
             self.lay_out(app);
         }
     }

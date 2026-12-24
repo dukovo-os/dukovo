@@ -13,6 +13,7 @@ mod keyboard;
 mod layers;
 mod pictures;
 mod popups;
+mod private;
 mod scenes;
 mod seen;
 mod spoken;

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What an item of a list drew, kept and drawn again as long as nothing in
-//! it changes.
+//! it changes; and what many elements draw alike ([`Stamps`]), made once in
+//! a frame.
 //!
 //! A list paints all the rows it describes at each change of one: the
 //! pointer going over them, a selection, a scroll that brings the next row.
@@ -15,8 +16,12 @@
 //! with no mark: look for what should have asked for a paint.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
+use dukui_render::geometry::Rect;
+use dukui_render::icon::Icon;
 use dukui_render::painter::Drawn;
+use dukui_tokens::Resolved;
 
 use super::env::Inherited;
 use super::paint::{PaintWalk, paint_node};
@@ -42,6 +47,44 @@ impl Drawing {
     }
 }
 
+/// What elements of one size draw alike wherever they are.
+///
+/// It names what it is drawn from by its address, which stays the same for
+/// the one frame that [`Stamps`] are for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Stamp {
+    /// The ground of an item under the pointer, or a selected one, in the
+    /// colors of its region.
+    Ground { selected: bool, tokens: *const Resolved },
+    /// An icon.
+    Icon { icon: *const Icon, mirrored: bool },
+}
+
+/// What was drawn so far in a frame that others draw alike: the grounds of
+/// hundreds of selected items and the icons of as many files take longer to
+/// make than all else in them.
+#[derive(Default)]
+pub(crate) struct Stamps(RefCell<HashMap<(Stamp, [u64; 2]), Drawn>>);
+
+impl Stamps {
+    /// Calls `draw` to draw `stamp` at `place`, or draws again what that
+    /// drew before.
+    pub(crate) fn draw(
+        &self,
+        stamp: Stamp,
+        place: Rect,
+        painter: &mut Painter<'_>,
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        let key = (stamp, [place.width().to_bits(), place.height().to_bits()]);
+        let is_there = |drawn: &Drawn| painter.draw_again(drawn, place.origin);
+        if !self.0.borrow().get(&key).is_some_and(is_there) {
+            let drawn = painter.keep(place, draw);
+            self.0.borrow_mut().insert(key, drawn);
+        }
+    }
+}
+
 /// Paints `node` as [`paint_node`] does, or draws again what that drew
 /// before, where nothing in it changed since.
 pub(crate) fn paint_or_repeat(
@@ -50,7 +93,7 @@ pub(crate) fn paint_or_repeat(
     painter: &mut Painter<'_>,
     around: Inherited<'_>,
 ) {
-    if !walk.repeats {
+    if walk.stamps.is_none() {
         paint_node(walk, node, painter, around);
         return;
     }

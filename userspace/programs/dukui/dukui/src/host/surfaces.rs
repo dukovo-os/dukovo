@@ -803,6 +803,11 @@ impl WindowHost {
                 self.tree.focus_dialog(&[FIRST + index]);
             } else {
                 self.tree.focus_within(&[FIRST + index]);
+                // A menu that a key opened shows where the next key goes on
+                // from.
+                if self.keys.used {
+                    self.tree.show_ring(true);
+                }
             }
         }
     }
@@ -1394,17 +1399,31 @@ impl WindowHost {
         }
     }
 
-    /// The widgets the pointer lights and rests on at `at`. Under an open
-    /// menu that is what it lit as the menu opened and nothing else, as a
-    /// press there closes the menu and does no more.
-    pub(super) fn lit_at(&self, at: Point) -> Vec<Vec<usize>> {
-        let layer = self.pointer_layer.and_then(|layer| layer.checked_sub(FIRST));
-        let on_menu = layer.and_then(|layer| self.surfaces.get(layer)).is_some_and(Layer::is_menu);
-        // The titles of a menu bar open its menus in turn.
-        match self.surfaces.menu_owner().filter(|_| !on_menu) {
-            Some(owner) if self.tree.menu_bar_path().as_deref() != Some(owner) => self.hovered(),
-            _ => self.hit_at(at),
-        }
+    /// Whether an open menu holds the pointer: a press outside it only
+    /// closes it. The titles of a menu bar open its menus in turn, so a
+    /// bar's menu does not.
+    pub(super) fn under_menu(&self) -> bool {
+        let owner = self.surfaces.menu_owner();
+        owner.is_some_and(|owner| self.tree.menu_bar_path().as_deref() != Some(owner))
+    }
+
+    /// The widgets the pointer lights and rests on at `at`. None under an
+    /// open menu, away from the menu itself: what it lit as the menu
+    /// opened stays lit, and hears of no move.
+    pub(super) fn lit_at(&self, at: Point) -> Option<Vec<Vec<usize>>> {
+        let on_menu = self.pointer_layer.is_some_and(|layer| self.on_menu(layer));
+        (on_menu || !self.under_menu()).then(|| self.hit_at(at))
+    }
+
+    /// Whether the root's child `root` is an open menu.
+    pub(super) fn on_menu(&self, root: usize) -> bool {
+        let layer = root.checked_sub(FIRST).and_then(|index| self.surfaces.get(index));
+        layer.is_some_and(Layer::is_menu)
+    }
+
+    /// Whether the surface that is the root's child `root` is open.
+    pub(super) fn shows_layer(&self, root: usize) -> bool {
+        root.checked_sub(FIRST).and_then(|index| self.surfaces.get(index)).is_some()
     }
 
     /// The platform's window the pointer event being handled is over: a

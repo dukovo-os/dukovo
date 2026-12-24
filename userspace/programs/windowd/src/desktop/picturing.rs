@@ -119,14 +119,15 @@ where
         }
         let plates = self.glaze_over_plates()?;
         let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
-        let offered = self.manager.picture_places();
+        let (offered, overs) = (self.manager.picture_places(), self.manager.overs());
         let scene = Scene {
             windows: &self.shell.windows,
             panels,
             wallpapers,
             card: None,
             acting: &self.status,
-            over: self.manager.over(),
+            over: &overs,
+            over_on: self.manager.overs_on(),
             offered: &offered,
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),

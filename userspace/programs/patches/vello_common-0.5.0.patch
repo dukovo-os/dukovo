@@ -19,6 +19,24 @@ EncodedPaint gains `ComponentCoverage`: a color with a coverage for each
 of a pixel's red, green and blue components, for text on displays whose
 pixels are three colored stripes. It may always have transparency.
 
+A clip that begins at the right edge of the viewport, with another clip
+in it, counted the gap between two strips of a row below zero: a panic
+in a build that checks for overflow. There is no gap there.
+
+diff -ruN a/src/clip.rs b/src/clip.rs
+--- a/src/clip.rs
++++ b/src/clip.rs
+@@ -720,7 +720,9 @@
+         if next.fill_gap() {
+             let cur = self.cur_strip();
+             let x = cur.x + self.cur_strip_width();
+-            let width = next.x - x;
++            // A path that begins at the right edge of the viewport has a strip there, which
++            // ends past it, and so past the strip that closes the row.
++            let width = next.x.saturating_sub(x);
+ 
+             (width > 0).then_some(FillRegion { start: x, width })
+         } else {
 diff -ruN a/src/encode.rs b/src/encode.rs
 --- a/src/encode.rs
 +++ b/src/encode.rs

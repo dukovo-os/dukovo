@@ -21,6 +21,9 @@
 //! - where desktopd does not answer, or is gone, windowd's own list goes on
 //!   at the same choice.
 //!
+//! In a language that reads from the right the panel's windows go to the left,
+//! and so do its keys Left and Right.
+//!
 //! What the pointer chooses in the panel and what Up and Down come to in its
 //! rows are the panel's alone, and not counted.
 
@@ -127,15 +130,23 @@ impl<W> Held<W> {
 #[derive(Debug)]
 pub struct Switch<W> {
     held: Option<Held<W>>,
+    /// Whether desktopd's panel has its first window at the right.
+    from_the_right: bool,
 }
 
 impl<W> Default for Switch<W> {
     fn default() -> Switch<W> {
-        Switch { held: None }
+        Switch { held: None, from_the_right: false }
     }
 }
 
 impl<W: Clone + PartialEq> Switch<W> {
+    /// The person's first language reads from the right, or `so` not: which
+    /// way desktopd's panel goes.
+    pub fn reads_from_the_right(&mut self, so: bool) {
+        self.from_the_right = so;
+    }
+
     /// `key` is pressed, or fingers go sideways, at `now_ns`: the choice is
     /// the window `steps` on from the present one, which is at `present`
     /// among `windows`. With no window there is nothing to hold.
@@ -228,10 +239,11 @@ impl<W: Clone + PartialEq> Switch<W> {
             return (shows, done.into_iter().collect());
         }
         let (before, back) = (held.steps, if shift { -1 } else { 1 });
+        let on = if self.from_the_right { -1 } else { 1 };
         match code {
             KEY_TAB | KEY_GRAVE => held.step(back),
-            KEY_RIGHT => held.step(1),
-            KEY_LEFT => held.step(-1),
+            KEY_RIGHT => held.step(on),
+            KEY_LEFT => held.step(-on),
             KEY_HOME => held.choose(0),
             KEY_END => held.choose(held.windows.len() - 1),
             _ => {}

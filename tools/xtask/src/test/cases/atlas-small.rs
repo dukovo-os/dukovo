@@ -9,8 +9,8 @@
 //! another name. The folder goes into the Trash as fast as one file, and
 //! back. A folder of 20,000 files is deleted for good by `rm -r` in the
 //! terminal and one like it by Atlas, which may take [`SLOWER`] percent of
-//! that and what it takes to begin. The file service has done all this in
-//! [`SERVICE_KIB`] of memory.
+//! that and what it takes to begin. The file service has done all this in the
+//! memory that [`SERVICE_KIB`] says.
 
 use super::super::*;
 use super::atlas_files::{SHOWS, between, goes_to, held_to, keys, on_the_disk, opens_atlas, timed};

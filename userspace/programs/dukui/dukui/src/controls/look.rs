@@ -24,6 +24,7 @@ use crate::style::{ControlSize, Scheme, token_size};
 use crate::widget::{
     Event, KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase,
 };
+use crate::window_tree::drawings::Stamp;
 use crate::window_tree::env::{Direction, Env};
 
 /// How a button's face looks: the spec's four looks.
@@ -615,17 +616,20 @@ impl PaintCx<'_> {
         let radius = self.token_size("corner.field");
         let outline = RoundedRect::new(rect, radius);
         if let Some((top, bottom, border)) = names {
-            let (top, bottom) = (self.color_named(top), self.color_named(bottom));
-            if self.high_contrast() {
-                painter.fill(&outline, top);
-            } else {
-                painter.fill(&outline, two_stops(&rect, top, bottom));
-            }
-            painter.stroke(
-                &RoundedRect::new(rect.inset(0.5), radius),
-                self.color_named(border),
-                &StrokeStyle::new(1.0),
-            );
+            let ground = Stamp::Ground { selected: state.selected, tokens: self.inherited.tokens };
+            self.stamp(ground, rect, painter, |painter| {
+                let (top, bottom) = (self.color_named(top), self.color_named(bottom));
+                if self.high_contrast() {
+                    painter.fill(&outline, top);
+                } else {
+                    painter.fill(&outline, two_stops(&rect, top, bottom));
+                }
+                painter.stroke(
+                    &RoundedRect::new(rect.inset(0.5), radius),
+                    self.color_named(border),
+                    &StrokeStyle::new(1.0),
+                );
+            });
         }
         if state.focused {
             self.focus_ring(painter, &outline);

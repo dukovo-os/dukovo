@@ -61,14 +61,15 @@ impl Atlas {
     }
 
     fn hear(&mut self, id: PaneId, list: ListId, news: News, cx: &mut Cx<Atlas>) {
+        let docd = self.common.get().docd().clone();
         let Some(pane) = self.pane_mut(id) else { return };
         let is_read = pane.hear(list, news, cx);
+        pane.began_to_look(&docd, cx.now());
         let went = pane.went();
         if is_read {
             self.mark_deleting();
         }
         if let Some(path) = went {
-            let docd = self.common.get().docd().clone();
             let look = async move { docd.thrown(&path).await.map(|thrown| (path, thrown)) };
             cx.spawn(look, move |found| AtlasCommand::Pane(id, Said::Thrown(found)));
         }

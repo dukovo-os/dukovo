@@ -131,6 +131,13 @@ impl Service {
                 self.open(conn, id, Open::Looks)?;
                 self.does.push(Does::Real { conn, id, folder });
             }
+            Ask::EndLook { folder } => {
+                if let Some(job) = self.jobs.look_at(conn, &folder) {
+                    let number = job.doing.id;
+                    self.end_look(number);
+                }
+                self.answer(conn, id, Answer::Ok);
+            }
             Ask::Close => self.closed(conn, id),
         }
         Ok(())
@@ -205,9 +212,10 @@ impl Service {
     }
 
     /// Takes that nobody waits for the request `id` any more. Work goes on
-    /// without it.
+    /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
         self.close(conn, id);
+        let mut in_vain = None;
         for job in self.jobs.iter_mut() {
             job.asker = job.asker.filter(|asker| *asker != (conn, id));
             if let For::Look { conn: whose, waits, .. } = &mut job.is_for
@@ -216,7 +224,24 @@ impl Service {
                 // Its answer still comes, before those to others.
                 let of = waits.iter_mut().filter(|(wait, _)| *wait == Some(id));
                 of.for_each(|(wait, _)| *wait = None);
+                if job.stage != Stage::Alive && waits.iter().all(|(wait, _)| wait.is_none()) {
+                    in_vain = Some(job.doing.id);
+                }
             }
+        }
+        if let Some(job) = in_vain {
+            self.give_up(job);
+        }
+    }
+
+    /// Ends the look into folders that is the job `number`.
+    fn end_look(&mut self, number: u64) {
+        let Some(job) = self.jobs.get_mut(number) else { return };
+        if matches!(job.stage, Stage::New | Stage::Asking) {
+            self.give_up(number);
+        } else if !job.stopping {
+            job.stopping = true;
+            self.does.push(Does::Tell { job: number, word: Word::Stop });
         }
     }
 
@@ -225,19 +250,19 @@ impl Service {
     /// gone would puzzle whoever sees it.
     pub(super) fn left(&mut self, conn: Conn) {
         self.desks.remove(&conn);
-        let mut given_up = Vec::new();
+        let (mut given_up, mut looks) = (Vec::new(), Vec::new());
         for job in self.jobs.iter_mut() {
-            let of_look = matches!(&job.is_for, For::Look { conn: whose, .. } if *whose == conn);
-            if !of_look && job.asker.is_none_or(|(whose, _)| whose != conn) {
-                continue;
+            if matches!(&job.is_for, For::Look { conn: whose, .. } if *whose == conn) {
+                looks.push(job.doing.id);
+            } else if job.asker.is_some_and(|(whose, _)| whose == conn) {
+                job.asker = None;
+                if job.administrator && matches!(job.stage, Stage::New | Stage::Asking) {
+                    given_up.push(job.doing.id);
+                }
             }
-            job.asker = None;
-            if job.administrator && matches!(job.stage, Stage::New | Stage::Asking) {
-                given_up.push(job.doing.id);
-            } else if of_look && !job.stopping {
-                job.stopping = true;
-                self.does.push(Does::Tell { job: job.doing.id, word: Word::Stop });
-            }
+        }
+        for look in looks {
+            self.end_look(look);
         }
         for job in given_up {
             self.give_up(job);

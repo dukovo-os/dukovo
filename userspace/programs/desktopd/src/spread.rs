@@ -108,9 +108,9 @@ pub(crate) fn arranged_places(room: Rect, entries: &[Entry], text: f64) -> Vec<R
     places(room, &shapes)
 }
 
-/// What of `entry` moves a place or a label.
-fn shown(entry: &Entry) -> (u64, &str, &str, Rect) {
-    (entry.id, &entry.title, &entry.app, entry.place)
+/// What of `entry` moves a place, a label or what is over the window.
+fn shown(entry: &Entry) -> (u64, &str, &str, Rect, bool, bool) {
+    (entry.id, &entry.title, &entry.app, entry.place, entry.stuck, entry.private)
 }
 
 impl Board {
@@ -438,31 +438,62 @@ impl Spread {
         }
     }
 
-    /// The windows are now `entries`. Places are worked out again where
-    /// something of a screen's windows changed.
-    pub fn refresh(&mut self, entries: &[Entry]) -> Vec<ShellRequest> {
+    /// The windows are now `entries`, of which what is typed matches those of
+    /// `found`. Places are worked out again where something of a screen's
+    /// windows changed.
+    pub fn refresh(&mut self, entries: &[Entry], found: HashSet<u64>) -> Vec<ShellRequest> {
         if self.closing {
             return Vec::new();
         }
+        let before = self.found.clone();
+        if self.found.is_some() {
+            self.found = Some(found);
+        }
         let (only, text, bar) = (self.only.clone(), self.text, self.bar);
         let mut changed = Vec::new();
-        for board in &mut self.boards {
+        for at in 0..self.boards.len() {
+            let board = &self.boards[at];
             let now = on_board(entries, board.screen, only.as_ref());
             let same = now.len() == board.entries.len()
                 && now.iter().all(|e| board.entries.iter().any(|old| shown(old) == shown(e)));
-            if same {
+            let found_before = |id| before.as_ref().is_none_or(|found| found.contains(&id));
+            let faded = now.iter().any(|e| found_before(e.id) != self.matches(e.id));
+            if same && !faded {
                 continue;
             }
-            board.set_entries(now, text, bar);
             changed.push(board.screen);
+            self.boards[at].set_entries(now, text, bar);
         }
         self.keep_choice();
         self.commit(|board| changed.contains(&board.screen))
     }
 
-    /// The screens are now `screens`: one that is gone is done.
-    pub fn screens(&mut self, screens: &[Screen]) {
+    /// The screens are now `screens`. One that is gone is done, one of
+    /// another size has its windows laid out again, and Spread closes where
+    /// the screen with the field is gone: no other panel has the keyboard.
+    pub fn screens(&mut self, screens: &[Screen]) -> Vec<ShellRequest> {
         self.boards.retain(|board| screens.iter().any(|screen| screen.id == board.screen));
+        if !screens.iter().any(|screen| screen.id == self.screen) {
+            return self.close();
+        }
+        let mut changed = Vec::new();
+        for board in &mut self.boards {
+            let Some(screen) = screens.iter().find(|screen| screen.id == board.screen) else {
+                continue;
+            };
+            let size = Size::new(f64::from(screen.size.width), f64::from(screen.size.height));
+            if (board.at, board.size) == (screen.place, size) {
+                continue;
+            }
+            (board.at, board.size) = (screen.place, size);
+            let entries = std::mem::take(&mut board.entries);
+            board.set_entries(entries, self.text, self.bar);
+            changed.push(board.screen);
+        }
+        if self.closing {
+            return Vec::new();
+        }
+        self.commit(|board| changed.contains(&board.screen))
     }
 }
 

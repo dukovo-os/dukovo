@@ -22,7 +22,7 @@ use std::sync::Arc;
 use dukui_render::geometry::{Line, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
-use dukui_text::{Laid, Options, TextAlign, TextStyle, Truncate};
+use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate};
 use dukui_tokens::Token;
 
 use super::look::{text_options, underline};
@@ -348,9 +348,11 @@ impl AnyWidget for WordsWidget {
         let one_line = first.lines().len() <= 1;
         let own = (first.size().width * scale).ceil() / scale;
         let boxed = own.max(room.min.width);
-        let laid = if one_line && (width.is_some() || boxed > own) {
-            // A line that fits is laid out again at the width of the box it
-            // is drawn in, which aligns it in that box.
+        // A line that fits is laid out again at the width of the box it is
+        // drawn in, which aligns it in that box; one at the left of any box
+        // is there already.
+        let left = options.align == TextAlign::Start && options.direction == Direction::LeftToRight;
+        let laid = if one_line && !left && (width.is_some() || boxed > own) {
             cx.shaper().layout(&self.string, &self.kind.style, &options, Some(boxed), scale)
         } else {
             first

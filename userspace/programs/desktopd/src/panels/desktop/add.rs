@@ -17,7 +17,7 @@ use crate::look::{Stroke, strokes};
 use crate::overview::DOUBLE_PRESS;
 use crate::panels::app_icon;
 use crate::panels::dialog::{self, Dialog, dialog};
-use crate::panels::views::parts::{Acts, Face, Spot, spot};
+use crate::panels::views::parts::{Acts, Face, Spot, list as listed, spot};
 
 /// How high the list is, which scrolls.
 const LIST: f64 = 280.0;
@@ -95,6 +95,15 @@ fn there(desk: &Desk, id: &str) -> bool {
     desk.icon_settings().items.iter().any(|item| item.launcher == id)
 }
 
+/// What the reader says of the line of the app `id`.
+fn said(desk: &Desk, id: &str, name: &str) -> Text {
+    if there(desk, id) {
+        t!("app-on-the-desktop", app = Text::data(name))
+    } else {
+        Text::data(name)
+    }
+}
+
 impl Add {
     /// The ID of the chosen app, if the list has one.
     fn pick(&self) -> Option<String> {
@@ -114,11 +123,6 @@ impl Add {
     /// The line of the app `id`, which is number `at` of `of`.
     fn line(&self, desk: &Desk, at: usize, of: usize, id: &str, name: &str) -> Element<AddCommand> {
         let marked = there(desk, id).then(|| text(t!("on-the-desktop")).caption().into_element());
-        let said = if marked.is_some() {
-            t!("app-on-the-desktop", app = Text::data(name))
-        } else {
-            Text::data(name)
-        };
         let words = text(Text::data(name)).into_element().width(Length::Fill);
         let content = dukui::row(
             [app_icon(desk, Some(id), Side::Bar, ICON), words].into_iter().chain(marked),
@@ -130,12 +134,24 @@ impl Add {
         let line = Spot {
             window: at as u64,
             face: Face::Line,
-            name: said,
+            name: said(desk, id, name),
             chosen: at == self.chosen,
             position: Some((at + 1, of)),
             acts: Acts { hover: None, press: AddCommand::Press, middle: None, menu: None },
         };
-        spot(line, content).width(Length::Fill).key(id.to_owned())
+        spot(line, content).width(Length::Fill).id(at).key(id.to_owned())
+    }
+
+    /// After another app is chosen: it scrolls into sight and the reader
+    /// says it, as the focus stays in the field.
+    fn moved(&self, cx: &mut Cx<Add>) {
+        let desk = self.desk.get();
+        let Some((id, name)) = desk.apps_named(&self.typed).into_iter().nth(self.chosen) else {
+            cx.announce(t!("nothing-found"));
+            return;
+        };
+        cx.announce(said(&desk, &id, &name));
+        cx.scroll_into_sight(self.chosen);
     }
 }
 
@@ -149,6 +165,7 @@ impl Component for Add {
         let lines = found.iter().enumerate();
         let lines = lines.map(|(at, (id, name))| self.line(&desk, at, of, id, name));
         let list = dukui::col(lines).spacing(1.0).width(Length::Fill);
+        let list = listed(t!("all-apps"), list.into_element());
         let field = text_field(&self.typed, AddCommand::Typed)
             .placeholder(t!("type-to-find-an-app"))
             .on_submit(AddCommand::Go)
@@ -180,11 +197,15 @@ impl Component for Add {
 
     fn run(&mut self, command: AddCommand, cx: &mut Cx<Add>) {
         match command {
-            AddCommand::Typed(typed) => (self.typed, self.chosen) = (typed, 0),
+            AddCommand::Typed(typed) => {
+                (self.typed, self.chosen) = (typed, 0);
+                self.moved(cx);
+            }
             AddCommand::Step(by) => {
                 let last = self.desk.get().apps_named(&self.typed).len().saturating_sub(1);
                 let to = self.chosen.saturating_add_signed(by as isize);
                 self.chosen = to.min(last);
+                self.moved(cx);
             }
             AddCommand::Press(at) => {
                 let at = usize::try_from(at).unwrap_or(usize::MAX);

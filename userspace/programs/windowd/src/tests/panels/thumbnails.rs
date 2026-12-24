@@ -64,7 +64,7 @@ fn rests(world: &mut World) {
 
 /// Has the program of the one window there is say that it is private, or
 /// that it is not.
-fn keeps_to_itself(world: &mut World, program: &Program, private: bool) {
+pub(super) fn keeps_to_itself(world: &mut World, program: &Program, private: bool) {
     let bits = if private { bar::PRIVATE } else { 0 };
     world
         .ask(program, move |client| client.hint(|object| object.hints(bits, Kind::Normal)))

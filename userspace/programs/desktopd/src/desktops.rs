@@ -5,7 +5,8 @@
 //! (desktop.json(5), `desktops`): at a sign-in the desktops that were named
 //! are made again, the window server is told what each is called, and what
 //! the person changes is written by the screen's name and the place in its
-//! row.
+//! row. Names that another writes into the file while the session lasts are
+//! taken by the same places.
 //!
 //! The window server numbers each desktop once, and a number stays with its
 //! desktop wherever it goes in the row, so names go by the numbers while the
@@ -39,6 +40,11 @@ fn trimmed(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
+/// A row of names of the file as the desktops can be called.
+fn readable(names: &[String]) -> Vec<String> {
+    trimmed(names.iter().take(DESKTOPS_MOST).map(|name| cleaned(name)).collect())
+}
+
 /// The names of one screen's desktops.
 #[derive(Clone, Debug, Default)]
 struct Screenful {
@@ -48,6 +54,11 @@ struct Screenful {
     awaited: Vec<String>,
     /// The row as the window server was last told of it.
     told: Vec<(u32, String)>,
+    /// The names as the file had them last.
+    filed: Vec<String>,
+    /// The names the file was last asked to hold, which are not asked of
+    /// it again until they or the file change.
+    asked: Option<Vec<String>>,
 }
 
 impl Screenful {
@@ -89,8 +100,14 @@ impl Names {
         };
     }
 
+    /// The files were changed, so that a write that failed may go through.
+    pub fn retry(&mut self) {
+        self.screens.values_mut().for_each(|screen| screen.asked = None);
+    }
+
     /// The window server told of the `desktops`, on `screens`, while
-    /// desktop.json holds `kept`.
+    /// desktop.json holds `kept`, which has nothing that is still to be
+    /// written.
     pub fn heard(
         &mut self,
         screens: &[Screen],
@@ -104,16 +121,21 @@ impl Names {
             let Some(screen) = screens.iter().find(|screen| screen.id == row.screen) else {
                 continue;
             };
-            let of_screen = kept.get(&screen.name).map_or(&[][..], Vec::as_slice);
+            let filed = readable(kept.get(&screen.name).map_or(&[][..], Vec::as_slice));
             let new = !self.screens.contains_key(&row.screen);
             let names = self.screens.entry(row.screen).or_default();
-            if new {
-                names.awaited = of_screen.iter().take(DESKTOPS_MOST).cloned().collect();
-                let missing = names.awaited.len().saturating_sub(row.row.len());
+            if new || (filed != names.filed && names.asked.as_ref() != Some(&filed)) {
+                // Those still awaited were asked for before.
+                let there = row.row.len().max(names.awaited.len());
+                names.numbered.clear();
+                names.awaited.clone_from(&filed);
+                names.asked = None;
                 let add = ShellRequest::AddDesktop(row.screen);
+                let missing = filed.len().saturating_sub(there);
                 changes.requests.extend(std::iter::repeat_n(add, missing));
             }
-            if let Some(kept) = settle(names, row, of_screen, &mut changes.requests) {
+            names.filed = filed;
+            if let Some(kept) = settle(names, row, &mut changes.requests) {
                 changes.kept.push((screen.name.clone(), kept));
             }
         }
@@ -123,11 +145,10 @@ impl Names {
 
 /// Gives the desktops of `row` their awaited names, tells the window server
 /// what changed, and returns what desktop.json is to hold if it holds
-/// something else than `kept`.
+/// something else and was not asked to hold this.
 fn settle(
     names: &mut Screenful,
     row: &ShellDesktops,
-    kept: &[String],
     requests: &mut Vec<ShellRequest>,
 ) -> Option<Vec<String>> {
     for (&number, name) in row.row.iter().zip(&names.awaited) {
@@ -148,7 +169,12 @@ fn settle(
     }
     // While desktops are still to come, the file holds more than the row.
     let whole = trimmed(now.into_iter().map(|(_, name)| name).collect());
-    (names.awaited.is_empty() && whole != kept).then_some(whole)
+    let news =
+        names.awaited.is_empty() && whole != names.filed && names.asked.as_ref() != Some(&whole);
+    news.then(|| {
+        names.asked = Some(whole.clone());
+        whole
+    })
 }
 
 #[cfg(test)]
