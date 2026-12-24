@@ -544,7 +544,7 @@ file-kit-left-hours = { $count ->
 
 ## How work stands
 
-file-kit-state-waiting = Waits for the work above
+file-kit-state-waiting = Waits for the one above
 file-kit-state-running = Working
 file-kit-state-stopping = Stopping
 file-kit-state-paused = Paused

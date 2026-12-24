@@ -281,7 +281,7 @@ does! {
     ShowMenu, "menu", None, ["Shift+F10"];
 
     /// Puts it among the favorites.
-    AddFavorite, "add-favorite", Some("emblem-favorite"), [];
+    AddFavorite, "add-favorite", Some("starred"), [];
     /// Takes it out of the favorites.
     RemoveFavorite, "remove-favorite", Some("list-remove"), [];
     /// Gives it another name in the sidebar alone.
