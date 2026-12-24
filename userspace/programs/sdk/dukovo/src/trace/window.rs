@@ -13,6 +13,7 @@ use std::thread;
 
 use app_build::bundle::Bundle;
 use app_build::{Context, Error, Result};
+use dukui_host::report::RESOURCES;
 use serde::Serialize;
 use trace_model::window::{Asked, Opening, Told, next, write};
 
@@ -69,14 +70,13 @@ pub fn show(env: &Env, ready: &Ready, taken: Taken, mut again: Option<Again<'_>>
         trace: taken.file,
         project: taken.project,
         again: again.is_some(),
-        resources: resources.clone(),
         data: env.home.config().join("trace"),
     };
     // A window takes the room of the trace itself.
     drop(taken.trace);
 
     let mut window = Process::new(program);
-    window.stdin(Stdio::piped()).stdout(Stdio::piped());
+    window.stdin(Stdio::piped()).stdout(Stdio::piped()).env(RESOURCES, resources);
     app_watch::in_a_group(&mut window);
     let mut window = window.spawn().context(starting)?;
     let mut asks = window.stdout.take().map(BufReader::new);

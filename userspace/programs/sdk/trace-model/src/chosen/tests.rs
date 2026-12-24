@@ -74,6 +74,18 @@ fn a_stretch_is_drawn_by_thread() {
     assert_eq!(threads, [0, 1, 2]);
     let sum = chosen.sum(&trace);
     assert_eq!((sum.late, sum.missed), (1, 2));
+    // A part of the late frame is a part of what was late.
+    let late = trace.time(Thing::Frame(late(&trace)));
+    let part = Chosen::Time(late.start + 12 * ms..late.start + 13 * ms);
+    assert_eq!(part.sum(&trace), Sum { frames: 1, late: 1, missed: 2 });
+    let all = &trace.lanes().all;
+    let is_in = |thing: &Thing| {
+        let time = trace.time(*thing);
+        time.start < late.start + 13 * ms && time.end > late.start + 12 * ms
+    };
+    let things: Vec<Thing> = part.things(&trace, all).collect();
+    assert_eq!(things, all.iter().filter(is_in).collect::<Vec<_>>());
+    assert_eq!(things.len(), part.count(&trace, all));
     // Nothing goes on after the end.
     let after = Chosen::Time(7_000 * ms..8_000 * ms);
     assert!(after.flame(&trace, trace.lanes()).is_empty());

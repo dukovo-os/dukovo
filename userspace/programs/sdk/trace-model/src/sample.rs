@@ -36,9 +36,14 @@ struct Build {
 
 impl Build {
     fn new() -> Build {
+        Build::with(false)
+    }
+
+    /// One of a trace that has the data of the calls, or not.
+    fn with(data: bool) -> Build {
         let mut build = Build::default();
         // 9:41 PM on December 23, 2026, in Universal Time.
-        build.writer.put(&Part::Began(Began { unix_ms: 1_798_062_060_000, data: false }));
+        build.writer.put(&Part::Began(Began { unix_ms: 1_798_062_060_000, data }));
         let about = About {
             name: "Notes".into(),
             id: "org.example.notes.dev".into(),
@@ -209,7 +214,11 @@ pub fn bytes() -> Vec<u8> {
         build.asks(if number == 1 { 21 } else { 22 }, start + 3_200_000);
         start += REFRESH;
     }
-    for (name, time) in [("Library: SelectNote", 2_012 * MS), ("Library: Type", 2_235 * MS)] {
+    // Each just before the turn that a frame is built in.
+    let turns =
+        [("Library: SelectNote", 5 * MS + 120 * REFRESH), ("Library: Type", sort + 6 * REFRESH)];
+    for (name, turn) in turns {
+        let time = turn - 1_400_000;
         build.reads(time + 200_000, [900_000, 300_000, 1_800], 88);
         build.command(name, time, 1_300_000);
     }
@@ -236,6 +245,25 @@ pub fn bytes() -> Vec<u8> {
 #[must_use]
 pub fn nothing() -> Vec<u8> {
     Build::new().end(12)
+}
+
+/// The trace of an app without a window that reads a file and looks for one
+/// that is not there, with what was in it.
+#[must_use]
+pub fn data() -> Vec<u8> {
+    let mut build = Build::with(true);
+    let on = |start_ns, took_ns| Call { thread: APP, start_ns, took_ns, ..Call::default() };
+    let read = Call { amount: 34, waited_ns: 200_000, ..on(3 * MS, 400_000) };
+    build.call("file.read", To::File, NOTES, ("src/store.rs", 44), read);
+    build.writer.put(&Part::Data {
+        input: b"",
+        output: b"SQLite format 3\0\x10\0\x01\x01\0\x40\x20\x20 notes",
+    });
+    let error = build.text("not found");
+    let folder = "/users/alex/app-data/notes-dev/themes/night.toml";
+    let open = Call { error, ..on(5 * MS, 90_000) };
+    build.call("file.open", To::File, folder, ("src/theme.rs", 12), open);
+    build.end(8)
 }
 
 /// A trace of `calls` calls or a few more, 5 in each picture of 60 a second,

@@ -24,8 +24,6 @@ pub struct Opening {
     pub project: Option<PathBuf>,
     /// Whether `dukovo` can trace the app again when the window asks.
     pub again: bool,
-    /// The folder with Dukovo's fonts, icons and time zones.
-    pub resources: PathBuf,
     /// Where the window keeps what the person chose in it.
     pub data: PathBuf,
 }

@@ -7,8 +7,9 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use super::lanes::{Lanes, Nest, Role};
-use super::{Doing, Place, Thing, Time, Timed, To, Trace};
+use super::lanes::{Lanes, Nest, Role, What};
+use super::rows::Row;
+use super::{Doing, Frame, Place, Thing, Time, Timed, To, Trace};
 
 /// What of a trace is looked at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,14 +23,12 @@ pub enum Chosen {
 /// How much was in a stretch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sum {
-    /// The frames that began in it.
+    /// The frames of it.
     pub frames: usize,
     /// How many of them were late.
     pub late: usize,
     /// How many pictures of the screen those missed.
     pub missed: u64,
-    /// The calls that began in it.
-    pub calls: usize,
 }
 
 /// A stretch of a thread's rows that is a part of a flame graph.
@@ -105,19 +104,55 @@ impl Chosen {
     /// How much was in it.
     #[must_use]
     pub fn sum(&self, trace: &Trace) -> Sum {
-        let time = self.time(trace);
-        let from = |start: u64| trace.frames.partition_point(|frame| frame.start_ns < start);
-        let frames = match self {
-            Chosen::Time(time) => from(time.start)..from(time.end).max(from(time.start)),
-            Chosen::Frame(at) => *at as usize..*at as usize + 1,
+        let mut sum = Sum::default();
+        let add = |frame: &Frame| {
+            sum.frames += 1;
+            sum.late += usize::from(frame.missed > 0);
+            sum.missed += u64::from(frame.missed);
         };
-        let frames = trace.frames.get(frames).unwrap_or_default();
-        Sum {
-            frames: frames.len(),
-            late: frames.iter().filter(|frame| frame.missed > 0).count(),
-            missed: frames.iter().map(|frame| u64::from(frame.missed)).sum(),
-            calls: trace.calls_from(&time).len(),
+        match self {
+            Chosen::Frame(at) => trace.frames.get(*at as usize).into_iter().for_each(add),
+            Chosen::Time(_) => {
+                let lanes = trace.lanes();
+                let frames = lanes.lanes.iter().find(|lane| lane.what == What::Frames);
+                let row = frames.and_then(|frames| lanes.row(frames));
+                let things = row.into_iter().flat_map(|row| self.things(trace, row));
+                things.filter_map(|thing| trace.frame(thing)).for_each(add);
+            }
         }
+        sum
+    }
+
+    /// What was done in it of `row`: what began in it, after what was going
+    /// on when it began.
+    pub fn things<'a>(
+        &self,
+        trace: &'a Trace,
+        row: &'a Row,
+    ) -> impl Iterator<Item = Thing> + use<'a> {
+        let began = row.within(trace, &self.time(trace));
+        self.going_on(trace, row).chain(began).filter_map(|at| row.get(at))
+    }
+
+    /// How many [`Chosen::things`] there are, found without going through
+    /// them.
+    #[must_use]
+    pub fn count(&self, trace: &Trace, row: &Row) -> usize {
+        self.going_on(trace, row).count() + row.within(trace, &self.time(trace)).len()
+    }
+
+    /// The places in `row` of what a stretch found going on. A frame has
+    /// only what began for it.
+    fn going_on<'a>(
+        &self,
+        trace: &'a Trace,
+        row: &'a Row,
+    ) -> impl Iterator<Item = usize> + use<'a> {
+        let time = match self {
+            Chosen::Time(time) => Some(time.start),
+            Chosen::Frame(_) => None,
+        };
+        time.into_iter().flat_map(|time| row.going_on(trace, time))
     }
 
     /// Its flame graph: a block for each thread that did something, or one

@@ -2363,6 +2363,18 @@ dependencies = [
  "dukui-platform",
  "futures-core",
  "reading",
+ "window-parts",
+]
+
+[[package]]
+name = "dukovo-trace"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "app-build",
+ "dkv",
+ "dukui",
+ "trace-model",
+ "window-parts",
 ]
 
 [[package]]
@@ -9667,6 +9679,14 @@ dependencies = [
  "serde",
  "toml 0.9.12+spec-1.1.0",
  "unicode-script",
+]
+
+[[package]]
+name = "window-parts"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "app-watch",
+ "dukui",
 ]
 
 [[package]]
