@@ -371,7 +371,8 @@ fn serve_on(
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
     let (borrowed, holder, says_up, screen, service) = match lent {
         Lent::ByConsoled { says_up } => {
-            let (borrowed, holder) = Borrowed::ask("desktop").map_err(|unlent| match unlent {
+            let ask = if again { Borrowed::ask_after_another } else { Borrowed::ask };
+            let (borrowed, holder) = ask("desktop").map_err(|unlent| match unlent {
                 Unlent::Refused => "the desktop is started by root, or from the console that \
                                     shows on the screens"
                     .to_owned(),
