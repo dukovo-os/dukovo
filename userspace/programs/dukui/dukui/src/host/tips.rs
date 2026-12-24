@@ -303,6 +303,10 @@ impl WindowHost {
         let now = self.tip_now(app);
         self.tips.target = None;
         if self.hide_tip(now) {
+            // The person did not go from one to the next: what the press
+            // brings the pointer or the focus to, as a menu that closes
+            // does, waits its whole rest.
+            self.tips.gone = None;
             self.lay_out(app);
         }
     }
