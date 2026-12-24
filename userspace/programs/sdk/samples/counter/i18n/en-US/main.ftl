@@ -1,0 +1,9 @@
+app-name = Counter
+counter-count = Count: { $count }
+counter-already-zero = The count is zero already.
+counter-increment = Increment
+    .tooltip = Add one to the count
+counter-decrement = Decrement
+    .tooltip = Take one from the count
+counter-reset = Reset
+    .tooltip = Set the count back to zero

@@ -339,7 +339,10 @@ impl Shortcuts {
     /// The desktop's own keys are those of `table`, with the person's
     /// changes in it.
     pub fn set_own(&mut self, table: desktop_keys::Table) {
-        self.own = keys::Table::new(table, &self.typing);
+        // The settings are read for other things far more often.
+        if !self.own.is_of(&table) {
+            self.own = keys::Table::new(table, &self.typing);
+        }
     }
 
     /// Sends the event `opcode` with `args` from `object`. An object

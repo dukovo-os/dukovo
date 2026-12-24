@@ -339,7 +339,7 @@ fn of_the_tests() -> Vec<Breaks> {
     unrecorded.tested = None;
     let mut old = breaks(
         "warning[tests-not-run]",
-        "Run `cargo test` in the app's folder, and build again",
+        "Run `dukovo test` in the app's folder, and build again",
         vec![
             note(&command("new", "")),
             file("commands/.tests/00.toml", "format = 1\nfolder = \"00\"\nfirst = \"note.new\"\n"),

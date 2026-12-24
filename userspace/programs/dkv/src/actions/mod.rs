@@ -43,7 +43,7 @@ use self::folder::Folder;
 use self::offered::Offered;
 use self::schema::Schemas;
 
-pub use self::compare::{RELEASED, RELEASED_VERSION};
+pub use self::compare::{RELEASED, RELEASED_VERSION, breaking_allowed};
 pub use self::folder::digest;
 
 /// The commands folder's name in an app's.

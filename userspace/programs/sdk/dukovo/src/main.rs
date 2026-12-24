@@ -1,0 +1,161 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dukovo`: Dukovo's SDK in one command (dukovo(1), ADR 1240).
+//!
+//! It writes an app's project, builds it for Dukovo, runs it on a Dukovo,
+//! tests, checks and packs it, on Linux, macOS, Windows and Dukovo. What it
+//! needs besides Rust it fetches itself, once, after asking.
+//!
+//! [`commands`] is the table of what can be typed and [`cli`] reads a line
+//! by it. A command is a function in the module of its name, which is given
+//! an [`Env`]. Two other programs are in this one, since a developer has
+//! but the one file: Cargo runs rustc through it ([`app_build::identity`]),
+//! and it compiles C for Dukovo when it is started by the name
+//! [`app_build::toolchain::compiler_name`] ([`cc`]).
+#![forbid(unsafe_code)]
+
+mod advice;
+mod cc;
+mod check;
+mod cli;
+mod commands;
+mod completions;
+mod doctor;
+mod hash;
+mod home;
+mod key;
+mod machine;
+mod outside;
+mod pack;
+mod packages;
+mod permissions;
+mod project;
+mod run;
+mod say;
+mod test;
+mod times;
+mod words;
+mod work;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use app_build::toolchain::compiler_name;
+use app_build::{Context, Error, cargo};
+use serde_json::json;
+
+use crate::cli::{VERSION, Wrong};
+use crate::home::Home;
+use crate::say::{Form, Say};
+
+/// What every command works with.
+#[derive(Debug)]
+pub struct Env {
+    /// Says and asks.
+    pub say: Say,
+    /// Where things are kept.
+    pub home: Home,
+    /// The folder the command was typed in.
+    pub here: PathBuf,
+    /// The app `--package` names.
+    pub package: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<_> = std::env::args_os().collect();
+    let started_as = arguments.first().map_or_default(PathBuf::from);
+    if started_as.file_name().is_some_and(|name| *name == *compiler_name()) {
+        return cc::run(&arguments[1..]);
+    }
+    let line: Vec<String> =
+        arguments.iter().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
+    if let Some(code) = cargo::run_rustc(&line) {
+        return code;
+    }
+    match typed(&line) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failed::Wrong(error)) => {
+            plain(&line).error(&error);
+            ExitCode::from(2)
+        }
+        Err(Failed::Work(error)) => {
+            plain(&line).error(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Why a command ended badly.
+enum Failed {
+    /// The line cannot be read.
+    Wrong(Error),
+    /// The work could not be done.
+    Work(Error),
+}
+
+impl From<Wrong> for Failed {
+    fn from(Wrong(error): Wrong) -> Self {
+        Failed::Wrong(error)
+    }
+}
+
+impl From<Error> for Failed {
+    fn from(error: Error) -> Self {
+        Failed::Work(error)
+    }
+}
+
+/// Does what `line` asks.
+fn typed(line: &[String]) -> Result<(), Failed> {
+    // `dukovo help run` is how some commands are asked for help.
+    if let Some((first, rest)) = line.split_first()
+        && first == "help"
+    {
+        let asked = rest.iter().cloned().chain(["--help".to_string()]);
+        return typed(&asked.collect::<Vec<_>>());
+    }
+    let (path, given) = cli::read(commands::COMMANDS, line)?;
+    let form = if given.has("json") {
+        Form::Json
+    } else if given.has("quiet") {
+        Form::Quiet
+    } else {
+        Form::Lines
+    };
+    let say = Say::new(form, given.has("yes") || say::in_a_job());
+    if given.has(VERSION.name) {
+        let version = env!("CARGO_PKG_VERSION");
+        say.lines(&format!("dukovo {version}"));
+        say.object(&json!({ "kind": "version", "version": version }));
+        return Ok(());
+    }
+    let run = match path.last() {
+        Some(command) if !given.has("help") => command.run,
+        _ => None,
+    };
+    let Some(run) = run else {
+        let help = commands::help(say, &path);
+        say.lines(&help);
+        say.object(&json!({ "kind": "help", "text": help }));
+        return Ok(());
+    };
+    let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;
+    let package = given.value("package").map(ToString::to_string);
+    let env = Env { say, home: Home::find()?, here, package };
+    run(&env, &given).map_err(|mut error| {
+        if cli::takes_as_many(&path, &given) {
+            return Failed::Work(error);
+        }
+        let usage = || format!("Usage: {}", commands::usage_line(&path));
+        error.hint.get_or_insert_with(usage);
+        Failed::Wrong(error)
+    })
+}
+
+/// What says why a line failed, in the form the line asked for even when
+/// the rest of it cannot be read.
+fn plain(line: &[String]) -> Say {
+    let json = line.iter().take_while(|word| *word != "--").any(|word| word == "--json");
+    Say::new(if json { Form::Json } else { Form::Lines }, false)
+}

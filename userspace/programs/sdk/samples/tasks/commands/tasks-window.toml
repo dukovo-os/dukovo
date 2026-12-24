@@ -1,0 +1,26 @@
+format = 1
+prefix = "tasks-window"
+uses = ["task"]
+
+[commands.set-draft]
+flags = ["view"]
+description = "Types the title of a task to add."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.add-draft]
+description = "Adds the task typed."
+
+[commands.set-filter]
+flags = ["view"]
+description = "Shows only the tasks whose title holds this text."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.select]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.sort]
+args = [{ name = "value", type = "native" }]
+value = "value"

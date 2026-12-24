@@ -9,6 +9,31 @@ windowd does (ADR 0717). The descriptor the backend gives out for all of
 its clients is one that is never ready, and dispatching all the clients
 reads each of them.
 
+The C shims for libwayland's messages are compiled only with libwayland:
+an app in Rust, which speaks the protocol without it, builds without a C
+compiler.
+
+diff --git a/wayland-backend-0.3.17/build.rs b/wayland-backend-0.3.17/build.rs
+index d1b7f9c..783582b 100644
+--- a/wayland-backend-0.3.17/build.rs
++++ b/wayland-backend-0.3.17/build.rs
+@@ -2,10 +2,15 @@ fn main() {
+     println!("cargo:rustc-check-cfg=cfg(coverage)");
+     println!("cargo:rustc-check-cfg=cfg(unstable_coverage)");
+ 
+-    if std::env::var("CARGO_FEATURE_LOG").ok().is_some() {
++    // The shims carry libwayland's own messages. Without it the Rust
++    // implementation logs by itself, and no C compiler is needed.
++    let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
++    if has("LOG") && has("CLIENT_SYSTEM") {
+         // build the client shim
+         cc::Build::new().file("src/sys/client_impl/log_shim.c").compile("log_shim_client");
+         println!("cargo:rerun-if-changed=src/sys/client_impl/log_shim.c");
++    }
++    if has("LOG") && has("SERVER_SYSTEM") {
+         // build the server shim
+         cc::Build::new().file("src/sys/server_impl/log_shim.c").compile("log_shim_server");
+         println!("cargo:rerun-if-changed=src/sys/server_impl/log_shim.c");
 diff --git a/wayland-backend-0.3.17/src/rs/server_impl/common_poll.rs b/wayland-backend-0.3.17/src/rs/server_impl/common_poll.rs
 index 83b279a..c83b002 100644
 --- a/wayland-backend-0.3.17/src/rs/server_impl/common_poll.rs

@@ -50,7 +50,8 @@ build again.
     end and ends with 0.
   - status 75: it was asked to make way for another, with SIGUSR2, as
     after an update. Another is started, told that it is not the
-    first (`--again`).
+    first (`--again`). The screens may still be on their way back from the
+    one before, so this one asks consoled for them for up to two seconds.
   - a signal ended it, or it ended with a panic's status: the same,
     and `desktop` says which on its standard error.
   - any other status: the window server said why the desktop cannot

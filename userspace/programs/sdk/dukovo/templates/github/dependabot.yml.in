@@ -1,0 +1,4 @@
+# Asks for newer versions of what the project depends on, once a week.
+version: 2
+updates:
+{updates}

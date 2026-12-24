@@ -13,12 +13,15 @@
 pub mod actions;
 pub mod apk;
 pub mod base64;
+pub mod develop;
 pub mod dpkg;
 pub mod flaws;
 pub mod minisign;
 pub mod packages;
+pub mod portable;
 pub mod rollover;
 pub mod sbom;
+pub mod secret_file;
 pub mod signed;
 pub mod sums;
 pub mod wheels;

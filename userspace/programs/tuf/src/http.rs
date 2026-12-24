@@ -9,6 +9,11 @@
 //! One connection per request, closed after it, and no compression. A
 //! redirect is followed to http or https alike, five at most.
 //!
+//! A GET goes through the proxy the usual variables name: `https_proxy` or
+//! `HTTPS_PROXY` for https, by a `CONNECT` tunnel, and `http_proxy` for
+//! http, but for the hosts of `no_proxy` or `NO_PROXY` and for this
+//! computer's own. Certificates are those the system trusts.
+//!
 //! [`exchange`] sends any other request, with its own headers and body,
 //! for a client of an interface such as S3's (backup(8), ADR 0465) or an
 //! ACME authority's (cert(8), ADR 0513), which signs each request and reads
@@ -22,6 +27,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::url::Url;
+use base64::Engine;
 use rustls::crypto::ring;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -36,9 +42,9 @@ pub const REDIRECTS: usize = 5;
 /// The longest a status line and its headers may be.
 const HEAD: usize = 64 * 1024;
 
-/// The root certificates: the system's, by the name Linux's programs
+/// The root certificates' files: the system's, by the name Linux's programs
 /// read them by and then its own file (dukovo-certificates(7)), and on a
-/// host, where the tests run, the usual Linux one.
+/// host that has no store of its own, the usual Linux one.
 const ROOTS: [&str; 3] = [
     "/system/settings/ssl/certs/ca-certificates.crt",
     "/system/resources/certificates/ca-certificates.crt",
@@ -310,20 +316,37 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Head> {
     Ok(Head { status, location, headers, framing })
 }
 
+/// The certificates a server's chain must lead to. Elsewhere than on
+/// Dukovo they are those of the system's own store (which `SSL_CERT_FILE`
+/// replaces), and the files of [`ROOTS`] where it has none.
+fn trusted_roots() -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    #[cfg(not(target_os = "radix"))]
+    {
+        // A certificate the store holds and that cannot be read is left out,
+        // as other programs leave it out.
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if !roots.is_empty() {
+            return roots;
+        }
+    }
+    for path in ROOTS {
+        if let Ok(certificates) = CertificateDer::pem_file_iter(path) {
+            let (added, _) = roots.add_parsable_certificates(certificates.flatten());
+            if added > 0 {
+                break;
+            }
+        }
+    }
+    roots
+}
+
 /// The TLS settings, made once: ring's provider and the system's roots.
 fn tls_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let mut roots = RootCertStore::empty();
-            for path in ROOTS {
-                if let Ok(certificates) = CertificateDer::pem_file_iter(path) {
-                    let (added, _) = roots.add_parsable_certificates(certificates.flatten());
-                    if added > 0 {
-                        break;
-                    }
-                }
-            }
+            let roots = trusted_roots();
             let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
                 .with_safe_default_protocol_versions()
                 .expect("ring's provider has the default versions")
@@ -332,11 +355,6 @@ fn tls_config() -> Arc<ClientConfig> {
             Arc::new(config)
         })
         .clone()
-}
-
-/// Connects to `url`'s host, over TLS for https.
-fn connect(url: &Url) -> Result<Connection, Error> {
-    connect_to(url, None)
 }
 
 /// The port `url` names, or its scheme's.
@@ -356,21 +374,31 @@ pub fn bare_host(url: &Url) -> &str {
 /// when given, which the caller resolved and checked, else at those the
 /// resolver gives now.
 fn connect_to(url: &Url, addresses: Option<&[SocketAddr]>) -> Result<Connection, Error> {
-    let tls = match url.scheme() {
-        "http" => false,
-        "https" => true,
-        other => return Err(Error::Url(format!("{other}: is not http or https"))),
-    };
-    let host = url.host();
-    let bare = bare_host(url);
+    let tls = is_tls(url)?;
     let resolved: Vec<SocketAddr> = match addresses {
         Some(addresses) => addresses.to_vec(),
-        None => (bare, port_of(url)).to_socket_addrs()?.collect(),
+        None => (bare_host(url), port_of(url)).to_socket_addrs()?.collect(),
     };
+    let tcp = tcp(url.host(), &resolved)?;
+    if tls { secure(url, tcp) } else { Ok(Connection::Plain(tcp)) }
+}
+
+/// Whether `url` is fetched over TLS.
+fn is_tls(url: &Url) -> Result<bool, Error> {
+    match url.scheme() {
+        "http" => Ok(false),
+        "https" => Ok(true),
+        other => Err(Error::Url(format!("{other}: is not http or https"))),
+    }
+}
+
+/// A connection to the first of `addresses`, those of `host`, that takes
+/// one.
+fn tcp(host: &str, addresses: &[SocketAddr]) -> Result<TcpStream, Error> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
     let mut tcp = None;
-    for address in resolved {
-        match TcpStream::connect_timeout(&address, TIMEOUT) {
+    for address in addresses {
+        match TcpStream::connect_timeout(address, TIMEOUT) {
             Ok(stream) => {
                 tcp = Some(stream);
                 break;
@@ -382,17 +410,151 @@ fn connect_to(url: &Url, addresses: Option<&[SocketAddr]>) -> Result<Connection,
     tcp.set_read_timeout(Some(TIMEOUT))?;
     tcp.set_write_timeout(Some(TIMEOUT))?;
     let _ = tcp.set_nodelay(true);
-    if !tls {
-        return Ok(Connection::Plain(tcp));
-    }
-    let name = ServerName::try_from(bare.to_string())
-        .map_err(|_| Error::Url(format!("{host} is not a server name")))?;
+    Ok(tcp)
+}
+
+/// TLS with `url`'s host over `tcp`, whose certificate is checked against
+/// the host's name.
+fn secure(url: &Url, tcp: TcpStream) -> Result<Connection, Error> {
+    let name = ServerName::try_from(bare_host(url).to_string())
+        .map_err(|_| Error::Url(format!("{} is not a server name", url.host())))?;
     let connection = ClientConnection::new(tls_config(), name).map_err(io::Error::other)?;
     let mut stream = StreamOwned::new(connection, tcp);
     while stream.conn.is_handshaking() {
         stream.conn.complete_io(&mut stream.sock)?;
     }
     Ok(Connection::Tls(Box::new(stream)))
+}
+
+/// An HTTP proxy a request goes through.
+#[derive(Debug, PartialEq, Eq)]
+struct Proxy {
+    /// Its host, without the brackets of an IPv6 address.
+    host: String,
+    port: u16,
+    /// The `Proxy-Authorization` of the user and password its address
+    /// names.
+    authorization: Option<String>,
+}
+
+impl Proxy {
+    /// The proxy `text` names: `[http://][USER[:PASSWORD]@]HOST[:PORT]`,
+    /// its port 80 when none is named.
+    fn parse(text: &str) -> Result<Proxy, Error> {
+        // The text is left out of the message: it may hold a password.
+        let bad = || Error::Url("the proxy's address cannot be read".into());
+        let rest = match text.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
+            Some(_) => return Err(Error::Url("only a proxy at an http:// address is used".into())),
+            None => text,
+        };
+        let authority = rest.split('/').next().unwrap_or_default();
+        let (user, host) = match authority.rsplit_once('@') {
+            Some((user, host)) => (Some(user), host),
+            None => (None, authority),
+        };
+        let url = Url::parse(&format!("http://{host}/")).map_err(|_| bad())?;
+        let authorization = user.map(|user| {
+            let (name, password) = user.split_once(':').unwrap_or((user, ""));
+            let mut plain = percent_decoded(name);
+            plain.push(b':');
+            plain.extend(percent_decoded(password));
+            format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(plain))
+        });
+        Ok(Proxy { host: bare_host(&url).to_string(), port: port_of(&url), authorization })
+    }
+
+    /// The proxy for `url`, as the variables `variable` reads say. Only the
+    /// lowercase name counts for http, since a web server hands a request's
+    /// `Proxy` header to its programs as `HTTP_PROXY`.
+    fn of(url: &Url, variable: &dyn Fn(&str) -> Option<String>) -> Result<Option<Proxy>, Error> {
+        let names: &[&str] =
+            if url.scheme() == "https" { &["https_proxy", "HTTPS_PROXY"] } else { &["http_proxy"] };
+        let set = |name: &&str| variable(name).filter(|value| !value.is_empty());
+        let Some(address) = names.iter().find_map(set) else { return Ok(None) };
+        let except = ["no_proxy", "NO_PROXY"].iter().find_map(set).unwrap_or_default();
+        if bypasses(url, &except) {
+            return Ok(None);
+        }
+        Proxy::parse(&address).map(Some)
+    }
+
+    /// A connection to the proxy.
+    fn connect(&self) -> Result<TcpStream, Error> {
+        let addresses: Vec<SocketAddr> =
+            (self.host.as_str(), self.port).to_socket_addrs()?.collect();
+        tcp(&self.host, &addresses)
+    }
+
+    /// A tunnel through the proxy to `url`'s host.
+    fn tunnel(&self, url: &Url) -> Result<TcpStream, Error> {
+        let to = format!("{}:{}", url.host(), port_of(url));
+        let mut request = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n");
+        if let Some(authorization) = &self.authorization {
+            request.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut stream = self.connect()?;
+        stream.write_all(request.as_bytes())?;
+        // A byte at a time: what follows the head is TLS's.
+        let mut reader = BufReader::with_capacity(1, &mut stream);
+        let status = read_head(&mut reader)?.status;
+        if !(200..300).contains(&status) {
+            let why = format!("the proxy refused a connection to {to} (HTTP {status})");
+            return Err(Error::Io(io::Error::other(why)));
+        }
+        Ok(stream)
+    }
+}
+
+/// `text` with its `%XX` escapes decoded, as a proxy's user and password
+/// are written; a `%` that escapes nothing stays.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match (bytes[at], escaped) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Whether `url` is fetched without a proxy: this computer's own names and
+/// addresses, and those `except` lists. A name in the list stands for the
+/// hosts below it too, `*` for every host, and an entry with a port for
+/// that port alone.
+fn bypasses(url: &Url, except: &str) -> bool {
+    let host = bare_host(url);
+    let loopback = host == "localhost"
+        || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback());
+    loopback
+        || except.split(',').map(str::trim).filter(|entry| !entry.is_empty()).any(|entry| {
+            let (name, port) = match entry.rsplit_once(':') {
+                // More than one colon is an IPv6 address.
+                Some((name, port)) if !name.contains(':') || name.ends_with(']') => {
+                    (name, port.parse::<u16>().ok())
+                }
+                _ => (entry, None),
+            };
+            if port.is_some_and(|port| port != port_of(url)) {
+                return false;
+            }
+            let name = name.trim_start_matches('[').trim_end_matches(']');
+            let name = name.trim_start_matches("*.").trim_start_matches('.').to_ascii_lowercase();
+            name == "*"
+                || host == name
+                || host.strip_suffix(&name).is_some_and(|rest| rest.ends_with('.'))
+        })
 }
 
 /// The Host header of a request for `url`: its host, and its port when
@@ -405,14 +567,22 @@ pub fn host_header(url: &Url) -> String {
     }
 }
 
-/// The request for `url`, from byte `offset` on when it is not 0.
-fn request(url: &Url, offset: u64) -> String {
-    let target = url.path_and_query();
+/// The request for `url`, from byte `offset` on when it is not 0, as it is
+/// sent to the server, or to `proxy`, which is given the whole address.
+fn request(url: &Url, offset: u64, proxy: Option<&Proxy>) -> String {
     let host = host_header(url);
+    let target = match proxy {
+        Some(_) => format!("{}://{host}{}", url.scheme(), url.path_and_query()),
+        None => url.path_and_query().to_string(),
+    };
+    let authorization = proxy
+        .and_then(|proxy| proxy.authorization.as_ref())
+        .map_or_else(String::new, |value| format!("Proxy-Authorization: {value}\r\n"));
     let range = if offset > 0 { format!("Range: bytes={offset}-\r\n") } else { String::new() };
     format!(
         "GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Dukovo-tuf/1\r\n\
-         Accept: */*\r\nAccept-Encoding: identity\r\n{range}Connection: close\r\n\r\n"
+         Accept: */*\r\nAccept-Encoding: identity\r\n{range}{authorization}\
+         Connection: close\r\n\r\n"
     )
 }
 
@@ -551,11 +721,28 @@ fn allowed(url: &Url, https_only: bool) -> Result<(), Error> {
 /// redirect alike, from byte `offset` on: the body, and whether it is a
 /// part (206).
 fn fetch(url: &Url, https_only: bool, offset: u64) -> Result<(Body, bool), Error> {
+    fetch_through(url, https_only, offset, &|name| std::env::var(name).ok())
+}
+
+/// [`fetch`], with the proxy the variables `variable` reads name.
+fn fetch_through(
+    url: &Url,
+    https_only: bool,
+    offset: u64,
+    variable: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Body, bool), Error> {
     let mut url = url.clone();
     for _ in 0..=REDIRECTS {
         allowed(&url, https_only)?;
-        let mut connection = connect(&url)?;
-        connection.write_all(request(&url, offset).as_bytes())?;
+        let tls = is_tls(&url)?;
+        // Each address of a redirect has its own proxy, or none.
+        let proxy = Proxy::of(&url, variable)?;
+        let (mut connection, forwarded) = match &proxy {
+            None => (connect_to(&url, None)?, None),
+            Some(proxy) if tls => (secure(&url, proxy.tunnel(&url)?)?, None),
+            Some(proxy) => (Connection::Plain(proxy.connect()?), Some(proxy)),
+        };
+        connection.write_all(request(&url, offset, forwarded).as_bytes())?;
         connection.flush()?;
         let mut reader: BufReader<Box<dyn Read + Send>> =
             BufReader::with_capacity(64 * 1024, Box::new(connection));
@@ -591,6 +778,74 @@ mod tests {
         let mut out = Vec::new();
         Body::new(reader, framing).read_to_end(&mut out)?;
         Ok(out)
+    }
+
+    fn variables(set: &'static [(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        |name| set.iter().find(|(known, _)| *known == name).map(|(_, value)| (*value).to_string())
+    }
+
+    #[test]
+    fn a_proxy_is_read_from_the_usual_variables() {
+        let url = Url::parse("https://github.com/a").unwrap();
+        let of = |set| Proxy::of(&url, &variables(set)).unwrap();
+        assert_eq!(of(&[]), None);
+        let upper = of(&[("HTTPS_PROXY", "http://proxy.corp:3128/")]).unwrap();
+        assert_eq!((upper.host.as_str(), upper.port), ("proxy.corp", 3128));
+        let lower = of(&[("HTTPS_PROXY", "http://a:1"), ("https_proxy", "b")]).unwrap();
+        assert_eq!((lower.host.as_str(), lower.port), ("b", 80));
+        let named = of(&[("https_proxy", "http://alex:p%40ss@[::1]:8")]).unwrap();
+        assert_eq!(named.host, "::1");
+        assert_eq!(named.authorization.as_deref(), Some("Basic YWxleDpwQHNz"));
+        // Only the lowercase name counts for http.
+        let plain = Url::parse("http://github.com/a").unwrap();
+        let upper = variables(&[("HTTP_PROXY", "http://a:1"), ("HTTPS_PROXY", "http://a:1")]);
+        assert_eq!(Proxy::of(&plain, &upper).unwrap(), None);
+        for bad in ["socks5://a:1", "https://a:1", "http://a:b c"] {
+            let why = Proxy::parse(bad).unwrap_err().to_string();
+            assert!(why.contains("proxy"), "{why}");
+        }
+    }
+
+    #[test]
+    fn no_proxy_names_hosts_their_subdomains_and_ports() {
+        let skips = |url: &str, except: &str| bypasses(&Url::parse(url).unwrap(), except);
+        assert!(skips("https://github.com/x", "example.org, github.com"));
+        assert!(skips("https://objects.github.com/x", ".github.com"));
+        assert!(skips("https://objects.github.com/x", "*.github.com"));
+        assert!(skips("https://github.com/x", "*"));
+        assert!(skips("https://github.com/x", "github.com:443"));
+        assert!(!skips("https://github.com/x", "github.com:80"));
+        assert!(!skips("https://notgithub.com/x", "github.com"));
+        assert!(!skips("https://github.com/x", ""));
+        for own in ["http://localhost:1/", "http://127.0.0.2/", "http://[::1]:5/"] {
+            assert!(skips(own, ""), "{own}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_is_given_the_whole_address_and_tunnels_https() {
+        let (proxy, server) = serve(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        let address = proxy.to_string();
+        let address = address.strip_prefix("http://").unwrap().trim_end_matches('/').to_string();
+        let through = move |name: &str| match name {
+            "http_proxy" | "https_proxy" => Some(format!("http://u:p@{address}")),
+            _ => None,
+        };
+        let url = Url::parse("http://sdk.invalid/index/1.root.json").unwrap();
+        let mut text = String::new();
+        fetch_through(&url, false, 0, &through).unwrap().0.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "ok");
+        let secure = Url::parse("https://sdk.invalid/x").unwrap();
+        let why = fetch_through(&secure, false, 0, &through).unwrap_err().to_string();
+        assert!(why.contains("407"), "{why}");
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET http://sdk.invalid/index/1.root.json HTTP/1.1\r\n"));
+        assert!(requests[0].contains("\r\nProxy-Authorization: Basic dTpw\r\n"), "{requests:?}");
+        assert!(requests[1].starts_with("CONNECT sdk.invalid:443 HTTP/1.1\r\n"), "{requests:?}");
+        assert!(requests[1].contains("\r\nProxy-Authorization: Basic dTpw\r\n"));
     }
 
     #[test]

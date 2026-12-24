@@ -57,10 +57,11 @@ changed nothing.
   change reaches, and nothing else. If anything fails, or the restore
   went wrong part way, the job drops the folders and builds from nothing.
 - **The key holds what Cargo does not see.** `system-build-`, a hash of
-  `rust-toolchain.toml` and of the three parts of ob that change a build
-  without Cargo seeing it (`rustc_wrapper.rs`, which gives each crate its
-  identity; `repro.rs`, whose path maps the wrapper applies; `patched.rs`,
-  which makes `kernel/patched` and keeps it by its stamp), then the ports'
+  `rust-toolchain.toml` and of the parts of ob that change a build
+  without Cargo seeing it (`rustc_wrapper.rs`, with `identity.rs` of the
+  `app-build` crate, which give each crate its identity; `repro.rs`, whose
+  path maps the wrapper applies; `patched.rs`, which makes
+  `kernel/patched` and keeps it by its stamp), then the ports'
   cache key of the run
   ([ADR 0920](0920-ci-names-its-ports-cache-by-the-ports-stamps-and-a-phase-branch-s-pushes-keep-it.md)),
   which stands for the Clang that compiles the kernel's C, the C library

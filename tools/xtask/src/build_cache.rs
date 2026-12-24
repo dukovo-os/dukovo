@@ -411,7 +411,13 @@ mod tests {
         assert_eq!(paths.len(), 2, "the restore and the save each name their paths");
         assert_eq!(paths[0], paths[1], "the restore and the save name other paths");
         assert!(paths[0].contains(&format!("target/{RECORD}\n")), "the record is not saved");
-        let unseen = ["rust-toolchain.toml", "rustc_wrapper.rs", "repro.rs", "patched.rs"];
+        let unseen = [
+            "rust-toolchain.toml",
+            "rustc_wrapper.rs",
+            "app-build/src/identity.rs",
+            "repro.rs",
+            "patched.rs",
+        ];
         for file in unseen {
             assert!(action.contains(&format!("{file}'")), "the key leaves out {file}");
         }

@@ -50,6 +50,8 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use display::loan::reader::{Readers, Screen, Speech};
 use display::loan::{self, Answer, Ask, LINE_MAX, SOCKET, STANDS, Stands, Told};
@@ -68,6 +70,13 @@ const READS_MOST: usize = 4;
 /// dropped: the person hears the newest of what stops or replaces the
 /// rest, as readerd(8) has it.
 const SPEECH_MOST: usize = 64;
+
+/// How long a borrower that takes the place of one that ended asks for the
+/// screens while they are still away, and how long after each try. What the
+/// one before had open closes in the same moment as it ends, but not before
+/// its place can be taken.
+const GIVEN_BACK_WITHIN: Duration = Duration::from_secs(2);
+const ASKS_EVERY: Duration = Duration::from_millis(20);
 
 /// What a thing that waits to be written is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +185,22 @@ impl Unlent {
     }
 }
 
+/// What `ask` is answered, which is asked `every` so often `within` that time
+/// while another has the screens.
+fn once_given_back<T>(
+    within: Duration,
+    every: Duration,
+    mut ask: impl FnMut() -> Result<T, Unlent>,
+) -> Result<T, Unlent> {
+    let began = Instant::now();
+    loop {
+        match ask() {
+            Err(Unlent::Busy) if began.elapsed() < within => thread::sleep(every),
+            answer => return answer,
+        }
+    }
+}
+
 /// The loan.
 #[derive(Debug)]
 pub struct Borrowed {
@@ -237,6 +262,17 @@ impl Borrowed {
             (Some(Answer::Failed), _) => Err(Unlent::Failed),
             _ => Err(Unlent::Other(format!("consoled answered `{answer}`"))),
         }
+    }
+
+    /// As [`Borrowed::ask`], for a borrower that takes the place of one that
+    /// ended a moment ago: the screens may still be on their way back from
+    /// that one, and are asked for until they are.
+    ///
+    /// # Errors
+    ///
+    /// Why the screens were not lent.
+    pub fn ask_after_another(who: &'static str) -> Result<(Borrowed, OwnedFd), Unlent> {
+        once_given_back(GIVEN_BACK_WITHIN, ASKS_EVERY, || Borrowed::ask(who))
     }
 
     /// No loan: the screens of a screen session come from sessiond
@@ -593,6 +629,26 @@ mod tests {
         let (ours, consoled) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         (Borrowed::over("desktop", ours, 2, stands), consoled)
+    }
+
+    #[test]
+    fn the_screens_that_are_on_their_way_back_are_asked_for_until_they_are_there() {
+        let long = Duration::from_secs(60);
+        let mut answers = vec![Ok("lent"), Err(Unlent::Busy), Err(Unlent::Busy)];
+        let lent = once_given_back(long, Duration::ZERO, || answers.pop().unwrap());
+        assert_eq!((lent, answers), (Ok("lent"), vec![]));
+        // One that keeps them is asked no longer than the time it is given,
+        // and an answer that will not change is taken at once.
+        let mut asked = 0;
+        for why in [Unlent::Busy, Unlent::Refused] {
+            let within = if why == Unlent::Busy { Duration::ZERO } else { long };
+            let refused = once_given_back(within, Duration::ZERO, || {
+                asked += 1;
+                Err::<(), _>(why.clone())
+            });
+            assert_eq!(refused, Err(why));
+        }
+        assert_eq!(asked, 2);
     }
 
     #[test]
