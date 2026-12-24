@@ -28,5 +28,9 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging", "uns
 window-protocols = { path = "../../window-protocols" }
 xkbcommon = { version = "0.8.0", default-features = false }
 
+[features]
+# Counts what this crate does, for DukUI's measuring builds.
+measure = []
+
 [lints]
 workspace = true

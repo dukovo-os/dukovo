@@ -39,6 +39,9 @@ pub(super) struct Cell {
     /// How large its picture is.
     pub icon: f64,
     pub chosen: bool,
+    /// Whether the person works in a window: what is chosen here then shows
+    /// fainter, as a choice in a list that has not the keyboard.
+    pub resting: bool,
     /// Whether what is behind its name is too bright for white letters.
     pub shaded: bool,
     /// Its place among the icons, from 1, and how many there are.
@@ -71,14 +74,21 @@ impl Shown {
     }
 
     fn plate_paint(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, plate: Rect) {
+        let lit = self.cell.chosen && !self.cell.resting;
         let strength = match (self.cell.chosen, self.hovered) {
-            (true, _) => 1.0,
+            (true, _) => {
+                if lit {
+                    1.0
+                } else {
+                    0.6
+                }
+            }
             (false, true) => 0.45,
             (false, false) => return,
         };
         let edge = RoundedRect::new(plate.inset(0.5), CORNER);
         if cx.scheme() == Scheme::HighContrast {
-            let wide = if self.cell.chosen { 2.0 } else { 1.0 };
+            let wide = if lit { 2.0 } else { 1.0 };
             painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(wide));
             return;
         }
@@ -92,8 +102,9 @@ impl Shown {
         painter.stroke(&edge, light(160, 205, 255, 0.75), &StrokeStyle::new(1.0));
     }
 
-    /// What lies behind the name: the theme's ground in high contrast, and
-    /// else a soft dark shade where white reads badly.
+    /// What lies behind the name: the theme's ground in high contrast, under
+    /// the line of the plate, and else a soft dark shade on the plate where
+    /// white reads badly.
     fn behind_name(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, name: Rect) {
         let around = RoundedRect::new(name.inset(-SHADE / 2.0), CORNER);
         if cx.scheme() == Scheme::HighContrast {
@@ -143,8 +154,13 @@ impl Widget<DesktopCommand> for Shown {
         let corner = cx.bounds().origin;
         let here = |rect: Rect| Rect::new(corner + (rect.origin - Point::new(0.0, 0.0)), rect.size);
         let plate = here(self.plate());
-        self.plate_paint(cx, painter, plate);
-        self.behind_name(cx, painter, here(self.name));
+        if cx.scheme() == Scheme::HighContrast {
+            self.behind_name(cx, painter, here(self.name));
+            self.plate_paint(cx, painter, plate);
+        } else {
+            self.plate_paint(cx, painter, plate);
+            self.behind_name(cx, painter, here(self.name));
+        }
         cx.paint_child(0, painter);
         cx.paint_child(1, painter);
         if cx.ringed() && cx.scheme() == Scheme::HighContrast {

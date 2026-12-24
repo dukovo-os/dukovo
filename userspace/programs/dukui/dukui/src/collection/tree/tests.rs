@@ -93,6 +93,8 @@ struct Files {
     reorders: bool,
     /// Whether `.row_name` names the rows, as their texts do otherwise.
     named: bool,
+    /// What Letters says while nothing is in it.
+    hint: Option<&'static str>,
     /// `.version`, which `Loaded` bumps.
     version: Option<u64>,
 }
@@ -108,6 +110,7 @@ impl Files {
             keeps,
             reorders: false,
             named: true,
+            hint: None,
             version: None,
         }
     }
@@ -167,6 +170,9 @@ impl Component for Files {
             .on_expand(File::Load);
         if self.named {
             files = files.row_name(Files::name);
+        }
+        if let Some(hint) = self.hint {
+            files = files.empty_item(move |_, key| (*key == 3).then(|| Text::verbatim(hint)));
         }
         if self.keeps {
             files = files.expanded(&self.expanded, File::Expanded);
@@ -449,6 +455,17 @@ fn an_expanded_folder_with_no_children_shows_empty_under_it() {
     app.press("*");
     assert_eq!(app.find(Role::TreeItem, "Letters").description(), "Empty");
     app.expect(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn an_app_says_what_an_empty_folder_is_for() {
+    let mut files = Files::new(false);
+    files.named = false;
+    files.hint = Some("Drop a letter here");
+    let mut app = showing(files);
+    app.click(Role::TreeItem, "Documents");
+    app.press("*");
+    assert_eq!(app.find(Role::TreeItem, "Letters").description(), "Drop a letter here");
 }
 
 #[test]

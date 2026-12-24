@@ -39,12 +39,22 @@ moment, the program's frame is in it.
   rectangles that differ from what the picture last held, which for one
   of two pictures is two frames back. The change that shows the frame
   names those rectangles, up to 32, or the one rectangle around them.
-  A screen whose content did not change is not drawn.
+  A screen whose content did not change is not drawn. windowd's copy of
+  Smithay counts an element's place in the stack among the elements that
+  stay, so that a tip or a menu that opens has its own pixels drawn, and
+  not those of the windows behind it; and it copies what a program says
+  is opaque, where it blended it. Of a frame whose window has another
+  title, the title alone is drawn (amended 2026-12-23).
 - **A screen is still, due or waiting.** Still: nothing changed, no
   beat is asked for, and nothing wakes windowd for it. Due: its content
   changed, and its frame is drawn at the deadline the last beat's event
   gave, less the longest of the last four frames' drawing times and
-  half a millisecond; at once, if no beat has given a deadline.
+  half a millisecond; at once, if no beat has given a deadline. After
+  a still moment of up to a second, the deadlines are counted on from
+  the last beat's, and the frame is drawn at least a quarter of a period
+  before the next one: what one input changes in two windows, or under
+  the pointer and in a program, comes a millisecond apart, and shows
+  together (amended 2026-12-23).
   Waiting: a change was asked for, and nothing more is drawn until the
   layer says it shows.
 - **A change does not wait** (NO_WAIT). When the layer's event says the

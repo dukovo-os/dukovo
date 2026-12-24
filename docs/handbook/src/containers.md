@@ -94,15 +94,21 @@ You may publish the ports your own programs may listen on: a port below that
 range is refused. A container publishes at most 64 ports.
 
 `--memory 64m` limits the container's memory, and a program that passes it
-is ended; `--pids-limit 16` limits its threads; `--cpu-shares` and
-`--blkio-weight` weigh it against others. They are the limits of
-[Limits](#limits) below. `--cpus`, a CPU quota and CPU sets are refused,
-since the kernel only weighs containers against one another.
+is ended; `--pids-limit 16` limits its threads; `--cpus 1.5` caps its CPU
+time at one and a half CPUs' worth; `--cpuset-cpus 0,1` keeps it on those
+CPUs; `--cpu-shares` and `--blkio-weight` weigh it against others. They are
+the limits of [Limits](#limits) below.
 
 A container with `--restart on-failure:2` that keeps failing runs three
 times and then stays stopped. A directory of yours mounted in a container
 with `-v ~/data:/data` is yours outside, whoever the container's programs
 make their files belong to; the container sees the owners they gave.
+
+`--device` gives a container a node of `/devices`. A container of root's with
+`--device` that an older Dukovo made does not start: "linux.devices" in the
+message names the device by the number 0:0, which most nodes show. Remove
+the container and make it again with the same options; what it keeps in
+volumes stays.
 
 ### Building an image
 
@@ -122,7 +128,8 @@ which reaches out through the machine, so `RUN apk add curl` finds its
 packages. `podman build --network none` gives the steps no network, and `COPY` takes
 files from the folder you build in. A step
 cannot have a terminal or devices, run with chroot isolation, mount an
-overlay or a cache (`RUN --mount=type=cache`), or take a CPU quota; Podman
+overlay or a cache (`RUN --mount=type=cache`), or take a CPU quota or a
+CPU set; Podman
 refuses each with a line that says "on Dukovo".
 
 `podman save -o hello.tar hello` writes an image as an archive, `podman load
@@ -156,7 +163,10 @@ on to the machine's resolver, so a container finds the machine's names as
 you do.
 
 A container may be on several networks. The containers of an `--internal`
-network reach nothing beyond it. A `macvlan` or `ipvlan` network, which root
+network reach nothing beyond it. One that is on internal networks alone
+finds the names of their containers and no others, and runs without the
+ports it publishes, as such a network has no way in; connected to another
+network, it has both. A `macvlan` or `ipvlan` network, which root
 makes, gives its containers addresses of their own on the machine's LAN;
 hull-network(8) says which options each takes and what is refused, such as a
 second subnet of a family. On a bridge network no frame carries a hardware
@@ -317,6 +327,12 @@ runs an image that is on the machine already. `service web status` shows
 the Podman command line it runs, the container is named `service-web`, and
 its output is the service's log (`service web logs`).
 
+Spark opens each volume's folder anew at every start and follows no link on
+the way to it, so a folder that was swapped for a link keeps the service from
+starting, and `service web status` names it. With `asker = "alice"` in
+`[container]`, which `service add` writes, the way also goes only through
+folders that are root's or alice's and that nobody else may write.
+
 Podman runs as the service's account, rootless, and keeps its images in the
 service's own state folder, `/system/state/services/web`, and what goes at
 shutdown in a live folder of its own,
@@ -349,8 +365,8 @@ with service add](services.md#a-container-as-a-service-with-service-add)).
   first use of a pod.
 - **`podman machine`, `podman farm`,** which run virtual machines for other
   systems, are not built. **Restoring a pod** is refused by Podman itself.
-- **CPU quotas and sets, SELinux and AppArmor labels, GPUs and other
-  devices.** Hull refuses them by name.
+- **SELinux and AppArmor labels, and GPUs.** Hull refuses the labels by
+  name.
 - **Signatures.** The signature policy works as Podman's does.
 - **Images of rpm distributions in `hull image flaws`.**
 
@@ -444,7 +460,7 @@ $ containers list
 $ containers stop web
 $ containers logs web --lines 50
 $ elevate containers list
-$ containers --service web list
+$ elevate containers --service web list
 ```
 
 The first line lists your own containers; `elevate` lists the machine's, which
@@ -576,10 +592,15 @@ hull delete [--force] ID
 hull exec [--process FILE | ARGS...] [--detach] [--tty] ID
 hull run [create's options] ID
 hull list [--format table|json] [--quiet]
+hull pause ID
+hull resume ID
+hull ps [--format table|json|figures] ID
 hull update [--resources FILE | --memory N --pids-limit N ...] ID
 hull events --stats ID
 hull features
 hull spec [--rootless] [--bundle DIR]
+hull checkpoint [--image-path DIR] [--leave-running] [...] ID
+hull restore [--image-path DIR] [--bundle DIR] [--detach] [...] ID
 hull image unpack LAYOUT[:TAG] DIR
 hull image flaws IMAGE|FOLDER
 hull layer create|apply|remove ...
@@ -662,7 +683,7 @@ noted in Hull's log. `hull features` lists what Hull accepts.
   `full`, `random`, `urandom`, `tty` and `ptmx`) and any more that its file
   lists, plus the files and folders it was given.
 - **Its own limits.** `/sys/fs/cgroup` shows the container's memory,
-  threads, CPU weight and disk limits as Linux's version 2 control group
+  threads, CPU and disk limits as Linux's version 2 control group
   files do, and `/proc/self/ns` links tell its spaces from the machine's.
   They are read-only: limits change from outside, with `hull update`.
 - **Its own seccomp profile.** A `linux.seccomp` object in the
@@ -902,7 +923,8 @@ hull(1). The files in `/dev/shm` and other `tmpfs` mounts are not carried:
 a restore makes those filesystems empty, and a container with a file open
 or mapped there does not restore. The addresses and routes a container's
 programs added to its network are not carried: Podman makes the network
-again.
+again. An administrator's `podman container restore --import` for root
+refuses a container with `--device`: make it again there instead.
 
 ## Limits
 
@@ -912,9 +934,12 @@ fields of `linux.resources` that Hull takes:
 
 | `config.json` | Limit |
 | --- | --- |
-| `memory.limit` | the most memory the container may use; a process that passes it is ended by the out-of-memory policy |
+| `memory.limit` | the most memory the container may use; a process that passes it is ended by the out-of-memory policy; linuxd, which serves them, may go on up to 16 MiB past it |
 | `pids.limit` | the most threads of the container's programs; linuxd's own threads, which serve them, are not counted |
 | `cpu.shares` | the container's CPU weight against other domains, which only matters while the CPUs are busy |
+| `cpu.quota`, `cpu.period`, `cpu.burst` | the most CPU time the container may use in each period, on all CPUs together, and how much unused quota it keeps for later periods; real-time threads are not held to it |
+| `cpu.idle` | 1 weighs the container as Linux's idle class is weighed, far below other work |
+| `cpu.cpus`, `cpu.mems` | the CPUs the container's threads run on, and the memory nodes its programs' memory comes from; a CPU or node the machine does not have is refused |
 | `blockIO.weight` and `throttle*` | the container's share of disks, and the bytes and requests a second it may read and write |
 
 `hull update` changes them for a running container.
@@ -928,13 +953,17 @@ fields of `linux.resources` that Hull takes:
   stays where it is made: `MS_SHARED` and `MS_SLAVE` are taken and do
   nothing, and a container cannot mount a disk or a filesystem but
   `tmpfs`, `proc`, `sysfs` and `cgroup2`.
+- **`noexec`, `nosuid`, `nodev` and `nosymfollow` on a mount.** They are
+  taken and do nothing, and `hull create` notes them in its log. To keep
+  set-ID programs from gaining rights, run the container with
+  `--security-opt no-new-privileges`.
 - **A container without a `pid` namespace.** It is refused, as its
   processes are numbered in a space of their own. Joining another process's
   `mount` namespace by its path is refused too.
-- **CPU quotas and CPU sets.** The kernel can only weigh containers against
-  each other. `linux.resources.cpu.quota`, `cpus` and the like are refused
-  by name; so are huge page limits, a limit that turns the out-of-memory
-  killer off, RDMA, network classes and priorities, and `linux.resources.unified`.
+- **Real-time CPU budgets and some other limits.**
+  `linux.resources.cpu.realtimeRuntime` and `realtimePeriod` are refused by
+  name; so are huge page limits, a limit that turns the out-of-memory killer
+  off, RDMA, network classes and priorities, and `linux.resources.unified`.
 - **A time namespace.** Only a restore moves a container's clocks.
   **SELinux and AppArmor labels,** which Dukovo has no counterpart of.
 - **Lazy pages and page servers,** `--ext-unix-sk`, `--shell-job`,
@@ -945,10 +974,9 @@ fields of `linux.resources` that Hull takes:
 - **Linux bundles with services.** A bundle of Linux programs may not
   have a service: its manifest is refused.
 - **Some of the OCI runtime-tools' tests.** Hull is checked against the
-  Open Container Initiative's own validation tests of a runtime. 27 of the
-  58 run and must pass. 31 wait, each for a reason in
-  `tools/xtask/src/test/containers-validation.txt`: CPU quota and CPU sets
-  (two), huge pages (two), device rules and `net_cls`, which Dukovo has no
+  Open Container Initiative's own validation tests of a runtime. 26 of the
+  58 run and must pass. 32 wait, each for a reason in
+  `tools/xtask/src/test/containers-validation.txt`: huge pages (two), device rules and `net_cls`, which Dukovo has no
   counterpart of (four), the two tests of joining a namespace by its path
   that remain (one makes `unshare` calls without a user namespace, which
   Linux allows only to root, and waits for a run as root; the other removes
@@ -956,10 +984,10 @@ fields of `linux.resources` that Hull takes:
   (two), the root's propagation, which Hull takes and ignores (one),
   Linux's control group files of the machine itself, which the tests read
   in `/proc` and `/sys` and a Linux program outside `linux run` does not
-  have (eight), device nodes,
+  have (ten), device nodes,
   which only root may make (three), and tests that cannot pass as they
   are written or that hold an older version of the runtime specification
-  (seven). The list also names the skips that a test may say and still
+  (eight). The list also names the skips that a test may say and still
   pass: the checks runtimetest skips with any runtime (a setting the
   configuration leaves out, a default device's mode and owner, and
   seccomp rules other than the one it checks).

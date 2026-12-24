@@ -107,7 +107,7 @@ impl WindowTree {
         let focus = focus_path.as_deref().and_then(|path| focused(&nodes, path));
         let mut adapter = Adapter::new();
         match dialog {
-            None => adapter.update(&nodes, title, focus, &self.env),
+            None => adapter.update(&nodes, (title, self.size), focus, &self.env),
             Some(_) => {
                 let (content, popups) = nodes.split_at(own);
                 adapter.update_dialog(content, popups, (title, true), focus, &self.env)

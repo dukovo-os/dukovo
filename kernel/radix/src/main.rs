@@ -44,6 +44,10 @@
 
 #![no_std]
 #![no_main]
+// The kinds of object name each other (a process, its spaces, its files),
+// so the check that the store of them may be shared between CPUs goes
+// deeper than the compiler's own limit of 128.
+#![recursion_limit = "256"]
 #![deny(unsafe_code)]
 #![feature(allocator_ext)]
 #![feature(get_mut_unchecked)]

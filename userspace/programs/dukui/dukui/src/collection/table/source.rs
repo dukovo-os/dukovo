@@ -180,6 +180,10 @@ impl ListSource for Rows {
         self.list.drops_on_rows()
     }
 
+    fn drops_in_order(&self) -> bool {
+        self.list.drops_in_order()
+    }
+
     fn drags(&self) -> bool {
         self.list.drags()
     }

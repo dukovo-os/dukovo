@@ -188,8 +188,9 @@ impl std::fmt::Display for CtlError {
 ///
 /// conmon reads into a buffer of [`CTL_BUFFER`] bytes and keeps the end of
 /// a line it has only half of. A line that is wrong ends the handling of
-/// that read: the lines after it in the same read are dropped, and the
-/// half line kept before is kept. Its numbers are read with `sscanf`, which
+/// that read: the lines after it in the same read are dropped, as is the
+/// half line that started it, and a half line that fills the buffer is
+/// dropped too: kept, it would leave no room to read its end. Its numbers are read with `sscanf`, which
 /// takes a newline for white space, so a line with too few numbers borrows
 /// from the next.
 #[derive(Debug, Default)]
@@ -221,13 +222,15 @@ impl CtlParser {
                 Ok(message) => outcome.push(Ok(message)),
                 Err(error) => {
                     outcome.push(Err(error));
+                    self.half_line.clear();
                     return outcome;
                 }
             }
             line_start += length + 1;
         }
-        if read.len() == CTL_BUFFER - 1 && line_start == 0 {
+        if buffer.len() - line_start >= CTL_BUFFER - 1 {
             outcome.push(Err(CtlError::NoNewline));
+            self.half_line.clear();
         } else {
             self.half_line = buffer[line_start..].to_vec();
         }
@@ -511,6 +514,23 @@ mod tests {
         assert_eq!(parser.feed(b"11 1000 2\n"), vec![Err(CtlError::Health(11, 1000, 2))]);
         assert_eq!(parser.feed(b"13 7 0\n"), vec![Err(CtlError::Health(13, 7, 0))]);
         assert_eq!(CtlError::Health(13, 7, 0).to_string(), "Invalid health check message: 13 7 0");
+    }
+
+    #[test]
+    fn a_half_line_that_fills_the_buffer_over_two_reads_is_dropped() {
+        let mut parser = CtlParser::new();
+        assert_eq!(parser.feed(&[b'1'; 100]), vec![]);
+        let rest = vec![b'1'; parser.room()];
+        assert_eq!(parser.feed(&rest), vec![Err(CtlError::NoNewline)]);
+        assert_eq!(parser.room(), CTL_BUFFER - 1);
+    }
+
+    #[test]
+    fn a_wrong_line_takes_its_first_half_with_it() {
+        let mut parser = CtlParser::new();
+        assert_eq!(parser.feed(b"9 1"), vec![]);
+        assert_eq!(parser.feed(b" 1\n"), vec![Err(CtlError::Type(9))]);
+        assert_eq!(parser.feed(b"1 3 4\n"), vec![resize(3, 4)]);
     }
 
     #[test]

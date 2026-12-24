@@ -355,35 +355,133 @@ mod gone {
     }
 }
 
-mod by_the_keys {
+mod two_folders {
+    use super::*;
+
+    #[test]
+    fn f6_goes_across_and_what_is_done_then_is_done_there() {
+        let home = home();
+        let mut app = atlas(&home, "documents/letters");
+        app.press("Ctrl+\\");
+        app.settle();
+        assert_eq!(title(&mut app), "letters | letters");
+        app.press("Alt+Up");
+        app.settle();
+        assert_eq!(title(&mut app), "letters | Documents");
+        app.press("F6");
+        app.press("Alt+Up");
+        app.press("Alt+Up");
+        app.settle();
+        assert!(title(&mut app).ends_with("| Documents"), "the other side stays");
+        assert!(!title(&mut app).starts_with("letters"));
+    }
+
+    #[test]
+    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+        let home = home();
+        let mut app = atlas(&home, "documents/letters");
+        app.resize(440, 480);
+        app.settle();
+        app.expect(Role::ColumnHeader, "Size");
+        app.expect_none(Role::ColumnHeader, "Kind");
+        app.resize(1280, 760);
+        app.settle();
+        app.expect(Role::ColumnHeader, "Kind");
+    }
+}
+
+mod dropping {
     use file_kit::work::Docd;
-    use file_work::ask::{Answer, Ask, End, Work};
+    use file_work::ask::{Ask, Work};
     use file_work::plan::{Act, Item};
-    use file_work::said::{Checked, Ended, How};
 
     use super::*;
+    use crate::scratch::done;
+
+    /// The keys of the views, and what their rows are to a reader.
+    const VIEWS: [(&str, Role); 9] = [
+        ("Ctrl+1", Role::GridCell),
+        ("Ctrl+2", Role::GridCell),
+        ("Ctrl+3", Role::GridCell),
+        ("Ctrl+4", Role::GridCell),
+        ("Ctrl+5", Role::GridCell),
+        ("Ctrl+6", Role::Row),
+        ("Ctrl+7", Role::GridCell),
+        ("Ctrl+8", Role::ListItem),
+        ("Ctrl+9", Role::ListItem),
+    ];
+
+    /// In every view of the folder `at`, once `keys` were pressed there,
+    /// drops the file `name` on the folder `onto` and looks what docd is
+    /// asked to do.
+    fn drop_in_every_view(home: &Scratch, at: &str, keys: &str, name: &str, onto: &str) {
+        let docd = Played::new(home, |ask| match ask {
+            Ask::Do(_) => vec![done(None, Vec::new())],
+            _ => Vec::new(),
+        });
+        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path(at)));
+        // Room for two rows of the largest icons.
+        app.resize(1400, 1200);
+        for (view, role) in VIEWS {
+            app.press(view);
+            app.press(keys);
+            app.settle();
+            // A press beside the name of a row that is not chosen draws a
+            // frame, and a second one at once opens the file.
+            app.click(role, name);
+            app.advance(Duration::from_secs(1));
+            app.drag((role, name), (role, onto));
+            let Work { act, items, .. } = loop {
+                if let Ask::Do(work) = docd.asked() {
+                    break work;
+                }
+            };
+            let path = |name: &str| home.path(&format!("{at}/{name}"));
+            assert_eq!(act, Act::Move, "{view}");
+            let expected = [Item::going(path(name), path(&format!("{onto}/{name}")))];
+            assert_eq!(items.items, expected, "{view}");
+        }
+    }
+
+    #[test]
+    fn a_file_goes_into_the_folder_it_is_dropped_on() {
+        drop_in_every_view(&home(), "documents", "Home", "plan.txt", "work");
+    }
+
+    #[test]
+    fn a_file_goes_into_the_folder_it_is_dropped_on_in_groups() {
+        let home = home();
+        home.write("downloads/new.txt", "New");
+        home.folder("downloads/kept");
+        drop_in_every_view(&home, "downloads", "Home", "new.txt", "kept");
+    }
+
+    #[test]
+    fn a_file_goes_into_the_folder_it_is_dropped_on_in_a_list_that_was_scrolled() {
+        let home = home();
+        for n in 0..300 {
+            home.folder(&format!("documents/many/n{n:03}"));
+        }
+        home.write("documents/many/z.txt", "Last");
+        drop_in_every_view(&home, "documents/many", "End", "z.txt", "n299");
+    }
+}
+
+mod by_the_keys {
+    use file_kit::work::Docd;
+    use file_work::ask::{Answer, Ask, Work};
+    use file_work::plan::{Act, Item};
+
+    use super::*;
+    use crate::scratch::done;
 
     /// Makes the folder that is asked for, as docd does.
     fn makes(ask: &Ask) -> Vec<Answer> {
         let Ask::Do(Work { act: Act::MakeFolder, items, .. }) = ask else { return Vec::new() };
         let made = items.items[0].to.clone().unwrap();
         fs::create_dir(&made).unwrap();
-        let ended = Ended {
-            how: How::Done,
-            done: 1,
-            of: 1,
-            bytes: 0,
-            stayed: 0,
-            left: 0,
-            not_kept: Vec::new(),
-            checked: Checked::No,
-        };
-        vec![Answer::Ended(Box::new(End {
-            act: Some(1),
-            ended,
-            left: Vec::new(),
-            made: vec![made],
-        }))]
+        vec![done(Some(1), vec![made])]
     }
 
     #[test]

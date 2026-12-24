@@ -103,6 +103,9 @@ pub struct Unpublish {
     pub host: u16,
     /// What it carries.
     pub protocol: Protocol,
+    /// The one address it is published on: every one it is on if none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<IpAddr>,
 }
 
 impl Definition {
@@ -506,10 +509,7 @@ pub fn publication(operands: &[String]) -> Result<Publish, String> {
     match operands {
         [one] => plan::publication(one).map_err(|why| format!("'{one}' {why}")),
         [host, container] => {
-            let (address, host) = match host.parse::<std::net::SocketAddr>() {
-                Ok(socket) => (Some(socket.ip()), socket.port().to_string()),
-                Err(_) => (None, host.clone()),
-            };
+            let (address, host) = address_and_port(host);
             let published = plan::publication(&format!("{host}:{container}"))
                 .map_err(|why| format!("'{host} {container}' {why}"))?;
             Ok(Publish { address, ..published })
@@ -518,9 +518,18 @@ pub fn publication(operands: &[String]) -> Result<Publish, String> {
     }
 }
 
-/// The port `HOST[/PROTO]` that `unpublish` stops publishing, `tcp` if
-/// the protocol is left out; an address in front of it, as `publish`
-/// takes, is left out here, since the machine's port is the key.
+/// The machine's address `[ADDRESS:]HOST` has, if it has one, and its port
+/// as it is written.
+fn address_and_port(text: &str) -> (Option<IpAddr>, String) {
+    match text.parse::<std::net::SocketAddr>() {
+        Ok(socket) => (Some(socket.ip()), socket.port().to_string()),
+        Err(_) => (None, text.to_string()),
+    }
+}
+
+/// The port `[ADDRESS:]HOST[/PROTO]` that `unpublish` stops publishing,
+/// `tcp` if the protocol is left out: on the address, or on every address
+/// it is published on.
 ///
 /// # Errors
 ///
@@ -532,10 +541,11 @@ pub fn unpublication(text: &str) -> Result<Unpublish, String> {
         Some((host, "udp")) => (host, Protocol::Udp),
         Some(_) => return Err(format!("'{text}' has a protocol that is neither tcp nor udp")),
     };
+    let (address, host) = address_and_port(host);
     let host = host.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| {
         format!("'{text}' has '{host}' for a port, which is a number from 1 to 65535")
     })?;
-    Ok(Unpublish { host, protocol })
+    Ok(Unpublish { host, protocol, address })
 }
 
 #[cfg(test)]
@@ -687,13 +697,23 @@ mod tests {
     fn an_unpublished_port_is_the_machines_with_its_protocol() {
         assert_eq!(
             unpublication("8080").unwrap(),
-            Unpublish { host: 8080, protocol: Protocol::Tcp }
+            Unpublish { host: 8080, protocol: Protocol::Tcp, address: None }
         );
         assert_eq!(
             unpublication("5353/udp").unwrap(),
-            Unpublish { host: 5353, protocol: Protocol::Udp }
+            Unpublish { host: 5353, protocol: Protocol::Udp, address: None }
         );
-        for bad in ["", "0", "x", "80/icmp", "65536"] {
+        for (text, address) in [("127.0.0.1:8080", "127.0.0.1"), ("[::]:8080/tcp", "::")] {
+            assert_eq!(
+                unpublication(text).unwrap(),
+                Unpublish {
+                    host: 8080,
+                    protocol: Protocol::Tcp,
+                    address: Some(address.parse().unwrap()),
+                }
+            );
+        }
+        for bad in ["", "0", "x", "80/icmp", "65536", "127.0.0.1", "127.0.0.1:0", "::1"] {
             assert!(unpublication(bad).is_err(), "{bad}");
         }
     }

@@ -20,6 +20,11 @@ const ON: u32 = 0x0e0e_0e0e;
 const OFF: u32 = 0x0f0f_0f0f;
 const BLINK: u32 = 0x8080_8080;
 
+/// How many looks at a port in a row, about one a second, its firmware may
+/// leave unanswered before its link counts as down: nothing else would say
+/// that it went, and a bond would send on the port for good.
+pub(crate) const UNANSWERED: u8 = 10;
+
 /// The jack of a card.
 pub struct Jack {
     regs: Mmio,

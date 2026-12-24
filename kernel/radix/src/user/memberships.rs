@@ -48,6 +48,7 @@ use crate::caps;
 use crate::domains::DomainRef;
 use crate::fs::namespace_file::{self, Space};
 use crate::fs::shm::ipc::IpcRef;
+use radix_linux::credentials::CAP_SYS_ADMIN;
 use radix_linux::magic::Namespace;
 use radix_vfs::mount::Location;
 
@@ -314,7 +315,7 @@ pub fn next_id() -> u64 {
 /// - A user map, with the write right, must be the caller's user's: the
 ///   child gets the map's root with every capability inside it, as Linux
 ///   gives the first process of a user namespace, which `set_credentials`
-///   then narrows.
+///   then narrows ([`super::users::join`]).
 /// - A host name, with the read right, goes in the child's SLOT_HOST with
 ///   the rights `what` has: occupied if that slot holds anything.
 /// - A network space, with the read right, is the child's: its sockets are
@@ -327,10 +328,16 @@ pub fn next_id() -> u64 {
 ///   permission, as `namespace_of` gives it only to the process's own
 ///   user.
 ///
+/// A caller in no user map needs no more. One in a map is a container's
+/// program, which may do what `setns` lets it: it needs CAP_SYS_ADMIN in
+/// its map for each of them but a user map, which it needs the capability
+/// over ([`may_move`]).
+///
 /// # Errors
 ///
 /// invalid_argument if the child has run, or for a space or map it may
-/// not join; wrong_kind for anything else in `what`, a namespace file of
+/// not join; not_permitted for a caller in a user map without the
+/// capability; wrong_kind for anything else in `what`, a namespace file of
 /// another kind included.
 #[inline(never)]
 pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
@@ -341,6 +348,11 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
         return Err(error(Kernel::Gone));
     };
     let kind = objects::capability(user.cspace, a.what)?.kind();
+    // A user map and a file each have a rule of their own.
+    let is_space = !matches!(kind, ObjectKind::UserMap | ObjectKind::File);
+    if is_space && !may_move(&user.process) {
+        return Err(error(Kernel::NotPermitted));
+    }
     match kind {
         ObjectKind::NumberSpace => {
             let space = numbers::space_at(user, a.what, Rights::WRITE)?;
@@ -348,10 +360,7 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
         }
         ObjectKind::UserMap => {
             let map = super::users::map_in(user, a.what, Rights::WRITE)?;
-            if map.map.owner != user.process.user() {
-                return Err(error(Kernel::InvalidArgument));
-            }
-            super::users::join(&child, &map)?;
+            super::users::join(&user.process, &child, &map)?;
         }
         ObjectKind::HostName => {
             objects::lookup(user.cspace, a.what, ObjectKind::HostName, Rights::READ)?;
@@ -396,6 +405,14 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
     answer(label, 0, [0; 8])
 }
 
+/// Whether `process` may put a process it made in another space than its
+/// own: in no user map it may, with the space's capability; in one, only
+/// with CAP_SYS_ADMIN there, as `setns` asks on Linux.
+fn may_move(process: &ProcessObject) -> bool {
+    let credentials = process.credentials();
+    credentials.inside.as_ref().is_none_or(|inside| inside.credentials.capable(CAP_SYS_ADMIN))
+}
+
 /// The part of [`join`] for the file in the caller's slot `what`: a
 /// terminal is the one `child` leads a session on once it runs
 /// (`start_created` in [`super::posix`]'s `exec`), and a namespace file of
@@ -406,9 +423,11 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
 ///
 /// # Errors
 ///
-/// invalid_argument if the child has run; wrong_kind for a terminal's
-/// master side, for a file that is neither a terminal nor a namespace, and
-/// for a namespace of another kind than IPC and cgroup.
+/// invalid_argument if the child has run; not_permitted for a namespace
+/// and a caller in a user map without CAP_SYS_ADMIN in it and over the map
+/// the file guards; wrong_kind for a terminal's master side, for a file
+/// that is neither a terminal nor a namespace, and for a namespace of
+/// another kind than IPC and cgroup.
 #[inline(never)]
 fn join_file(user: &UserRef, child: &ProcessObject, what: u32) -> Result<()> {
     let (_, object) = objects::lookup(user.cspace, what, ObjectKind::File, Rights::READ)?;
@@ -429,6 +448,9 @@ fn join_file(user: &UserRef, child: &ProcessObject, what: u32) -> Result<()> {
         return Err(error(Kernel::WrongKind));
     }
     let owner = Owner::of(file.guard().cloned());
+    if !may_move(&user.process) || !may_take(&user.process, file.guard()) {
+        return Err(error(Kernel::NotPermitted));
+    }
     if !child.not_started() {
         return Err(error(Kernel::InvalidArgument));
     }
@@ -449,19 +471,32 @@ fn join_file(user: &UserRef, child: &ProcessObject, what: u32) -> Result<()> {
     })
 }
 
+/// Whether `process` may have a space that the user map `guard` owns, the
+/// machine's for `None`: in no user map it may, as [`namespace_of`] and the
+/// holder of a file let it; in one, only with CAP_SYS_ADMIN over `guard`.
+fn may_take(process: &ProcessObject, guard: Option<&UserMapRef>) -> bool {
+    let credentials = process.credentials();
+    credentials.inside.is_none() || super::users::capable(&credentials, guard, CAP_SYS_ADMIN)
+}
+
 /// radix-process(2)'s `namespace_of`: puts in the caller's slot `to` a
-/// capability, with the read and write rights, to the number space, user
-/// map, host name or network space that process `pid`, as the caller
-/// numbers it, is in:
-/// how a container runtime joins a running container (ADR 0634). The
+/// capability, with the read, write, copy and transfer rights, to the
+/// number space, user map, host name or network space that process `pid`,
+/// as the caller numbers it, is in: how a container runtime joins a running
+/// container (ADR 0634). A network space's has the rights of its kind, but the
+/// control right for a caller in a user map only with CAP_NET_ADMIN over
+/// the map that owns the space. The
 /// caller's user must be the process's real user, as Linux asks of an open
-/// of `/proc/<pid>/ns`; the method needs the control right on the caller's
-/// own process, which [`super::process`] checks.
+/// of `/proc/<pid>/ns`; and a caller in a user map, which is as that user
+/// to every process of its container, must have CAP_SYS_ADMIN over the map
+/// that owns the space, as the `setns` that would use it asks. The method
+/// needs the control right on the caller's own process, which
+/// [`super::process`] checks.
 ///
 /// # Errors
 ///
-/// no_such_process if no process has that number; invalid_argument if it
-/// is in no space of that kind (the machine's); not_permitted.
+/// no_such_process if no process has that number; not_permitted;
+/// invalid_argument if it is in no space of that kind (the machine's).
 #[inline(never)]
 pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let a = NamespaceOfArgs::decode(args)?;
@@ -470,16 +505,22 @@ pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answe
     if process.user() != user.process.user() {
         return Err(error(Kernel::NotPermitted));
     }
+    let link = match a.kind {
+        NamespaceKind::Numbers => Namespace::Pid,
+        NamespaceKind::Users => Namespace::User,
+        NamespaceKind::Host => Namespace::Uts,
+        NamespaceKind::Network => Namespace::Net,
+        NamespaceKind::Ipc => Namespace::Ipc,
+        NamespaceKind::Mount => Namespace::Mnt,
+        NamespaceKind::Cgroup => Namespace::Cgroup,
+    };
+    let Linked { id, space, guard } = namespaces::linked(&process, link);
+    if !may_take(&user.process, guard.as_ref()) {
+        return Err(error(Kernel::NotPermitted));
+    }
     // The kinds no capability stands for are files, as an open of the link
     // gives, which a Linux program joins with `setns`.
-    let link = match a.kind {
-        NamespaceKind::Ipc => Some(Namespace::Ipc),
-        NamespaceKind::Mount => Some(Namespace::Mnt),
-        NamespaceKind::Cgroup => Some(Namespace::Cgroup),
-        _ => None,
-    };
-    if let Some(link) = link {
-        let Linked { id, space, guard } = namespaces::linked(&process, link);
+    if matches!(link, Namespace::Ipc | Namespace::Mnt | Namespace::Cgroup) {
         if matches!(space, Space::Machine) {
             return Err(error(Kernel::InvalidArgument));
         }
@@ -515,12 +556,17 @@ pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answe
     if object.is_none() {
         return Err(error(Kernel::InvalidArgument));
     }
-    // A network space has the rights of its kind, which has no write right:
-    // those with which to use it.
-    let rights = if kind == ObjectKind::NetworkSpace {
+    // A network space has the rights of its kind, which has no write right.
+    // A caller in no map, which is no container's program, has them all.
+    let credentials = user.process.credentials();
+    let rights = if kind != ObjectKind::NetworkSpace {
+        // To give to the processes it makes, as a runtime does.
+        let pass_on = Rights::COPY.union(Rights::TRANSFER);
+        Rights::READ.union(Rights::WRITE).union(pass_on)
+    } else if credentials.inside.is_none() {
         kind.rights()
     } else {
-        Rights::READ.union(Rights::WRITE)
+        super::network_space::rights_with(&credentials, guard.as_ref())
     };
     objects::create(SlotRef::new(user.cspace, a.to), kind, rights, &mut object, None)?;
     info!(

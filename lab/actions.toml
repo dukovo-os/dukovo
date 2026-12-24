@@ -618,7 +618,7 @@ changes = true
 method = "POST"
 path = "/api/1/containers/mine/image/{id}/remove"
 runs = "in-session"
-long = false
+long = true
 compares = true
 tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
 
@@ -1122,7 +1122,7 @@ changes = true
 method = "POST"
 path = "/api/1/containers/machine/image/{id}/remove"
 runs = "as-administrator"
-long = false
+long = true
 compares = true
 tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
 

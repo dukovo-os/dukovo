@@ -44,9 +44,14 @@ int Sysdeps<InotifyCreate>::operator()(int flags, int *fd) {
 		watch_flags |= RADIX_PIPE_FLAGS_NON_BLOCKING;
 	if(flags & IN_CLOEXEC)
 		watch_flags |= RADIX_PIPE_FLAGS_CLOSE_ON_EXEC;
-	return radix::place(0, fd, [&](uint32_t slot) {
-		return radix_process_watch_file(radix::SLOT_PROCESS, slot, watch_flags);
+	// Linux's errno for a user with as many as they may have.
+	bool most = false;
+	int e = radix::place(0, fd, [&](uint32_t slot) {
+		uint64_t status = radix_process_watch_file(radix::SLOT_PROCESS, slot, watch_flags);
+		most = is(status, RADIX_KERNEL_NO_ROOM);
+		return status;
 	});
+	return most ? EMFILE : e;
 }
 
 int Sysdeps<InotifyAddWatch>::operator()(int ifd, const char *path, uint32_t mask, int *wd) {

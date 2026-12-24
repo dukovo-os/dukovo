@@ -47,9 +47,14 @@ own (ADR 0180), whose lock is held while it polls its card.
   parent's MAC address.
 - **netd sets bridges and VLANs up as cards, by their names**
   (network(5)), and leaves a bridge's ports alone.
+- **A removed interface keeps its place for its name.** The sockets of
+  programs have places on its stack, so the stack stays; a link made
+  again under its name has the place and the stack back, with no address,
+  route, neighbor or count of the one before, so that a change to the
+  network that is undone always finds room. The place is no other
+  name's until the machine restarts: there are places for sixteen names.
 - **Left out: the spanning tree protocol**, VLAN filtering on a
-  bridge's ports, and bonding. A removed interface's place is not used
-  again until the machine restarts.
+  bridge's ports, and bonding.
 
 ## Consequences
 

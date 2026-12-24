@@ -9,7 +9,9 @@
 //! methods are free of the FUSE protocol so that the host's tests walk the
 //! tree on a [`super::kernel::Fake`] machine. A process's files are the
 //! kernel's `/processes/<n>` read afresh at each call: a process that has
-//! ended is a node that fails with ENOENT, as Linux's does. What depends on
+//! ended is a node that fails with ENOENT, as Linux's does. Their owners,
+//! modes and who may look into them follow proc(5) (`Tree::look`), but that
+//! no one may write a file linuxd takes no write of. What depends on
 //! the network a process is in is made for the process that asks: its
 //! `net` files are those of `/processes/<n>/net`, and the settings of
 //! `/proc/sys/net/ipv4` are its network space's (ADR 0638), which a write
@@ -27,7 +29,7 @@ use std::time::SystemTime;
 use radix_abi::{file, names, network};
 
 use super::cgroup::{self, CgroupFile, Members};
-use super::container::Container;
+use super::container::{Container, Look};
 use super::cpu::Processor;
 use super::interface;
 use super::kernel::{Kernel, errno_of};
@@ -217,12 +219,50 @@ impl<K: Kernel> Tree<K> {
         Ok(process)
     }
 
+    /// Who owns the files of `process`, and whether the process `asker` may
+    /// look into it: open its `maps` and `environ`, and read where its
+    /// `exe`, `cwd`, `root` and `fd` links lead. In a container both are by
+    /// the ids inside it, as Linux has them (the effective user and group,
+    /// and its ptrace access check). Outside one, every program linuxd
+    /// answers acts for the person linuxd runs as, who may look into their
+    /// own processes, and root into any.
+    fn look(&self, asker: u64, process: &Process) -> Result<Look, Errno> {
+        let (user, group) = (process.user, process.group);
+        let Some(container) = &self.container else {
+            let may_look = self.owner.0 == user || self.owner.0 == 0;
+            return Ok(Look { user, group, may_look });
+        };
+        let machine = self.machine_of(process.number)?;
+        // A process that has not taken the container's user map yet is only
+        // its own to look into.
+        let alone = Look { user, group, may_look: asker == machine };
+        Ok(container.look(asker, machine).unwrap_or(alone))
+    }
+
+    /// EACCES unless the process `asker` may look into process `pid`.
+    fn check_look(&self, asker: u64, pid: u32) -> Result<(), Errno> {
+        if self.look(asker, &self.process(pid)?)?.may_look { Ok(()) } else { Err(libc::EACCES) }
+    }
+
+    /// What `parse` makes of the lines of file `file` of process `pid`.
+    fn lines_of<T>(
+        &self,
+        pid: u32,
+        file: &str,
+        parse: fn(&[u8]) -> Option<T>,
+    ) -> Result<Vec<T>, Errno> {
+        let machine = self.machine_of(u64::from(pid))?;
+        let mut parsed = Vec::new();
+        self.kernel
+            .lines(&format!("/processes/{machine}/{file}"), &mut |line| parsed.extend(parse(line)))
+            .map_err(|error| errno_of(&error))?;
+        Ok(parsed)
+    }
+
     /// The threads of process `pid`, by their numbers in the reader's
     /// space.
     fn threads(&self, pid: u32) -> Result<Vec<Thread>, Errno> {
-        let machine = self.machine_of(u64::from(pid))?;
-        let text = self.read(&format!("/processes/{machine}/threads"))?;
-        let mut threads = Thread::parse_all(&text);
+        let mut threads = self.lines_of(pid, "threads", Thread::parse)?;
         if self.container.is_some() {
             threads.retain_mut(|thread| match self.local_of(thread.number) {
                 Some(local) => {
@@ -237,8 +277,7 @@ impl<K: Kernel> Tree<K> {
 
     /// The file descriptors of process `pid`.
     fn descriptors(&self, pid: u32) -> Result<Vec<Descriptor>, Errno> {
-        let machine = self.machine_of(u64::from(pid))?;
-        self.read(&format!("/processes/{machine}/files")).map(|text| Descriptor::parse_all(&text))
+        self.lines_of(pid, "files", Descriptor::parse)
     }
 
     /// The processes the reader sees, as pairs of their numbers there and
@@ -394,25 +433,28 @@ impl<K: Kernel> Tree<K> {
         }
         let reader = self.reader(asker);
         let kind = node.kind();
+        let mut mode = mode_of(node, kind);
         let (user, group, size) = match node {
             Node::Fixed(fixed) => (0, 0, fixed_size(fixed, reader)),
             Node::Process { pid, entry } => {
                 let process = self.process(pid)?;
-                let size = process_link_size(&process, entry, kind);
-                (process.user, process.group, size)
+                let look = self.look(asker, &process)?;
+                (look.user, look.group, process_link_size(&process, entry, kind, look))
             }
             Node::Thread { pid, tid, entry } => {
                 let process = self.process(pid)?;
                 if !self.threads(pid)?.iter().any(|thread| thread.number == u64::from(tid)) {
                     return Err(libc::ENOENT);
                 }
-                let size = process_link_size(&process, entry, kind);
-                (process.user, process.group, size)
+                let look = self.look(asker, &process)?;
+                (look.user, look.group, process_link_size(&process, entry, kind, look))
             }
             Node::Descriptor { pid, fd } => {
-                let process = self.process(pid)?;
-                let target = self.descriptor_target(pid, fd)?;
-                (process.user, process.group, target.len() as u64)
+                let look = self.look(asker, &self.process(pid)?)?;
+                let descriptor = self.descriptor(pid, fd)?;
+                mode = descriptor_mode(&descriptor);
+                let size = if look.may_look { descriptor.target().len() as u64 } else { 0 };
+                (look.user, look.group, size)
             }
             Node::Cpu { cpu, .. } => {
                 if cpu >= self.cpus()? {
@@ -433,31 +475,39 @@ impl<K: Kernel> Tree<K> {
         };
         let (user, group) =
             if node == Node::Fixed(Fixed::Netlink) { self.owner } else { (user, group) };
-        Ok(Attr { node, kind, size, user, group, mode: mode_of(node, kind) })
+        Ok(Attr { node, kind, size, user, group, mode })
     }
 
-    /// Where descriptor `fd` of process `pid` leads.
-    fn descriptor_target(&self, pid: u32, fd: u32) -> Result<Vec<u8>, Errno> {
-        let descriptors = self.descriptors(pid)?;
-        let descriptor =
-            descriptors.iter().find(|descriptor| descriptor.fd == fd).ok_or(libc::ENOENT)?;
-        Ok(descriptor.target())
+    /// Descriptor `fd` of process `pid`.
+    fn descriptor(&self, pid: u32, fd: u32) -> Result<Descriptor, Errno> {
+        let mut descriptors = self.descriptors(pid)?.into_iter();
+        descriptors.find(|descriptor| descriptor.fd == fd).ok_or(libc::ENOENT)
     }
 
-    /// What the link `node` holds, for the process `asker`.
-    pub fn readlink(&self, node: Node, asker: u64) -> Result<Vec<u8>, Errno> {
-        let asker = self.reader(asker);
+    /// What the link `node` holds, for the thread `thread` of the process
+    /// `asker`: EACCES for one that leads into a process `asker` may not
+    /// look into.
+    pub fn readlink(&self, node: Node, asker: u64, thread: u64) -> Result<Vec<u8>, Errno> {
         match node {
             Node::Fixed(fixed) => match fixed.what() {
-                What::Link(target) => target_of(target, asker).ok_or(libc::ENOENT),
+                What::Link(target) => {
+                    target_of(target, self.reader(asker), self.reader(thread)).ok_or(libc::ENOENT)
+                }
                 _ => Err(libc::EINVAL),
             },
             Node::Process { pid, entry } | Node::Thread { pid, entry, .. }
                 if entry.kind() == Kind::Link =>
             {
-                process_link(&self.process(pid)?, entry)
+                let process = self.process(pid)?;
+                if !self.look(asker, &process)?.may_look {
+                    return Err(libc::EACCES);
+                }
+                process_link(&process, entry)
             }
-            Node::Descriptor { pid, fd } => self.descriptor_target(pid, fd),
+            Node::Descriptor { pid, fd } => {
+                self.check_look(asker, pid)?;
+                Ok(self.descriptor(pid, fd)?.target())
+            }
             _ => Err(libc::EINVAL),
         }
     }
@@ -600,11 +650,35 @@ impl<K: Kernel> Tree<K> {
         Ok(children)
     }
 
-    /// The bytes of file `node` as they are now, which a program that
-    /// opens it reads from: its snapshot. `asker` is the machine number of
-    /// the process that reads, whose network space the settings of
-    /// `/proc/sys/net` are, or 0 where it is not known.
-    pub fn open(&self, node: Node, asker: u64) -> Result<Vec<u8>, Errno> {
+    /// Whether the process `asker` may open file `node` to read, as far as
+    /// its owner and mode, which the kernel checks, do not say: the text is
+    /// made when it is read.
+    pub fn open(&self, node: Node, asker: u64) -> Result<(), Errno> {
+        match node.kind() {
+            Kind::Directory => return Err(libc::EISDIR),
+            Kind::Link => return Err(libc::ELOOP),
+            Kind::File => self.attr(node, asker)?,
+        };
+        match node {
+            Node::Process { pid, entry } | Node::Thread { pid, entry, .. } => match entry {
+                Entry::Maps | Entry::Environ => self.check_look(asker, pid),
+                // Another person's threads are not linuxd's to see.
+                Entry::Comm | Entry::Status | Entry::Stat | Entry::Statm => {
+                    self.threads(pid).map(drop)
+                }
+                _ => Ok(()),
+            },
+            Node::Descriptor { .. } | Node::Socket(_) => Err(libc::EINVAL),
+            Node::Fixed(_) | Node::Cpu { .. } | Node::Interface { .. } => Ok(()),
+        }
+    }
+
+    /// The bytes of file `node` as they are now, for the process `asker`,
+    /// which starts to read it: a machine number, whose network space the
+    /// settings of `/proc/sys/net` are, or 0 where it is not known. What
+    /// `open` refuses is refused here too, as the kernel shares one open
+    /// file among all that open it, and asks no more for the later ones.
+    pub fn read_file(&self, node: Node, asker: u64) -> Result<Vec<u8>, Errno> {
         match node.kind() {
             Kind::Directory => return Err(libc::EISDIR),
             Kind::Link => return Err(libc::ELOOP),
@@ -623,6 +697,12 @@ impl<K: Kernel> Tree<K> {
                 }
                 What::Directory | What::Link(_) => Err(libc::EINVAL),
             },
+            Node::Process { pid, entry } | Node::Thread { pid, entry, .. }
+                if matches!(entry, Entry::Maps | Entry::Environ) =>
+            {
+                self.check_look(asker, pid)?;
+                self.process_file(pid, None, entry)
+            }
             Node::Process { pid, entry } => self.process_file(pid, None, entry),
             Node::Thread { pid, tid, entry } => self.process_file(pid, Some(tid), entry),
             Node::Cpu { cpu, entry } => self.cpu_file(cpu, entry).map(String::into_bytes),
@@ -873,33 +953,39 @@ fn place(number: u64) -> i64 {
 }
 
 /// The size of a fixed node: a link's target, which `self` makes of the
-/// asker's number.
+/// asker's number. That of `thread-self` is the most a thread's number
+/// makes it, as the kernel follows no link longer than its size.
 fn fixed_size(fixed: Fixed, asker: u64) -> u64 {
     match fixed.what() {
-        What::Link(target) => target_of(target, asker).map_or(0, |target| target.len() as u64),
+        What::Link(target) => {
+            let longest = u64::from(u32::MAX);
+            target_of(target, asker, longest).map_or(0, |target| target.len() as u64)
+        }
         _ => 0,
     }
 }
 
 /// The size of a link of a process's, `exe`, `cwd` or `root`: the target's
-/// length where it has one, else 0.
-fn process_link_size(process: &Process, entry: Entry, kind: Kind) -> u64 {
-    if kind != Kind::Link {
+/// length where it has one that the asker may read, else 0.
+fn process_link_size(process: &Process, entry: Entry, kind: Kind, look: Look) -> u64 {
+    if kind != Kind::Link || !look.may_look {
         return 0;
     }
     process_link(process, entry).map_or(0, |target| target.len() as u64)
 }
 
-/// The text of the link `target` for the process `asker`, by its number
-/// in the reader's space; none for an asker that has no number there, as
-/// Linux's `/proc/self` has none for a process outside the reader's PID
-/// namespace.
-fn target_of(target: Target, asker: u64) -> Option<Vec<u8>> {
+/// The text of the link `target` for the thread `thread` of the process
+/// `asker`, by their numbers in the reader's space; none for an asker that
+/// has no number there, as Linux's `/proc/self` has none for a process
+/// outside the reader's PID namespace.
+fn target_of(target: Target, asker: u64, thread: u64) -> Option<Vec<u8>> {
     match target {
         Target::Path(path) => Some(path.as_bytes().to_vec()),
-        _ if asker == 0 => None,
-        Target::Requester => Some(asker.to_string().into_bytes()),
-        Target::RequesterThread => Some(format!("{asker}/task/{asker}").into_bytes()),
+        Target::Requester if asker != 0 => Some(asker.to_string().into_bytes()),
+        Target::RequesterThread if asker != 0 && thread != 0 => {
+            Some(format!("{asker}/task/{thread}").into_bytes())
+        }
+        Target::Requester | Target::RequesterThread => None,
     }
 }
 
@@ -915,10 +1001,19 @@ fn process_link(process: &Process, entry: Entry) -> Result<Vec<u8>, Errno> {
     }
 }
 
+/// The permission bits of the link of `descriptor`: what it is open for, to
+/// its owner alone, as Linux shows them. Nothing checks them.
+fn descriptor_mode(descriptor: &Descriptor) -> u16 {
+    let (read, write) = descriptor.access;
+    let any = if read || write { 0o100 } else { 0 };
+    any | if read { 0o400 } else { 0 } | if write { 0o200 } else { 0 }
+}
+
 /// The permission bits of `node`: as Linux's: 0555 for directories, 0444
 /// for files and 0777 for links, and 0600 for a socket's file, which only
-/// linuxd uses. A process's environment would be 0400, and the settings of
-/// a network space 0644, as Linux's sysctls.
+/// linuxd uses. A process's environment is 0400 and its folder of
+/// descriptors 0500, and the settings of a network space are 0644, as
+/// Linux's sysctls.
 fn mode_of(node: Node, kind: Kind) -> u16 {
     match (node, kind) {
         (Node::Socket(_), _) => 0o600,
@@ -930,6 +1025,7 @@ fn mode_of(node: Node, kind: Kind) -> u16 {
             | Node::Thread { entry: Entry::Environ, .. },
             _,
         ) => 0o400,
+        (Node::Process { entry: Entry::Fd, .. }, _) => 0o500,
         (_, Kind::Directory) => 0o555,
         (_, Kind::File) => 0o444,
         (_, Kind::Link) => 0o777,
@@ -962,7 +1058,7 @@ mod tests {
     const FILES: &str = "fd=0 kind=char id=3 path=/dev/null\nfd=3 kind=pipe id=9\n\
         fd=4 kind=file id=11 path=/tmp/a\\040b\nfd=7 kind=timer id=12\n";
 
-    const THREADS: &str = "number=4242 run=sleeping cpu=0 name=main\n\
+    const THREADS: &str = "number=4242 run=sleeping cpu=0 name=shell\n\
         number=4250 run=running cpu=1 name=worker\n";
 
     fn machine() -> Fake {
@@ -1010,7 +1106,7 @@ mod tests {
     }
 
     fn text(tree: &Tree<Fake>, node: Node) -> String {
-        String::from_utf8(tree.open(node, 0).unwrap()).unwrap()
+        String::from_utf8(tree.read_file(node, 0).unwrap()).unwrap()
     }
 
     fn process(entry: Entry) -> Node {
@@ -1056,12 +1152,17 @@ mod tests {
     fn self_is_the_number_of_who_asks() {
         let tree = tree();
         let link = Node::Fixed(Fixed::ProcSelf);
-        assert_eq!(tree.readlink(link, 77).unwrap(), b"77");
+        assert_eq!(tree.readlink(link, 77, 77).unwrap(), b"77");
         assert_eq!(tree.attr(link, 1234).unwrap().size, 4);
-        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcThreadSelf), 77).unwrap(), b"77/task/77");
-        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcNet), 77).unwrap(), b"self/net");
-        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcMounts), 77).unwrap(), b"self/mounts");
-        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcMeminfo), 1), Err(libc::EINVAL));
+        let thread_self = Node::Fixed(Fixed::ProcThreadSelf);
+        assert_eq!(tree.readlink(thread_self, 77, 77).unwrap(), b"77/task/77");
+        // Another thread of the process, whose link is no longer than its
+        // size, past which the kernel follows none.
+        assert_eq!(tree.readlink(thread_self, 77, 123_456_789).unwrap(), b"77/task/123456789");
+        assert!(tree.attr(thread_self, 77).unwrap().size >= 17);
+        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcNet), 77, 77).unwrap(), b"self/net");
+        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcMounts), 77, 77).unwrap(), b"self/mounts");
+        assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcMeminfo), 1, 1), Err(libc::EINVAL));
     }
 
     #[test]
@@ -1077,6 +1178,26 @@ mod tests {
         assert_eq!((status.kind, status.user, status.mode), (Kind::File, 1000, 0o444));
         assert_eq!(tree.lookup(found.node, "environ", 1).unwrap().mode, 0o400);
         assert_eq!(tree.lookup(found.node, "exe", 1).unwrap().mode, 0o777);
+        assert_eq!(tree.lookup(found.node, "fd", 1).unwrap().mode, 0o500);
+    }
+
+    #[test]
+    fn a_person_looks_into_their_own_processes_and_root_into_any() {
+        let of = |user| {
+            let machine = machine().with("/processes/4242/maps", "");
+            Tree::new(machine, Arc::new(Netlinks::new(Box::new(NoFiles))), None, (user, 100))
+        };
+        for tree in [of(1000), of(0)] {
+            assert_eq!(tree.open(process(Entry::Maps), 4300), Ok(()));
+            assert_eq!(tree.read_file(process(Entry::Maps), 4300), Ok(Vec::new()));
+            assert_eq!(tree.readlink(process(Entry::Cwd), 4300, 4300).unwrap(), b"/home/me");
+        }
+        let other = of(1001);
+        assert_eq!(other.open(process(Entry::Maps), 4300), Err(libc::EACCES));
+        assert_eq!(other.read_file(process(Entry::Maps), 4300), Err(libc::EACCES));
+        assert_eq!(other.readlink(process(Entry::Cwd), 4300, 4300), Err(libc::EACCES));
+        assert_eq!(other.attr(process(Entry::Cwd), 4300).unwrap().size, 0);
+        assert_eq!(other.open(process(Entry::Status), 4300), Ok(()));
     }
 
     #[test]
@@ -1108,8 +1229,8 @@ mod tests {
         let mut tree = tree();
         tree.kernel.remove("/processes/4242/status");
         assert_eq!(tree.attr(process(Entry::Dir), 1), Err(libc::ENOENT));
-        assert_eq!(tree.open(process(Entry::Status), 0), Err(libc::ENOENT));
-        assert_eq!(tree.readlink(process(Entry::Exe), 1), Err(libc::ENOENT));
+        assert_eq!(tree.read_file(process(Entry::Status), 0), Err(libc::ENOENT));
+        assert_eq!(tree.readlink(process(Entry::Exe), 1, 1), Err(libc::ENOENT));
     }
 
     #[test]
@@ -1151,7 +1272,7 @@ mod tests {
         assert_eq!(text(&tree, process(Entry::NetDev)), "Inter-|   Receive\n");
         assert_eq!(text(&tree, process(Entry::NetRoute)), "Iface\tDestination\n");
         // A file the kernel has not is that error.
-        assert_eq!(tree.open(process(Entry::NetTcp), 0), Err(libc::ENOENT));
+        assert_eq!(tree.read_file(process(Entry::NetTcp), 0), Err(libc::ENOENT));
     }
 
     #[test]
@@ -1164,7 +1285,7 @@ mod tests {
         assert_eq!(text(&tree, process(Entry::NetRoute)), "Iface\tDestination\n");
         // A process that has gone has no files.
         let gone = Node::process(4400, Entry::NetRoute).unwrap();
-        assert_eq!(tree.open(gone, 0), Err(libc::ENOENT));
+        assert_eq!(tree.read_file(gone, 0), Err(libc::ENOENT));
     }
 
     /// A network space that may be changed, for the process `pid` of the
@@ -1183,7 +1304,7 @@ mod tests {
 
     /// The text of the setting file `fixed` as process `asker` reads it.
     fn setting_of(tree: &Tree<Fake>, fixed: Fixed, asker: u64) -> String {
-        String::from_utf8(tree.open(Node::Fixed(fixed), asker).unwrap()).unwrap()
+        String::from_utf8(tree.read_file(Node::Fixed(fixed), asker).unwrap()).unwrap()
     }
 
     #[test]
@@ -1278,8 +1399,8 @@ mod tests {
     #[test]
     fn files_of_a_process_are_the_kernels_or_fixed() {
         let tree = tree();
-        assert_eq!(tree.open(process(Entry::Cmdline), 0).unwrap(), b"shell\0-l\0");
-        assert_eq!(tree.open(process(Entry::Environ), 0).unwrap(), b"");
+        assert_eq!(tree.read_file(process(Entry::Cmdline), 0).unwrap(), b"shell\0-l\0");
+        assert_eq!(tree.read_file(process(Entry::Environ), 0).unwrap(), b"");
         assert_eq!(text(&tree, process(Entry::Cgroup)), "0::/\n");
         assert_eq!(text(&tree, process(Entry::OomScoreAdj)), "0\n");
         // A container's is the one Hull gives.
@@ -1305,7 +1426,7 @@ mod tests {
             (0, 0),
         );
         let maps = Node::process(4300, Entry::Maps).unwrap();
-        assert_eq!(tree.open(maps, 0), Err(libc::ENOENT));
+        assert_eq!(tree.read_file(maps, 0), Err(libc::ENOENT));
     }
 
     #[test]
@@ -1329,10 +1450,10 @@ mod tests {
     #[test]
     fn the_links_of_a_process_lead_where_it_works() {
         let tree = tree();
-        assert_eq!(tree.readlink(process(Entry::Cwd), 1).unwrap(), b"/home/me");
-        assert_eq!(tree.readlink(process(Entry::Root), 1).unwrap(), b"/");
+        assert_eq!(tree.readlink(process(Entry::Cwd), 1, 1).unwrap(), b"/home/me");
+        assert_eq!(tree.readlink(process(Entry::Root), 1, 1).unwrap(), b"/");
         // Without a program path in its status, a process has no exe.
-        assert_eq!(tree.readlink(process(Entry::Exe), 1), Err(libc::ENOENT));
+        assert_eq!(tree.readlink(process(Entry::Exe), 1, 1), Err(libc::ENOENT));
         assert_eq!(tree.attr(process(Entry::Cwd), 1).unwrap().size, 8);
         let with_program = Tree::new(
             machine().with("/processes/4242/status", &format!("{STATUS}program: /bin/sh\n")),
@@ -1340,7 +1461,7 @@ mod tests {
             None,
             (0, 0),
         );
-        assert_eq!(with_program.readlink(process(Entry::Exe), 1).unwrap(), b"/bin/sh");
+        assert_eq!(with_program.readlink(process(Entry::Exe), 1, 1).unwrap(), b"/bin/sh");
     }
 
     #[test]
@@ -1350,7 +1471,7 @@ mod tests {
         assert_eq!(names(&children), ["0", "3", "4", "7"]);
         let target = |fd: &str| {
             let found = tree.lookup(process(Entry::Fd), fd, 1).unwrap();
-            (found.size, tree.readlink(found.node, 1).unwrap())
+            (found.size, tree.readlink(found.node, 1, 1).unwrap())
         };
         assert_eq!(target("0"), (9, b"/dev/null".to_vec()));
         assert_eq!(target("3"), (8, b"pipe:[9]".to_vec()));
@@ -1427,8 +1548,10 @@ mod tests {
             format!("{}\n", 2_097_152u64 * 1024)
         );
         assert_eq!(text(&tree, Node::Fixed(Fixed::ThpEnabled)), "always [madvise] never\n");
-        assert_eq!(tree.open(Node::Fixed(Fixed::Proc), 0), Err(libc::EISDIR));
-        assert_eq!(tree.open(Node::Fixed(Fixed::ProcSelf), 0), Err(libc::ELOOP));
+        for (fixed, error) in [(Fixed::Proc, libc::EISDIR), (Fixed::ProcSelf, libc::ELOOP)] {
+            assert_eq!(tree.open(Node::Fixed(fixed), 0), Err(error));
+            assert_eq!(tree.read_file(Node::Fixed(fixed), 0), Err(error));
+        }
     }
 
     #[test]
@@ -1509,7 +1632,7 @@ mod tests {
         assert_eq!(files[0].node.parent(), statistics.node);
         assert_eq!(text(&tree, files[0].node), "1000\n");
         assert_eq!(text(&tree, files[7].node), "3\n");
-        assert_eq!(tree.open(statistics.node, 0), Err(libc::EISDIR));
+        assert_eq!(tree.read_file(statistics.node, 0), Err(libc::EISDIR));
     }
 
     /// What the kernel's `net/dev` of a process in the space says of `lo`.
@@ -1587,7 +1710,7 @@ mod tests {
         let statistics = tree.lookup(eth0.node, "statistics", 4242).unwrap();
         let received = tree.lookup(statistics.node, "rx_bytes", 4242).unwrap();
         assert_eq!(space.state.lock().unwrap().places_asked, 0);
-        assert_eq!(tree.open(received.node, 4242), Ok(b"0\n".to_vec()));
+        assert_eq!(tree.read_file(received.node, 4242), Ok(b"0\n".to_vec()));
         assert_eq!(space.state.lock().unwrap().places_asked, 1);
     }
 
@@ -1596,7 +1719,7 @@ mod tests {
         let tree = tree_in_three_places();
         let file = |index, entry| {
             let node = Node::interface(index, entry).unwrap();
-            String::from_utf8(tree.open(node, 4242).unwrap()).unwrap()
+            String::from_utf8(tree.read_file(node, 4242).unwrap()).unwrap()
         };
         assert_eq!(file(5, InterfaceEntry::Address), "02:42:c0:a8:01:32\n");
         assert_eq!(file(5, InterfaceEntry::Ifindex), "5\n");
@@ -1611,7 +1734,7 @@ mod tests {
         // A card on a loopback segment has no MAC address.
         assert_eq!(file(2, InterfaceEntry::Address), "\n");
         let gone = Node::interface(4, InterfaceEntry::Mtu).unwrap();
-        assert_eq!(tree.open(gone, 4242), Err(libc::ENOENT));
+        assert_eq!(tree.read_file(gone, 4242), Err(libc::ENOENT));
     }
 
     #[test]
@@ -1619,7 +1742,7 @@ mod tests {
         let tree = tree_in_three_places();
         let count = |index, entry| {
             let node = Node::interface(index, entry).unwrap();
-            String::from_utf8(tree.open(node, 4242).unwrap()).unwrap()
+            String::from_utf8(tree.read_file(node, 4242).unwrap()).unwrap()
         };
         assert_eq!(count(5, InterfaceEntry::RxBytes), "1048576\n");
         assert_eq!(count(5, InterfaceEntry::RxPackets), "800\n");
@@ -1642,7 +1765,7 @@ mod tests {
         assert_eq!((dir.user, dir.group, dir.mode), (1000, 100, 0o500));
         assert!(tree.children(Node::Fixed(Fixed::Netlink), 0).unwrap().is_empty());
         assert_eq!(tree.attr(Node::Socket(3), 1), Err(libc::ENOENT));
-        assert_eq!(tree.open(Node::Socket(3), 0), Err(libc::EINVAL));
+        assert_eq!(tree.read_file(Node::Socket(3), 0), Err(libc::EINVAL));
     }
 
     #[test]

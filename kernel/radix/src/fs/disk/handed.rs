@@ -23,7 +23,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::SpinLock;
 
 use super::Name;
-use super::queue::{self, Controller, Disk, Op, Outcome, SLOTS, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, SLOTS, Submitted, Volume};
 use crate::sched::{self, ThreadRef};
 
 /// Where a request is.
@@ -74,7 +74,12 @@ impl Controller for Lane {
         job.gone.is_some() || job.stage == Stage::Idle
     }
 
-    fn submit(&mut self, slot: u8, request: &queue::Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(
+        &mut self,
+        slot: u8,
+        request: &queue::Request<'_>,
+        _more: bool,
+    ) -> Result<Submitted, Error> {
         {
             let mut job = self.shared.job.lock_irq();
             if job.gone.is_some() {
@@ -92,7 +97,7 @@ impl Controller for Lane {
             job.stage = Stage::Waiting(slot);
         }
         sched::wake(&self.shared.thread);
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {

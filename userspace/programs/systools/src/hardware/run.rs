@@ -67,12 +67,10 @@ impl Sink {
     /// at, never one past the total.
     fn step_line(&self, ended: usize, check: &Check) -> String {
         let total = self.planned.load(Ordering::Relaxed).max(ended);
-        format!(
-            "step {ended} of {total}: {} {} {}",
-            check.area.name(),
-            check.name,
-            check.outcome.word()
-        )
+        // A check named after its area, as "memory test", says it already.
+        let area = check.area.name();
+        let area = if check.name.starts_with(area) { String::new() } else { format!("{area} ") };
+        format!("step {ended} of {total}: {area}{} {}", check.name, check.outcome.word())
     }
 
     /// Keeps `check` and shows it, with its step if they are asked for. A
@@ -167,7 +165,11 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
         battery.retain(|check| check.outcome != Outcome::Skipped);
     }
     let hardware_errors = if plan.has(Area::Errors) {
-        errors::run(Path::new(ras::DIR), &devices::Sources::system())
+        errors::run(
+            Path::new(ras::DIR),
+            Path::new(crate::metricsd::STATE),
+            &devices::Sources::system(),
+        )
     } else {
         Vec::new()
     };
@@ -261,11 +263,11 @@ mod tests {
         let check = Check::passed(Area::Disks, "sda self-test", String::new());
         assert_eq!(sink.step_line(4, &check), "step 4 of 11: disks sda self-test passed");
         let warned = Check::warning(Area::Cpu, "cpu heat", Problem::CpuHot, String::new());
-        assert_eq!(sink.step_line(11, &warned), "step 11 of 11: cpu cpu heat warning");
+        assert_eq!(sink.step_line(11, &warned), "step 11 of 11: cpu heat warning");
         let failed = Check::failed(Area::Memory, "memory test", Problem::MemoryTest, String::new());
-        assert_eq!(sink.step_line(1, &failed), "step 1 of 11: memory memory test FAILED");
+        assert_eq!(sink.step_line(1, &failed), "step 1 of 11: memory test FAILED");
         let skipped = Check::skipped(Area::Battery, "battery", String::new());
-        assert_eq!(sink.step_line(2, &skipped), "step 2 of 11: battery battery skipped");
+        assert_eq!(sink.step_line(2, &skipped), "step 2 of 11: battery skipped");
         // A run that gives more than it counted on is never past its end,
         // and one that did not count says the number it is at.
         assert_eq!(sink.step_line(12, &check), "step 12 of 12: disks sda self-test passed");

@@ -74,7 +74,13 @@ impl LogFile for FileLog {
 
     fn restart(&mut self, how: Restart) -> io::Result<()> {
         match how {
-            Restart::Truncate => self.replace_with_empty(&self.sibling(".tmp"))?,
+            // Emptying the file in place needs no room on the disk, which
+            // making another beside it does.
+            Restart::Truncate => {
+                if let Err(error) = self.replace_with_empty(&self.sibling(".tmp")) {
+                    return self.file.set_len(0).map_err(|_| error);
+                }
+            }
             Restart::Rotate { max_files } => {
                 let path = self.path.to_string_lossy().into_owned();
                 let plan = rotation_plan(&path, max_files);
@@ -126,6 +132,19 @@ mod tests {
         log.append(b"after\n").expect("the new file is written");
         assert_eq!(fs::read(&path).expect("the log is read"), b"after\n");
         assert!(!dir.join("log.tmp").exists());
+        fs::remove_dir_all(dir).expect("the test folder goes");
+    }
+
+    #[test]
+    fn a_truncation_that_cannot_make_a_new_file_empties_the_old_one() {
+        let dir = folder("in-place");
+        let path = dir.join("log");
+        fs::create_dir(dir.join("log.tmp")).expect("a folder in the new file's way");
+        let (mut log, _) = FileLog::open(&path).expect("the log opens");
+        log.append(b"before\n").expect("the log is written");
+        log.restart(Restart::Truncate).expect("the log restarts");
+        log.append(b"after\n").expect("the log is written");
+        assert_eq!(fs::read(&path).expect("the log is read"), b"after\n");
         fs::remove_dir_all(dir).expect("the test folder goes");
     }
 

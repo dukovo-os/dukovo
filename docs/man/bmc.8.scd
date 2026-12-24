@@ -97,8 +97,9 @@ since it started, shown as _start +00:01:40_. The log is not changed. With
 specification asks for, and waits for the erase to end. With *--keep*
 _file_ as well, bmc first writes the log to _file_ as the one line of JSON
 that *bmc events --json* prints, for its owner alone (mode 0600), and does
-not erase the log when it cannot write it. A file that is there is
-replaced, and a folder that is not is made.
+not erase the log when it cannot write it. When the BMC logs an entry while
+the log is read, bmc reads it again before erasing it. A file that is there
+is replaced, and a folder that is not is made.
 
 *bmc fru* shows the BMC's inventory of the board: the chassis, the board
 with the date it was made, and the product, each with its part number,
@@ -164,12 +165,17 @@ address, the address, netmask, default gateway, MAC address and VLAN. The
 port is the first channel of the BMC whose medium is 802.3 LAN.
 
 *bmc lan set address* gives the port a static address with its prefix
-length, and the default gateway if one is given; *bmc lan set dhcp* has it
-ask a DHCP server. Both change the BMC's own network, so that a BMC
+length, and the default gateway if one is given; without one the BMC is left
+with none (0.0.0.0). *bmc lan set dhcp* has it ask a DHCP server. Both change the BMC's own network, so that a BMC
 reached over it can be lost: run them from the machine itself. The change
 is made between the "set in progress" and "set complete" writes the
 specification asks for, and is refused, in a line, while another change is
-in progress. Afterwards bmc shows the settings as the BMC now has them.
+in progress. An address that answers a ping before the change and is not the
+BMC's own is refused: another machine has it. When the BMC refuses a value
+or does not answer part way, or bmc is stopped by a signal (Ctrl-C) before
+it is done, bmc puts the old settings back and says so; if that fails too, it
+says what the BMC has now. Afterwards bmc shows the settings as the BMC now
+has them.
 
 With *--check*, bmc then pings the new address from this machine for up to
 120 seconds, saying what it does as it goes, and keeps the change when the

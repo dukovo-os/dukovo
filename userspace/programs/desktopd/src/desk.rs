@@ -747,6 +747,12 @@ impl Desk {
             ShellEvent::Windows(list) => {
                 self.history.windows(&list.windows, self.now);
                 self.list = list;
+                // Who has a window open has begun, and it would lie over it.
+                if !self.list.windows.is_empty()
+                    && matches!(self.said, Some(Said::First(Notice::New)))
+                {
+                    self.read();
+                }
                 self.name_desktops(cx);
                 self.view_windows(cx);
                 self.preview_windows(cx);

@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Linux programs: the personality and the Linux table
 
-This note describes how Radix runs x86-64 Linux programs, as of Phase
-18's third step: how `exec` picks the personality, the path of a Linux
+This note describes how Radix runs x86-64 Linux programs: how `exec`
+picks the personality, the path of a Linux
 call, what the kernel keeps for a Linux program, the files of the
 kernel's own and the vDSO, the calls the kernel forwards to linuxd and
 linuxd itself, how a container is
@@ -60,6 +60,13 @@ kernel/radix/src/user/linux the table:
                             call object's methods (ADR 0618)
   magic.rs                  a process's own /proc links, and chains of links to
                             them (ADRs 0620, 0648)
+  credentials.rs            users, groups and capabilities of a process in a
+                            user map (ADR 0632)
+  ipc.rs                    System V shared memory and semaphores (ADR 0634)
+  namespaces.rs             /proc/<n>/ns, unshare, setns and clone's
+                            namespaces (ADRs 0634, 0639)
+  mounts.rs                 mount, umount2, pivot_root and chroot in a view
+                            (ADR 0639)
   seccomp.rs                a thread's seccomp: its mode, its chain of
                             filters and the calls they always allow, the
                             check before each call, seccomp(2) (ADR 0623)
@@ -165,7 +172,7 @@ program for a record of its own.
 eventfd, timerfd, signalfd, pidfd, inotify's watch files and memory files
 are files: each a node of a filesystem of the kernel's (the pipes' one, or
 a memory filesystem no directory holds), made by a method of the process
-in a slot, and recognised by `FileObject::opened_as`, so `read`, `write`,
+in a slot, and recognized by `FileObject::opened_as`, so `read`, `write`,
 `poll`, the event queue and `close` reach them through the paths every
 file takes (`user/files.rs`'s `Target`, `posix::poll::polled_by` and
 `file_events`). Their own methods are radix-file(2)'s `timer_set`,
@@ -224,13 +231,21 @@ every method then fails with `gone`.
 linuxd (`userspace/programs/linuxd`) answers from three worker threads and
 serves its FUSE filesystem from a fourth; `linux run` starts it, holds its
 endpoint and FUSE connection, and starts it again with `--again` if it
-ends. `serve_fuse` (`user/files.rs`) makes linuxd's filesystem a mount in
-no tree, whose root the launcher's view attaches at `/proc` and `/sys`.
+ends. The new one writes `FUSE_NOTIFY_RESEND` first, on which
+`Connection::resend` (`kernel/fs/fuse`) queues again what the one before had
+read and not answered, or fails it where it changes something; one that is
+given up has its connection closed and its endpoint answered by the launcher
+(`systools/src/linux/fallback.rs`). `serve_fuse` (`user/files.rs`) makes
+linuxd's filesystem a mount in no tree, whose root the launcher's view
+attaches at `/proc` and `/sys`; each request names the thread that asks,
+and in a container the owners linuxd gives are ids inside the user map.
 `memory_filesystem` makes a memory filesystem the same way
 (`fs::shm::apart`), which the view attaches at `/dev/shm`: the MAP_FILE
 path shares the pages of a memory filesystem's files alone, so a folder of
 the person's would refuse `shm_open`'s and LTP's shared writable
-mappings with ENODEV. Its pages come from the memory files' room. Of
+mappings with ENODEV. Its pages come from the memory files' room and are
+charged to a resource domain, and its files hold no more than its size if
+it has one: Hull names the container's domain and passes `size=` on. Of
 extended attributes its nodes keep the owner record alone (ADR 0632), so
 what is made in it through a user map shows its maker's owner and mode.
 
@@ -245,7 +260,8 @@ in `kernel/radix/src/user/checkpoint/` and the files of the objects.
 
 **Before a read.** The domain is frozen (ADR 0941) and settled (ADR 0953):
 `set_server` marks linuxd, whose threads a freeze leaves running so that it
-can answer the calls frozen threads wait on, and `settle` sets the thread
+can answer the calls frozen threads wait on (and whose memory may go past
+the domain's limit by `SERVER_RESERVE`, `domains.rs`), and `settle` sets the thread
 flag `SETTLE`, which `Thread::interrupted()` tests with `STOP` and
 `SIGNALLED`. Every interruptible wait then ends as a signal ends it, and a
 new one is refused, so each thread parks on its way back to user mode with

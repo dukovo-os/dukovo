@@ -55,6 +55,8 @@ image-webp = "0.2.5"
 resvg = { version = "0.50.0", default-features = false }
 
 [features]
+# Counts what this crate does, for DukUI's measuring builds.
+measure = []
 # The golden-image harness, for DukUI's tests and apps' own: it draws at
 # the scalar SIMD level, which needs fearless_simd to keep that path.
 testing = ["fearless_simd/force_support_fallback"]

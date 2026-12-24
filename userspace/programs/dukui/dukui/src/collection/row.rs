@@ -11,8 +11,8 @@
 //! its end that says what is being done to one that is busy (`busy.rs`).
 //!
 //! It leaves room at the start of a row for its check box, which the list
-//! draws (`checks.rs`), and draws the arrow of a header whose section a
-//! press on the rest of it selects, with a line to the end of the row.
+//! draws (`checks.rs`), and draws the arrow of a header whose section
+//! folds, with a line to the end of the row.
 
 use std::any::Any;
 
@@ -64,9 +64,9 @@ pub(crate) enum RowKind {
         checks: bool,
         apart: Apart,
     },
-    /// A section's header: how many items the section holds, whether it is
-    /// folded where it folds, and whether a press on it `selects` them.
-    Header { items: usize, folded: Option<bool>, selects: bool },
+    /// A section's header: how many items the section holds, and whether it
+    /// is folded where it folds.
+    Header { items: usize, folded: Option<bool> },
 }
 
 impl RowKind {
@@ -97,7 +97,7 @@ impl RowKind {
     fn lead(self) -> f64 {
         match self {
             RowKind::Item { checks: true, .. } => CHECK_ROOM,
-            RowKind::Header { folded: Some(_), selects: true, .. } => HEADER_ARROW,
+            RowKind::Header { folded: Some(_), .. } => HEADER_ARROW,
             _ => 0.0,
         }
     }
@@ -207,7 +207,7 @@ impl AnyWidget for RowWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        if let RowKind::Header { folded: Some(folded), selects: true, .. } = self.kind {
+        if let RowKind::Header { folded: Some(folded), .. } = self.kind {
             paint_heading(cx, painter, folded);
         }
         let apart = self.kind.apart();

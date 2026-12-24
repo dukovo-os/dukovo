@@ -40,6 +40,8 @@ struct State {
     fail_once_at: Option<usize>,
     /// Goes to the error state at every message's first byte.
     fail_always: bool,
+    /// Leaves no byte after a response, or after an abort.
+    no_dummy: bool,
     /// Answers with a network function two above the request's.
     wrong_netfn: bool,
     waited_us: u64,
@@ -152,7 +154,7 @@ impl State {
                     self.data_out = 0;
                     self.state = KCS_IDLE;
                 }
-                self.obf = true;
+                self.obf = self.state != KCS_IDLE || !self.no_dummy;
             }
             _ => self.state = KCS_ERROR,
         }
@@ -278,6 +280,22 @@ fn a_bmc_whose_ibf_never_clears_times_out() {
     assert_eq!(err, Error::Timeout);
     // The wait is the 5 seconds a message has, and no more.
     assert_eq!(sim.0.borrow().waited_us, 5_000_000);
+}
+
+#[test]
+fn a_bmc_that_leaves_no_byte_after_its_response_is_not_waited_for() {
+    let sim = Simulated::new(SPACING_1);
+    sim.0.borrow_mut().no_dummy = true;
+    let mut bmc = sim.bmc(SPACING_1);
+    // The second message comes after an abort, which has such a byte too.
+    for fail_once_at in [None, Some(1)] {
+        sim.0.borrow_mut().fail_once_at = fail_once_at;
+        assert_eq!(bmc.probe().unwrap().firmware_major, 3);
+    }
+    let s = sim.0.borrow();
+    assert_eq!((s.aborts, s.messages.len()), (1, 2));
+    assert!(s.waited_us < 10_000, "{} us", s.waited_us);
+    assert!(s.violations.is_empty(), "{:?}", s.violations);
 }
 
 #[test]

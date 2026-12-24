@@ -218,6 +218,39 @@ fn a_switch_that_does_not_speak_it_is_reached_by_one_port() {
     assert!(both.bonds[0].partner().is_some());
 }
 
+#[test]
+fn a_port_that_hears_its_own_bond_is_not_one_with_a_partner() {
+    // A cable from one port to another, up before the switch answers.
+    let wires = [[(0, ONE), (0, THREE)], [(0, TWO), (1, 2)]];
+    let mut both = Wires::new(true, 2, &wires);
+    both.lost.insert(1);
+    both.run(10 * SECOND, &mut |_| ());
+    assert_eq!(both.bonds[0].partner(), None);
+    both.lost.clear();
+    both.run(35 * SECOND, &mut |_| ());
+    assert_eq!(both.uses(0, &[ONE, TWO, THREE]), [NONE, BOTH, NONE]);
+    assert_eq!(both.bonds[0].partner().unwrap().system, both.bonds[1].mac());
+}
+
+#[test]
+fn only_what_is_sent_to_a_ports_other_end_is_heard() {
+    let wires = [[(0, ONE), (1, 1)], [(0, TWO), (1, 2)]];
+    let mut both = Wires::new(true, 2, &wires);
+    both.run(5 * SECOND, &mut |_| ());
+    // Another machine's word, and a marker, to a port's own address and to
+    // everyone: what a switch passes on.
+    let mut marker = from_switch(0);
+    marker[14..18].copy_from_slice(&[2, 1, 1, 16]);
+    for to in [mac(ONE), both.bonds[0].mac(), ALL] {
+        for mut frame in [from_switch(0x3f), marker] {
+            frame[..6].copy_from_slice(&to);
+            assert_eq!(verdict(&mut both.bonds[0], ONE, &frame, both.now), Verdict::Drop);
+            assert_eq!(both.uses(0, &[ONE, TWO]), [BOTH; 2]);
+            both.run(SECOND, &mut |bonds| assert!(bonds[0].shown(ONE).unwrap().sends));
+        }
+    }
+}
+
 /// The frame a switch sends whose port 0x17 with key 0x21 is up to `state`,
 /// to this machine's port 5, byte by byte.
 fn from_switch(state: u8) -> [u8; FRAME] {

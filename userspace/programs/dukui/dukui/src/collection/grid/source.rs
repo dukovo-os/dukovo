@@ -352,6 +352,10 @@ impl ListSource for Cells {
         true
     }
 
+    fn drops_in_order(&self) -> bool {
+        self.list.drops_in_order()
+    }
+
     fn drags(&self) -> bool {
         self.list.drags()
     }

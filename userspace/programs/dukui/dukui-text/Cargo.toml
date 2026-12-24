@@ -27,6 +27,8 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["auto", "compiled_data"] }
 
 [features]
+# Counts what this crate does, for DukUI's measuring builds.
+measure = []
 # `Fonts::for_tests`, the fonts of DukUI's tests and apps' own.
 testing = []
 
