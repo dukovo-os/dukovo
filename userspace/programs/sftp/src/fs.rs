@@ -89,6 +89,7 @@ pub struct SftpFs<S: Server> {
     pub(crate) stale_after: Duration,
     /// The folder's path on the server, absolute.
     top: PathBuf,
+    home: PathBuf,
     /// Whom the files are shown as belonging to.
     shown: Who,
     /// The number on the server of the account signed in there, if it could
@@ -193,6 +194,7 @@ impl<S: Server> SftpFs<S> {
         }
         // The protocol does not say who signed in. Their home folder, where
         // relative paths begin, is most likely theirs.
+        let home = PathBuf::from(OsString::from_vec(client.realpath(b".")?));
         let signed_in = client.stat(b".").ok().and_then(|home| home.owner).map(|(uid, _)| uid);
         Ok(SftpFs {
             server,
@@ -202,6 +204,7 @@ impl<S: Server> SftpFs<S> {
             answer_max: ANSWER_MAX,
             stale_after: STALE_AFTER,
             top: PathBuf::from(OsString::from_vec(top)),
+            home,
             shown,
             signed_in,
             keeps,
@@ -211,6 +214,13 @@ impl<S: Server> SftpFs<S> {
             last_handle: 0,
             links: None,
         })
+    }
+
+    /// The home folder there of the account signed in, from the top of that
+    /// computer.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     /// Has links lead to files of this folder alone, which is seen at

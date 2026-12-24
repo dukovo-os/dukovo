@@ -15,5 +15,9 @@ publish.workspace = true
 folder-server = { path = "../folder-server" }
 libc = "0.2.191"
 
+[features]
+# The server of the tests, for the tests of remote-files (src/testing.rs).
+testing = []
+
 [lints]
 workspace = true

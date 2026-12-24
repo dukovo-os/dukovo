@@ -314,6 +314,12 @@ impl Client {
         }
     }
 
+    /// The minor version of NFS 4 that is spoken with the server.
+    #[must_use]
+    pub fn minor(&self) -> u32 {
+        self.minor
+    }
+
     /// Calls go under each caller's Kerberos context from now on.
     pub(crate) fn use_kerberos(&mut self, kerberos: Kerberos) {
         self.kerberos = Some(kerberos);

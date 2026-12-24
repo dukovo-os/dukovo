@@ -23,6 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub use fuser::{FileAttr, FileType, TimeOrNow};
 
 mod ahead;
+mod followers;
 mod kept;
 mod links;
 mod listing;
@@ -32,6 +33,7 @@ mod place;
 mod server;
 mod tree;
 
+pub use followers::Followers;
 pub use kept::Kept;
 pub use links::Links;
 pub use paths::Paths;

@@ -19,3 +19,4 @@ mod tests;
 pub use fs::{Shown, SmbFs};
 pub use options::Target;
 pub use share::{Account, Fault, Share, shares};
+pub use smb2::{ErrorKind, ShareInfo};

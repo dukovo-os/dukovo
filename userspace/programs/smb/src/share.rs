@@ -127,7 +127,9 @@ pub enum Fault {
 }
 
 impl Fault {
-    fn kind(&self) -> Option<ErrorKind> {
+    /// What kind of error it is, if it is the server's or the network's.
+    #[must_use]
+    pub fn kind(&self) -> Option<ErrorKind> {
         match self {
             Fault::SignIn { error, .. }
             | Fault::Connect { error, .. }
@@ -350,6 +352,22 @@ impl Share {
         let answered = Instant::now();
         let stale_after = STALE_AFTER;
         Ok(Share { rt, client, tree, generation, answered, answer_max, stale_after })
+    }
+
+    /// The version spoken with the server: `SMB 3.1.1`.
+    #[must_use]
+    pub fn protocol(&self) -> String {
+        match self.client.params() {
+            Some(params) => params.dialect.to_string(),
+            None => "SMB".into(),
+        }
+    }
+
+    /// Whether all that is sent for this share is encrypted. It is signed in
+    /// any case, but for a guest's.
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.client.connection().should_encrypt() || self.tree.encrypt_data
     }
 
     fn deadline(&self) -> Instant {

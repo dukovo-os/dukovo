@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "remote-files"
+description = "remote-files(8): the folders of other computers, at a person's own /network (ADR 1231)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What a server of a folder, authd(8) and Atlas say to each other.
+file-work = { path = "../file-work" }
+# The serving itself.
+folder-server = { path = "../folder-server" }
+# The libc crate with its Radix module, which ob patches in from the
+# rust-std port (ADR 0070): the numbers of errors.
+libc = "0.2.191"
+# The clients of each kind of computer.
+nfs = { path = "../nfs" }
+sftp = { path = "../sftp" }
+smb = { path = "../smb" }
+# HMAC-SHA1, by which OpenSSH hides the names in known_hosts.
+ring = "0.17.14"
+# SSH itself (Apache-2.0), as sshd(8) has it.
+russh = { version = "0.65.0", default-features = false, features = ["ring"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+# Descriptors handed down and sent, pipes, and who this is.
+sysapi = { path = "../sysapi" }
+# The runtime russh runs on (MIT).
+tokio = { version = "1.54.1", features = ["rt", "net", "time", "io-util", "sync"] }
+
+[dev-dependencies]
+# Servers in the tests' process.
+nfsd = { path = "../nfsd", features = ["testing"] }
+sftp = { path = "../sftp", features = ["testing"] }
+smbd = { path = "../smbd", features = ["testing"] }
+
+[lints]
+workspace = true

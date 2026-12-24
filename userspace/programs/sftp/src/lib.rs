@@ -15,6 +15,8 @@
 
 mod client;
 mod fs;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod wire;
 
 pub use client::{Client, Stream};
