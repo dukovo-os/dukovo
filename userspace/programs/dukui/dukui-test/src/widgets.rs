@@ -206,6 +206,7 @@ mod tests {
         let (mut app, lines) = app();
         app.click(Role::MenuItem, "File");
         app.press("Down");
+        app.press("Down");
         app.press("Enter");
         app.expect(Role::Heading, "Delete the note?");
         app.press("Enter");
@@ -232,6 +233,7 @@ mod tests {
     fn escape_cancels_the_dialog() {
         let (mut app, lines) = app();
         app.click(Role::MenuItem, "File");
+        app.press("Down");
         app.press("Down");
         app.press("Enter");
         app.press("Escape");

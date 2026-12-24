@@ -116,8 +116,8 @@ fn with_bold() -> Fonts {
 #[test]
 fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
     let fonts = with_bold();
-    // The ranges of "Move to Receipts" that have a face each.
-    let faces = |weights: &[(Range<usize>, Weight)]| {
+    // Where each face of "Move to Receipts" ends.
+    let ends = |weights: &[(Range<usize>, Weight)]| {
         let (text, style) = ("Move to Receipts", TextStyle::body());
         let options = Options { weights: weights.to_vec(), ..Options::default() };
         let stack = fonts.prepare(text, &style, &options);
@@ -133,20 +133,20 @@ fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
         let mut layout = build(&mut Context::new(&fonts), shaping);
         break_lines(&mut layout, None, None, false);
         let line = layout.lines().next().expect("a line");
-        let mut faces: Vec<(Range<usize>, u64)> = Vec::new();
+        let mut faces: Vec<(usize, u64)> = Vec::new();
         for run in line.runs() {
             let (range, face) = (run.text_range(), run.font().data.id());
             match faces.last_mut() {
-                Some((last, of)) if *of == face => last.end = range.end,
-                _ => faces.push((range, face)),
+                Some((end, of)) if *of == face => *end = range.end,
+                _ => faces.push((range.end, face)),
             }
         }
-        faces.into_iter().map(|(range, _)| range).collect::<Vec<_>>()
+        faces.into_iter().map(|(end, _)| end).collect::<Vec<_>>()
     };
-    assert_eq!(faces(&[]), [0..16]);
-    assert_eq!(faces(&[(8..16, Weight::Bold)]), [0..8, 8..16]);
-    assert_eq!(faces(&[(0..4, Weight::Bold), (8..11, Weight::Bold)]), [0..4, 4..8, 8..11, 11..16]);
-    assert_eq!(faces(&[(8..99, Weight::Bold)]), [0..16], "a range past the end is none");
+    assert_eq!(ends(&[]), [16]);
+    assert_eq!(ends(&[(8..16, Weight::Bold)]), [8, 16]);
+    assert_eq!(ends(&[(0..4, Weight::Bold), (8..11, Weight::Bold)]), [4, 8, 11, 16]);
+    assert_eq!(ends(&[(8..99, Weight::Bold)]), [16], "a range past the end is none");
 }
 
 #[test]

@@ -13,9 +13,10 @@
 //! - F10 opens File as a popup of the window server's, the keyboard is on
 //!   Stamp, and Enter runs it and closes the menu;
 //! - a click on File opens it again, Escape closes it and runs nothing;
-//! - a second click opens it, Down moves to Delete the Note and Enter runs
-//!   it, which opens the dialog "Delete the note?", attached to the
-//!   window, with the keyboard on its default button, Delete;
+//! - a second click opens it with no item lit, Down twice moves to Delete
+//!   the Note and Enter runs it, which opens the dialog "Delete the
+//!   note?", attached to the window, with the keyboard on its default
+//!   button, Delete;
 //! - while the dialog is open a click on Mark runs nothing, as the window
 //!   server refuses the input of the dimmed window under it;
 //! - Enter presses Delete, the dialog goes, and a click on Mark runs;
@@ -73,7 +74,7 @@ quiet 'ran widgets' 'Escape ran an item'
 echo 'dukui-widgets: item' >$L
 retried click menu-item File
 retried find menu-item Delete the Note
-$D/dukui-driver keys down >$L 2>&1
+$D/dukui-driver keys down down >$L 2>&1
 stopped 'menu-item Delete the Note'
 $D/dukui-driver keys enter >$L 2>&1
 echo 'dukui-widgets: dialog' >$L
@@ -229,7 +230,7 @@ mod tests {
             "echo 'dukui-widgets: pointer'",
             "keys esc",
             "echo 'dukui-widgets: item'",
-            "keys down",
+            "keys down down",
             "echo 'dukui-widgets: dialog'",
             "quiet 'ran widgets mark' 'the window",
             "echo 'dukui-widgets: answer'",
