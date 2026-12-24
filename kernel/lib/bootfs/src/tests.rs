@@ -130,7 +130,7 @@ fn keeps_symbolic_links() {
 /// are no frame: the reader does not look), and the second not.
 fn packer() -> Packer {
     let mut packer = Packer::new();
-    packer.add(&[1; PIECE], b"a frame").unwrap();
+    packer.add(&vec![1; PIECE], b"a frame").unwrap();
     packer.add(&[2; 600], &[0; 89]).unwrap();
     packer
 }
@@ -176,8 +176,8 @@ fn a_file_that_packing_does_not_make_smaller_stays_as_it_is() {
 fn a_packed_files_pieces_are_added_whole_and_in_order() {
     let mut packer = Packer::new();
     assert_eq!(packer.add(b"", b""), Err(Error::BadPacking));
-    assert_eq!(packer.add(&[0; PIECE + 1], b"x"), Err(Error::BadPacking));
-    packer.add(&[0; PIECE], b"x").unwrap();
+    assert_eq!(packer.add(&vec![0; PIECE + 1], b"x"), Err(Error::BadPacking));
+    packer.add(&vec![0; PIECE], b"x").unwrap();
     packer.add(b"the last", b"x").unwrap();
     assert_eq!(packer.add(b"one more", b"x"), Err(Error::BadPacking));
     assert_eq!(packer.size(), PIECE as u64 + 8);
