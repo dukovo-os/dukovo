@@ -18,7 +18,6 @@ use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, sized, steps};
 use crate::menu::context;
 use crate::pane::Pane;
 use crate::window::Atlas;
-use crate::words;
 
 /// How high the field is, in points.
 const HEIGHT: f64 = 24.0;
@@ -29,7 +28,7 @@ const ARROW: f64 = 9.0;
 /// The address of `pane`.
 pub fn address(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     match &pane.field {
-        Some(field) => written(pane, &field.text, field.wrong.as_ref()),
+        Some(field) => written(pane, &field.text, field.wrong.clone()),
         None => as_steps(atlas, pane),
     }
     .width(Length::Fill)
@@ -39,21 +38,19 @@ fn said(pane: &Pane, said: OnAddress) -> AtlasCommand {
     AtlasCommand::Pane(pane.id(), Said::Address(said))
 }
 
-fn written(pane: &Pane, text_now: &str, wrong: Option<&Text>) -> Element<AtlasCommand> {
+fn written(pane: &Pane, text_now: &str, wrong: Option<Text>) -> Element<AtlasCommand> {
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
     text_field(text_now, typed)
         .selected()
         .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
+        .error(wrong)
+        .error_in_list()
         .on_submit(said(pane, OnAddress::Enter))
         .on_cancel(said(pane, OnAddress::Leave))
         .id(FieldId(id))
-        .popover(
-            wrong.is_some(),
-            |_| said(pane, OnAddress::Edit),
-            || text(wrong.cloned().unwrap_or_else(words::none)).max_width(380.0),
-        )
+        .own_focus_ring()
 }
 
 fn found(atlas: &Atlas, id: crate::pane::PaneId) -> Vec<dukui::Suggestion<AtlasCommand>> {

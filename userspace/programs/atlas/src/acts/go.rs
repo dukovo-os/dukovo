@@ -135,10 +135,9 @@ impl Atlas {
                 let coming = there.chosen.map_or_default(Left::on);
                 self.go(id, there.at, coming, cx);
             }
-            OnAddress::Leads(Err(wrong)) => {
+            OnAddress::Leads(Err(astray)) => {
                 if let Some(field) = self.field(id) {
-                    cx.announce(wrong.clone());
-                    field.wrong = Some(wrong);
+                    field.led_astray(astray);
                 }
             }
         }

@@ -68,7 +68,9 @@ fn folders(atlas: &Atlas) -> Element<AtlasCommand> {
     } else {
         col(shown).into_element()
     };
-    let folders = folders.height(Length::Fill);
+    // What was done, with its Undo, is said over their foot, clear of the
+    // details.
+    let folders = folders.height(Length::Fill).holds_notes();
     if atlas.kept.get().details { col![folders, foot::foot(atlas)].spacing(0.0) } else { folders }
 }
 

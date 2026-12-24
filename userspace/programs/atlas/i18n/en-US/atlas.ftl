@@ -31,7 +31,7 @@ atlas-address-nothing = Type where to go, such as ~/documents
 atlas-address-no-folder = Atlas cannot open addresses that begin with “{ $kind }”
 atlas-address-not-connected = The folders of { $computer } are not attached here
 atlas-address-nothing-there = There is nothing at { $name }
-atlas-address-near = There is no “{ $name }” in { $folder }. Did you mean “{ $near }”?
+atlas-address-near = There is no folder “{ $name }” in { $folder }. Did you mean { $near }?
 atlas-address-missing = There is no “{ $name }” in { $folder }
 
 # The line over a folder. Its parts stand beside each other.
@@ -343,8 +343,14 @@ atlas-work-check = Check it after
 atlas-work-speed = Speed now: { $speed }
 atlas-work-a-second = { $size } a second
 atlas-work-now = Now: { $name }
-atlas-work-counts = { $done } of { $of } items
-atlas-work-counts-bytes = { $done } of { $of } items, { $bytes } of { $all }
+atlas-work-counts = { $of ->
+    [one] { $done } of { $of } item
+   *[other] { $done } of { $of } items
+}
+atlas-work-counts-bytes = { $of ->
+    [one] { $bytes } of { $all }
+   *[other] { $done } of { $of } items, { $bytes } of { $all }
+}
 atlas-work-graph = Speed over time
 atlas-work-stop-question = Stop this work?
 atlas-work-stop-question-below = What is whole stays. The file it is at is not kept.

@@ -263,7 +263,22 @@ pub enum OnAddress {
     /// What the folders hold that the typed path is in, for this text.
     Found(String, Vec<String>),
     /// Where the typed path leads, or why nowhere.
-    Leads(Result<Arrived, Text>),
+    Leads(Result<Arrived, Astray>),
+}
+
+/// Why a path that was typed leads nowhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Astray {
+    /// The reason, for under the field.
+    pub why: Text,
+    /// The path that was most likely meant, as it would be typed.
+    pub instead: Option<String>,
+}
+
+impl From<Text> for Astray {
+    fn from(why: Text) -> Astray {
+        Astray { why, instead: None }
+    }
 }
 
 /// Where a path that was typed leads.

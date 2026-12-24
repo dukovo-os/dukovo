@@ -18,7 +18,7 @@ use file_kit::places::{self, Places, Where};
 use file_work::split;
 
 use super::path::{Elsewhere, Here, Reading, read};
-use crate::commands::Arrived;
+use crate::commands::{Arrived, Astray};
 use crate::common::Common;
 
 /// The most folders that are offered.
@@ -51,6 +51,13 @@ impl Field {
         // Those that no longer fit go at once, before the new ones are here.
         let text = &self.text;
         self.found.retain(|found| found.starts_with(text.as_str()));
+    }
+
+    /// The path leads nowhere: the one that was most likely meant is
+    /// offered in its place.
+    pub fn led_astray(&mut self, Astray { why, instead }: Astray) {
+        self.wrong = Some(why);
+        self.found = instead.into_iter().collect();
     }
 }
 
@@ -158,13 +165,13 @@ pub(super) fn folders(folder: &str) -> Vec<String> {
 /// # Errors
 ///
 /// Why it leads nowhere, in words for under the field.
-pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Text> {
+pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Astray> {
     let path = match ground.read(typed) {
-        Reading::Nothing => return Err(t!("atlas-address-nothing")),
+        Reading::Nothing => return Err(t!("atlas-address-nothing").into()),
         Reading::Place(at) => return Ok(Arrived { at, chosen: None }),
         Reading::Path(path) => path,
         Reading::Elsewhere(elsewhere) => attached(&elsewhere)?,
-        Reading::NoFolder(kind) => return Err(t!("atlas-address-no-folder", kind = kind)),
+        Reading::NoFolder(kind) => return Err(t!("atlas-address-no-folder", kind = kind).into()),
     };
     match fs::metadata(&path) {
         Ok(status) if status.is_dir() => Ok(Arrived { at: Where::Folder(path), chosen: None }),
@@ -174,7 +181,7 @@ pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Text> {
             // The folder says it, with what can be done about it.
             Ok(Arrived { at: Where::Folder(path), chosen: None })
         }
-        Err(_) => Err(missing(&path, ground)),
+        Err(_) => Err(missing(typed, &path, ground)),
     }
 }
 
@@ -190,13 +197,14 @@ fn attached(elsewhere: &Elsewhere) -> Result<String, Text> {
         .ok_or_else(|| t!("atlas-address-not-connected", computer = elsewhere.computer.clone()))
 }
 
-/// What to say of a path that is not there: the first folder on the way that
-/// is missing, where it is missing, and a name that is near.
-fn missing(path: &str, ground: &Ground) -> Text {
+/// What to say of the `path` that `typed` means and that is not there: the
+/// first folder on the way that is missing, where it is missing, and one
+/// whose name is near.
+fn missing(typed: &str, path: &str, ground: &Ground) -> Astray {
     let mut path = path;
     let (above, name) = loop {
         let Some((above, name)) = split(path) else {
-            return t!("atlas-address-nothing-there", name = path);
+            return t!("atlas-address-nothing-there", name = path).into();
         };
         if Path::new(above).is_dir() {
             break (above, name);
@@ -206,15 +214,32 @@ fn missing(path: &str, ground: &Ground) -> Text {
     let folder = ground.places.words(above);
     match near(name, folders(above), ground) {
         Some(near) => {
-            t!("atlas-address-near", name = name, folder = folder, near = near)
+            let words = Text::data(&file_kit::names::shown(&near));
+            Astray {
+                why: t!("atlas-address-near", name = name, folder = folder, near = words),
+                instead: Some(instead(typed, (above, name), &near, ground)),
+            }
         }
-        None => t!("atlas-address-missing", name = name, folder = folder),
+        None => t!("atlas-address-missing", name = name, folder = folder).into(),
+    }
+}
+
+/// `typed` up to the `name` that is not in the folder `above`, with `near` in
+/// its place; the whole path where it was typed another way.
+fn instead(typed: &str, (above, name): (&str, &str), near: &str, ground: &Ground) -> String {
+    let before = typed
+        .match_indices(name)
+        .map(|(at, _)| &typed[..at])
+        .find(|before| matches!(ground.read(before), Reading::Path(folder) if folder == above));
+    match before {
+        Some(before) => format!("{before}{near}/"),
+        None => format!("{}/{near}/", above.trim_end_matches('/')),
     }
 }
 
 /// The one of `names` that `typed` was most likely meant to be: one it is a
 /// part of, or one with a letter or two changed.
-fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
+fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<String> {
     let fold = |name: &str| ground.language.fold(name);
     let typed = fold(typed);
     let most = match typed.chars().count() {
@@ -230,7 +255,7 @@ fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
         if begins { 0 } else { changes(&typed, &name).min(changes(&typed, first)) }
     };
     let best = names.into_iter().map(|name| (far(&name), name)).min()?;
-    (best.0 <= most).then(|| Text::data(&file_kit::names::shown(&best.1)))
+    (best.0 <= most).then_some(best.1)
 }
 
 /// How many letters are to be added, taken away or changed to make `a` of
@@ -311,11 +336,16 @@ mod tests {
     fn a_path_that_leads_nowhere_says_where_it_breaks_off_and_what_is_near() {
         let scratch = some();
         let ground = ground(&scratch);
-        let wrong = |typed: &str| said(&look(typed, &ground).unwrap_err());
+        let wrong = |typed: &str| said(&look(typed, &ground).unwrap_err().why);
         assert_eq!(
             wrong("~/documents/taxs/2026"),
-            "There is no “taxs” in Documents. Did you mean “Taxes 2025”?"
+            "There is no folder “taxs” in Documents. Did you mean Taxes 2025?"
         );
+        let instead = |typed: &str| look(typed, &ground).unwrap_err().instead;
+        assert_eq!(instead("~/documents/taxs/2026").as_deref(), Some("~/documents/Taxes 2025/"));
+        let whole = scratch.path("documents/Taxes 2025/");
+        assert_eq!(instead("taxs"), Some(whole), "typed as a name in the folder shown");
+        assert_eq!(instead("~/documents/zzz"), None);
         assert_eq!(wrong("~/documents/zzz"), "There is no “zzz” in Documents");
         assert_eq!(wrong("smb://nas/media"), "The folders of nas are not attached here");
         assert_eq!(
