@@ -36,9 +36,10 @@ restart = "always"
 memory = "256M"
 
 # What it holds beyond what every service reads (service.toml(5)): port
-# 22, authd's socket, through which it signs people in, the folder that
+# 22, authd's socket, through which it signs people in, discoverd's
+# folder, whose socket offers SFTP on the local networks, the folder that
 # keeps the computer's key, and the terminals it makes for sessions.
 [permissions]
 network.listen = [22]
-files.read = ["/system/live/authd"]
+files.read = ["/system/live/authd", "/system/live/discoverd"]
 files.read-write = ["/system/state/sshd", "/devices/ptmx", "/devices/pts"]

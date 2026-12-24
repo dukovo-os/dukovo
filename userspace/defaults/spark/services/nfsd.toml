@@ -33,7 +33,8 @@ restart = "always"
 memory = "256M"
 
 # What it holds beyond what every service reads (service.toml(5)): port
-# 2049, and authd's socket, through which it has workers started.
+# 2049, authd's socket, through which it has workers started, and
+# discoverd's folder, whose socket offers it on the local networks.
 [permissions]
 network.listen = [2049]
-files.read = ["/system/live/authd"]
+files.read = ["/system/live/authd", "/system/live/discoverd"]
