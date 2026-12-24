@@ -46,6 +46,8 @@ use accounts::request::{Launched, Opens};
 use crate::proc;
 use crate::sys::{self, SYS};
 
+pub mod served;
+
 /// What a session runs first: login(1), which makes the terminal the
 /// session's and runs the user's shell.
 pub const FIRST_PROGRAM: &str = "/system/commands/login";
@@ -239,8 +241,9 @@ pub fn open_tree(names: u32, user: &User, groups: &[u32]) -> Result<OwnedFd, Str
 
 /// Builds in `given` the tree for a program that works as root on `user`'s
 /// files: each name of the root at its place, held with the bypass right,
-/// but `tmp`, which is the person's own. So a path means to root what it
-/// means to them, and what root does in `/tmp` stays theirs (ADR 1222).
+/// but `tmp`, which is the person's own, and their served folders. So a path
+/// means to root what it means to them, and what root does in `/tmp` stays
+/// theirs (ADR 1222).
 /// `given`, `view` and `scratch` are empty slots.
 ///
 /// # Errors
@@ -249,6 +252,7 @@ pub fn open_tree(names: u32, user: &User, groups: &[u32]) -> Result<OwnedFd, Str
 pub fn root_for(user: &User, given: u32, view: u32, scratch: u32) -> Result<(), String> {
     let tmp = own_tmp(user).map_err(|err| format!("{}'s /tmp: {err}", user.name))?;
     build_view(startup::SLOT_ROOT, startup::SLOT_ROOT, view, scratch, &tmp, &[])?;
+    served::attach(user, view, served::Acts::AsRoot, [scratch, given]);
     capability::derive(&SYS, view, given, ROOTS, 0)
         .map_err(|status| format!("the tree: {}", sys::status_name(status.0)))
 }
@@ -1420,7 +1424,9 @@ pub fn signal_login(number: u64, signal: u32) -> Result<u32, Status> {
 /// descriptors, each with the number it has in the program, more of its
 /// environment, more folders of the root for its view, each with its name
 /// there, the process it starts beside, and the folder it starts in rather
-/// than its program's, if its person may enter that.
+/// than its program's, if its person may enter that. A program with `narrow`
+/// has the view of a server ([`served::build_view`]), with the folder of its
+/// own that `narrow` names in the person's home, a part after the other.
 #[derive(Default)]
 struct Late {
     descriptors: Vec<(OwnedFd, u32)>,
@@ -1428,6 +1434,7 @@ struct Late {
     places: Vec<(String, &'static str)>,
     beside: Option<u64>,
     folder: Option<String>,
+    narrow: Option<[String; 3]>,
 }
 
 /// A program to start as a person.
@@ -1475,7 +1482,9 @@ fn launch(names: u32, user: &User, groups: &[u32], program: &Program) -> Result<
 /// Starts `program` as [`launch`] does, with what `late` adds once its
 /// process is made and numbered, before its program runs: a screen
 /// session's sockets are in a folder named by its keeper's number. Every
-/// program but an NFS worker gets its person's runtime folder.
+/// program but an NFS worker and a server of a folder gets its person's
+/// runtime folder, and every one but these and an SMB worker their served
+/// folders.
 fn launch_then(
     names: u32,
     user: &User,
@@ -1487,9 +1496,9 @@ fn launch_then(
     let failed = |step: &'static str| {
         move |status: Status| format!("cannot start {what}: {step}: {}", sys::status_name(status.0))
     };
-    let spares = Spares::new(8).map_err(|err| format!("cannot start {what}: no slots: {err}"))?;
-    let [stamped, root, opened, child, view, given, scratch, network] =
-        [0, 1, 2, 3, 4, 5, 6, 7].map(|i| spares.slot(i));
+    let spares = Spares::new(9).map_err(|err| format!("cannot start {what}: no slots: {err}"))?;
+    let [stamped, root, opened, child, view, given, scratch, network, second] =
+        [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| spares.slot(i));
     let others: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
     names::stamp(&SYS, names, startup::SLOT_ROOT, stamped, user.uid, user.gid, &others)
         .map_err(failed("stamping its root"))?;
@@ -1520,15 +1529,20 @@ fn launch_then(
     }
     let mut env = program.env.clone();
     env.extend(late.env);
-    if program.shares.is_none() {
+    if program.shares.is_none() && late.narrow.is_none() {
         let run = runtime_folder(user)
             .map_err(|err| format!("cannot start {what}: its runtime folder: {err}"))?;
         env.push(format!("XDG_RUNTIME_DIR={run}"));
     }
     // A person's root is a view with their own /tmp; root's, the tree;
-    // an NFS worker's, the shares.
+    // an NFS worker's, the shares; a server's, the few places it needs.
     let own_root = if let Some(folders) = program.shares {
         build_share_view(root, stamped, view, scratch, folders)
+            .map_err(|why| format!("cannot start {what}: {why}"))?;
+        capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
+        given
+    } else if let Some(own) = &late.narrow {
+        served::build_view([root, stamped, view, scratch], program.path, &user.home, own)
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given
@@ -1538,6 +1552,11 @@ fn launch_then(
         let tmp = own_tmp(user).map_err(|err| format!("cannot start {what}: its /tmp: {err}"))?;
         build_view(root, stamped, view, scratch, &tmp, &late.places)
             .map_err(|why| format!("cannot start {what}: {why}"))?;
+        // What other computers share is not this one's to share on.
+        if program.login != Login::New(LoginKind::Share) {
+            let acts = served::Acts::AsPerson { names, groups: &others };
+            served::attach(user, view, acts, [scratch, second]);
+        }
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given
     };

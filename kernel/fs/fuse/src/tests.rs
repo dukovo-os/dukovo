@@ -711,3 +711,91 @@ fn a_stopped_call_forgets_the_node_it_was_given() {
     drop(fs);
     server.join().unwrap();
 }
+
+/// Asks for the requests that were read and not answered.
+fn resend(conn: &Connection) {
+    let mut w = Writer::with_capacity(abi::OUT_HEADER).unwrap();
+    OutHeader { len: abi::OUT_HEADER as u32, error: abi::NOTIFY_RESEND, unique: 0 }
+        .write(&mut w)
+        .unwrap();
+    assert_eq!(conn.write(&Slice(&w.0)), Ok(abi::OUT_HEADER));
+}
+
+#[test]
+fn what_a_program_left_unanswered_is_read_again_before_the_rest() {
+    let (conn, fs, mut buf) = initialized();
+    let look = |name: &'static str| {
+        let root = fs.root();
+        thread::spawn(move || root.lookup(name).err())
+    };
+    let first = look("a");
+    let (a, n) = next(&conn, &mut buf);
+    let asked = buf[abi::IN_HEADER..n].to_vec();
+    let second = look("b");
+    let (b, _) = next(&conn, &mut buf);
+    let third = look("c");
+    while !conn.readable() {
+        thread::yield_now();
+    }
+    resend(&conn);
+    let (again, n) = next(&conn, &mut buf);
+    assert_eq!((again.opcode, again.unique), (op::LOOKUP, a.unique | abi::RESENT));
+    assert_eq!((&buf[abi::IN_HEADER..n], again.len as usize), (&asked[..], n));
+    let (again_b, _) = next(&conn, &mut buf);
+    assert_eq!(again_b.unique, b.unique | abi::RESENT);
+    let (c, _) = next(&conn, &mut buf);
+    assert_eq!(c.unique & abi::RESENT, 0);
+    // The old number names nothing any more.
+    let mut w = Writer::with_capacity(abi::OUT_HEADER).unwrap();
+    OutHeader { len: abi::OUT_HEADER as u32, error: -errno::EIO, unique: a.unique }
+        .write(&mut w)
+        .unwrap();
+    assert_eq!(conn.write(&Slice(&w.0)), Err(DeviceError::NotFound));
+    reply(&conn, again.unique, Err(errno::EIO));
+    reply(&conn, again_b.unique, Err(errno::ENOENT));
+    reply(&conn, c.unique, Err(errno::EACCES));
+    assert_eq!(first.join().unwrap(), Some(Error::Io));
+    assert_eq!(second.join().unwrap(), Some(Error::NotFound));
+    assert_eq!(third.join().unwrap(), Some(Error::Denied));
+    // With nothing left there is nothing to send.
+    resend(&conn);
+    assert_eq!(conn.read(&mut SliceMut(&mut buf), true), Err(DeviceError::WouldBlock));
+}
+
+#[test]
+fn a_signal_follows_a_request_to_the_next_program() {
+    static GATE: AtomicBool = AtomicBool::new(true);
+    let (conn, fs, mut buf) = initialized();
+    let asker = signalled_lookup(&fs, "x", &GATE, None);
+    let (call, _) = next(&conn, &mut buf);
+    while !conn.readable() {
+        thread::yield_now();
+    }
+    // The first program has not read the INTERRUPT: the next one gets one
+    // with the number that it knows the request by, and no other.
+    resend(&conn);
+    let (again, _) = next(&conn, &mut buf);
+    assert_eq!(again.unique, call.unique | abi::RESENT);
+    let (interrupt, n) = next(&conn, &mut buf);
+    assert_eq!((interrupt.opcode, interrupt.unique), (op::INTERRUPT, again.unique | 1));
+    assert_eq!(Reader::new(&buf[abi::IN_HEADER..n]).u64().unwrap(), again.unique);
+    assert_eq!(conn.read(&mut SliceMut(&mut buf), true), Err(DeviceError::WouldBlock));
+    reply(&conn, again.unique, Err(errno::EINTR));
+    assert_eq!(asker.join().unwrap(), Some(Error::Interrupted));
+}
+
+#[test]
+fn a_call_that_waits_no_longer_is_not_sent_again() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let (conn, fs, mut buf) = initialized();
+    let root = fs.root();
+    let asker = thread::spawn(move || {
+        CUT.with(|c| c.set(Some((Wake::Stop, &STOP))));
+        root.lookup("x").err()
+    });
+    next(&conn, &mut buf);
+    STOP.store(true, Ordering::Release);
+    assert_eq!(asker.join().unwrap(), Some(Error::Interrupted));
+    resend(&conn);
+    assert_eq!(conn.read(&mut SliceMut(&mut buf), true), Err(DeviceError::WouldBlock));
+}

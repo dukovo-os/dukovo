@@ -32,6 +32,13 @@
 //! forgotten at once, so that the program's count of the node's names
 //! stays right.
 //!
+//! A program that ends with requests it has read and not answered would
+//! leave their calls waiting for good while another process holds the
+//! connection to start it again. That process writes Linux's
+//! `FUSE_NOTIFY_RESEND`: those requests are read once more, before all
+//! others, each with [`abi::RESENT`] set in its number, so that whoever
+//! reads them knows that they may have been carried out already.
+//!
 //! When the program's last description goes, the connection is lost:
 //! every waiting call fails as not connected (ENOTCONN), and so does each
 //! later one. When the mount goes, the program's reads fail with no
@@ -127,6 +134,9 @@ struct Queued {
 /// A request the program has read, waiting for its answer.
 struct Sent {
     unique: u64,
+    /// The request itself, for a program that is started in the place of
+    /// this one ([`Connection::resend`]).
+    bytes: KVec<u8>,
     answer: Answer,
 }
 
@@ -407,7 +417,7 @@ impl Connection {
             abandoned: AtomicBool::new(false),
             answer: Mutex::new(None),
         })?;
-        let unique = self.queue(bytes, Answer::To(slot.clone()), None)?;
+        self.queue(bytes, Answer::To(slot.clone()), None)?;
         let done = &slot.done;
         let ready = || done.load(Ordering::Acquire);
         let mut signals = true;
@@ -419,7 +429,9 @@ impl Connection {
                     // or once it reads it, unless it said it cannot, and
                     // wait on for its answer, unless the thread is
                     // stopped.
-                    if !self.no_interrupt.load(Ordering::Acquire) && self.interrupt_wanted(&slot) {
+                    if !self.no_interrupt.load(Ordering::Acquire)
+                        && let Some(unique) = self.interrupt_wanted(&slot)
+                    {
                         self.interrupt(unique);
                     }
                     signals = false;
@@ -457,16 +469,19 @@ impl Connection {
         true
     }
 
-    /// A signal came for the call of `slot`: whether the program has read
-    /// its request, and `INTERRUPT` is to be sent now; if not, the read
-    /// that takes it sends it.
-    fn interrupt_wanted(&self, slot: &KArc<Slot>) -> bool {
+    /// A signal came for the call of `slot`: the number of its request, if
+    /// the program has read it and `INTERRUPT` is to be sent now; if not,
+    /// the read that takes it sends it.
+    fn interrupt_wanted(&self, slot: &KArc<Slot>) -> Option<u64> {
         let state = self.state.lock();
-        let queued =
-            state.queue.iter().any(|q| matches!(&q.answer, Answer::To(s) if KArc::ptr_eq(s, slot)));
-        let now = if queued { Interrupt::Wanted } else { Interrupt::Sent };
+        let sent = state
+            .sent
+            .iter()
+            .find(|s| matches!(&s.answer, Answer::To(s) if KArc::ptr_eq(s, slot)))
+            .map(|s| s.unique);
+        let now = if sent.is_some() { Interrupt::Sent } else { Interrupt::Wanted };
         slot.interrupt.store(now as u8, Ordering::Release);
-        !queued
+        sent
     }
 
     /// Asks the program to stop working on request `unique`.
@@ -563,13 +578,6 @@ impl Connection {
                 } else {
                     let queued = state.queue.remove(0);
                     self.queued.store(state.queue.len(), Ordering::Release);
-                    // A signal came for it while it waited to be read.
-                    if let Answer::To(slot) = &queued.answer
-                        && slot.interrupt.load(Ordering::Acquire) == Interrupt::Wanted as u8
-                    {
-                        slot.interrupt.store(Interrupt::Sent as u8, Ordering::Release);
-                        interrupt = true;
-                    }
                     Some(queued)
                 }
             };
@@ -604,6 +612,7 @@ impl Connection {
                     _ => DeviceError::BadAddress,
                 });
             }
+            let len = bytes.len();
             if !matches!(answer, Answer::None) {
                 let mut state = self.state.lock();
                 if self.gone() && matches!(answer, Answer::To(_)) {
@@ -612,7 +621,14 @@ impl Connection {
                         slot.answer(Err(Error::NotConnected));
                     }
                 } else if state.sent.try_reserve(1).is_ok() {
-                    let _ = state.sent.push_within_capacity(Sent { unique, answer });
+                    // A signal came for it before the program had it.
+                    if let Answer::To(slot) = &answer
+                        && slot.interrupt.load(Ordering::Acquire) == Interrupt::Wanted as u8
+                    {
+                        slot.interrupt.store(Interrupt::Sent as u8, Ordering::Release);
+                        interrupt = true;
+                    }
+                    let _ = state.sent.push_within_capacity(Sent { unique, bytes, answer });
                 } else if let Answer::To(slot) = answer {
                     drop(state);
                     slot.answer(Err(Error::NoMemory));
@@ -621,8 +637,46 @@ impl Connection {
             if interrupt {
                 self.interrupt(unique);
             }
-            return Ok(bytes.len());
+            return Ok(len);
         }
+    }
+
+    /// Queues the requests that were read and not answered once more, before
+    /// the others and in their order, for the program that takes the place
+    /// of the one that read them. Those of calls that wait no longer are
+    /// dropped. Fails, with all as it was, when there is no memory.
+    fn resend(&self) -> core::result::Result<(), DeviceError> {
+        {
+            let mut state = self.state.lock();
+            let State { queue, sent, .. } = &mut *state;
+            sent.retain(|s| {
+                !matches!(&s.answer, Answer::To(slot) if slot.abandoned.load(Ordering::Acquire))
+            });
+            // The program that knows a request's number has gone: whoever
+            // reads the request again is sent its `INTERRUPT` after it.
+            queue.retain(|q| {
+                q.unique & INTERRUPT_BIT == 0
+                    || !sent.iter().any(|s| s.unique == q.unique & !INTERRUPT_BIT)
+            });
+            queue.try_reserve(sent.len()).map_err(|_| DeviceError::NoMemory)?;
+            let count = sent.len();
+            // Taken from the end one by one, the first of them first.
+            sent.reverse();
+            while let Some(Sent { unique, mut bytes, answer }) = sent.pop() {
+                let unique = unique | abi::RESENT;
+                bytes[8..16].copy_from_slice(&unique.to_le_bytes());
+                if let Answer::To(slot) = &answer
+                    && slot.interrupt.load(Ordering::Acquire) == Interrupt::Sent as u8
+                {
+                    slot.interrupt.store(Interrupt::Wanted as u8, Ordering::Release);
+                }
+                let _ = queue.push_within_capacity(Queued { unique, bytes, answer });
+            }
+            queue.rotate_right(count);
+            self.queued.store(queue.len(), Ordering::Release);
+        }
+        (hooks().wake)(self.key());
+        Ok(())
     }
 
     /// The program writes an answer: returns its length.
@@ -638,7 +692,11 @@ impl Connection {
             return Err(DeviceError::Invalid);
         }
         if header.unique == 0 {
-            // A notification: none is taken yet, and none needs to be.
+            // A notification. The others tell of what a program changed on
+            // its own, and none of them needs to be taken.
+            if header.error == abi::NOTIFY_RESEND {
+                self.resend()?;
+            }
             return Ok(len);
         }
         if header.error > 0 || header.error < -4095 || header.error != 0 && len != abi::OUT_HEADER {

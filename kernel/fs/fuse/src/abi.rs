@@ -72,6 +72,14 @@ pub mod op {
     pub const RENAME2: u32 = 45;
 }
 
+/// The bit set in the number of a request that an earlier program read and
+/// did not answer, Linux's `FUSE_UNIQUE_RESEND`.
+pub const RESENT: u64 = 1 << 63;
+
+/// The notification that asks for those requests once more, Linux's
+/// `FUSE_NOTIFY_RESEND`: it stands where an answer has its error.
+pub const NOTIFY_RESEND: i32 = 7;
+
 /// `RENAME2`'s flag that a name that is there is not replaced, Linux's
 /// `RENAME_NOREPLACE`.
 pub const RENAME_NOREPLACE: u32 = 1 << 0;
