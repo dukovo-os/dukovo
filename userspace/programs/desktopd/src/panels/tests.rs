@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use dukui::access::Role;
 use dukui::shell::{
-    How, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellList, ShellLook, ShellRequest,
-    ShellSession, ShellWindow, state,
+    How, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook,
+    ShellRequest, ShellSession, ShellWindow, state,
 };
 use dukui::testing::{Direction, Modifiers, TestApp, Variants, screen};
 use launchers::Launcher;
@@ -23,12 +23,19 @@ use crate::desk::{DeskCommand, Follows};
 use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
 
+mod desktop;
 mod dialogs;
 mod keys;
+mod lists;
+mod notes;
 mod notice;
+mod overview;
+mod previews;
+mod quick;
 mod states;
 mod super_menu;
 mod taskbar;
+mod views;
 
 /// The looks of the pictures that are taken in more than one.
 const LOOKS: [(Scheme, u32, Direction); 5] = [
@@ -117,12 +124,12 @@ impl Stage {
     /// Opens the Super menu with its key, for the test to go on with it.
     fn menu(&mut self) {
         self.key(ShellKeyKind::Menu, 0);
-        self.app.window(1);
+        self.app.window(2);
     }
 
-    fn key(&mut self, kind: ShellKeyKind, number: u32) {
-        let screen = ScreenId(1);
-        self.app.tell_shell(ShellEvent::Key(ShellKey { kind, number, screen }));
+    fn key(&mut self, kind: ShellKeyKind, number: i32) {
+        let (phase, screen) = (ShellKeyPhase::Pressed, ScreenId(1));
+        self.app.tell_shell(ShellEvent::Key(ShellKey { kind, phase, number, screen }));
     }
 
     /// Has the person use `scheme`, `text_size` percent text and

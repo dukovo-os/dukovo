@@ -3,7 +3,8 @@
 
 //! The widgets of an open menu: the menu, a column of items that is one
 //! stop of the keyboard whose arrows move among the items, and the item,
-//! which runs its command, opens its submenu, or draws a line.
+//! which runs its command, opens its submenu, or draws a line or a
+//! heading.
 //!
 //! The menu takes what no item does: Left and Right between the menus of
 //! a bar or back out of a submenu, Home and End, the letter of an access
@@ -25,17 +26,17 @@ use dukui_platform::{Key, Named};
 use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
-use super::spec::{Ask, Check, Link, Spec};
+use super::spec::{Ask, Check, Link, Mark, Spec};
 use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut, underline,
+    Shown, Touch, from_start, in_the_middle, paint_icon, spoken, spoken_shortcut, underline,
 };
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
@@ -100,7 +101,7 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             label: label.clone(),
             key: key.as_ref().map(|key| key.key),
             selectable: match spec {
-                Spec::Separator | Spec::Group { .. } => false,
+                Spec::Separator | Spec::Heading(_) | Spec::Group { .. } => false,
                 Spec::Command { state: Some(state), .. }
                 | Spec::Standard { state: Some(state), .. } => state.is_available(),
                 _ => true,
@@ -116,7 +117,9 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
             let shortcut = match spec {
-                Spec::Command { act, .. } => spoken_shortcut(&*act.command),
+                Spec::Command { act, keys, .. } => {
+                    keys.and_then(spoken).or_else(|| spoken_shortcut(&*act.command))
+                }
                 Spec::Standard { standard, .. } => spoken_shortcut(standard),
                 _ => None,
             };
@@ -153,6 +156,7 @@ fn identity(spec: &Spec, label: &str) -> (&'static str, String) {
         Spec::Standard { standard, .. } => (standard.id(), String::new()),
         Spec::Submenu { .. } | Spec::Lazy { .. } => ("submenu", label.to_owned()),
         Spec::Separator => ("separator", String::new()),
+        Spec::Heading(_) => ("heading", label.to_owned()),
         Spec::Group { .. } => ("group", String::new()),
         Spec::Details { .. } => ("details", String::new()),
     }
@@ -472,6 +476,11 @@ impl ItemWidget {
         matches!(self.kind.spec, Spec::Separator)
     }
 
+    /// Whether it is only looked at: a line, or a heading.
+    fn inert(&self) -> bool {
+        matches!(self.kind.spec, Spec::Separator | Spec::Heading(_))
+    }
+
     fn submenu(&self) -> bool {
         matches!(self.kind.spec, Spec::Submenu { .. } | Spec::Lazy { .. })
     }
@@ -520,7 +529,7 @@ impl ItemWidget {
                 }
                 self.kind.link.close_all();
             }
-            Spec::Group { .. } | Spec::Separator => return,
+            Spec::Group { .. } | Spec::Separator | Spec::Heading(_) => return,
         }
         cx.relayout();
     }
@@ -547,7 +556,9 @@ impl AnyWidget for ItemWidget {
         if self.kind.spec.is_tile() {
             return room.fit(Size::new(TILE, TILE_ROW));
         }
-        let label = cx.line(&self.kind.label, &TextStyle::body(), Some(MOST));
+        let heading = matches!(self.kind.spec, Spec::Heading(_));
+        let weight = if heading { Weight::Semibold } else { Weight::Regular };
+        let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
         self.hint = self.kind.shortcut.as_deref().map(|keys| {
             let hint = cx.line(keys, &TextStyle::body(), Some(MOST));
@@ -600,8 +611,11 @@ impl AnyWidget for ItemWidget {
             return;
         }
         paint_rule(painter);
-        let ink = if self.shown.available { Token::Text } else { Token::Muted };
-        let ink = cx.color(ink);
+        let ink = cx.color(match &self.kind.spec {
+            Spec::Heading(_) => Token::Instruction,
+            _ if self.shown.available => Token::Text,
+            _ => Token::Muted,
+        });
         // The mark before the label.
         let mark = Rect::new(
             Point::new(
@@ -635,16 +649,19 @@ impl AnyWidget for ItemWidget {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
             }
-            Spec::Command { check: Check::Picture(image), .. } => {
+            Spec::Command { check: Check::Picture(image), .. }
+            | Spec::Submenu { mark: Some(Mark::Picture(image)), .. }
+            | Spec::Lazy { mark: Some(Mark::Picture(image)), .. } => {
                 painter.image(image, in_the_middle(slot, ICON));
+            }
+            Spec::Submenu { mark: Some(Mark::Icon(icon)), .. }
+            | Spec::Lazy { mark: Some(Mark::Icon(icon)), .. } => {
+                paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
             }
             Spec::Standard { standard, .. } => {
                 if let Some(icon) = standard.attributes().icon {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
-            }
-            Spec::Submenu { icon: Some(icon), .. } | Spec::Lazy { icon: Some(icon), .. } => {
-                paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
             }
             _ => {}
         }
@@ -689,7 +706,7 @@ impl AnyWidget for ItemWidget {
     }
 
     fn focus(&self) -> Focus {
-        if self.separator() || !self.shown.available { Focus::None } else { Focus::Stop }
+        if self.inert() || !self.shown.available { Focus::None } else { Focus::Stop }
     }
 
     fn surface(&self) -> Option<Surface> {
@@ -725,7 +742,7 @@ impl AnyWidget for ItemWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
-        if self.separator() {
+        if self.inert() {
             return Handled::No;
         }
         if let Event::Popup(PopupEvent::Dismiss) = event {
@@ -770,6 +787,11 @@ impl AnyWidget for ItemWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         if self.separator() {
             node.set_role(Role::Separator);
+            return;
+        }
+        if let Spec::Heading(_) = self.kind.spec {
+            node.set_role(Role::Label);
+            node.set_name(crate::Text::from(self.kind.label.clone()));
             return;
         }
         node.set_role(match &self.kind.spec {

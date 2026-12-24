@@ -314,9 +314,10 @@ impl Bundled {
     }
 }
 
-/// `run ID KEY HOW VERSION`, tab-separated.
+/// `run ID KEY HOW VERSION`, tab-separated, with a word for notifyd(8) after
+/// it for some apps.
 fn run(line: &str) -> Option<Run> {
-    let ["run", id, key, how, version] = line.split('\t').collect::<Vec<_>>()[..] else {
+    let ["run", id, key, how, version, ..] = line.split('\t').collect::<Vec<_>>()[..] else {
         return None;
     };
     let launched = match how {

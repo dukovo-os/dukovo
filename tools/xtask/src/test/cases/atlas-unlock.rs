@@ -59,7 +59,7 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
-    let stick = vm.dir().join("atlas-unlock.img");
+    let stick = vm.dir().join("atlas-unlock-stick.img");
     make(&BITLOCKER_DISKS[0], &stick)?;
     vm.expect_anywhere("volumed: watching for volumes; ")?;
     let alice = alice_in_front(vm)?;

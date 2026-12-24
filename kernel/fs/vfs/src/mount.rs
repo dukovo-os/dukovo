@@ -216,6 +216,12 @@ impl Mount {
         core::str::from_utf8(&self.source).unwrap_or("?")
     }
 
+    /// Whether its disk is gone ([`Vfs::lose`]) and never saw changes it
+    /// still holds.
+    pub fn is_cut_short(&self) -> bool {
+        self.lost.load(Ordering::Acquire) && self.fs.is_dirty()
+    }
+
     /// Whether something may be mounted on its node at `address`: false
     /// means nothing is.
     fn may_cover(&self, address: usize) -> bool {

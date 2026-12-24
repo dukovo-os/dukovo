@@ -104,7 +104,7 @@ impl Dragger {
         T: Component,
         K: Clone + 'static,
     {
-        let nothing = |_: &T, _: &Keys<K>| DragData::nothing();
+        let nothing = |_: &T, _: &Keys<K>| DragData::in_order();
         self.reorder = Some(Rc::new(Rows { method: nothing, owner: PhantomData::<fn(&T, &K)> }));
     }
 

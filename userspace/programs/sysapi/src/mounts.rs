@@ -56,6 +56,8 @@ pub struct Mount {
     /// The number of the user it was mounted for, whose alone all on it is,
     /// or [`EVERYONE`] (ADR 1223).
     pub owner: Option<u32>,
+    /// Whether its disk is gone and never saw changes it holds.
+    pub unwritten: bool,
 }
 
 impl Mount {
@@ -100,6 +102,7 @@ pub fn parse_mounts(text: &[u8]) -> Vec<Mount> {
                 b"everyone" => Some(EVERYONE),
                 number => std::str::from_utf8(number).ok()?.parse().ok(),
             }),
+            unwritten: rest.contains(&&b"unwritten"[..]),
         });
     }
     mounts

@@ -36,7 +36,7 @@ use crate::launch::single::{self, Joined};
 use crate::launch::{self, Request};
 use crate::log;
 use crate::model::Model;
-use crate::notification::Outbox;
+use crate::notification::{NotificationEvent, Outbox};
 use crate::opened::Opened;
 use crate::restore::{Restore, Restorer};
 use crate::rng::Rng;
@@ -333,6 +333,24 @@ impl App {
     #[must_use]
     pub fn on_open<G: Commands>(mut self, make: impl Fn(Opened) -> G + 'static) -> App {
         self.opens.command_with(make);
+        self
+    }
+
+    /// Makes a command with `make` of what became of a notification, where
+    /// no command held for it runs, and sends it as
+    /// [`App::on_open`] sends its own, as the person's. So an app that a
+    /// press on a notification started hears of the press, and an app
+    /// learns that one was closed, or that notifyd did not take it:
+    /// `.on_notification(ChatCommand::Notified)`.
+    ///
+    /// With it, the app keeps a connection to notifyd for answers from its
+    /// start. The command is `#[command(internal)]`.
+    #[must_use]
+    pub fn on_notification<G: Commands>(
+        mut self,
+        make: impl Fn(NotificationEvent) -> G + 'static,
+    ) -> App {
+        self.opens.notified_with(make);
         self
     }
 

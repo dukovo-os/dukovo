@@ -16,7 +16,9 @@ use std::fmt;
 /// What `main` returns: `fn main() -> dukui::Result`.
 pub type Result<T = (), E = Error> = std::result::Result<T, E>;
 
-/// Why an app cannot start or cannot go on.
+/// Why an app cannot start or cannot go on, or why notifyd did not take a
+/// notification.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
     cause: String,

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1202. The desktop speaks one private protocol with the window server
 
-- Status: Accepted
+- Status: Accepted; it also names which pictures of windows show and where windows go in a view since [1215](1215-the-window-server-draws-the-pictures-of-windows-and-moves-them.md)
 - Date: 2026-12-23
 
 ## Context
@@ -78,13 +78,20 @@ stays when the panel's program ends.
   those of a window's own menu: show, minimize, maximize, close, and move to
   a desktop or have on all of them. Clearing the desk is one request, since
   a serial is good once; closing an app's windows is one for each, as one
-  serial closes many (ADR 1200).
+  serial closes many (ADR 1200). A step of the wheel has no serial, and
+  over a surface of desktopd's it lets one request in the next second: to
+  go to another desktop, and nothing else.
 - **The desktop's keys go to desktopd while it takes them:** Super, Super
   with S, X, T, B or a digit of the row above the letters, by the place of
-  the key and not the letter it types, and Alt+F4 while no window has the
-  keyboard. Each comes with its screen and a serial. The keys that move
-  windows stay windowd's, and so does Super+D. A key that is held back for
-  desktopd reaches no program.
+  the key and not the letter it types, Super with W or Tab for its views, and
+  Alt+F4 while no window has the keyboard. Each comes with its screen and a
+  serial. The keys that move windows stay windowd's, and so does Super+D. A
+  key that is held back for desktopd reaches no program.
+- **A held switch between the windows is counted by both.** desktopd shows
+  Alt+Tab's panel, and every key is that panel's once it has the keyboard.
+  windowd counts the steps too, in the order desktopd lists the windows in,
+  so that Alt let go before the panel is there, and a desktopd that hangs
+  or ends in the middle, still lead to the window the person chose.
 - **An app is started by its launcher's ID, never by a command.** desktopd
   names the launcher, one of its tasks and whose the app is to be. windowd
   holds that to the launchers there are, has the session start it, and

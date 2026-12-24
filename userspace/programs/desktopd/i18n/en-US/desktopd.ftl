@@ -19,6 +19,16 @@ app-windows = { $count ->
 }
 app-starting = { $app }, starting
 app-attention = { $app }, wants your attention
+app-progress = { $app }, { $percent } percent done
+app-paused = { $app }, paused at { $percent } percent
+app-failed = { $app }, failed at { $percent } percent
+app-busy = { $app }, busy
+app-badge = { $app }, { $count } waiting
+badge-more = { $most }+
+window-group = { $count ->
+    [one] Group of { $count } window
+   *[other] Group of { $count } windows
+}
 # Its tip, with the keys that press it.
 app-tip = { $app }, Super+{ $number }
 # A program that gave itself no name.
@@ -37,6 +47,22 @@ volume-muted = Sound muted
 # What the screen reader calls it: "9:41 AM, Wednesday, December 23, 2026".
 clock = { $time }, { $date }
 clock-tip = { $date }, week { $week }
+clock-date = Show the date
+clock-seconds = Show seconds
+clock-copy = Copy the date and time
+time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
+
+## The signs' menus
+
+battery-sign = Battery
+address-copy = Copy the address
+network-status = Network status
+play-on = Play sound on
+what-uses-power = What uses power
+choose-signs = Choose which icons show...
+signs-title = Choose which icons show
+hidden-signs = Hidden icons
+only-says = This line says how it is.
 
 ## The Super menu
 
@@ -138,6 +164,7 @@ close = Close
 # Before everyone's work ends.
 shut-down-asks = Shut down this computer?
 restart-asks = Restart this computer?
+update-restart-asks = Update and restart this computer?
 leave-says = Your apps are asked to save first. Nothing is lost without asking you.
 
 ## The notices
@@ -157,6 +184,61 @@ not-done = That did not work
 # What the screen reader says after a notice: what gives it the keyboard.
 notice-key = Super+B goes to this notice.
 
+## Alt+Tab and Spread
+
+windows-list = Windows
+# What the screen reader calls a window, with its app.
+window-name = { $title }, { $app }
+window-minimized = { $name }, minimized
+window-stuck = { $name }, not answering
+window-stuck-title = { $title } (not answering)
+# What stands in place of a window's picture.
+minimized = Minimized
+contents-hidden = Contents hidden
+spread-field = Type to find a window
+spread-count = { $found } of { $all }
+spread-found = { $count ->
+    [one] 1 window
+   *[other] { $count } windows
+}
+no-windows = No windows are open
+# Over what an app offers, in the menu of its button on the taskbar.
+tasks = Tasks
+
+## The overview of the desktops
+
+desktops-list = Desktops
+desktop-number = Desktop { $number }
+new-desktop = New desktop
+close-desktop = Close desktop
+# What the screen reader calls a desktop.
+desktop-item = { $name }, { $count ->
+    [one] 1 window
+   *[other] { $count } windows
+}
+desktop-present = { $desktop }, present
+desktop-name-field = Name of the desktop
+go-to-it = Go to it
+name-it = Name it...
+move-left = Move it left
+move-right = Move it right
+close-it = Close it
+# The taskbar's desktops button and its menu.
+desktops-tip = { $name }, Super+Tab
+desktops-of = { $shown } of { $count }
+name-this-one = Name this one...
+close-this-one = Close this one
+every-desktop = See every desktop
+every-window = See every window
+arrange-windows = Arrange the windows
+lay-halves = Side by side
+lay-two-thirds = Two thirds and one third
+lay-columns = Three columns
+lay-quarters = Quarters
+lay-stacked = One large, two stacked
+lay-middle = A quarter, a half and a quarter
+put-them-back = Put them back
+
 ## Why something was not done
 
 session-refused = { $what }: { $why }
@@ -166,3 +248,153 @@ session-gone = { $what }: the sign-in service is not running.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
 pins-full = No more than { $most } apps can be pinned there.
+icons-full = No more than { $most } apps can be on the desktop.
+
+## The icons on the desktop and their menus.
+
+add-to-desktop = Add to the desktop
+remove-from-desktop = Remove from the desktop
+rename = Rename
+view = View
+icons-large = Large icons
+icons-medium = Medium icons
+icons-small = Small icons
+line-up = Line up on a grid
+arrange-by-itself = Arrange by itself
+show-icons = Show icons on the desktop
+sort-by = Sort by
+sort-by-name = Name
+sort-by-kind = Kind
+new-on-desktop = New
+app-or-program = App or program...
+open-in-terminal = Open in Terminal
+desktop-list = Desktop
+removed-from-desktop = Removed from the desktop
+undo = Undo
+type-to-find-an-app = Type to find an app
+on-the-desktop = On the desktop
+add = Add
+name-of-icon = Name
+app-on-the-desktop = { $app }, on the desktop
+
+## The quick settings
+
+do-not-disturb = Do not disturb
+night-light = Night light
+night-light-at = At { $time }
+dark-theme = Dark theme
+accessibility = Accessibility
+options = Options
+power-mode = Power mode
+power-saver = Saver
+power-balanced = Balanced
+power-full = Full speed
+power-managed = An administrator chose { $profile }.
+high-contrast = High contrast
+larger-text = Larger text
+sticky-keys = Sticky keys
+magnifier = Magnifier
+color-filters = Color filters
+on = On
+off = Off
+connected = Connected
+not-connected = Not connected
+sound-volume = Volume
+brightness = Brightness
+mute = Mute
+output = Output
+network-change = Changes are made in the terminal, with: network
+warmth = Warmth
+warmth-less = Less
+warmth-medium = Medium
+warmth-more = More
+night-hours = From { $from } to { $to }
+night-no-hours = On until you turn it off
+reader-change = The screen reader is turned on with: reader on
+choose-tiles = Choose tiles...
+tiles-title = Choose tiles
+take-tile-off = Take this tile off
+move-up = Move { $name } up
+move-down = Move { $name } down
+more-of = { $name }: more
+card-up = Connected
+card-down = Not connected
+tunnel-name = WireGuard { $name }
+using-power = Using the most power
+counting = Counting...
+copy-date = Copy the date
+show-week-numbers = Show week numbers
+go-to-today-line = Go to today
+week-column = Week
+week-of-year = Week { $week }
+
+## Volumes
+
+usb = Sticks and cards
+eject = Eject
+volume-room = { $free } free of { $all }
+
+## The AI clients' mark
+
+ai-acting = { $count ->
+    [one] { $name } is acting
+   *[other] { $name } and others are acting, { $count } in all
+}
+output-is = Output: { $name }
+percent = { $percent }%
+go-to-today = { $month }, back to today
+month-before = The month before
+month-after = The month after
+unmute = Unmute
+list-open = Open
+open-volume = Open { $name }
+eject-volume = Eject { $name }
+
+# The banners and the center.
+notifications = Notifications
+keep-asks = Keep these?
+keep = Keep
+quietly = Quietly
+turn-off = Turn off
+from-app = From { $app }
+from-system = From the system
+show-banners = Show banners
+show-quietly = Quietly, in the center only
+remove-note = Remove
+remove-all-of-app = Remove all from this app
+clear-all = Clear all
+no-new = No new notifications
+dismiss = Dismiss
+dismiss-of = Dismiss { $title }
+send = Send
+reply-to = Reply
+and-more = and { $count } more
+quiet-over = { $count ->
+    [one] One notification came while you were not to be disturbed
+   *[other] { $count } notifications came while you were not to be disturbed
+}
+when-now = now
+when-minutes = { $count } min
+when-hours = { $count } h
+when-yesterday = Yesterday
+group-folded = { $app } · { $count }
+progress-of = { $title }: progress
+picture-of = Picture of { $title }
+quiet-hour = For an hour
+quiet-tomorrow = Until tomorrow morning
+quiet-on = Until I turn it off
+quiet-off = Turn it off
+quiet-until = On until { $time }
+quiet-without-end = On until you turn it off
+quiet-by-schedule = On by its schedule, until { $time }
+quiet-full-screen = On while a window fills the screen
+quiet-schedule = Comes on by itself from { $from } to { $to } on { $days }
+quiet-days = { $before }, { $day }
+quiet-schedule-daily = Comes on by itself every day from { $from } to { $to }
+bell = { $count ->
+    [0] Notifications
+    [one] Notifications, one not seen
+   *[other] Notifications, { $count } not seen
+}
+bell-quiet = { $bell }, do not disturb is on
+eject-gone = The drive could not be ejected.

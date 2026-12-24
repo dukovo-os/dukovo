@@ -19,8 +19,8 @@ canary, it checks for a newer system, firmware set and apps, as
 *update*(8) does, and does what *updates.toml*(5) says:
 
 - By default (*check = "notify"*, *apps = "notify"*) it tells whoever is
-  signed in, on each console, that an update is ready and that
-  *elevate update apply* stages it. It changes nothing. An update put
+  signed in, with one notification, what is ready; see *THE
+  NOTIFICATION*. It changes nothing. An update put
   off with *update later* (*update*(8)) is left out of the notice until
   its time comes, or a newer release or an advisory ends it; when
   every update is put off, there is no notice. The notice of a critical
@@ -77,10 +77,27 @@ not ask the update server. The record is replaced whole, so that a
 reader finds the last one or the one before. A check that cannot be
 kept says so in the log and goes on.
 
-It never restarts the machine otherwise. What it does goes to the log
+It never restarts the machine otherwise, unless an administrator asked
+for tonight (*update apply --tonight*, *update*(8)): then it restarts at
+the end of that night's window, with the same last question to the update
+server. SIGHUP, which *update apply* sends through Spark, has it look
+again at once. What it does goes to the log
 under *updated*, and what it tells goes to *notifyd*(8).
 
 *--once* checks once, now, and ends, as a test or a script would want.
+
+# THE NOTIFICATION
+
+What waits is one notification from the app "Updates". Another set of
+updates replaces it, the same set is never told of twice, and it goes
+once nothing waits. A check that could not reach a server leaves what was
+told of its updates as it is. It says that an update installs when you
+restart only once that update is staged; before that, that a restart is
+needed. Its buttons are *Restart now* and *Tonight*, or
+*Update now* where only apps wait, which needs no restart. A person who is
+not an administrator sees no buttons; one who is confirms with their
+password. Once tonight is chosen, it says "Dukovo updates tonight" and
+when the computer restarts, until it did or someone restarted it before.
 
 # PRIVACY
 
@@ -101,6 +118,9 @@ _/system/settings/sysupdate/updates.toml_
 _/system/state/sysupdate/last-check.json_
 	What the last check found, one line, written after each check
 	(*update*(8), *update last*).
+
+_/system/state/sysupdate/updates-told_
+	The updates the notification last told of, one a line.
 
 _/system/state/sysupdate/later.json_
 	The updates put off, which *update later* writes and each daily

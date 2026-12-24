@@ -18,7 +18,7 @@ use std::ffi::CString;
 
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use sysapi::time::monotonic_ns;
-use window_protocols::shell::{How, ID_MOST, manager, session};
+use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, manager, session};
 
 use super::serials::Use;
 use super::started::First;
@@ -45,6 +45,9 @@ pub struct Start {
     pub launcher: String,
     /// The task's ID, if one of the launcher's was asked for.
     pub task: Option<String>,
+    /// The folder its program starts in, if one was asked for: an absolute
+    /// path, which the person may not be let into.
+    pub folder: Option<String>,
     /// Whose it is to be.
     pub how: How,
     /// Whether its program runs in a terminal's window.
@@ -83,6 +86,8 @@ pub struct Asked<'a> {
     pub launcher: &'a CString,
     /// The task's ID, or nothing.
     pub task: &'a CString,
+    /// The folder its program is to start in, or nothing.
+    pub folder: &'a CString,
     /// The number of whose it is to be.
     pub how: u32,
     /// The serial of the input event that led to it.
@@ -165,13 +170,14 @@ impl Desktopd {
         }
     }
 
-    /// Why the start of `launcher`, with its `task` if that is not empty,
-    /// cannot be asked for, if it cannot; or whose it is to be, and whether
-    /// it runs in a terminal.
+    /// Why the start of `launcher`, with its `task` and in `folder` if they
+    /// are not empty, cannot be asked for, if it cannot; or whose it is to
+    /// be, and whether it runs in a terminal.
     fn may_launch(
         &self,
         launcher: &str,
         task: &str,
+        folder: &str,
         how: u32,
     ) -> Result<(How, bool), &'static str> {
         if self.session & session::LOCKED != 0 {
@@ -187,9 +193,15 @@ impl Desktopd {
             return Err("The app has no such task.");
         }
         let how = How::of(how).ok_or("An app cannot be started that way.")?;
+        let of_system = self.owners.launchers.of_system(launcher).is_some();
         // An app in its sandbox has no rights but its own.
-        if how == How::Administrator && self.owners.launchers.of_system(launcher).is_none() {
+        if how == How::Administrator && !of_system {
             return Err("Only the system's own programs run as the administrator.");
+        }
+        // Its sandbox holds none of the person's folders, and a name of one
+        // would tell it what they have.
+        if !folder.is_empty() && !of_system {
+            return Err("Only the system's own programs start in a folder.");
         }
         if self.launches.waiting.len() == WAITS_MOST {
             return Err("Too many apps are being started.");
@@ -202,6 +214,10 @@ impl Desktopd {
 pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
     let id = |text| text_of(text, ID_MOST);
     let (launcher, task) = (id(asked.launcher)?, id(asked.task)?);
+    let folder = text_of(asked.folder, FOLDER_MOST)?;
+    if !folder.is_empty() && !folder.starts_with('/') {
+        return Err(Fault(manager::BAD_TEXT, c"the folder of a launch is no absolute path"));
+    }
     let now_ns = monotonic_ns();
     let desktopd = &mut shell.desktopd;
     for late in desktopd.launches.expired(now_ns) {
@@ -209,7 +225,7 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
             desktopd.say_not_launched(token, "The app did not start in time.");
         }
     }
-    let (how, terminal) = match desktopd.may_launch(launcher, task, asked.how) {
+    let (how, terminal) = match desktopd.may_launch(launcher, task, folder, asked.how) {
         Ok(may) => may,
         Err(why) => {
             desktopd.say_not_launched(asked.token, why);
@@ -234,8 +250,9 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
         launcher: launcher.clone(),
         first: First { by_person, at_ns: now_ns },
     });
-    let task = Some(task.to_owned()).filter(|task| !task.is_empty());
-    launches.queue.push(Start { token, launcher, task, how, terminal, by_person });
+    let [task, folder] =
+        [task, folder].map(|text| Some(text.to_owned()).filter(|text| !text.is_empty()));
+    launches.queue.push(Start { token, launcher, task, folder, how, terminal, by_person });
     Ok(())
 }
 
@@ -260,6 +277,7 @@ mod tests {
                 token,
                 launcher,
                 task: None,
+                folder: None,
                 how: How::Person,
                 terminal: false,
                 by_person: true,

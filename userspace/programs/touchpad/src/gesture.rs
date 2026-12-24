@@ -8,7 +8,8 @@
 //! decided, then hands them to [`crate::scroll::Scroll`] or to a
 //! [`Pinch`]. A [`Swipe`] follows the middle of three or more fingers,
 //! says when it is armed to act, and acts as the fingers lift or at
-//! once when they are fast.
+//! once when they are fast. Beside that it says with each frame how far
+//! the fingers have gone, for what follows them on the screen.
 
 use std::collections::VecDeque;
 
@@ -51,6 +52,16 @@ const SWIPE_ARM_MM: f64 = 25.0;
 /// [`SWIPE_ARM_MM`], so that fingers wavering at the line do not arm
 /// and disarm it each frame.
 const SWIPE_DISARM_MM: f64 = 20.0;
+
+/// The share of the way that arms a swipe at which it begins to say how
+/// far it has gone: what follows the fingers starts from here.
+pub const SWIPE_BEGINS_AT: f64 = SWIPE_BEGIN_MM / SWIPE_ARM_MM;
+
+/// How fast a swipe goes as its fingers lift, in ways that arm it a
+/// second, for a flick that finishes what it began however far it went:
+/// 100 mm/s. That is less than [`SWIPE_FAST_MM_PER_S`], as fingers slow
+/// down while they lift.
+pub const FLICK: f64 = 4.0;
 
 /// How fast, in millimeters a second, a swipe is when it acts the
 /// moment it is armed.
@@ -200,6 +211,8 @@ impl Swipe {
         }
         let Some(toward) = self.toward else { return };
         let gone = along(toward, moved);
+        let share = gone / SWIPE_ARM_MM;
+        acts.push(Act::SwipeMoved { fingers: self.fingers, toward, share });
         match self.stage {
             Stage::Acted => {}
             Stage::Short if gone >= SWIPE_ARM_MM => {
@@ -222,18 +235,36 @@ impl Swipe {
         }
     }
 
-    /// The fingers lifted: an armed swipe acts.
-    pub fn lifted(&mut self, acts: &mut Vec<Act>) {
+    /// The fingers lifted at `time_ns`: an armed swipe acts, and one that
+    /// was recognized says how far and how fast it went.
+    pub fn lifted(&mut self, time_ns: u64, acts: &mut Vec<Act>) {
         if matches!(self.stage, Stage::Armed { .. }) {
             self.push(Phase::Done, acts);
         }
+        let Some(&(_, middle)) = self.recent.back() else { return };
+        let speed = self.speed(time_ns, middle);
+        self.end(Some(speed), acts);
     }
 
-    /// More fingers landed: an armed swipe is canceled.
+    /// More fingers landed, or a button went down: an armed swipe is
+    /// canceled, and one that was recognized is over.
     pub fn cancel(&mut self, acts: &mut Vec<Act>) {
         if matches!(self.stage, Stage::Armed { .. }) {
             self.push(Phase::Canceled, acts);
         }
+        self.end(None, acts);
+    }
+
+    /// Says that a swipe that was recognized is over: its fingers lifted
+    /// while they went at `speed`, or it was canceled.
+    fn end(&self, speed: Option<Place>, acts: &mut Vec<Act>) {
+        let (Some(toward), Some(&(_, middle))) = (self.toward, self.recent.back()) else { return };
+        acts.push(Act::SwipeEnded {
+            fingers: self.fingers,
+            toward,
+            share: along(toward, middle.minus(self.start)) / SWIPE_ARM_MM,
+            speed: speed.map(|speed| along(toward, speed) / SWIPE_ARM_MM),
+        });
     }
 
     /// The armed swipe, which has gone `steps` whole [`SWIPE_ARM_MM`]
@@ -429,13 +460,13 @@ mod tests {
         let mut acts = Vec::new();
         slow(&mut swipe, 1, 24.0, 0.0, &mut acts);
         assert!(swipe.recognized());
-        assert!(acts.is_empty());
+        assert_eq!(swipes(&acts), []);
         slow(&mut swipe, 2, 25.0, 0.0, &mut acts);
         assert_eq!(swipes(&acts), [(Toward::Right, Phase::Armed)]);
-        swipe.lifted(&mut acts);
+        swipe.lifted(3000 * MS, &mut acts);
         assert_eq!(swipes(&acts)[1], (Toward::Right, Phase::Done));
-        let Some(Act::Swipe { fingers, .. }) = acts.last() else { panic!("no swipe") };
-        assert_eq!(*fingers, 3);
+        let done = Act::Swipe { fingers: 3, toward: Toward::Right, phase: Phase::Done };
+        assert!(acts.contains(&done), "{acts:?}");
     }
 
     #[test]
@@ -461,12 +492,12 @@ mod tests {
         let mut acts = Vec::new();
         slow(&mut swipe, 1, 25.0, 0.0, &mut acts);
         slow(&mut swipe, 2, 20.0, 0.0, &mut acts);
-        assert_eq!(acts.len(), 1);
+        assert_eq!(swipes(&acts).len(), 1);
         slow(&mut swipe, 3, 19.0, 0.0, &mut acts);
         slow(&mut swipe, 4, 26.0, 0.0, &mut acts);
         let phases: Vec<Phase> = swipes(&acts).into_iter().map(|(_, phase)| phase).collect();
         assert_eq!(phases, [Phase::Armed, Phase::Canceled, Phase::Armed]);
-        swipe.lifted(&mut acts);
+        swipe.lifted(5000 * MS, &mut acts);
         assert_eq!(swipes(&acts).len(), 4);
     }
 
@@ -476,7 +507,7 @@ mod tests {
         let mut acts = Vec::new();
         slow(&mut swipe, 1, 25.0, 0.0, &mut acts);
         slow(&mut swipe, 2, 10.0, 0.0, &mut acts);
-        swipe.lifted(&mut acts);
+        swipe.lifted(3000 * MS, &mut acts);
         assert_eq!(swipes(&acts).len(), 2);
     }
 
@@ -497,9 +528,98 @@ mod tests {
         swipe.moved(20 * MS, at(60.0, 30.0), &mut acts);
         assert_eq!(swipes(&acts), [(Toward::Right, Phase::Done)]);
         swipe.moved(30 * MS, at(100.0, 30.0), &mut acts);
-        swipe.lifted(&mut acts);
+        swipe.lifted(40 * MS, &mut acts);
         swipe.cancel(&mut acts);
-        assert_eq!(acts.len(), 1);
+        assert_eq!(swipes(&acts).len(), 1);
+    }
+
+    /// How far the swipe was with each frame that said so.
+    fn shares(acts: &[Act]) -> Vec<f64> {
+        let share = |act: &Act| match *act {
+            Act::SwipeMoved { share, .. } => Some(share),
+            _ => None,
+        };
+        acts.iter().filter_map(share).collect()
+    }
+
+    /// How far the swipe was as it ended, and how fast.
+    fn ends(acts: &[Act]) -> Vec<(f64, Option<f64>)> {
+        let end = |act: &Act| match *act {
+            Act::SwipeEnded { share, speed, .. } => Some((share, speed)),
+            _ => None,
+        };
+        acts.iter().filter_map(end).collect()
+    }
+
+    #[test]
+    fn a_swipe_says_with_each_frame_how_much_of_the_way_that_arms_it_it_has_gone() {
+        let mut swipe = Swipe::new(0, 3, at(30.0, 80.0));
+        let mut acts = Vec::new();
+        // It is no swipe yet, then on its way, armed, past that, on its way
+        // back, and behind where the fingers landed.
+        for (frame, up) in [(1, 5.0), (2, 10.0), (3, 25.0), (4, 60.0), (5, 15.0), (6, -5.0)] {
+            swipe.moved(frame * 1000 * MS, at(31.0, 80.0 - up), &mut acts);
+        }
+        assert_eq!(shares(&acts), [0.4, 1.0, 2.4, 0.6, -0.2]);
+        // Where the fingers are comes before what that makes of the swipe.
+        let armed = acts.iter().position(|act| matches!(act, Act::Swipe { .. })).unwrap();
+        let before = Act::SwipeMoved { fingers: 3, toward: Toward::Up, share: 1.0 };
+        assert_eq!(acts[armed - 1], before);
+    }
+
+    #[test]
+    fn a_swipe_says_how_far_it_went_also_after_it_acted_at_once() {
+        let mut swipe = Swipe::new(0, 4, at(30.0, 30.0));
+        let mut acts = Vec::new();
+        for (time, x) in [(10, 40.0), (20, 60.0), (30, 80.0)] {
+            swipe.moved(time * MS, at(x, 30.0), &mut acts);
+        }
+        assert_eq!(shares(&acts), [0.4, 1.2, 2.0]);
+        swipe.lifted(40 * MS, &mut acts);
+        assert_eq!(ends(&acts).iter().map(|end| end.0).collect::<Vec<_>>(), [2.0]);
+    }
+
+    #[test]
+    fn fingers_that_lift_as_they_go_are_a_flick_and_ones_that_rested_are_none() {
+        // 12 mm at 1 mm a ms, far short of being armed, and lifted a frame
+        // later, or a fifth of a second.
+        for (lifted_ms, flick) in [(20, true), (212, false)] {
+            let mut swipe = Swipe::new(0, 3, at(30.0, 30.0));
+            let mut acts = Vec::new();
+            for ms in [4, 8, 12] {
+                swipe.moved(ms * MS, at(30.0, 30.0 + ms as f64), &mut acts);
+            }
+            swipe.lifted(lifted_ms * MS, &mut acts);
+            let [(share, Some(speed))] = ends(&acts)[..] else { panic!("{acts:?}") };
+            assert!((share - 0.48).abs() < 1e-9);
+            assert_eq!(speed > FLICK, flick, "{speed}");
+        }
+    }
+
+    #[test]
+    fn fingers_that_turned_back_are_a_flick_the_other_way() {
+        let mut swipe = Swipe::new(0, 3, at(30.0, 30.0));
+        let mut acts = Vec::new();
+        for (ms, x) in [(100, 20.0), (108, 14.0), (116, 8.0)] {
+            swipe.moved(ms * MS, at(30.0 + x, 30.0), &mut acts);
+        }
+        swipe.lifted(124 * MS, &mut acts);
+        let [(_, Some(speed))] = ends(&acts)[..] else { panic!("{acts:?}") };
+        assert!(speed < -FLICK, "{speed}");
+    }
+
+    #[test]
+    fn a_swipe_ends_once_whatever_ends_it_and_one_that_was_none_does_not() {
+        let mut acts = Vec::new();
+        let mut swipe = Swipe::new(0, 3, at(30.0, 30.0));
+        slow(&mut swipe, 1, 5.0, 0.0, &mut acts);
+        swipe.lifted(2000 * MS, &mut acts);
+        swipe.cancel(&mut acts);
+        assert_eq!(acts, []);
+        // More fingers landed on one that was not armed yet.
+        slow(&mut swipe, 3, 15.0, 0.0, &mut acts);
+        swipe.cancel(&mut acts);
+        assert_eq!(ends(&acts), [(0.6, None)]);
     }
 
     #[test]

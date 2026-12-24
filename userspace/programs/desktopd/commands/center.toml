@@ -1,0 +1,8 @@
+format = 1
+prefix = "center"
+uses = ["quick"]
+
+[commands.turn]
+description = "The month turned."
+args = [{ name = "value", type = "date" }]
+value = "value"

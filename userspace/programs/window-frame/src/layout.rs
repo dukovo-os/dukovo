@@ -124,6 +124,8 @@ pub enum Part {
     /// The mark of the AI client that acts in the window, which is
     /// windowd's wherever it lies ([`crate::draw::mark_at`]).
     Mark,
+    /// The pin of a window that is kept on top ([`Layout::pin`]).
+    Pin,
     /// Nothing of the window.
     Outside,
 }
@@ -399,6 +401,26 @@ impl Layout {
         self.buttons[button as usize]
     }
 
+    /// Where the pin of a window that is kept on top shows: left of the
+    /// buttons, on the part of the title bar that is windowd's of a shared
+    /// one too. A window with no frame has none.
+    pub fn pin(&self) -> Option<Rect> {
+        let (side, first) = (self.icon.w, self.buttons[0]);
+        let x = first.x - side - side / 2;
+        (self.shape.framed() && x > self.icon.right())
+            .then(|| Rect::new(x, (self.bar_rows() - side) / 2, side, side))
+    }
+
+    /// The layout for a window that is kept on top: its title ends before
+    /// the pin.
+    #[must_use]
+    pub fn pinned(mut self) -> Layout {
+        if let Some(pin) = self.pin() {
+            self.title.w = (pin.x - self.icon.w / 4 - self.title.x).clamp(0, self.title.w);
+        }
+        self
+    }
+
     /// The rows of the frame that are the title bar: none of a window
     /// with no frame.
     pub fn bar_rows(&self) -> i32 {
@@ -493,6 +515,14 @@ impl Layout {
             return Part::Content;
         }
         Part::Title
+    }
+
+    /// As [`Layout::part_at_marked`], in the frame of a window that is kept
+    /// on top if `kept`: the pin is there then.
+    pub fn part_at_pinned(&self, x: i32, y: i32, mark: Option<Rect>, kept: bool) -> Part {
+        let part = self.part_at_marked(x, y, mark);
+        let on_pin = || self.pin().is_some_and(|pin| pin.contains(x, y));
+        if kept && part == Part::Title && on_pin() { Part::Pin } else { part }
     }
 
     /// As [`Layout::part_at`], in a frame that shows a mark in `mark`

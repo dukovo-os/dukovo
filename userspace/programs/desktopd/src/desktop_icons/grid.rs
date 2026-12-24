@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The grid the icons stand on, in the lengths of a panel as large as the
+//! work area. Its cells are counted from the top start corner, down the
+//! first column and then the next, so that in a language read from the
+//! right the first column is at the right.
+
+use dukui::layout::{Point, Rect, Size, Vector};
+use settings_file::desktop::At;
+
+use super::edit::Change;
+
+/// The height of a line of a name.
+pub const LINE: f64 = 16.0;
+
+/// The room of a cell above its icon.
+pub const ABOVE: f64 = 4.0;
+
+/// The narrowest a cell is, and how much wider than its icon a wide one.
+const NARROWEST: f64 = 76.0;
+const BESIDE: f64 = 28.0;
+
+/// The room between two columns, and before the first cell.
+const BETWEEN: f64 = 14.0;
+const MARGIN: f64 = 16.0;
+
+/// The cells of a work area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    /// How large the box of an icon and its name is.
+    cell: Size,
+    /// From one cell to the next, across and down.
+    pitch: Size,
+    columns: u32,
+    rows: u32,
+    width: f64,
+    mirrored: bool,
+}
+
+impl Grid {
+    /// The grid of a work area of the size `area` for icons `icon` across,
+    /// read from the right if `mirrored`.
+    #[must_use]
+    pub fn new(area: Size, icon: u32, mirrored: bool) -> Grid {
+        let icon = f64::from(icon);
+        let cell = Size::new((icon + BESIDE).max(NARROWEST), icon + ABOVE + 2.0 * LINE);
+        let pitch = Size::new(cell.width + BETWEEN, cell.height);
+        // One cell shows however small the screen is.
+        let many = |room: f64, cell: f64, pitch: f64| {
+            let fit = ((room - MARGIN - cell) / pitch).floor().max(0.0) + 1.0;
+            // A screen has far fewer cells than a `u32` counts.
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let fit = fit as u32;
+            fit
+        };
+        Grid {
+            cell,
+            pitch,
+            columns: many(area.width, cell.width, pitch.width),
+            rows: many(area.height, cell.height, pitch.height),
+            width: area.width,
+            mirrored,
+        }
+    }
+
+    /// The box of an icon and its name.
+    #[must_use]
+    pub fn cell(&self) -> Size {
+        self.cell
+    }
+
+    /// Where the icon at `at` lies. One past the last column or row lies in
+    /// it.
+    #[must_use]
+    pub fn rect(&self, at: At) -> Rect {
+        let at = self.held(at);
+        let across = MARGIN + at.column() * self.pitch.width;
+        let left = if self.mirrored { self.width - across - self.cell.width } else { across };
+        Rect::new(Point::new(left, MARGIN + at.row() * self.pitch.height), self.cell)
+    }
+
+    /// The place of an icon whose box has its corner at `corner`.
+    #[must_use]
+    pub fn at(&self, corner: Point) -> At {
+        let across = if self.mirrored { self.width - corner.x - self.cell.width } else { corner.x };
+        let column = (across - MARGIN) / self.pitch.width;
+        self.held(At::new(column, (corner.y - MARGIN) / self.pitch.height))
+    }
+
+    /// `at` within the columns and rows there are.
+    fn held(&self, at: At) -> At {
+        let last = |many: u32| f64::from(many - 1);
+        At::new(at.column().min(last(self.columns)), at.row().min(last(self.rows)))
+    }
+
+    /// Whether `at` is within the columns and rows there are.
+    fn holds(&self, at: At) -> bool {
+        self.held(at) == at
+    }
+
+    /// The cell that is number `index` in the order of the grid; the last
+    /// one for any past it.
+    fn numbered(&self, index: u64) -> At {
+        let cells = u64::from(self.columns) * u64::from(self.rows);
+        let index = index.min(cells - 1);
+        let (column, row) = (index / u64::from(self.rows), index % u64::from(self.rows));
+        At::new(column as f64, row as f64)
+    }
+
+    /// The number of the cell nearest `at` in the order of the grid.
+    fn number_of(&self, at: At) -> u64 {
+        let at = self.held(at);
+        // Both are within the columns and rows, which are whole numbers.
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (column, row) = (at.column().round() as u64, at.row().round() as u64);
+        column * u64::from(self.rows) + row
+    }
+
+    /// Whether no icon of `taken` overlaps one at `at`.
+    fn free(at: At, taken: &[At]) -> bool {
+        let apart = |other: &At| {
+            (other.column() - at.column()).abs() >= 1.0 || (other.row() - at.row()).abs() >= 1.0
+        };
+        taken.iter().all(apart)
+    }
+
+    /// The free cell nearest `at`, or the cell nearest it when none is free.
+    #[must_use]
+    pub fn nearest_free(&self, at: At, taken: &[At]) -> At {
+        let want = self.rect(at).origin;
+        let cells = u64::from(self.columns) * u64::from(self.rows);
+        let free = (0..cells).map(|index| self.numbered(index)).filter(|&c| Grid::free(c, taken));
+        let far = |cell: &At| {
+            let from = self.rect(*cell).origin;
+            (from.x - want.x).hypot(from.y - want.y)
+        };
+        let nearest = free.min_by(|a, b| far(a).total_cmp(&far(b)));
+        nearest.unwrap_or_else(|| self.numbered(self.number_of(at)))
+    }
+
+    /// Where each icon of a list stands, of which `own` has the places that
+    /// the file has. Arranged by itself they are in order with no gaps.
+    /// Else one whose own place is on this screen has it, and every other
+    /// takes the first free cell.
+    #[must_use]
+    pub fn place(&self, own: &[Option<At>], arrange: bool) -> Vec<At> {
+        if arrange {
+            return (0..own.len()).map(|at| self.numbered(at as u64)).collect();
+        }
+        let mut taken: Vec<At> = Vec::new();
+        let mut placed: Vec<Option<At>> = vec![None; own.len()];
+        for (place, own) in placed.iter_mut().zip(own) {
+            *place = own.filter(|&at| self.holds(at) && Grid::free(at, &taken));
+            taken.extend(*place);
+        }
+        let mut next = 0;
+        let cells = u64::from(self.columns) * u64::from(self.rows);
+        for place in &mut placed {
+            if place.is_none() {
+                while next < cells - 1 && !Grid::free(self.numbered(next), &taken) {
+                    next += 1;
+                }
+                *place = Some(self.numbered(next));
+                taken.extend(*place);
+            }
+        }
+        placed.into_iter().flatten().collect()
+    }
+}
+
+/// How icons are dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// Whether a dropped icon goes to a cell.
+    pub grid: bool,
+    /// Whether they are kept in order with no gaps.
+    pub arrange: bool,
+}
+
+/// An icon as it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    /// Its launcher.
+    pub launcher: String,
+    /// Where it stands.
+    pub at: At,
+    /// Whether it has no place of its own yet.
+    pub drifts: bool,
+}
+
+/// What a drop of the icons `moved` does, `by` as far as the pointer took
+/// them, of which `pressed` is the one it held. None for a drop that
+/// changes nothing.
+#[must_use]
+pub fn dropped(
+    grid: &Grid,
+    rules: Rules,
+    placed: &[Placed],
+    moved: &[String],
+    (pressed, by): (&str, Vector),
+) -> Option<Change> {
+    let is_moved = |icon: &&Placed| moved.contains(&icon.launcher);
+    let to = |icon: &Placed| grid.at(grid.rect(icon.at).origin + by);
+    if rules.arrange {
+        let held = placed.iter().find(|icon| icon.launcher == pressed)?;
+        let index = grid.number_of(to(held));
+        let rest = placed.iter().filter(|icon| !is_moved(icon));
+        let before = rest.clone().nth(usize::try_from(index).unwrap_or(usize::MAX));
+        let launchers = placed.iter().filter(is_moved).map(|icon| icon.launcher.clone());
+        let before = before.map(|icon| icon.launcher.clone());
+        return Some(Change::Insert { launchers: launchers.collect(), before });
+    }
+    let mut taken: Vec<At> =
+        placed.iter().filter(|icon| !is_moved(icon)).map(|icon| icon.at).collect();
+    let mut places = Vec::new();
+    for icon in placed.iter().filter(is_moved) {
+        let at = if rules.grid { grid.nearest_free(to(icon), &taken) } else { to(icon) };
+        taken.push(at);
+        places.push((icon.launcher.clone(), at));
+    }
+    // One with no place of its own would move into a cell that was left.
+    let drifting = placed.iter().filter(|icon| icon.drifts && !is_moved(icon));
+    places.extend(drifting.map(|icon| (icon.launcher.clone(), icon.at)));
+    Some(Change::Place(places))
+}
+
+/// What brings the icon of `launcher` to the desktop at `point` of the
+/// work area.
+#[must_use]
+pub fn added(grid: &Grid, rules: Rules, placed: &[Placed], launcher: &str, point: Point) -> Change {
+    let cell = grid.cell();
+    let corner = Point::new(point.x - cell.width / 2.0, point.y - cell.height / 2.0);
+    let at = grid.at(corner);
+    let launcher = launcher.to_owned();
+    if rules.arrange {
+        let index = usize::try_from(grid.number_of(at)).unwrap_or(usize::MAX);
+        let before = placed.get(index).map(|icon| icon.launcher.clone());
+        return Change::Add { launcher, at: None, before };
+    }
+    let taken: Vec<At> = placed.iter().map(|icon| icon.at).collect();
+    let at = if rules.grid { grid.nearest_free(at, &taken) } else { at };
+    Change::Add { launcher, at: Some(at), before: None }
+}
+
+/// What lines every icon of `placed` up on a cell.
+#[must_use]
+pub fn lined_up(grid: &Grid, placed: &[Placed]) -> Change {
+    let mut taken = Vec::new();
+    let mut places = Vec::new();
+    for icon in placed {
+        let at = grid.nearest_free(icon.at, &taken);
+        taken.push(at);
+        places.push((icon.launcher.clone(), at));
+    }
+    Change::Place(places)
+}
+
+#[cfg(test)]
+mod tests;

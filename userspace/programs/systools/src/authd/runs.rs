@@ -246,7 +246,7 @@ impl Authd {
             command.extend(task.iter().flat_map(|task| ["--task", task]));
         }
         command.push(id);
-        match self.start_in_screen(files, number, user, &command) {
+        match self.start_in_screen(files, number, user, &command, None) {
             Ok(process) => {
                 audit!(
                     "{} started {id} in a terminal in screen session {number}: process {process}",
@@ -404,6 +404,43 @@ impl Authd {
             Err(why) => screens::failed(&why),
         }
     }
+
+    /// `screen-notifications`: a connection to notifyd that shows and
+    /// answers what is told the person of screen session `number`, for the
+    /// session's desktop. It has said whose it is, which notifyd takes from
+    /// root alone, and so the desktop needs no right of its own.
+    pub(super) fn screen_notifications(
+        &mut self,
+        i: usize,
+        files: &Files,
+        number: u64,
+        peer: Peer,
+    ) -> Answer {
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
+        };
+        match to_notifyd(Path::new(notifications::SOCKET), user.uid, number) {
+            Ok(connection) => {
+                self.clients[i].answer_fds = vec![connection];
+                Answer::Done(String::new())
+            }
+            Err(why) => screens::failed(&why),
+        }
+    }
+}
+
+/// A connection to the notifyd at `socket` that is the desktop's of session
+/// `session` of the account `account`.
+fn to_notifyd(socket: &Path, account: u32, session: u64) -> Result<OwnedFd, String> {
+    let request = notifications::Request::Desktop { account, session };
+    let line = serde_json::to_string(&request).map_err(|err| err.to_string())? + "\n";
+    connected(socket, &line, None).map_err(|err| {
+        format!(
+            "notifyd, which keeps the notifications, does not answer: {}",
+            util::strip_os_error(&err)
+        )
+    })
 }
 
 /// Checks the IDs of `launched`, which become arguments of a program.
@@ -643,6 +680,27 @@ mod tests {
         UnixStream::from(handed).read_to_string(&mut answer).unwrap();
         assert_eq!(answer, "ok\n");
         answers.join().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_desktops_connection_says_first_whose_it_is() {
+        let folder = std::env::temp_dir().join(format!("authd-notifyd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("socket");
+        let refused = to_notifyd(&socket, 1000, 41).unwrap_err();
+        assert!(refused.starts_with("notifyd, which keeps the notifications,"), "{refused}");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let handed = to_notifyd(&socket, 1000, 41).unwrap();
+        // What the desktop asks comes after it.
+        UnixStream::from(handed).write_all(b"later\n").unwrap();
+        let mut said = String::new();
+        listener.accept().unwrap().0.read_to_string(&mut said).unwrap();
+        let (first, rest) = said.split_once('\n').unwrap();
+        let desktop = notifications::Request::Desktop { account: 1000, session: 41 };
+        assert_eq!(serde_json::from_str::<notifications::Request>(first).unwrap(), desktop);
+        assert_eq!(rest, "later\n");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

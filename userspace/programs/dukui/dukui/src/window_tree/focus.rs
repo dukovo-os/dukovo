@@ -26,6 +26,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::reconcile::Retained;
+#[cfg(any(test, feature = "shell"))]
+use crate::widget::AnyWidget;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Direction;
 
@@ -663,6 +665,20 @@ pub(super) fn walk(
         path.push(index);
         walk(child, path, visit);
         path.pop();
+    }
+}
+
+impl WindowTree {
+    /// Calls `each` with every widget that has a place in the window, and
+    /// its path, in view order.
+    #[cfg(any(test, feature = "shell"))]
+    pub(crate) fn each_widget(&self, each: &mut dyn FnMut(&dyn AnyWidget, &[usize])) {
+        let Some(root) = &self.root else { return };
+        walk(root, &mut Vec::new(), &mut |node, path| {
+            if let Some(widget) = &node.state {
+                each(widget.as_ref(), path);
+            }
+        });
     }
 }
 

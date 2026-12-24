@@ -14,11 +14,11 @@ use window_frame::banner::{self, Run};
 use window_frame::letters::Fixed;
 use window_frame::{Bar, Button, Canvas, Layout, Rect, Shape, Theme, Zoom, tip};
 
-use super::managed::{MENU_WIDTH, menu, on};
+use super::managed::{menu, on};
 use super::notices::{banner_of, notice, notify};
 use super::screens::{pixel, placed, point_in, set};
 use super::snap::rest;
-use super::{World, look};
+use super::{World, look, wide};
 use crate::screens::BACKGROUND;
 
 /// The size of the windows of these tests, in points, and the shade
@@ -227,13 +227,15 @@ fn the_window_menu_and_a_tip_are_drawn_in_the_pixels_of_their_screen() {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let entries = menu(false);
-    let width = half_more.pixels(MENU_WIDTH);
+    let width = half_more.pixels(wide(&entries));
     let (width, height) = window_frame::panel::place(&theme, width, &entries).size;
     let all = Rect::new(0, 0, width, height);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
     let canvas = &mut Canvas::over(all, &mut drawn);
     window_frame::panel::draw(&theme, &letters, width, &entries, None, canvas);
-    let under_bar = pixels(half_more, (corner.0, corner.1 + plain.bar_rows()));
+    // The screen has no room for all of it under the title bar.
+    let rows = window_frame::panel::place(&basic, wide(&entries), &entries).size.1;
+    let under_bar = pixels(half_more, (corner.0, (corner.1 + plain.bar_rows()).min(512 - rows)));
     world.shows_drawn((all, &drawn), under_bar, &[], false);
     world.tap(KEY_ESC);
     world.settle();

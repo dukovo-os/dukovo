@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The values a view builds menus from (section 20.1 of the design): the
-//! entries `item`, `check_item`, `radio_items`, `separator`, `submenu`
-//! and `submenu!`, the `Menu` and `MenuBar` that hold them, the menu
+//! entries `item`, `check_item`, `radio_item`, `radio_items`, `separator`,
+//! `heading`, `submenu` and `submenu!`, the `Menu` and `MenuBar` that hold them, the menu
 //! macros that take `Option`s of entries, and the standard menus.
 
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::spec::{Check, Group, Method, Spec};
+use super::spec::{Check, Group, Mark, Method, Spec};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
 use crate::element::{Act, MadeAt};
@@ -41,27 +41,46 @@ impl<C> Entry<C> {
         Entry { specs, _commands: PhantomData }
     }
 
-    /// The same submenu with the icon `name` of the system's set before its
-    /// label. An item has its command's icon.
-    #[must_use]
-    pub fn icon(mut self, name: &'static str) -> Entry<C> {
-        for spec in &mut self.specs {
-            if let Spec::Submenu { icon, .. } | Spec::Lazy { icon, .. } = spec {
-                *icon = Some(name);
-            }
-        }
-        self
-    }
-
-    /// The same item with `image` before its label, in place of its
-    /// command's icon: for what is not in the system's set, such as an
+    /// The same item or submenu with `image` before its label, in place of
+    /// its command's icon: for what is not in the system's set, such as an
     /// app's own icon. A check item or a radio item keeps its mark, and a
     /// command bar shows the command's own icon.
     #[must_use]
     pub fn picture(mut self, image: &Image) -> Entry<C> {
         for spec in &mut self.specs {
-            if let Spec::Command { check: check @ Check::None, .. } = spec {
-                *check = Check::Picture(image.clone());
+            match spec {
+                Spec::Command { check: check @ Check::None, .. } => {
+                    *check = Check::Picture(image.clone());
+                }
+                Spec::Submenu { mark, .. } | Spec::Lazy { mark, .. } => {
+                    *mark = Some(Mark::Picture(image.clone()));
+                }
+                _ => {}
+            }
+        }
+        self
+    }
+
+    /// The same submenu with the system's icon `name` before its label. An
+    /// item has its command's icon.
+    #[must_use]
+    pub fn icon(mut self, name: &'static str) -> Entry<C> {
+        for spec in &mut self.specs {
+            if let Spec::Submenu { mark, .. } | Spec::Lazy { mark, .. } = spec {
+                *mark = Some(Mark::Icon(name));
+            }
+        }
+        self
+    }
+
+    /// The same item with `keys`, such as `"Delete"`, at its end: those
+    /// that do the same where the menu is and are not the command's own,
+    /// as a list takes Delete for the row that it is on.
+    #[must_use]
+    pub fn shows_keys(mut self, keys: &'static str) -> Entry<C> {
+        for spec in &mut self.specs {
+            if let Spec::Command { keys: shown, .. } = spec {
+                *shown = Some(keys);
             }
         }
         self
@@ -226,6 +245,7 @@ impl<C: Uses<G>, G: Commands> MenuCommand<C, OwnCommand> for G {
             act: Act::new(Rc::new(self), C::route()),
             label: None,
             check: Check::None,
+            keys: None,
             state: None,
         }])
     }
@@ -255,7 +275,22 @@ where
     G: Commands,
 {
     let act = Act::new(Rc::new(make(!value)), C::route());
-    Entry::of(vec![Spec::Command { act, label: None, check: Check::Mark(value), state: None }])
+    marked(act, Check::Mark(value))
+}
+
+fn marked<C>(act: Act, check: Check) -> Entry<C> {
+    Entry::of(vec![Spec::Command { act, label: None, check, keys: None, state: None }])
+}
+
+/// One of a few items of which one holds, with a dot when it is that one:
+/// `command` makes it hold, and has the item's label. Where the choices
+/// are an enum, `radio_items` makes them all.
+pub fn radio_item<C, G>(chosen: bool, command: G) -> Entry<C>
+where
+    C: Uses<G>,
+    G: Commands,
+{
+    marked(Act::new(Rc::new(command), C::route()), Check::Radio(chosen))
 }
 
 /// An item for each choice of the enum `V`, with a dot by the one that is
@@ -277,21 +312,11 @@ where
             act: Act::new(Rc::new(make(choice.clone())), C::route()),
             label: Some(choice.label()),
             check: Check::Radio(*choice == value),
+            keys: None,
             state: None,
         })
         .collect();
     Entry::of(specs)
-}
-
-/// An item with a dot while it is the one of several that is `chosen`, for
-/// choices that are no enum's, as [`radio_items`]' are.
-pub fn radio_item<C, G>(chosen: bool, command: G) -> Entry<C>
-where
-    C: Uses<G>,
-    G: Commands,
-{
-    let act = Act::new(Rc::new(command), C::route());
-    Entry::of(vec![Spec::Command { act, label: None, check: Check::Radio(chosen), state: None }])
 }
 
 /// The commands a person uses most, as a row of their icons over the full
@@ -307,6 +332,7 @@ where
         act: Act::new(Rc::new(command), C::route()),
         label: None,
         check: Check::Tile,
+        keys: None,
         state: None,
     };
     Entry::of(commands.into_iter().map(tile).collect())
@@ -318,6 +344,12 @@ pub fn separator<C>() -> Entry<C> {
     Entry::of(vec![Spec::Separator])
 }
 
+/// `label` over the items that it is about, which is not chosen itself.
+#[must_use]
+pub fn heading<C>(label: impl Into<Text>) -> Entry<C> {
+    Entry::of(vec![Spec::Heading(label.into())])
+}
+
 /// A submenu built when it opens: DukUI calls `method` of the component
 /// then, and again while it stays open if the component's view is built
 /// again.
@@ -327,7 +359,7 @@ where
     M: Fn(&T) -> Menu<C> + 'static,
 {
     let source = Method { method: move |owner: &T| method(owner).specs, _owner: PhantomData };
-    Entry::of(vec![Spec::Lazy { label: label.into(), icon: None, source: Rc::new(source) }])
+    Entry::of(vec![Spec::Lazy { label: label.into(), mark: None, source: Rc::new(source) }])
 }
 
 /// A submenu built with the menu it is in, as `submenu![label, ..]` makes
@@ -337,7 +369,7 @@ pub fn submenu_of<C>(label: impl Into<Text>, fill: impl FnOnce(&mut Collector<C>
     let mut entries = Collector::new();
     fill(&mut entries);
     let items = Rc::new(entries.specs);
-    Entry::of(vec![Spec::Submenu { label: label.into(), icon: None, items }])
+    Entry::of(vec![Spec::Submenu { label: label.into(), mark: None, items }])
 }
 
 /// A menu: its title, then its entries, each an item, a separator, a

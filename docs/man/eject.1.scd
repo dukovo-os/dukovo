@@ -75,6 +75,17 @@ $ eject CAMERA
 $ eject mmcblk0
 ```
 
+The person in front of a graphical session needs no administrator for a
+drive that is theirs or everyone's: eject has *authd*(8) do it, as Atlas
+and the desktop do, the desktop by *eject* _NAME_ on *sessiond*(8)'s
+socket (ADR 1209). A disk then goes whole, with every volume on it, since
+it is the disk that is pulled out, and nothing is unmounted while a
+program uses something on it. The answer is _NAME_ *can be pulled out.*,
+or, where it is in use, which programs use it, as _Terminal_ *still uses*
+_NAME_*.* A notification says that it can be pulled out; one that the
+desktop could not eject says why there, and offers *Eject again*. A
+program is named by its app's name, or else by its process's.
+
 # OPTIONS
 
 *-v*, *--verbose*
@@ -93,5 +104,5 @@ line.
 
 # SEE ALSO
 
-*volumed*(8), *remount*(8), *findmnt*(8), *label*(1), *lsblk*(8), *floppy*(1),
-*burn*(1), *radix-block*(2), *systools*(1)
+*volumed*(8), *sessiond*(8), *remount*(8), *findmnt*(8), *label*(1), *lsblk*(8),
+*floppy*(1), *burn*(1), *radix-block*(2), *systools*(1)

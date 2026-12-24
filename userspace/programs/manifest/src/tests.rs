@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+extern crate std;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use alloc::{format, vec};
@@ -108,6 +110,24 @@ fn every_shipped_file_reads() {
         service::from_toml(SHIPPED[SHIPPED.len() - 1].1).unwrap().permissions,
         netd.permissions
     );
+}
+
+/// Those that [`SHIPPED`] has no line for as well.
+#[test]
+fn every_file_of_the_services_folder_reads() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../defaults/spark/services");
+    let mut read = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "toml") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            if let Err(err) = service::from_toml(&text) {
+                panic!("{}: {err}", path.display());
+            }
+            read += 1;
+        }
+    }
+    assert!(read > 30, "{folder} has the services");
 }
 
 /// The shipped service `name`, read.

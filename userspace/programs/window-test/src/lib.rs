@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
 use sysapi::memory::MemoryFile;
-use wayland_client::backend::WaylandError;
+use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_surface,
@@ -317,6 +317,7 @@ struct Told {
     /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
     title_bars: Option<client::Global>,
+    taskbar: Option<client::Global>,
     /// The global a terminal says where Enter went through, if the
     /// window server offers it to the program.
     typed: Option<client::Global>,
@@ -1288,6 +1289,27 @@ impl Client {
         self.sent()
     }
 
+    /// Says of the window what `say` does, through the taskbar's global,
+    /// naming the window by its toplevel.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window, the window server offers no taskbar, or it
+    /// is gone.
+    pub fn on_taskbar(
+        &mut self,
+        say: impl FnOnce(&client::Taskbar, &ObjectId) -> Result<(), client::NotSent>,
+    ) -> Outcome {
+        let backend = self.connection.backend();
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.taskbar) else {
+            return Err("the window server offers no taskbar".into());
+        };
+        let taskbar = client::Taskbar::bind(&backend, &registry.id(), global)?;
+        let toplevel = self.window()?.toplevel.id();
+        say(&taskbar, &toplevel)?;
+        self.sent()
+    }
+
     /// Whether the window server last said the window is kept above, once
     /// the program has all the window server sent.
     ///
@@ -1933,6 +1955,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     told.dialogs.manager = Some(registry.bind(name, 1, handle, ()));
                 }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+                "dukovo_taskbar_v1" => told.taskbar = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
                 "dukovo_reader_v1" => told.reads = Some((name, version)),

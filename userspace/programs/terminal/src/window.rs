@@ -17,6 +17,7 @@
 //! shows is drawn as fast as the screen shows.
 
 mod pointer;
+mod taskbar;
 
 use std::io::{self, Write};
 use std::ops::Range;
@@ -35,6 +36,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use window_frame::Rect;
 use window_protocols::accessibility::{self, Action};
 use window_protocols::client::{self, Accessible, BarSaid, TitleBar};
+use window_protocols::shell::Progress;
 use window_protocols::title_bar::Mode;
 
 use self::pointer::Pointer;
@@ -93,6 +95,8 @@ struct Shown {
     region: Option<(i32, i32, i32, i32)>,
     view: (i32, i32),
     title: String,
+    /// The progress the taskbar was last told of.
+    progress: (Progress, u32),
 }
 
 /// What of the window's picture is to be drawn again.
@@ -120,6 +124,9 @@ pub struct Window {
     /// The text's size, in window units.
     text: f32,
     active: bool,
+    /// A program rang the bell while the window had not the keyboard, and
+    /// the taskbar is still to be told.
+    rang: bool,
     /// What the window server said of the title bar the layout is for,
     /// and of the bar's tone the tabs in it are drawn for.
     said: Option<BarSaid>,
@@ -163,6 +170,7 @@ impl Window {
             scale: Scale::ONE,
             text: paint::TEXT,
             active: false,
+            rang: false,
             said: None,
             tone: None,
             laid: strip::lay(&widths, 0, 0),
@@ -273,6 +281,7 @@ impl Window {
             region: None,
             view: (0, 0),
             title,
+            progress: (Progress::None, 0),
         });
         Ok(())
     }
@@ -330,6 +339,7 @@ impl Window {
         }
         if self.active != asked.active {
             self.active = asked.active;
+            self.rang &= !asked.active;
             self.stale.row = true;
             self.stale.text = true;
         }
@@ -524,6 +534,7 @@ impl Window {
     /// Notes what came of the tab at the place `at` taking in what its
     /// program wrote.
     pub fn took(&mut self, at: usize, took: &Took) {
+        self.rang |= took.rang && !self.active;
         if at == self.front {
             self.stale.text |= took.changed;
         } else if took.changed || took.rang {
@@ -1291,5 +1302,24 @@ mod tests {
         // A tab that closed meanwhile gets nothing, and nobody else.
         window.pasted(555, "rm");
         assert_eq!((sent(&mut programs, 0), sent(&mut programs, 1)), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_bell_asks_for_the_person_only_while_the_window_has_not_the_keyboard() {
+        let (mut window, mut programs) = window(2, None);
+        written(&mut window, &mut programs, 1, b"\x07");
+        assert!(!window.rang);
+        window.active = false;
+        written(&mut window, &mut programs, 1, b"\x07");
+        assert!(window.rang);
+    }
+
+    #[test]
+    fn the_button_shows_the_front_tab_s_progress_or_else_another_s() {
+        let (mut window, mut programs) = window(2, None);
+        written(&mut window, &mut programs, 1, b"\x1b]9;4;1;20\x07");
+        assert_eq!(window.progress(), (Progress::Normal, 200));
+        written(&mut window, &mut programs, 0, b"\x1b]9;4;2;70\x07");
+        assert_eq!(window.progress(), (Progress::Failed, 700));
     }
 }

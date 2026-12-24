@@ -67,7 +67,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .map_err(|why| util::fail(format!("{}: cannot unmount: {why}", place.display())))?;
     let changed = change(&device, format, &name);
     // As its owner's again, also if its name stayed.
-    let (said, _) = volumed::mount_volume(&device, |_| mount.owner);
+    let said = volumed::mount_volume(&device, |_| mount.owner).said;
     changed?;
     writeln!(out, "label: {said}")?;
     Ok(0)
