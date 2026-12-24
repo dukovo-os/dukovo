@@ -867,8 +867,11 @@ spark: the watchdog restarted the machine: the last boot stopped responding
 ```
 
 Powering off or restarting gives the watchdog its longest timeout, up to
-ten minutes, while the kernel writes the filesystems back; halting stops
-it. *watchdog*(8) shows its state.
+ten minutes, while the kernel writes the filesystems back, and gives it anew
+whenever a disk finishes a request; halting stops it. *watchdog*(8) shows
+its state. The kernel itself ends a machine whose power-off, restart or halt
+hangs, once nothing has been at work for 90 seconds and it has logged where
+each thread waits (*radix-debug*(7)).
 
 # POSIX PROGRAMS
 
