@@ -52,7 +52,9 @@ volumed: vda3 is new on vda, which was partitioned again; left unmounted
 
 When a disk is pulled out, volumed unmounts what is mounted at
 _/volumes_ from it and its partitions, including what Spark mounted
-there at boot, and removes the directories. Unmount a volume with
+there at boot, and removes the directories, also while a program has a file
+on it open: the disk finds its place free when it comes back. Unmount a
+volume with
 *eject*(1) before pulling its disk out, so that what it holds is
 written first.
 

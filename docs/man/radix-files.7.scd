@@ -368,7 +368,9 @@ filesystem first, and fails with *in_use* while anything is mounted on it
 or anything holds a capability to a place in it, and with the sync's
 error if what the filesystem holds cannot be written; once the disk it
 was mounted from is gone, as a USB stick pulled out is, it unmounts all
-the same, what it held unwritten lost (ADR 0163). A rename never moves a
+the same: what it held unwritten is lost (ADR 0163), the place is free for
+the next mount, and capabilities to places in it stay good for what memory
+still has and fail for the rest (ADR 1263). A rename never moves a
 file between filesystems (*cross_mount*), and a mount point cannot be
 removed.
 
