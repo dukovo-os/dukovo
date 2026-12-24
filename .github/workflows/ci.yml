@@ -1342,12 +1342,12 @@ jobs:
             # patched, to the host lock or to the toolchain.
             echo "render=$(needs '^(userspace/programs/dukui/dukui-render/|userspace/programs/patches/|userspace/programs/host/Cargo\.lock|tools/xtask/src/patched\.rs|rust-toolchain\.toml)')"
             # DukUI's speed is counted for a change to what its rows run:
-            # DukUI, the window server and the crates it uses, sysapi, the
-            # kernel and its interface, the C library and Rust's standard
-            # library, the patched crates, the programs' lock file, the
-            # toolchain and the measuring itself. A test of xtask's holds
-            # this to the crates' dependencies.
-            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|aids|consent|display|font-index|input|keymap|launchers|manifest|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
+            # DukUI, Atlas, the window server and the crates they use,
+            # sysapi, the kernel and its interface, the C library and Rust's
+            # standard library, the patched crates, the programs' lock file,
+            # the toolchain and the measuring itself. A test of xtask's
+            # holds this to the crates' dependencies.
+            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|accounts|acl|aids|atlas|consent|display|docd|file-job|file-kit|file-work|font-index|input|keymap|launchers|manifest|notifications|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|uninstall|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
           } | tee -a "$GITHUB_OUTPUT"
 
       # ob chooses a pull request's boot tests (ADR 0421), so this job

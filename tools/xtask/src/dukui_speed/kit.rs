@@ -36,6 +36,13 @@ const APPS: [&str; 9] = [
     "speed-window",
 ];
 
+/// Atlas over the files of a row, and the docd it works with, in both sorts.
+/// They are built after the others and apart from them: Atlas has parts of
+/// DukUI that no app of a person's has, and with them in one build the others
+/// would have them too.
+const ATLAS: [&str; 2] = ["speed-atlas", "speed-docd"];
+const ATLAS_FEATURE: &str = "dukui-speed/atlas";
+
 /// The folders the program finds its apps in.
 const SHIPPED: &str = "shipped";
 const MEASURED: &str = "measured";
@@ -60,8 +67,12 @@ pub const SERVICES_FOLDER: &str = "services";
 ///
 /// If a program does not build, or a file cannot be copied.
 pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
-    let shipped = build(ctx, SHIPPED_TARGET, &["windowd", PACKAGE], "windowd/test-input")?;
-    let measured = build(ctx, MEASURED_TARGET, &[PACKAGE], "dukui-speed/measure")?;
+    let input = "windowd/test-input";
+    let measure = "dukui-speed/measure";
+    let shipped = build(ctx, SHIPPED_TARGET, &["windowd", PACKAGE], &[input], &[])?;
+    build(ctx, SHIPPED_TARGET, &[PACKAGE], &[ATLAS_FEATURE], &ATLAS)?;
+    let measured = build(ctx, MEASURED_TARGET, &[PACKAGE], &[measure], &[])?;
+    build(ctx, MEASURED_TARGET, &[PACKAGE], &[measure, ATLAS_FEATURE], &ATLAS)?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
     }
@@ -71,7 +82,7 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     }
     copy(&shipped.join("windowd"), &dir.join("windowd"))?;
     copy(&measured.join(PACKAGE), &dir.join(PACKAGE))?;
-    for app in APPS {
+    for app in APPS.into_iter().chain(ATLAS) {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
     }
@@ -82,16 +93,26 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Builds the programs of `packages` for Radix with `features` in the folder
-/// `target` of the tree's build folder. Returns where they are.
-fn build(ctx: &Ctx, target: &str, packages: &[&str], features: &str) -> Result<PathBuf> {
+/// Builds the programs of `packages` for Radix with `features`, or only those
+/// that `only` names, if it names any, in the folder `target` of the tree's
+/// build folder. Returns where they are.
+fn build(
+    ctx: &Ctx,
+    target: &str,
+    packages: &[&str],
+    features: &[&str],
+    only: &[&str],
+) -> Result<PathBuf> {
     let toolchain = crate::ports::find_toolchain(ctx)?;
     let target = ctx.target.join(target);
     userspace::forget_stale_programs_in(ctx, &toolchain, &target)?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain)?;
-    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]);
+    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", &features.join(",")]);
     for package in packages {
         cmd.args(["-p", package]);
+    }
+    for program in only {
+        cmd.args(["--bin", program]);
     }
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release"))
