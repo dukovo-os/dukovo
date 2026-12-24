@@ -143,6 +143,7 @@ macro_rules! rows {
             })
             .on_zoom(move |steps| says(id, OnList::Zoomed(steps)))
             .on_visible(move |seen| says(id, OnList::Seen(seen)))
+            .anchor(::dukui::layout::Edge::Top)
     }};
 }
 

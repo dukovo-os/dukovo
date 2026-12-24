@@ -175,3 +175,14 @@ fn a_new_message_shows_at_the_end_while_the_list_is_there() {
     app.run(Chat::NewForOld);
     assert_eq!(top(&mut app, 1_202), last + 20 - 60);
 }
+
+#[test]
+fn a_list_anchored_at_its_first_row_shows_what_comes_before_it_while_it_is_there() {
+    let mut app = showing(Edge::Top);
+    app.run(Chat::Older(500));
+    assert_eq!(top(&mut app, 500), 0);
+    app.scroll(Role::List, "Messages", Vector::new(0.0, 15.0));
+    let before = top(&mut app, 502);
+    app.run(Chat::Older(1));
+    assert_eq!(top(&mut app, 502), before, "the person is no longer at the first row");
+}

@@ -18,6 +18,7 @@ mod looking;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dukui::layout::Edge;
 use dukui::{Cx, DateTime, Keys, Selection};
 use file_kit::list::{Folder, Item, News, Phase};
 use file_kit::names::Name;
@@ -406,7 +407,8 @@ impl Pane {
         let looks_other = view.look != self.view.look || view.points != self.view.points;
         self.visit = Visit::Own;
         self.view = view;
-        self.own.sort(self.view.order, cx);
+        let across = self.view.look == Look::List;
+        self.own.sort(self.view.order, if across { Edge::Start } else { Edge::Top }, cx);
         // The same rows stay in sight, in a list of another kind.
         let last = self.own.last_seen();
         if let Some(key) = self.chosen().first().or(last).filter(|_| looks_other) {
@@ -428,7 +430,7 @@ impl Pane {
             self.visit = visit;
         }
         for beside in &mut self.beside {
-            beside.sort(with.common.view(beside.place()).order, cx);
+            beside.sort(with.common.view(beside.place()).order, Edge::Top, cx);
         }
         self.show_hidden(with.hidden, cx);
     }

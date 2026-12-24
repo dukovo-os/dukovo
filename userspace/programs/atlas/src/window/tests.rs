@@ -19,6 +19,9 @@ use crate::kept::Kept;
 use crate::pane::Left;
 use crate::scratch::{PATIENCE, Played, Scratch};
 
+mod free_room;
+mod order;
+
 /// A home with a few folders and files.
 fn home() -> Scratch {
     let home = Scratch::new();
@@ -50,6 +53,16 @@ fn atlas_of(common: Common, at: Where) -> TestApp {
 
 fn title(app: &mut TestApp) -> String {
     app.window(0).title().replace(['\u{2068}', '\u{2069}'], "")
+}
+
+/// Runs `app` until `is_there`, which takes its own time.
+fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp) -> bool) {
+    let begun = Instant::now();
+    while !is_there(app) {
+        assert!(begun.elapsed() < PATIENCE, "{what}");
+        thread::sleep(Duration::from_millis(10));
+        app.settle();
+    }
 }
 
 /// Whether the row `name` of the column `column` is chosen.
@@ -230,7 +243,7 @@ mod as_administrator {
             }
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Administrator(home.path("documents/letters")));
         app.settle();
         app.expect(Role::Row, "secret");
@@ -323,7 +336,7 @@ mod gone {
             })],
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(format!("{letters}/old")));
         app.settle();
         app.expect(Role::Row, "1999.txt");
@@ -419,7 +432,7 @@ mod dropping {
             Ask::Do(_) => vec![done(None, Vec::new())],
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path(at)));
         // Room for two rows of the largest icons.
         app.resize(1400, 1200);
@@ -526,7 +539,7 @@ mod by_the_keys {
     fn a_folder_is_gone_to_and_one_is_made_there_and_named() {
         let home = home();
         let docd = Played::new(&home, makes);
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path("music")));
         app.press("ctrl+l");
         app.type_text("~/documents/work");
