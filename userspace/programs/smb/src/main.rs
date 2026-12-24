@@ -12,15 +12,13 @@
 //!   files.
 //! - `smb ls [-o OPTIONS] //SERVER/SHARE[/FOLDER]` lists a folder.
 //!
-//! The options are mount.cifs(8)'s (options.rs). The password is the
+//! The client is the library beside this command (lib.rs). The options
+//! are mount.cifs(8)'s (options.rs). The password is the
 //! option's, the credentials file's or `$PASSWD`'s, or else is asked for
 //! on the terminal; the account is the option's or `$USER`.
 
 #![forbid(unsafe_code)]
 
-mod fs;
-mod options;
-mod share;
 mod sys;
 
 use std::env;
@@ -29,8 +27,9 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::exit;
+use std::time::Duration;
 
-use fuser::{Session, SessionACL};
+use folder_server::{Begins, KEEPS, Tree, serve};
 use radix_abi::directory::{self, MountFlags};
 use radix_abi::startup;
 use sysapi::fd::{self, Standard};
@@ -38,9 +37,8 @@ use sysapi::kernel::SYS;
 use sysapi::process::{self, Fork};
 use sysapi::terminal::{self, When};
 
-use crate::fs::{Shown, SmbFs};
-use crate::options::{Options, Target};
-use crate::share::{Account, Share};
+use smb::options::{Options, Target};
+use smb::{Account, Share, Shown, SmbFs};
 
 const USAGE: &str = "usage: smb mount [-f] [-o OPTIONS] //SERVER/SHARE[/FOLDER] DIR
        smb shares [-o OPTIONS] //SERVER
@@ -190,8 +188,8 @@ fn mount(args: &[String]) -> Result<(), Fail> {
     };
     let how = Mount { target, account, dir, shown, read_only: options.read_only };
     if flags.contains(&'f') {
-        let session = how.mounted().map_err(failed)?;
-        return serve(session);
+        let (tree, device) = how.mounted().map_err(failed)?;
+        return served(&tree, device);
     }
     in_background(&how)
 }
@@ -206,10 +204,11 @@ struct Mount {
 }
 
 impl Mount {
-    /// Connects to the share and mounts it, for its filesystem to be
-    /// served.
-    fn mounted(&self) -> Result<Session<SmbFs>, String> {
-        let mut share = Share::connect(&self.account, &self.target.share)?;
+    /// Connects to the share and mounts it: its files, and the connection
+    /// of /devices/fuse to serve them on.
+    fn mounted(&self) -> Result<(Tree, OwnedFd), String> {
+        let mut share =
+            Share::connect(&self.account, &self.target.share).map_err(|e| e.to_string())?;
         let source = self.target.source();
         if !self.target.path.is_empty() {
             let info = share.stat(&self.target.path).map_err(|e| format!("{source}: {e}"))?;
@@ -234,15 +233,15 @@ impl Mount {
             flags,
         )
         .map_err(|status| format!("cannot mount at {path}: {}", sys::said(status)))?;
-        let fs = SmbFs::new(share, &self.target.path, self.shown, self.read_only);
-        Ok(Session::from_fd(fs, OwnedFd::from(device), SessionACL::All))
+        let files = SmbFs::new(share, &self.target.path, self.shown, self.read_only, KEEPS);
+        Ok((Tree::alone(Box::new(files)), OwnedFd::from(device)))
     }
 }
 
 /// Serves the share until it is unmounted, then signs out.
-fn serve(mut session: Session<SmbFs>) -> Result<(), Fail> {
-    let served = session.run();
-    drop(session);
+fn served(tree: &Tree, device: OwnedFd) -> Result<(), Fail> {
+    let served = serve(tree, device, Begins::New);
+    tree.end(Duration::from_secs(5));
     served.map_err(|e| failed(format!("the mount ended: {e}")))
 }
 
@@ -284,11 +283,11 @@ fn background(how: &Mount, mut report: File) -> i32 {
     // from the terminal.
     let _ = process::new_session();
     match how.mounted() {
-        Ok(session) => {
+        Ok((tree, device)) => {
             quiet();
             let _ = report.write_all(&[0]);
             drop(report);
-            i32::from(serve(session).is_err())
+            i32::from(served(&tree, device).is_err())
         }
         Err(why) => {
             let _ = report.write_all(why.as_bytes());
@@ -355,8 +354,7 @@ fn ask(prompt: &str) -> Result<String, Fail> {
     }
 }
 
-/// `smb shares`: the server's shares of files, without its
-/// administrative ones (`C$`, `ADMIN$`), which smb2 leaves out.
+/// `smb shares`: the server's shares of files.
 fn shares(args: &[String]) -> Result<(), Fail> {
     let Parsed { mut options, operands, .. } = parse(args, "")?;
     let [server] = operands.as_slice() else { return Err(usage("shares takes a server")) };
@@ -365,13 +363,7 @@ fn shares(args: &[String]) -> Result<(), Fail> {
         return Err(usage(format!("{server}: give the server alone (//{})", target.host)));
     }
     let account = account(&target, &mut options)?;
-    let rt = share::runtime().map_err(|e| failed(format!("no runtime: {e}")))?;
-    let mut client = share::sign_in(&rt, &account)
-        .map_err(|e| failed(format!("cannot sign in to {}: {e}", account.addr)))?;
-    let mut shares = rt
-        .block_on(client.list_shares())
-        .map_err(|e| failed(format!("cannot list the shares of {}: {e}", account.addr)))?;
-    shares.sort_by_key(|share| share.name.to_lowercase());
+    let shares = smb::shares(&account).map_err(|e| failed(e.to_string()))?;
     let width = shares.iter().map(|share| share.name.chars().count()).max().unwrap_or(0);
     let mut out = io::stdout().lock();
     for share in &shares {
@@ -390,11 +382,10 @@ fn list(args: &[String]) -> Result<(), Fail> {
         return Err(usage(format!("{folder}: no share named")));
     }
     let account = account(&target, &mut options)?;
-    let mut share = Share::connect(&account, &target.share).map_err(failed)?;
+    let mut share = Share::connect(&account, &target.share).map_err(|e| failed(e.to_string()))?;
     let listed = share.list(&target.path);
     share.disconnect();
     let mut entries = listed.map_err(|e| failed(format!("{}: {e}", target.source())))?;
-    entries.retain(|entry| entry.name != "." && entry.name != "..");
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     let mut out = io::stdout().lock();
     for entry in &entries {

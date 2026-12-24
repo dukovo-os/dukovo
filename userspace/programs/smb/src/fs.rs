@@ -1,771 +1,535 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The share as a filesystem, served with fuser through /devices/fuse
-//! (ADR 0226).
+//! A share's files as a place of folder-server's ([`Files`]).
 //!
-//! A node number stands for a path of the share, from the first time the
-//! kernel looks it up until it forgets it; a rename moves the paths
-//! beneath. SMB has no owners and modes as POSIX has: every file is the
-//! mounting user's, or the `uid` and `gid` given, with `file_mode` or
-//! `dir_mode`, less the write bits when the server marks it read-only, as
-//! Linux's cifs shows a share without the POSIX extensions. A chmod that
-//! takes the write bits away marks the file read-only, and one that gives
-//! them back unmarks it; owners do not change. Symbolic and hard links
-//! and device nodes are not made (EPERM).
+//! SMB has no owners and modes as POSIX has: every file is the mounting
+//! user's, or the `uid` and `gid` given, with `file_mode` or `dir_mode`,
+//! less the write bits when the server marks it read-only, as Linux's cifs
+//! shows a share without the POSIX extensions. A chmod that takes the
+//! write bits away marks the file read-only, and one that gives them back
+//! unmarks it; owners do not change. A link of the server's is a symbolic
+//! link, which nothing here walks into, so that whoever removes a folder
+//! removes the link and not what it leads to. Symbolic and hard links and
+//! device nodes are not made (EPERM).
 //!
-//! A directory is listed once, when it is opened, so that a listing goes
-//! on rightly while its names are removed. Files are opened on the server
-//! when the kernel opens them, and their handles closed when it releases
-//! them.
+//! What a listing said of files is kept for a moment (folder-server's
+//! [`Kept`]). Files are opened on the server when the kernel opens them,
+//! and their handles closed when it releases them.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use fuser::{
-    FileAttr, FileType, Filesystem, KernelConfig, ReplyAttr, ReplyCreate, ReplyData,
-    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow,
+use folder_server::{
+    Changes, Errno, FileAttr, FileType, Files, Kept, Listed, Made, Paths, Space, TimeOrNow, Who,
 };
-use libc::c_int;
 use smb2::msg::create::CreateDisposition;
-use smb2::types::FileId;
+use smb2::pack::FileTime;
 use smb2::types::flags::FileAttributes;
+use smb2::{DirectoryEntry, FileInfo, FileTimes};
 
-use crate::share::{self, MAX_IO, Share};
+use crate::share::{self, Share};
 
-/// How long the kernel keeps what it is told: the server's files change
-/// under other clients too.
-const TTL: Duration = Duration::from_secs(1);
+/// The longest name SMB takes.
+const NAME_MAX: u32 = 255;
 
-/// The root's node number, as the protocol fixes it.
-const ROOT: u64 = 1;
+/// A symbolic link's reparse tag, and a junction's (MS-FSCC 2.1.2.1).
+const SYMLINK_TAG: u32 = 0xA000_000C;
+const JUNCTION_TAG: u32 = 0xA000_0003;
+
+/// The flag of a symbolic link whose target is relative (MS-FSCC 2.1.2.4).
+const SYMLINK_FLAG_RELATIVE: u32 = 1;
 
 /// Who the files are shown as: owner, group and modes.
 #[derive(Clone, Copy)]
 pub struct Shown {
+    /// The owner.
     pub uid: u32,
+    /// The group.
     pub gid: u32,
+    /// The files' permission bits.
     pub file_mode: u16,
+    /// The folders' permission bits.
     pub dir_mode: u16,
 }
 
-/// A node: its path, and how many times the kernel was given it.
-struct Node {
-    path: String,
-    lookups: u64,
+/// An open file: its node, and the share's handle.
+struct Open {
+    node: u64,
+    file: share::File,
 }
 
-/// The nodes the kernel holds, by number and by path.
-pub struct Nodes {
-    nodes: HashMap<u64, Node>,
-    by_path: HashMap<String, u64>,
-    next: u64,
-}
-
-impl Nodes {
-    /// The root's alone, at `root`, a folder of the share or its top ("").
-    pub fn new(root: &str) -> Nodes {
-        let mut nodes = HashMap::new();
-        nodes.insert(ROOT, Node { path: root.to_string(), lookups: 0 });
-        let mut by_path = HashMap::new();
-        by_path.insert(root.to_string(), ROOT);
-        Nodes { nodes, by_path, next: ROOT + 1 }
-    }
-
-    /// The path of node `ino`: ENOENT if the kernel never had it, or if
-    /// what it named is gone.
-    pub fn path(&self, ino: u64) -> Result<String, c_int> {
-        match self.nodes.get(&ino) {
-            Some(node) if ino == ROOT || !node.path.is_empty() => Ok(node.path.clone()),
-            _ => Err(libc::ENOENT),
-        }
-    }
-
-    /// The node number of `path`, given to the kernel once more.
-    pub fn give(&mut self, path: &str) -> u64 {
-        if let Some(&ino) = self.by_path.get(path) {
-            if let Some(node) = self.nodes.get_mut(&ino) {
-                node.lookups += 1;
-            }
-            return ino;
-        }
-        let ino = self.next;
-        self.next += 1;
-        self.nodes.insert(ino, Node { path: path.to_string(), lookups: 1 });
-        self.by_path.insert(path.to_string(), ino);
-        ino
-    }
-
-    /// The node number `path` has, if the kernel holds one.
-    pub fn known(&self, path: &str) -> Option<u64> {
-        self.by_path.get(path).copied()
-    }
-
-    /// The kernel lets go of `count` of node `ino`'s lookups; the node goes
-    /// with its last.
-    pub fn forget(&mut self, ino: u64, count: u64) {
-        let Some(node) = self.nodes.get_mut(&ino) else { return };
-        node.lookups = node.lookups.saturating_sub(count);
-        if node.lookups == 0 && ino != ROOT {
-            let path = std::mem::take(&mut node.path);
-            self.nodes.remove(&ino);
-            if self.by_path.get(&path) == Some(&ino) {
-                self.by_path.remove(&path);
-            }
-        }
-    }
-
-    /// Moves the paths of `from` and those beneath it to `to`; what was at
-    /// `to` is gone, replaced.
-    pub fn moved(&mut self, from: &str, to: &str) {
-        self.removed(to);
-        let prefix = format!("{from}/");
-        let moving: Vec<(String, u64)> = self
-            .by_path
-            .iter()
-            .filter(|(path, _)| *path == from || path.starts_with(&prefix))
-            .map(|(path, &ino)| (path.clone(), ino))
-            .collect();
-        for (path, _) in &moving {
-            self.by_path.remove(path);
-        }
-        for (path, ino) in moving {
-            let new = format!("{to}{}", &path[from.len()..]);
-            if let Some(node) = self.nodes.get_mut(&ino) {
-                node.path.clone_from(&new);
-            }
-            self.by_path.insert(new, ino);
-        }
-    }
-
-    /// `path` is gone: its node stays until forgotten, but names nothing.
-    pub fn removed(&mut self, path: &str) {
-        if let Some(ino) = self.by_path.remove(path)
-            && let Some(node) = self.nodes.get_mut(&ino)
-        {
-            node.path = String::new();
-        }
-    }
-}
-
-/// An open directory: what it held when opened.
-struct Listing {
-    entries: Vec<(String, FileType)>,
-}
-
-/// The filesystem.
+/// A share's files.
 pub struct SmbFs {
     share: Share,
+    /// The folder of the share that is the root, "" for its top.
+    top: String,
     shown: Shown,
     read_only: bool,
-    nodes: Nodes,
-    files: HashMap<u64, FileId>,
-    listings: HashMap<u64, Listing>,
+    keeps: Duration,
+    paths: Paths,
+    /// What each folder's listing said, by the folder's node.
+    kept: Kept<u64, FileAttr>,
+    files: HashMap<u64, Open>,
     next_handle: u64,
 }
 
-/// `parent`'s path joined with `name`.
-fn join(parent: &str, name: &str) -> String {
-    if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") }
+// `map_err` hands the error over.
+#[allow(clippy::needless_pass_by_value)]
+fn failed(err: smb2::Error) -> Errno {
+    share::errno(&err)
 }
 
-/// A name the kernel gives, as text: SMB names are Unicode.
-fn text(name: &OsStr) -> Result<&str, c_int> {
-    name.to_str().ok_or(libc::EINVAL)
+/// A time of the share's as a [`SystemTime`].
+fn system_time(time: FileTime) -> SystemTime {
+    time.to_system_time().unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// Whether open(2)'s `flags` ask to write.
-fn writes(flags: i32) -> bool {
-    flags & libc::O_ACCMODE != libc::O_RDONLY
+/// A time to set, as the share writes it.
+fn file_time(time: TimeOrNow) -> FileTime {
+    FileTime::from_system_time(match time {
+        TimeOrNow::SpecificTime(time) => time,
+        TimeOrNow::Now => SystemTime::now(),
+    })
+}
+
+/// `attributes` marked read-only, or not, as `mode` says, if that changes
+/// them.
+fn marked(attributes: u32, mode: u32) -> Option<FileAttributes> {
+    let mut marked = attributes & !FileAttributes::READONLY;
+    if mode & 0o200 == 0 {
+        marked |= FileAttributes::READONLY;
+    }
+    if marked == attributes {
+        return None;
+    }
+    // NORMAL stands alone: with others, it is left out; and none at all,
+    // which SET_INFO takes as no change, is it.
+    Some(FileAttributes(match marked & !FileAttributes::NORMAL {
+        0 => FileAttributes::NORMAL,
+        others => others,
+    }))
+}
+
+/// `count` UTF-16LE bytes of `buffer` from `offset` on, as text without a
+/// NUL.
+fn utf16(buffer: &[u8], offset: u16, count: u16) -> Option<String> {
+    let bytes = buffer.get(usize::from(offset)..)?.get(..usize::from(count))?;
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+    String::from_utf16(&units).ok().filter(|text| !text.is_empty() && !text.contains('\0'))
+}
+
+/// Where the reparse point `data` leads, if it is a symbolic link or a
+/// junction (MS-FSCC 2.1.2.4 and 2.1.2.5).
+fn link_target(data: &[u8]) -> Option<String> {
+    let word = |at: usize| Some(u16::from_le_bytes(*data.get(at..)?.first_chunk()?));
+    let long = |at: usize| Some(u32::from_le_bytes(*data.get(at..)?.first_chunk()?));
+    let tag = long(0)?;
+    let body = data.get(8..)?.get(..usize::from(word(4)?))?;
+    let (substitute, print) = ((word(8)?, word(10)?), (word(12)?, word(14)?));
+    let names_at = match tag {
+        SYMLINK_TAG => 12,
+        JUNCTION_TAG => 8,
+        _ => return None,
+    };
+    let names = body.get(names_at..)?;
+    if tag == SYMLINK_TAG && long(16)? & SYMLINK_FLAG_RELATIVE != 0 {
+        let target = utf16(names, substitute.0, substitute.1)?;
+        return Some(smb2::decode_path(&target));
+    }
+    utf16(names, print.0, print.1)
 }
 
 impl SmbFs {
-    /// The share's files, from its folder `root` ("" for its top).
-    pub fn new(share: Share, root: &str, shown: Shown, read_only: bool) -> SmbFs {
+    /// The files of `share` from its folder `top` ("" for all of it),
+    /// shown as `shown` says, which the kernel may keep for `keeps`.
+    #[must_use]
+    pub fn new(share: Share, top: &str, shown: Shown, read_only: bool, keeps: Duration) -> SmbFs {
         SmbFs {
             share,
+            top: top.to_string(),
             shown,
             read_only,
-            nodes: Nodes::new(root),
+            keeps,
+            paths: Paths::new(),
+            kept: Kept::new(keeps),
             files: HashMap::new(),
-            listings: HashMap::new(),
             next_handle: 1,
         }
     }
 
-    fn path(&self, ino: u64) -> Result<String, c_int> {
-        self.nodes.path(ino)
+    /// The share's path of `path`, which is from the root on.
+    fn on_share(&self, path: PathBuf) -> Result<String, Errno> {
+        let path = path.into_os_string().into_string().map_err(|_| libc::EINVAL)?;
+        Ok(match (self.top.as_str(), path.as_str()) {
+            ("", _) => path,
+            (top, "") => top.to_string(),
+            (top, path) => format!("{top}/{path}"),
+        })
     }
 
-    fn child(&self, parent: u64, name: &OsStr) -> Result<String, c_int> {
-        Ok(join(&self.path(parent)?, text(name)?))
+    fn path(&self, node: u64) -> Result<String, Errno> {
+        self.on_share(self.paths.path(node)?)
     }
 
-    /// A node's attributes from what the server says of it.
-    fn attr(&self, ino: u64, info: &smb2::FileInfo) -> FileAttr {
-        self.attributes(
-            ino,
-            info.is_directory,
-            info.size,
-            info.attributes.0,
-            [info.accessed, info.modified, info.changed, info.created],
-        )
+    fn child(&self, folder: u64, name: &OsStr) -> Result<String, Errno> {
+        self.on_share(self.paths.path_in(folder, name)?)
     }
 
-    fn attributes(
+    fn writable(&self) -> Result<(), Errno> {
+        if self.read_only { Err(libc::EROFS) } else { Ok(()) }
+    }
+
+    /// A file's attributes from what the server says of it, without its
+    /// node's number.
+    fn shown_as(
         &self,
-        ino: u64,
-        directory: bool,
+        is_directory: bool,
+        is_link: bool,
         size: u64,
         attributes: u32,
-        [accessed, modified, changed, created]: [smb2::pack::FileTime; 4],
+        [accessed, modified, changed, created]: [FileTime; 4],
     ) -> FileAttr {
-        let (kind, mut perm) = if directory {
+        let (kind, mut perm) = if is_link {
+            (FileType::Symlink, 0o777)
+        } else if is_directory {
             (FileType::Directory, self.shown.dir_mode)
         } else {
             (FileType::RegularFile, self.shown.file_mode)
         };
-        if (attributes & FileAttributes::READONLY != 0 && !directory) || self.read_only {
+        if kind != FileType::Symlink
+            && ((attributes & FileAttributes::READONLY != 0 && !is_directory) || self.read_only)
+        {
             perm &= !0o222;
         }
         FileAttr {
-            ino,
+            ino: 0,
             size,
             blocks: size.div_ceil(512),
-            atime: share::system_time(accessed),
-            mtime: share::system_time(modified),
-            ctime: share::system_time(changed),
-            crtime: share::system_time(created),
+            atime: system_time(accessed),
+            mtime: system_time(modified),
+            ctime: system_time(changed),
+            crtime: system_time(created),
             kind,
             perm,
-            nlink: if directory { 2 } else { 1 },
+            nlink: if kind == FileType::Directory { 2 } else { 1 },
             uid: self.shown.uid,
             gid: self.shown.gid,
             rdev: 0,
-            blksize: MAX_IO,
+            blksize: 64 * 1024,
             flags: 0,
         }
     }
 
-    /// Looks `path` up: its node, given to the kernel, and attributes.
-    fn entry(&mut self, path: &str) -> Result<FileAttr, c_int> {
-        let info = self.share.stat(path).map_err(|e| share::errno(&e))?;
-        let ino = self.nodes.give(path);
-        Ok(self.attr(ino, &info))
+    fn of_info(&self, info: &FileInfo) -> FileAttr {
+        let times = [info.accessed, info.modified, info.changed, info.created];
+        self.shown_as(info.is_directory, info.is_link(), info.size, info.attributes.0, times)
     }
 
-    fn handle(&mut self) -> u64 {
-        self.next_handle += 1;
-        self.next_handle - 1
+    /// A listing has no time of access: the time of the last write stands
+    /// for it.
+    fn of_entry(&self, entry: &DirectoryEntry) -> FileAttr {
+        let times = [entry.modified, entry.modified, entry.changed, entry.created];
+        self.shown_as(entry.is_directory, entry.is_link(), entry.size, entry.attributes.0, times)
     }
 
-    fn file(&self, fh: u64) -> Result<FileId, c_int> {
-        self.files.get(&fh).copied().ok_or(libc::EBADF)
+    fn stat(&mut self, path: &str) -> Result<FileAttr, Errno> {
+        let info = self.share.stat(path).map_err(failed)?;
+        Ok(self.of_info(&info))
     }
 
-    fn writable(&self) -> Result<(), c_int> {
-        if self.read_only { Err(libc::EROFS) } else { Ok(()) }
+    /// What a listing said of `name` in `folder`, if it is a plain file: a
+    /// folder is asked for, as Samba lists a symbolic link to one as a
+    /// folder, and a stat tells.
+    fn kept_file(&mut self, folder: u64, name: &OsStr) -> Option<FileAttr> {
+        self.kept.find(&folder, name).filter(|kept| kept.kind == FileType::RegularFile).copied()
     }
 
-    fn set_attributes(
-        &mut self,
-        path: &str,
-        mode: Option<u32>,
-        times: Option<(Option<SystemTime>, Option<SystemTime>)>,
-    ) -> Result<(), c_int> {
-        let mut set = share::times(None, None);
-        if let Some((accessed, modified)) = times {
-            set = share::times(accessed, modified);
+    /// Looks `name` up in `folder`, whose node the kernel is given.
+    fn entry(&mut self, folder: u64, name: &OsStr, found: FileAttr) -> FileAttr {
+        FileAttr { ino: self.paths.give(folder, name), ..found }
+    }
+
+    /// Node `node` changes: its folder's listing no longer says what it is.
+    fn changes(&mut self, node: u64) {
+        if let Some((folder, _)) = self.paths.place(node) {
+            self.kept.changed(&folder);
         }
-        if let Some(mode) = mode {
-            let info = self.share.stat(path).map_err(|e| share::errno(&e))?;
-            let mut attributes = info.attributes.0;
-            if mode & 0o200 == 0 {
-                attributes |= FileAttributes::READONLY;
-            } else {
-                attributes &= !FileAttributes::READONLY;
-            }
-            if attributes != info.attributes.0 {
-                // NORMAL stands alone: with others, it is left out; and
-                // none at all, which SET_INFO takes as no change, is it.
-                if attributes & !FileAttributes::NORMAL != 0 {
-                    attributes &= !FileAttributes::NORMAL;
-                } else {
-                    attributes = FileAttributes::NORMAL;
-                }
-                set.attributes = Some(FileAttributes(attributes));
-            }
+    }
+
+    fn keep_open(&mut self, node: u64, file: share::File) -> u64 {
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        self.files.insert(handle, Open { node, file });
+        handle
+    }
+
+    /// Makes `call` on the open file `handle`, with the path its node has,
+    /// by which it is opened again on a new session.
+    fn on_file<T>(
+        &mut self,
+        handle: u64,
+        call: impl FnOnce(&mut Share, &mut share::File, Option<&str>) -> smb2::Result<T>,
+    ) -> Result<T, Errno> {
+        let node = self.files.get(&handle).ok_or(libc::EBADF)?.node;
+        let path = self.path(node).ok();
+        let open = self.files.get_mut(&handle).ok_or(libc::EBADF)?;
+        call(&mut self.share, &mut open.file, path.as_deref()).map_err(failed)
+    }
+
+    fn set_size(&mut self, path: &str, handle: Option<u64>, size: u64) -> Result<(), Errno> {
+        if let Some(handle) = handle.filter(|handle| self.files.contains_key(handle)) {
+            return self.on_file(handle, |share, file, path| share.set_size(file, path, size));
+        }
+        let mut file =
+            self.share.open(path, true, CreateDisposition::FileOpen, false).map_err(failed)?;
+        let set = self.share.set_size(&mut file, Some(path), size);
+        // The size is set or not, whatever the close says.
+        let _ = self.share.close(&file);
+        set.map_err(failed)
+    }
+
+    /// Sets the times that `changes` names, and the read-only mark as its
+    /// mode says.
+    fn set_marks(&mut self, path: &str, changes: &Changes) -> Result<(), Errno> {
+        let mut set = FileTimes::new();
+        set.accessed = changes.accessed.map(file_time);
+        set.modified = changes.modified.map(file_time);
+        if let Some(mode) = changes.mode {
+            let info = self.share.stat(path).map_err(failed)?;
+            set.attributes = marked(info.attributes.0, mode);
         }
         if set.accessed.is_none() && set.modified.is_none() && set.attributes.is_none() {
             return Ok(());
         }
-        self.share.set_times(path, set).map_err(|e| share::errno(&e))
-    }
-
-    fn set_size(&mut self, path: &str, fh: Option<u64>, size: u64) -> Result<(), c_int> {
-        if let Some(file) = fh.and_then(|fh| self.files.get(&fh).copied()) {
-            return self.share.set_size(file, size).map_err(|e| share::errno(&e));
-        }
-        let (file, _, _) = self
-            .share
-            .open(path, true, CreateDisposition::FileOpen, false)
-            .map_err(|e| share::errno(&e))?;
-        let set = self.share.set_size(file, size);
-        let _ = self.share.close(file);
-        set.map_err(|e| share::errno(&e))
+        self.share.set_times(path, set).map_err(failed)
     }
 }
 
-/// A time to set, now if `Now`.
-fn when(time: TimeOrNow) -> SystemTime {
-    match time {
-        TimeOrNow::SpecificTime(time) => time,
-        TimeOrNow::Now => SystemTime::now(),
-    }
-}
-
-impl Filesystem for SmbFs {
-    fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), c_int> {
-        // One credit's worth to each READ and WRITE (see share.rs).
-        let _ = config.set_max_write(MAX_IO);
-        Ok(())
+impl Files for SmbFs {
+    fn keeps(&self) -> Duration {
+        self.keeps
     }
 
-    fn destroy(&mut self) {
-        // Unmounted: the handles still open are closed, and the share left.
-        for (_, file) in self.files.drain() {
-            let _ = self.share.close(file);
+    fn look_up(&mut self, _: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
+        let path = self.child(folder, name)?;
+        let found = match self.kept_file(folder, name) {
+            Some(kept) => kept,
+            None => self.stat(&path)?,
+        };
+        Ok(self.entry(folder, name, found))
+    }
+
+    fn forget(&mut self, node: u64, count: u64) {
+        self.paths.forget(node, count);
+    }
+
+    fn attributes(&mut self, _: Who, node: u64) -> Result<FileAttr, Errno> {
+        let path = self.path(node)?;
+        let kept = self
+            .paths
+            .place(node)
+            .and_then(|(folder, name)| self.kept.find(&folder, name))
+            .filter(|kept| kept.kind == FileType::RegularFile)
+            .copied();
+        let found = match kept {
+            Some(kept) => kept,
+            None => self.stat(&path)?,
+        };
+        Ok(FileAttr { ino: node, ..found })
+    }
+
+    fn set(&mut self, _: Who, node: u64, changes: &Changes) -> Result<FileAttr, Errno> {
+        self.writable()?;
+        let path = self.path(node)?;
+        // SMB keeps no owners: the files stay the ones shown.
+        if changes.uid.is_some_and(|uid| uid != self.shown.uid)
+            || changes.gid.is_some_and(|gid| gid != self.shown.gid)
+        {
+            return Err(libc::EPERM);
         }
-        self.share.disconnect();
-    }
-
-    fn lookup(&mut self, _req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        match self.child(parent, name).and_then(|path| self.entry(&path)) {
-            Ok(attr) => reply.entry(&TTL, &attr, 0),
-            Err(err) => reply.error(err),
+        self.changes(node);
+        if let Some(size) = changes.size {
+            self.set_size(&path, changes.handle, size)?;
         }
+        self.set_marks(&path, changes)?;
+        let now = self.stat(&path)?;
+        Ok(FileAttr { ino: node, ..now })
     }
 
-    fn forget(&mut self, _req: &Request<'_>, ino: u64, nlookup: u64) {
-        self.nodes.forget(ino, nlookup);
+    fn read_link(&mut self, _: Who, node: u64) -> Result<Vec<u8>, Errno> {
+        let path = self.path(node)?;
+        let data = self.share.reparse_point(&path).map_err(failed)?;
+        Ok(link_target(&data).ok_or(libc::EIO)?.into_bytes())
     }
 
-    fn getattr(&mut self, _req: &Request<'_>, ino: u64, _fh: Option<u64>, reply: ReplyAttr) {
-        let stat =
-            self.path(ino).and_then(|path| self.share.stat(&path).map_err(|e| share::errno(&e)));
-        match stat {
-            Ok(info) => reply.attr(&TTL, &self.attr(ino, &info)),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn setattr(
+    fn make(
         &mut self,
-        _req: &Request<'_>,
-        ino: u64,
-        mode: Option<u32>,
-        uid: Option<u32>,
-        gid: Option<u32>,
-        size: Option<u64>,
-        atime: Option<TimeOrNow>,
-        mtime: Option<TimeOrNow>,
-        _ctime: Option<SystemTime>,
-        fh: Option<u64>,
-        _crtime: Option<SystemTime>,
-        _chgtime: Option<SystemTime>,
-        _bkuptime: Option<SystemTime>,
-        _flags: Option<u32>,
-        reply: ReplyAttr,
-    ) {
-        let done = (|| -> Result<FileAttr, c_int> {
-            self.writable()?;
-            let path = self.path(ino)?;
-            // SMB keeps no owners: the files stay the ones shown.
-            if uid.is_some_and(|u| u != self.shown.uid) || gid.is_some_and(|g| g != self.shown.gid)
-            {
-                return Err(libc::EPERM);
-            }
-            if let Some(size) = size {
-                self.set_size(&path, fh, size)?;
-            }
-            let times =
-                (atime.is_some() || mtime.is_some()).then(|| (atime.map(when), mtime.map(when)));
-            self.set_attributes(&path, mode, times)?;
-            let info = self.share.stat(&path).map_err(|e| share::errno(&e))?;
-            Ok(self.attr(ino, &info))
-        })();
-        match done {
-            Ok(attr) => reply.attr(&TTL, &attr),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn mknod(
-        &mut self,
-        _req: &Request<'_>,
-        _parent: u64,
-        _name: &OsStr,
-        _mode: u32,
-        _umask: u32,
-        _rdev: u32,
-        reply: ReplyEntry,
-    ) {
-        // Files are made with CREATE; device nodes, FIFOs and sockets
-        // have no place on a share.
-        reply.error(libc::EPERM);
-    }
-
-    fn mkdir(
-        &mut self,
-        _req: &Request<'_>,
-        parent: u64,
+        _: Who,
+        folder: u64,
         name: &OsStr,
+        made: Made<'_>,
         _mode: u32,
-        _umask: u32,
-        reply: ReplyEntry,
-    ) {
-        let made = (|| {
-            self.writable()?;
-            let path = self.child(parent, name)?;
-            self.share.make_directory(&path).map_err(|e| share::errno(&e))?;
-            self.entry(&path)
-        })();
-        match made {
-            Ok(attr) => reply.entry(&TTL, &attr, 0),
-            Err(err) => reply.error(err),
+    ) -> Result<FileAttr, Errno> {
+        // Files are made by `create`; links, FIFOs and sockets have no
+        // place on a share.
+        if made != Made::Folder {
+            return Err(libc::EPERM);
         }
+        self.writable()?;
+        let path = self.child(folder, name)?;
+        self.kept.changed(&folder);
+        self.share.make_directory(&path).map_err(failed)?;
+        let found = self.stat(&path)?;
+        Ok(self.entry(folder, name, found))
     }
 
-    fn unlink(&mut self, _req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let done = (|| {
-            self.writable()?;
-            let path = self.child(parent, name)?;
-            self.share.remove_file(&path).map_err(|e| share::errno(&e))?;
-            self.nodes.removed(&path);
-            Ok(())
-        })();
-        match done {
-            Ok(()) => reply.ok(),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn rmdir(&mut self, _req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let done = (|| {
-            self.writable()?;
-            let path = self.child(parent, name)?;
-            self.share.remove_directory(&path).map_err(|e| share::errno(&e))?;
-            self.nodes.removed(&path);
-            Ok(())
-        })();
-        match done {
-            Ok(()) => reply.ok(),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn symlink(
-        &mut self,
-        _req: &Request<'_>,
-        _parent: u64,
-        _link_name: &OsStr,
-        _target: &std::path::Path,
-        reply: ReplyEntry,
-    ) {
-        reply.error(libc::EPERM);
-    }
-
-    fn link(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        _newparent: u64,
-        _newname: &OsStr,
-        reply: ReplyEntry,
-    ) {
-        reply.error(libc::EPERM);
+    fn remove(&mut self, _: Who, folder: u64, name: &OsStr, is_folder: bool) -> Result<(), Errno> {
+        self.writable()?;
+        let path = self.child(folder, name)?;
+        // The kernel says "not a folder" of a link too.
+        let is_link = !is_folder
+            && self.kept_file(folder, name).is_none()
+            && self.share.stat(&path).map_err(failed)?.is_link();
+        self.kept.changed(&folder);
+        let removed = if is_folder {
+            self.share.remove_directory(&path)
+        } else if is_link {
+            self.share.remove_link(&path)
+        } else {
+            self.share.remove_file(&path)
+        };
+        removed.map_err(failed)?;
+        self.paths.removed(folder, name);
+        Ok(())
     }
 
     fn rename(
         &mut self,
-        _req: &Request<'_>,
-        parent: u64,
-        name: &OsStr,
-        newparent: u64,
-        newname: &OsStr,
-        flags: u32,
-        reply: ReplyEmpty,
-    ) {
-        let done = (|| {
-            self.writable()?;
-            if flags != 0 {
-                return Err(libc::EINVAL);
-            }
-            let from = self.child(parent, name)?;
-            let to = self.child(newparent, newname)?;
-            if from == to {
-                return Ok(());
-            }
-            self.share.rename(&from, &to).map_err(|e| share::errno(&e))?;
-            self.nodes.moved(&from, &to);
-            Ok(())
-        })();
-        match done {
-            Ok(()) => reply.ok(),
-            Err(err) => reply.error(err),
+        _: Who,
+        from: (u64, &OsStr),
+        to: (u64, &OsStr),
+        replace: bool,
+    ) -> Result<(), Errno> {
+        self.writable()?;
+        let (old, new) = (self.child(from.0, from.1)?, self.child(to.0, to.1)?);
+        if old == new {
+            return Ok(());
         }
+        self.kept.changed(&from.0);
+        self.kept.changed(&to.0);
+        self.share.rename(&old, &new, replace).map_err(failed)?;
+        self.paths.moved(from, to);
+        Ok(())
     }
 
-    fn open(&mut self, _req: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        let opened = (|| {
-            let write = writes(flags);
-            if write {
-                self.writable()?;
-            }
-            let path = self.path(ino)?;
-            let disposition = if flags & libc::O_TRUNC != 0 && write {
-                CreateDisposition::FileOverwrite
-            } else {
-                CreateDisposition::FileOpen
-            };
-            let (file, _, _) =
-                self.share.open(&path, write, disposition, false).map_err(|e| share::errno(&e))?;
-            let fh = self.handle();
-            self.files.insert(fh, file);
-            Ok(fh)
-        })();
-        match opened {
-            Ok(fh) => reply.opened(fh, 0),
-            Err(err) => reply.error(err),
+    fn open(&mut self, _: Who, node: u64, flags: i32) -> Result<u64, Errno> {
+        let write = flags & libc::O_ACCMODE != libc::O_RDONLY;
+        if write {
+            self.writable()?;
         }
+        let path = self.path(node)?;
+        let disposition = if flags & libc::O_TRUNC != 0 && write {
+            self.changes(node);
+            CreateDisposition::FileOverwrite
+        } else {
+            CreateDisposition::FileOpen
+        };
+        let file = self.share.open(&path, write, disposition, false).map_err(failed)?;
+        Ok(self.keep_open(node, file))
     }
 
     fn create(
         &mut self,
-        _req: &Request<'_>,
-        parent: u64,
+        _: Who,
+        folder: u64,
         name: &OsStr,
         mode: u32,
-        umask: u32,
         flags: i32,
-        reply: ReplyCreate,
-    ) {
-        let made = (|| {
-            self.writable()?;
-            let path = self.child(parent, name)?;
-            let disposition = if flags & libc::O_EXCL != 0 {
-                CreateDisposition::FileCreate
-            } else if flags & libc::O_TRUNC != 0 {
-                CreateDisposition::FileOverwriteIf
-            } else {
-                CreateDisposition::FileOpenIf
-            };
-            // Made without write bits, as `install -m 444` makes one: the
-            // server marks it read-only.
-            let read_only = mode & !umask & 0o222 == 0;
-            let (file, _, _) = self
-                .share
-                .open(&path, true, disposition, read_only)
-                .map_err(|e| share::errno(&e))?;
-            let attr = match self.entry(&path) {
-                Ok(attr) => attr,
-                Err(err) => {
-                    let _ = self.share.close(file);
-                    return Err(err);
-                }
-            };
-            let fh = self.handle();
-            self.files.insert(fh, file);
-            Ok((attr, fh))
-        })();
-        match made {
-            Ok((attr, fh)) => reply.created(&TTL, &attr, 0, fh, 0),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn read(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        offset: i64,
-        size: u32,
-        _flags: i32,
-        _lock_owner: Option<u64>,
-        reply: ReplyData,
-    ) {
-        let read = (|| {
-            let file = self.file(fh)?;
-            let offset = u64::try_from(offset).map_err(|_| libc::EINVAL)?;
-            let mut data = Vec::new();
-            // The kernel asks for one credit's worth at most; a bigger
-            // request goes in pieces.
-            while data.len() < size as usize {
-                let want = (size as usize - data.len()).min(MAX_IO as usize) as u32;
-                let got = self
-                    .share
-                    .read(file, offset + data.len() as u64, want)
-                    .map_err(|e| share::errno(&e))?;
-                let short = got.len() < want as usize;
-                data.extend_from_slice(&got);
-                if short {
-                    break;
-                }
+    ) -> Result<(FileAttr, u64), Errno> {
+        self.writable()?;
+        let path = self.child(folder, name)?;
+        let disposition = if flags & libc::O_EXCL != 0 {
+            CreateDisposition::FileCreate
+        } else if flags & libc::O_TRUNC != 0 {
+            CreateDisposition::FileOverwriteIf
+        } else {
+            CreateDisposition::FileOpenIf
+        };
+        // Made without write bits, as `install -m 444` makes one: the
+        // server marks it read-only.
+        let read_only = mode & 0o222 == 0;
+        self.kept.changed(&folder);
+        let file = self.share.open(&path, true, disposition, read_only).map_err(failed)?;
+        let found = match self.stat(&path) {
+            Ok(found) => found,
+            Err(err) => {
+                // The stat's error is the one to tell.
+                let _ = self.share.close(&file);
+                return Err(err);
             }
-            Ok(data)
-        })();
-        match read {
-            Ok(data) => reply.data(&data),
-            Err(err) => reply.error(err),
+        };
+        let made = self.entry(folder, name, found);
+        Ok((made, self.keep_open(made.ino, file)))
+    }
+
+    fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
+        self.on_file(handle, |share, file, path| share.read(file, path, offset, size))
+    }
+
+    fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, Errno> {
+        let node = self.files.get(&handle).ok_or(libc::EBADF)?.node;
+        self.changes(node);
+        self.on_file(handle, |share, file, path| share.write(file, path, offset, data))
+    }
+
+    fn sync(&mut self, handle: u64) -> Result<(), Errno> {
+        self.on_file(handle, Share::flush)
+    }
+
+    fn close(&mut self, handle: u64) -> Result<(), Errno> {
+        let open = self.files.remove(&handle).ok_or(libc::EBADF)?;
+        self.share.close(&open.file).map_err(failed)
+    }
+
+    fn list(&mut self, _: Who, node: u64) -> Result<Vec<Listed>, Errno> {
+        let path = self.path(node)?;
+        let entries = self.share.list(&path).map_err(failed)?;
+        let mut listed = Vec::with_capacity(entries.len());
+        let mut files = HashMap::with_capacity(entries.len());
+        for entry in entries {
+            let found = self.of_entry(&entry);
+            let name = OsString::from(entry.name);
+            listed.push(Listed { name: name.clone(), kind: found.kind });
+            files.insert(name, found);
         }
+        self.kept.put(node, files);
+        Ok(listed)
     }
 
-    fn write(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        offset: i64,
-        data: &[u8],
-        _write_flags: u32,
-        _flags: i32,
-        _lock_owner: Option<u64>,
-        reply: ReplyWrite,
-    ) {
-        let written = (|| {
-            let file = self.file(fh)?;
-            let offset = u64::try_from(offset).map_err(|_| libc::EINVAL)?;
-            let mut done = 0;
-            while done < data.len() {
-                let n = self
-                    .share
-                    .write(file, offset + done as u64, &data[done..])
-                    .map_err(|e| share::errno(&e))?;
-                if n == 0 {
-                    break;
-                }
-                done += n as usize;
-            }
-            u32::try_from(done).map_err(|_| libc::EIO)
-        })();
-        match written {
-            Ok(n) => reply.written(n),
-            Err(err) => reply.error(err),
-        }
+    fn space(&mut self, _: Who) -> Result<Space, Errno> {
+        let info = self.share.space().map_err(failed)?;
+        let block = info.bytes_per_sector.saturating_mul(info.sectors_per_unit).max(512);
+        let free = info.free_bytes / u64::from(block);
+        Ok(Space {
+            block,
+            blocks: info.total_bytes / u64::from(block),
+            free,
+            available: free,
+            files: 0,
+            files_free: 0,
+            name_max: NAME_MAX,
+        })
     }
 
-    fn flush(&mut self, _req: &Request<'_>, _ino: u64, _fh: u64, _owner: u64, reply: ReplyEmpty) {
-        reply.ok();
-    }
-
-    fn fsync(&mut self, _req: &Request<'_>, _ino: u64, fh: u64, _data: bool, reply: ReplyEmpty) {
-        match self.file(fh).and_then(|file| self.share.flush(file).map_err(|e| share::errno(&e))) {
-            Ok(()) => reply.ok(),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn release(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        _flags: i32,
-        _lock_owner: Option<u64>,
-        _flush: bool,
-        reply: ReplyEmpty,
-    ) {
-        match self.files.remove(&fh) {
-            Some(file) => match self.share.close(file) {
-                Ok(()) => reply.ok(),
-                Err(err) => reply.error(share::errno(&err)),
-            },
-            None => reply.error(libc::EBADF),
-        }
-    }
-
-    fn opendir(&mut self, _req: &Request<'_>, ino: u64, _flags: i32, reply: ReplyOpen) {
-        let listed = (|| {
-            let path = self.path(ino)?;
-            let entries = self.share.list(&path).map_err(|e| share::errno(&e))?;
-            let entries = entries
-                .into_iter()
-                .filter(|e| e.name != "." && e.name != "..")
-                .map(|e| {
-                    let kind =
-                        if e.is_directory { FileType::Directory } else { FileType::RegularFile };
-                    (e.name, kind)
-                })
-                .collect();
-            let fh = self.handle();
-            self.listings.insert(fh, Listing { entries });
-            Ok(fh)
-        })();
-        match listed {
-            Ok(fh) => reply.opened(fh, 0),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn readdir(
-        &mut self,
-        _req: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        offset: i64,
-        mut reply: ReplyDirectory,
-    ) {
-        let Ok(path) = self.path(ino) else { return reply.error(libc::ENOENT) };
-        let Some(listing) = self.listings.get(&fh) else { return reply.error(libc::EBADF) };
-        // `.` is 1, `..` 2, and each entry its place after them.
-        let dots =
-            [(".".to_string(), FileType::Directory), ("..".to_string(), FileType::Directory)];
-        let all = dots.iter().chain(&listing.entries).enumerate();
-        for (i, (name, kind)) in all.skip(usize::try_from(offset).unwrap_or(0)) {
-            // A number for the entry: its node's, if the kernel holds one.
-            let entry_ino = match name.as_str() {
-                "." => ino,
-                ".." => ROOT,
-                _ => self.nodes.known(&join(&path, name)).unwrap_or(u64::MAX - i as u64),
-            };
-            if reply.add(entry_ino, i as i64 + 1, *kind, name) {
-                break;
-            }
-        }
-        reply.ok();
-    }
-
-    fn releasedir(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        _flags: i32,
-        reply: ReplyEmpty,
-    ) {
-        self.listings.remove(&fh);
-        reply.ok();
-    }
-
-    fn statfs(&mut self, _req: &Request<'_>, _ino: u64, reply: ReplyStatfs) {
-        match self.share.space() {
-            Ok((total, free, block)) => {
-                let block64 = u64::from(block);
-                reply.statfs(
-                    total / block64,
-                    free / block64,
-                    free / block64,
-                    0,
-                    0,
-                    block,
-                    255,
-                    block,
-                );
-            }
-            Err(err) => reply.error(share::errno(&err)),
-        }
+    fn end(&mut self) {
+        self.share.leave(self.files.drain().map(|(_, open)| open.file));
     }
 }
 
@@ -773,61 +537,61 @@ impl Filesystem for SmbFs {
 mod tests {
     use super::*;
 
-    #[test]
-    fn nodes_are_numbered_by_path_until_forgotten() {
-        let mut nodes = Nodes::new("");
-        assert_eq!(nodes.path(ROOT).unwrap(), "");
-        let a = nodes.give("a");
-        assert_eq!(nodes.give("a"), a);
-        let b = nodes.give("a/b");
-        assert_ne!(a, b);
-        assert_eq!(nodes.path(b).unwrap(), "a/b");
-        nodes.forget(a, 1);
-        assert_eq!(nodes.known("a"), Some(a));
-        nodes.forget(a, 1);
-        assert_eq!((nodes.known("a"), nodes.path(a)), (None, Err(libc::ENOENT)));
-        assert_ne!(nodes.give("a"), a, "a forgotten number is not given again");
-        nodes.forget(ROOT, 5);
-        assert_eq!(nodes.path(ROOT).unwrap(), "");
+    /// A reparse point of `tag` whose names are `substitute` and `print`,
+    /// with `flags` before them if it is a symbolic link.
+    fn reparse(tag: u32, flags: Option<u32>, substitute: &str, print: &str) -> Vec<u8> {
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let (substitute, print) = (wide(substitute), wide(print));
+        let (first, second) = (substitute.len() as u16, print.len() as u16);
+        let mut body = [0, first, first, second].map(u16::to_le_bytes).concat();
+        body.extend(flags.map(u32::to_le_bytes).into_iter().flatten());
+        body.extend([substitute, print].concat());
+        let mut data = tag.to_le_bytes().to_vec();
+        data.extend((body.len() as u16).to_le_bytes());
+        data.extend([0; 2]);
+        data.extend(body);
+        data
     }
 
     #[test]
-    fn a_rename_moves_the_paths_beneath() {
-        let mut nodes = Nodes::new("top");
-        let dir = nodes.give("top/d");
-        let file = nodes.give("top/d/f");
-        let deep = nodes.give("top/d/e/g");
-        let near = nodes.give("top/dd");
-        let replaced = nodes.give("top/x");
-        nodes.moved("top/d", "top/x");
-        assert_eq!(nodes.path(dir).unwrap(), "top/x");
-        assert_eq!(nodes.path(file).unwrap(), "top/x/f");
-        assert_eq!(nodes.path(deep).unwrap(), "top/x/e/g");
-        assert_eq!(nodes.path(near).unwrap(), "top/dd", "a name that only starts the same stays");
-        assert_eq!(nodes.path(replaced), Err(libc::ENOENT));
-        assert_eq!(nodes.known("top/x/f"), Some(file));
-        assert_eq!(nodes.known("top/d/f"), None);
-        // The replaced node's last FORGET leaves the new one's path alone.
-        nodes.forget(replaced, 1);
-        assert_eq!(nodes.known("top/x"), Some(dir));
+    fn a_link_leads_where_its_reparse_point_says() {
+        let relative = reparse(SYMLINK_TAG, Some(1), "..\\music\\a", "not this");
+        assert_eq!(link_target(&relative).as_deref(), Some("../music/a"));
+        let absolute = reparse(SYMLINK_TAG, Some(0), "\\??\\C:\\music", "C:\\music");
+        assert_eq!(link_target(&absolute).as_deref(), Some("C:\\music"));
+        let junction = reparse(JUNCTION_TAG, None, "\\??\\D:\\tv", "D:\\tv");
+        assert_eq!(link_target(&junction).as_deref(), Some("D:\\tv"));
     }
 
     #[test]
-    fn a_removed_path_names_nothing() {
-        let mut nodes = Nodes::new("");
-        let f = nodes.give("f");
-        nodes.removed("f");
-        assert_eq!((nodes.path(f), nodes.known("f")), (Err(libc::ENOENT), None));
-        let again = nodes.give("f");
-        assert_ne!(again, f);
-        nodes.forget(f, 1);
-        assert_eq!(nodes.known("f"), Some(again));
+    fn a_broken_reparse_point_leads_nowhere() {
+        let good = reparse(SYMLINK_TAG, Some(1), "a", "a");
+        for end in 0..good.len() {
+            assert_eq!(link_target(&good[..end]), None, "cut at {end}");
+        }
+        for at in [8, 10] {
+            let mut far = good.clone();
+            far[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+            assert_eq!(link_target(&far), None, "a name past the end");
+        }
+        let mut odd = good.clone();
+        odd[10] = 1;
+        assert_eq!(link_target(&odd), None);
+        assert_eq!(link_target(&reparse(0x8000_0013, None, "a", "a")), None, "another tag");
+        assert_eq!(link_target(&reparse(JUNCTION_TAG, None, "a", "")), None);
+        assert_eq!(link_target(&reparse(SYMLINK_TAG, Some(1), "a\0b", "")), None);
+        let mut lone = good;
+        let at = lone.len() - 4;
+        lone[at..at + 2].copy_from_slice(&0xD800_u16.to_le_bytes());
+        assert_eq!(link_target(&lone), None, "half of a surrogate pair");
     }
 
     #[test]
-    fn names_join() {
-        assert_eq!(join("", "a"), "a");
-        assert_eq!(join("a/b", "c"), "a/b/c");
-        assert!(writes(libc::O_WRONLY) && writes(libc::O_RDWR) && !writes(libc::O_RDONLY));
+    fn a_chmod_marks_and_unmarks_read_only() {
+        let (normal, read_only) = (FileAttributes::NORMAL, FileAttributes::READONLY);
+        assert_eq!(marked(normal, 0o444), Some(FileAttributes(read_only)));
+        assert_eq!(marked(read_only, 0o644), Some(FileAttributes(normal)));
+        assert_eq!(marked(normal, 0o755), None);
+        assert_eq!(marked(read_only, 0o555), None);
     }
 }
