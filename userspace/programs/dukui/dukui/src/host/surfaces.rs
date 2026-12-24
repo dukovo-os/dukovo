@@ -265,19 +265,22 @@ impl Layer {
     }
 
     /// Its layer's element, at the window's `text_size` points to a
-    /// logical pixel, laid out in a room no larger than `screen`.
-    fn node(&self, text_size: f64, screen: Option<Points>) -> Rc<Node> {
+    /// logical pixel, laid out in a room no larger than `screen`, and a
+    /// dialog in one no larger than `beside`, the room its window has beside
+    /// the taskbar, if it is known.
+    fn node(&self, text_size: f64, screen: Option<Points>, beside: Option<Points>) -> Rc<Node> {
         let place = match self.kind {
             SurfaceKind::Popup { .. } => self.place,
             SurfaceKind::Dialog { .. } => Some(Point::default()),
         };
         let logical = |points: u32| f64::from(points) / text_size;
+        let dialog = matches!(self.kind, SurfaceKind::Dialog { .. });
         let kind = LayerKind {
             place,
             size: self.size.map(|size| Size::new(logical(size.width), logical(size.height))),
             measured: Rc::clone(&self.measured),
-            dialog: matches!(self.kind, SurfaceKind::Dialog { .. }),
-            screen,
+            dialog,
+            screen: beside.filter(|_| dialog).or(screen),
             holders: self.holders.clone(),
         };
         let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
@@ -314,6 +317,9 @@ pub(super) struct Surfaces {
     /// A modal dialog opened, which what was under way behind it is still
     /// to be ended for (`behind_dialog`).
     modal_opened: bool,
+    /// The room the window had beside the taskbar as the stack last showed,
+    /// which its dialogs were laid out in.
+    beside: Option<Points>,
     /// The window's frame timing, which its popups are drawn by.
     timing: Option<FrameTiming>,
     /// The standard command a menu item chose, which runs once the menus
@@ -526,7 +532,8 @@ impl WindowHost {
         fresh: bool,
     ) -> Rc<Node> {
         let text_size = self.tree.env().text_size;
-        let screen = app.platform.screen();
+        let (screen, beside) = (app.platform.screen(), self.sizes.room);
+        self.surfaces.beside = beside;
         let count = self.surfaces.layers.len();
         let bar = self.shared_bar();
         let framed = layer::framed(shown, self.dock_node(), self.notice_node(), bar);
@@ -539,7 +546,7 @@ impl WindowHost {
             let node = match self.surfaces.get_mut(index) {
                 Some(layer) => {
                     layer.follow(self.root, &self.tree, &view);
-                    layer.node(text_size, screen)
+                    layer.node(text_size, screen, beside)
                 }
                 None => Element::<()>::empty().node,
             };
@@ -1105,6 +1112,15 @@ impl WindowHost {
             self.tree.deliver(&[content], &Event::Popup(PopupEvent::Aimed(aim)));
         }
         if moved {
+            self.show_stack(app);
+        }
+    }
+
+    /// Lays the window's open dialogs out again if it has another room
+    /// beside the taskbar than they were laid out in. The window server says
+    /// the room before each size.
+    pub(super) fn keep_dialogs_within_room<P: Platform>(&mut self, app: &mut Common<P>) {
+        if self.surfaces.asks() && self.surfaces.beside != self.sizes.room {
             self.show_stack(app);
         }
     }
@@ -1831,7 +1847,8 @@ struct LayerKind {
     measured: Rc<Cell<Option<Size>>>,
     /// Whether it is a dialog's, which is measured within its window.
     dialog: bool,
-    /// The screen's size in points, which no surface is larger than,
+    /// The screen's size in points, or what a dialog has of it beside the
+    /// taskbar, which no surface is larger than,
     /// where the platform knows it.
     screen: Option<Points>,
     /// Whose view the widget that shows the surface is in.
@@ -1898,7 +1915,8 @@ impl AnyWidget for LayerWidget {
             // window's content keeps from its sides: text in it wraps
             // there, and a dialog's own width shrinks to fit. It is as
             // tall as its content asks, which windowd keeps on the
-            // screen; squeezed to the window, its parts would overlap.
+            // screen, and scrolls what is above its buttons only where the
+            // screen is lower.
             let margins = 2.0 * cx.space(Space::Margin);
             Size::new((window.width - margins).max(0.0), screen.height)
         } else {

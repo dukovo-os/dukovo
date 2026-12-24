@@ -17,6 +17,7 @@ use crate::access::Role;
 use crate::command::AnyCommand;
 use crate::dialog::{Default, Dialog, Order, dialog, order, task_dialog};
 use crate::element::IntoElement;
+use crate::layout::{Arrangement, arrange};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Env;
 use crate::{
@@ -130,6 +131,8 @@ enum Shows {
     Danger,
     Task,
     Picture,
+    /// More than a small screen shows.
+    Long,
     Wide,
 }
 
@@ -174,6 +177,19 @@ impl Editor {
                     .on_cancel(Doc::KeepOpen)
                     .cancel_words(Text::verbatim("Keep it")),
             ),
+            Shows::Long => {
+                let field = |name| {
+                    let field = text_field(&self.name, Doc::Name).into_element();
+                    field.accessible_name(Text::verbatim(name))
+                };
+                let lines = (0..30).map(|line| text(Text::data(&format!("Line {line}"))));
+                let lines = arrange(Arrangement::Col, lines.map(IntoElement::into_element));
+                Some(
+                    dialog(col![field("First"), lines, field("Last")])
+                        .button(Doc::Save)
+                        .on_cancel(Doc::KeepOpen),
+                )
+            }
             Shows::Task => Some(
                 task_dialog(Text::verbatim("Save changes?"))
                     .content(Text::verbatim("They will be lost otherwise."))
@@ -246,15 +262,15 @@ fn place(tree: &WindowTree, path: &[usize]) -> Rect {
 
 #[test]
 fn the_first_button_is_the_default_and_the_style_orders_the_row() {
-    // The content, the row of buttons: [0, 2] is its place, and Cancel is
-    // the third of its children.
+    // The row of buttons is the first of what stands under the content, and
+    // Cancel is the third of its children.
     let horizon = laid(DesktopStyle::Horizon, Shows::Marked);
     let (save, discard, cancel) =
-        (place(&horizon, &[0, 1, 0]), place(&horizon, &[0, 1, 1]), place(&horizon, &[0, 1, 2]));
+        (place(&horizon, &[1, 0, 0]), place(&horizon, &[1, 0, 1]), place(&horizon, &[1, 0, 2]));
     assert!(save.left() < discard.left() && discard.left() < cancel.left(), "{save:?}");
     let meridian = laid(DesktopStyle::Meridian, Shows::Marked);
     let (save, discard, cancel) =
-        (place(&meridian, &[0, 1, 0]), place(&meridian, &[0, 1, 1]), place(&meridian, &[0, 1, 2]));
+        (place(&meridian, &[1, 0, 0]), place(&meridian, &[1, 0, 1]), place(&meridian, &[1, 0, 2]));
     assert!(cancel.left() < discard.left() && discard.left() < save.left(), "{save:?}");
 }
 
@@ -681,4 +697,25 @@ fn a_dialog_open_when_the_window_first_shows_has_its_initial_focus() {
     assert_eq!(focused(&mut app).as_deref(), Some("Name"), "the field comes first");
     app.press("Escape");
     assert_eq!(focused(&mut app), None, "nothing had the focus behind the dialog");
+}
+
+#[test]
+fn a_dialog_taller_than_the_screen_scrolls_and_keeps_its_buttons_in_sight() {
+    let mut app = editor(Shows::Long);
+    let bottom = |app: &mut TestApp, role, name: &str| {
+        let [_, y, _, height] = app.find(role, name).place().expect("it is laid out");
+        y + height
+    };
+    let save = bottom(&mut app, Role::Button, "Save");
+    assert!(save > 600, "the button ends at {save}, under all there is");
+    app.set_room(640, 400);
+    app.resize(640, 360);
+    let save = bottom(&mut app, Role::Button, "Save");
+    assert!((360..=400).contains(&save), "the button ends at {save} of 400");
+    assert!(bottom(&mut app, Role::TextField, "Last") > save, "the last field is out of sight");
+    // The keyboard brings what it goes to into sight.
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Last"));
+    let last = bottom(&mut app, Role::TextField, "Last");
+    assert!(last < save, "the field ends at {last}, over the button that ends at {save}");
 }

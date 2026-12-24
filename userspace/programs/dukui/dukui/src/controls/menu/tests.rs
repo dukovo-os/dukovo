@@ -709,6 +709,20 @@ fn a_context_menu_opened_by_key_starts_at_the_elements_bottom_start_corner() {
 }
 
 #[test]
+fn a_context_menu_opened_by_key_beside_the_screen_s_edge_stays_under_the_element() {
+    let mut app = app();
+    let [left, top, width, height] = app.find(Role::Button, "Archive").place().expect("laid out");
+    let right = left + width;
+    // The window is 300 points from the start of a screen that ends beside
+    // the button.
+    app.set_screen(300, 0, u32::try_from(300 + right + 4).unwrap(), 700);
+    app.find(Role::Button, "Archive").perform(crate::access::Action::Focus);
+    app.press("Shift+F10");
+    let [_, popup_top, popup_right, _] = popup_edges(&mut app);
+    assert_eq!((popup_top, popup_right), (top + height, right), "it ends where the element does");
+}
+
+#[test]
 fn shift_f10_with_another_modifier_held_opens_no_context_menu() {
     for chord in ["Ctrl+Shift+F10", "Alt+Shift+F10", "Super+Shift+F10"] {
         let mut app = app();

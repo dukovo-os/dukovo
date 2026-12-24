@@ -143,6 +143,26 @@ fn icons_stand_apart_evenly_and_small_ones_beside_their_names_line_up() {
     assert!(small.len() > 1 && small.iter().all(|gap| *gap < 10), "{small:?}");
 }
 
+/// The window is as wide as it opens, with more files than it shows, so
+/// that a scroll bar takes some of the room too.
+#[test]
+fn each_of_two_folders_side_by_side_says_when_and_how_large() {
+    let home = home(60);
+    home.folder("documents/more");
+    let mut app = atlas(&home, "documents");
+    app.resize(980, 620);
+    app.press("ctrl+\\ ctrl+l");
+    app.type_text("~/documents/more");
+    app.press("Enter");
+    app.settle();
+    for name in ["Documents", "more"] {
+        let mut folder = app.within(Role::Table, name);
+        folder.expect(Role::ColumnHeader, "Changed");
+        folder.expect(Role::ColumnHeader, "Size");
+    }
+    app.expect_none(Role::ColumnHeader, "Kind");
+}
+
 #[test]
 fn the_folders_of_a_home_are_called_by_their_words_in_every_view() {
     let home = home(1);

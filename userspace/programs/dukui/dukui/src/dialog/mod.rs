@@ -38,11 +38,10 @@ pub(crate) use frame::{FrameKind, default_of, framed};
 pub(crate) use host::{Open, hosting, open_of, showing, shows_dialog};
 pub(crate) use parts::{Press, own_button};
 
-/// How wide a dialog's content is, in logical pixels, where its window
-/// has room and [`Dialog::width`] says nothing else: a measure its text
-/// reads well at. In a narrower window it is
-/// as wide as the window lets the dialog be (`host::surfaces`), as a fixed
-/// length never passes its room.
+/// How wide a dialog's content is until `.width` says another, in logical
+/// pixels, where its window has room: a measure its text reads well at. In
+/// a narrower window it is as wide as the window lets the dialog be
+/// (`host::surfaces`).
 const WIDTH: f64 = 380.0;
 
 /// A button of a dialog, as the app listed it.
@@ -275,16 +274,13 @@ impl<C> Dialog<C> {
         if let Some(icon) = self.icon {
             shown = vec![parts::beside_icon(icon, shown)];
         }
-        let row_at = shown.len();
-        shown.push(arrange(Arrangement::ButtonRow, buttons).width(Length::Fill));
+        let mut foot = vec![arrange(Arrangement::ButtonRow, buttons).width(Length::Fill)];
         if let Some(footer) = self.footer {
-            shown.push(text(footer).caption().into_element());
+            foot.push(text(footer).caption().into_element());
         }
-        let width = Length::Fixed(self.width);
-        let content = arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(width);
-        let default = in_row.map(|at| vec![0, row_at, at]);
-        let kind = frame::FrameKind { name, task, enter, default };
-        Open { content: frame::framed(kind, content).node, dismissal }
+        let default = in_row.map(|at| vec![1, 0, at]);
+        let kind = frame::FrameKind { name, task, enter, width: Some(self.width), default };
+        Open { content: over(kind, shown, foot).node, dismissal }
     }
 }
 
@@ -297,6 +293,13 @@ pub(crate) enum Default {
     Cancel,
     /// There is none.
     None,
+}
+
+/// The dialog `kind` that shows `shown` over `foot`, each part under the one
+/// before it.
+fn over<C>(kind: frame::FrameKind, shown: Vec<Element<C>>, foot: Vec<Element<C>>) -> Element<C> {
+    let stacked = |parts| arrange(Arrangement::Col, parts).spacing(Space::Unrelated);
+    frame::framed_over(kind, stacked(shown).width(Length::Fill), stacked(foot).width(Length::Fill))
 }
 
 /// How a dialog's buttons are listed and which is the default: the
@@ -352,19 +355,16 @@ pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand) -> Open {
     let no =
         parts::own_button::<()>(Text::message("dukui-dialog-cancel"), Press::Confirm(false), true);
     let name = Some(question.clone());
-    let shown: Vec<Element<()>> = vec![
-        text(question).heading().into_element(),
-        arrange(Arrangement::ButtonRow, vec![yes, no]).width(Length::Fill),
-    ];
-    let content =
-        arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fixed(WIDTH));
+    let shown: Vec<Element<()>> = vec![text(question).heading().into_element()];
+    let foot = vec![arrange(Arrangement::ButtonRow, vec![yes, no]).width(Length::Fill)];
     let kind = frame::FrameKind {
         name,
         task: true,
         enter: Some(Press::Confirm(false)),
-        default: Some(vec![0, 1, 1]),
+        width: Some(WIDTH),
+        default: Some(vec![1, 0, 1]),
     };
-    Open { content: frame::framed(kind, content).node, dismissal: Some(Press::Confirm(false)) }
+    Open { content: over(kind, shown, foot).node, dismissal: Some(Press::Confirm(false)) }
 }
 
 /// The element that shows `dialog` over `inner` while it is `Some`.

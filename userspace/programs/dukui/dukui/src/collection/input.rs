@@ -222,12 +222,15 @@ impl ListWidget {
             return Handled::No;
         }
         let headers_stop = !matches!(self.source.folds(), Folds::Never);
-        let stops = |at: usize| headers_stop || matches!(self.entries.entry(at), Entry::Item(_));
+        let is_item = |at: usize| matches!(self.entries.entry(at), Entry::Item(_));
+        let stops = |at: usize| headers_stop || is_item(at);
         let target = match (step, from) {
             // With no row the keyboard's and nothing selected, any arrow
-            // starts at the first.
+            // starts at the first. Up goes on from it to its header, where
+            // that folds.
             (Step::First, _) | (Step::On(_) | Step::Back(_), None) => {
-                (0..count).find(|at| stops(*at))
+                let under_header = !is_item(0) && count > 1 && is_item(1);
+                if under_header { Some(1) } else { (0..count).find(|at| stops(*at)) }
             }
             (Step::Last, _) => (0..count).rev().find(|at| stops(*at)),
             (Step::On(by), Some(at)) => {
