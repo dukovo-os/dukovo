@@ -1,0 +1,1106 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What an office program or a reader opens (types(5)).
+
+icon = "x-office-document"
+
+# ---- PDF and fixed pages ----
+
+[[kind]]
+type = "application/pdf"
+words = "PDF document"
+icon = "application-pdf"
+endings = ["pdf"]
+bytes = ["'%PDF-'"]
+
+[[kind]]
+type = "application/postscript"
+words = "PostScript document"
+endings = ["ps"]
+bytes = ["'%!PS-'"]
+
+[[kind]]
+type = "application/x-dvi"
+words = "TeX output document (DVI)"
+endings = ["dvi"]
+bytes = ["f7 02 01 83 92 c0 1c 3b"]
+
+[[kind]]
+type = "application/oxps"
+words = "OpenXPS document"
+endings = ["oxps"]
+
+[[kind]]
+type = "application/vnd.ms-xpsdocument"
+words = "XPS document"
+endings = ["xps"]
+
+[[kind]]
+type = "image/vnd.djvu"
+words = "DjVu document"
+also = ["image/x-djvu"]
+endings = ["djvu", "djv"]
+bytes = ["'AT&TFORM' @12 'DJVU'", "'AT&TFORM' @12 'DJVM'"]
+
+[[kind]]
+type = "application/x-ofd"
+words = "OFD document"
+endings = ["ofd"]
+
+[[kind]]
+type = "application/fdf"
+words = "PDF form data"
+also = ["application/vnd.fdf"]
+endings = ["fdf"]
+bytes = ["'%FDF-'"]
+
+[[kind]]
+type = "application/xfdf"
+words = "XML PDF form data"
+also = ["application/vnd.adobe.xfdf"]
+parent = "text/xml"
+endings = ["xfdf"]
+
+[[kind]]
+type = "application/vnd.adobe.xdp+xml"
+words = "Adobe XML form document"
+parent = "text/xml"
+endings = ["xdp"]
+
+# ---- Word processing ----
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+words = "Word document"
+endings = ["docx"]
+
+[[kind]]
+type = "application/msword"
+words = "Word 97-2003 document"
+endings = ["doc"]
+
+[[kind]]
+type = "application/vnd.ms-word.document.macroenabled.12"
+words = "Word document with macros"
+endings = ["docm"]
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+words = "Word template"
+endings = ["dotx"]
+
+[[kind]]
+type = "application/vnd.ms-word.template.macroenabled.12"
+words = "Word template with macros"
+endings = ["dotm"]
+
+[[kind]]
+type = "application/x-msword-template"
+words = "Word 97-2003 template"
+also = ["application/msword-template"]
+endings = ["dot"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.text"
+words = "OpenDocument text"
+endings = ["odt"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.text'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.text-template"
+words = "OpenDocument text template"
+endings = ["ott"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.text-template'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.text-flat-xml"
+words = "OpenDocument text (flat XML)"
+endings = ["fodt"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.text-master"
+words = "OpenDocument master document"
+endings = ["odm"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.text-master'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.text-web"
+words = "OpenDocument web page template"
+endings = ["oth"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.text-web'"]
+
+[[kind]]
+type = "application/vnd.apple.pages"
+words = "Pages document"
+endings = ["pages"]
+
+[[kind]]
+type = "application/vnd.wordperfect"
+words = "WordPerfect document"
+endings = ["wpd", "wp", "wp5"]
+bytes = ["ff 'WPC'"]
+
+[[kind]]
+type = "application/vnd.ms-works"
+words = "Microsoft Works document"
+endings = ["wps"]
+
+[[kind]]
+type = "application/x-mswrite"
+words = "Windows Write document"
+endings = ["wri"]
+
+[[kind]]
+type = "application/x-abiword"
+words = "AbiWord document"
+endings = ["abw", "zabw"]
+
+[[kind]]
+type = "application/x-hwp"
+words = "Hangul word processor document"
+also = ["application/vnd.hancom.hwp"]
+endings = ["hwp"]
+
+[[kind]]
+type = "application/hwp+zip"
+words = "Hangul XML document"
+also = ["application/vnd.hancom.hwpx"]
+endings = ["hwpx"]
+
+[[kind]]
+type = "application/x-js-taro"
+words = "Ichitaro document"
+endings = ["jtd", "jtt"]
+
+[[kind]]
+type = "application/vnd.lotus-wordpro"
+words = "Lotus Word Pro document"
+endings = ["lwp"]
+
+[[kind]]
+type = "application/vnd.sun.xml.writer"
+words = "OpenOffice.org 1 text"
+endings = ["sxw"]
+
+[[kind]]
+type = "application/vnd.sun.xml.writer.template"
+words = "OpenOffice.org 1 text template"
+endings = ["stw"]
+
+[[kind]]
+type = "application/vnd.sun.xml.writer.global"
+words = "OpenOffice.org 1 master document"
+endings = ["sxg"]
+
+[[kind]]
+type = "application/vnd.stardivision.writer"
+words = "StarWriter document"
+endings = ["sdw"]
+
+[[kind]]
+type = "application/vnd.kde.kword"
+words = "KWord document"
+also = ["application/x-kword"]
+endings = ["kwd", "kwt"]
+
+# ---- Spreadsheets ----
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+words = "Excel spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["xlsx"]
+
+[[kind]]
+type = "application/vnd.ms-excel"
+words = "Excel 97-2003 spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["xls", "xlw"]
+
+[[kind]]
+type = "application/vnd.ms-excel.sheet.macroenabled.12"
+words = "Excel spreadsheet with macros"
+icon = "x-office-spreadsheet"
+endings = ["xlsm"]
+
+[[kind]]
+type = "application/vnd.ms-excel.sheet.binary.macroenabled.12"
+words = "Excel binary spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["xlsb"]
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.spreadsheetml.template"
+words = "Excel template"
+icon = "x-office-spreadsheet"
+endings = ["xltx"]
+
+[[kind]]
+type = "application/vnd.ms-excel.template.macroenabled.12"
+words = "Excel template with macros"
+icon = "x-office-spreadsheet"
+endings = ["xltm"]
+
+[[kind]]
+type = "application/x-msexcel-template"
+words = "Excel 97-2003 template"
+icon = "x-office-spreadsheet"
+endings = ["xlt"]
+
+[[kind]]
+type = "application/vnd.ms-excel.addin.macroenabled.12"
+words = "Excel add-in"
+icon = "x-office-spreadsheet"
+endings = ["xlam", "xla"]
+
+[[kind]]
+type = "application/x-ms-iqy"
+words = "Excel web query"
+icon = "x-office-spreadsheet"
+parent = "text/plain"
+endings = ["iqy"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.spreadsheet"
+words = "OpenDocument spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["ods"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.spreadsheet'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.spreadsheet-template"
+words = "OpenDocument spreadsheet template"
+icon = "x-office-spreadsheet"
+endings = ["ots"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.spreadsheet-template'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.spreadsheet-flat-xml"
+words = "OpenDocument spreadsheet (flat XML)"
+icon = "x-office-spreadsheet"
+endings = ["fods"]
+
+[[kind]]
+type = "text/csv"
+words = "CSV spreadsheet"
+also = ["text/x-csv", "application/csv"]
+icon = "x-office-spreadsheet"
+parent = "text/plain"
+endings = ["csv"]
+
+[[kind]]
+type = "text/tab-separated-values"
+words = "Tab-separated spreadsheet"
+icon = "x-office-spreadsheet"
+parent = "text/plain"
+endings = ["tsv", "tab"]
+
+[[kind]]
+type = "application/vnd.apple.numbers"
+words = "Numbers spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["numbers"]
+
+[[kind]]
+type = "application/x-gnumeric"
+words = "Gnumeric spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["gnumeric"]
+
+[[kind]]
+type = "application/vnd.sun.xml.calc"
+words = "OpenOffice.org 1 spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["sxc"]
+
+[[kind]]
+type = "application/vnd.sun.xml.calc.template"
+words = "OpenOffice.org 1 spreadsheet template"
+icon = "x-office-spreadsheet"
+endings = ["stc"]
+
+[[kind]]
+type = "application/vnd.stardivision.calc"
+words = "StarCalc spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["sdc"]
+
+[[kind]]
+type = "application/vnd.lotus-1-2-3"
+words = "Lotus 1-2-3 spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["wk1", "wk3", "wk4", "wks"]
+
+[[kind]]
+type = "application/x-quattropro"
+words = "Quattro Pro spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["qpw", "wb1", "wb2", "wb3"]
+
+[[kind]]
+type = "application/wps-office.et"
+words = "WPS spreadsheet"
+icon = "x-office-spreadsheet"
+endings = ["et"]
+
+[[kind]]
+type = "application/vnd.kde.kspread"
+words = "KSpread spreadsheet"
+also = ["application/x-kspread"]
+icon = "x-office-spreadsheet"
+endings = ["ksp"]
+
+[[kind]]
+type = "text/spreadsheet"
+words = "SYLK spreadsheet"
+also = ["application/x-sylk"]
+icon = "x-office-spreadsheet"
+parent = "text/plain"
+endings = ["slk", "sylk"]
+
+# ---- Presentations ----
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+words = "PowerPoint presentation"
+icon = "x-office-presentation"
+endings = ["pptx"]
+
+[[kind]]
+type = "application/vnd.ms-powerpoint"
+words = "PowerPoint 97-2003 presentation"
+icon = "x-office-presentation"
+endings = ["ppt"]
+
+[[kind]]
+type = "application/vnd.ms-powerpoint.presentation.macroenabled.12"
+words = "PowerPoint presentation with macros"
+icon = "x-office-presentation"
+endings = ["pptm"]
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+words = "PowerPoint slide show"
+icon = "x-office-presentation"
+endings = ["ppsx"]
+
+[[kind]]
+type = "application/vnd.ms-powerpoint.slideshow.macroenabled.12"
+words = "PowerPoint slide show with macros"
+icon = "x-office-presentation"
+endings = ["ppsm"]
+
+[[kind]]
+type = "application/x-mspowerpoint-slideshow"
+words = "PowerPoint 97-2003 slide show"
+icon = "x-office-presentation"
+endings = ["pps"]
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.presentationml.template"
+words = "PowerPoint template"
+icon = "x-office-presentation"
+endings = ["potx"]
+
+[[kind]]
+type = "application/vnd.ms-powerpoint.template.macroenabled.12"
+words = "PowerPoint template with macros"
+icon = "x-office-presentation"
+endings = ["potm"]
+
+[[kind]]
+type = "application/vnd.openxmlformats-officedocument.presentationml.slide"
+words = "PowerPoint slide"
+icon = "x-office-presentation"
+endings = ["sldx"]
+
+[[kind]]
+type = "application/vnd.ms-powerpoint.addin.macroenabled.12"
+words = "PowerPoint add-in"
+icon = "x-office-presentation"
+endings = ["ppam", "ppa"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.presentation"
+words = "OpenDocument presentation"
+icon = "x-office-presentation"
+endings = ["odp"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.presentation'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.presentation-template"
+words = "OpenDocument presentation template"
+icon = "x-office-presentation"
+endings = ["otp"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.presentation-template'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.presentation-flat-xml"
+words = "OpenDocument presentation (flat XML)"
+icon = "x-office-presentation"
+endings = ["fodp"]
+
+[[kind]]
+type = "application/vnd.apple.keynote"
+words = "Keynote presentation"
+icon = "x-office-presentation"
+
+[[kind]]
+type = "application/vnd.sun.xml.impress"
+words = "OpenOffice.org 1 presentation"
+icon = "x-office-presentation"
+endings = ["sxi"]
+
+[[kind]]
+type = "application/vnd.sun.xml.impress.template"
+words = "OpenOffice.org 1 presentation template"
+icon = "x-office-presentation"
+endings = ["sti"]
+
+[[kind]]
+type = "application/vnd.stardivision.impress"
+words = "StarImpress presentation"
+icon = "x-office-presentation"
+endings = ["sdd"]
+
+[[kind]]
+type = "application/wps-office.dps"
+words = "WPS presentation"
+icon = "x-office-presentation"
+endings = ["dps"]
+
+[[kind]]
+type = "application/vnd.kde.kpresenter"
+words = "KPresenter presentation"
+also = ["application/x-kpresenter"]
+icon = "x-office-presentation"
+endings = ["kpr", "kpt"]
+
+[[kind]]
+type = "application/vnd.lotus-freelance"
+words = "Lotus Freelance presentation"
+icon = "x-office-presentation"
+endings = ["prz"]
+
+# ---- Office themes, formulas and charts ----
+
+[[kind]]
+type = "application/vnd.ms-officetheme"
+words = "Office theme"
+endings = ["thmx"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.formula"
+words = "OpenDocument formula"
+endings = ["odf"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.formula'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.chart"
+words = "OpenDocument chart"
+endings = ["odc"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.chart'"]
+
+[[kind]]
+type = "application/vnd.sun.xml.math"
+words = "OpenOffice.org 1 formula"
+endings = ["sxm"]
+
+# ---- Diagrams and office drawings ----
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.graphics"
+words = "OpenDocument drawing"
+endings = ["odg"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.graphics'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.graphics-template"
+words = "OpenDocument drawing template"
+endings = ["otg"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/vnd.oasis.opendocument.graphics-template'"]
+
+[[kind]]
+type = "application/vnd.oasis.opendocument.graphics-flat-xml"
+words = "OpenDocument drawing (flat XML)"
+endings = ["fodg"]
+
+[[kind]]
+type = "application/vnd.sun.xml.draw"
+words = "OpenOffice.org 1 drawing"
+endings = ["sxd"]
+
+[[kind]]
+type = "application/vnd.sun.xml.draw.template"
+words = "OpenOffice.org 1 drawing template"
+endings = ["std"]
+
+[[kind]]
+type = "application/vnd.stardivision.draw"
+words = "StarDraw drawing"
+endings = ["sda"]
+
+[[kind]]
+type = "application/vnd.ms-visio.drawing"
+words = "Visio drawing"
+endings = ["vsdx"]
+
+[[kind]]
+type = "application/vnd.visio"
+words = "Visio 2003-2010 drawing"
+endings = ["vsd", "vss"]
+
+[[kind]]
+type = "application/vnd.ms-visio.drawing.macroenabled.main+xml"
+words = "Visio drawing with macros"
+endings = ["vsdm"]
+
+[[kind]]
+type = "application/vnd.ms-visio.stencil"
+words = "Visio stencil"
+endings = ["vssx"]
+
+[[kind]]
+type = "application/vnd.ms-visio.template"
+words = "Visio template"
+endings = ["vstx"]
+
+[[kind]]
+type = "application/vnd.jgraph.mxfile"
+words = "Diagram (draw.io)"
+parent = "text/xml"
+endings = ["drawio", "dio"]
+text = ["<mxfile"]
+
+[[kind]]
+type = "application/x-dia-diagram"
+words = "Dia diagram"
+endings = ["dia"]
+
+[[kind]]
+type = "application/x-excalidraw+json"
+words = "Excalidraw drawing"
+parent = "application/json"
+endings = ["excalidraw"]
+
+[[kind]]
+type = "application/x-bpmn+xml"
+words = "Business process diagram (BPMN)"
+parent = "text/xml"
+endings = ["bpmn"]
+
+[[kind]]
+type = "application/x-omnigraffle"
+words = "OmniGraffle diagram"
+endings = ["graffle"]
+
+# ---- Mind maps ----
+
+[[kind]]
+type = "application/vnd.xmind.workbook"
+words = "XMind mind map"
+also = ["application/x-xmind"]
+endings = ["xmind"]
+
+[[kind]]
+type = "application/vnd.mindjet.mindmanager"
+words = "MindManager mind map"
+endings = ["mmap"]
+
+# ---- Page layout and writing ----
+
+[[kind]]
+type = "application/x-indesign"
+words = "InDesign document"
+endings = ["indd", "indt"]
+
+[[kind]]
+type = "application/vnd.adobe.indesign-idml-package"
+words = "InDesign exchange document"
+endings = ["idml"]
+
+[[kind]]
+type = "application/vnd.quark.quarkxpress"
+words = "QuarkXPress document"
+endings = ["qxp", "qxd"]
+
+[[kind]]
+type = "application/x-mspublisher"
+words = "Publisher document"
+
+[[kind]]
+type = "application/x-affinity-publisher"
+words = "Affinity Publisher document"
+endings = ["afpub"]
+
+[[kind]]
+type = "application/vnd.scribus"
+words = "Scribus document"
+also = ["application/x-scribus"]
+endings = ["sla"]
+
+[[kind]]
+type = "application/x-pagemaker"
+words = "PageMaker document"
+endings = ["pmd", "p65"]
+
+[[kind]]
+type = "application/vnd.framemaker"
+words = "FrameMaker document"
+endings = ["fm"]
+
+[[kind]]
+type = "application/x-fdx"
+words = "Final Draft screenplay"
+parent = "text/xml"
+endings = ["fdx"]
+text = ["<FinalDraft"]
+
+# ---- Notes ----
+
+[[kind]]
+type = "application/onenote"
+words = "OneNote document"
+endings = ["one", "onetoc2", "onepkg"]
+
+[[kind]]
+type = "application/enex+xml"
+words = "Evernote export"
+also = ["application/x-enex+xml"]
+parent = "text/xml"
+endings = ["enex"]
+text = ["<!DOCTYPE en-export", "<en-export"]
+
+[[kind]]
+type = "application/x-jex"
+words = "Joplin export"
+endings = ["jex"]
+
+[[kind]]
+type = "application/x-xopp"
+words = "Xournal++ notes"
+endings = ["xopp"]
+
+[[kind]]
+type = "application/x-xoj"
+words = "Xournal notes"
+endings = ["xoj"]
+
+[[kind]]
+type = "application/x-goodnotes"
+words = "Goodnotes notebook"
+endings = ["goodnotes"]
+
+# ---- Project plans ----
+
+[[kind]]
+type = "application/vnd.ms-project"
+words = "Microsoft Project plan"
+endings = ["mpp", "mpt"]
+
+[[kind]]
+type = "application/x-ganttproject"
+words = "GanttProject plan"
+parent = "text/xml"
+endings = ["gan"]
+
+[[kind]]
+type = "application/x-planner"
+words = "Planner project plan"
+parent = "text/xml"
+endings = ["planner"]
+
+[[kind]]
+type = "application/x-primavera-xer"
+words = "Primavera project plan"
+parent = "text/plain"
+endings = ["xer"]
+
+# ---- Electronic books ----
+
+[[kind]]
+type = "application/epub+zip"
+words = "EPUB book"
+icon = "application-epub-zip"
+endings = ["epub"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/epub+zip'"]
+
+[[kind]]
+type = "application/x-mobipocket-ebook"
+words = "Mobipocket book"
+icon = "application-epub-zip"
+endings = ["mobi", "prc"]
+bytes = ["@60 'BOOKMOBI'"]
+
+[[kind]]
+type = "application/vnd.amazon.ebook"
+words = "Kindle book"
+icon = "application-epub-zip"
+endings = ["azw"]
+
+[[kind]]
+type = "application/vnd.amazon.mobi8-ebook"
+words = "Kindle KF8 book"
+also = ["application/x-mobi8-ebook"]
+icon = "application-epub-zip"
+endings = ["azw3"]
+
+[[kind]]
+type = "application/x-kfx-ebook"
+words = "Kindle KFX book"
+icon = "application-epub-zip"
+endings = ["kfx"]
+
+[[kind]]
+type = "application/x-fictionbook+xml"
+words = "FictionBook book"
+icon = "application-epub-zip"
+parent = "text/xml"
+endings = ["fb2"]
+text = ["<FictionBook"]
+
+[[kind]]
+type = "application/x-zip-compressed-fb2"
+words = "Zipped FictionBook book"
+icon = "application-epub-zip"
+endings = ["fbz", "fb2.zip"]
+
+[[kind]]
+type = "application/x-ibooks+zip"
+words = "Apple Books book"
+icon = "application-epub-zip"
+endings = ["ibooks"]
+
+[[kind]]
+type = "application/x-ms-reader"
+words = "Microsoft Reader book"
+icon = "application-epub-zip"
+endings = ["lit"]
+bytes = ["'ITOLITLS'"]
+
+[[kind]]
+type = "application/x-sony-bbeb"
+words = "Sony Reader book"
+icon = "application-epub-zip"
+endings = ["lrf", "lrx"]
+
+[[kind]]
+type = "application/oebps-package+xml"
+words = "E-book package list"
+icon = "application-epub-zip"
+parent = "text/xml"
+endings = ["opf"]
+
+# ---- Comics ----
+
+[[kind]]
+type = "application/vnd.comicbook+zip"
+words = "Comic book (ZIP)"
+also = ["application/x-cbz"]
+endings = ["cbz"]
+
+[[kind]]
+type = "application/vnd.comicbook-rar"
+words = "Comic book (RAR)"
+also = ["application/x-cbr"]
+endings = ["cbr"]
+
+[[kind]]
+type = "application/x-cb7"
+words = "Comic book (7-Zip)"
+endings = ["cb7"]
+
+[[kind]]
+type = "application/x-cbt"
+words = "Comic book (TAR)"
+endings = ["cbt"]
+
+# ---- Help and saved web pages ----
+
+[[kind]]
+type = "application/vnd.ms-htmlhelp"
+words = "Windows help document (CHM)"
+endings = ["chm"]
+bytes = ["'ITSF' 03 00 00 00"]
+
+[[kind]]
+type = "application/winhlp"
+words = "Old Windows help document"
+endings = ["hlp"]
+
+[[kind]]
+type = "application/x-mimearchive"
+words = "Saved web page (MHTML)"
+endings = ["mhtml", "mht"]
+
+[[kind]]
+type = "application/x-webarchive"
+words = "Safari web archive"
+endings = ["webarchive"]
+
+# ---- Email ----
+
+[[kind]]
+type = "message/rfc822"
+words = "Email message"
+icon = "message-rfc822"
+parent = "text/plain"
+endings = ["eml"]
+
+[[kind]]
+type = "application/vnd.ms-outlook"
+words = "Outlook message"
+icon = "message-rfc822"
+endings = ["msg"]
+
+[[kind]]
+type = "application/x-ms-oft"
+words = "Outlook message template"
+icon = "message-rfc822"
+endings = ["oft"]
+
+[[kind]]
+type = "message/x-emlx"
+words = "Apple Mail message"
+icon = "message-rfc822"
+parent = "text/plain"
+endings = ["emlx"]
+
+[[kind]]
+type = "application/mbox"
+words = "Mailbox"
+icon = "message-rfc822"
+parent = "text/plain"
+endings = ["mbox", "mbx"]
+
+[[kind]]
+type = "application/vnd.ms-outlook-pst"
+words = "Outlook data file"
+also = ["application/x-ms-pst"]
+icon = "message-rfc822"
+endings = ["pst", "ost"]
+bytes = ["'!BDN'"]
+
+[[kind]]
+type = "application/vnd.ms-tnef"
+words = "Outlook attachment package (TNEF)"
+icon = "message-rfc822"
+endings = ["tnef", "tnf"]
+names = ["winmail.dat"]
+bytes = ["78 9f 3e 22"]
+
+# ---- Calendars and contacts ----
+
+[[kind]]
+type = "text/calendar"
+words = "Calendar"
+icon = "text-calendar"
+parent = "text/plain"
+endings = ["ics", "ical", "ifb"]
+text = ["BEGIN:VCALENDAR"]
+
+[[kind]]
+type = "text/x-vcalendar"
+words = "Calendar (vCalendar 1.0)"
+icon = "text-calendar"
+parent = "text/plain"
+endings = ["vcs"]
+
+[[kind]]
+type = "text/vcard"
+words = "Contact"
+also = ["text/x-vcard", "text/directory"]
+icon = "text-vcard"
+parent = "text/plain"
+endings = ["vcf", "vcard"]
+text = ["BEGIN:VCARD"]
+
+[[kind]]
+type = "text/x-ldif"
+words = "Address book export (LDIF)"
+icon = "x-office-address-book"
+parent = "text/plain"
+endings = ["ldif"]
+
+[[kind]]
+type = "application/x-ms-contact+xml"
+words = "Windows contact"
+icon = "x-office-address-book"
+parent = "text/xml"
+endings = ["contact"]
+
+# ---- Reports and dashboards ----
+
+[[kind]]
+type = "application/x-rpt"
+words = "Crystal Reports report"
+endings = ["rpt"]
+
+[[kind]]
+type = "application/x-rdl+xml"
+words = "Reporting Services report"
+parent = "text/xml"
+endings = ["rdl", "rdlc"]
+
+[[kind]]
+type = "application/x-jrxml+xml"
+words = "JasperReports report design"
+parent = "text/xml"
+endings = ["jrxml"]
+
+[[kind]]
+type = "application/x-pbix"
+words = "Power BI report"
+endings = ["pbix", "pbit"]
+
+[[kind]]
+type = "application/x-twb+xml"
+words = "Tableau workbook"
+parent = "text/xml"
+endings = ["twb"]
+
+[[kind]]
+type = "application/x-twbx"
+words = "Tableau packaged workbook"
+endings = ["twbx"]
+
+# ---- Notebooks ----
+
+[[kind]]
+type = "application/x-ipynb+json"
+words = "Jupyter notebook"
+parent = "application/json"
+endings = ["ipynb"]
+
+[[kind]]
+type = "text/x-r-markdown"
+words = "R Markdown notebook"
+parent = "text/markdown"
+endings = ["rmd"]
+
+[[kind]]
+type = "text/x-quarto"
+words = "Quarto notebook"
+parent = "text/markdown"
+endings = ["qmd"]
+
+[[kind]]
+type = "application/mathematica"
+words = "Mathematica notebook"
+endings = ["nb"]
+
+[[kind]]
+type = "application/x-matlab-live-script"
+words = "MATLAB live script"
+endings = ["mlx"]
+
+[[kind]]
+type = "application/x-maple-worksheet"
+words = "Maple worksheet"
+endings = ["mw"]
+
+[[kind]]
+type = "application/x-mathcad"
+words = "Mathcad worksheet"
+endings = ["mcdx", "xmcd"]
+
+# ---- Statistics and graphing ----
+
+[[kind]]
+type = "application/x-spss-sav"
+words = "SPSS data file"
+icon = "x-office-spreadsheet"
+endings = ["sav", "zsav"]
+bytes = ["'$FL2'", "'$FL3'"]
+
+[[kind]]
+type = "application/x-spss-por"
+words = "SPSS portable data file"
+icon = "x-office-spreadsheet"
+endings = ["por"]
+
+[[kind]]
+type = "application/x-spss-spv"
+words = "SPSS output document"
+icon = "x-office-spreadsheet"
+endings = ["spv"]
+
+[[kind]]
+type = "application/x-stata-dta"
+words = "Stata data file"
+icon = "x-office-spreadsheet"
+endings = ["dta"]
+bytes = ["'<stata_dta>'"]
+
+[[kind]]
+type = "application/x-sas-data"
+words = "SAS data file"
+icon = "x-office-spreadsheet"
+endings = ["sas7bdat"]
+
+[[kind]]
+type = "application/x-sas-xport"
+words = "SAS transport file"
+icon = "x-office-spreadsheet"
+endings = ["xpt"]
+
+[[kind]]
+type = "application/x-r-data"
+words = "R workspace data"
+icon = "x-office-spreadsheet"
+endings = ["rdata", "rda"]
+
+[[kind]]
+type = "application/x-r-rds"
+words = "R data object"
+icon = "x-office-spreadsheet"
+endings = ["rds"]
+
+[[kind]]
+type = "application/x-jamovi"
+words = "Data file (jamovi)"
+icon = "x-office-spreadsheet"
+endings = ["omv"]
+
+[[kind]]
+type = "application/x-jasp"
+words = "JASP analysis"
+icon = "x-office-spreadsheet"
+endings = ["jasp"]
+
+[[kind]]
+type = "application/x-graphpad-prism"
+words = "GraphPad Prism project"
+icon = "x-office-spreadsheet"
+endings = ["pzfx", "prism"]
+
+[[kind]]
+type = "application/x-origin-project"
+words = "Origin project"
+icon = "x-office-spreadsheet"
+endings = ["opj", "opju"]
+
+[[kind]]
+type = "application/x-minitab"
+words = "Minitab worksheet"
+icon = "x-office-spreadsheet"
+endings = ["mtw", "mpj", "mwx"]
+
+[[kind]]
+type = "application/x-jmp-data"
+words = "JMP data table"
+icon = "x-office-spreadsheet"
+endings = ["jmp"]
+
+[[kind]]
+type = "application/vnd.geogebra.file"
+words = "GeoGebra worksheet"
+icon = "x-office-spreadsheet"
+endings = ["ggb"]
+
+[[kind]]
+type = "application/vnd.geogebra.tool"
+words = "GeoGebra tool"
+icon = "x-office-spreadsheet"
+endings = ["ggt"]

@@ -2274,6 +2274,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-types"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "serde",
+ "sysapi",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "file-work"
 version = "1.0.0-alpha.1"
 dependencies = [
