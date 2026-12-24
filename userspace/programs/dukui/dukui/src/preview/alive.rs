@@ -62,7 +62,11 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
     }
     let stay = Stay::new(std::env::var_os(HOME).map(PathBuf::from))?;
     settings::follow_computer();
-    let stage = Stage::new(Dress::Dukovo, first.shown.look());
+    // A copy of how the app was is in a window of its own, which is the
+    // frame around its first one.
+    let is_past = first.plays.as_ref().is_some_and(|(_, step)| step.is_some());
+    let dress = if is_past { Dress::Bare } else { Dress::Dukovo };
+    let stage = Stage::new(dress, first.shown.look());
     let desk = stage.desk();
     let painting = serve::paint_into(&desk, named_fonts(), to)?;
     let (plays, to) = first.plays.take().unzip();
