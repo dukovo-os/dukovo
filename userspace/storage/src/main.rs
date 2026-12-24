@@ -1366,7 +1366,7 @@ fn check_sys(root: &Dir, volumes: &[String]) {
                     format!("disk {name} has no queue in /kernel/block")
                 });
                 // A SATA, NVMe or USB disk or an SD card says what it is;
-                // a virtio one has a serial number at the most.
+                // a virtio one cannot.
                 if ["sd", "nvme", "mmcblk"].iter().any(|kind| name.starts_with(kind)) {
                     let text = |file: &str| {
                         read(file)

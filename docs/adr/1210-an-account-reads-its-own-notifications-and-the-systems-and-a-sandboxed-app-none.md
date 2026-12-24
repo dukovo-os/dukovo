@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1210. An account reads its own notifications and the system's, and an app in a sandbox none
 
-- Status: Accepted; an app under development has the way to notifyd only with `notifications` since [1245](1245-an-app-under-development-says-what-it-was-refused-and-where-in-its-code.md)
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context
