@@ -33,7 +33,7 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use window_frame::letters::Letters;
 use window_protocols::client::{self, Accessible, TitleBar};
-use window_protocols::title_bar::Scheme;
+use window_protocols::title_bar::{self, Scheme};
 
 use super::access::{Described, Said, Tree};
 use super::desktop::{Asked, Came, Desktop, Frame};
@@ -245,10 +245,13 @@ impl Window {
         // name that could not be asked for is not a failure of its own.
         let backend = desktop.connection.backend();
         let registry = desktop.registry();
-        // The bar is the window server's whole: the game asks for no
-        // region of it, and learns its tone.
-        let bar = registry.as_ref().zip(told.title_bars).and_then(|(registry, global)| {
-            TitleBar::of(&backend, registry, global, &toplevel.id()).ok()
+        // The bar is the window server's whole, with the window's title: the
+        // game says that it draws no part of it, and learns its tone.
+        let bars = told.title_bars.filter(|&(_, version)| version >= title_bar::bar::HINTS_SINCE);
+        let bar = registry.as_ref().zip(bars).and_then(|(registry, global)| {
+            let bar = TitleBar::of(&backend, registry, global, &toplevel.id()).ok()?;
+            bar.keep_full().ok()?;
+            Some(bar)
         });
         if let Some((registry, global)) = registry.as_ref().zip(told.names) {
             let _ = client::name_window(&backend, registry, global, &toplevel.id(), NAME);

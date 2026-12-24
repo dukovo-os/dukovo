@@ -35,8 +35,8 @@
 //!   hears the mouse's own motion ([`Heard::Mouse`]) until it lets go or
 //!   the person goes to another window ([`Heard::Held`]).
 //! - **The scheme** is the desktop's: dark, light or high contrast
-//!   ([`Scheme`]), told by the window's title bar with no region of it
-//!   asked for.
+//!   ([`Scheme`]), told by the window's title bar, of which the game
+//!   draws no part.
 //! - **The screen reader** is told what the window holds, as a [`Tree`]
 //!   the game builds in [`Game::describe`], and words that are no item's
 //!   ([`Window::say`]). Nothing is built or sent while no reader listens.
