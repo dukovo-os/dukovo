@@ -39,6 +39,12 @@ const STARTING_MOST: usize = 16;
 /// long as a title bar has room for.
 const NAME_MOST: usize = 64;
 
+/// How many apps are pinned to the taskbar as it is built.
+#[must_use]
+pub fn pinned_as_built() -> usize {
+    settings_file::desktop::Taskbar::default().pinned.len()
+}
+
 /// The most buttons that Super and a digit reach.
 const NUMBERED: usize = 9;
 
