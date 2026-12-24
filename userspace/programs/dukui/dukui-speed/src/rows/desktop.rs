@@ -13,7 +13,8 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use desktopd::taskbar;
+use desktopd::taskbar::measure::Measures;
+use desktopd::taskbar::titles::{BESIDE, GAP};
 use dukui::measure::Frame;
 use dukui_speed::motion::ANOTHER_KEYS;
 use dukui_speed::window::RETITLE_KEYS;
@@ -61,6 +62,12 @@ const STARTS: usize = 5;
 /// the desktop's.
 const STARTS_APART: Duration = Duration::from_secs(21);
 
+/// When the desktop starts, for a count: this far into ten minutes. Its
+/// clock then goes through the same digits, of which each costs to draw what
+/// it costs.
+const STARTS_AT: Duration = Duration::from_secs(2);
+const DIGITS: Duration = Duration::from_mins(10);
+
 /// The new titles of a window.
 const TITLES: u32 = 50;
 
@@ -77,12 +84,18 @@ const SPAN: Duration = Duration::from_secs(10);
 /// buffers that are dropped 2 seconds after a window's last frame.
 const SETTLE: Duration = Duration::from_secs(3);
 
-/// The second of a minute at which the desktop of the row `previews` starts,
-/// and the one at which the measuring begins. What it does once a minute
-/// by its own start or by the clock is then between the two, and not in
-/// what is measured.
-const STARTS_AT: u64 = 2;
-const MEASURED_AT: u64 = 12;
+/// What the windows cost in one [`SPAN`] and in another differs by less.
+const APART: Duration = Duration::from_millis(10);
+
+/// The least the desktop takes to draw a panel.
+const DRAWN: Duration = Duration::from_millis(1);
+
+const MINUTE: Duration = Duration::from_mins(1);
+
+/// When in a minute the row `previews` begins to measure. What the desktop
+/// does once a minute, by the clock or by its own start at [`STARTS_AT`], is
+/// then not in what is measured.
+const MEASURED_AT: Duration = Duration::from_secs(12);
 
 /// The keys of the row `search`: a word that begins the names of 20 apps,
 /// and what takes it back.
@@ -147,10 +160,20 @@ pub(super) const ROWS: &[Row] = &[
     },
 ];
 
+/// Starts the desktop. For a count it starts at the same moment of ten
+/// minutes whichever rows came before: what it does each minute is then the
+/// same, and falls on the same steps.
+fn begin(stage: &mut Stage) -> Result<(), String> {
+    if stage.way() == Way::Counted {
+        wait_until(STARTS_AT, DIGITS);
+    }
+    stage.start_shell()
+}
+
 /// Starts the desktop and opens a window over it that has the keyboard, and
 /// waits until the desktop has drawn what it has to. Returns the window.
 fn set(stage: &mut Stage) -> Result<u32, String> {
-    stage.start_shell()?;
+    begin(stage)?;
     let window = stage.open(BELOW, &[])?;
     stage.find(window, "tab", "First")?;
     stage.wait_active(window)?;
@@ -254,7 +277,7 @@ fn center(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
 }
 
 fn spread(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    stage.start_shell()?;
+    begin(stage)?;
     let mut window = 0;
     for number in 0..COUNTERS.len() {
         window = open_counter(stage, number)?;
@@ -289,8 +312,9 @@ fn alt_tab(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
 }
 
 fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    wait_for_second(STARTS_AT);
+    wait_until(STARTS_AT, MINUTE);
     stage.start_shell()?;
+    wait_at_rest(stage)?;
     let mut window = stage.open(MOVES, &[])?;
     for _ in 1..PREVIEWED {
         let before = stage.windows(MOVES);
@@ -298,19 +322,24 @@ fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Stri
         window = stage.new_window(MOVES, &before)?;
         stage.bring_forward(window)?;
     }
-    let button = first_button(stage, window)?;
+    let button = second_button(stage, window)?;
     stage.put_pointer_away()?;
     std::thread::sleep(SETTLE);
-    wait_for_second(MEASURED_AT);
+    wait_until(MEASURED_AT, MINUTE);
     let without = rest(stage, SPAN)?;
     stage.screen_frames()?;
-    // It rests there, and the previews open.
+    // It rests there, and the desktop, which has nothing else to do, draws
+    // the previews.
     stage.point(button)?;
-    std::thread::sleep(SETTLE);
+    let opening = rest(stage, SETTLE)?;
+    if opening.desktop.unwrap_or_default() < DRAWN {
+        return Err(format!("no previews opened for a pointer that rests at {button:?}"));
+    }
     let with = rest(stage, SPAN)?;
     let previews = with.beyond(&without);
-    if previews.window.is_zero() {
-        return Err("no previews opened over the button of the windows' app".to_owned());
+    if previews.window < APART {
+        let costs = [&with, &without].map(|cost| (cost.window, cost.desktop, cost.machine));
+        return Err(format!("the previews cost nothing: {costs:?} with them and without"));
     }
     report.say_cost(&previews, SPAN.as_secs() as u32);
     if way == Way::Timed {
@@ -319,26 +348,30 @@ fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Stri
     Ok(())
 }
 
-/// The middle of the first app's button on the taskbar, which begins where
-/// `window` ends while it is as large as it can be. The person of the rows
-/// has nothing pinned there that is installed.
-fn first_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
+/// The middle of the second app's button on the taskbar, which begins where
+/// `window` ends while it is as large as it can be. The first is Terminal's,
+/// which is pinned: it is the one of the apps pinned at first that the person
+/// of the rows has.
+fn second_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
     stage.press("Super+Up")?;
     std::thread::sleep(SETTLE);
     let area = stage.area(window)?;
     stage.press("Super+Down")?;
-    let buttons = taskbar::Row { size: taskbar::SIZE, shown: vec![0], more: Vec::new() };
-    let y = area.corner.y + area.height + taskbar::HEIGHT / 2.0;
-    Ok(Place { x: area.corner.x + buttons.center(0), y })
+    // The person of the rows has the taskbar as it is built.
+    let bar = Measures::default();
+    let [size, _] = bar.buttons().map(f64::from);
+    let along = f64::from(bar.orb_place()) + BESIDE + 1.5 * size + f64::from(GAP);
+    let y = area.corner.y + area.height + f64::from(bar.thick()) / 2.0;
+    Ok(Place { x: area.corner.x + along, y })
 }
 
-/// Waits until the clock is at the second `second` of a minute.
-fn wait_for_second(second: u64) {
-    let minute = Duration::from_mins(1).as_nanos();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % minute;
-    let at = Duration::from_secs(second).as_nanos();
-    // It is less than a minute.
-    std::thread::sleep(Duration::from_nanos(((at + minute - now) % minute) as u64));
+/// Waits until the clock is `at` into a time that comes again `every` so
+/// often, counted from midnight.
+fn wait_until(at: Duration, every: Duration) {
+    let every = every.as_nanos();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % every;
+    // It is less than `every`.
+    std::thread::sleep(Duration::from_nanos(((at.as_nanos() + every - now) % every) as u64));
 }
 
 fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
@@ -377,7 +410,7 @@ fn super_menu_first(stage: &mut Stage, way: Way, report: &mut Report) -> Result<
 
 fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     // The first start reads the program and its pictures from a disk.
-    stage.start_shell()?;
+    begin(stage)?;
     wait_at_rest(stage)?;
     stage.end_shell()?;
     if way == Way::Counted {
@@ -409,13 +442,17 @@ fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String>
     Ok(())
 }
 
-fn at_rest(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     let window = set(stage)?;
     let before = cost::settled(stage)?;
     say_memory(stage, report, "")?;
     // Nothing is asked of it for the minute until the second reading.
     let passed = cost::settled_since(stage, &before)?.since(&before);
-    report.say("wakes", Amount::Times(passed.wakes));
+    // Which of the render pool's threads take part in a frame is chance: a
+    // count of them is not one to hold.
+    if way == Way::Timed {
+        report.say("wakes", Amount::Times(passed.wakes));
+    }
     report.say_cost(&passed, 1);
     opens_and_closes(stage, "Super", window)?;
     cost::settled(stage)?;

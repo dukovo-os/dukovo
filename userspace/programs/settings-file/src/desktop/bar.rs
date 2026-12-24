@@ -97,8 +97,29 @@ impl BarWindows {
         [("this-screen", BarWindows::ThisScreen), ("every", BarWindows::Every)];
 }
 
-/// An icon of the notification area that the person can hide behind its
-/// arrow. The clock is none: it cannot be hidden.
+/// When the taskbar has the button of the desktops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DesktopsButton {
+    /// Once a screen has two desktops.
+    #[default]
+    WhenUsed,
+    /// Always.
+    Always,
+    /// Never.
+    Never,
+}
+
+impl DesktopsButton {
+    /// The word for each, as the file has them.
+    pub const WORDS: [(&str, DesktopsButton); 3] = [
+        ("when-used", DesktopsButton::WhenUsed),
+        ("always", DesktopsButton::Always),
+        ("never", DesktopsButton::Never),
+    ];
+}
+
+/// An icon of the notification area that the person can hide, so that it
+/// shows only while the area is open. The clock is none: it cannot be hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AreaIcon {
     /// How the machine is connected.
@@ -160,10 +181,16 @@ pub struct Taskbar {
     pub seconds: bool,
     /// Whether what the battery holds stands beside its icon.
     pub battery_percent: bool,
-    /// The words of the icons of the notification area that stand behind
-    /// its arrow. One that this version has no [`AreaIcon`] for is passed
+    /// The words of the icons of the notification area that show only while
+    /// it is open. One that this version has no [`AreaIcon`] for is passed
     /// over, and kept for a version that has.
     pub hidden_icons: Vec<String>,
+    /// When it has the button of the desktops.
+    pub desktops_button: DesktopsButton,
+    /// Whether its end has the strip that shows the desktop.
+    pub show_desktop: bool,
+    /// Whether resting on that strip shows the desktop through the windows.
+    pub look_through: bool,
     /// The launchers that are always on it, by their IDs, in order.
     pub pinned: Vec<String>,
 }
@@ -176,7 +203,7 @@ impl Taskbar {
         self.edge.is_side() || self.size >= DATE_LEAST
     }
 
-    /// Whether `icon` stands behind the arrow of the notification area.
+    /// Whether `icon` shows only while the notification area is open.
     #[must_use]
     pub fn hides(&self, icon: AreaIcon) -> bool {
         self.hidden_icons.iter().any(|word| word == icon.word())
@@ -198,6 +225,9 @@ impl Default for Taskbar {
             seconds: false,
             battery_percent: false,
             hidden_icons: Vec::new(),
+            desktops_button: DesktopsButton::WhenUsed,
+            show_desktop: true,
+            look_through: false,
             pinned: ["atlas", "terminal", "settings"].map(str::to_owned).to_vec(),
         }
     }

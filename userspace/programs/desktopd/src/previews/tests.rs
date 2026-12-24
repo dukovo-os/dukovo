@@ -6,7 +6,12 @@ use std::time::{Duration, Instant};
 use dukui::layout::Size;
 use dukui::shell::{ScreenId, ShellRequest};
 
+use settings_file::desktop::PreviewSize;
+
 use super::*;
+
+/// The rest of the settings as built.
+const REST: Duration = Duration::from_millis(400);
 use crate::taskbar::{Key, Which, Who};
 
 const SCREEN: ScreenId = ScreenId(1);
@@ -28,7 +33,7 @@ fn asked(requests: &[ShellRequest], wanted: &[ShellRequest]) {
 /// Previews of `a` that a rest opened at `start` plus 400 ms.
 fn rested(start: Instant) -> Previews {
     let mut previews = Previews::default();
-    previews.enter_button(SCREEN, key("a"), start);
+    previews.enter_button(SCREEN, key("a"), start, REST);
     previews.tick(ms(start, 400));
     previews
 }
@@ -37,7 +42,7 @@ fn rested(start: Instant) -> Previews {
 fn the_previews_open_after_the_pointer_rested_for_400_ms() {
     let start = Instant::now();
     let mut previews = Previews::default();
-    previews.enter_button(SCREEN, key("a"), start);
+    previews.enter_button(SCREEN, key("a"), start, REST);
     assert_eq!(previews.due(), Some(ms(start, 400)));
     previews.tick(ms(start, 399));
     assert!(previews.open().is_none());
@@ -50,7 +55,7 @@ fn the_previews_open_after_the_pointer_rested_for_400_ms() {
 fn a_pointer_that_leaves_before_the_rest_opens_nothing() {
     let start = Instant::now();
     let mut previews = Previews::default();
-    previews.enter_button(SCREEN, key("a"), start);
+    previews.enter_button(SCREEN, key("a"), start, REST);
     previews.leave_button(ms(start, 100));
     previews.tick(ms(start, 1000));
     assert!(previews.open().is_none());
@@ -62,7 +67,7 @@ fn another_button_changes_open_previews_at_once() {
     let start = Instant::now();
     let mut previews = rested(start);
     previews.leave_button(ms(start, 500));
-    previews.enter_button(SCREEN, key("b"), ms(start, 550));
+    previews.enter_button(SCREEN, key("b"), ms(start, 550), REST);
     assert_eq!(previews.open().map(|open| &open.which), Some(&key("b")));
     previews.tick(ms(start, 2000));
     assert!(previews.open().is_some(), "the pointer is on a button");
@@ -143,23 +148,25 @@ fn the_windows_are_looked_through_after_500_ms_on_the_strip() {
 
 #[test]
 fn three_cards_stand_side_by_side_as_in_the_drawing() {
-    let cards = arrange(3, 0, Size::new(1280.0, 760.0));
+    let cards = arrange(3, 0, Size::new(1280.0, 760.0), card_size(PreviewSize::Medium));
     assert_eq!((cards.list, cards.size), (false, Size::new(562.0, 161.0)));
     assert_eq!(cards.places[1].1.left(), 9.0 + 184.0);
 }
 
 #[test]
 fn cards_that_do_not_fit_or_are_more_than_12_are_a_list() {
-    assert!(arrange(4, 0, Size::new(700.0, 760.0)).list);
-    assert!(!arrange(12, 0, Size::new(4000.0, 760.0)).list);
-    assert!(arrange(13, 0, Size::new(4000.0, 760.0)).list);
+    assert!(arrange(4, 0, Size::new(700.0, 760.0), card_size(PreviewSize::Medium)).list);
+    assert!(!arrange(12, 0, Size::new(4000.0, 760.0), card_size(PreviewSize::Medium)).list);
+    assert!(arrange(13, 0, Size::new(4000.0, 760.0), card_size(PreviewSize::Medium)).list);
 }
 
 #[test]
 fn a_list_longer_than_the_screen_shows_the_rows_from_where_it_is_scrolled_to() {
     let room = Size::new(800.0, 10.0 * ROW + 10.0);
-    let first = |from| arrange(40, from, room).places.first().map(|&(at, _)| at);
-    assert_eq!(arrange(40, 5, room).places.len(), 10);
+    let first = |from| {
+        arrange(40, from, room, card_size(PreviewSize::Medium)).places.first().map(|&(at, _)| at)
+    };
+    assert_eq!(arrange(40, 5, room, card_size(PreviewSize::Medium)).places.len(), 10);
     assert_eq!([first(0), first(5), first(39)], [Some(0), Some(5), Some(30)]);
 }
 
@@ -175,10 +182,10 @@ fn a_list_moves_only_as_far_as_the_chosen_row_needs() {
 fn the_pointer_on_another_screen_s_button_opens_the_previews_there() {
     let start = Instant::now();
     let mut previews = rested(start);
-    previews.enter_button(ScreenId(2), key("a"), ms(start, 500));
+    previews.enter_button(ScreenId(2), key("a"), ms(start, 500), REST);
     assert_eq!(previews.open().map(|open| open.screen), Some(ScreenId(2)));
     assert_eq!(previews.openings(), 2, "that screen's taskbar opens its own panel");
-    previews.enter_button(ScreenId(2), key("b"), ms(start, 600));
+    previews.enter_button(ScreenId(2), key("b"), ms(start, 600), REST);
     assert_eq!(previews.openings(), 2);
 }
 

@@ -158,6 +158,7 @@ enum Show {
     Frozen,
     Shade,
     ShadeRadios,
+    ShadeRow,
     Zone,
     ZoneLow,
     Faces,
@@ -193,6 +194,7 @@ impl Form {
             Show::Frozen => choice(self.lid, Prefs::Frozen).into_element(),
             Show::Shade => choice(self.shade, Prefs::Shade).into_element(),
             Show::ShadeRadios => choice(self.shade, Prefs::Shade).radio().into_element(),
+            Show::ShadeRow => choice(self.shade, Prefs::Shade).radio_row().into_element(),
             Show::Zone | Show::ZoneLow => choice(self.zone.clone(), Prefs::Zone)
                 .of(zones())
                 .label(|zone| Text::data(zone))
@@ -342,6 +344,27 @@ fn six_variants_are_a_combo_box_unless_radio_buttons_are_asked_for() {
     let mut app = showing(Show::ShadeRadios);
     app.expect(Role::RadioGroup, "Color");
     app.expect(Role::RadioButton, "Violet");
+}
+
+#[test]
+fn radio_buttons_side_by_side_go_on_in_a_row_below_and_the_arrows_go_through_them() {
+    let mut app = showing(Show::ShadeRow);
+    let place = |app: &mut TestApp, name| {
+        app.find(Role::RadioButton, name).place().expect("the radio button shows")
+    };
+    let (red, violet) = (place(&mut app, "Red"), place(&mut app, "Violet"));
+    assert_eq!(red[1], violet[1], "one row");
+    assert!(violet[0] > red[0]);
+
+    app.resize(170, 480);
+    let (red, violet) = (place(&mut app, "Red"), place(&mut app, "Violet"));
+    assert!(violet[1] >= red[1] + red[3], "{violet:?} is under {red:?}");
+    assert!(violet[0] + violet[2] <= 170);
+
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "Green");
+    app.press("Right");
+    assert_eq!(ran().len(), 1);
 }
 
 #[test]

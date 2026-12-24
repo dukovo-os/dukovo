@@ -13,6 +13,8 @@ settings - set how the desktop looks and works
 
 *settings* *added-by-you* _program_ | *new*
 
+*settings* *wallpaper* _screen_-_number_
+
 *settings* *--list* | *--search-list*
 
 # DESCRIPTION
@@ -104,12 +106,25 @@ with no row.
 *display*
 	The screens, as pictures that are dragged to where they stand on the
 	desk, or chosen with the arrow keys and moved with *Alt* and an
-	arrow key; which is the main one; and for
+	arrow key; which is the main one; with more than one screen in
+	use, a button that has each show its number, large, for three
+	seconds (*windowd*(1)); and for
 	each whether it is used, the size of everything on it, its resolution
 	and its turn. A change of resolution, use or turn is undone after 15
 	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
 	backlight, the panel's brightness (*brightness*(1)). The night light,
 	its hours, or all day, and its warmth.
+
+*notifications*
+	Do not disturb, its schedule and whether it is on while a window fills
+	a screen; how long notifications are kept; how each app's show, and
+	whether its critical ones come through; and the tiles of the quick
+	settings. All but the tiles is kept by notifyd (*notifyd*(8)), which
+	the page asks again every few seconds. While it does not answer, that
+	part is dimmed and says why. Putting the page back turns the schedule
+	off, keeps notifications for two weeks again and leaves do not disturb
+	as it is; the apps' choices stay unless you tick _And the apps' choices
+	too_.
 
 *clipboard*
 	Whether the desktop keeps what was copied, to be pasted again, and for
@@ -120,7 +135,10 @@ with no row.
 	the screens turn off and it sleeps, and what its lid, its power
 	button and an almost empty battery do. A change of those asks for an
 	administrator's password. Whether closing the lid and every sleep
-	lock is there also on a computer without a lid.
+	lock is there also on a computer without a lid. On a computer with
+	power modes: Saver, Balanced or Full speed, which only an
+	administrator changes where the computer is set so, and _What uses
+	power..._, which shows *power usage* (*power*(8)) in a terminal.
 
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of
@@ -129,7 +147,14 @@ with no row.
 	a color that is not one of the slide show's turns the slide show off,
 	and the page says so. It also says when the slide show's folder has no
 	picture or cannot be read. "Follow the light and the dark theme" is
-	dimmed while nothing that shows has a light side.
+	dimmed while nothing that shows has a light side. A desktop can have a
+	picture of its own: *Change its wallpaper...* in the menu of a desktop
+	in the overview opens the page with a box for that desktop, which is
+	there from then on for as long as the picture is. So does the desktop's
+	word on the command line: the screen's name in small letters, with *-*
+	for every other character but a digit, and the number of the desktop,
+	as _virtio0-0-2_. One picture across all screens leaves the desktops'
+	own out, and the page says so.
 
 *colors*
 	Dark, light, high contrast or by the time of day, with the hour from
@@ -138,14 +163,30 @@ with no row.
 	motion. In high contrast the color, its strength and transparency are
 	dimmed.
 
+*desktop*
+	The icons on the desktop: whether they show, which of Settings, Help
+	and Terminal are among them, their size, order and screens, lined up,
+	arranged or opened with one press; whether the screens switch desktops
+	together and keep them for the next sign-in; what the top left corner
+	does (the top right in a language written from the right); and the end
+	of the taskbar that shows the desktop. Choosing an order puts the icons
+	in it once. Putting the page back leaves your icons and their places.
+
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
-	at its end. In high contrast and with reduced transparency the taskbar
+	at its end; the previews of an app's windows, their size, how long the
+	pointer rests for them and whether one shows its window in place; and
+	when the desktops button shows. In high contrast and with reduced transparency the taskbar
 	is solid, and _Transparency_ is dimmed and says so.
 
 *super-menu*
 	What the Super menu shows, its power button, and the places on its
 	left.
+
+*layouts*
+	How windows snap into the parts of a screen and stay together, the keys
+	that open the layouts, which windows *Alt+Tab* goes through, and what
+	the view of every window side by side has.
 
 *mouse*
 	The pointer's speed, double press, size, color and main button, and
@@ -191,9 +232,9 @@ with no row.
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which
 	ask for an administrator's password; then the hours of the clock, the
-	order of a date and the day the week starts on, and the clock as the
-	taskbar shows it. A zone is found by a city, a country or its name,
-	with or without accents.
+	order of a date and the day the week starts on, and whether the clock
+	on the taskbar shows the date and the seconds. A zone is found by a
+	city, a country or its name, with or without accents.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion, the
@@ -221,6 +262,7 @@ wrong.
 
 # SEE ALSO
 
-*brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *reader*(1),
+*brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *notifyd*(8), *power*(8),
+*reader*(1),
 *session*(1), *desktop.json*(5),
 *windowd.json*(5)

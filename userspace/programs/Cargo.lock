@@ -1975,6 +1975,7 @@ dependencies = [
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accesskit",
  "dukui",
  "dukui-driver",
  "dukui-platform",
@@ -6486,6 +6487,7 @@ dependencies = [
 name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "desktop-keys",
  "dukui",
  "icu_normalizer",
@@ -6493,10 +6495,14 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "notifications",
  "nukesh",
  "serde_json",
  "settings-file",
+ "supplies",
  "sysapi",
+ "wayland-client",
+ "window-protocols",
 ]
 
 [[package]]

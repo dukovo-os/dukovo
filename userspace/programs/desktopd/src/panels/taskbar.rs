@@ -418,7 +418,11 @@ impl Taskbar {
             .width(width)
             .height(height)
             .tooltip(with_keys(t!("show-desktop"), desk.keys().shown("clear")))
-            .context_menu(lines::menu(&desk, menus::strip(), TaskbarCommand::Act))
+            .context_menu(lines::menu(
+                &desk,
+                menus::strip(desk.settings(), desk.rules()),
+                TaskbarCommand::Act,
+            ))
     }
 
     /// Whether `key` is for this one: it was pressed on its screen, or goes
@@ -677,7 +681,8 @@ impl Component for Taskbar {
         let measures = self.measures();
         let apps = responsive(Taskbar::apps).width(Length::Fill).height(Length::Fill);
         let (orb, desktops) = (self.orb(), self.desktops());
-        let (area, strip) = (self.area(), self.strip());
+        let strip = desk.settings().taskbar.show_desktop.then(|| self.strip());
+        let area = self.area();
         let bar = if measures.is_side() {
             col![orb, apps, desktops, area, strip]
         } else {

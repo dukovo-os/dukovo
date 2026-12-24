@@ -19,7 +19,7 @@ the desktop as banners and in its notification center (*desktop*(1)), and
 *consoled*(8) on the bottom line of the screen (ADR 0212). It says by the
 account's settings which shows as a banner, and takes what the person
 answers back to the program that sent it. Spark runs it as the *notifyd*
-service, once *bundled*(8) answers.
+service, before the services that have something to tell at a start.
 
 A program sends a notification with *notify-send*(1), or by writing a
 request, a line of JSON, to notifyd's socket,

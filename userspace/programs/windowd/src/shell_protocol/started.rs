@@ -42,6 +42,8 @@ struct Program {
     launcher: String,
     /// How its first window opens, until it has.
     first: Option<First>,
+    /// Whether it was started without the person asking for it.
+    quiet: bool,
 }
 
 /// The programs that were started, in the order they were.
@@ -72,7 +74,8 @@ impl Started {
         if self.programs.len() == STARTED_MOST {
             self.programs.pop_front();
         }
-        self.programs.push_back(Program { process, launcher: launcher.to_owned(), first });
+        let quiet = first.is_some_and(|first| !first.by_person);
+        self.programs.push_back(Program { process, launcher: launcher.to_owned(), first, quiet });
     }
 
     /// The process `process` is a terminal that the system started, and its
@@ -95,6 +98,12 @@ impl Started {
     pub fn launcher_of(&self, process: u64) -> Option<&str> {
         let program = self.running().find(|program| program.process == process)?;
         Some(&*program.launcher).filter(|launcher| !launcher.is_empty())
+    }
+
+    /// Whether the process `process` was started, and the person did not ask
+    /// for it.
+    pub fn is_quiet(&self, process: u64) -> bool {
+        self.running().any(|program| program.process == process && program.quiet)
     }
 
     /// The launcher of the bundle `bundle` that its app was started with,
@@ -196,6 +205,9 @@ mod tests {
         started.add(42, "org.example.notes/main", first(3));
         assert_eq!(started.first_of(40, None), first(1));
         assert_eq!(started.first_of(40, None), None);
+        started.add(43, TERMINAL, Some(First { by_person: false, at_ns: 4 }));
+        assert!(started.first_of(43, None).is_some());
+        assert_eq!([40, 43, 44].map(|process| started.is_quiet(process)), [false, true, false]);
         // The processes of a bundle's windows are not its runners'.
         assert_eq!(started.first_of(90, Some(NOTES)), first(2));
         assert_eq!(started.first_of(90, Some(NOTES)), first(3));

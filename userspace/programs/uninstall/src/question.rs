@@ -46,6 +46,12 @@ pub struct Question {
     pub stage: Stage,
 }
 
+/// That the app called `name` was removed.
+#[must_use]
+pub fn was_removed(name: &str) -> Text {
+    t!("uninstall-done", app = Text::data(name))
+}
+
 impl Question {
     /// The question as it is asked first: the person's data stays unless
     /// they say otherwise.
@@ -91,7 +97,7 @@ impl Question {
     /// What a screen reader says once the app is gone.
     #[must_use]
     pub fn done(&self) -> Text {
-        t!("uninstall-done", app = Text::data(&self.name))
+        was_removed(&self.name)
     }
 
     /// What it says under [`heading`](Question::heading), with the choice

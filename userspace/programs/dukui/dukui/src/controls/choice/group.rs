@@ -45,6 +45,9 @@ const SEGMENT_PADDING: f64 = 12.0;
 /// How wide the dot of a chosen radio button is.
 const DOT: f64 = 7.0;
 
+/// Room between two radio buttons that are side by side.
+const RADIO_GAP: f64 = 16.0;
+
 /// Room between two items the app draws.
 const DRAWN_GAP: f64 = 9.0;
 
@@ -59,7 +62,10 @@ pub(super) enum Shape {
     Column,
     /// Side by side, joined into one strip.
     Strip,
-    /// Side by side and apart, wrapped into rows.
+    /// Side by side and apart, wrapped into rows: items with words, whose
+    /// rows are as far apart as those of a column.
+    Row,
+    /// The same with one gap both ways: items the app draws.
     Flow,
 }
 
@@ -126,7 +132,7 @@ impl GroupKind {
     /// The group of a single choice's items.
     pub(super) fn of_choice(shown: Act, shape: Shape, raised: Vec<usize>) -> GroupKind {
         let focus = match shape {
-            Shape::Column | Shape::Flow => Focus::Chooser,
+            Shape::Column | Shape::Row | Shape::Flow => Focus::Chooser,
             Shape::Strip => Focus::Group,
         };
         GroupKind { shown, shape, role: Role::RadioGroup, focus, raised }
@@ -135,7 +141,7 @@ impl GroupKind {
     /// The group of the items of a set.
     pub(super) fn of_set(shown: Act, shape: Shape, raised: Vec<usize>) -> GroupKind {
         let focus = match shape {
-            Shape::Column | Shape::Flow => Focus::None,
+            Shape::Column | Shape::Row | Shape::Flow => Focus::None,
             Shape::Strip => Focus::Group,
         };
         GroupKind { shown, shape, role: Role::Group, focus, raised }
@@ -202,20 +208,21 @@ impl GroupWidget {
         room.fit(Size::new(widest, height))
     }
 
-    fn lay_out_flow(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+    /// Rows of items `beside` apart, which are `below` apart themselves.
+    fn lay_out_flow(cx: &mut LayoutCx<'_>, room: Constraints, beside: f64, below: f64) -> Size {
         let (mut across, mut down) = (0.0_f64, 0.0_f64);
         let (mut widest, mut high) = (0.0_f64, 0.0_f64);
         for index in 0..cx.len() {
             let size =
                 cx.measure(index, Constraints::loose(Size::new(room.max.width, f64::INFINITY)));
             if across > 0.0 && across + size.width > room.max.width {
-                down += high + DRAWN_GAP;
+                down += high + below;
                 (across, high) = (0.0, 0.0);
             }
             cx.place(index, Point::new(across, down), size);
             widest = widest.max(across + size.width);
             high = high.max(size.height);
-            across += size.width + DRAWN_GAP;
+            across += size.width + beside;
         }
         room.fit(Size::new(widest, down + high))
     }
@@ -259,7 +266,11 @@ impl AnyWidget for GroupWidget {
         match self.kind.shape {
             Shape::Column => Self::lay_out_column(cx, room),
             Shape::Strip => Self::lay_out_strip(cx, room),
-            Shape::Flow => Self::lay_out_flow(cx, room),
+            Shape::Row => {
+                let below = cx.spacing(Space::Label);
+                Self::lay_out_flow(cx, room, RADIO_GAP, below)
+            }
+            Shape::Flow => Self::lay_out_flow(cx, room, DRAWN_GAP, DRAWN_GAP),
         }
     }
 

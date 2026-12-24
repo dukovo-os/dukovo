@@ -19,4 +19,4 @@ mod question;
 pub use crate::bundled::{
     Data, ELEVATE, Facts, SOCKET, bundle_of, facts, remove, remove_for_everyone,
 };
-pub use crate::question::{Question, Stage};
+pub use crate::question::{Question, Stage, was_removed};

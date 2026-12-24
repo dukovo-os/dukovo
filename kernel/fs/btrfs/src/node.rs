@@ -188,6 +188,15 @@ impl BtrfsNode {
         if self.kind == Kind::Directory { Ok(()) } else { Err(Error::NotDirectory) }
     }
 
+    /// The tree of the subvolume whose top directory it is, and whether that
+    /// is read-only. Fails with [`Error::InvalidArgument`] for any other
+    /// node, as Linux does.
+    fn whole_subvolume(&self) -> Result<(Root, bool)> {
+        let (root, top, read_only) =
+            self.fs.volume.subvolume(self.subvol)?.ok_or(Error::NotFound)?;
+        if self.ino == top { Ok((root, read_only)) } else { Err(Error::InvalidArgument) }
+    }
+
     /// Fails with [`Error::ReadOnly`] unless it may change: on a writable
     /// mount, outside a read-only subvolume.
     fn writes(&self) -> Result<()> {
@@ -1801,10 +1810,13 @@ impl Node for BtrfsNode {
         self.is_dir()?;
         check_name(name)?;
         self.writes()?;
-        // The subvolume `source` is in, as Linux snapshots it.
         let source = radix_vfs::downcast::<BtrfsNode>(&**source).ok_or(Error::CrossMount)?;
         if !KArc::ptr_eq(&source.fs, &self.fs) {
             return Err(Error::CrossMount);
+        }
+        {
+            let _reading = self.fs.reading();
+            source.whole_subvolume()?;
         }
         // What is written so far is in it.
         self.fs.sync()?;
@@ -1837,18 +1849,18 @@ impl Node for BtrfsNode {
                 if !KArc::ptr_eq(&node.fs, &self.fs) {
                     return Err(Error::CrossMount);
                 }
-                Some(node.subvol)
+                Some(node)
             }
             None => None,
         };
         let _reading = self.fs.reading();
         let volume = &self.fs.volume;
         // Linux sends only what cannot change while it is read.
-        let tree_of = |subvol: u64| -> Result<Root> {
-            let (root, _, read_only) = volume.subvolume(subvol)?.ok_or(Error::NotFound)?;
+        let tree_of = |node: &BtrfsNode| -> Result<Root> {
+            let (root, read_only) = node.whole_subvolume()?;
             if read_only { Ok(root) } else { Err(Error::NotPermitted) }
         };
-        let new = tree_of(self.subvol)?;
+        let new = tree_of(self)?;
         let old = parent.map(tree_of).transpose()?;
         let key = |k: &radix_vfs::TreeKey| Key::new(k.objectid, k.kind, k.offset);
         let (start, end) = (key(&range.start), key(&range.end));
@@ -1866,10 +1878,7 @@ impl Node for BtrfsNode {
         let time = now();
         let volume = &self.fs.volume;
         self.fs.change(|txn| {
-            let (_, top, _) = volume.subvolume(self.subvol)?.ok_or(Error::NotFound)?;
-            if self.ino != top {
-                return Err(Error::InvalidArgument);
-            }
+            self.whole_subvolume()?;
             let mut files = txn.files(volume, self.subvol);
             files.whole(|f| f.mark_received(self.subvol, uuid, sent_transaction, sent, time))
         })?;

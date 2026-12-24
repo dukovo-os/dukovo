@@ -24,8 +24,13 @@ enum Asks {
     SearchList,
 }
 
-fn is_launcher(file: &str) -> bool {
-    launchers::check_id(&format!("own/{file}")).is_ok()
+/// The pages that have things of their own, one of which can be named.
+const NAMING: [&str; 2] = ["added-by-you", "wallpaper"];
+
+/// Whether `word` can name such a thing: it is formed as the name of a
+/// launcher's file.
+fn names_one(word: &str) -> bool {
+    launchers::check_id(&format!("own/{word}")).is_ok()
 }
 
 /// # Errors
@@ -40,8 +45,8 @@ fn asks(words: &[String]) -> Result<Asks, String> {
         [page] if Page::named(page).is_some() => Ok(Asks::Window),
         [page] => Err(format!("there is no page {page:?}: settings --list has them")),
         // A launcher of the person's own, by the name of its file, or `new`
-        // for an empty row, which is a word of that form too.
-        [page, its] if page == "added-by-you" && is_launcher(its) => Ok(Asks::Window),
+        // for an empty row; or a desktop, by its screen and its number.
+        [page, its] if NAMING.contains(&&**page) && names_one(its) => Ok(Asks::Window),
         _ => Err("it opens on one page".to_owned()),
     }
 }
@@ -91,6 +96,7 @@ mod tests {
         assert_eq!(given(&["--search-list"]), Some(Asks::SearchList));
         assert_eq!(given(&["added-by-you", "backup-photos"]), Some(Asks::Window));
         assert_eq!(given(&["added-by-you", "new"]), Some(Asks::Window));
+        assert_eq!(given(&["wallpaper", "virtio0-0-2"]), Some(Asks::Window));
         for wrong in [
             &["nothing"][..],
             &["--page"],

@@ -101,10 +101,13 @@ const NOTES: &str = "#!/bin/sh\\ncat /users/alice/note\\ncat /users/alice/app-da
 /// Its permissions, as its manifest writes them.
 pub(super) const ALL_FILES: &str = r#"{"files.home": {"need": "required"}}"#;
 
-/// Previewer's command, which may read Mail's data: it reads the letter, and
-/// tries to add one.
-const PREVIEWER: &str = "#!/bin/sh\\necho reads: $(cat /users/alice/app-data/mail/letter)\\ntouch \
-                      /users/alice/app-data/mail/more\\necho added $?\\n";
+/// Previewer's command, which may read Mail's data: it reads the letter,
+/// and tries to add one and to replace it. In its own folder it may.
+const PREVIEWER: &str = "#!/bin/sh\\nmail=/users/alice/app-data/mail\\necho reads: $(cat \
+                         $mail/letter)\\ntouch $mail/more\\necho added $?\\necho draft > \
+                         $HOME/mine\\nmv -f $HOME/mine $mail/letter\\necho moved $?\\nmv \
+                         $HOME/mine $HOME/other\\necho beside $?\\necho then: $(cat \
+                         $mail/letter)\\n";
 
 /// Its permissions.
 const READS_MAIL: &str =
@@ -276,7 +279,13 @@ fn her_other_apps(vm: &mut Vm) -> Result<(), String> {
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
     vm.expect_anywhere("bundled: alice allowed org.example.previewer files.app-data")?;
-    vm.expect_screen(&["reads: from before", "added 1"])
+    vm.expect_screen(&[
+        "reads: from before",
+        "added 1",
+        "moved 1",
+        "beside 0",
+        "then: from before",
+    ])
 }
 
 /// Types `line` in the terminal, all at once.

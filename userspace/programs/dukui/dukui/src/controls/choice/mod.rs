@@ -77,6 +77,7 @@ fn same_picks(one: &[Pick], other: &[Pick]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
     Radio,
+    RadioRow,
     Segmented,
     Combo,
     Drawn,
@@ -228,6 +229,14 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
         self
     }
 
+    /// Shows radio buttons side by side, for a few short words. Those that
+    /// do not fit go on in rows under them.
+    #[must_use]
+    pub fn radio_row(mut self) -> Choice<'a, C, G, V, S> {
+        self.look = Some(Look::RadioRow);
+        self
+    }
+
     /// Shows the choices as buttons side by side in one strip, the chosen
     /// one pressed.
     #[must_use]
@@ -280,10 +289,11 @@ where
                 let kind = ComboKind { shown, picks: picks.into(), chosen };
                 Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             }
-            Look::Radio | Look::Segmented | Look::Drawn => {
+            Look::Radio | Look::RadioRow | Look::Segmented | Look::Drawn => {
                 let (shape, mark) = match look {
                     Look::Segmented => (Shape::Strip, Mark::Segment),
                     Look::Drawn => (Shape::Flow, Mark::Drawn),
+                    Look::RadioRow => (Shape::Row, Mark::Radio),
                     _ => (Shape::Column, Mark::Radio),
                 };
                 let mut contents = contents.into_iter();

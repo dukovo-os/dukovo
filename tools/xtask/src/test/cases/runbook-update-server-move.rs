@@ -232,6 +232,13 @@ fn host_date(when: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Sets the machine's clock to `time`. timed gives it up first: while it
+/// runs, the clock is its own.
+fn set_clock(server: &Server, time: &str) -> Result<(), String> {
+    let set = format!("sh -c 'service timed stop; timedatectl set-time \"{time}\"'");
+    guest_ok(server, &as_root(&set)).map(drop)
+}
+
 /// `system-release` with `args`, built for this machine.
 fn release_tool<S: AsRef<OsStr>>(ctx: &Ctx, args: &[S]) -> Result<(), String> {
     crate::release::system_release(ctx, args).map_err(|err| err.to_string())
@@ -610,7 +617,7 @@ fn update_server(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // then pass no daily job's time.
     let today = guest_ok(&server, "date +%Y-%m-%d")?;
     let noon = host_date(&format!("{} 12:00:00 UTC + 1 day", today.trim()))?;
-    guest_ok(&server, &as_root(&format!("timedatectl set-time '{noon}'")))?;
+    set_clock(&server, &noon)?;
 
     // nginx's bundle, which setup would fetch from the catalog.
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
@@ -693,7 +700,7 @@ fn refresh_after_six_hours(vm: &mut Vm, server: &Server, web: u16) -> Result<(),
 
     let now = guest_ok(server, "date '+%Y-%m-%d %H:%M:%S'")?;
     let later = host_date(&format!("{} UTC + 6 hours 2 minutes", now.trim()))?;
-    guest_ok(server, &as_root(&format!("timedatectl set-time '{later}'")))?;
+    set_clock(server, &later)?;
     for (job, before) in jobs.iter().zip(runs) {
         wait_log(vm, &needle(job), before, 240)?;
     }

@@ -100,12 +100,11 @@ pub struct Passed {
 
 impl Passed {
     /// What passed more than in `other`, as long a time without what this
-    /// one had.
+    /// one had. The desktop's part is not told apart: what it does by the
+    /// clock would be most of it.
     pub fn beyond(&self, other: &Passed) -> Passed {
-        let desktop = self.desktop.zip(other.desktop);
         Passed {
             window: self.window.saturating_sub(other.window),
-            desktop: desktop.map(|(this, other)| this.saturating_sub(other)),
             machine: self.machine.saturating_sub(other.machine),
             ..Passed::default()
         }
@@ -350,13 +349,13 @@ mod tests {
 
     #[test]
     fn what_passed_beyond_another_is_never_less_than_nothing() {
-        let of = |window, desktop| Passed {
+        let of = |window, machine| Passed {
             window: ms(window),
-            desktop: Some(ms(desktop)),
-            machine: ms(window + 1),
+            machine: ms(machine),
             ..Passed::default()
         };
-        assert_eq!(of(9, 1).beyond(&of(4, 3)), Passed { machine: ms(5), ..of(5, 0) });
+        assert_eq!(of(9, 10).beyond(&of(4, 5)), of(5, 5));
+        assert_eq!(of(4, 5).beyond(&of(9, 3)), of(0, 2));
     }
 
     #[test]

@@ -19,6 +19,8 @@ use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
+use dukui_text::TextAlign;
+
 use super::line::{Edits, LineKind, Look};
 use crate::command::{Commands, SetsValue, Uses};
 use crate::element::{Act, Element, IntoElement, Kind, MadeAt};
@@ -60,6 +62,8 @@ pub struct NumberField<C, G, T> {
     format: NumberFormat<T>,
     look: Look,
     placeholder: Option<Text>,
+    align: TextAlign,
+    unit: Option<Text>,
     submit: Option<Act>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -126,6 +130,8 @@ where
         format,
         look,
         placeholder: None,
+        align: TextAlign::Start,
+        unit: None,
         submit: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -146,6 +152,23 @@ impl<C, G: Commands, T: Number + Display> NumberField<C, G, T> {
     #[must_use]
     pub fn placeholder(mut self, text: impl Into<Text>) -> NumberField<C, G, T> {
         self.placeholder = Some(text.into());
+        self
+    }
+
+    /// Places the number at the start of the box, in its middle or at its
+    /// end, where the digits of fields one below the other line up.
+    #[must_use]
+    pub fn text_align(mut self, align: TextAlign) -> NumberField<C, G, T> {
+        self.align = align;
+        self
+    }
+
+    /// Shows `unit`, what the number counts, at the end of the box, such as
+    /// a percent sign: right after the number with
+    /// `.text_align(TextAlign::End)`. The person types the number alone.
+    #[must_use]
+    pub fn unit(mut self, unit: impl Into<Text>) -> NumberField<C, G, T> {
+        self.unit = Some(unit.into());
         self
     }
 
@@ -172,8 +195,10 @@ impl<C: Uses<G>, G: Commands + SetsValue<T>, T: Number + Display + 'static> Into
         let make = move |value: T| Act::new(Rc::new(command.clone().with_value(value)), route);
         let numbers = Rc::new(Plain { format, value: self.value, make: Rc::new(make) });
         let plain = numbers.plain(self.value);
-        let kind =
+        let mut kind =
             LineKind::numeric(plain, shown, self.look, self.placeholder, self.submit, numbers);
+        kind.align = self.align;
+        kind.unit = self.unit;
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
@@ -438,6 +463,8 @@ impl LineKind<String> {
             focus: None,
             error: None,
             numbers: Some(numbers),
+            align: TextAlign::Start,
+            unit: None,
             suggestions: None,
             tab_completes: false,
         }

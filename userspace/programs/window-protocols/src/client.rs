@@ -13,8 +13,9 @@
 //! (`dukovo_global_shortcuts_v1`, ADR 1087), a terminal's word of the
 //! shell each Enter went to (`dukovo_typed_v1`), hearing of the
 //! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
-//! program's taskbar button shows (`dukovo_taskbar_v1`), and showing
-//! the window of another process (`dukovo_find_window_v1`, ADR 1239).
+//! program's taskbar button shows (`dukovo_taskbar_v1`), having the
+//! screens show their numbers (`dukovo_screens_v1`), and showing the
+//! window of another process (`dukovo_find_window_v1`, ADR 1239).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -49,6 +50,7 @@ mod consent;
 mod find_window;
 mod global_shortcuts;
 mod power;
+mod screens;
 mod session_object;
 mod shell;
 mod taskbar;
@@ -59,6 +61,7 @@ pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as Co
 pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use power::{Power, Told as PowerTold};
+pub use screens::ScreenNumbers;
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
     Area as ShellArea, AreaTold as ShellAreaTold, Caret as ShellCaret, Copy as ShellCopy,

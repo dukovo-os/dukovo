@@ -276,8 +276,6 @@ pub struct Headless {
     /// The screen's area in points, which popups are kept within: the
     /// app's toplevels have their corner at its origin.
     screen_area: Area,
-    /// The largest a window can be and show whole on the screen.
-    room: Option<Size>,
     /// Whether a popup open is moved when asked, as a window server
     /// with `xdg_wm_base` version 3 or later does.
     moves_popups: bool,
@@ -355,7 +353,6 @@ impl Headless {
             labels: BTreeMap::new(),
             kept_keys: Vec::new(),
             screen_area: popups::SCREEN,
-            room: None,
             moves_popups: true,
             title_bars: None,
             frame_acts: Vec::new(),
@@ -670,12 +667,6 @@ impl Headless {
         self.windows.get(&window).map(|screenless| screenless.hints)
     }
 
-    /// Has windows no larger than `room`, in points, show whole on the
-    /// screen, or say nothing of that, as at first.
-    pub fn set_room(&mut self, room: Option<Size>) {
-        self.room = room;
-    }
-
     /// Has the screen share title bars with the room of `bars`, and draw
     /// its frames under what the apps name, or do neither, as at first.
     pub fn set_title_bars(&mut self, bars: Option<BarRoom>) {
@@ -808,7 +799,6 @@ impl Platform for Headless {
             next_window: self.next_window,
             kept_keys: mem::take(&mut self.kept_keys),
             screen_area: self.screen_area,
-            room: self.room,
             moves_popups: self.moves_popups,
             title_bars: self.title_bars,
             events: VecDeque::from([Event::Connected]),
@@ -1053,10 +1043,6 @@ impl Platform for Headless {
 
     fn screen(&self) -> Option<Size> {
         Some(Size { width: self.screen_area.width, height: self.screen_area.height })
-    }
-
-    fn room(&self, window: WindowId) -> Option<Size> {
-        self.room.filter(|_| self.windows.contains_key(&window))
     }
 
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {

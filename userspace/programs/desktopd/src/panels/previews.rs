@@ -19,7 +19,9 @@ use super::{over, own_picture, points};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::pictures::Own;
-use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, scrolled_to, start_of};
+use crate::previews::{
+    AROUND_PICTURE, Arrangement, BESIDE, Card, LIST_WIDE, arrange, card_size, scrolled_to, start_of,
+};
 use crate::taskbar::Which;
 use crate::taskbar::titles::Laid;
 use crate::views::Entry;
@@ -37,9 +39,6 @@ const INSET: f64 = 7.0;
 /// How high a card's title is, and where its picture's box starts.
 const TITLE: f64 = 20.0;
 const PICTURE_TOP: f64 = INSET + TITLE + 5.0;
-
-/// A card's picture box, with its line.
-const PICTURE_BOX: Size = Size::new(162.0, 104.0);
 
 /// The room between the pictures of a group's windows.
 const BETWEEN: f64 = 2.0;
@@ -156,22 +155,27 @@ fn shown(desk: &Desk, entry: &Entry, room: Size) -> Element<PreviewsCommand> {
     if entry.minimized || entry.stuck { shown.opacity(DIMMED) } else { shown }
 }
 
+/// The picture box of a card of the size `card`.
+fn boxed(card: Size) -> Size {
+    Size::new(card.width - AROUND_PICTURE.width, card.height - AROUND_PICTURE.height)
+}
+
 /// The picture of `entry` in a card's box.
-fn picture(desk: &Desk, entry: &Entry) -> Placed {
-    let room = rect(1.0, 1.0, PICTURE_BOX.width - 2.0, PICTURE_BOX.height - 2.0);
+fn picture(desk: &Desk, entry: &Entry, within: Size) -> Placed {
+    let room = rect(1.0, 1.0, within.width - 2.0, within.height - 2.0);
     vec![(room, Lie::Middle, shown(desk, entry, room.size))]
 }
 
 /// The pictures of a group's windows in a card's box, each where it stands
 /// beside the others.
-fn group_picture(desk: &Desk, entries: &[Entry]) -> Placed {
+fn group_picture(desk: &Desk, entries: &[Entry], within: Size) -> Placed {
     let places = entries.iter().map(|entry| entry.place);
     let Some(around) = places.reduce(|all, place| all.union(&place)) else { return Vec::new() };
-    let whole = fitted(around.size, Size::new(PICTURE_BOX.width - 2.0, PICTURE_BOX.height - 2.0));
+    let whole = fitted(around.size, Size::new(within.width - 2.0, within.height - 2.0));
     let scale = whole.width / around.width().max(1.0);
     let middle = |room: f64, of: f64| ((room - of) / 2.0).floor();
-    let left = middle(PICTURE_BOX.width, whole.width);
-    let top = middle(PICTURE_BOX.height, whole.height);
+    let left = middle(within.width, whole.width);
+    let top = middle(within.height, whole.height);
     let part = |entry: &Entry| {
         let from = entry.place.origin - around.origin;
         let place = rect(
@@ -196,11 +200,12 @@ fn card(
     let title_left = INSET + SMALL_ICON + CARD_GAP;
     let title_width = size.width - title_left - INSET - CLOSE.width - CARD_GAP;
     // The windows of a screen lie the same whichever way its words run.
-    let pictures = backed(Backing::Picture, at(PICTURE_BOX, false, pictures));
+    let within = boxed(size);
+    let pictures = backed(Backing::Picture, at(within, false, pictures));
     let parts = vec![
         (rect(INSET, INSET, SMALL_ICON, TITLE), Lie::Middle, icon),
         (rect(title_left, INSET, title_width, TITLE), Lie::Start, words(title).into_element()),
-        (rect(INSET, PICTURE_TOP, PICTURE_BOX.width, PICTURE_BOX.height), Lie::Fill, pictures),
+        (rect(INSET, PICTURE_TOP, within.width, within.height), Lie::Fill, pictures),
     ];
     at(size, true, parts)
 }
@@ -277,7 +282,8 @@ impl PreviewsPanel {
         let text = system::accessibility().text_size();
         let within = |length: u32, around: f64| ((f64::from(length) - around) / text).max(0.0);
         let room = Size::new(within(width, around.0), within(height, around.1));
-        let arrangement = arrange(cards.len().max(1), self.first, room);
+        let card = card_size(desk.settings().previews.size);
+        let arrangement = arrange(cards.len().max(1), self.first, room, card);
         let size = (points(arrangement.size.width), points(arrangement.size.height));
         let center = desk.previews().map_or(0.0, |open| self.center(desk, &open.which));
         let (length, long) = if side { (size.1, height) } else { (size.0, width) };
@@ -303,7 +309,7 @@ impl PreviewsPanel {
                 let content = if list {
                     row(icon, title(&entry), size)
                 } else {
-                    card(icon, title(&entry), picture(desk, &entry), size)
+                    card(icon, title(&entry), picture(desk, &entry, boxed(size)), size)
                 };
                 Some((content, spoken(&entry), 1))
             }
@@ -315,7 +321,7 @@ impl PreviewsPanel {
                 let content = if list {
                     row(icon, title, size)
                 } else {
-                    card(icon, title, group_picture(desk, &entries), size)
+                    card(icon, title, group_picture(desk, &entries, boxed(size)), size)
                 };
                 Some((content, name, count))
             }

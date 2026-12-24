@@ -9,17 +9,24 @@
 //! lid none of the lid's. A change that does not take puts the control back
 //! to what the file says, and why is announced and scrolled into sight.
 
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Command as Process, Stdio};
 
+use accounts::request::Answer;
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use dukui::subscription::every;
 use serde_json::{Value, json};
+use supplies::mode::{Mode, Now};
+use sysapi::deadline::Deadline;
 
 use super::{Group, Page};
 use crate::computer::{self, Computer, Outcome, has_battery};
 use crate::key::Key::{self, Windows};
-use crate::look::title;
+use crate::look::{Face, press, title};
 use crate::rows::{Row, own};
 use crate::store::{Changes, Store, StoreCommand};
 
@@ -36,6 +43,9 @@ const BETWEEN: f64 = 12.0;
 /// The element that says why the last change was not made.
 const REFUSED: &str = "power-refused";
 
+/// How often the power mode is asked for again while the page shows.
+const OFTEN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The times that are offered, in seconds; 0 is never.
 const LOCK_TIMES: [u64; 8] = [60, 120, 300, 600, 900, 1800, 3600, 0];
 const SCREEN_TIMES: [u64; 8] = [60, 120, 300, 600, 900, 1800, 3600, 0];
@@ -50,10 +60,70 @@ pub(super) const PAGE: Page = Page {
     ..Page::PLAIN
 };
 
+/// Where the power mode is asked for and set: sessiond(8)'s socket, one
+/// line each way.
+const SESSIOND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The most bytes of sessiond's line that are read, and characters of its
+/// reason that show.
+const ANSWER_MOST: u64 = 4096;
+const REASON_MOST: usize = 200;
+
+/// The line that sessiond answers to `line`.
+fn say(socket: &Path, line: &str) -> std::io::Result<String> {
+    let stream = UnixStream::connect(socket)?;
+    let mut asked = Deadline::new(&stream, SESSIOND_WAIT)?;
+    asked.write_all(format!("{line}\n").as_bytes())?;
+    let mut answer = String::new();
+    BufReader::new(asked.take(ANSWER_MOST)).read_line(&mut answer)?;
+    if answer.is_empty() {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(answer)
+}
+
+/// Asks sessiond for the power mode with `power-mode`, or to change it with
+/// `power-mode NAME`. None where the computer has no modes.
+///
+/// # Errors
+///
+/// Why a mode was not set.
+pub(super) fn mode_of(socket: &Path, line: &str) -> Result<Option<Now>, Text> {
+    let sets = line != "power-mode";
+    let said = match say(socket, line) {
+        Ok(said) => said,
+        Err(why) if sets => return Err(t!("computer-silent", why = why.to_string())),
+        Err(_) => return Ok(None),
+    };
+    let json = said.strip_prefix("ok ").unwrap_or(&said).trim();
+    if let Ok(now) = serde_json::from_str::<Now>(json) {
+        return Ok(Some(now));
+    }
+    match Answer::decode(&said) {
+        // Done, which says nothing of the mode.
+        Answer::Done(_) if sets => mode_of(socket, "power-mode"),
+        Answer::Refused(why) if sets => {
+            let why: String = why.chars().filter(|c| !c.is_control()).take(REASON_MOST).collect();
+            Err(Text::data(&why))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn mode_name(mode: Mode) -> Text {
+    match mode {
+        Mode::Saver => t!("mode-saver"),
+        Mode::Balanced => t!("mode-balanced"),
+        Mode::Full => t!("mode-full"),
+    }
+}
+
 fn rows() -> Vec<Row> {
     vec![
         own("power", [LOCK_AFTER, LOCK_ON_LID], Power::new)
             .words(t!("lock-screen"))
+            .words(t!("power-mode"))
+            .words(t!("what-uses-power"))
             .words(t!("power-search")),
     ]
 }
@@ -167,6 +237,17 @@ enum PowerCommand {
     Set(Sets, String),
     /// The change was made, or not.
     Changed(Outcome),
+    /// sessiond said the power mode, or that the computer has none.
+    Mode(Result<Option<Now>, Text>),
+    /// The person chose a power mode.
+    ChooseMode(String),
+    /// The person asked what uses power.
+    Uses,
+    /// The terminal started, or why not.
+    Used(Result<(), Text>),
+    /// The time to ask for the mode again, which the quick settings change
+    /// too.
+    Tick,
 }
 
 impl Commands for PowerCommand {
@@ -177,12 +258,21 @@ impl Commands for PowerCommand {
             PowerCommand::LockOnLid(..) => "power.lock-on-lid",
             PowerCommand::Set(..) => "power.set",
             PowerCommand::Changed(_) => "power.changed",
+            PowerCommand::Mode(_) => "power.mode",
+            PowerCommand::ChooseMode(_) => "power.choose-mode",
+            PowerCommand::Uses => "power.uses",
+            PowerCommand::Used(_) => "power.used",
+            PowerCommand::Tick => "power.tick",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            PowerCommand::Heard(_) | PowerCommand::Changed(_) => Attributes::new().internal(),
+            PowerCommand::Heard(_)
+            | PowerCommand::Changed(_)
+            | PowerCommand::Mode(_)
+            | PowerCommand::Used(_)
+            | PowerCommand::Tick => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -193,6 +283,8 @@ impl Commands for PowerCommand {
             PowerCommand::LockOnLid(_, true) => Some(t!("lock-on-lid")),
             PowerCommand::LockOnLid(_, false) => Some(t!("lock-on-sleep")),
             PowerCommand::Set(of, _) => Some(of.name()),
+            PowerCommand::ChooseMode(_) => Some(t!("power-mode")),
+            PowerCommand::Uses => Some(t!("what-uses-power")),
             _ => None,
         }
     }
@@ -212,6 +304,7 @@ impl SetsValue<String> for PowerCommand {
         match self {
             PowerCommand::Lock(_) => PowerCommand::Lock(value),
             PowerCommand::Set(of, _) => PowerCommand::Set(of, value),
+            PowerCommand::ChooseMode(_) => PowerCommand::ChooseMode(value),
             other => other,
         }
     }
@@ -227,6 +320,20 @@ struct Power {
     busy: bool,
     /// Why the last change was not made.
     why: Option<Text>,
+    /// The power mode, on a computer that has modes.
+    mode: Option<Now>,
+}
+
+/// Has a terminal show what uses power, and keep it until a key.
+fn uses(terminal: &Path) -> Result<(), Text> {
+    let mut process = Process::new(terminal);
+    process.args(["--stay", "power", "usage"]);
+    process.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let failed = |why: std::io::Error| t!("computer-silent", why = why.to_string());
+    let mut child = process.spawn().map_err(failed)?;
+    // Waited for, so that no ended process stays behind.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Asks the computer what it has.
@@ -301,7 +408,34 @@ pub(super) fn labeled<C: Commands>(label: Option<Text>, control: Element<C>) -> 
 impl Power {
     fn new(store: Shared<Store>) -> Power {
         let has = Has::of(store.get().computer());
-        Power { store, has, said: None, busy: false, why: None }
+        Power { store, has, said: None, busy: false, why: None, mode: None }
+    }
+
+    fn ask_mode(&self, line: String, cx: &mut Cx<Power>) {
+        let socket = self.store.get().computer().sessiond.clone();
+        cx.spawn_blocking(move || mode_of(&socket, &line), PowerCommand::Mode);
+    }
+
+    fn modes(&self) -> Option<Element<PowerCommand>> {
+        let now = self.mode.as_ref()?;
+        let chosen = now.mode().map_or(String::new(), |mode| mode.name().to_owned());
+        let choice = dukui::choice(chosen, PowerCommand::ChooseMode)
+            .of(Mode::ALL.map(|mode| mode.name().to_owned()))
+            .label(|word: &String| Mode::of(word).map_or_else(|| Text::data(word), mode_name))
+            .radio_row()
+            .accessible_name(t!("power-mode"));
+        let denied = (!now.may_change)
+            .then(|| labeled(None, text(t!("mode-denied")).caption().into_element()));
+        let uses = press(Face::Link, t!("what-uses-power"), PowerCommand::Uses);
+        Some(
+            col![
+                heading(t!("power-heading"), false),
+                labeled(Some(t!("power-mode")), choice.into_element()),
+                denied,
+                labeled(None, uses.into_element()),
+            ]
+            .spacing(10.0),
+        )
     }
 
     fn listen(&self, cx: &mut Cx<Power>) {
@@ -432,6 +566,11 @@ impl Component for Power {
 
     fn start(&self, cx: &mut Cx<Power>) {
         self.listen(cx);
+        self.ask_mode("power-mode".into(), cx);
+    }
+
+    fn subscriptions(&self) -> Subscriptions<PowerCommand> {
+        subscriptions![Some(every(OFTEN, |_| PowerCommand::Tick))]
     }
 
     fn view(&self) -> Element<PowerCommand> {
@@ -444,7 +583,7 @@ impl Component for Power {
             let words = t!("not-changed", why = why);
             labeled(None, text(words).into_element()).id(REFUSED)
         });
-        col![self.lock(), computer, why].spacing(10.0)
+        col![self.lock(), self.modes(), computer, why].spacing(10.0)
     }
 
     fn command_state(&self, command: &PowerCommand) -> CommandState {
@@ -454,6 +593,9 @@ impl Component for Power {
             PowerCommand::Lock(_) if store.is_fixed(LOCK_AFTER) => fixed(),
             PowerCommand::LockOnLid(..) if store.is_fixed(LOCK_ON_LID) => fixed(),
             PowerCommand::Set(..) if self.busy => CommandState::unavailable(t!("asking")),
+            PowerCommand::ChooseMode(_) if self.mode.as_ref().is_some_and(|m| !m.may_change) => {
+                CommandState::unavailable(t!("mode-denied"))
+            }
             _ => CommandState::available(),
         }
     }
@@ -486,6 +628,30 @@ impl Component for Power {
                     move || computer::as_administrator(&elevate, &words),
                     PowerCommand::Changed,
                 );
+            }
+            PowerCommand::Mode(mode) => match mode {
+                Ok(mode) => self.mode = mode,
+                Err(why) => {
+                    cx.announce(t!("not-changed", why = why.clone()));
+                    self.why = Some(why);
+                    self.ask_mode("power-mode".into(), cx);
+                }
+            },
+            PowerCommand::ChooseMode(word) => {
+                let Some(mode) = Mode::of(&word) else { return };
+                self.why = None;
+                self.ask_mode(format!("power-mode {}", mode.name()), cx);
+            }
+            PowerCommand::Tick => self.ask_mode("power-mode".into(), cx),
+            PowerCommand::Uses => {
+                let terminal = self.store.get().computer().terminal.clone();
+                cx.spawn_blocking(move || uses(&terminal), PowerCommand::Used);
+            }
+            PowerCommand::Used(done) => {
+                if let Err(why) = done {
+                    cx.announce(t!("not-changed", why = why.clone()));
+                    self.why = Some(why);
+                }
             }
             PowerCommand::Changed(outcome) => {
                 if let Outcome::Failed(why) = outcome {

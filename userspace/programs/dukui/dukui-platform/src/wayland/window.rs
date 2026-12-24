@@ -102,9 +102,6 @@ pub(super) struct Window {
     /// What the toplevel or the popup said since the surface last
     /// configured.
     pub(super) wish: Wish,
-    /// The largest it can be and show whole beside the taskbar, once the
-    /// window server said it.
-    pub(super) room: Option<Size>,
     /// What the last event configured, once there was one.
     configured: Option<Wish>,
     /// The scale the window server prefers, in 120ths.
@@ -311,7 +308,6 @@ impl Told {
             acks,
             turn,
             wish: (None, WindowState::default()),
-            room: None,
             configured: None,
             scale_120: UNSCALED,
             cursor: CursorShape::default(),
@@ -764,13 +760,6 @@ impl Told {
     }
 }
 
-/// The size `width` by `height` as the window server says one, where 0 is
-/// none.
-fn size_said(width: i32, height: i32) -> Option<Size> {
-    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
-    (width > 0 && height > 0).then_some(Size { width, height })
-}
-
 /// Gives `toplevel` the least and greatest size of `limits`, where a
 /// side of 0 is no limit.
 fn set_sizes(toplevel: &xdg_toplevel::XdgToplevel, limits: Limits) {
@@ -823,11 +812,10 @@ impl Dispatch<xdg_toplevel::XdgToplevel, WindowId> for Told {
         match event {
             xdg_toplevel::Event::Configure { width, height, states } => {
                 let Some(shown) = told.windows.get_mut(window) else { return };
-                shown.wish = (size_said(width, height), state_of(&states));
-            }
-            xdg_toplevel::Event::ConfigureBounds { width, height } => {
-                let Some(shown) = told.windows.get_mut(window) else { return };
-                shown.room = size_said(width, height);
+                let size = u32::try_from(width).ok().zip(u32::try_from(height).ok());
+                let size = size.filter(|(width, height)| *width > 0 && *height > 0);
+                shown.wish =
+                    (size.map(|(width, height)| Size { width, height }), state_of(&states));
             }
             xdg_toplevel::Event::ConfigureBounds { width, height } => {
                 let size = u32::try_from(width).ok().zip(u32::try_from(height).ok());

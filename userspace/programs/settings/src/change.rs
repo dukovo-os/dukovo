@@ -18,18 +18,28 @@ use crate::key::{File, Held, Key};
 /// Makes a list, or another value that is changed in a part, from what it
 /// is in the file by then. Another program may have changed it too.
 #[derive(Clone)]
-pub struct Edit(Arc<dyn Fn(Value) -> Value + Send + Sync>);
+pub struct Edit(Arc<Made>);
+
+/// What an edit makes of a key's value, and of what the person's file has
+/// for the key, if it has it.
+type Made = dyn Fn(Value, Option<&Value>) -> Value + Send + Sync;
 
 impl Edit {
     /// The edit that `make` does.
     pub fn new(make: impl Fn(Value) -> Value + Send + Sync + 'static) -> Edit {
+        Edit(Arc::new(move |value, _| make(value)))
+    }
+
+    /// The edit of a list that keeps what the desktop does not read in the
+    /// person's: `make` gets that list too.
+    pub fn over(make: impl Fn(Value, Option<&Value>) -> Value + Send + Sync + 'static) -> Edit {
         Edit(Arc::new(make))
     }
 
     /// What it makes of `value`.
     #[cfg(test)]
     pub(crate) fn of(&self, value: Value) -> Value {
-        (self.0)(value)
+        (self.0)(value, None)
     }
 }
 
@@ -83,7 +93,8 @@ impl Does {
                 }
                 let mut text = text.map(str::to_owned);
                 for (key, Edit(edit)) in edits {
-                    text = put(text, *key, Some(&edit(held.value(*key))))?;
+                    let had = text.as_deref().and_then(|text| had(text, *key));
+                    text = put(text, *key, Some(&edit(held.value(*key), had.as_ref())))?;
                 }
                 Ok(text)
             }
@@ -102,6 +113,13 @@ impl Does {
         };
         one(self).is_some_and(|key| one(other) == Some(key))
     }
+}
+
+/// What `text` has for `key`.
+fn had(text: &str, key: Key) -> Option<Value> {
+    let root: Value = serde_json::from_str(text).ok()?;
+    let (group, name) = key.path();
+    group.map_or(Some(&root), |group| root.get(group))?.get(name).cloned()
 }
 
 /// `text` with `value` for `key`, or without the key.

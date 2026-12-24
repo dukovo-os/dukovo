@@ -68,8 +68,12 @@ what one program does must not cost another its notifications.
   goes on. All but the connections is data that is given the time, and is
   tested without a socket. Every collection that others fill has a bound, and
   the service's memory limit is their sum.
-- **notifyd starts after bundled,** which is ready once its socket is there,
-  as a service's view holds only what is there when it starts.
+- **notifyd starts among the first services,** before alertd, consoled and
+  whatever else has something to tell at a start. bundled makes its socket
+  later, and a service's view holds a socket by itself only if it is there
+  when the service starts, so notifyd's view has bundled's folder, read-only.
+  People's apps' own folders in it are theirs, mode 0700, and a service of
+  root's has no right to pass over that.
 
 ## Alternatives
 
@@ -84,6 +88,9 @@ what one program does must not cost another its notifications.
 - **Any program of the person's may answer.** One that sends nothing itself
   could then confirm what another program asked the person.
 - **An app named by its process.** Any program can take the name.
+- **notifyd starts once bundled's socket is there.** Its view needs the socket
+  alone then, but what is sent in the first second of a start is lost: that a
+  disk of the root is missing, or that the start failed its health check.
 - **A picture as a descriptor.** An app could change the file after notifyd
   looked at it, or hand over one whose reading never ends.
 
@@ -94,6 +101,5 @@ what one program does must not cost another its notifications.
 - A `critical` notification of a person's own script is a normal one.
 - Programs in one account that share a name share a sender's limits and keys,
   as all scripts that call notify-send do.
-- notifyd is there a moment later at a start than it was, and an app that
-  bundled does not know, as after bundled started again, is *unknown app*
-  until it is next started, with its process's name after that.
+- An app that bundled does not know, as after bundled started again, is
+  *unknown app* until it is next started, with its process's name after that.

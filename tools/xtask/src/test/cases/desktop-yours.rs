@@ -54,11 +54,11 @@
 
 use super::super::*;
 use super::desktop_games::{MACHINE, said, shown};
-use super::desktop_start::alice_has_a_desktop;
+use super::desktop_start::{alice_has_a_desktop, has_a_desktop};
 use super::desktop_windows::{point, press_right};
 use super::dukui_window::{LABEL, VOLUME, make_disk_with};
-use super::session_prompts::{rest_of_line, terminal};
-use super::session_sign_in::{GRAPHICAL_LINES, powers_off};
+use super::session_prompts::{alice_signs_in, rest_of_line, terminal};
+use super::session_sign_in::{BOB_PASSWORD, GRAPHICAL_LINES, powers_off};
 use crate::screen::Image;
 
 /// The script the first boot's desktop runs. Its parts go to the kernel's
@@ -264,13 +264,15 @@ done
 /// Gives the screen another mode, as a person's editor saves the file: in
 /// one step.
 const SMALLER: &str = r#"file=$HOME/.config/windowd.json
-echo '{"screens":{"virtio0/0":{"mode":"800x600"}},"session":{"lock_after":0}}' >$file.next
+echo '{"screens":{"virtio0/0":{"mode":"800x600"}},"session":{"lock_after":0},"at_sign_in":[]}' \
+  >$file.next
 mv $file.next $file
 "#;
 
 /// Puts alice's files in their places: the scripts, the launcher of her
 /// startup app, and settings with which it starts and the session does not
-/// lock. The notice of the first time is as if it had shown.
+/// lock and has no terminal of its own at the start. The notice of the first
+/// time is as if it had shown.
 const FILES: &str = r#"set -e
 cd "$HOME"
 mkdir -p .config .local/share/launchers .local/state/desktopd
@@ -278,7 +280,7 @@ for file in wonderland.sh at-start.sh copies.sh smaller.sh; do cp /volumes/vdb/$
 chmod 755 wonderland.sh at-start.sh
 echo '{"name":"At start","command":["./at-start.sh"]}' >.local/share/launchers/at-start.json
 echo '{"session":{"startup":["own/at-start"]}}' >.config/desktop.json
-echo '{"session":{"lock_after":0}}' >.config/windowd.json
+echo '{"session":{"lock_after":0},"at_sign_in":[]}' >.config/windowd.json
 : >.local/state/desktopd/first-time
 : >kept
 "#;
@@ -343,8 +345,10 @@ pub const CASE: Case = Case {
 /// and what it holds.
 fn files() -> [(&'static str, String); 6] {
     // What turns the graphical sign-in on, with no time after which the
-    // screens turn off.
-    let mut graphical = GRAPHICAL_LINES.join("\n");
+    // screens turn off. With bob the sign-in screen has two tiles to choose
+    // from, as `alice_in_front` expects; for alice alone it opens her panel.
+    let mut graphical = format!("echo {BOB_PASSWORD} | user add bob || exit 1\n");
+    graphical.push_str(&GRAPHICAL_LINES.join("\n"));
     graphical.push_str(
         "\nprintf \"screen-off = 0\\nsign-in-screen-off = 0\\n\" \
          >/system/settings/session.toml\n",
@@ -568,11 +572,13 @@ fn pastes_a_copy(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("quit\n")
 }
 
-/// Alice signs in again: what was open has its window, her startup app ran
-/// once more, and nothing is left of what she copied.
+/// Alice signs in again, once the sign-in screen is at rest: what was open
+/// has its window, her startup app ran once more, and nothing is left of
+/// what she copied.
 fn signed_in_again(vm: &mut Vm) -> Result<(), String> {
+    rests(vm)?;
     let from = vm.cursor;
-    let (alice, _) = alice_has_a_desktop(vm)?;
+    let (alice, _) = has_a_desktop(vm, alice_signs_in)?;
     let front = std::mem::replace(&mut vm.cursor, from);
     vm.expect(SETTINGS_OPEN)?;
     vm.cursor = vm.cursor.max(front);
@@ -656,7 +662,9 @@ mod tests {
         // The first three lines name the places of a machine under test.
         let functions = functions.splitn(4, '\n').nth(3).unwrap().replace(">$L", "");
         let start = "XDG_RUNTIME_DIR=$HOME\nD=$HOME\nW=/dev/null\n";
-        let script = format!("{start}{functions}\nsleep() {{ :; }}\n");
+        // A clock of its own, which is a second later each time it is read.
+        let clock = "date() { echo >>$HOME/clock; wc -l <$HOME/clock; }\nsleep() { :; }\n";
+        let script = format!("{start}{functions}\n{clock}");
         let (said, _) = ran("waits", &format!("{script}waits true\nsays 'over'\n"));
         assert_eq!(said, "desktop-yours: over\n");
         let (said, _) = ran("gives-up", &format!("{script}waits false\nsays 'over'\n"));

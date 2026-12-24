@@ -16,6 +16,7 @@ use dukui::shell::{
 use dukui::testing::{Direction, Modifiers, TestApp, Variants, screen};
 use launchers::Launcher;
 
+use serde_json::json;
 use supplies::{Charge, State};
 
 use super::*;
@@ -28,6 +29,7 @@ mod copies;
 mod desktop;
 mod dialogs;
 mod edges;
+mod follows;
 mod keys;
 mod lists;
 mod notes;
@@ -142,6 +144,14 @@ impl Stage {
     fn windows(&mut self, windows: Vec<ShellWindow>) {
         let list = ShellList { windows, ..ShellList::default() };
         self.app.tell_shell(ShellEvent::Windows(Arc::new(list)));
+    }
+
+    /// Has the person's settings be `settings` while the desktop runs.
+    fn set(&mut self, settings: &str) {
+        fs::write(self.home.join(settings_file::desktop::PERSONAL), settings).unwrap();
+        self.app.run(DeskCommand::Settings);
+        self.app.run(DeskCommand::SettingsOnceQuiet);
+        self.app.settle();
     }
 
     /// Opens the Super menu with its key, for the test to go on with it.
@@ -411,10 +421,10 @@ fn a_slide_show_waits_on_the_battery() {
 
 #[test]
 fn a_desktop_with_a_picture_of_its_own_is_given_it_over_that_of_all() {
-    let settings = r##"{"wallpaper": {"screens": {"DP-1": {"desktops": {"3": "#ff0000"}}}}}"##;
+    let settings = r##"{"wallpaper": {"screens": {"DP-1": {"desktops": {"1": "#ff0000"}}}}}"##;
     let mut stage = Stage::made(settings, |_| {});
     let given = hung(&mut stage);
     let of: Vec<_> = given.iter().map(|&(desktop, color, _)| (desktop, color)).collect();
-    assert_eq!(of, [(EVERY_DESKTOP, 0x10_2a4c), (2, 0xff_0000)]);
+    assert_eq!(of, [(EVERY_DESKTOP, 0x10_2a4c), (0, 0xff_0000)]);
     assert_eq!(given[1].2, 0, "it comes at once");
 }

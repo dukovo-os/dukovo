@@ -26,8 +26,9 @@ use dukui::style::Token;
 use launchers::own::{NAME_MAX, NEW, Own};
 use launchers::run::Command;
 use serde_json::{Value, json};
-use settings_file::desktop::PINS_MOST;
+use settings_file::desktop::{Item, PINS_MOST};
 
+use super::desktop::{ITEMS, icon_back, icon_of, put_icon};
 use super::{Group, Page};
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
@@ -182,6 +183,8 @@ struct Gone {
     own: Own,
     /// Where it stood in each of [`LISTS`], if it was there.
     places: [Option<usize>; 3],
+    /// Its icon on the desktop with its place in the list, if it had one.
+    icon: Option<(usize, Item)>,
     until: DateTime,
 }
 
@@ -240,6 +243,7 @@ enum ListCommand {
     Terminal(bool),
     Starts(bool),
     Taskbar(bool),
+    Desktop(bool),
     Try,
     Tried(Result<(), String>),
     Remove,
@@ -268,6 +272,7 @@ impl Commands for ListCommand {
             ListCommand::Terminal(_) => "own.terminal",
             ListCommand::Starts(_) => "own.starts",
             ListCommand::Taskbar(_) => "own.taskbar",
+            ListCommand::Desktop(_) => "own.desktop",
             ListCommand::Try => "own.try",
             ListCommand::Tried(_) => "own.tried",
             ListCommand::Remove => "own.remove",
@@ -293,6 +298,7 @@ impl Commands for ListCommand {
             ListCommand::Terminal(_) => t!("own-terminal"),
             ListCommand::Starts(_) => t!("own-starts"),
             ListCommand::Taskbar(_) => t!("own-taskbar"),
+            ListCommand::Desktop(_) => t!("own-desktop"),
             ListCommand::Try => t!("own-try"),
             ListCommand::Remove => t!("own-remove"),
             ListCommand::Undo => t!("undo"),
@@ -308,6 +314,7 @@ impl SetsValue<bool> for ListCommand {
             ListCommand::Terminal(_) => ListCommand::Terminal(value),
             ListCommand::Starts(_) => ListCommand::Starts(value),
             ListCommand::Taskbar(_) => ListCommand::Taskbar(value),
+            ListCommand::Desktop(_) => ListCommand::Desktop(value),
             other => other,
         }
     }
@@ -517,7 +524,8 @@ impl List {
         cx.scroll_into_sight(NAME_FIELD);
     }
 
-    /// Takes the open program out, with its pins and its startup mark.
+    /// Takes the open program out, with its pins, its icon on the desktop and
+    /// its startup mark.
     fn remove(&mut self, cx: &mut Cx<List>) {
         let file = self.open.take().and_then(|draft| draft.file);
         let Some(own) = file.and_then(|file| self.saved(&file)) else { return };
@@ -527,10 +535,14 @@ impl List {
                 self.list(key, own.id(), false, cx);
             }
         }
+        let icon = icon_of(&self.store.get(), &own.id());
+        if icon.is_some() {
+            cx.send(&self.store, put_icon(own.id(), false));
+        }
         cx.send(&self.store, StoreCommand::RemoveOwn(own.file.clone()));
         let until = cx.now().plus(system::accessibility().timeout(UNDO));
         cx.announce(t!("own-removed", name = Text::data(&own.name)));
-        self.gone = Some(Gone { own, places, until });
+        self.gone = Some(Gone { own, places, icon, until });
     }
 
     fn undo(&mut self, cx: &mut Cx<List>) {
@@ -541,6 +553,9 @@ impl List {
             if let Some(at) = place {
                 cx.send(&self.store, back_in_list(key, id.clone(), at, most_in(key)));
             }
+        }
+        if let Some((at, icon)) = gone.icon {
+            cx.send(&self.store, icon_back(at, icon));
         }
     }
 
@@ -562,7 +577,7 @@ impl List {
         } else {
             return;
         }
-        cx.send(&self.store, StoreCommand::ShowOwn(None));
+        cx.send(&self.store, StoreCommand::Point(None));
     }
 
     /// Starts the open row's command as the desktop would.
@@ -645,6 +660,11 @@ impl List {
             toggle(self.listed(LISTS[2], &id), ListCommand::Starts),
         ]
         .spacing(18.0);
+        let also = row![
+            toggle(self.listed(LISTS[0], &id), ListCommand::Taskbar),
+            toggle(icon_of(&self.store.get(), &id).is_some(), ListCommand::Desktop),
+        ]
+        .spacing(18.0);
         let name = text_field(&draft.name, ListCommand::Name)
             .max_length(NAME_MAX)
             .on_focus_change(ListCommand::Focus)
@@ -680,10 +700,7 @@ impl List {
             field(Some(t!("own-icon")), icons),
             wrong(Field::Icon),
             field(None, ticks.into_element()),
-            field(
-                Some(t!("own-also-on")),
-                toggle(self.listed(LISTS[0], &id), ListCommand::Taskbar).into_element(),
-            ),
+            field(Some(t!("own-also-on")), also.into_element()),
             field(
                 None,
                 row![button(ListCommand::Try), button(ListCommand::Remove)]
@@ -755,6 +772,7 @@ impl Component for List {
         match command {
             ListCommand::Starts(_) => list(LISTS[2]),
             ListCommand::Taskbar(_) => list(LISTS[0]),
+            ListCommand::Desktop(_) => list(ITEMS),
             ListCommand::Remove if !saved => unsaved(),
             ListCommand::Try => match draft.and_then(|draft| self.mistakes(draft).pop()) {
                 Some((_, why)) => CommandState::unavailable(why),
@@ -830,6 +848,11 @@ impl Component for List {
                     if matches!(command, ListCommand::Starts(_)) { LISTS[2] } else { LISTS[0] };
                 if let Some(file) = self.open.as_ref().and_then(|draft| draft.file.as_ref()) {
                     self.list(key, format!("own/{file}"), on, cx);
+                }
+            }
+            ListCommand::Desktop(on) => {
+                if let Some(file) = self.open.as_ref().and_then(|draft| draft.file.as_ref()) {
+                    cx.send(&self.store, put_icon(format!("own/{file}"), on));
                 }
             }
             ListCommand::Try => self.try_it(cx),

@@ -7,6 +7,7 @@
 //! window, read here from what the window server tells.
 
 use dukui::layout::{Point, Rect, Size};
+use settings_file::desktop::{Reach, Switcher as Rule};
 use window_protocols::client::{ShellDesktops, ShellWindow};
 use window_protocols::shell::{ScreenId, state};
 
@@ -61,6 +62,9 @@ pub struct Entry {
     pub active: bool,
     /// Larger the later it had the keyboard.
     pub used: u32,
+    /// The place in its screen's row of the desktop it is on, where that is
+    /// not the one that shows.
+    pub elsewhere: Option<u32>,
 }
 
 /// `text` without control characters, cut to [`TEXT_MOST`].
@@ -91,6 +95,7 @@ fn entry(window: &ShellWindow, screen: ScreenId, apps: &Apps) -> Entry {
         stuck: window.is(state::STUCK),
         active: window.active(),
         used: window.used,
+        elsewhere: None,
     }
 }
 
@@ -139,10 +144,15 @@ impl Area {
     }
 }
 
-/// The windows of the desktops that show, on every screen: the last used
-/// first, and the minimized ones after all others in the same order.
-#[must_use]
-pub fn entries(windows: &[ShellWindow], desktops: &[ShellDesktops], apps: &Apps) -> Vec<Entry> {
+/// The windows that `takes` has of those of `windows`, each with whether it
+/// is on a desktop that shows: the last used first, and the minimized ones
+/// after all others in the same order.
+fn listed(
+    windows: &[ShellWindow],
+    desktops: &[ShellDesktops],
+    apps: &Apps,
+    takes: impl Fn(&ShellWindow, ScreenId, bool) -> bool,
+) -> Vec<Entry> {
     let shown = |screen| desktops.iter().find(|d| d.screen == screen).map_or(0, |d| d.shown);
     let mut entries: Vec<Entry> = windows
         .iter()
@@ -150,13 +160,41 @@ pub fn entries(windows: &[ShellWindow], desktops: &[ShellDesktops], apps: &Apps)
         .filter_map(|window| {
             let screen = window.screen?;
             let here = window.desktop == shown(screen) || window.is(state::EVERYWHERE);
-            here.then(|| entry(window, screen, apps))
+            takes(window, screen, here).then(|| Entry {
+                elsewhere: (!here).then_some(window.desktop),
+                ..entry(window, screen, apps)
+            })
         })
         .collect();
     entries.sort_by(|a, b| {
         (a.minimized.cmp(&b.minimized)).then(b.used.cmp(&a.used)).then(b.id.cmp(&a.id))
     });
     entries
+}
+
+/// The windows of the desktops that show, on every screen, as [`listed`]
+/// orders them.
+#[must_use]
+pub fn entries(windows: &[ShellWindow], desktops: &[ShellDesktops], apps: &Apps) -> Vec<Entry> {
+    listed(windows, desktops, apps, |_, _, here| here)
+}
+
+/// The windows that Alt+Tab's panel has by `rule` for a person on the screen
+/// `on`, as [`listed`] orders them. A window that is everywhere is on each
+/// desktop.
+#[must_use]
+pub fn switched(
+    windows: &[ShellWindow],
+    desktops: &[ShellDesktops],
+    apps: &Apps,
+    rule: &Rule,
+    on: ScreenId,
+) -> Vec<Entry> {
+    listed(windows, desktops, apps, |window, screen, here| {
+        (here || rule.desktops == Reach::All)
+            && (screen == on || rule.screens == Reach::All)
+            && (rule.minimized || !window.is(state::MINIMIZED))
+    })
 }
 
 /// The place of the window the person works in: the one with the keyboard,
@@ -230,6 +268,29 @@ pub(crate) mod tests {
         assert_eq!(ids(&listed), [3, 2, 1]);
         windows[0].desktop = 0;
         assert_eq!(ids(&entries(&windows, &desktops, &Apps::default())), [3, 2]);
+    }
+
+    #[test]
+    fn alt_tab_has_the_windows_that_its_settings_say() {
+        let mut windows: Vec<_> = (1..=4).map(|id| window(id, "a", id as u32)).collect();
+        windows[1].desktop = 1;
+        windows[2].screen = Some(ScreenId(2));
+        windows[3].state = state::MINIMIZED;
+        let listed = |rule: Rule, on| {
+            let apps = Apps::default();
+            switched(&windows, &[], &apps, &rule, ScreenId(on))
+        };
+        let built = Rule::default();
+        assert_eq!(ids(&listed(built, 1)), [3, 1, 4]);
+        let every = Rule { desktops: Reach::All, ..built };
+        assert_eq!(ids(&listed(every, 1)), [3, 2, 1, 4]);
+        let elsewhere: Vec<_> = listed(every, 1).iter().map(|entry| entry.elsewhere).collect();
+        assert_eq!(elsewhere, [None, Some(1), None, None]);
+        let own = Rule { screens: Reach::This, ..built };
+        assert_eq!(ids(&listed(own, 1)), [1, 4]);
+        assert_eq!(ids(&listed(own, 2)), [3]);
+        let shown = Rule { minimized: false, ..built };
+        assert_eq!(ids(&listed(shown, 1)), [3, 1]);
     }
 
     #[test]

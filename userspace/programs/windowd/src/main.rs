@@ -59,6 +59,7 @@ mod global_shortcuts;
 mod handed;
 mod handoff;
 mod hints;
+mod hot_corner;
 mod keeper;
 mod key_aids;
 mod keys;
@@ -72,6 +73,7 @@ mod motion;
 mod mouse_keys;
 mod near;
 mod notices;
+mod numbers;
 mod offers;
 mod osd;
 mod outlines;
@@ -393,7 +395,11 @@ fn serve_on(
     let devices = Devices::ask(card.as_fd()).map_err(|err| format!("inputd: {err}"))?;
     let mut desktop = Desktop::new(Holder::new(card), &layout).map_err(|err| err.to_string())?;
     if let Some([places, trial]) = places::personal() {
-        desktop.keep_places(places, again.then(time::monotonic_ns));
+        // The desktops are there before anything shows, and so before the
+        // rest of the settings is laid, whose mistakes are said then.
+        let (system, own) = (Path::new(settings::SYSTEM), settings::personal());
+        let (set, _) = settings::Settings::read(system, own.as_deref());
+        desktop.keep_places(places, again.then(time::monotonic_ns), set.keep_desktops);
         desktop.keep_trial(trial);
     }
     if screen.is_some() {

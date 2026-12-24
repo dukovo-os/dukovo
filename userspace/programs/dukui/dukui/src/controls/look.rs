@@ -693,9 +693,6 @@ mod tests {
         assert_eq!(spoken("Meta+Alt+Left").as_deref(), Some("Super+Alt+Left"));
         assert_eq!(spoken("Ctrl++").as_deref(), Some("Control++"));
         assert_eq!(spoken("F5").as_deref(), Some("F5"));
-        assert_eq!(shown("Control + Shift + z").as_deref(), Some("Ctrl+Shift+Z"));
-        assert_eq!(shown("Meta+Alt++").as_deref(), Some("Super+Alt++"));
-        assert_eq!(shown("Hyper+A"), None);
         assert_eq!(spoken("Hyper+A"), None);
         assert_eq!(spoken(""), None);
     }
@@ -704,6 +701,7 @@ mod tests {
     fn a_shortcut_is_shown_as_the_key_caps_have_it() {
         assert_eq!(drawn("control+Shift+z").as_deref(), Some("Ctrl+Shift+Z"));
         assert_eq!(drawn("Meta+Left").as_deref(), Some("Super+Left"));
+        assert_eq!(drawn("Meta+Alt++").as_deref(), Some("Super+Alt++"));
         assert_eq!(drawn("Hyper+A"), None);
     }
 }

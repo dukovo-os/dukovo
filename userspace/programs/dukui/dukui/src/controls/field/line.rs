@@ -32,13 +32,14 @@ use dukui_render::geometry::{Path, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, StrokeStyle};
 use dukui_text::edit::{Changes, Selection, graphemes};
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{Shown, control_height, from_start, same_act, spoken_shortcut};
 use super::draft::DraftSteps;
 use super::frame::{
-    AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box, text_box,
+    AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
+    paint_box, text_box,
 };
 use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
 use super::number::Numbers;
@@ -610,6 +611,8 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             focus: self.focus,
             error: self.error,
             numbers: None,
+            align: TextAlign::Start,
+            unit: None,
             suggestions: self.suggestions,
             tab_completes: self.tab_completes,
         };
@@ -653,6 +656,10 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) error: Option<Text>,
     /// How the text reads as a number, for a number field.
     pub(super) numbers: Option<Rc<dyn Numbers>>,
+    /// Where a text narrower than the box lies in it.
+    pub(super) align: TextAlign,
+    /// What the text counts, shown after it at the box's end.
+    pub(super) unit: Option<Text>,
     /// The method that makes the suggestions the field lists.
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
@@ -713,6 +720,7 @@ pub(super) struct LineWidget<V: Value> {
     /// The size of the box, without the notes under it.
     size: Size,
     placeholder: Option<Arc<Laid>>,
+    unit: Option<Arc<Laid>>,
     notes: Notes,
     /// The button of the field that is held down.
     held: Option<Part>,
@@ -763,6 +771,7 @@ impl<V: Value> LineWidget<V> {
             caps_lock: false,
             size: Size::default(),
             placeholder: None,
+            unit: None,
             notes: Notes::default(),
             held: None,
             language: env.language(),
@@ -950,15 +959,16 @@ impl<V: Value> LineWidget<V> {
         notes
     }
 
-    /// The room the search field keeps before and after its text, in the
-    /// order the text reads.
+    /// The room the field keeps before and after its text, in the order
+    /// the text reads: for its buttons, and for the unit after the text.
     fn sides(&self) -> (f64, f64) {
-        match self.kind.look {
+        let (start, end) = match self.kind.look {
             Look::Search => (PAD_X + SEARCH_ICON, CLEAR_BUTTON),
             Look::Stepper => (PAD_X, STEP_BUTTON),
             Look::Combo => (PAD_X, ARROW_BUTTON),
             Look::Line | Look::Area | Look::Number => (PAD_X, PAD_X),
-        }
+        };
+        (start, end + self.unit.as_ref().map_or(0.0, |unit| unit.size().width))
     }
 
     /// The box of the text in the field, in the direction the region reads.
@@ -1117,6 +1127,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             || kind.look != before.look
             || kind.error != before.error
             || kind.placeholder != before.placeholder
+            || kind.align != before.align
+            || kind.unit != before.unit
             || label != self.label
             || !same_act(&kind.shown, &before.shown);
         if relayout {
@@ -1140,6 +1152,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             size = Size::new(across, line + 2.0 * DRAFT_PAD);
         }
         let width = size.width;
+        self.unit = self.kind.unit.as_ref().map(|unit| {
+            let unit = cx.env().text(unit);
+            cx.line(&unit, &TextStyle::body(), None)
+        });
         let notes = self.note_texts(cx.env());
         self.notes = Notes::lay_out(cx, &notes, (width - 2.0 * PAD_X).max(0.0));
         let spare = self.notes.height();
@@ -1157,7 +1173,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         }
         self.size = size;
         let view = self.text_view(size, direction, line);
-        self.input.lay_out(cx, &self.text, view, area);
+        self.input.lay_out(cx, &self.text, view, area, self.kind.align);
         self.placeholder = self.kind.placeholder.as_ref().map(|words| {
             let words = cx.env().text(words);
             cx.line(&words, &TextStyle::body(), Some(view.width()))
@@ -1191,14 +1207,9 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             match (&self.placeholder, empty) {
                 (Some(laid), true) => {
                     let view = self.input.view();
-                    let at = Point::new(
-                        if direction == Direction::LeftToRight {
-                            outer.left() + view.left()
-                        } else {
-                            outer.left() + view.right() - laid.size().width
-                        },
-                        outer.top() + view.top(),
-                    );
+                    let free = view.width() - laid.size().width;
+                    let left = view.left() + free * free_before(self.kind.align, direction);
+                    let at = Point::new(outer.left() + left, outer.top() + view.top());
                     laid.paint(painter, at, cx.color(Token::Muted), Antialias::Gray);
                 }
                 _ => self.input.paint(
@@ -1208,6 +1219,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     ink(cx, self.shown.available),
                     self.focused,
                 ),
+            }
+            if let Some(unit) = &self.unit {
+                let view = self.input.view();
+                let left = match direction {
+                    Direction::LeftToRight => view.right(),
+                    Direction::RightToLeft => view.left() - unit.size().width,
+                };
+                let at = Point::new(outer.left() + left, outer.top() + view.top());
+                unit.paint(painter, at, ink(cx, self.shown.available), Antialias::Gray);
             }
         });
         self.notes.paint(cx, painter, bounds, outer.bottom());
@@ -1319,6 +1339,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             node.set_description(error.clone());
         } else if let Some(placeholder) = &self.kind.placeholder {
             node.set_description(placeholder.clone());
+        } else if let Some(unit) = &self.kind.unit {
+            node.set_description(unit.clone());
         }
         if let Some(reason) = &self.shown.reason
             && !self.shown.available

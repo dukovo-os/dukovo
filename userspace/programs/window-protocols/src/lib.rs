@@ -29,6 +29,7 @@ pub mod global_shortcuts;
 pub mod look;
 pub mod power;
 pub mod reader;
+pub mod screens;
 pub mod session;
 pub mod shell;
 pub mod taskbar;

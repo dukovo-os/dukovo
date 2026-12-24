@@ -73,10 +73,12 @@ fn first_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     started(vm, 'a')?;
 
     // The clock a minute before an hour, years back: the second start's
-    // clock, from the host, is later than every run.
+    // clock, from the host, is later than every run. While timed runs the
+    // clock is its own.
+    run(vm, "service timed stop; echo \"stopped $?\"", &["stopped 0"])?;
     run(
         vm,
-        "timedatectl set-time '2020-01-01 10:59:00'; mkdir -p /system/state/timers; cd /system/state/timers && touch tick20 minute-mark hourly-mark hourly-catch; cd; echo \"set $?\"",
+        "timedatectl set-time '2020-01-01 10:59:00' && mkdir -p /system/state/timers && cd /system/state/timers && touch tick20 minute-mark hourly-mark hourly-catch && cd; echo \"set $?\"",
         &["set 0"],
     )?;
     type_command(vm, &format!("cp {TESTS}/*.toml {FILES}/; echo \"copied $?\""))?;

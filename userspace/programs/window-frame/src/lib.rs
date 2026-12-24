@@ -38,6 +38,8 @@
 //! - [`level`] is the box shown for a moment when the brightness
 //!   changes, the touchpad is switched or the charger is plugged in or
 //!   pulled.
+//! - [`number`] is the large number a screen shows for a moment, so that
+//!   the person can tell the screens apart.
 //!
 //! Places are in pixels from the top left corner of the frame's box,
 //! which is what the frame's fill covers: a line and a shadow lie
@@ -55,6 +57,7 @@ pub mod layout;
 pub mod letters;
 pub mod level;
 pub mod menu;
+pub mod number;
 pub mod panel;
 pub mod picker;
 pub mod pill;

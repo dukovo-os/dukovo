@@ -1122,14 +1122,6 @@ pub trait Platform {
         None
     }
 
-    /// The largest the window `window` can be and show whole on its
-    /// screen beside the taskbar, in points, if the window server said it
-    /// with the window's last configure.
-    fn room(&self, window: WindowId) -> Option<Size> {
-        let _ = window;
-        None
-    }
-
     /// Hands over the window's next frame, drawn for the window's last
     /// configure. Returns whether it was taken: with no buffer free, it
     /// is not, and [`Event::Free`] says when one is.

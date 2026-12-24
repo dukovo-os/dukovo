@@ -60,9 +60,16 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     set_up(vm, case, 0, &["screen-off = 0", "sign-in-screen-off = 0"])
 }
 
-/// Alice signs in at her tile, the first: her session's number.
+/// Alice signs in at her tile, the first, once the people show after the
+/// start: her session's number.
 pub(super) fn alice_in_front(vm: &mut Vm) -> Result<u64, String> {
     vm.expect("sessiond: the screens show the people")?;
+    alice_signs_in(vm)
+}
+
+/// Alice signs in at her tile, which shows: her session's number. The log
+/// has no line for the people who show again after a sign-out.
+pub(super) fn alice_signs_in(vm: &mut Vm) -> Result<u64, String> {
     vm.press(&["ret"])?;
     vm.expect("sessiond: the screens show the panel of alice")?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;

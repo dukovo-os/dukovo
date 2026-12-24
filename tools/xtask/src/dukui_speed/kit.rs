@@ -23,14 +23,18 @@ const MEASURED_TARGET: &str = "programs-measured";
 /// The package of the program that measures, and of its apps.
 const PACKAGE: &str = "dukui-speed";
 
-/// The apps, in both sorts, with the desktop some rows have and the docd
-/// that Atlas works with.
-const APPS: [&str; 12] = [
+/// The desktop that some rows have, in both sorts, and the feature that
+/// builds it. It has the parts of DukUI that only a desktop uses, so it is
+/// built after the apps, which are not to carry them.
+const DESKTOP: &str = "speed-desktop";
+const DESKTOP_FEATURE: &str = "dukui-speed/desktop";
+
+/// The apps, in both sorts, with the docd that Atlas works with.
+const APPS: [&str; 11] = [
     "speed-atlas",
     "speed-canvas",
     "speed-clock",
     "speed-counter",
-    "speed-desktop",
     "speed-docd",
     "speed-editor",
     "speed-motion",
@@ -64,8 +68,10 @@ pub const SERVICES_FOLDER: &str = "services";
 ///
 /// If a program does not build, or a file cannot be copied.
 pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
-    let shipped = build(ctx, SHIPPED_TARGET, &["windowd", PACKAGE], "windowd/test-input")?;
-    let measured = build(ctx, MEASURED_TARGET, &[PACKAGE], "dukui-speed/measure")?;
+    let apps = ["-p", "windowd", "-p", PACKAGE];
+    let shipped = build(ctx, SHIPPED_TARGET, &apps, "windowd/test-input")?;
+    build(ctx, SHIPPED_TARGET, &["-p", PACKAGE, "--bin", DESKTOP], DESKTOP_FEATURE)?;
+    let measured = build(ctx, MEASURED_TARGET, &["-p", PACKAGE], "dukui-speed/measure")?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
     }
@@ -75,7 +81,7 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     }
     copy(&shipped.join("windowd"), &dir.join("windowd"))?;
     copy(&measured.join(PACKAGE), &dir.join(PACKAGE))?;
-    for app in APPS {
+    for app in APPS.into_iter().chain([DESKTOP]) {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
     }
@@ -86,17 +92,15 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Builds the programs of `packages` for Radix with `features` in the folder
-/// `target` of the tree's build folder. Returns where they are.
-fn build(ctx: &Ctx, target: &str, packages: &[&str], features: &str) -> Result<PathBuf> {
+/// Builds the programs that cargo's words `which` name for Radix with
+/// `features` in the folder `target` of the tree's build folder. Returns
+/// where they are.
+fn build(ctx: &Ctx, target: &str, which: &[&str], features: &str) -> Result<PathBuf> {
     let toolchain = crate::ports::find_toolchain(ctx)?;
     let target = ctx.target.join(target);
     userspace::forget_stale_programs_in(ctx, &toolchain, &target)?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain)?;
-    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]);
-    for package in packages {
-        cmd.args(["-p", package]);
-    }
+    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]).args(which);
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release"))
 }

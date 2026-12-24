@@ -5,6 +5,8 @@
 //! itself, keep to the rest of the screen, and a full-screen window has
 //! all of it.
 
+mod aside;
+
 use display_pattern::pattern;
 use input::abi::{BTN_LEFT, KEY_LEFT, KEY_LEFTALT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP};
 use window_protocols::shell::edge::{BOTTOM, LEFT, RIGHT, TOP};

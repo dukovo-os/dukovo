@@ -129,10 +129,13 @@ pub fn list() -> String {
         let rows = (page.rows)();
         let its = |row: &Row| row.heading().cloned().into_iter().chain(row.found_by());
         let words = joined([(page.words)()].into_iter().chain(rows.iter().flat_map(its)));
+        let (title, group) = (read(&(page.title)()), read(&page.group.title()));
+        // A page that is a group by itself is one of Settings'.
+        let group = if group == title { read(&t!("app-name")) } else { group };
         json!({
             "id": page.id,
-            "title": read(&(page.title)()),
-            "group": read(&page.group.title()),
+            "title": title,
+            "group": group,
             "words": words.split_whitespace().collect::<Vec<_>>().join(" "),
         })
     };

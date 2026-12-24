@@ -5,7 +5,7 @@
 //! the taskbar's end: it says which windows the cards show, takes what the
 //! person does on them, and asks the window server what follows.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dukui::prelude::*;
 use dukui::shell::{ScreenId, ShellRequest};
@@ -150,7 +150,7 @@ impl Desk {
     pub(super) fn preview_command(&mut self, command: PreviewCommand, cx: &mut ModelCx<Desk>) {
         let now = self.now;
         let requests = match command {
-            PreviewCommand::Rest(screen, which) => self.previews.enter_button(screen, which, now),
+            PreviewCommand::Rest(screen, which) => self.rest(screen, which, now),
             PreviewCommand::Unrest => {
                 self.previews.leave_button(now);
                 Vec::new()
@@ -195,11 +195,48 @@ impl Desk {
                 requests
             }
             PreviewCommand::StripEnter(screen) => {
-                self.strip.enter(screen, now);
+                if self.looks_through() {
+                    self.strip.enter(screen, now);
+                }
                 Vec::new()
             }
             PreviewCommand::StripLeave => self.strip.leave(),
         };
+        Desk::asks(requests, cx);
+    }
+
+    /// The pointer came to the button `which`, which has windows. Where
+    /// resting shows nothing, previews that a press opened stay for their own
+    /// button, and go as the pointer leaves it for another.
+    fn rest(&mut self, screen: ScreenId, which: Which, now: Instant) -> Vec<ShellRequest> {
+        let previews = self.settings().previews;
+        let own =
+            self.previews().is_some_and(|open| (open.screen, &open.which) == (screen, &which));
+        if !previews.show && !own {
+            self.previews.leave_button(now);
+            return Vec::new();
+        }
+        let wait = Duration::from_millis(previews.wait_ms.into());
+        self.previews.enter_button(screen, which, now, wait)
+    }
+
+    /// Whether resting on the strip looks through the windows.
+    fn looks_through(&self) -> bool {
+        let bar = &self.settings().taskbar;
+        bar.show_desktop && bar.look_through
+    }
+
+    /// Has what is under way follow the settings of the previews and of the
+    /// strip.
+    pub(super) fn follow_previews_settings(&mut self, cx: &mut ModelCx<Desk>) {
+        let previews = self.settings().previews;
+        let mut requests = self.previews.set_peeks(previews.peek);
+        if !previews.show {
+            self.previews.stop_resting();
+        }
+        if !self.looks_through() {
+            requests.extend(self.strip.leave());
+        }
         Desk::asks(requests, cx);
     }
 

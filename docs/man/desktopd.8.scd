@@ -46,7 +46,9 @@ Of *windowd*(1): surfaces for its panels; the list of the windows and the
 desktop's own keys; to show, minimize or close a window, and to clear the
 desk; to start a launcher by its ID, with a task, a new window or as the
 administrator (ADR 1203); to run a command of the person's own, given in a
-sealed memory file; to show a picture behind the windows; and for a
+sealed memory file; to show a picture behind the windows, and one of a
+desktop's own as that desktop first shows, of which it keeps the last four of
+each screen; and for a
 connection to *notifyd*(8) that speaks for the person, on which it hears
 their notifications and answers them (ADR 1205).
 

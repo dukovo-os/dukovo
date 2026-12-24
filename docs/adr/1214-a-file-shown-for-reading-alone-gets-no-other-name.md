@@ -31,9 +31,9 @@ sandbox (ADR 1203).
 
 **`link` refuses a file reached through a read-only place** with EXDEV, the
 error Linux gives for a bind mount, whatever filesystem the new name is on.
-**`rename` asks both sides**, the folder the file leaves and the one it goes to,
-and fails with EROFS where either is for reading alone. Else an app could move
-a file of its own into a folder that it only reads, or over a file there.
+
+**`rename` asks both sides,** the folder the name leaves and the one it goes to,
+and fails with EROFS where either is for reading alone.
 
 **An app with the whole home reads there what the desktop goes by, and does
 not write it:** `.config/desktop.json` and `.config/windowd.json`, the folder
@@ -95,8 +95,9 @@ start-up files are among the files it writes, as an editor has to.
 
 - `cp -l` and `ln` out of a folder shown read-only fail in a sandbox, as in
   a container on Linux; `git clone` of such a folder copies.
-- Everything else a view does with a read-only place was held to it
-  already: a write, a rename, a removal and a new name in it.
+- Everything else a view does with a read-only place is held to it too: a
+  write, a removal and a new name in it, and a change of an owner, a mode or
+  the times, in the folders the view makes over the place as well.
 - An app sees the settings and launchers as they were when it started, but for
   a new file in the launchers' folder.
 - An app that is to change the desktop's settings asks the person to, in

@@ -18,7 +18,7 @@ const SIZE: (u32, u32) = (320, 160);
 impl World {
     /// Taps a key into the window of `program`, which has the keyboard,
     /// and has the program make a token that answers to it.
-    fn token_of_a_key(&mut self, program: &Program) -> String {
+    pub(super) fn token_of_a_key(&mut self, program: &Program) -> String {
         self.tap(KEY_LEFTSHIFT);
         self.ask(program, |client| {
             let let_go = |heard: &Heard| matches!(heard, Heard::Key { pressed: false, .. });

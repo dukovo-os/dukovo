@@ -284,7 +284,8 @@ pub(in crate::panels) fn card(
         .spacing(4.0)
         .width(Length::Fill);
     let card = card.padding(if banner.is_some() { 10.0 } else { 8.0 });
-    let menu = menus::notification(note, &from, notes.shows(note), notes.of_sender(note));
+    let of_sender = notes.of_sender(note);
+    let menu = menus::notification(note, &from, notes.shows(note), of_sender, desk.rules());
     card.context_menu(lines::menu(desk, menu, NoteCommand::Act))
 }
 

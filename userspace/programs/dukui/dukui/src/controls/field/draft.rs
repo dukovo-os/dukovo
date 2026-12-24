@@ -13,6 +13,7 @@
 use std::rc::Rc;
 
 use dukui_platform::{Key, Named};
+use dukui_text::TextAlign;
 use dukui_text::edit::Selection;
 
 use super::line::sealed::Value;
@@ -58,6 +59,8 @@ pub(crate) fn draft_field(draft: Draft) -> Rc<Node> {
         focus: None,
         error: refusal,
         numbers: None,
+        align: TextAlign::Start,
+        unit: None,
         suggestions: None,
         tab_completes: false,
     };

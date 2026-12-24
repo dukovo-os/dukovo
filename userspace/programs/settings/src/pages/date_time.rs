@@ -6,9 +6,9 @@
 //! (`region` in windowd.json(5)).
 //!
 //! A time zone is found by a city, a country or the zone's name in the
-//! tables of the time zone database, and each result shows its time. Under
-//! how the person reads them stands the clock as the taskbar shows it,
-//! written by the same functions of `DukUI` as desktopd(8) writes it with.
+//! tables of the time zone database, and each result shows its time. The
+//! ticks of the taskbar's clock are here too; their home is the taskbar's
+//! page.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,23 +20,28 @@ use dukui::subscription::every;
 use dukui::time::Weekday;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::{Value, json};
-use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region};
+use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region, is_tag};
 
 use super::power::{heading, labeled};
 use super::{Group, Page};
 use crate::computer::{self, Computer, Outcome};
-use crate::key::Key::{self, Windows};
-use crate::look::{Face, Press, press};
-use crate::rows::{Row, link, own};
+use crate::key::Key::{self, Desktop, Windows};
+use crate::look::{Face, Ground, Press, press};
+use crate::rows::{Row, note, own, ticks};
 use crate::store::{Changes, Store, StoreCommand};
-use settings_file::desktop::Labels;
 
 const HOURS: Key = Windows("region.hours");
 const DATE: Key = Windows("region.date");
 const FIRST_DAY: Key = Windows("region.first_day");
 
+/// Where the locale of the person's formats is, the first that has it.
+const FORMATS: [Key; 2] = [Windows("region.formats"), Windows("locale.formats")];
+
 /// The element that says why the last change was not made.
 const REFUSED: &str = "date-refused";
+
+/// How high the row of a zone that was found is.
+const RESULT: f64 = 26.0;
 
 /// The most zones that show for what is typed.
 const FOUND_MOST: usize = 8;
@@ -68,7 +73,12 @@ fn rows() -> Vec<Row> {
             .words(t!("time-zone-words"))
             .words(t!("hours"))
             .words(t!("reading-words")),
-        link(None, t!("seconds-on-taskbar"), "taskbar"),
+        ticks([
+            (Desktop("taskbar.date"), t!("clock-date")),
+            (Desktop("taskbar.seconds"), t!("clock-seconds")),
+        ])
+        .label(t!("on-the-taskbar")),
+        note(t!("follow-country")).beside(),
     ]
 }
 
@@ -330,16 +340,24 @@ impl Clock {
                 press(Face::Link, words, ClockCommand::Zone(zone.name.clone()));
             let comment = if zone.comment.is_empty() { &zone.name } else { &zone.comment };
             let time = Self::time_in(Some(&zone.name)).map(|time| text(time).single_line());
-            row![
-                col![one.into_element()].width(Length::Fixed(220.0)),
+            let side = || Element::empty().width(Length::Fixed(8.0));
+            let row = row![
+                side(),
+                col![one.into_element()].width(Length::Fixed(230.0)),
                 text(Text::data(comment)).caption().width(Length::Fill),
                 time,
+                side(),
             ]
-            .spacing(10.0)
             .align(Align::Center)
-            .key(zone.name.clone())
+            .width(Length::Fill)
+            .min_height(RESULT);
+            Ground::Line.under(row).key(zone.name.clone())
         });
-        col(rows).spacing(6.0)
+        let rows: Vec<_> = rows.collect();
+        if rows.is_empty() {
+            return Element::empty();
+        }
+        Ground::Edge.under(col(rows).spacing(0.0))
     }
 }
 
@@ -351,9 +369,7 @@ impl Component for Clock {
     }
 
     fn subscriptions(&self) -> Subscriptions<ClockCommand> {
-        let seconds = self.store.get().desktop().taskbar.seconds;
-        let often = Duration::from_secs(if seconds { 1 } else { 10 });
-        subscriptions![Some(every(often, |_| ClockCommand::Tick))]
+        subscriptions![Some(every(Duration::from_secs(10), |_| ClockCommand::Tick))]
     }
 
     fn view(&self) -> Element<ClockCommand> {
@@ -478,8 +494,9 @@ fn dated(order: &str, today: Date) -> Text {
 }
 
 impl Clock {
-    /// The formats as they are for the person: what they chose, and the
-    /// rest their country's.
+    /// The formats as windowd(8) tells them to every program: what the person
+    /// chose, then the locale they or their session have the formats of, and
+    /// the rest their country's.
     fn formats(&self) -> Formats {
         let store = self.store.get();
         let word = |key| store.value(key).as_str().map(str::to_owned);
@@ -491,30 +508,9 @@ impl Clock {
             .and_then(|is| DateOrder::WORDS.iter().find(|(word, _)| *word == is).map(|w| w.1));
         chosen.first_day = word(FIRST_DAY)
             .and_then(|is| Day::WORDS.iter().find(|(word, _)| *word == is).map(|w| w.1));
+        let named = |key: &Key| word(*key).filter(|tag| is_tag(tag));
+        chosen.formats = FORMATS.iter().find_map(named).or_else(|| self.computer.formats.clone());
         Formats::of(&chosen, "en-US", self.country.as_deref())
-    }
-
-    /// The clock as it stands on the taskbar: with the seconds and the date
-    /// as the bar has them, and the date as short as a column has it.
-    fn on_the_taskbar(&self) -> Text {
-        let store = self.store.get();
-        let bar = &store.desktop().taskbar;
-        let now = dukui::system::now().time_in(dukui::system::time_settings().zone());
-        let time = if bar.seconds {
-            dukui::format::time_with_seconds(now)
-        } else {
-            dukui::format::time(now)
-        };
-        if !bar.date || !bar.has_room_for_date() {
-            return time;
-        }
-        let today = dukui::system::today();
-        let date = if bar.edge.is_side() && bar.labels == Labels::Never {
-            dukui::format::month_day(today)
-        } else {
-            dukui::format::date(today, DateStyle::Digits)
-        };
-        t!("taskbar-reads", time = time, date = date)
     }
 
     /// How the person reads the time and the date.
@@ -526,9 +522,8 @@ impl Clock {
         })
         .of(Hours::WORDS.map(|(word, _)| word.to_owned()))
         .label(|word: &String| if word == "12" { t!("hours-12") } else { t!("hours-24") })
-        .segmented();
-        let order = formats.date.unwrap_or(DateOrder::MonthFirst);
-        let dates = dukui::choice(word_of(&DateOrder::WORDS, &order), |value: String| {
+        .radio_row();
+        let dates = dukui::choice(word_of(&DateOrder::WORDS, &formats.order()), |value: String| {
             ClockCommand::Read(DATE, value)
         })
         .of(DateOrder::WORDS.map(|(word, _)| word.to_owned()))
@@ -545,15 +540,11 @@ impl Clock {
             .label(|word: &String| weekday(word))
             .combo()
             .width(Length::Fixed(240.0));
-        let shows = labeled(Some(t!("on-the-taskbar")), text(self.on_the_taskbar()).into_element());
-        let note = text(t!("follow-country")).caption();
         col![
             heading(t!("how-i-read-it"), false),
             labeled(Some(t!("hours")), hours.into_element()),
             labeled(Some(t!("dates")), dates.into_element()),
             labeled(Some(t!("week-starts")), week.into_element()),
-            shows.read_as_one(),
-            labeled(None, note.into_element()),
         ]
         .spacing(10.0)
     }

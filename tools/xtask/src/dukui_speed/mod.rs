@@ -183,8 +183,8 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
 
     if asked.frames {
         step("Listing the frames of DukUI's rows (minutes)");
-        let words = [&["frames".to_owned()], &asked.rows[..]].concat();
-        let frames = said::frames(&speed.boot(ctx, &Guest::counting(&words))?);
+        let listing = |rows: &[String]| Guest::counting(&[&["frames".to_owned()], rows].concat());
+        let frames = said::frames(&speed.boot(ctx, &asked.rows, &listing)?);
         let path = dir.join("dukui-frames.txt");
         std::fs::write(&path, frames).context(|| format!("writing {}", path.display()))?;
         step(&format!("The frames are in {}", ctx.display(&path)));
@@ -192,7 +192,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     }
     step("Counting the instructions of DukUI's rows (minutes)");
     let count =
-        |rows: &[String]| speed.boot(ctx, &Guest::counting(rows)).map(|log| Said::read(&log));
+        |rows: &[String]| speed.boot(ctx, rows, &Guest::counting).map(|log| Said::read(&log));
     let mut said = count(&asked.rows)?;
     if let Some(runs) = asked.runs {
         let mut all = vec![said];
@@ -296,8 +296,20 @@ impl Speed {
         Ok(Speed { dir, image, programs })
     }
 
+    /// Boots what `guest` makes of `rows` with the disk of programs, as
+    /// often as [`shares`] says. Returns the kernel's log, of one boot after
+    /// the other.
+    fn boot(
+        &self,
+        ctx: &Ctx,
+        rows: &[String],
+        guest: &dyn Fn(&[String]) -> Guest,
+    ) -> Result<String> {
+        shares(rows, guest).iter().map(|guest| self.boot_one(ctx, guest)).collect()
+    }
+
     /// Boots `guest` with the disk of programs. Returns the kernel's log.
-    fn boot(&self, ctx: &Ctx, guest: &Guest) -> Result<String> {
+    fn boot_one(&self, ctx: &Ctx, guest: &Guest) -> Result<String> {
         let (dir, name) = (&self.dir, guest.name);
         let image = dir.join(format!("{name}.img"));
         let bytes = test::with_cmdline(&self.image, &guest.cmdline).map_err(crate::Error::new)?;
@@ -363,6 +375,19 @@ impl Guest {
             devices: counting_devices(),
         }
     }
+}
+
+/// The machines that run `rows`, each what `guest` makes of its share of
+/// them: one for all, unless their names are too long for its command line.
+fn shares(rows: &[String], guest: &dyn Fn(&[String]) -> Guest) -> Vec<Guest> {
+    let all = guest(rows);
+    if rows.len() < 2 || all.cmdline.len() <= test::CMDLINE_SLOT {
+        return vec![all];
+    }
+    let (first, second) = rows.split_at(rows.len() / 2);
+    let mut guests = shares(first, guest);
+    guests.extend(shares(second, guest));
+    guests
 }
 
 /// The kernel's command line that gives `words` to `dukui-speed desktop`.
@@ -450,6 +475,29 @@ mod tests {
     fn the_words_for_the_program_end_the_command_line() {
         let words = ["scale=2".to_owned(), "timed".to_owned()];
         assert!(cmdline(&words).ends_with("/dukui-speed desktop scale=2 timed"));
+    }
+
+    #[test]
+    fn rows_whose_names_do_not_fit_one_command_line_are_shared_among_boots() {
+        let rows = |count: u32| -> Vec<String> {
+            (0..count).map(|number| format!("a_row_of_the_desktop_{number:02}")).collect()
+        };
+        let boots = |rows: &[String]| -> Vec<String> {
+            let guests = shares(rows, &Guest::counting);
+            assert!(guests.iter().all(|guest| guest.cmdline.len() <= test::CMDLINE_SLOT));
+            guests.into_iter().map(|guest| guest.cmdline).collect()
+        };
+        // No name is every row, which is one boot.
+        assert_eq!(boots(&[]), [cmdline(&[])]);
+        assert_eq!(boots(&rows(3)), [cmdline(&rows(3))]);
+        let many = rows(11);
+        let names: Vec<String> = boots(&many)
+            .iter()
+            .flat_map(|line| line.split_whitespace().filter(|word| word.starts_with("a_row")))
+            .map(String::from)
+            .collect();
+        assert_eq!(names, many, "each row once, in the order asked");
+        assert!(boots(&many).len() > 1);
     }
 
     #[test]

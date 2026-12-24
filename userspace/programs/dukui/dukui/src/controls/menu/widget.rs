@@ -124,9 +124,10 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .zip(labels.iter().zip(keys))
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
-            let keys = match spec {
-                Spec::Command { act, keys, .. } => keys.or_else(|| first_shortcut(&*act.command)),
-                Spec::Standard { standard, .. } => first_shortcut(standard),
+            let keys: Option<Rc<str>> = match spec {
+                Spec::Command { keys: Some(keys), .. } => Some(Rc::clone(keys)),
+                Spec::Command { act, .. } => first_shortcut(&*act.command).map(Rc::from),
+                Spec::Standard { standard, .. } => first_shortcut(standard).map(Rc::from),
                 _ => None,
             };
             let kind = ItemKind {
@@ -141,11 +142,12 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             let (name, words) = identity(spec, label);
             let occurrence = seen.entry((name, words.clone())).or_insert(0_usize);
             *occurrence += 1;
-            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).key((
-                name,
-                words,
-                *occurrence,
-            ))
+            // An item with the focus is lit, as the one under the pointer is.
+            // A ring around it would lie over its neighbors and the menu's
+            // edge.
+            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                .modified(|m| m.own_ring = true)
+                .key((name, words, *occurrence))
         })
         .collect();
     let kind = MenuKind { link: Rc::clone(link), top, slots };
@@ -419,7 +421,7 @@ pub(crate) struct ItemKind {
     spec: Spec,
     label: String,
     /// The keys at its end, as `#[command(shortcut = ..)]` writes them.
-    keys: Option<&'static str>,
+    keys: Option<Rc<str>>,
     pub(crate) access: Option<AccessKey>,
     /// Where it is among the menu's items.
     index: usize,
@@ -460,7 +462,7 @@ impl ElementKind for ItemKind {
             _ => None,
         };
         let refusal = state.filter(|state| !state.is_available()).and_then(CommandState::reason);
-        let words = || match self.keys.and_then(drawn) {
+        let words = || match self.keys.as_deref().and_then(drawn) {
             Some(keys) => format!("{} ({keys})", self.label),
             None => self.label.clone(),
         };
@@ -623,7 +625,7 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.kind.keys.and_then(drawn).map(|keys| {
+        self.hint = self.kind.keys.as_deref().and_then(drawn).map(|keys| {
             let hint = cx.line(&keys, &TextStyle::caption(), Some(MOST));
             width += GAP + hint.size().width;
             hint
@@ -917,7 +919,7 @@ impl AnyWidget for ItemWidget {
             _ => Role::MenuItem,
         });
         node.set_name(crate::Text::from(self.kind.label.clone()));
-        if let Some(keys) = self.kind.keys.and_then(spoken) {
+        if let Some(keys) = self.kind.keys.as_deref().and_then(spoken) {
             node.set_shortcut(keys);
         }
         if matches!(

@@ -10,10 +10,10 @@ use std::ops::RangeInclusive;
 
 use super::said;
 use crate::access::{Action, Role};
-use crate::testing::TestApp;
+use crate::testing::{Direction, TestApp};
 use crate::{
     Attributes, Commands, Component, Currency, Cx, Decimal, Element, IntoElement, NumberFormat,
-    SetsValue, Text, col, number_field, stepper,
+    SetsValue, Text, TextAlign, col, number_field, stepper,
 };
 
 thread_local! {
@@ -403,4 +403,62 @@ fn text_that_is_no_number_is_drawn_as_an_error_is() {
     let refused = edge(number_field(4.0, Sheet::Price).into_element(), Some("abc"));
     assert!(!red(&plain), "{plain:?}");
     assert!(red(&refused), "{refused:?}");
+}
+
+/// A quantity at the end of its field, then a rate with its unit there, and
+/// a price as fields are made.
+struct Ends;
+
+impl Component for Ends {
+    type Command = Sheet;
+
+    fn view(&self) -> Element<Sheet> {
+        let quantity = number_field(7, Sheet::Quantity).text_align(TextAlign::End);
+        let rate = number_field(0.5, Sheet::Rate)
+            .format(NumberFormat::percent())
+            .text_align(TextAlign::End)
+            .unit(Text::verbatim("%"));
+        col![quantity, rate, number_field(3.0, Sheet::Price)].into_element()
+    }
+
+    fn run(&mut self, _command: Sheet, _cx: &mut Cx<Ends>) {}
+}
+
+/// How far the cursor before the first digit of the field called `name` and
+/// the one after its last are from the field's left and right edges.
+fn room_beside(app: &mut TestApp, name: &str) -> (f64, f64) {
+    app.click(Role::SpinButton, name);
+    let [left, _, width, _] = app.find(Role::SpinButton, name).place().expect("it shows");
+    app.press("Home");
+    let first = app.caret().expect("the field has the cursor").left();
+    app.press("End");
+    let last = app.caret().expect("the field has the cursor").right();
+    (first - f64::from(left), f64::from(left + width) - last)
+}
+
+#[test]
+fn a_number_at_the_end_of_its_field_stands_against_that_edge_with_its_unit_after_it() {
+    let mut app = TestApp::showing(Ends);
+    let (before, after) = room_beside(&mut app, "Price");
+    assert!(before < after, "{before} {after}");
+    let edge = before;
+    let (before, after) = room_beside(&mut app, "Quantity");
+    assert!((after - edge).abs() < 2.0, "{after} {edge}");
+    assert!(before > 2.0 * after, "{before} {after}");
+    let (_, beside_unit) = room_beside(&mut app, "Rate");
+    assert!(beside_unit > after + 4.0, "{beside_unit} {after}");
+    assert_eq!(app.find(Role::SpinButton, "Rate").description(), "%");
+}
+
+#[test]
+fn a_field_that_reads_right_to_left_has_its_end_and_its_unit_at_the_left() {
+    let mut app = TestApp::showing(Ends);
+    app.set_direction(Direction::RightToLeft);
+    let (before, after) = room_beside(&mut app, "Price");
+    assert!(after < before, "{before} {after}");
+    let edge = after;
+    let (before, _) = room_beside(&mut app, "Quantity");
+    assert!((before - edge).abs() < 2.0, "{before} {edge}");
+    let (beside_unit, _) = room_beside(&mut app, "Rate");
+    assert!(beside_unit > before + 4.0, "{beside_unit} {before}");
 }
