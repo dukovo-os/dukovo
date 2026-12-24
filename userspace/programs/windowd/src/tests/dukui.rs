@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
-    Area, Button, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
+    Area, Button, Commit, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
     Placement, Platform, PlatformError, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland,
     WindowAnswer, WindowId, WindowOptions, WindowState,
 };
@@ -1004,6 +1004,32 @@ fn a_popup_that_opens_and_closes_has_its_own_pixels_drawn_and_not_its_window_s()
     assert_eq!(world.colour(x + 99, y + 29), pattern::colour(7, 139, 89));
     let closed = drawn(&world, before);
     assert!(!closed.is_empty() && closed.iter().all(|rect| *rect == place), "{closed:?}");
+}
+
+/// The render thread may be amid a popup's frame as the app closes it.
+#[test]
+fn a_frame_of_a_popup_that_just_closed_shows_nowhere_and_the_app_goes_on() {
+    let (mut world, app, window) = with_window();
+    let size = Size { width: 100, height: 30 };
+    let anchor = Area { x: 40, y: 50, width: 20, height: 10 };
+    let placement = Placement { anchor, size, ..Placement::default() };
+    ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: false, pointer: false };
+        let popup = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let popup = popup.expect("the desktop takes the popup");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == popup));
+        let mut presenter = pump.platform.presenter().unwrap();
+        assert!(presenter.canvas(popup, size.width, size.height).unwrap().is_some());
+        pump.platform.close(popup);
+        let commit =
+            Commit { number: 1, damage: &[], configure: Some(1), scale: 1.0, covers: true };
+        presenter.commit(popup, &commit).unwrap();
+        let opaque = 0xff10_2030;
+        assert!(presenter.commit_color(popup, opaque, (100, 30), &commit).unwrap());
+        presenter.configured(popup, 1).unwrap();
+        presenter.forget(popup);
+        pump.open("Another");
+    });
 }
 
 #[test]

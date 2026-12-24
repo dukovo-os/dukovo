@@ -734,6 +734,10 @@ impl Platform for Wayland {
         Some(shown.surface.id().protocol_id())
     }
 
+    fn room(&self, window: WindowId) -> Option<Size> {
+        self.link.as_ref()?.told.windows.get(&window)?.room
+    }
+
     fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {
         self.ask(|link| {
             let backend = link.connection.backend();

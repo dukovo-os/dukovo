@@ -238,6 +238,34 @@ fn a_link_that_is_pointed_elsewhere_is_there_at_every_moment() {
     }
 }
 
+/// As Ctrl+C and Ctrl+V do in one folder.
+#[test]
+fn a_folder_is_copied_beside_itself_and_never_into_itself() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/a/b/c", file("c"));
+    let model = Model::new(computer);
+    let copy = |item: Item| run(&model, &plan(Act::Copy), &[item], Choice::KeepBoth);
+    let there = Item::going(format!("{HOME}/a"), format!("{HOME}/a"));
+    let beside = copy(Item { free: true, ..there.clone() });
+    assert_eq!(beside.left, []);
+    let all = [
+        "/users/dana/a/",
+        "/users/dana/a (2)/",
+        "/users/dana/a (2)/b/",
+        "/users/dana/a (2)/b/c = c",
+        "/users/dana/a/b/",
+        "/users/dana/a/b/c = c",
+    ];
+    assert_eq!(list(&model, HOME), all);
+    let inside = Item { free: true, ..Item::going(&there.path, format!("{HOME}/a/b/a")) };
+    for item in [there, inside] {
+        let to = item.to.clone();
+        let left = Left { path: format!("{HOME}/a"), to, why: Why::IntoItself };
+        assert_eq!(copy(item).left, [left]);
+    }
+    assert_eq!(list(&model, HOME), all);
+}
+
 /// A folder or file made from the menu goes again with an undo only while
 /// nothing is in it.
 #[test]

@@ -86,7 +86,7 @@ impl ListWidget {
         };
         let Some(item) = self.source.item_position(snapshot, &key) else { return false };
         self.put_cursor(item);
-        self.reveal_key(key.clone());
+        self.reveal_key(key.clone(), false);
         self.open_rename(key);
         true
     }

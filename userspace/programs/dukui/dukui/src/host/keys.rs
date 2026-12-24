@@ -228,6 +228,10 @@ impl WindowHost {
             self.keys.taken.push(code);
             return;
         }
+        let begins = key.pressed && !is_modifier(&key.key);
+        if begins {
+            self.tip_typed(app);
+        }
         let plain = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);
         if key.pressed
             && plain
@@ -238,7 +242,6 @@ impl WindowHost {
             self.keys.taken.push(code);
             return;
         }
-        let begins = key.pressed && !is_modifier(&key.key);
         if begins && self.keys.pending.is_some() {
             // The key after a sequence's first chord only finishes one. A
             // repeat of the first chord, whose press the widgets were
@@ -264,7 +267,7 @@ impl WindowHost {
             return;
         }
         // An Escape the focused widget and those around it left closes the
-        // last surface opened that takes input.
+        // popover it is in, or the last surface opened that takes input.
         if escape && self.escape_closes_surface() {
             self.take_sent_key(app, code);
             self.escape_surface(app);

@@ -24,7 +24,7 @@ fn many() -> Scratch {
 /// Whether the file `name` is the first that shows, below the names of the
 /// columns.
 fn is_first_in_sight(app: &mut TestApp, name: &str) -> bool {
-    if !app.find(Role::Table, "").items().iter().any(|row| row == name) {
+    if !app.find(Role::Table, "many").items().iter().any(|row| row == name) {
         return false;
     }
     let header = app.find(Role::ColumnHeader, "Name").place();

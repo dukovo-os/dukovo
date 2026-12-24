@@ -38,6 +38,11 @@ mod kept;
 /// U+2026, which ends a text that is cut.
 const ELLIPSIS: &str = "\u{2026}";
 
+/// How much longer than its room a line may be and still fit, in device
+/// pixels: the rounding of the sum of its letters, which differs with the
+/// place each has in its line. Text fits in a room of its own width.
+const ROUNDING: f32 = 1.0 / 64.0;
+
 /// What one thread shapes with: Parley's font context, a clone of the
 /// shared collection, its layout context, which keeps scratch space from
 /// one layout to the next, and what it shaped last.
@@ -125,6 +130,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
     measure!(crate::measure::shaped(&text));
     #[expect(clippy::cast_possible_truncation, reason = "a width in device pixels fits an f32")]
     let room = key.width().map(|width| (width * scale) as f32);
+    let fits = room.map(|room| room + ROUNDING);
     let shaping = Shaping {
         text: &text,
         families: &stack.families,
@@ -135,13 +141,13 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
         generation: fonts.generation(),
     };
     let lines = kept::with_shaped(cx, shaping, |cx, layout| {
-        break_lines(layout, room, limit, one_line);
+        break_lines(layout, fits, limit, one_line);
         let dropped = layout.lines().last().is_some_and(|line| line.text_range().end < text.len());
         let last = layout.len().saturating_sub(1);
         let mut lines = Vec::with_capacity(layout.len());
         for (at, line) in layout.lines().enumerate() {
             let mut set_line = line_of(&line);
-            let overflows = room.is_some_and(|room| set_line.content > room);
+            let overflows = fits.is_some_and(|fits| set_line.content > fits);
             if at == last && limit.is_some() && (dropped || overflows) {
                 trim_line(cx, fonts, shaping, options.truncate, &mut set_line, room);
             }

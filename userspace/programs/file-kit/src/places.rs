@@ -228,6 +228,13 @@ impl Places {
             return Some(Place::Home);
         }
         let (folder, name) = file_work::split(path)?;
+        self.place_in(folder, name)
+    }
+
+    /// The place that the folder `name` in the folder `folder` is, if it is
+    /// one.
+    #[must_use]
+    pub fn place_in(&self, folder: &str, name: &str) -> Option<Place> {
         if folder == self.home {
             return Place::in_home(name);
         }
