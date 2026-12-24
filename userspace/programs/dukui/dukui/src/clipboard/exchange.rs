@@ -19,9 +19,11 @@ use std::time::Duration;
 
 use dukui_platform::Clipboard;
 use dukui_platform::clipboard::Lacking;
+use window_protocols::drag::FILES_KIND;
 
-use super::{ClipboardData, DataKind, PasteError, pick};
+use super::{ClipboardData, DataKind, PasteError, pick, same_mime};
 use crate::chain::Chain;
+use crate::file::service::{Service, or_said};
 use crate::log;
 use crate::{DateTime, Origin};
 
@@ -41,11 +43,23 @@ pub(crate) struct Ask {
     answer: Sender<Result<Reading, PasteError>>,
 }
 
-/// The kind the platform will give, and the pipe it comes through.
-pub(crate) struct Reading {
-    kind: DataKind,
-    mime: String,
-    pipe: OwnedFd,
+/// What a paste is answered with.
+pub(crate) enum Reading {
+    /// The kind the platform will give, and the pipe it comes through.
+    Piped(Piped),
+    /// What the app copied itself.
+    Own(ClipboardData),
+}
+
+/// Data of one kind that comes through a pipe, and the docd that hands over
+/// the files of a ticket.
+pub(crate) struct Piped {
+    pub(crate) kind: DataKind,
+    pub(crate) mime: String,
+    pub(crate) pipe: OwnedFd,
+    pub(crate) service: Option<Arc<Service>>,
+    /// Whether the person said that files are to be changed too.
+    pub(crate) change: bool,
 }
 
 /// What one `run` or `start` copied and asked to paste, and what holds
@@ -130,14 +144,28 @@ pub(crate) fn read(
     read_from(answer.recv().map_err(|_| PasteError::Unreadable)??)
 }
 
+/// The MIME types `told` of what another program holds, but the ticket for
+/// its files where there is no `service` that takes it.
+pub(crate) fn brought(mut told: Vec<String>, service: Option<&Arc<Service>>) -> Vec<String> {
+    told.retain(|mime| service.is_some() || !same_mime(mime, FILES_KIND));
+    told
+}
+
 /// Asks `port`, the clipboard or the primary selection, for the kind of
 /// what it holds that `kinds` prefers, and gives the pipe it comes
-/// through.
-pub(crate) fn ask(port: &dyn Clipboard, kinds: &[DataKind]) -> Result<Reading, PasteError> {
-    let held = port.kinds();
+/// through. Files come from `service` if they are offered so.
+pub(crate) fn ask(
+    port: &dyn Clipboard,
+    kinds: &[DataKind],
+    service: Option<&Arc<Service>>,
+) -> Result<Reading, PasteError> {
+    let held = brought(port.kinds(), service);
     let (kind, mime) = pick(&held, kinds).ok_or(PasteError::NothingFits)?;
     match port.receive(&mime) {
-        Ok(pipe) => Ok(Reading { kind, mime, pipe }),
+        Ok(pipe) => {
+            let service = service.cloned();
+            Ok(Reading::Piped(Piped { kind, mime, pipe, service, change: false }))
+        }
         Err(error) => {
             log::info(format_args!("the clipboard could not be read: {error}"));
             Err(PasteError::Unreadable)
@@ -145,27 +173,47 @@ pub(crate) fn ask(port: &dyn Clipboard, kinds: &[DataKind]) -> Result<Reading, P
     }
 }
 
-/// Reads `reading`'s pipe to its end. It waits for the program that holds
-/// the clipboard, so it runs on the blocking pool.
+/// Reads `reading` to its end. It waits for the program that holds the
+/// clipboard, so it runs on the blocking pool.
 pub(crate) fn read_from(reading: Reading) -> Result<ClipboardData, PasteError> {
-    let Reading { kind, mime, pipe } = reading;
-    let mut bytes = Vec::new();
-    let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
-    file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
-    // windowd answers a paste it refuses by closing the pipe unwritten.
-    if bytes.is_empty() {
-        return Err(PasteError::Unreadable);
+    match reading {
+        Reading::Piped(piped) => piped.read(),
+        Reading::Own(data) => Ok(data),
     }
-    if u64::try_from(bytes.len()).is_ok_and(|length| length > READ_MOST) {
-        return Err(PasteError::TooLarge);
+}
+
+impl Piped {
+    /// Reads the pipe to its end, and takes the files of a ticket.
+    pub(crate) fn read(self) -> Result<ClipboardData, PasteError> {
+        let Piped { kind, mime, pipe, service, change } = self;
+        let mut bytes = Vec::new();
+        let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
+        file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
+        // windowd answers a paste it refuses by closing the pipe unwritten.
+        if bytes.is_empty() {
+            return Err(PasteError::Unreadable);
+        }
+        if u64::try_from(bytes.len()).is_ok_and(|length| length > READ_MOST) {
+            return Err(PasteError::TooLarge);
+        }
+        if !same_mime(&mime, FILES_KIND) {
+            return ClipboardData::read(kind, mime, bytes);
+        }
+        let ticket = String::from_utf8(bytes).map_err(|_| PasteError::Unreadable)?;
+        let service = service.ok_or(PasteError::Unreadable)?;
+        let files = or_said("files are not taken", service.take(ticket, change));
+        files.map(ClipboardData::files).ok_or(PasteError::Unreadable)
     }
-    ClipboardData::read(kind, mime, bytes)
 }
 
 /// The platform's clipboard, and what the runtime knows of when the person
 /// last gave input and when its own copy expires.
 pub(crate) struct Exchange {
     port: Arc<dyn Clipboard>,
+    /// What hands files over, if it is there.
+    service: Option<Arc<Service>>,
+    /// What the app copied last.
+    copied: Option<ClipboardData>,
     last_input: Option<DateTime>,
     expires_at: Option<DateTime>,
 }
@@ -173,7 +221,7 @@ pub(crate) struct Exchange {
 impl Exchange {
     /// An exchange with `port`.
     pub(crate) fn new(port: Arc<dyn Clipboard>) -> Exchange {
-        Exchange { port, last_input: None, expires_at: None }
+        Exchange { port, service: None, copied: None, last_input: None, expires_at: None }
     }
 
     /// An exchange with a platform that has no clipboard.
@@ -184,6 +232,30 @@ impl Exchange {
     /// Has the runtime use `port`.
     pub(crate) fn attach(&mut self, port: Arc<dyn Clipboard>) {
         self.port = port;
+    }
+
+    /// Has files handed over by `service`.
+    pub(crate) fn hand_over_by(&mut self, service: Option<Arc<Service>>) {
+        self.service = service;
+    }
+
+    /// What hands files over, if it is there.
+    pub(crate) fn service(&self) -> Option<&Arc<Service>> {
+        self.service.as_ref()
+    }
+
+    /// Asks the clipboard for one of `kinds`. The app's own files are the
+    /// ones it copied, with all that it may do with them.
+    fn ask(&self, kinds: &[DataKind]) -> Result<Reading, PasteError> {
+        let own = self.copied.as_ref().filter(|_| self.port.is_own());
+        let files = own.filter(|own| {
+            let held = own.offer().kinds();
+            pick(&held, kinds).is_some_and(|(kind, _)| kind == DataKind::Files)
+        });
+        match files {
+            Some(own) => Ok(Reading::Own(own.clone().only(&[DataKind::Files]))),
+            None => ask(&*self.port, kinds, self.service.as_ref()),
+        }
     }
 
     /// The person gave real input at `at`: a key, a button, the screen
@@ -203,14 +275,19 @@ impl Exchange {
     pub(crate) fn serve(&mut self, calls: Calls, now: DateTime) {
         let Calls { copies, asks, .. } = calls;
         if let Some(data) = copies.into_iter().next_back() {
-            match self.port.set(data.offer()) {
-                Ok(()) => self.expires_at = data.expiry().and_then(|after| now.checked_add(after)),
+            match self.port.set(data.offer_through(self.service.as_ref(), false)) {
+                Ok(()) => {
+                    self.expires_at = data.expiry().and_then(|after| now.checked_add(after));
+                    // Only files are pasted from here, and nothing that is
+                    // secret stays in memory for longer than it must.
+                    self.copied = Some(data).filter(|data| data.has(DataKind::Files));
+                }
                 Err(error) => log::info(format_args!("the clipboard could not be set: {error}")),
             }
         }
         for Ask { kinds, answer } in asks {
             // A task that was canceled before it started has nothing to hear.
-            let _ = answer.send(ask(&*self.port, &kinds));
+            let _ = answer.send(self.ask(&kinds));
         }
     }
 
@@ -225,7 +302,7 @@ impl Exchange {
             ));
             return Err(PasteError::NotAsked);
         }
-        ask(&*self.port, &[DataKind::Text])
+        self.ask(&[DataKind::Text])
     }
 
     /// Puts `data` on the clipboard, as a text control's copy or cut does,
@@ -246,7 +323,7 @@ impl Exchange {
     /// Takes the app's copy off the clipboard if it expired by `now`.
     pub(crate) fn expire(&mut self, now: DateTime) {
         if self.expires_at.is_some_and(|due| due <= now) {
-            self.expires_at = None;
+            (self.expires_at, self.copied) = (None, None);
             self.port.clear();
         }
     }

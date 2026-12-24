@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
+
+use super::stand_in::StandIn;
+use super::{NotDone, Service};
+use crate::file::tests::Folder;
+use crate::file::{DIRECT_FROM, FileRef};
+
+fn choose() -> Choose {
+    Choose { how: How::One, kinds: Vec::new(), title: None, window: "w".to_owned(), folder: None }
+}
+
+#[test]
+fn a_ticket_hands_files_over_once_to_be_read_or_changed() {
+    let docd = StandIn::new(true);
+    let file = docd.file("notes.txt", b"notes");
+    let ticket = |change| docd.service.ticket(&[FileRef::at(&file)], change).expect("a ticket");
+    // The app that copies is not in the sandbox that this one is in.
+    let outside = StandIn::new(false);
+    assert!(outside.service.ticket(&[FileRef::at(&file)], false).is_ok());
+    let offered = Offered::At(file.to_str().unwrap().to_owned());
+    assert_eq!(outside.asked(), [Ask::Offer(Offer { files: vec![offered], change: false })]);
+
+    let first = ticket(true);
+    let files = docd.service.take(first.clone(), true).expect("the files");
+    let [taken] = &files[..] else { panic!("one file: {files:?}") };
+    assert_eq!(taken.read_blocking().unwrap(), b"notes");
+    assert!(taken.may_change() && !taken.is_copy());
+    assert!(matches!(docd.service.take(first, true), Err(NotDone::Refused(Refused::NoTicket))));
+    let read_alone = docd.service.take(ticket(false), true).expect("the files");
+    assert!(!read_alone[0].may_change(), "the ticket was for no more");
+    let read_alone = docd.service.take(ticket(true), false).expect("the files");
+    assert!(!read_alone[0].may_change(), "the person asked for no more");
+}
+
+#[test]
+fn an_app_in_a_sandbox_gives_a_file_of_its_own_by_what_is_in_it() {
+    let docd = StandIn::new(true);
+    let own = Folder::new();
+    fs::write(own.0.join("made.txt"), b"made").unwrap();
+    let ticket = docd.service.ticket(&[FileRef::at(own.0.join("made.txt"))], false).unwrap();
+    let made = Offered::Made("made.txt".to_owned());
+    assert_eq!(docd.asked(), [Ask::Offer(Offer { files: vec![made], change: false })]);
+    let files = docd.service.take(ticket, false).unwrap();
+    assert_eq!(files[0].read_blocking().unwrap(), b"made");
+}
+
+#[test]
+fn a_file_that_was_handed_over_is_shown_by_where_it_is() {
+    let docd = StandIn::new(true);
+    let file = docd.file("notes.txt", b"notes");
+    let ticket = docd.service.ticket(&[FileRef::at(&file)], true).unwrap();
+    let taken = docd.service.take(ticket, true).unwrap().remove(0);
+    assert_ne!(taken.path(), file, "the app finds it elsewhere");
+    assert_eq!(taken.place(), file);
+    assert_eq!(FileRef::at("/a/b").place(), PathBuf::from("/a/b"));
+}
+
+#[test]
+fn a_large_file_is_read_from_the_disk_itself_until_it_is_another() {
+    let docd = StandIn::new(true);
+    let size = usize::try_from(DIRECT_FROM).unwrap();
+    let file = docd.file("film", &vec![1; size]);
+    let ticket = docd.service.ticket(&[FileRef::at(&file)], false).unwrap();
+    let taken = docd.service.take(ticket, false).unwrap().remove(0);
+    let again = || docd.asked().iter().filter(|ask| matches!(ask, Ask::Again { .. })).count();
+    assert_eq!(taken.read_blocking().unwrap(), vec![1; size]);
+    assert_eq!(again(), 0, "by what it was handed over with");
+    // Another in its place, as a save leaves one.
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, vec![2; size]).unwrap();
+    assert_eq!(taken.read_blocking().unwrap(), vec![2; size]);
+    assert_eq!(again(), 1, "docd is asked for the new one");
+    assert_eq!(taken.read_blocking().unwrap(), vec![2; size]);
+    assert_eq!(again(), 1, "and once");
+    fs::write(&file, b"short").unwrap();
+    assert_eq!(taken.read_blocking().unwrap(), b"short");
+    assert_eq!(again(), 1, "a small one is not worth the question");
+}
+
+#[test]
+fn a_chooser_answers_once_the_person_did_and_closes_when_nobody_waits() {
+    let docd = StandIn::new(true);
+    let file = docd.file("notes.txt", b"notes");
+    let choosing = docd.service.choose(choose()).expect("a chooser");
+    docd.choose(Ok(vec![file.clone()]));
+    let files = choosing.wait().expect("what they chose");
+    assert_eq!(files.iter().map(FileRef::place).collect::<Vec<_>>(), [file]);
+    assert!(files[0].may_change());
+    assert_eq!(docd.closed(), 0);
+
+    docd.choose(Err(Refused::NoDesktop));
+    let refused = docd.service.choose(choose()).expect("a chooser").wait();
+    assert!(matches!(refused, Err(NotDone::Refused(Refused::NoDesktop))));
+
+    let choosing = docd.service.choose(choose()).expect("a chooser");
+    drop(choosing.closer().expect("its connection"));
+    assert!(matches!(choosing.wait(), Err(NotDone::Gone(_))));
+    let start = Instant::now();
+    while docd.closed() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "docd hears that it closed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn without_docd_it_is_said_that_it_is_not_there() {
+    let folder = Folder::new();
+    let service = Service::at(folder.0.join("socket"), folder.0.join("documents"), false);
+    assert!(matches!(service.choose(choose()).map(drop), Err(NotDone::Gone(_))));
+    assert!(matches!(service.ticket(&[FileRef::at("/a")], false), Err(NotDone::Gone(_))));
+}

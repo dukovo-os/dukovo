@@ -1,0 +1,448 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tasks with real files, and a bundled(8) that is played.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+
+use file_work::apps::{Along, NotOpened, NotOpenedWhy, Recent};
+use file_work::said::Why;
+use file_work::wire::{BESIDE_MAX, Reader};
+use launchers::openers::{self, Opener, Openers, Step};
+
+use super::*;
+use crate::bundled::Bundled;
+use crate::documents::{Common, tidy};
+use crate::hands::Hands;
+use crate::kept::Changed;
+use crate::kept::tests::Folder;
+use crate::recent::Recents;
+use crate::who::App;
+
+const NOW: Moment = Moment(1_800_000_000, 0);
+
+struct World {
+    folder: Folder,
+    handing: Handing,
+    _changed: Receiver<Changed>,
+}
+
+fn opener(launcher: &str, change: bool, step: Option<Step>) -> Opener {
+    Opener {
+        launcher: launcher.into(),
+        key: launcher.contains('/').then(|| "0a".into()),
+        name: launcher.to_uppercase(),
+        change,
+        terminal: launcher == "nano",
+        step,
+        related: Vec::new(),
+    }
+}
+
+/// What the played bundled knows: a player that takes subtitles along, a
+/// cutter that takes the folder, a viewer, and an editor of text for the one
+/// who asks for it.
+fn known(kind: &str) -> Openers {
+    let first = Some(Step::First);
+    let apps = match kind {
+        "video/mp4" => {
+            let related = vec!["NAME.srt".into(), "NAME.vtt".into()];
+            let player = Opener { related, ..opener("org.play/main", false, first) };
+            let related = vec![".".into()];
+            vec![player, Opener { related, ..opener("org.cut/main", true, None) }]
+        }
+        "image/png" => vec![opener("org.view/main", true, first)],
+        "text/plain" => vec![opener("nano", true, None)],
+        _ => Vec::new(),
+    };
+    Openers { kind: kind.into(), words: format!("a {kind}"), apps }
+}
+
+fn play_bundled(stream: UnixStream) {
+    let mut to = stream.try_clone().unwrap();
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        let kinds = match line.split('\t').collect::<Vec<_>>()[..] {
+            ["openers", "desktop", kind, ..] => vec![known(kind)],
+            ["openers", "desktop"] => ["video/mp4", "image/png", "text/plain"].map(known).into(),
+            _ => panic!("{line:?}"),
+        };
+        to.write_all(&openers::write(&kinds)).unwrap();
+    }
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let folder = Folder::new(&format!("tasks-{name}"));
+        let root = folder.0.canonicalize().unwrap();
+        for made in ["home/.local/state/files", "home/downloads", "home/film"] {
+            fs::create_dir_all(root.join(made)).unwrap();
+        }
+        let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let (changed, hears) = channel();
+        let none = root.join("none");
+        let common = Common {
+            hands: Hands::new([].into(), changed.clone()),
+            recents: Recents::new(Vec::new(), (none.clone(), none), changed),
+            home: path("home"),
+            state: path("home/.local/state/files"),
+            now: || NOW,
+        };
+        let bundled = Bundled::by(|| {
+            let (ours, theirs) = UnixStream::pair()?;
+            thread::spawn(move || play_bundled(theirs));
+            Ok(ours)
+        });
+        let handing = Handing { common, bundled: Arc::new(bundled) };
+        World { folder, handing, _changed: hears }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.folder.0.canonicalize().unwrap().join("home").join(name).to_str().unwrap().to_owned()
+    }
+
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) -> String {
+        fs::write(self.path(name), text).unwrap();
+        self.path(name)
+    }
+
+    fn file(&self, name: &str) -> tickets::File {
+        tickets::File { place: self.path(name), change: true, copy: false }
+    }
+
+    /// Does `task` for `who`, and gives what the service goes on with, and
+    /// the answers, with what can be read of each descriptor beside them.
+    fn does(
+        &self,
+        who: &Who,
+        task: Task,
+        beside: Vec<OwnedFd>,
+    ) -> (Option<Came>, Vec<Answer>, Vec<String>) {
+        let outbox = Arc::new(Outbox::default());
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let writes = thread::spawn({
+            let outbox = outbox.clone();
+            move || outbox.write_to(&theirs)
+        });
+        let request = Request { who: who.clone(), id: 7, beside, outbox: outbox.clone() };
+        let came = self.handing.does(task, request);
+        outbox.finish();
+        let (mut answers, mut texts) = (Vec::new(), Vec::new());
+        let mut reader = Reader::default();
+        loop {
+            while let Some(line) = reader.line().unwrap() {
+                let answered: Answered = serde_json::from_slice(line).unwrap();
+                assert_eq!(answered.id, 7);
+                let ask::Answer::App(answer) = answered.answer else { panic!("{answered:?}") };
+                for descriptor in reader.beside(answer.beside()).unwrap() {
+                    let mut file = File::from(descriptor);
+                    assert!(file.write_all(b"x").is_err(), "it is to be read alone");
+                    let mut text = String::new();
+                    file.read_to_string(&mut text).unwrap();
+                    texts.push(text);
+                }
+                answers.push(answer);
+            }
+            if !reader.receive(ours.as_fd()).unwrap() {
+                break;
+            }
+        }
+        writes.join().unwrap();
+        (came, answers, texts)
+    }
+
+    fn rows(&self, who: &Who, task: Task) -> (Vec<file_work::apps::Handed>, Vec<String>) {
+        let (came, answers, texts) = self.does(who, task, Vec::new());
+        assert!(came.is_none());
+        let rows = answers.into_iter().flat_map(|answer| match answer {
+            Answer::Handed(group) => group.rows,
+            other => panic!("{other:?}"),
+        });
+        (rows.collect(), texts)
+    }
+
+    fn opens(&self, who: &Who, files: &[&str], with: Option<&str>) -> Opens {
+        let files = files.iter().map(|file| Named { named: (*file).into(), file: self.file(file) });
+        let with = with.map(|app| With { app: app.into(), launcher: None });
+        let task = Task::Open { files: files.collect(), with, read_only: false, desktop: false };
+        let (_, mut answers, _) = self.does(who, task, Vec::new());
+        match answers.remove(0) {
+            Answer::Opens(opens) => opens,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn app(id: &str) -> Who {
+    let app = App { key: AppKey { id: id.into(), key: "0a".into() }, run: 71, network: true };
+    Who::App(Arc::new(app))
+}
+
+const PERSON: Who = Who::Person(9);
+
+fn failed(why: Why) -> [Answer; 1] {
+    [Answer::Refused(Refused::Failed(why))]
+}
+
+#[test]
+fn what_the_person_chose_comes_with_descriptors_to_read_it_by() {
+    let world = World::new("chosen");
+    let files: Vec<String> = (0..=BESIDE_MAX)
+        .map(|i| world.write(&format!("downloads/{i}.txt"), i.to_string()))
+        .collect();
+    symlink(world.path("downloads/0.txt"), world.path("link")).unwrap();
+    let chosen = [files.clone(), vec![world.path("link")]].concat();
+    let task = |files| Task::Chosen { how: How::Many, files };
+    let (rows, texts) = world.rows(&app("org.view"), task(chosen));
+    assert_eq!(rows.len(), BESIDE_MAX + 2);
+    assert_eq!((texts[0].as_str(), texts[BESIDE_MAX].as_str()), ("0", "64"));
+    assert_eq!(
+        (rows[1].path.as_str(), rows[1].place.as_ref()),
+        ("/documents/2/1.txt", Some(&files[1]))
+    );
+    assert!(rows.iter().all(|row| row.descriptor && row.change && !row.folder && !row.copy));
+    // The link leads to what it led to when it was chosen.
+    assert_eq!(rows[BESIDE_MAX + 1], rows[0]);
+    let key = &app("org.view").app().unwrap().key.clone();
+    assert_eq!(world.handing.common.hands.chose_in(key), Some(world.path("downloads")));
+    assert_eq!(world.handing.common.recents.since(None, NOW).len(), BESIDE_MAX + 1);
+
+    // A program outside a sandbox opens them itself.
+    let (rows, texts) = world.rows(&PERSON, task(files[..1].to_vec()));
+    assert_eq!((rows[0].path.as_str(), rows[0].place.as_ref()), (files[0].as_str(), None));
+    assert!(texts.is_empty());
+}
+
+#[test]
+fn a_place_to_save_to_need_not_be_there_and_a_folder_is_one() {
+    let world = World::new("places");
+    let view = app("org.view");
+    let save =
+        |name: &str| Task::Chosen { how: How::Save("a".into()), files: vec![world.path(name)] };
+    let (rows, _) = world.rows(&view, save("downloads/new.png"));
+    assert_eq!((rows[0].path.as_str(), rows[0].descriptor), ("/documents/1/new.png", false));
+    assert!(world.handing.common.recents.since(None, NOW).is_empty(), "nothing was saved yet");
+    let (_, answers, _) = world.does(&view, save("nowhere/new.png"), Vec::new());
+    assert_eq!(answers, failed(Why::Missing));
+
+    let folder = |name: &str| Task::Chosen { how: How::Folder, files: vec![world.path(name)] };
+    let (rows, _) = world.rows(&view, folder("film"));
+    assert!(rows[0].folder && rows[0].change && !rows[0].descriptor);
+    let file = world.write("film/a.txt", "");
+    let (_, answers, _) = world.does(&view, folder("film/a.txt"), Vec::new());
+    assert_eq!(answers, failed(Why::Missing), "it is a file");
+    let task = Task::Chosen { how: How::One, files: vec![world.path("film")] };
+    assert_eq!(world.does(&view, task, Vec::new()).1, failed(Why::Missing), "{file} is not it");
+}
+
+#[test]
+fn some_things_are_in_nobodys_hands() {
+    let world = World::new("never");
+    let state = world.write(".local/state/files/recent.json", "[]");
+    let socket = world.path("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    for (place, why) in [
+        ("/".to_owned(), Why::Denied),
+        (state, Why::Denied),
+        (world.path(".local/state/files"), Why::Denied),
+        (socket, Why::Special),
+        (world.path("none"), Why::Missing),
+    ] {
+        let file = tickets::File { place: place.clone(), change: false, copy: false };
+        let (_, answers, _) = world.does(&app("org.view"), Task::Give(vec![file]), Vec::new());
+        assert_eq!(answers, failed(why), "{place}");
+    }
+    // A link that an app has put where a file was is not followed.
+    symlink(world.write("secret", "s"), world.path("film/a.png")).unwrap();
+    let give = Task::Give(vec![world.file("film/a.png")]);
+    assert_eq!(world.does(&PERSON, give, Vec::new()).1, failed(Why::Missing));
+    symlink(world.path("downloads"), world.path("film/in")).unwrap();
+    world.write("downloads/b.png", "b");
+    let give = Task::Give(vec![world.file("film/in/b.png")]);
+    let (_, answers, _) = world.does(&app("org.view"), give, Vec::new());
+    assert!(matches!(answers[..], [Answer::Refused(Refused::Failed(_))]), "{answers:?}");
+    assert!(world.handing.common.hands.held(|_| true).is_empty());
+}
+
+#[test]
+fn a_file_that_an_app_makes_for_a_drag_is_a_copy_of_its_own() {
+    let world = World::new("made");
+    let view = app("org.view");
+    let from = File::open(world.write("mine", "drawn")).unwrap();
+    let make =
+        |names: &[&str]| Task::Make(names.iter().map(|n| Source::Made((*n).into())).collect());
+    let (came, answers, _) = world.does(&view, make(&["a.png"]), vec![from.into()]);
+    let Some(Came::Made(Ok(files))) = came else { panic!("{came:?}") };
+    assert!(answers.is_empty() && files[0].copy && files[0].change);
+    assert_eq!(fs::read_to_string(&files[0].place).unwrap(), "drawn");
+    let rights = fs::metadata(&files[0].place).unwrap().permissions().mode();
+    assert_eq!(rights & 0o777, 0o600);
+    // It is given to one who does not hear where docd keeps it, and is gone
+    // when that one ends.
+    let two = app("org.two");
+    let tree_app = two.app().unwrap();
+    world.handing.common.hands.begins(tree_app);
+    let (rows, texts) = world.rows(&two, Task::Give(files.clone()));
+    assert_eq!((rows[0].place.as_ref(), rows[0].copy, texts[0].as_str()), (None, true, "drawn"));
+    assert!(world.handing.common.recents.since(None, NOW).is_empty());
+    assert_eq!(world.handing.common.hands.ended(71), [files[0].place.clone()]);
+
+    let folder = world.path(".local/state/files/copies");
+    fs::remove_dir_all(&folder).unwrap();
+    for name in ["", ".", "..", "a/b", "/etc/x", "a\nb"] {
+        let from = File::open(world.path("mine")).unwrap();
+        let other = File::open(world.path("mine")).unwrap();
+        let beside = vec![other.into(), from.into()];
+        let (came, ..) = world.does(&view, make(&["good", name]), beside);
+        assert!(matches!(came, Some(Came::Made(Err(Refused::Failed(Why::Name))))), "{name:?}");
+    }
+    let (pipe, _to) = std::io::pipe().unwrap();
+    let (came, ..) = world.does(&view, make(&["pipe"]), vec![pipe.into()]);
+    assert!(matches!(came, Some(Came::Made(Err(Refused::Failed(Why::Special))))));
+    let (came, ..) = world.does(&view, make(&["none"]), Vec::new());
+    assert!(matches!(came, Some(Came::Made(Err(Refused::NotYours)))));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "nothing is left of these");
+    tidy(std::path::Path::new(&folder));
+}
+
+#[test]
+fn each_file_goes_to_the_app_that_opens_it() {
+    let world = World::new("opens");
+    world.write("a.png", b"\x89PNG\r\n\x1a\n");
+    world.write("b.png", b"\x89PNG\r\n\x1a\n");
+    world.write("c.txt", "text");
+    world.write("d.sh", "#!/bin/sh\n");
+    fs::set_permissions(world.path("d.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let opens =
+        world.opens(&PERSON, &["a.png", "c.txt", "b.png", "d.sh", "gone.png", "film"], None);
+    let [start] = &opens.starts[..] else { panic!("{opens:?}") };
+    assert_eq!(start.with, With { app: "org.view".into(), launcher: Some("main".into()) });
+    assert_eq!(start.files, ["/documents/1/a.png", "/documents/2/b.png"]);
+    let left = |file: &str, why| NotOpened { file: file.into(), why };
+    let known = [
+        left("c.txt", NotOpenedWhy::NoApp("text/plain".into())),
+        left("d.sh", NotOpenedWhy::Acts("text/x-shellscript".into())),
+        left("gone.png", NotOpenedWhy::Failed(Why::Missing)),
+        left("film", NotOpenedWhy::NoApp("inode/directory".into())),
+    ];
+    assert_eq!(opens.left, known);
+    let used: Vec<Recent> = world.handing.common.recents.since(None, NOW);
+    assert!(used.iter().all(|recent| recent.app.as_deref() == Some("org.view")));
+
+    // With an app of the person's choice: what it does not name as well.
+    let opens = world.opens(&PERSON, &["c.txt", "d.sh"], Some("nano"));
+    assert_eq!(opens.starts[0].files, [world.path("c.txt"), world.path("d.sh")]);
+    assert!(opens.starts[0].terminal && opens.left.is_empty());
+    let opens = world.opens(&PERSON, &["c.txt", "film"], Some("org.view"));
+    assert_eq!(opens.starts[0].files, ["/documents/3/c.txt", "/documents/4/film"]);
+    let task = Task::Open {
+        files: vec![Named { named: "c".into(), file: world.file("c.txt") }],
+        with: Some(With { app: "org.none".into(), launcher: None }),
+        read_only: false,
+        desktop: false,
+    };
+    assert_eq!(world.does(&PERSON, task, Vec::new()).1, [Answer::Refused(Refused::NoApp)]);
+}
+
+#[test]
+fn an_app_may_change_a_file_it_opens_if_it_edits_it_and_the_person_lets_it() {
+    let world = World::new("rights");
+    world.write("a.png", b"\x89PNG\r\n\x1a\n");
+    world.write("film/a.mp4", "film");
+    let changes = |read_only: bool, change: bool, name: &str| {
+        let file = tickets::File { change, ..world.file(name) };
+        let files = vec![Named { named: "x".into(), file }];
+        let task = Task::Open { files, with: None, read_only, desktop: false };
+        let (_, answers, _) = world.does(&PERSON, task, Vec::new());
+        let [Answer::Opens(opens)] = &answers[..] else { panic!("{answers:?}") };
+        let path = &opens.starts[0].files[0];
+        let held = world.handing.common.hands.held(|_| true);
+        held.iter().find(|held| held.path == *path).unwrap().change
+    };
+    assert!(changes(false, true, "a.png"));
+    assert!(!changes(true, true, "a.png"), "to be read only");
+    assert!(!changes(false, false, "a.png"), "the app that asks may not");
+    assert!(!changes(false, true, "film/a.mp4"), "a player");
+}
+
+#[test]
+fn a_film_brings_its_subtitles_and_a_project_its_folder() {
+    let world = World::new("along");
+    for name in ["film/a.mp4", "film/a.srt", "film/b.vtt", "downloads/a.mp4", "a.mp4"] {
+        world.write(name, "x");
+    }
+    fs::create_dir(world.path("film/a.vtt")).unwrap();
+    let opens = world.opens(&PERSON, &["film/a.mp4"], Some("org.play"));
+    assert_eq!(opens.starts[0].files, ["/documents/1/a.mp4"]);
+    let play = AppKey { id: "org.play".into(), key: "0a".into() };
+    let entry = world.handing.common.hands.entry(&play, 1).unwrap();
+    assert_eq!((entry.along, entry.folder), (vec!["a.srt".to_owned()], false));
+
+    let opens = world.opens(&PERSON, &["film/a.mp4"], Some("org.cut"));
+    assert_eq!(opens.starts[0].files, ["/documents/1/film/a.mp4"]);
+    // In a folder of everything the project comes alone.
+    for name in ["downloads/a.mp4", "a.mp4"] {
+        let opens = world.opens(&PERSON, &[name], Some("org.cut"));
+        assert_eq!(opens.starts[0].files[0].matches('/').count(), 3, "{name}");
+    }
+    // The chooser says so before, and the choice does so.
+    let along = |id: &str| {
+        let key = AppKey { id: id.into(), key: "0a".into() };
+        let task = Task::Along(key, vec![world.path("film/a.mp4")]);
+        world.does(&PERSON, task, Vec::new()).1
+    };
+    let one = |name: &str, folder| [Answer::Along(vec![Along { path: world.path(name), folder }])];
+    assert_eq!(along("org.play"), one("film/a.srt", false));
+    assert_eq!(along("org.cut"), one("film", true));
+    assert_eq!(along("org.view"), [Answer::Along(Vec::new())]);
+    let task = Task::Chosen { how: How::One, files: vec![world.path("film/a.mp4")] };
+    let (rows, texts) = world.rows(&app("org.cut"), task);
+    assert_eq!((rows[0].path.as_str(), rows[0].folder), ("/documents/1/film/a.mp4", false));
+    assert_eq!(
+        (rows[0].place.as_ref(), &texts[..]),
+        (Some(&world.path("film/a.mp4")), &["x".to_owned()][..])
+    );
+}
+
+#[test]
+fn a_link_in_a_folder_of_an_app_leads_no_app_out_of_it() {
+    let world = World::new("links");
+    symlink(world.write("secret.png", b"\x89PNG\r\n\x1a\n"), world.path("film/a.png")).unwrap();
+    let opens = world.opens(&app("org.draw"), &["film/a.png"], None);
+    assert!(opens.starts.is_empty());
+    assert_eq!(opens.left[0].why, NotOpenedWhy::Failed(Why::Missing));
+    // The person's own link opens what it leads to.
+    let opens = world.opens(&PERSON, &["film/a.png"], None);
+    assert_eq!(opens.starts[0].files, ["/documents/1/secret.png"]);
+}
+
+#[test]
+fn a_program_is_told_what_opens_a_file() {
+    let world = World::new("openers");
+    let ask = |name: &str| {
+        let (_, answers, _) = world.does(&PERSON, Task::Openers(world.path(name)), Vec::new());
+        match answers.into_iter().next() {
+            Some(Answer::Openers(openers)) => openers,
+            other => panic!("{other:?}"),
+        }
+    };
+    world.write("a.mp4", "x");
+    let film = ask("a.mp4");
+    assert_eq!((film.kind.as_str(), film.words.as_str()), ("video/mp4", "a video/mp4"));
+    let apps: Vec<_> =
+        film.apps.iter().map(|app| (&*app.with.app, app.first, app.confined)).collect();
+    assert_eq!(apps, [("org.play", true, true), ("org.cut", false, true)]);
+    // A script is called what it is, though an editor of text opens it, and
+    // nothing does by itself.
+    world.write("a.sh", "#!/bin/sh\n");
+    fs::set_permissions(world.path("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let script = ask("a.sh");
+    assert_eq!(script.kind, "text/x-shellscript");
+    assert!(!script.words.is_empty() && !script.words.starts_with("a text"));
+    assert_eq!((&*script.apps[0].with.app, script.apps[0].first), ("nano", false));
+}

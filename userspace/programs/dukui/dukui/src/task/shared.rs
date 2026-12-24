@@ -36,6 +36,7 @@ use crate::context::Running;
 use crate::ids::Address;
 use crate::inspector::network::Sends;
 use crate::pool::{self, Job, Role};
+use crate::runtime::Chosen;
 use crate::stored::store::FileId;
 
 /// A task's number in its runtime.
@@ -79,6 +80,8 @@ pub(crate) enum Event {
         identifier: &'static str,
         answer: oneshot::Sender<Option<Refusal>>,
     },
+    /// The person is done with the desktop's chooser over a window.
+    Chosen(Chosen),
     /// The write of one of the app's stored files ended.
     Stored { file: FileId, written: Result<(), FileError> },
 }

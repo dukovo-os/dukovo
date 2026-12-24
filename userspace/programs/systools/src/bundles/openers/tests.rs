@@ -1,0 +1,445 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::sync::Arc;
+
+use super::*;
+use crate::bundles::minisign::SecretKey;
+
+fn key(n: u8) -> PublicKey {
+    SecretKey::generate(&[n; 40]).unwrap().public()
+}
+
+/// The manifest of the bundle `id` with these `entries`.
+fn manifest(id: &str, entries: &str) -> Manifest {
+    let text = format!(
+        r#"{{"manifest_version": 2, "id": "{id}", "name": "{id}", "summary": "Does things",
+            "version": "1.0", "publisher": {{"name": "Example"}}, "license": "MIT",
+            "requires_os": "1.0", "architectures": ["x86_64"],
+            "programs": {{"app": {{"path": {{"x86_64": "bin/app"}}}}}},
+            "entries": {entries}}}"#
+    );
+    manifest::bundle::from_json(&text).unwrap()
+}
+
+/// What the bundle `id`, signed by `key`, declares with these `entries`.
+fn bundle_of(id: &str, key: PublicKey, entries: &str) -> Arc<Declared> {
+    Arc::new(Declared::of(id, key, &manifest(id, entries), file_types::system()))
+}
+
+/// A bundle with one launcher that opens `types`.
+fn bundle(id: &str, types: &str) -> Arc<Declared> {
+    bundle_of(
+        id,
+        key(1),
+        &format!(
+            r#"{{"launchers": [{{"id": "main", "program": "app"}}],
+                "opens": [{{"types": [{types}], "role": "view"}}]}}"#
+        ),
+    )
+}
+
+/// nano, as the system has it.
+fn system() -> Vec<App> {
+    let opens = Opens {
+        types: vec![manifest::bundle::opens::Opened("text/plain".into())],
+        role: Some(Role::Edit),
+        related: Vec::new(),
+        schemes: Vec::new(),
+        launcher: None,
+    };
+    vec![App::new(("nano".into(), "nano".into(), true), None, [&opens], file_types::system())]
+}
+
+/// The launchers that open `kind` for a file called `name`, the one that
+/// opens it by itself with why.
+fn opened(
+    bundles: &[Arc<Declared>],
+    (kind, name): (&str, &str),
+    at: At,
+    mine: &Choices,
+    everyones: &Choices,
+) -> Vec<String> {
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, bundles);
+    let openers = apps.openers((kind, Some(name)), at, mine, everyones).unwrap();
+    let said = |app: Opener| match app.step {
+        Some(step) => format!("{} {step:?}", app.launcher),
+        None => app.launcher,
+    };
+    openers.apps.into_iter().map(said).collect()
+}
+
+fn on_desktop(bundles: &[Arc<Declared>], kind: &str) -> Vec<String> {
+    opened(bundles, (kind, "file"), At::Desktop, &Choices::default(), &Choices::default())
+}
+
+/// The choices after `launcher` was chosen for each of `kinds`.
+fn chosen(bundles: &[Arc<Declared>], launcher: &str, kinds: &[&str]) -> Choices {
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, bundles);
+    let mut choices = Choices::default();
+    for kind in kinds {
+        let (kind, _, app) = apps.choice(kind, launcher).unwrap();
+        choices.choose(&kind, app, 5).unwrap();
+    }
+    choices
+}
+
+#[test]
+fn the_first_installed_opens_a_kind_and_no_later_one_takes_it_over() {
+    let a = bundle("org.example.a", r#""image/png""#);
+    let b = bundle("org.example.b", r#""image/png", "image/jpeg""#);
+    let bundles = [a, b];
+    assert_eq!(
+        on_desktop(&bundles, "image/png"),
+        ["org.example.a/main First", "org.example.b/main"]
+    );
+    assert_eq!(on_desktop(&bundles, "image/jpeg"), ["org.example.b/main First"]);
+    assert_eq!(on_desktop(&bundles, "image/gif"), [""; 0]);
+}
+
+#[test]
+fn an_app_of_the_kind_itself_goes_before_one_of_what_it_is_a_kind_of() {
+    let bundles = [
+        bundle("org.example.any", r#""application/octet-stream""#),
+        bundle("org.example.pictures", r#""image/*""#),
+        bundle("org.example.png", r#""image/png""#),
+    ];
+    assert_eq!(
+        on_desktop(&bundles, "image/png"),
+        ["org.example.png/main First", "org.example.pictures/main", "org.example.any/main"]
+    );
+    assert_eq!(
+        on_desktop(&bundles, "image/gif"),
+        ["org.example.pictures/main First", "org.example.any/main"]
+    );
+    assert_eq!(on_desktop(&bundles, "application/zip"), ["org.example.any/main First"]);
+}
+
+#[test]
+fn the_persons_choice_goes_first_then_an_administrators() {
+    let bundles =
+        ["org.example.a", "org.example.b", "org.example.c"].map(|id| bundle(id, r#""image/png""#));
+    let b = chosen(&bundles, "org.example.b/main", &["image/png"]);
+    let c = chosen(&bundles, "org.example.c/main", &["image/png"]);
+    let none = Choices::default();
+    let first = |mine: &Choices, everyones: &Choices| {
+        opened(&bundles, ("image/png", "a.png"), At::Desktop, mine, everyones).swap_remove(0)
+    };
+    assert_eq!(first(&none, &none), "org.example.a/main First");
+    assert_eq!(first(&none, &c), "org.example.c/main Everyone");
+    assert_eq!(first(&b, &c), "org.example.b/main Person");
+}
+
+#[test]
+fn a_choice_counts_only_for_the_app_that_was_chosen() {
+    let png = r#""image/png""#;
+    let bundles = [bundle("org.example.a", png), bundle("org.example.b", png)];
+    let choices = chosen(&bundles, "org.example.b/main", &["image/png"]);
+    let first = |bundles: &[Arc<Declared>]| {
+        let none = Choices::default();
+        opened(bundles, ("image/png", "a.png"), At::Desktop, &choices, &none).swap_remove(0)
+    };
+    assert_eq!(first(&bundles), "org.example.b/main Person");
+    let a = || bundle("org.example.a", png);
+    assert_eq!(first(&[a()]), "org.example.a/main First", "it was removed");
+    let other = bundle("org.example.b", r#""image/gif""#);
+    assert_eq!(first(&[a(), other]), "org.example.a/main First", "it no longer opens it");
+    let entries = r#"{"launchers": [{"id": "main", "program": "app"}],
+        "opens": [{"types": ["image/png"], "role": "view"}]}"#;
+    let stranger = bundle_of("org.example.b", key(2), entries);
+    assert_eq!(first(&[a(), stranger]), "org.example.a/main First", "another publisher's");
+}
+
+#[test]
+fn a_terminals_program_opens_a_file_on_the_desktop_only_when_chosen() {
+    let none = Choices::default();
+    let open = |bundles: &[Arc<Declared>], at: At, mine: &Choices| {
+        opened(bundles, ("text/x-python", "a.py"), at, mine, &none)
+    };
+    assert_eq!(open(&[], At::Desktop, &none), ["nano"]);
+    let choices = chosen(&[], "nano", &["text/x-python"]);
+    assert_eq!(open(&[], At::Desktop, &choices), ["nano Person"]);
+    let editor = [bundle("org.example.editor", r#""text/plain""#)];
+    assert_eq!(open(&editor, At::Desktop, &none), ["org.example.editor/main First", "nano"]);
+    // There, no app that shows a window can.
+    assert_eq!(open(&editor, At::Console, &none), ["nano System"]);
+    let choices = chosen(&editor, "org.example.editor/main", &["text/x-python"]);
+    assert_eq!(open(&editor, At::Console, &choices), ["nano System"]);
+}
+
+#[test]
+fn links_go_by_their_scheme() {
+    let entries = r#"{"launchers": [{"id": "main", "program": "app"}],
+        "opens": [{"schemes": ["http", "https"]}, {"schemes": ["mailto"]}]}"#;
+    let bundles = [bundle_of("org.example.web", key(1), entries)];
+    for scheme in ["http", "https", "mailto"] {
+        assert_eq!(on_desktop(&bundles, scheme), ["org.example.web/main First"], "{scheme}");
+    }
+    assert_eq!(on_desktop(&bundles, "gopher"), [""; 0]);
+    let choices = chosen(&bundles, "org.example.web/main", &["http"]);
+    assert_eq!(choices.text().split('\t').next(), Some("https"));
+}
+
+#[test]
+fn nothing_opens_what_acts_though_an_app_declares_it() {
+    let bundles = [bundle(
+        "org.example.a",
+        r#""application/x-executable", "application/octet-stream", "text/x-shellscript""#,
+    )];
+    let program = file_types::system().by_head(b"\x7fELF").map_or("", Kind::name);
+    let acts: Vec<&Kind> = file_types::system().iter().filter(|kind| !kind.has_apps()).collect();
+    assert!(acts.iter().any(|kind| kind.name() == program), "{program}");
+    for kind in acts {
+        assert_eq!(on_desktop(&bundles, kind.name()), [""; 0], "{}", kind.name());
+    }
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    assert!(apps.choice(program, "org.example.a/main").is_err());
+}
+
+/// A bundle that brings a type called `name` with the endings `endings`,
+/// and opens it.
+fn brings(id: &str, name: &str, endings: &str, more: &str) -> Arc<Declared> {
+    let entries = format!(
+        r#"{{"launchers": [{{"id": "main", "program": "app"}}],
+            "types": [{{"type": "{name}", "words": "Sketch of {id}", "endings": [{endings}]{more}}}],
+            "opens": [{{"types": ["{name}"], "role": "edit", "related": ["NAME.srt"]}}]}}"#
+    );
+    bundle_of(id, key(1), &entries)
+}
+
+#[test]
+fn an_app_brings_a_kind_that_the_list_has_not() {
+    let parent = r#", "parent": "application/zip""#;
+    let sketch = brings("org.example.sketch", "application/x-sketch", r#""skt.x", "skt""#, parent);
+    let bundles = [sketch, bundle("org.example.zip", r#""application/zip""#)];
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let none = Choices::default();
+    let of = |kind: &str, name: &str| {
+        apps.openers((kind, Some(name)), At::Desktop, &none, &none).unwrap()
+    };
+    // Its bytes say a zip, and its name what it is.
+    for name in ["Tree.skt", "tree.v2.SKT", "tree.skt.x"] {
+        let openers = of("application/zip", name);
+        assert_eq!(openers.kind, "application/x-sketch", "{name}");
+        assert_eq!(openers.words, "Sketch of org.example.sketch");
+        let first = openers.first().unwrap();
+        assert!(first.change && first.launcher == "org.example.sketch/main");
+        assert_eq!(first.related, ["NAME.srt"]);
+        assert_eq!(openers.apps[1].launcher, "org.example.zip/main");
+    }
+    for name in [".skt", "skt", "tree.zip", "tree.skt.zip"] {
+        assert_eq!(of("application/zip", name).kind, "application/zip", "{name}");
+    }
+    assert_eq!(of("application/x-sketch", "tree").kind, "application/x-sketch");
+    let program = file_types::system().by_head(b"\x7fELF").map_or("", Kind::name);
+    assert_eq!(of(program, "tree.skt").kind, program, "a program is one under any name");
+    assert!(apps.openers(("application/x-none", None), At::Desktop, &none, &none).is_err());
+}
+
+#[test]
+fn a_kind_without_a_parent_is_one_of_what_its_bytes_told() {
+    let sketch = brings("org.example.sketch", "application/x-sketch", r#""skt""#, "");
+    let system = system();
+    let bundles = [sketch];
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let none = Choices::default();
+    let of = |kind: &str| {
+        let of = apps.openers((kind, Some("a.skt")), At::Desktop, &none, &none).unwrap();
+        of.apps.into_iter().map(|app| app.launcher).collect::<Vec<_>>()
+    };
+    assert_eq!(of("text/plain"), ["org.example.sketch/main", "nano"]);
+    assert_eq!(of(ANYTHING), ["org.example.sketch/main"]);
+}
+
+#[test]
+fn no_app_takes_a_kind_or_an_ending_from_the_list_or_an_earlier_app() {
+    let bundles = [
+        brings("org.example.a", "application/x-sketch", r#""png", "skt""#, ""),
+        brings("org.example.b", "image/png", r#""mine""#, ""),
+        brings("org.example.c", "application/x-other", r#""skt", "sktb""#, ""),
+        brings("org.example.d", "application/x-sketch", r#""own""#, ""),
+    ];
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let none = Choices::default();
+    let of =
+        |name: &str| apps.openers((ANYTHING, Some(name)), At::Desktop, &none, &none).unwrap().kind;
+    assert_eq!(of("a.png"), ANYTHING, "who asks looks the name up in the list first");
+    assert_eq!(of("a.skt"), "application/x-sketch");
+    assert_eq!(of("a.sktb"), "application/x-other");
+    assert_eq!((of("a.mine"), of("a.own")), (ANYTHING.into(), ANYTHING.into()));
+    // Whoever says so opens it all the same.
+    assert_eq!(
+        on_desktop(&bundles, "application/x-sketch"),
+        ["org.example.a/main First", "org.example.d/main"]
+    );
+}
+
+#[test]
+fn all_kinds_are_those_that_some_app_names() {
+    let web =
+        r#"{"launchers": [{"id": "main", "program": "app"}], "opens": [{"schemes": ["https"]}]}"#;
+    let bundles = [
+        bundle("org.example.any", r#""application/octet-stream""#),
+        bundle("org.example.pictures", r#""image/*""#),
+        brings("org.example.sketch", "application/x-sketch", r#""skt""#, ""),
+        bundle_of("org.example.web", key(1), web),
+    ];
+    let none = Choices::default();
+    let apps = Apps::new(file_types::system(), &[], &bundles);
+    let all = apps.all(At::Desktop, &none, &none);
+    let has = |kind: &str| all.iter().any(|of| of.kind == kind);
+    for kind in ["image/png", "image/gif", ANYTHING, "application/x-sketch", "https"] {
+        assert!(has(kind), "{kind}");
+    }
+    for kind in ["application/zip", "text/plain", "mailto"] {
+        assert!(!has(kind), "{kind}");
+    }
+    assert!(all.iter().all(|of| of.first().is_some()));
+    // The lines read back, whatever the list's words are.
+    let lines = launchers::openers::write(&all);
+    assert_eq!(launchers::openers::read(&mut lines.as_slice()).unwrap(), all);
+}
+
+#[test]
+fn an_app_is_chosen_for_what_it_opens_alone() {
+    let bundles = [bundle("org.example.a", r#""text/plain""#)];
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let (kind, words, app) = apps.choice("text/x-python", "org.example.a/main").unwrap();
+    assert_eq!((kind.as_str(), app.name.as_str()), ("text/x-python", "org.example.a"));
+    assert_eq!(words, file_types::system().by_type("text/x-python").unwrap().words());
+    assert_eq!(
+        apps.choice("image/png", "org.example.a/main").unwrap_err(),
+        "org.example.a does not say that it opens PNG picture"
+    );
+    assert!(apps.choice("text/plain", "org.example.b/main").is_err());
+    assert!(apps.choice("text/none", "org.example.a/main").is_err());
+}
+
+#[test]
+fn a_wish_is_for_what_the_app_does_not_open_yet() {
+    let bundles = [
+        bundle("org.example.a", r#""image/png""#),
+        bundle("org.example.b", r#""image/png", "image/gif", "text/plain""#),
+        bundle("org.example.c", r#""image/*""#),
+    ];
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let none = Choices::default();
+    let wishes = |id: &str, mine: &Choices| -> Vec<String> {
+        let wishes = apps.wishes((id, &key(1)), mine, &none);
+        wishes.into_iter().map(|(kind, ..)| kind).collect()
+    };
+    assert_eq!(wishes("org.example.a", &none), [""; 0]);
+    assert_eq!(wishes("org.example.b", &none), ["image/png"]);
+    let c = wishes("org.example.c", &none);
+    assert!(c.contains(&"image/png".into()) && c.contains(&"image/gif".into()));
+    assert!(!c.contains(&"image/jpeg".into()), "it opens those already");
+    let b = chosen(&bundles, "org.example.b/main", &["image/png"]);
+    assert_eq!(wishes("org.example.b", &b), [""; 0]);
+    assert_eq!(wishes("org.example.a", &b), ["image/png"]);
+    assert!(apps.wishes(("org.example.b", &key(2)), &none, &none).is_empty());
+}
+
+#[test]
+fn choices_read_back_and_wrong_lines_are_refused() {
+    let bundles = [bundle("org.example.a", r#""image/png""#)];
+    let mut choices = chosen(&bundles, "org.example.a/main", &["image/png"]);
+    choices.choose("text/plain", &system()[0], 7).unwrap();
+    choices.note_asked("org.example.b@2", key(2), 9).unwrap();
+    let text = choices.text();
+    let of = |n| key(n).encoded();
+    assert_eq!(
+        text,
+        format!(
+            "image/png\torg.example.a/main\t{}\t5\ntext/plain\tnano\t-\t7\n-\torg.example.b@2\t{}\t9\n",
+            of(1),
+            of(2)
+        )
+    );
+    assert_eq!(Choices::read(&text).unwrap(), choices);
+    assert!(Choices::read("").unwrap().is_empty());
+    let line = text.lines().next().unwrap();
+    for wrong in [
+        "image/png".to_string(),
+        format!("{line}\textra"),
+        format!("{line}\n{line}"),
+        line.replace("image/png", "file"),
+        line.replace("image/png", "image/*"),
+        line.replace("org.example.a/main", "nano"),
+        line.replace("org.example.a/main", "../a"),
+        line.replace(&of(1), "-"),
+        line.replace(&of(1), "RWnope"),
+        line.replace("\t5", "\tnow"),
+        "-\torg.example.a\t-\t5".to_owned(),
+    ] {
+        assert!(Choices::read(&wrong).is_err(), "{wrong:?}");
+    }
+    assert_eq!(choices.take_back("text/plain").as_deref(), Some("nano"));
+    assert_eq!(choices.take_back("text/plain"), None);
+}
+
+#[test]
+fn choices_go_with_their_app() {
+    let bundles = [bundle("org.example.a", r#""image/png""#)];
+    let mut choices = chosen(&bundles, "org.example.a/main", &["image/png"]);
+    choices.choose("text/plain", &system()[0], 7).unwrap();
+    choices.note_asked("org.example.a", key(1), 9).unwrap();
+    let before = choices.clone();
+
+    assert!(!choices.move_key("org.example.a", &key(2), &key(3)));
+    assert!(!choices.forget_key("org.example.a", &key(2)));
+    assert!(
+        !choices.forget("org.example.b") && !choices.move_app("org.example.b", "org.example.c")
+    );
+    assert_eq!(choices, before);
+
+    assert!(choices.move_key("org.example.a@2", &key(1), &key(2)));
+    assert!(choices.has_asked("org.example.a", &key(2)));
+    assert!(!choices.has_asked("org.example.a", &key(1)));
+    assert!(choices.move_app("org.example.a", "org.example.a@2"));
+    assert!(choices.has_asked("org.example.a@2", &key(2)));
+    assert!(choices.text().contains("image/png\torg.example.a@2/main\t"));
+
+    let mut purged = choices.clone();
+    assert!(purged.forget("org.example.a@2"));
+    assert!(choices.forget_key("org.example.a", &key(2)));
+    // What is the system's own stays.
+    assert_eq!(choices.text(), "text/plain\tnano\t-\t7\n");
+    assert_eq!(purged, choices);
+}
+
+#[test]
+fn a_bundle_is_told_what_the_list_has_against_it() {
+    let flaws = |opens: &str, types: &str| {
+        let entries = format!(
+            r#"{{"launchers": [{{"id": "main", "program": "app"}}],
+                "opens": [{{"types": [{opens}], "role": "view"}}], "types": [{types}]}}"#
+        );
+        flaws(&manifest("org.example.a", &entries), file_types::system())
+    };
+    let own = |name: &str, ending: &str| {
+        format!(r#"{{"type": "{name}", "words": "Saved game", "endings": ["{ending}"]}}"#)
+    };
+    let fine = flaws(
+        r#""image/*", "text/x-shellscript", "application/x-example", "application/octet-stream""#,
+        &own("application/x-example", "examplesave"),
+    );
+    assert_eq!(fine, (vec![], vec![]));
+
+    let (wrong, odd) = flaws(
+        r#""application/vnd.dukovo.bundle", "image/pgn""#,
+        &[own("image/png", "examplesave"), own("application/x-example", "pdf")].join(", "),
+    );
+    let has = |of: &[String], words: &str| of.iter().any(|flaw| flaw.contains(words));
+    assert_eq!((wrong.len(), odd.len()), (3, 1), "{wrong:?} {odd:?}");
+    assert!(has(&wrong, "the system has image/png ("), "{wrong:?}");
+    assert!(has(&wrong, "cannot have the ending .pdf, which the system has"), "{wrong:?}");
+    assert!(has(&wrong, "no app opens application/vnd.dukovo.bundle ("), "{wrong:?}");
+    assert!(has(&odd, "image/pgn is no type the system knows"), "{odd:?}");
+}

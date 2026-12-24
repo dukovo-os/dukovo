@@ -176,6 +176,8 @@ pub struct TestApp {
     pub(super) stand: Stand,
     /// The screens the desktop's app starts with.
     pub(super) screens: Vec<Screen>,
+    /// Whether a button of the pointer is down.
+    pub(super) button_down: bool,
 }
 
 impl Engine {
@@ -229,6 +231,7 @@ impl TestApp {
             seed: SEED,
             stand: Stand::default(),
             screens: vec![super::shell::screen(1)],
+            button_down: false,
         }
     }
 

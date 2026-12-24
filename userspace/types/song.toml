@@ -1,0 +1,487 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Songs and sounds (types(5)).
+
+icon = "audio-x-generic"
+
+# ---- Songs ----
+
+[[kind]]
+type = "audio/mpeg"
+words = "MP3 song"
+also = ["audio/mp3", "audio/x-mpeg"]
+endings = ["mp3"]
+bytes = ["'ID3'", "ff fb", "ff f3", "ff f2"]
+
+[[kind]]
+type = "audio/flac"
+words = "FLAC song"
+also = ["audio/x-flac"]
+endings = ["flac"]
+bytes = ["'fLaC'"]
+
+[[kind]]
+type = "audio/ogg"
+words = "Ogg song"
+also = ["application/ogg", "audio/x-vorbis+ogg", "audio/vorbis"]
+endings = ["ogg", "oga"]
+bytes = ["'OggS'"]
+
+[[kind]]
+type = "audio/opus"
+words = "Opus song"
+also = ["audio/x-opus+ogg"]
+endings = ["opus"]
+bytes = ["'OggS' @28 'OpusHead'"]
+
+[[kind]]
+type = "audio/aac"
+words = "AAC song"
+also = ["audio/x-aac"]
+endings = ["aac", "adts"]
+bytes = ["ff f1", "ff f9"]
+
+[[kind]]
+type = "audio/mp4"
+words = "MPEG-4 song"
+also = ["audio/x-m4a", "audio/m4a"]
+endings = ["m4a"]
+bytes = ["@4 'ftypM4A '"]
+
+[[kind]]
+type = "audio/x-m4b"
+words = "Audiobook"
+endings = ["m4b"]
+bytes = ["@4 'ftypM4B '"]
+
+[[kind]]
+type = "audio/x-m4r"
+words = "Ringtone for iPhone"
+endings = ["m4r"]
+
+[[kind]]
+type = "audio/x-ms-wma"
+words = "Windows Media song"
+endings = ["wma"]
+
+[[kind]]
+type = "audio/x-ape"
+words = "Monkey's Audio song"
+endings = ["ape"]
+bytes = ["'MAC ' .. 0f"]
+
+[[kind]]
+type = "audio/x-wavpack"
+words = "WavPack song"
+also = ["audio/wavpack"]
+endings = ["wv"]
+bytes = ["'wvpk'"]
+
+[[kind]]
+type = "audio/x-tta"
+words = "True Audio song"
+endings = ["tta"]
+bytes = ["'TTA1'"]
+
+[[kind]]
+type = "audio/x-musepack"
+words = "Musepack song"
+endings = ["mpc"]
+bytes = ["'MPCK'", "'MP+'"]
+
+[[kind]]
+type = "audio/x-dsf"
+words = "DSD song (DSF)"
+also = ["audio/x-dsd"]
+endings = ["dsf"]
+bytes = ["'DSD ' 1c 00 00 00"]
+
+[[kind]]
+type = "audio/x-dff"
+words = "DSD song (DFF)"
+endings = ["dff"]
+bytes = ["'FRM8' @12 'DSD '"]
+
+[[kind]]
+type = "audio/x-pn-audibleaudio"
+words = "Audible audiobook"
+also = ["audio/audible", "audio/vnd.audible.aax"]
+endings = ["aa", "aax"]
+bytes = ["@4 'ftypaax '"]
+
+[[kind]]
+type = "audio/mp2"
+words = "MPEG layer 2 song"
+endings = ["mp2", "mpa"]
+
+# ---- Sounds ----
+
+[[kind]]
+type = "audio/wav"
+words = "WAV sound"
+also = ["audio/x-wav", "audio/vnd.wave", "audio/wave"]
+endings = ["wav", "bwf"]
+bytes = ["'RIFF' @8 'WAVE'", "'RF64' @8 'WAVE'", "'BW64' @8 'WAVE'"]
+
+[[kind]]
+type = "audio/x-w64"
+words = "Wave64 sound"
+endings = ["w64"]
+bytes = ["'riff' 2e 91 cf 11"]
+
+[[kind]]
+type = "audio/aiff"
+words = "AIFF sound"
+also = ["audio/x-aiff"]
+endings = ["aif", "aiff", "aifc"]
+bytes = ["'FORM' @8 'AIFF'", "'FORM' @8 'AIFC'"]
+
+[[kind]]
+type = "audio/basic"
+words = "AU sound"
+endings = ["au", "snd"]
+bytes = ["'.snd'"]
+
+[[kind]]
+type = "audio/x-caf"
+words = "Core Audio sound"
+endings = ["caf"]
+bytes = ["'caff' 00 01"]
+
+[[kind]]
+type = "audio/amr"
+words = "Voice recording (AMR)"
+endings = ["amr"]
+
+[[kind]]
+type = "audio/amr-wb"
+words = "Wideband voice recording (AMR)"
+endings = ["awb"]
+
+[[kind]]
+type = "audio/x-gsm"
+words = "GSM sound"
+endings = ["gsm"]
+
+[[kind]]
+type = "audio/ac3"
+words = "Dolby Digital sound"
+endings = ["ac3"]
+
+[[kind]]
+type = "audio/eac3"
+words = "Dolby Digital Plus sound"
+endings = ["eac3", "ec3"]
+
+[[kind]]
+type = "audio/x-truehd"
+words = "Dolby TrueHD sound"
+endings = ["thd", "mlp"]
+
+[[kind]]
+type = "audio/vnd.dts"
+words = "DTS sound"
+bytes = ["7f fe 80 01"]
+
+[[kind]]
+type = "audio/matroska"
+words = "Matroska sound"
+also = ["audio/x-matroska"]
+endings = ["mka"]
+
+[[kind]]
+type = "audio/webm"
+words = "WebM sound"
+endings = ["weba"]
+
+[[kind]]
+type = "audio/3gpp"
+words = "3GPP sound"
+endings = ["3ga"]
+
+[[kind]]
+type = "audio/x-speex+ogg"
+words = "Speex sound"
+also = ["audio/speex"]
+endings = ["spx"]
+bytes = ["'OggS' @28 'Speex   '"]
+
+[[kind]]
+type = "audio/x-voc"
+words = "Creative Voice sound"
+endings = ["voc"]
+bytes = ["'Creative Voice File' 1a"]
+
+[[kind]]
+type = "audio/x-8svx"
+words = "Amiga sound"
+endings = ["8svx"]
+bytes = ["'FORM' @8 '8SVX'", "'FORM' @8 '16SV'"]
+
+[[kind]]
+type = "audio/vnd.rn-realaudio"
+words = "RealAudio sound"
+endings = ["ra"]
+bytes = ["'.ra' fd"]
+
+# ---- MIDI and instruments ----
+
+[[kind]]
+type = "audio/midi"
+words = "MIDI song"
+also = ["audio/x-midi"]
+endings = ["mid", "midi"]
+bytes = ["'MThd'"]
+
+[[kind]]
+type = "audio/x-rmid"
+words = "RIFF MIDI song"
+endings = ["rmi"]
+bytes = ["'RIFF' @8 'RMID'"]
+
+[[kind]]
+type = "audio/x-karaoke"
+words = "MIDI karaoke song"
+endings = ["kar"]
+
+[[kind]]
+type = "audio/x-soundfont"
+words = "SoundFont instruments"
+also = ["audio/x-sf2"]
+endings = ["sf2", "sf3"]
+bytes = ["'RIFF' @8 'sfbk'"]
+
+[[kind]]
+type = "audio/x-dls"
+words = "Downloadable instruments (DLS)"
+endings = ["dls"]
+bytes = ["'RIFF' @8 'DLS '"]
+
+[[kind]]
+type = "audio/x-sfz"
+words = "SFZ instrument"
+parent = "text/plain"
+endings = ["sfz"]
+
+# ---- Trackers and game music ----
+
+[[kind]]
+type = "audio/x-mod"
+words = "Tracker module song"
+endings = ["mod"]
+
+[[kind]]
+type = "audio/x-xm"
+words = "FastTracker song"
+endings = ["xm"]
+bytes = ["'Extended Module: '"]
+
+[[kind]]
+type = "audio/x-s3m"
+words = "Scream Tracker song"
+endings = ["s3m"]
+bytes = ["@44 'SCRM'"]
+
+[[kind]]
+type = "audio/x-it"
+words = "Impulse Tracker song"
+endings = ["it"]
+bytes = ["'IMPM'"]
+
+[[kind]]
+type = "audio/x-mtm"
+words = "MultiTracker song"
+endings = ["mtm"]
+bytes = ["'MTM' 10"]
+
+[[kind]]
+type = "audio/x-stm"
+words = "Scream Tracker 2 song"
+endings = ["stm"]
+
+[[kind]]
+type = "audio/x-sid"
+words = "Commodore 64 tune"
+also = ["audio/prs.sid"]
+endings = ["sid", "psid"]
+bytes = ["'PSID' 00", "'RSID' 00"]
+
+[[kind]]
+type = "audio/x-nsf"
+words = "Nintendo game music (NSF)"
+endings = ["nsf"]
+bytes = ["'NESM' 1a"]
+
+[[kind]]
+type = "audio/x-spc"
+words = "Super Nintendo game music"
+endings = ["spc"]
+bytes = ["'SNES-SPC700 Sound File Data'"]
+
+[[kind]]
+type = "audio/x-gbs"
+words = "Game Boy game music"
+endings = ["gbs"]
+bytes = ["'GBS' 01"]
+
+[[kind]]
+type = "audio/x-vgm"
+words = "Video game music (VGM)"
+endings = ["vgm"]
+bytes = ["'Vgm '"]
+
+[[kind]]
+type = "audio/x-vgz"
+words = "Compressed video game music"
+endings = ["vgz"]
+
+[[kind]]
+type = "audio/x-ay"
+words = "ZX Spectrum game music"
+endings = ["ay"]
+bytes = ["'ZXAYEMUL'"]
+
+# ---- Music notation ----
+
+[[kind]]
+type = "application/vnd.recordare.musicxml+xml"
+words = "MusicXML score"
+parent = "text/xml"
+endings = ["musicxml"]
+text = ["<score-partwise", "<!doctype score-partwise", "<score-timewise"]
+
+[[kind]]
+type = "application/vnd.recordare.musicxml"
+words = "Compressed MusicXML score"
+endings = ["mxl"]
+
+[[kind]]
+type = "application/x-musescore"
+words = "MuseScore score"
+endings = ["mscz"]
+
+[[kind]]
+type = "application/x-musescore+xml"
+words = "Uncompressed MuseScore score"
+parent = "text/xml"
+endings = ["mscx"]
+text = ["<museScore"]
+
+[[kind]]
+type = "text/vnd.abc"
+words = "ABC music notation"
+parent = "text/plain"
+endings = ["abc"]
+
+[[kind]]
+type = "text/x-lilypond"
+words = "LilyPond score"
+parent = "text/plain"
+endings = ["ly", "ily"]
+
+[[kind]]
+type = "application/mei+xml"
+words = "MEI score"
+parent = "text/xml"
+endings = ["mei"]
+text = ["<mei "]
+
+[[kind]]
+type = "audio/x-guitarpro"
+words = "Guitar Pro tab"
+endings = ["gp3", "gp4", "gp5"]
+bytes = ["18 'FICHIER GUITAR PRO'"]
+
+[[kind]]
+type = "application/x-tuxguitar"
+words = "TuxGuitar tab"
+endings = ["tg"]
+
+[[kind]]
+type = "application/x-sibelius"
+words = "Sibelius score"
+endings = ["sib"]
+bytes = ["0f 'SIBELIUS'"]
+
+# ---- Playlists, cue sheets and lyrics ----
+
+[[kind]]
+type = "audio/x-mpegurl"
+words = "Playlist"
+also = ["audio/mpegurl"]
+icon = "audio-playlist"
+parent = "text/plain"
+endings = ["m3u"]
+text = ["#EXTM3U"]
+
+[[kind]]
+type = "application/vnd.apple.mpegurl"
+words = "Streaming playlist"
+also = ["application/x-mpegurl"]
+icon = "audio-playlist"
+parent = "text/plain"
+endings = ["m3u8"]
+
+[[kind]]
+type = "audio/x-scpls"
+words = "PLS playlist"
+icon = "audio-playlist"
+parent = "text/plain"
+endings = ["pls"]
+text = ["[playlist]"]
+
+[[kind]]
+type = "application/xspf+xml"
+words = "XSPF playlist"
+icon = "audio-playlist"
+parent = "text/xml"
+endings = ["xspf"]
+text = ["<playlist version="]
+
+[[kind]]
+type = "application/vnd.ms-wpl"
+words = "Windows Media playlist"
+icon = "audio-playlist"
+parent = "text/xml"
+endings = ["wpl"]
+text = ["<?wpl"]
+
+[[kind]]
+type = "application/x-cue"
+words = "Cue sheet"
+icon = "audio-playlist"
+parent = "text/plain"
+endings = ["cue"]
+
+[[kind]]
+type = "text/x-lrc"
+words = "Song lyrics"
+parent = "text/plain"
+endings = ["lrc"]
+
+# ---- Projects of music programs ----
+
+[[kind]]
+type = "application/x-audacity-project"
+words = "Audacity project"
+endings = ["aup3"]
+bytes = ["'SQLite format 3' 00 @68 'AUDY'"]
+
+[[kind]]
+type = "application/x-fruityloops"
+words = "FL Studio project"
+endings = ["flp"]
+bytes = ["'FLhd'"]
+
+[[kind]]
+type = "application/x-ableton-live-set"
+words = "Ableton Live set"
+endings = ["als"]
+
+[[kind]]
+type = "application/x-reaper-project"
+words = "REAPER project"
+parent = "text/plain"
+endings = ["rpp"]
+text = ["<REAPER_PROJECT"]

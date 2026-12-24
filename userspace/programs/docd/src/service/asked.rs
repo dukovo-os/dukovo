@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 
 use file_work::allow::Refused;
+use file_work::apps;
 use file_work::ask::{
     Answer, Ask, Asked, End, Hello, ITEMS_MAX, Items, Refusal, Row, Say, Saying, VERSION, Work,
 };
@@ -15,7 +16,7 @@ use file_work::plan::{Act, Item, Word};
 use file_work::said::{Checked, Clash, Ended, Group, How, Left};
 
 use super::{Does, JOBS_MAX, Service};
-use crate::desk::{Conn, Open, check};
+use crate::desk::{Conn, Desk, Open, check};
 use crate::jobs::{For, Halted, Job, Order, Stage};
 
 impl Service {
@@ -32,7 +33,16 @@ impl Service {
     pub(super) fn refuse(&mut self, conn: Conn, id: u32, why: Refusal) {
         let sense = why != Refusal::Words;
         self.answer(conn, id, Answer::Refused(why));
-        if self.desks.get_mut(&conn).is_some_and(|desk| !desk.made_sense(sense)) {
+        if sense {
+            self.desks.get_mut(&conn).map(|desk| desk.made_sense(true));
+        } else {
+            self.made_no_sense(conn);
+        }
+    }
+
+    /// Takes that a line made no sense: a few in a row end the connection.
+    fn made_no_sense(&mut self, conn: Conn) {
+        if self.desks.get_mut(&conn).is_some_and(|desk| !desk.made_sense(false)) {
             self.let_go(conn);
         }
     }
@@ -51,6 +61,12 @@ impl Service {
         if desk.greeted && goes_on && !is_open {
             // It was said before they heard that the request is over.
             return;
+        }
+        let may = desk.who.may(&ask);
+        if let (true, Err(why)) = (desk.greeted, may) {
+            // It learns nothing by asking on, and is let go.
+            self.answer(conn, id, Answer::App(apps::Answer::Refused(why)));
+            return self.made_no_sense(conn);
         }
         let asked = if desk.greeted && goes_on == is_open {
             self.ask(conn, id, ask)
@@ -139,21 +155,23 @@ impl Service {
                 self.answer(conn, id, Answer::Ok);
             }
             Ask::Close => self.closed(conn, id),
+            Ask::App(ask) => self.ask_app(conn, id, ask)?,
+            Ask::Manage(ask) => self.manage(conn, id, ask)?,
         }
         Ok(())
     }
 
-    fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
+    pub(super) fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
         self.desks.get_mut(&conn).map_or(Ok(()), |desk| desk.open(id, open))
     }
 
-    fn has_room(&self) -> Result<(), Refusal> {
+    pub(super) fn has_room(&self) -> Result<(), Refusal> {
         if self.jobs.iter().count() < JOBS_MAX { Ok(()) } else { Err(Refusal::TooMany) }
     }
 
     /// Answers with `rows` in groups: one of them, though it is empty, when
     /// there is none.
-    fn answer_rows<T>(
+    pub(super) fn answer_rows<T>(
         &mut self,
         conn: Conn,
         id: u32,
@@ -202,7 +220,12 @@ impl Service {
 
     /// Has a job do `order`, which answers `asker` when it ends, and gives
     /// its number.
-    fn work(&mut self, asker: (Conn, u32), order: Order, is_for: For) -> Result<u64, Refusal> {
+    pub(super) fn work(
+        &mut self,
+        asker: (Conn, u32),
+        order: Order,
+        is_for: For,
+    ) -> Result<u64, Refusal> {
         let number = self.add(order, is_for, Some(asker));
         if let Err(why) = self.open(asker.0, asker.1, Open::Job(number)) {
             self.drop_job(number);
@@ -215,6 +238,7 @@ impl Service {
     /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
         self.close(conn, id);
+        self.apps_closed(|asker| asker == (conn, id));
         let mut in_vain = None;
         for job in self.jobs.iter_mut() {
             job.asker = job.asker.filter(|asker| *asker != (conn, id));
@@ -250,6 +274,7 @@ impl Service {
     /// gone would puzzle whoever sees it.
     pub(super) fn left(&mut self, conn: Conn) {
         self.desks.remove(&conn);
+        self.apps_closed(|asker| asker.0 == conn);
         let (mut given_up, mut looks) = (Vec::new(), Vec::new());
         for job in self.jobs.iter_mut() {
             if matches!(&job.is_for, For::Look { conn: whose, .. } if *whose == conn) {
@@ -321,7 +346,7 @@ impl Service {
             (Saying::First, Stage::New | Stage::Alive) => self.jobs.go_first(number, now),
             (Saying::Go, Stage::CutOff) => {
                 // Its prompt, if it has one, opens where they said so.
-                job.program = self.desks.get(&conn).map_or(0, |desk| desk.program);
+                job.program = self.desks.get(&conn).map_or(0, Desk::program);
                 self.does.push(Does::Load { job: number });
             }
             (Saying::Seen, Stage::CutOff) => {
@@ -398,7 +423,7 @@ impl Service {
         let waits = VecDeque::from([(Some(id), folder.clone())]);
         let number = self.add(order, For::Look { conn, top: folder, waits }, None);
         if let Some(job) = self.jobs.get_mut(number) {
-            job.program = self.desks.get(&conn).map_or(0, |desk| desk.program);
+            job.program = self.desks.get(&conn).map_or(0, Desk::program);
         }
     }
 

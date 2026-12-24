@@ -57,10 +57,9 @@ them is refused.
 nothing else.
 
 The names of what later versions bring are reserved, and a manifest
-that uses one is refused: *entries.opens* and *entries.types*, which
-files and links an app opens (ADR 0760), *display*, what its windows ask of the desktop (with a later release; to
-show windows at all is the permission *display*, below), and *plugins*
-(1.10).
+that uses one is refused: *display*, what its windows ask of the desktop
+(with a later release; to show windows at all is the permission *display*,
+below), and *plugins* (1.10).
 
 # FIELDS
 
@@ -447,17 +446,92 @@ show windows at all is the permission *display*, below), and *plugins*
 	*bundle feed* makes and signs one (*bundle*(1), OWN FEEDS). It lists
 	each bundle as a catalog does.
 
-*entries* = { *launchers* = [...] }
+*entries* = { *launchers* = [...], *opens* = [...], *types* = [...] }
 	How its apps show on the desktop, from manifest version 2, a preview
 	until Dukovo 1.0.0 (ADR 1203). Each of at most 16 *launchers* has an
 	*id*, unique in the bundle, a *program* of *programs*, and if wanted
 	a *name*, *summary*, *arguments*, *icon*, *keywords*, *terminal* and
 	at most 8 *tasks*; *launchers*(5) says each. A bundle that asks for
 	*display* and names none has one made from its first program.
+	*opens* and *types* say what they open (OPENING FILES AND LINKS).
 
 *translations* = { _"language"_: { *name*, *summary*, *description*, *why* } }
 	Its texts in other languages, by BCP 47 tag such as *"de"* or
 	*"pt-BR"*; *why* gives the reason for each permission it asks for.
+
+# OPENING FILES AND LINKS
+
+*entries.opens* says which files and links an app opens, so that the person
+finds it under *Open with* and can have it open them always (ADR 0760).
+An app is not chosen by saying so: the person chooses (*open*(1)). It needs
+no permission to be handed a file, and gets that file alone (*docd*(8)).
+Each of at most 32 items has either *types*, with a *role*, or *schemes*:
+
+*types* = [_"type"_, ...]
+	The kinds of files, as media types in lowercase (*types*(5)), at most
+	128, or a group of them such as _image/\*_. The groups are _audio_,
+	_font_, _image_, _message_, _model_, _text_ and _video_. An app that
+	opens _text/plain_ opens every kind of text, after those that open it
+	itself, and one that opens _application/octet-stream_ any file. No app
+	opens what runs, installs or starts something; a script is text.
+
+*role* = _"edit"_ | _"view"_
+	Whether it changes such files or only shows them. A file goes to a
+	viewer to be read alone. Required with *types*.
+
+*related* = [_"NAME.ending"_ | _"."_, ...]
+	What goes along with the file, at most 8: _NAME.srt_ is the file
+	beside it with the same name and that ending, as the subtitles of a
+	film are, and _._ the folder that it is in, which an app needs that
+	opens a whole project by one file. The person sees that it does.
+
+*schemes* = [_"scheme"_, ...]
+	The schemes of links, such as _mailto_, at most 16. _http_ and _https_
+	are one. The schemes that name files or hold what a page runs, and
+	the system's own, are nobody's.
+
+*launcher* = _"id"_
+	The launcher that opens them, if there are several.
+
+*entries.types* brings kinds of files that the system has not, at most 64,
+as a game does for what it saves. They are there as long as the bundle:
+
+*type* = _"type"_
+	Its name. Required.
+
+*words* = _"what it is"_
+	What people call such a file, at most 40 characters. Required.
+
+*endings* = [_"ending"_, ...]
+	The endings of its files' names in lowercase, without the first dot,
+	at most 16. Required.
+
+*also* = [_"type"_, ...]
+	Other names it goes by, at most 16.
+
+*parent* = _"type"_
+	The type it is a kind of.
+
+*icon* = _"path"_
+	Its icon, an SVG file; the bundle's when left out.
+
+A type or an ending that the system has, or that an app brought which was
+installed earlier, stays what it is. *bundle check* says so, and what
+breaks these rules is passed over where the bundle is installed.
+
+```
+"entries": {
+  "launchers": [{ "id": "main", "program": "chess" }],
+  "opens": [
+    { "types": ["application/vnd.example.chess-game"], "role": "edit" },
+    { "types": ["application/vnd.chess-pgn"], "role": "view" }
+  ],
+  "types": [
+    { "type": "application/vnd.example.chess-game",
+      "words": "Chess game", "endings": ["chessgame"] }
+  ]
+}
+```
 
 # PERMISSIONS
 

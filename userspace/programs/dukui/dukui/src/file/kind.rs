@@ -5,7 +5,7 @@
 
 use std::ffi::OsStr;
 
-use dukui_platform::files::{content_type, names_content_type};
+use dukui_platform::files::{content_type, extensions_of, names_content_type};
 
 /// What a file holds, by its content type. The shared kinds are
 /// constants, so every app means the same by them.
@@ -79,6 +79,12 @@ impl FileKind {
         families.contains(&self)
             || [FileKind::Folder, FileKind::Other].contains(&self)
             || names_content_type(self.0)
+    }
+
+    /// The extensions of the files of this kind, without their dots: none
+    /// for a kind that no name tells, as an app's own.
+    pub(crate) fn extensions(self) -> Vec<&'static str> {
+        extensions_of(|content| FileKind(content).is(self))
     }
 
     /// The kind of a file named `name`.

@@ -29,6 +29,7 @@ use crate::about::{About, Facts};
 use crate::component::Component;
 use crate::context;
 use crate::error::{Error, Result};
+use crate::file::service::Service;
 use crate::host::{AppHost, MakePanel, Opens, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
@@ -554,7 +555,8 @@ impl App {
         let image_cache = self.image_cache;
         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let folders = Folders::of(&id, &home, bundle.is_some());
-        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        let mut runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        runtime.hand_over_by(Service::of_the_person());
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
             app_id: id.clone(),

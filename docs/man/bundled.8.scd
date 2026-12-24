@@ -31,7 +31,8 @@ It answers on _/system/live/bundled/socket_, which anyone may connect to,
 one request per connection, and knows who asks by the user the kernel
 gives for the connection, never by what the request says. Each request
 is a line of tab-separated words; *bundle*(1) speaks it, and for the
-requests under LAUNCHERS, the desktop's programs.
+requests under LAUNCHERS and WHAT OPENS FILES AND LINKS, the desktop's
+programs.
 
 # PLACES
 
@@ -343,6 +344,50 @@ read-only descriptor to _FILE_ in the sealed bundle of the asker's or
 everyone's launcher _ID_, which only recvmsg(2) receives. _FILE_ is the
 icon the list gives that launcher, and no other file, and it is reached
 without following a link.
+
+# WHAT OPENS FILES AND LINKS
+
+*openers* _AT_ _KIND_ _NAME_ answers with the asker's apps that open _KIND_, a
+media type or the scheme of a link (ADR 0760): the programs of the system's
+that say so (*launchers*(5)), and the bundles the asker can run
+(*manifest.json*(5), OPENING FILES AND LINKS). _AT_ is *desktop*, or *console*
+for the programs of a terminal alone. By _NAME_, the file's name, a kind
+that an app brings is found by its ending; it may be empty.
+*openers* _AT_ answers with each kind that some app opens:
+
+```
+kind\tKIND\tWORDS
+opener\tLAUNCHER\tKEY|-\tedit|view\tterminal|window\tSTEP|-\tNAME[\tRELATED...]
+end
+```
+
+The first *opener* of a kind opens it by itself if it has a _STEP_, the one
+that chose it:
+
+- *person*, the person's choice, which *everyone* and the rest come after;
+- *everyone*, an administrator's choice for everyone;
+- *system*, a program of the system's that opens it;
+- *first*, of the apps that open it, the one installed first. No app that is
+  installed later takes a kind over.
+
+An app that opens the kind itself comes before one that opens what it is a
+kind of, in each step. On the desktop, a program that runs in a terminal
+opens a file by itself only if it was chosen. A choice counts while the app
+is there, signed by the same key, and still says that it opens the kind.
+
+*choose* *me*|*everyone* _KIND_ _LAUNCHER_ keeps a choice, and *unchoose*
+*me*|*everyone* _KIND_ takes it back. An administrator chooses for everyone.
+No program chooses for a person: bundled takes the word of *atlas*(1) and of
+Settings, where the person chose, if *authd*(8) started them, by the program
+that the kernel says is at the other end. For anyone else, *open*(1) among
+them, it asks the person on the console's bottom line or the secure screen,
+as it asks about a permission. Each choice is a security event of the audit
+log.
+
+*wish* _PROCESS_, on a connection that *authd*(8) opened for an account, says
+that the app with that first process would open its kinds by itself. It is
+answered at once. The person is asked once for each app, and never again
+after a no.
 
 # GRANTS
 
@@ -766,6 +811,10 @@ _/system/state/bundled/bound_
 	Each ID's key, for everyone and for each person, since its first
 	install there.
 
+_/system/state/bundled/first_
+	Since when each bundle is there, in its first version: what opens a
+	kind that nobody chose an app for goes by it.
+
 _/system/state/bundled/names_
 	Each ID's folder name: a line of ID, name and since when, separated by
 	tabs. It is kept after a purge, as _bound_ is.
@@ -837,6 +886,16 @@ _/system/state/grants/UID_
 	cannot read is set aside as _UID.bad_, and its person is asked
 	again.
 
+_/system/state/defaults/UID_
+	What each person chose to open files and links with, by their user
+	number, mode 0600: a line for each kind with the launcher, the key
+	of its bundle or *-*, and since when, and one for each app that
+	asked, with *-* for the kind. One bundled cannot read is set aside as
+	_UID.bad_.
+
+_/system/settings/defaults_
+	What an administrator chose for everyone, in the same form.
+
 _/system/state/bundled/services/NAME_
 	Each service file bundled wrote: the bundle's ID and the account.
 
@@ -887,4 +946,4 @@ _/system/resources/bundled/app-data_, _/system/resources/bundled/folder-names_
 
 # SEE ALSO
 
-*bundle*(1), *launchers*(5), *manifest.json*(5), *authd*(8), *consoled*(8), *service*(8), *elevate*(8), *log*(1)
+*bundle*(1), *open*(1), *launchers*(5), *manifest.json*(5), *types*(5), *authd*(8), *consoled*(8), *docd*(8), *service*(8), *elevate*(8), *log*(1)

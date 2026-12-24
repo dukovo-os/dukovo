@@ -461,27 +461,33 @@ fn a_drag_takes_the_row_that_was_pressed_wherever_it_is_when_it_starts() {
 
 #[test]
 fn a_modal_dialog_that_opens_ends_the_drag_behind_it() {
-    fn carry(_: &Window) -> DragData {
-        DragData::text("a card").on_done(Desk::Dragged)
-    }
     let mut app = showing(|window| {
-        let card = text(Text::verbatim("Card")).drag(carry);
-        let desk = text(Text::verbatim("Desk")).drop(&[DataKind::Text], Desk::Dropped);
-        col![card, desk].spacing(60.0).into_element().dialog(sure(window))
+        let card = text(Text::verbatim("Card"))
+            .drag(|_: &Window| DragData::own(7_u32).on_done(Desk::Dragged));
+        let note = text(Text::verbatim("Note"))
+            .drag(|_: &Window| DragData::text("a note").on_done(Desk::Dragged));
+        let kinds = [DataKind::Text, DataKind::own::<u32>()];
+        let desk = text(Text::verbatim("Desk")).drop(&kinds, Desk::Dropped);
+        col![card, note, desk].spacing(60.0).into_element().dialog(sure(window))
     });
-    let (from, to) = (app.middle_of(Role::Label, "Card"), app.middle_of(Role::Label, "Desk"));
-    app.pointer(PointerKind::Move, from, Modifiers::NONE);
-    app.pointer(primary(true), from, Modifiers::NONE);
-    app.pointer(PointerKind::Move, (from.0, from.1 + 12.0), Modifiers::NONE);
-    app.pointer(PointerKind::Move, to, Modifiers::NONE);
-    app.run(Desk::Ask);
-    app.settle();
-    assert_eq!(ran(), [Desk::Ask, Desk::Dragged(None)]);
-    app.pointer(primary(false), to, Modifiers::NONE);
-    app.settle();
-    assert_eq!(ran(), []);
+    let to = app.middle_of(Role::Label, "Desk");
+    let mut asked_during = |name: &str| {
+        app.start_drag((Role::Label, name), to, Modifiers::NONE);
+        app.pointer(PointerKind::Move, to, Modifiers::NONE);
+        app.run(Desk::Ask);
+        app.settle();
+        let asked = ran();
+        app.pointer(primary(false), to, Modifiers::NONE);
+        app.settle();
+        let let_go = ran();
+        app.press("Escape");
+        ran();
+        (asked, let_go)
+    };
+    assert_eq!(asked_during("Card"), (vec![Desk::Ask, Desk::Dragged(None)], vec![]));
+    // What another program takes goes on over its windows.
+    assert_eq!(asked_during("Note"), (vec![Desk::Ask], vec![Desk::Dragged(None)]));
     // The next drag, once the dialog is answered, is as any other.
-    app.press("Escape");
     app.drag((Role::Label, "Card"), (Role::Label, "Desk"));
     let dropped = ran().into_iter().filter(|command| matches!(command, Desk::Dropped(_)));
     assert_eq!(dropped.count(), 1);

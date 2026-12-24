@@ -1,0 +1,347 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Videos and subtitles (types(5)).
+
+icon = "video-x-generic"
+
+# ---- Videos ----
+
+[[kind]]
+type = "video/mp4"
+words = "MP4 video"
+also = ["video/x-m4v"]
+endings = ["mp4", "m4v"]
+bytes = [
+    "@4 'ftypisom'",
+    "@4 'ftypiso2'",
+    "@4 'ftypiso4'",
+    "@4 'ftypiso5'",
+    "@4 'ftypiso6'",
+    "@4 'ftypmp41'",
+    "@4 'ftypmp42'",
+    "@4 'ftypavc1'",
+    "@4 'ftypdash'",
+    "@4 'ftypM4V '",
+    "@4 'ftypMSNV'",
+]
+
+[[kind]]
+type = "video/matroska"
+words = "Matroska video"
+also = ["video/x-matroska"]
+endings = ["mkv"]
+bytes = ["1a 45 df a3"]
+
+[[kind]]
+type = "video/webm"
+words = "WebM video"
+endings = ["webm"]
+bytes = ["1a 45 df a3 @21 42 82 84 'webm'", "1a 45 df a3 @28 42 82 84 'webm'"]
+
+[[kind]]
+type = "video/quicktime"
+words = "QuickTime video"
+endings = ["mov", "qt"]
+bytes = ["@4 'ftypqt  '"]
+
+[[kind]]
+type = "video/x-msvideo"
+words = "AVI video"
+also = ["video/avi", "video/vnd.avi", "video/msvideo"]
+endings = ["avi"]
+bytes = ["'RIFF' @8 'AVI '"]
+
+[[kind]]
+type = "video/mpeg"
+words = "MPEG video"
+endings = ["mpg", "mpeg", "mpe", "m1v", "m2v"]
+bytes = ["00 00 01 ba", "00 00 01 b3"]
+
+[[kind]]
+type = "video/mp2t"
+words = "MPEG transport stream video"
+endings = ["m2ts", "m2t"]
+bytes = ["47 @188 47 @376 47", "@4 47 @196 47 @388 47"]
+
+[[kind]]
+type = "video/x-ms-vob"
+words = "DVD video"
+endings = ["vob"]
+
+[[kind]]
+type = "video/x-ms-wmv"
+words = "Windows Media video"
+endings = ["wmv"]
+
+[[kind]]
+type = "application/vnd.ms-asf"
+words = "Windows Media file (ASF)"
+also = ["video/x-ms-asf"]
+endings = ["asf"]
+bytes = ["30 26 b2 75 8e 66 cf 11"]
+
+[[kind]]
+type = "video/ogg"
+words = "Ogg video"
+also = ["video/x-theora+ogg", "video/x-ogm+ogg"]
+endings = ["ogv", "ogm"]
+bytes = ["'OggS' @28 80 'theora'"]
+
+[[kind]]
+type = "video/x-flv"
+words = "Flash video"
+endings = ["flv"]
+bytes = ["'FLV' 01"]
+
+[[kind]]
+type = "video/x-f4v"
+words = "Flash MP4 video"
+endings = ["f4v"]
+bytes = ["@4 'ftypf4v '"]
+
+[[kind]]
+type = "video/3gpp"
+words = "3GPP phone video"
+endings = ["3gp", "3gpp"]
+bytes = ["@4 'ftyp3gp'", "@4 'ftyp3ge'"]
+
+[[kind]]
+type = "video/3gpp2"
+words = "3GPP2 phone video"
+endings = ["3g2", "3gp2"]
+bytes = ["@4 'ftyp3g2'"]
+
+[[kind]]
+type = "application/vnd.rn-realmedia"
+words = "RealMedia video"
+also = ["application/vnd.rn-realmedia-vbr"]
+endings = ["rm", "rmvb"]
+bytes = ["'.RMF'"]
+
+[[kind]]
+type = "application/mxf"
+words = "Broadcast video (MXF)"
+endings = ["mxf"]
+bytes = ["06 0e 2b 34 02 05 01 01"]
+
+[[kind]]
+type = "video/x-dv"
+words = "Camcorder video (DV)"
+also = ["video/dv"]
+endings = ["dv"]
+
+[[kind]]
+type = "video/x-ms-wtv"
+words = "Windows TV recording"
+endings = ["wtv"]
+bytes = ["b7 d8 00 20 37 49 da 11"]
+
+[[kind]]
+type = "video/x-ms-dvr"
+words = "Windows Media Center recording"
+endings = ["dvr-ms"]
+
+[[kind]]
+type = "video/x-nut"
+words = "NUT video"
+endings = ["nut"]
+bytes = ["'nut/multimedia container' 00"]
+
+[[kind]]
+type = "video/x-yuv4mpeg"
+words = "Uncompressed video (Y4M)"
+endings = ["y4m"]
+bytes = ["'YUV4MPEG2 '"]
+
+[[kind]]
+type = "video/x-ivf"
+words = "IVF video"
+endings = ["ivf"]
+bytes = ["'DKIF' 00 00"]
+
+[[kind]]
+type = "video/h264"
+words = "H.264 video stream"
+endings = ["h264", "264", "avc"]
+bytes = ["00 00 00 01 67"]
+
+[[kind]]
+type = "video/h265"
+words = "H.265 video stream"
+endings = ["h265", "265", "hevc"]
+bytes = ["00 00 00 01 40 01"]
+
+[[kind]]
+type = "video/av1"
+words = "AV1 video stream"
+endings = ["av1", "obu"]
+
+[[kind]]
+type = "video/x-motion-jpeg"
+words = "Motion JPEG video"
+endings = ["mjpg", "mjpeg"]
+
+[[kind]]
+type = "video/mj2"
+words = "Motion JPEG 2000 video"
+endings = ["mj2", "mjp2"]
+bytes = ["00 00 00 0c 'jP  ' 0d 0a 87 0a @20 'mjp2'"]
+
+[[kind]]
+type = "video/x-braw"
+words = "Blackmagic raw video"
+endings = ["braw"]
+
+[[kind]]
+type = "video/x-red-r3d"
+words = "RED camera video"
+endings = ["r3d"]
+bytes = ["@4 'RED2'"]
+
+[[kind]]
+type = "video/x-bink"
+words = "Bink game video"
+endings = ["bik", "bk2"]
+bytes = ["'BIKi'", "'KB2'"]
+
+[[kind]]
+type = "video/x-smacker"
+words = "Smacker game video"
+endings = ["smk"]
+bytes = ["'SMK2'", "'SMK4'"]
+
+[[kind]]
+type = "video/x-amv"
+words = "Portable player video (AMV)"
+endings = ["amv"]
+bytes = ["'RIFF' @8 'AMV '"]
+
+[[kind]]
+type = "video/x-flic"
+words = "FLIC animation"
+endings = ["fli", "flc"]
+
+# ---- Playlists and discs of videos ----
+
+[[kind]]
+type = "video/x-ms-asx"
+words = "Windows Media video playlist"
+icon = "audio-playlist"
+parent = "text/xml"
+endings = ["asx", "wvx", "wax"]
+text = ["<asx"]
+
+[[kind]]
+type = "application/dash+xml"
+words = "Streaming video manifest (DASH)"
+icon = "audio-playlist"
+parent = "text/xml"
+endings = ["mpd"]
+text = ["<mpd"]
+
+[[kind]]
+type = "application/smil+xml"
+words = "SMIL presentation"
+icon = "audio-playlist"
+parent = "text/xml"
+endings = ["smil"]
+text = ["<smil"]
+
+[[kind]]
+type = "audio/x-pn-realaudio"
+words = "RealMedia playlist"
+also = ["application/ram"]
+icon = "audio-playlist"
+parent = "text/plain"
+endings = ["ram"]
+
+[[kind]]
+type = "video/x-mpls"
+words = "Blu-ray playlist"
+icon = "audio-playlist"
+endings = ["mpls"]
+bytes = ["'MPLS0100'", "'MPLS0200'", "'MPLS0300'"]
+
+[[kind]]
+type = "video/x-ifo"
+words = "DVD information file"
+endings = ["ifo"]
+bytes = ["'DVDVIDEO-VMG'", "'DVDVIDEO-VTS'"]
+
+# ---- Subtitles ----
+
+[[kind]]
+type = "application/x-subrip"
+words = "SubRip subtitles"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["srt"]
+
+[[kind]]
+type = "text/vtt"
+words = "WebVTT subtitles"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["vtt"]
+text = ["WEBVTT"]
+
+[[kind]]
+type = "text/x-ssa"
+words = "SubStation Alpha subtitles"
+also = ["text/x-ass"]
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["ssa", "ass"]
+text = ["[Script Info]"]
+
+[[kind]]
+type = "text/x-microdvd"
+words = "MicroDVD subtitles"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["sub"]
+
+[[kind]]
+type = "text/x-vobsub"
+words = "VobSub subtitle index"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["idx"]
+text = ["# VobSub index file"]
+
+[[kind]]
+type = "text/x-subviewer"
+words = "SubViewer subtitles"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["sbv"]
+
+[[kind]]
+type = "application/x-sami"
+words = "SAMI subtitles"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["smi", "sami"]
+text = ["<sami"]
+
+[[kind]]
+type = "application/ttml+xml"
+words = "Timed Text subtitles"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["ttml", "dfxp"]
+text = ["<tt xmlns", "<tt xml:"]
+
+[[kind]]
+type = "text/x-scenarist-scc"
+words = "Closed captions (SCC)"
+icon = "text-x-generic"
+parent = "text/plain"
+endings = ["scc"]
+text = ["Scenarist_SCC"]
+
+[[kind]]
+type = "application/x-pgs"
+words = "Blu-ray subtitles"
+endings = ["sup"]

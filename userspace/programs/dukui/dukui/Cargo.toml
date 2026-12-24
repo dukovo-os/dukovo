@@ -37,12 +37,14 @@ testing = [
     "dukui-render/testing",
     "dukui-text/testing",
     "dep:screen-colors",
-    "dep:window-protocols",
 ]
 
 [dependencies]
 # What notifyd(8) takes of an app.
 notifications = { path = "../../notifications" }
+# What docd(8) is asked about files in the hands of apps (ADRs 1221 and
+# 1225 to 1227).
+file-work = { path = "../../file-work" }
 # Numbers, dates, lists, sorting and case folding in the person's language
 # (section 14.3 of the design), with ICU4X's data compiled in.
 fixed_decimal = { version = "0.7.3", default-features = false, features = ["ryu"] }
@@ -121,7 +123,8 @@ unic-langid = "0.9"
 # and holds to its rules and in which `TestApp` finds elements, and what
 # the reader asks of a node.
 reading = { path = "../../reading" }
-window-protocols = { path = "../../window-protocols", optional = true }
+# The kinds of data that go between programs by a drag or the clipboard.
+window-protocols = { path = "../../window-protocols" }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
 
@@ -129,9 +132,6 @@ screen-colors = { path = "../../screen-colors", optional = true }
 dukui-render = { path = "../dukui-render", features = ["testing"] }
 # The fonts every machine has the same, for the tests of text's runs.
 dukui-text = { path = "../dukui-text", features = ["testing"] }
-# What a reader asks, for the tests that a window's nodes reach it as
-# section 17.8 names them.
-window-protocols = { path = "../../window-protocols" }
 # The animations the tests of playing them write.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 

@@ -18,18 +18,22 @@ use std::time::{Duration, Instant};
 use accounts::request::{Answer as Said, Request};
 use file_job::system::System;
 use file_work::allow::{Asked as AskedOfAuthd, Refused, Told};
+use file_work::apps::{self, Manage, Offer, Offered};
 use file_work::ask::{
     Answer, Answered, Ask, Asked, End, Hello, Items, Refusal, Say, Saying, Trashed, VERSION, Work,
 };
 use file_work::plan::{Act, Item, Moment, Person, Plan};
 use file_work::said::{Group, How};
+use file_work::wire::{self, Reader};
 use file_work::{join, lines};
 use sysapi::net;
 
-use super::{CONNS_MAX, Given, Outside};
+use super::{Apps, CONNS_MAX, Given, Outside};
 use crate::authd::Authd;
+use crate::bundled::Bundled;
 use crate::process::Process;
 use crate::trash::Trash;
+use crate::who::{App, AppKey};
 
 /// What the played authd is told to do.
 enum Tell {
@@ -82,6 +86,9 @@ impl Computer {
             authd: Authd::at(&self.folder.join("authd")),
             start: Box::new(job_on_a_thread),
             peer: |stream| Ok((7, net::peer_user(stream)?)),
+            apps: Apps { keep: |_| Ok(()), name: Box::new(|_| Ok(Some(app()))) },
+            bundled: Arc::new(Bundled::by(|| Err(io::ErrorKind::NotFound.into()))),
+            desktop: (self.folder.join("none"), self.folder.join("none")),
         };
         self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
     }
@@ -99,9 +106,21 @@ impl Computer {
     }
 
     fn connect_only(&self) -> Program {
+        self.connect_to("files")
+    }
+
+    /// Connects as the app does.
+    fn connect_app(&self) -> Program {
+        let mut program = self.connect_to("apps");
+        program.write(&Hello { version: VERSION });
+        let _: Hello = lines::read(&mut program.from).unwrap().unwrap();
+        program
+    }
+
+    fn connect_to(&self, socket: &str) -> Program {
         let until = Instant::now() + Duration::from_secs(10);
         let to = loop {
-            match UnixStream::connect(self.folder.join("files")) {
+            match UnixStream::connect(self.folder.join(socket)) {
                 Ok(stream) => break stream,
                 Err(why) if Instant::now() > until => panic!("{why}"),
                 Err(_) => thread::sleep(Duration::from_millis(5)),
@@ -122,6 +141,11 @@ impl Drop for Computer {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.folder);
     }
+}
+
+/// The app that connects by the socket for apps.
+fn app() -> App {
+    App { key: AppKey { id: "org.one".into(), key: "0a".into() }, run: 71, network: false }
 }
 
 fn job_on_a_thread() -> io::Result<Process> {
@@ -167,12 +191,16 @@ fn play_authd(
         let Ok(Request::Files { ref asked, .. }) = Request::decode(&bytes[..len]) else { panic!() };
         match serde_json::from_str(asked).unwrap() {
             AskedOfAuthd::Serve => {
-                let _ = fs::remove_file(folder.join("files"));
-                let listener = UnixListener::bind(folder.join("files")).unwrap();
-                net::send_with_fds(&stream, b"ok\n", &[listener.as_fd()]).unwrap();
+                let listeners = ["files", "apps"].map(|name| {
+                    let _ = fs::remove_file(folder.join(name));
+                    UnixListener::bind(folder.join(name)).unwrap()
+                });
+                net::send_with_fds(&stream, b"ok\n", &listeners.each_ref().map(AsFd::as_fd))
+                    .unwrap();
                 serves = Some(stream);
             }
             AskedOfAuthd::Running(_) => stream.write_all(b"ok\n").unwrap(),
+            AskedOfAuthd::Bundled => panic!("no app is asked about here"),
             AskedOfAuthd::Allow { program } => {
                 assert_eq!(program, 7);
                 let [plan, reports, words]: [OwnedFd; 3] = given.try_into().unwrap();
@@ -436,5 +464,71 @@ fn whoever_asks_too_much_harms_nobody_else() {
     let mut rest = Vec::new();
     let _ = deaf.from.read_to_end(&mut rest);
     drop(half);
+    computer.ends();
+}
+
+impl Program {
+    /// Asks with a descriptor beside the line, and gives the answer, with
+    /// the descriptors beside it.
+    fn asks_with(&mut self, ask: Ask, beside: &[OwnedFd]) -> (Answer, Vec<OwnedFd>) {
+        self.id += 1;
+        let mut line = Vec::new();
+        lines::write(&mut line, &Asked { id: self.id, ask }).unwrap();
+        let beside: Vec<_> = beside.iter().map(AsFd::as_fd).collect();
+        wire::send(&self.to, &line, &beside).unwrap();
+        let mut reader = Reader::default();
+        loop {
+            if let Some(line) = reader.line().unwrap() {
+                let answered: Answered = serde_json::from_slice(line).unwrap();
+                assert_eq!(answered.id, self.id);
+                let count = match &answered.answer {
+                    Answer::App(answer) => answer.beside(),
+                    _ => 0,
+                };
+                return (answered.answer, reader.beside(count).unwrap());
+            }
+            assert!(reader.receive(&self.to).unwrap(), "docd let the program go");
+        }
+    }
+}
+
+#[test]
+fn a_file_goes_from_one_program_into_the_hands_of_another_and_is_theirs_the_next_time() {
+    let mut computer = Computer::new("hands");
+    fs::write(computer.home("a.txt"), "text").unwrap();
+    let (mut person, mut one) = (computer.connect(), computer.connect_app());
+    let offered =
+        |offered: Vec<Offered>| Ask::App(apps::Ask::Offer(Offer { files: offered, change: true }));
+    let made = File::open(computer.home("a.txt")).unwrap();
+    let files = vec![Offered::Made("copy.txt".into()), Offered::At(computer.home("a.txt"))];
+    let (answer, _) = person.asks_with(offered(files), &[made.into()]);
+    let Answer::App(apps::Answer::Ticket(ticket)) = answer else { panic!("{answer:?}") };
+    let take = Ask::App(apps::Ask::Take { ticket, change: true });
+    let (answer, beside) = one.asks_with(take.clone(), &[]);
+    let Answer::App(apps::Answer::Handed(group)) = answer else { panic!("{answer:?}") };
+    let paths: Vec<&str> = group.rows.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(paths, ["/documents/1/copy.txt", "/documents/2/a.txt"]);
+    for file in beside {
+        assert_eq!(io::read_to_string(File::from(file)).unwrap(), "text");
+    }
+    let none = Answer::App(apps::Answer::Refused(apps::Refused::NoTicket));
+    assert_eq!(one.asks_with(take, &[]).0, none);
+    // The app is not where jobs are asked for, however it asks.
+    let refused = Answer::App(apps::Answer::Refused(apps::Refused::NotAllowed));
+    let documents = Ask::Manage(Manage::Documents { process: 71, before: 0 });
+    let connection = File::open(computer.home("a.txt")).unwrap();
+    assert_eq!(one.asks_with(documents, &[connection.into()]).0, refused);
+    assert_eq!(one.asks_with(Ask::Jobs, &[]).0, refused);
+
+    computer.ends();
+    drop((person, one));
+    computer.start();
+    // What it was handed is still its own, and the copy went.
+    let held = Ask::Manage(Manage::Held { app: Some("org.one".into()) });
+    let (answer, _) = computer.connect().asks_with(held, &[]);
+    let Answer::App(apps::Answer::Held(group)) = answer else { panic!("{answer:?}") };
+    let paths: Vec<&str> = group.rows.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(paths, ["/documents/2/a.txt"]);
+    assert!(!computer.folder.join("state/copies").exists());
     computer.ends();
 }

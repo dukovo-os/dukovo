@@ -1257,22 +1257,133 @@ fn only_a_bundle_with_display_and_no_launcher_gets_one_made() {
 }
 
 #[test]
-fn entries_is_of_version_two_and_keeps_opens_and_types_reserved() {
+fn entries_is_of_version_two_and_has_these_keys() {
     assert_eq!(
         error(&with(",\n  \"entries\": {}")),
         "line 12: entries comes with manifest version 2: make manifest_version 2"
     );
-    for key in ["opens", "types"] {
-        assert_eq!(
-            error(&version_two(&format!(",\n  \"entries\": {{ \"{key}\": [] }}"))),
-            format!(
-                "line 12: {key} comes in a later manifest version: version 2 reserves its name"
-            )
-        );
-    }
+    let empty = r#", "entries": { "launchers": [], "opens": [], "types": [] }"#;
+    assert!(from_json(&version_two(empty)).is_ok());
     let unknown = error(&version_two(",\n  \"entries\": { \"menus\": [] }"));
     assert!(unknown.contains("`menus` is not a field here"), "{unknown}");
+    let twice = error(&version_two(",\n  \"entries\": { \"opens\": [], \"opens\": [] }"));
+    assert!(twice.contains("opens"), "{twice}");
     assert!(error(&with_launcher(&format!("{MAIN}, \"listed\": false"))).contains("listed"));
+}
+
+/// A version 2 manifest with the launcher `main` and with `more` in its
+/// entries.
+fn with_entries(more: &str) -> String {
+    version_two(&format!(",\n  \"entries\": {{ \"launchers\": [{{ {MAIN} }}], {more} }}"))
+}
+
+#[test]
+fn what_an_app_opens_reads_with_every_key() {
+    let manifest = from_json(&with_entries(
+        r#""opens": [
+             { "types": ["video/mp4", "audio/*"], "role": "view", "related": ["NAME.srt", "."] },
+             { "schemes": ["http", "web+notes"], "launcher": "main" }
+           ],
+           "types": [{
+             "type": "application/x-app-list", "words": "App list", "also": ["text/x-app-list"],
+             "endings": ["applist", "app.list"], "icon": "icons/list.svg", "parent": "text/plain"
+           }]"#,
+    ))
+    .unwrap();
+    let opens = manifest.opens();
+    let main = Some(launchers::LauncherId("main".into()));
+    assert!(opens.iter().all(|opens| opens.launcher == main), "the only one is filled in");
+    assert_eq!(opens[0].types[1].0, "audio/*");
+    assert_eq!((opens[0].role, opens[0].related.len()), (Some(opens::Role::View), 2));
+    assert_eq!(opens[1].schemes[1].0, "web+notes");
+    let own = &manifest.entries.unwrap().types[0];
+    assert_eq!((own.name.0.as_str(), own.words.0.as_str()), ("application/x-app-list", "App list"));
+    assert_eq!(own.endings[1].0, "app.list");
+}
+
+#[test]
+fn a_bundle_whose_launcher_is_made_opens_with_it() {
+    let text = version_two(
+        r#", "permissions": { "display": { "need": "required" } },
+        "entries": { "opens": [{ "types": ["image/png"], "role": "edit" }] }"#,
+    );
+    let opens = from_json(&text).unwrap().opens();
+    assert_eq!(opens[0].launcher.as_ref().unwrap().0, launchers::MADE_ID);
+}
+
+#[test]
+fn every_rule_of_what_an_app_opens_has_its_own_message() {
+    let own = |fields: &str| format!(r#""types": [{{ "type": "a/x", "words": "X", {fields} }}]"#);
+    let rules = [
+        (r#""opens": [{ "types": ["PNG"], "role": "edit" }]"#, "`PNG` is not a media type"),
+        (r#""opens": [{ "types": ["image/PNG"], "role": "edit" }]"#, "is not a media type"),
+        (r#""opens": [{ "types": ["image/*/*"], "role": "edit" }]"#, "is no group of types"),
+        (r#""opens": [{ "types": ["application/*"], "role": "edit" }]"#, "the groups are audio/*"),
+        (r#""opens": [{ "types": ["*/*"], "role": "edit" }]"#, "is no group of types"),
+        (r#""opens": [{ "types": ["image/png"] }]"#, "edit or view"),
+        (r#""opens": [{ "types": ["image/png"], "role": "own" }]"#, "own"),
+        (r#""opens": [{ "role": "edit" }]"#, "names types or schemes"),
+        (
+            r#""opens": [{ "types": ["image/png"], "role": "edit", "schemes": ["mailto"] }]"#,
+            "and not both",
+        ),
+        (r#""opens": [{ "schemes": ["mailto"], "role": "edit" }]"#, "are of files"),
+        (r#""opens": [{ "schemes": ["mailto:"] }]"#, "without the colon"),
+        (r#""opens": [{ "schemes": ["javascript"] }]"#, "no app opens javascript: links"),
+        (r#""opens": [{ "schemes": ["atlas"] }]"#, "no app opens atlas: links"),
+        (
+            r#""opens": [{ "types": ["image/png"], "role": "edit", "related": ["../a"] }]"#,
+            "is neither NAME.srt",
+        ),
+        (
+            r#""opens": [{ "types": ["image/png"], "role": "edit", "related": ["NAME./a"] }]"#,
+            "is not an ending",
+        ),
+        (r#""opens": [{ "schemes": ["mailto"], "launcher": "own" }]"#, "there is no launcher own"),
+        (r#""opens": [{ "schemes": ["mailto"] }, { "schemes": ["mailto"] }]"#, "mailto twice"),
+        (&own(r#""endings": []"#), "a/x has no endings"),
+        (&own(r#""endings": [".x"]"#), "without the first dot"),
+        (&own(r#""endings": ["x", "x"]"#), "the ending x is there twice"),
+        (&own(r#""endings": ["x"], "also": ["a/x"]"#), "two types are a/x"),
+        (&own(r#""endings": ["x"], "parent": "a/x""#), "a/x is not a kind of itself"),
+        (&own(r#""endings": ["x"], "icon": "x.png""#), "the icon of a/x is an SVG file"),
+        (r#""types": [{ "type": "a/*", "words": "X", "endings": ["x"] }]"#, "is not a media type"),
+    ];
+    for (entries, why) in rules {
+        let said = error(&with_entries(entries));
+        assert!(said.contains(why), "{entries}: {said}");
+    }
+    let none = version_two(r#", "entries": { "opens": [{ "schemes": ["mailto"] }] }"#);
+    assert!(error(&none).contains("give it a launcher"));
+    let two = version_two(&format!(
+        r#", "entries": {{ "launchers": [{{ {MAIN} }}, {{ "id": "b", "program": "app" }}],
+        "opens": [{{ "schemes": ["mailto"] }}] }}"#
+    ));
+    assert!(error(&two).contains("the bundle has 2 launchers: say which"));
+}
+
+#[test]
+fn what_an_app_opens_is_bounded() {
+    let many =
+        |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<Vec<_>>().join(", ");
+    let types = |n| {
+        let types = many(n, &|i| format!("\"image/x-{i}\""));
+        with_entries(&format!(r#""opens": [{{ "types": [{types}], "role": "view" }}]"#))
+    };
+    assert!(from_json(&types(opens::OPENED_MAX)).is_ok());
+    assert!(error(&types(opens::OPENED_MAX + 1)).contains("at most 128 types"));
+    let items = |n| {
+        let items = many(n, &|i| format!("{{ \"schemes\": [\"a{i}\"] }}"));
+        with_entries(&format!("\"opens\": [{items}]"))
+    };
+    assert!(from_json(&items(opens::OPENS_MAX)).is_ok());
+    assert!(error(&items(opens::OPENS_MAX + 1)).contains("at most 32 items"));
+    let own = |n| {
+        let own = |i| format!(r#"{{ "type": "a/{i}", "words": "X", "endings": ["e{i}"] }}"#);
+        with_entries(&format!("\"types\": [{}]", many(n, &own)))
+    };
+    assert!(from_json(&own(opens::TYPES_MAX)).is_ok());
+    assert!(error(&own(opens::TYPES_MAX + 1)).contains("at most 64 types"));
 }
 
 #[test]

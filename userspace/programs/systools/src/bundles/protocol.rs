@@ -20,6 +20,7 @@ use super::minisign::PublicKey;
 use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
 use dkv::flaws::Severity;
+use launchers::openers::{self, At};
 
 /// Where bundled answers.
 pub const SOCKET: &str = "/system/live/bundled/socket";
@@ -168,8 +169,8 @@ pub enum Request {
     Home { uid: u32 },
     /// Has the rest of this connection speak for the account `uid`: root's
     /// alone, which authd opens for the service that answers AI clients on
-    /// a person's desktop. Only `RunOf`, `Reach`, `Apps`, `Asked` and
-    /// `Allow` come after it.
+    /// a person's desktop. Only `RunOf`, `Reach`, `Apps`, `Openers`,
+    /// `Wish`, `Asked` and `Allow` come after it.
     Account { uid: u32 },
     /// Which app the process is, if it is one that bundled knows as an
     /// app's first, of a run of the account's.
@@ -180,6 +181,16 @@ pub enum Request {
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
+    /// Which apps open a kind of files or links, `of` being the kind and
+    /// the file's name if it is known, or with none each kind that some app
+    /// opens (ADR 0760): answered as the launchers crate writes it.
+    Openers { of: Option<(String, Option<String>)>, at: At },
+    /// Has the app `launcher` open `kind` by itself, or with none takes back
+    /// what was chosen for it, for the asker or everyone.
+    Choose { kind: String, launcher: Option<String>, everyone: bool },
+    /// The app whose first process this is would open its kinds by itself:
+    /// the person is asked once, after the answer that they will be.
+    Wish { process: u64 },
     /// The launchers of the account `uid`, its own bundles' and
     /// everyone's, as the launchers crate writes them (ADR 1203); with
     /// `follow`, again each time they change. An account's are its own
@@ -330,6 +341,10 @@ fn checked_id(id: &str) -> Result<String, String> {
 
 fn checked_uid(uid: &str) -> Result<u32, String> {
     uid.parse().map_err(|_| format!("{uid:?} is no account's number"))
+}
+
+fn checked_at(at: &str) -> Result<At, String> {
+    At::from_word(at).ok_or_else(|| format!("{at:?} is neither desktop nor console"))
 }
 
 /// Checks a word that names a bundle (ADR 0931): a full ID, an app's
@@ -537,6 +552,14 @@ impl Request {
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
             Request::Apps => "apps\n".into(),
+            Request::Openers { of: Some((kind, name)), at } => {
+                openers::request(kind, name.as_deref(), *at)
+            }
+            Request::Openers { of: None, at } => openers::all_request(*at),
+            Request::Choose { kind, launcher, everyone } => {
+                openers::choose_request(kind, launcher.as_deref(), *everyone)
+            }
+            Request::Wish { process } => format!("wish\t{process}\n"),
             Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
             Request::LauncherIcon { id, file } => launchers::icon_request(id, file),
         }
@@ -687,6 +710,27 @@ impl Request {
             ["run-of", process] => Ok(Request::RunOf { process: checked_number(process)? }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
+            ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
+            ["openers", at, kind, name] => {
+                openers::check_kind(kind)?;
+                let name = (!name.is_empty()).then(|| (*name).to_owned());
+                Ok(Request::Openers { of: Some(((*kind).into(), name)), at: checked_at(at)? })
+            }
+            ["choose", whose, kind, launcher] => {
+                openers::check_kind(kind)?;
+                launchers::check_id(launcher)?;
+                Ok(Request::Choose {
+                    kind: (*kind).into(),
+                    launcher: Some((*launcher).into()),
+                    everyone: everyone(whose)?,
+                })
+            }
+            ["unchoose", whose, kind] => {
+                openers::check_kind(kind)?;
+                let (kind, everyone) = ((*kind).into(), everyone(whose)?);
+                Ok(Request::Choose { kind, launcher: None, everyone })
+            }
+            ["wish", process] => Ok(Request::Wish { process: checked_number(process)? }),
             ["launchers", uid] => Ok(Request::Launchers { uid: checked_uid(uid)?, follow: false }),
             ["launchers", uid, "follow"] => {
                 Ok(Request::Launchers { uid: checked_uid(uid)?, follow: true })
@@ -819,6 +863,9 @@ pub struct RunOf {
     pub version: String,
     /// Its manifest asks to send urgent notifications (ADR 1205).
     pub critical: bool,
+    /// It may reach the network, so what it saves may have come from there
+    /// (ADR 1228).
+    pub network: bool,
 }
 
 /// An app the account can run, as `apps` says.
@@ -1089,12 +1136,13 @@ impl Answer {
             .into_bytes(),
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Run(run) => format!(
-                "run\t{}\t{}\t{}\t{}{}\n",
+                "run\t{}\t{}\t{}\t{}{}{}\n",
                 run.id,
                 run.key.encoded(),
                 run.how.word(),
                 one_line(&run.version),
-                if run.critical { "\tcritical" } else { "" }
+                if run.critical { "\tcritical" } else { "" },
+                if run.network { "\tnetwork" } else { "" }
             )
             .into_bytes(),
             Answer::Asks(number) => format!("asks\t{number}\n").into_bytes(),
@@ -1299,16 +1347,16 @@ impl Answer {
             return Ok(Some(Answer::Changed));
         }
         if let ["run", id, key, how, version, rest @ ..] = words.as_slice() {
+            if rest.iter().any(|word| !matches!(*word, "critical" | "network")) {
+                return Err(bad("words after a run's version"));
+            }
             return Ok(Some(Answer::Run(RunOf {
                 id: checked_id(id).map_err(|why| bad(&why))?,
                 key: PublicKey::decode(key).map_err(|why| bad(&why))?,
                 how: Started::from_word(how).map_err(|why| bad(&why))?,
                 version: one_line(version),
-                critical: match rest {
-                    [] => false,
-                    ["critical"] => true,
-                    _ => return Err(bad("words after a run's version")),
-                },
+                critical: rest.contains(&"critical"),
+                network: rest.contains(&"network"),
             })));
         }
         if let ["asks", number] = words.as_slice() {
@@ -1674,6 +1722,19 @@ mod tests {
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
             Request::Apps,
+            Request::Openers { of: None, at: At::Desktop },
+            Request::Openers {
+                of: Some(("text/plain".into(), Some("notes.odd".into()))),
+                at: At::Desktop,
+            },
+            Request::Openers { of: Some(("mailto".into(), None)), at: At::Console },
+            Request::Choose {
+                kind: "image/png".into(),
+                launcher: Some("org.example.a/main".into()),
+                everyone: false,
+            },
+            Request::Choose { kind: "https".into(), launcher: None, everyone: true },
+            Request::Wish { process: 71 },
             Request::Launchers { uid: 1000, follow: false },
             Request::Launchers { uid: 1000, follow: true },
             Request::LauncherIcon {
@@ -1752,6 +1813,17 @@ mod tests {
             "asked",
             "allow\t",
             "allow\t4\t5",
+            "openers",
+            "openers\tscreen",
+            "openers\tdesktop\ttext/plain",
+            "openers\tdesktop\tfile\t",
+            "openers\tdesktop\tno type\tnotes",
+            "choose\tme\ttext/plain",
+            "choose\tall\ttext/plain\tnano",
+            "choose\tme\ttext/plain\tno app",
+            "unchoose\tme\timage/*",
+            "wish",
+            "wish\tnobody",
         ] {
             assert!(Request::read(bad).is_err(), "{bad:?}");
         }
@@ -1944,6 +2016,7 @@ mod tests {
                 how: Started::Launched,
                 version: "1.2.0".into(),
                 critical: false,
+                network: true,
             }),
             Answer::Run(RunOf {
                 id: "org.example.b".into(),
@@ -1951,6 +2024,7 @@ mod tests {
                 how: Started::Asked,
                 version: "1.2.0".into(),
                 critical: true,
+                network: false,
             }),
             Answer::Asks(4),
             Answer::App(Offering {

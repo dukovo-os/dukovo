@@ -113,6 +113,16 @@ pub fn content_type(name: &OsStr) -> Option<&'static str> {
         .map(|(content, _)| *content)
 }
 
+/// The extensions of the content types that `asked` says it takes, by which
+/// a program that knows files by their names shows those kinds.
+pub fn extensions_of(asked: impl Fn(&'static str) -> bool) -> Vec<&'static str> {
+    TYPES
+        .iter()
+        .filter(|(content, _)| asked(content))
+        .flat_map(|(_, extensions)| extensions.iter().copied())
+        .collect()
+}
+
 /// The longest name a filesystem takes, in bytes (`NAME_MAX`).
 const NAME_MOST: usize = 255;
 

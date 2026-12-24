@@ -434,6 +434,11 @@ pub const TEMPLATES_DIR: &str = "system/resources/templates";
 pub const SETTINGS_SEARCH: &str = "userspace/programs/settings/search.json";
 pub const SETTINGS_SEARCH_PATH: &str = "system/resources/settings/search.json";
 
+/// The list of kinds of files (types(5), ADR 0760), and where in the boot
+/// archive it goes.
+pub const TYPES: &str = "userspace/types";
+pub const TYPES_DIR: &str = "system/resources/types";
+
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
 /// `/system/settings` (spark(8)).
@@ -794,6 +799,8 @@ pub const HOST_TESTED: &[&str] = &[
     "docd",
     "file-job",
     "file-kit",
+    "file-types",
+    "folder-server",
     "file-work",
     "font-index",
     "game-kit",
@@ -1039,6 +1046,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let search = ctx.out.join("sysroot").join(SETTINGS_SEARCH_PATH);
     process::copy(&ctx.root.join(SETTINGS_SEARCH), &search)?;
     files.push((SETTINGS_SEARCH_PATH.into(), search));
+    install_tree(ctx, TYPES, TYPES_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;

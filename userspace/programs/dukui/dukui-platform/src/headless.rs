@@ -54,15 +54,17 @@ use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
-    Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
-    Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
-    Size, Spots, TextInputEvent, TextInputState, Why, WindowAnswer, WindowId, WindowOptions,
-    WindowState,
+    Area, BarRoom, Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct,
+    FrameState, Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role,
+    Shortcut, Size, Spots, TextInputEvent, TextInputState, Why, WindowAnswer, WindowId,
+    WindowOptions, WindowState,
 };
 
 mod drag;
 mod panels;
 mod popups;
+
+pub use drag::Brought;
 
 /// A frame the platform was handed, as the screen would have it.
 #[derive(Clone, Debug, PartialEq)]
@@ -285,7 +287,7 @@ pub struct Headless {
     /// What the apps asked for the frames of their windows.
     frame_acts: Vec<(WindowId, FrameAct)>,
 
-    /// The app's drag, while one runs.
+    /// The drag that is under way, the app's or another program's.
     drag: Option<drag::Drag>,
     /// The window with the keyboard, which the app last brought forward or
     /// a popup grabbed.
@@ -1150,8 +1152,8 @@ impl Platform for Headless {
         Ok(Box::new(HeadlessPresenter { screen: Arc::clone(&self.screen), out: None }))
     }
 
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
-        self.start_dragging(window)
+    fn start_drag(&mut self, window: WindowId, out: DragOut) -> Result<(), PlatformError> {
+        self.start_dragging(window, out)
     }
 
     fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
@@ -1168,6 +1170,14 @@ impl Platform for Headless {
             self.push(Event::Focus { window: before, focused: false });
         }
         self.push(Event::Focus { window, focused: true });
+        Ok(())
+    }
+
+    fn export(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        if !matches!(self.window_mut(window)?.role, Role::Toplevel | Role::Dialog { .. }) {
+            return Err(PlatformError::Lacks("this of what is no window of its own"));
+        }
+        self.push(Event::Exported { window, handle: format!("{window:?}") });
         Ok(())
     }
 
@@ -1664,7 +1674,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let clipboard = platform.clipboard();
-        let content = Content { mime: "text/plain".into(), bytes: (*b"a").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"a".to_vec().into() };
         clipboard.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(platform.events(), [Event::Clipboard(vec!["text/plain".to_owned()])]);
         assert_eq!(platform.events(), []);
@@ -1768,7 +1778,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let primary = platform.primary_selection().expect("a window server that offers one");
-        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec().into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), ["text/plain"]);
         assert!(platform.memory_primary_selection().contents().is_some());
@@ -1783,7 +1793,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.set_middle_click_paste(false);
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec().into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), Vec::<String>::new());
         assert_eq!(platform.memory_primary_selection().contents(), None);
@@ -1796,7 +1806,7 @@ mod tests {
         use crate::{Content, Offer};
         let mut platform = Headless::default();
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec().into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         let asked = primary.receive("text/plain").unwrap();
         platform.events();
