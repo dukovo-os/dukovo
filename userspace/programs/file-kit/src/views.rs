@@ -247,6 +247,7 @@ fn name_of(at: &Where) -> &str {
     match at {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
+        Where::Photos(_) => "photos",
         Where::Trash => "trash",
     }
 }

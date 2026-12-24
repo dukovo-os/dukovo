@@ -196,8 +196,9 @@ pub struct Goal {
 /// The work that brings photos in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BringIn {
-    /// The folders in the goal, which are to be made before if they are not
-    /// there.
+    /// The folder that they go to.
+    pub folder: String,
+    /// The folders in it that are to be made before if they are not there.
     pub folders: BTreeSet<String>,
     /// What docd(8) is asked for.
     pub work: Work,
@@ -427,7 +428,7 @@ impl Photos {
             check: goal.check || goal.delete_after,
             ledger: Some(LEDGER.to_owned()),
         };
-        Some(BringIn { folders, work })
+        Some(BringIn { folder: goal.folder.clone(), folders, work })
     }
 }
 

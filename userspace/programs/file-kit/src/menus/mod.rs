@@ -34,6 +34,7 @@ pub use around::{Around, Goal};
 pub use templates::{Template, folder as templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
+use crate::phones::words::Action;
 
 /// Writes [`Does`] with the ID, the picture and the keys of what has no
 /// more to say than that.
@@ -297,6 +298,10 @@ does! {
     RenameDrive, "rename-drive", Some("edit-rename"), [];
     /// Opens the drive with its largest folders first.
     WhatUsesSpace, "what-uses-space", None, [];
+    /// Shows the photos of the phone by day, to bring some in.
+    BringIn, "bring-in", Some("camera-photo"), [];
+    /// Lets go of the phone, so that it can be unplugged.
+    Disconnect, "disconnect", Some("media-eject"), [];
 
     /// Shows what is known of it.
     Properties, "properties", Some("document-properties"), ["Alt+Enter"];
@@ -479,6 +484,8 @@ fn plain_words(does: &Does) -> Text {
         Does::Unlock => t!("file-kit-line-unlock"),
         Does::RenameDrive => t!("file-kit-line-rename-drive"),
         Does::WhatUsesSpace => t!("file-kit-line-what-uses-space"),
+        Does::BringIn => t!("file-kit-line-bring-in"),
+        Does::Disconnect => Action::Disconnect.words(),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),
         Does::EditMenu => t!("file-kit-line-edit-menu"),

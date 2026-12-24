@@ -175,6 +175,8 @@ file-kit-line-eject = Eject
 file-kit-line-unlock = Unlock…
 file-kit-line-rename-drive = Rename the drive…
 file-kit-line-what-uses-space = See what uses space
+file-kit-line-bring-in = Bring in photos…
+file-kit-line-delete = Delete…
 file-kit-line-properties = Properties
 file-kit-line-folder-properties = Properties of this folder
 file-kit-line-edit-menu = Edit this menu…
@@ -240,6 +242,7 @@ file-kit-cannot-paste = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
+file-kit-cannot-phone-works = Files are being copied from the phone or to it now
 
 ## What new files are called.
 file-kit-name-new-folder = New folder
@@ -286,9 +289,11 @@ file-kit-place-system = System
 file-kit-place-users = Users
 file-kit-place-snapshots = Snapshots
 file-kit-place-volumes = Drives
+file-kit-place-phones = Phones and cameras
 file-kit-place-processes = Processes
 file-kit-place-devices = Devices
 file-kit-place-computer = Computer
+file-kit-place-photos = Bring in photos
 file-kit-place-trash = Trash
 file-kit-place-applications-line = Apps for everyone
 file-kit-place-shared-line = Files that people and services share
@@ -296,6 +301,7 @@ file-kit-place-system-line = Dukovo itself
 file-kit-place-users-line = Each person's own files
 file-kit-place-snapshots-line = The disk as it was earlier
 file-kit-place-volumes-line = The drives that are plugged in
+file-kit-place-phones-line = The phones and cameras that are plugged in
 file-kit-place-processes-line = What is running, shown as files
 file-kit-place-devices-line = The parts of this computer, shown as files
 
@@ -683,6 +689,9 @@ file-kit-delete-question = { $count ->
 
 ## Phones and cameras
 
+file-kit-phone-kind = Phone
+file-kit-phone-kind-camera = Camera
+file-kit-phone-kind-player = Music player
 file-kit-phone-connected = { $name } is connected
 file-kit-phone-new = { $count ->
     [1] 1 new photo.

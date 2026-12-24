@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
+use file_work::phones::{self, Phone};
 use file_work::plan::Act;
 use settings_file::files::Look;
 
@@ -295,6 +296,39 @@ fn a_drives_lines_go_by_how_it_is() {
     };
     assert_eq!(in_bar(window.around()), [false; 2]);
     assert_eq!(in_bar(Around { drive: Some(&stick), ..window.around() }), [true; 2]);
+}
+
+#[test]
+fn a_phone_is_let_go_of_and_renames_once_nothing_is_copied() {
+    let phone = |kind| Phone {
+        path: "/phones/Pixel 9".into(),
+        name: "Pixel 9".into(),
+        kind,
+        known_by: "1".into(),
+        is_open: true,
+    };
+    let computer = Window::at(Where::Computer, []);
+    let pixel = phone(phones::Kind::Phone);
+    let menu = Around { phone: Some(&pixel), ..computer.around() }.menu();
+    assert!(has(&menu, &Does::Open) && has(&menu, &Does::BringIn));
+    assert_eq!(line(&menu, &Does::Disconnect).refusal, None);
+    let player = phone(phones::Kind::Player);
+    let menu = Around { phone: Some(&player), ..computer.around() }.menu();
+    assert!(!has(&menu, &Does::BringIn), "it plays music");
+
+    let window = Window::in_folder("/phones/Pixel 9/DCIM", [file("a.jpg")]);
+    let around = Around { phone: Some(&pixel), ..window.around() };
+    let refused = |works: bool| {
+        let around = Around { phone_works: works, ..around.clone() };
+        [Does::Rename, Does::Disconnect, Does::Copy].map(|does| around.refusal(&does).is_some())
+    };
+    assert_eq!(refused(false), [false; 3]);
+    assert_eq!(refused(true), [true, true, false]);
+    // It has no Trash.
+    assert_eq!(said(&around.line(Does::Trash).words), "Delete…");
+    assert_eq!(around.line(Does::Trash).icon, Does::DeleteForGood.icon());
+    let bar = Menu { name: "", row: Vec::new(), parts: Around { chosen: &[], ..around }.bar() };
+    assert!(has(&bar, &Does::BringIn));
 }
 
 #[test]

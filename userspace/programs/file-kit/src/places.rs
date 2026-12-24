@@ -9,15 +9,25 @@
 //! in the person's language; the path stays what it is, and the address
 //! bar's field shows it so.
 
+use std::sync::Arc;
+
 use dukui::{Text, t};
 use file_work::is_in;
+use file_work::phones::{Kind, Phone};
+use file_work::served::Folder;
 
 use crate::names;
 
 /// Where drives are attached.
 pub(crate) const VOLUMES: &str = "/volumes";
+/// Where phones and cameras are.
+const PHONES: &str = "/phones";
 /// Where the homes are.
 const USERS: &str = "/users";
+
+/// The icons of a phone and of a camera.
+const PHONE: &str = "phone";
+const CAMERA: &str = "camera-photo";
 
 /// Somewhere a window can be.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +41,8 @@ pub enum Where {
     Computer,
     /// In the Trash.
     Trash,
+    /// Bringing in photos from the phone or camera with this folder.
+    Photos(String),
 }
 
 /// A folder that has words of its own.
@@ -68,6 +80,8 @@ pub enum Place {
     Snapshots,
     /// The drives that are plugged in.
     Volumes,
+    /// The phones and cameras that are.
+    Phones,
     /// What runs, as files.
     Processes,
     /// The computer's parts, as files.
@@ -95,6 +109,7 @@ impl Place {
             Place::Users => t!("file-kit-place-users"),
             Place::Snapshots => t!("file-kit-place-snapshots"),
             Place::Volumes => t!("file-kit-place-volumes"),
+            Place::Phones => t!("file-kit-place-phones"),
             Place::Processes => t!("file-kit-place-processes"),
             Place::Devices => t!("file-kit-place-devices"),
         }
@@ -110,6 +125,7 @@ impl Place {
             Place::Users => t!("file-kit-place-users-line"),
             Place::Snapshots => t!("file-kit-place-snapshots-line"),
             Place::Volumes => t!("file-kit-place-volumes-line"),
+            Place::Phones => t!("file-kit-place-phones-line"),
             Place::Processes => t!("file-kit-place-processes-line"),
             Place::Devices => t!("file-kit-place-devices-line"),
             _ => return None,
@@ -153,6 +169,7 @@ impl Place {
             Place::Users => "system-users",
             Place::Snapshots => "folder-snapshots",
             Place::Volumes => "drive-removable-media-usb",
+            Place::Phones => PHONE,
             Place::Processes => "utilities-system-monitor",
             Place::Devices => "disks",
         }
@@ -182,6 +199,7 @@ impl Place {
             "users" => Place::Users,
             "snapshots" => Place::Snapshots,
             "volumes" => Place::Volumes,
+            "phones" => Place::Phones,
             "processes" => Place::Processes,
             "devices" => Place::Devices,
             _ => return None,
@@ -202,6 +220,8 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Places {
     home: String,
+    /// The folders of the cameras that are plugged in.
+    cameras: Arc<[String]>,
 }
 
 impl Places {
@@ -209,7 +229,14 @@ impl Places {
     /// a slash at its end.
     #[must_use]
     pub fn new(home: impl Into<String>) -> Places {
-        Places { home: home.into() }
+        Places { home: home.into(), cameras: Arc::default() }
+    }
+
+    /// Takes in which phones and cameras are plugged in, since a camera has
+    /// an icon of its own.
+    pub fn plugged_in(&mut self, phones: &[Phone]) {
+        let cameras = phones.iter().filter(|phone| phone.kind == Kind::Camera);
+        self.cameras = cameras.map(|camera| camera.path.clone()).collect();
     }
 
     /// The person's home.
@@ -255,14 +282,16 @@ impl Places {
         }
         match file_work::split(path) {
             Some((VOLUMES, _)) => "drive-removable-media-usb",
+            Some((PHONES, _)) if self.cameras.iter().any(|camera| camera == path) => CAMERA,
+            Some((PHONES, _)) => PHONE,
             Some((USERS, _)) => "user-home",
             _ => "folder",
         }
     }
 
     /// The steps to the folder `path`: from the home for what is in it, from
-    /// Computer for what is on a drive that was plugged in, and else from
-    /// the main disk.
+    /// Computer for what is on a drive or a phone that was plugged in, and
+    /// else from the main disk.
     #[must_use]
     pub fn steps(&self, path: &str) -> Vec<Step> {
         let mut steps = Vec::new();
@@ -287,7 +316,7 @@ impl Places {
         drive_of(a) == drive_of(b)
     }
 
-    /// What the drive that `path` is on is called.
+    /// What the drive or the phone that `path` is on is called.
     #[must_use]
     pub fn drive_words(&self, path: &str) -> Text {
         self.words(drive_of(path).unwrap_or("/"))
@@ -298,18 +327,49 @@ impl Places {
     }
 }
 
-/// The folder of the drive that `path` is on, if that was plugged in.
+/// The folder of the drive or the phone that `path` is on, if that was
+/// plugged in.
 #[must_use]
 pub fn drive_of(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix(VOLUMES)?.strip_prefix('/')?;
+    beneath(path, VOLUMES).or_else(|| phone_of(path))
+}
+
+/// The folder of the phone or the camera that `path` is on, if it is on one.
+#[must_use]
+pub fn phone_of(path: &str) -> Option<&str> {
+    beneath(path, PHONES)
+}
+
+/// Whether what is deleted at `path` goes to the Trash. What a program
+/// serves, as the files of a phone, is deleted for good.
+#[must_use]
+pub fn has_trash(path: &str) -> bool {
+    !Folder::ALL.iter().any(|folder| is_in(path, &folder.path()))
+}
+
+/// The folder in `top` that `path` is, or is beneath.
+fn beneath<'a>(path: &'a str, top: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(top)?.strip_prefix('/')?;
     let name = rest.split('/').next().filter(|name| !name.is_empty())?;
-    Some(&path[..VOLUMES.len() + 1 + name.len()])
+    Some(&path[..top.len() + 1 + name.len()])
+}
+
+/// The words for the phones and cameras that are plugged in.
+#[must_use]
+pub fn phones() -> Text {
+    t!("file-kit-place-phones")
 }
 
 /// The words for the drives and phones of this computer.
 #[must_use]
 pub fn computer() -> Text {
     t!("file-kit-place-computer")
+}
+
+/// The words for the page that brings in photos.
+#[must_use]
+pub fn photos() -> Text {
+    t!("file-kit-place-photos")
 }
 
 /// The words for the Trash.
@@ -375,5 +435,28 @@ mod tests {
         assert_eq!(said(&places.drive_words("/users/dana")), "Main disk");
         assert_eq!(drive_of("/volumes"), None);
         assert_eq!(drive_of("/volumes/"), None);
+    }
+
+    #[test]
+    fn a_phone_is_found_from_the_computer_on_and_a_camera_looks_like_one() {
+        let mut places = Places::new("/users/dana");
+        let steps = places.steps("/phones/Pixel 9/DCIM");
+        assert_eq!(steps[0].to, Where::Computer);
+        let words: Vec<_> = steps.iter().map(|step| said(&step.words)).collect();
+        assert_eq!(words, ["Computer", "Pixel 9", "DCIM"]);
+        assert!(!places.same_drive("/phones/Pixel 9/DCIM", "/users/dana"));
+        assert_eq!(phone_of("/phones/Pixel 9/DCIM/a.jpg"), Some("/phones/Pixel 9"));
+        assert_eq!(phone_of("/volumes/A/a.jpg"), None);
+        assert!(has_trash("/volumes/A") && !has_trash("/phones/Pixel 9/DCIM"));
+        places.plugged_in(&[Phone {
+            path: "/phones/X100".into(),
+            name: "X100".into(),
+            kind: Kind::Camera,
+            known_by: "7".into(),
+            is_open: true,
+        }]);
+        assert_eq!(places.icon("/phones/X100"), "camera-photo");
+        assert_eq!(places.icon("/phones/Pixel 9"), "phone");
+        assert_eq!(places.icon("/phones/X100/DCIM"), "folder");
     }
 }

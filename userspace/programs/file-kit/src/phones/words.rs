@@ -51,6 +51,26 @@ pub struct Notice {
     pub actions: &'static [Action],
 }
 
+/// What `phone` is: "Camera".
+#[must_use]
+pub fn kind(phone: &Phone) -> Text {
+    match phone.kind {
+        Kind::Phone | Kind::Iphone => t!("file-kit-phone-kind"),
+        Kind::Camera => t!("file-kit-phone-kind-camera"),
+        Kind::Player => t!("file-kit-phone-kind-player"),
+    }
+}
+
+/// The icon of such a device, by its name in the system's set.
+#[must_use]
+pub fn icon(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Phone | Kind::Iphone => "phone",
+        Kind::Camera => "camera-photo",
+        Kind::Player => "music",
+    }
+}
+
 /// The name of `phone`, as it may be shown.
 #[must_use]
 pub fn name(phone: &Phone) -> String {

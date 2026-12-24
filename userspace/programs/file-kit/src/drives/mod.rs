@@ -60,6 +60,13 @@ impl Room {
         self.total.saturating_sub(self.free) as f32 / self.total as f32
     }
 
+    /// What it is in words: "71 GB free of 119 GB".
+    #[must_use]
+    pub fn words(self, units: Units) -> Text {
+        let size = |bytes| names::size(bytes, units);
+        t!("file-kit-drive-room", free = size(self.free), total = size(self.total))
+    }
+
     /// The room on the drive that has the folder `path`; none if that does
     /// not say.
     #[must_use]
@@ -190,9 +197,7 @@ impl Drive {
             (State::ReadOnly | State::Asleep, _) => {
                 t!("file-kit-drive-read-only", size = size(self.said.size))
             }
-            (State::Open, Some(room)) => {
-                t!("file-kit-drive-room", free = size(room.free), total = size(room.total))
-            }
+            (State::Open, Some(room)) => room.words(units),
             (State::Open, None) => size(self.said.size),
         }
     }
