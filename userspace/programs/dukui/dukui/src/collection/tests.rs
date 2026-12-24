@@ -791,6 +791,20 @@ fn the_reader_acts_on_the_row_it_names_and_not_on_the_keyboard_s() {
 }
 
 #[test]
+fn home_goes_to_the_first_item_and_up_from_it_to_its_header() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.press("Tab Down");
+    assert_eq!(selected(&mut app), [1]);
+    app.press("End Home");
+    assert_eq!(selected(&mut app), [1]);
+    app.press("Up");
+    assert!(app.find(Role::Heading, "Group 0").has_focus());
+    app.press("Left Home");
+    assert!(app.find(Role::Heading, "Group 0").has_focus(), "its items do not show");
+}
+
+#[test]
 fn left_folds_a_section_from_its_header_and_right_unfolds_it() {
     let options = Options { sections: true, collapsible: true, ..Options::default() };
     let mut app = showing(25, options);
