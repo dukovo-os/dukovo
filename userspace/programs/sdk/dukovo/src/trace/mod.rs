@@ -28,7 +28,7 @@ pub use self::kept::{FILE, Kept};
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::say::{Tone, shown_path};
-use crate::{outside, run, work};
+use crate::{run, work};
 
 /// `dukovo trace`.
 pub const TRACE: Command = Command {
@@ -179,7 +179,7 @@ fn write(env: &Env, wants: &Wants, taken: &Taken) -> Result<()> {
     let writing = || format!("writing {}", to.display());
     if wants.chrome {
         // Whole or not at all, as a program may wait for it.
-        let beside = outside::beside(&to);
+        let beside = app_build::beside(&to);
         let written = File::create(&beside)
             .and_then(|file| trace_model::chrome::write(&taken.trace, file))
             .and_then(|()| std::fs::rename(&beside, &to));

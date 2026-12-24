@@ -190,6 +190,7 @@ mod tests {
                 file: PathBuf::from(file),
                 line: 3,
                 golden: false,
+                page: false,
             };
             Found { program: PathBuf::from("/notes"), listed }
         };
