@@ -106,11 +106,12 @@ The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_, the
 manual as _help_, and, unlisted, the system's log as _logs_, the network
 cards as _network_, the disks as _disks_ and what waits to be updated as
 _updates_. _atlas_ has the tasks _window_, _home_, _computer_, _trash_,
-_work_, _empty-trash_ and _here_, which opens the folder it is started in,
-_help_ has the task _desktop_, which opens *desktop*(1) for its keys,
-_terminal_ has _window_ and _administrator_, and _updates_ has _restart_,
-_tonight_ and _apps_, which the buttons of the notification of *updated*(8)
-start as the administrator. The desktop starts a system program's task
+_work_, _empty-trash_, and _here_ and _by-size_, which open the folder they
+are started in, the second with the largest first. _help_ has the task
+_desktop_, which opens *desktop*(1) for its keys, _terminal_ has _window_
+and _administrator_, and _updates_ has _restart_, _tonight_ and _apps_,
+which the buttons of the notification of *updated*(8) start as the
+administrator. The desktop starts a system program's task
 _administrator_ as the administrator, for a person who is one.
 
 ```

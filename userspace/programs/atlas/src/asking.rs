@@ -8,25 +8,64 @@
 //! to get, and may be asked for ahead, for when the work on the drive is
 //! done. It goes on when the window is closed that asked for it, so all of it
 //! is kept for all windows ([`Common`](crate::common::Common)). What comes
-//! of it is told to the window with the pane that it was asked from.
+//! of it is told by the window that it was asked from, and with a
+//! notification if that is closed.
 
+use std::sync::{Arc, Weak};
+
+use dukui::{Text, t};
 use file_kit::drives::Drive;
 use file_kit::work::Jobs;
 use file_work::ask::Row;
 use file_work::drives::{Ask, Refused};
 use file_work::is_in;
 
-use crate::pane::PaneId;
+/// Tells a window that asks something of drives from the others.
+#[derive(Debug, Default)]
+pub struct Asker(Arc<()>);
+
+impl Asker {
+    /// What to ask by.
+    #[must_use]
+    pub fn by(&self) -> By {
+        By(Arc::downgrade(&self.0))
+    }
+}
+
+/// The window that asked, which may be closed since.
+#[derive(Clone, Debug)]
+pub struct By(Weak<()>);
+
+impl By {
+    /// Whether the window is still open.
+    #[must_use]
+    pub fn is_there(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for By {
+    fn eq(&self, other: &By) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
 
 /// One thing asked of a drive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
     /// What.
     pub ask: Ask,
-    /// The pane it was asked from.
-    pub by: PaneId,
+    /// The window it was asked from.
+    pub by: By,
     /// How far it is.
     pub at: At,
+}
+
+impl Asked {
+    /// Whether it ejects its drive, or will.
+    fn ejects(&self) -> bool {
+        matches!(self.ask, Ask::Eject { .. }) && !matches!(self.at, At::Refused(_))
+    }
 }
 
 /// How far something is that a drive was asked for.
@@ -56,8 +95,7 @@ pub fn name(ask: &Ask) -> &str {
         Ask::Eject { name }
         | Ask::Unlock { name }
         | Ask::Rename { name, .. }
-        | Ask::Everyone { name, .. }
-        | Ask::Show { name, .. } => name,
+        | Ask::Everyone { name, .. } => name,
     }
 }
 
@@ -77,8 +115,25 @@ impl Asking {
     /// Whether the drive `drive` is being ejected, or will be.
     #[must_use]
     pub fn ejects(&self, drive: &str) -> bool {
-        self.of(drive).is_some_and(|asked| {
-            matches!(asked.ask, Ask::Eject { .. }) && !matches!(asked.at, At::Refused(_))
+        self.of(drive).is_some_and(Asked::ejects)
+    }
+
+    /// Whether a drive is being ejected, or will be.
+    #[must_use]
+    pub fn any_eject(&self) -> bool {
+        self.all.iter().any(Asked::ejects)
+    }
+
+    /// What to know of the drive `drive` while it is on its way out: it can
+    /// be pulled out only once it is gone from the list.
+    #[must_use]
+    pub fn on_its_way(&self, drive: &str) -> Option<Text> {
+        let asked = self.of(drive).filter(|asked| matches!(asked.ask, Ask::Eject { .. }))?;
+        Some(match asked.at {
+            At::AfterWork(_) => t!("atlas-eject-after-work"),
+            At::AfterEmptying => t!("atlas-eject-after-emptying"),
+            At::UnderWay => t!("atlas-eject-under-way"),
+            At::Refused(_) => return None,
         })
     }
 
@@ -87,10 +142,11 @@ impl Asking {
         self.all.retain(|asked| name(&asked.ask) != drive);
     }
 
-    /// What was refused to one of the panes that `is_mine` says yes to.
-    pub fn refused(&self, is_mine: impl Fn(PaneId) -> bool) -> Option<(&Ask, &Refused)> {
+    /// What was refused to the window that asks as `asker`.
+    #[must_use]
+    pub fn refused(&self, asker: &Asker) -> Option<(&Ask, &Refused)> {
         self.all.iter().find_map(|asked| match &asked.at {
-            At::Refused(why) if is_mine(asked.by) => Some((&asked.ask, why)),
+            At::Refused(why) if asked.by == asker.by() => Some((&asked.ask, why)),
             _ => None,
         })
     }
@@ -124,11 +180,10 @@ mod tests {
     use file_work::drives::{Ask, Refused};
     use file_work::plan::Act;
 
-    use super::{Asked, Asking, At};
-    use crate::pane::PaneId;
+    use super::{Asked, Asker, Asking, At};
 
-    fn eject(name: &str, at: At) -> Asked {
-        Asked { ask: Ask::Eject { name: name.into() }, by: PaneId(1), at }
+    fn eject(asker: &Asker, name: &str, at: At) -> Asked {
+        Asked { ask: Ask::Eject { name: name.into() }, by: asker.by(), at }
     }
 
     fn copy(to: &str, state: State) -> Row {
@@ -154,13 +209,13 @@ mod tests {
 
     #[test]
     fn a_drive_is_asked_for_one_thing() {
-        let mut asking = Asking::default();
-        asking.note(eject("SANDISK", At::UnderWay));
-        assert!(asking.ejects("SANDISK") && !asking.ejects("CARD"));
-        asking.note(eject("SANDISK", At::Refused(Refused::Gone)));
-        assert!(!asking.ejects("SANDISK"));
-        assert_eq!(asking.refused(|_| false), None);
-        let (_, why) = asking.refused(|pane| pane == PaneId(1)).unwrap();
+        let (mut asking, asker) = (Asking::default(), Asker::default());
+        asking.note(eject(&asker, "SANDISK", At::UnderWay));
+        assert!(asking.ejects("SANDISK") && !asking.ejects("CARD") && asking.any_eject());
+        asking.note(eject(&asker, "SANDISK", At::Refused(Refused::Gone)));
+        assert!(!asking.ejects("SANDISK") && !asking.any_eject());
+        assert_eq!(asking.refused(&Asker::default()), None);
+        let (_, why) = asking.refused(&asker).unwrap();
         assert_eq!(*why, Refused::Gone);
         asking.let_go("SANDISK");
         assert_eq!(asking, Asking::default());
@@ -169,7 +224,8 @@ mod tests {
     #[test]
     fn an_eject_waits_for_the_work_on_its_drive_alone() {
         let mut asking = Asking::default();
-        asking.note(eject("SANDISK", At::AfterWork("/volumes/SANDISK".into())));
+        let after = At::AfterWork("/volumes/SANDISK".into());
+        asking.note(eject(&Asker::default(), "SANDISK", after));
         let mut jobs = Jobs::default();
         let rows = |to, state| JobsNews::All(vec![copy(to, state)]);
         jobs.hear(rows("/volumes/SANDISK/trips", State::Running));

@@ -86,6 +86,14 @@ impl WorkWindow {
         WorkWindow::new(common, docd).framed()
     }
 
+    /// The same window, for a person who asked to see it: it stays when the
+    /// work is done.
+    #[must_use]
+    pub fn by_hand(common: Shared<Common>) -> Window<WorkWindow> {
+        let docd = common.get().docd().clone();
+        WorkWindow { used: true, ..WorkWindow::new(common, docd) }.framed()
+    }
+
     /// The window on the work of `common`, which says to `docd` what the
     /// person asks for.
     fn new(common: Shared<Common>, docd: Docd) -> WorkWindow {
@@ -254,23 +262,21 @@ impl WorkWindow {
         }
     }
 
-    /// The window's title, and how far the work is for the taskbar.
-    fn title(&self) -> (Text, Option<f64>) {
+    /// The window's title. The taskbar shows how far the work is by itself,
+    /// also with no window of Atlas open.
+    fn title(&self) -> Text {
         let common = self.common.get();
-        let jobs = common.jobs();
-        let taskbar = jobs.progress().map(|all| f64::from(all).min(bar::MOST));
-        let Some(first) = jobs.under_way().next() else {
-            return (t!("atlas-work-title-none"), taskbar);
+        let Some(first) = common.jobs().under_way().next() else {
+            return t!("atlas-work-title-none");
         };
         let what = short(first, &common);
-        let title = match work::jobs::progress(first) {
+        match work::jobs::progress(first) {
             Some(done) => {
                 let percent = (f64::from(done).min(bar::MOST) * 100.0).floor() as u64;
                 t!("atlas-work-title", what = what, percent = percent)
             }
             None => what,
-        };
-        (title, taskbar)
+        }
     }
 
     /// The rows, or that there are none.
@@ -340,12 +346,10 @@ impl Component for WorkWindow {
     type Command = WorkCommand;
 
     fn view(&self) -> Element<WorkCommand> {
-        let (title, taskbar) = self.title();
         let trouble = self.trouble.clone().map(|why| info_bar(InfoKind::Error, why));
         col![trouble, self.rows().height(Length::Fill), separator_line(), WorkWindow::foot()]
             .spacing(0.0)
-            .window_title(title)
-            .taskbar_progress(taskbar)
+            .window_title(self.title())
             .dialog(self.question())
             .offer(WorkCommand::Close)
     }

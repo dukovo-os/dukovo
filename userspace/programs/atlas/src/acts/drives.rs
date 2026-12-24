@@ -4,11 +4,7 @@
 //! Ejecting, opening and naming a drive, with the questions before an eject:
 //! that work on the drive goes on, and that its Trash still takes room there.
 
-use std::fs;
-use std::path::Path;
-
 use dukui::prelude::*;
-use file_kit::drives::Drive;
 use file_kit::places::Where;
 use file_work::drives::{Ask, Refused};
 use file_work::is_in;
@@ -19,6 +15,7 @@ use crate::common::CommonCommand;
 use crate::halves::Halves;
 use crate::name_sheet::{NameSheet, Names};
 use crate::pane::{Left, Pane};
+use crate::paths;
 use crate::questions::Question;
 use crate::window::{Atlas, Sheet};
 
@@ -86,8 +83,10 @@ impl Atlas {
         } else if trash.is_empty() {
             self.eject_now(name, cx);
         } else {
-            let sum =
-                move || TrashOn { drive: name, bytes: trash.iter().map(|path| taken(path)).sum() };
+            let sum = move || TrashOn {
+                drive: name,
+                bytes: trash.iter().map(|path| paths::taken(path)).sum(),
+            };
             cx.spawn_blocking(sum, AtlasCommand::EjectWithTrash);
         }
     }
@@ -115,7 +114,7 @@ impl Atlas {
         let place = drive.path().unwrap_or_default().to_owned();
         let asked = asking::Asked {
             ask: Ask::Eject { name },
-            by: self.used().id(),
+            by: self.asker.by(),
             at: At::AfterWork(place),
         };
         cx.send(&self.common, CommonCommand::Drive(asked));
@@ -124,7 +123,7 @@ impl Atlas {
     /// Empties the Trash of the drive `name` and ejects it then.
     pub(crate) fn empty_and_eject(&mut self, name: String, cx: &mut Cx<Atlas>) {
         let ask = Ask::Eject { name };
-        let asked = asking::Asked { ask, by: self.used().id(), at: At::AfterEmptying };
+        let asked = asking::Asked { ask, by: self.asker.by(), at: At::AfterEmptying };
         cx.send(&self.common, CommonCommand::Drive(asked));
     }
 
@@ -144,7 +143,7 @@ impl Atlas {
 
     /// Asks authd for `ask` of a drive.
     pub(crate) fn ask_drive(&mut self, ask: Ask, cx: &mut Cx<Atlas>) {
-        let asked = asking::Asked { ask, by: self.used().id(), at: At::UnderWay };
+        let asked = asking::Asked { ask, by: self.asker.by(), at: At::UnderWay };
         cx.send(&self.common, CommonCommand::Drive(asked));
     }
 
@@ -152,11 +151,9 @@ impl Atlas {
     /// the drives that are being ejected.
     pub(crate) fn follow_drives(&mut self, cx: &mut Cx<Atlas>) {
         let common = self.common.get();
-        let mine = |id| self.tabs.iter().any(|tab| tab.holds.iter().any(|pane| pane.id() == id));
-        if let Some((ask, why)) = common.asking().refused(mine) {
+        if let Some((ask, why)) = common.asking().refused(&self.asker) {
             let name = asking::name(ask).to_owned();
-            let words = common.drives().get(&name).map(Drive::words);
-            let words = words.unwrap_or_else(|| Text::data(&name));
+            let words = common.drive_words(&name);
             match why {
                 // The person has just closed the prompt.
                 Refused::Canceled => {}
@@ -185,35 +182,5 @@ impl Atlas {
         }
         let halves = self.tabs.iter_mut().flat_map(|tab: &mut _| Halves::iter_mut(&mut tab.holds));
         halves.filter(|pane| is_there(pane)).for_each(Pane::step_out);
-    }
-}
-
-/// What the file or folder at `path` takes, with everything in it: what
-/// cannot be looked at counts for nothing.
-fn taken(path: &str) -> u64 {
-    fn of(path: &Path) -> u64 {
-        let Ok(facts) = fs::symlink_metadata(path) else { return 0 };
-        if !facts.is_dir() {
-            return facts.len();
-        }
-        let inside = fs::read_dir(path).into_iter().flatten().flatten();
-        inside.map(|entry| of(&entry.path())).sum()
-    }
-    of(Path::new(path))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::taken;
-    use crate::scratch::Scratch;
-
-    #[test]
-    fn a_folder_takes_what_its_files_do() {
-        let scratch = Scratch::new();
-        scratch.write("old/a.txt", "12345");
-        scratch.write("old/deep/b.txt", "123");
-        assert_eq!(taken(&scratch.path("old")), 8);
-        assert_eq!(taken(&scratch.path("old/a.txt")), 5);
-        assert_eq!(taken(&scratch.path("gone")), 0);
     }
 }

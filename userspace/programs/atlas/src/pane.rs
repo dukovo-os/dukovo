@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::{Cx, DateTime, Keys, Selection, Visible};
 use file_kit::list::{Folder, Item, News, Phase};
 use file_kit::names::Name;
-use file_kit::order::Order;
+use file_kit::order::{Column, Groups, Order};
 use file_kit::places::Where;
 use file_kit::views::View;
+use settings_file::files::Look;
 
 use crate::address::beneath::Beneath;
 use crate::address::field::Field;
@@ -65,6 +66,17 @@ pub struct With<'a> {
     pub now: DateTime,
 }
 
+/// Whether the person gives something that was made its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    /// It has its name.
+    No,
+    /// They do, and Escape leaves it with the name it has.
+    OrLeave,
+    /// They do, and Escape undoes the act with this number, which made it.
+    OrUndo(Option<u64>),
+}
+
 /// A view of a place.
 pub struct Pane {
     id: PaneId,
@@ -85,9 +97,9 @@ pub struct Pane {
     pub beneath: Option<(usize, Vec<Beneath>)>,
     /// How many steps of the address its row has no room for.
     pub folded: Folded,
-    /// The act that made something here which the person gives a name now,
-    /// and that row.
-    naming: Option<(u64, Name)>,
+    /// The row that was made here which the person gives a name now, and
+    /// the act that Escape undoes there.
+    naming: Option<(Name, Option<u64>)>,
     /// Counts the places it went to.
     visit: u32,
     /// How the place is to be once its rows are there.
@@ -101,6 +113,13 @@ impl Pane {
     pub fn at(place: Where, coming: Left, common: &Common) -> Pane {
         let view = common.view(&place);
         Pane::with(History::at(place), view, coming)
+    }
+
+    /// This pane, which rests yet, with the largest first until it goes
+    /// elsewhere.
+    #[must_use]
+    pub fn by_size(self) -> Pane {
+        Pane { view: largest_first(self.view), for_once: true, ..self }
     }
 
     fn with(history: History<Left>, view: View, coming: Left) -> Pane {
@@ -328,28 +347,32 @@ impl Pane {
 
     /// These names are being made: they are chosen and brought in sight once
     /// they are there.
-    /// With `naming` the person then gives the first of them its name, and
-    /// Escape there undoes the act with that number, which made it.
-    pub fn expect(&mut self, names: Vec<Name>, naming: Option<u64>, cx: &mut Cx<Atlas>) {
+    /// The person then gives the first of them its name, if `then` says so.
+    pub fn expect(&mut self, names: Vec<Name>, then: Naming, cx: &mut Cx<Atlas>) {
         let Some(rows) = &mut self.rows else { return };
-        self.naming = naming.zip(names.first().cloned());
+        let first = names.first().cloned();
+        self.naming = match then {
+            Naming::No => None,
+            Naming::OrLeave => first.map(|name| (name, None)),
+            Naming::OrUndo(act) => first.map(|name| (name, act)),
+        };
         if let Some(arrived) = rows.expect(names).arrived {
             self.arrived(arrived, cx);
         }
     }
 
     fn arrived(&mut self, names: Vec<Name>, cx: &mut Cx<Atlas>) {
-        let named = self.naming.as_ref().map(|(_, name)| name).filter(|name| names.contains(name));
+        let named = self.naming.as_ref().map(|(name, _)| name).filter(|name| names.contains(name));
         if let Some(name) = named {
             cx.edit_row(self.list(), Arc::clone(name));
         }
         self.point_to(names, cx);
     }
 
-    /// The act that made the row `key`, if the person has just been asked
-    /// for its name. They are asked once.
+    /// The act to undo if the row `key` was made for the person to name it
+    /// and they did not. They are asked once.
     pub fn just_made(&mut self, key: &Name) -> Option<u64> {
-        self.naming.take().filter(|(_, name)| name == key).map(|(act, _)| act)
+        self.naming.take().filter(|(name, _)| name == key).and_then(|(_, act)| act)
     }
 
     /// The rows `keys` went elsewhere, as docd said.
@@ -380,10 +403,10 @@ impl Pane {
         }
     }
 
-    /// Shows its rows as `view` says until it goes elsewhere.
-    pub fn show_once_as(&mut self, view: View, cx: &mut Cx<Atlas>) {
+    /// Shows its rows with the largest first until it goes elsewhere.
+    pub fn show_by_size(&mut self, cx: &mut Cx<Atlas>) {
         self.for_once = true;
-        self.show_as(view, cx);
+        self.show_as(largest_first(self.view.clone()), cx);
     }
 
     fn sort(&mut self, order: Order, cx: &mut Cx<Atlas>) {
@@ -422,4 +445,11 @@ impl Pane {
     pub fn renamed(&mut self, path: String) {
         self.history.renamed(Where::Folder(path));
     }
+}
+
+/// `view` as details, the largest first, where each shows its part of the
+/// whole.
+fn largest_first(view: View) -> View {
+    let order = Order { down: true, groups: Groups::No, ..view.order.sorted_by(Column::Size) };
+    View { order, ..view.looking(Look::Details) }
 }

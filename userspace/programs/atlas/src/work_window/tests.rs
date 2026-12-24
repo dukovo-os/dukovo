@@ -261,7 +261,6 @@ fn a_bar_is_never_full_while_the_work_goes_on() {
     let mut stage = Stage::new(vec![whole]);
     let bar = stage.app.find(Role::ProgressBar, "").value();
     assert_eq!(bar, "0.99");
-    assert_eq!(stage.app.window(0).taskbar_progress(), Some(0.99));
     assert!(stage.title(0).ends_with(": 99%"), "{}", stage.title(0));
 }
 

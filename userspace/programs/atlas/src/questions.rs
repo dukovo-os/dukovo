@@ -13,11 +13,12 @@ use file_kit::list::Item;
 use file_kit::names::{self, Name};
 use file_kit::work::words;
 use file_work::ask::Row;
-use file_work::drives::{Ask, Refused, User};
+use file_work::drives::{Refused, User};
 
 use crate::acts::TrashOn;
-use crate::commands::{About, AtlasCommand};
+use crate::commands::About;
 use crate::common::Common;
+use crate::programs;
 use crate::window::Atlas;
 
 /// What is asked or said.
@@ -267,7 +268,7 @@ impl Question {
             Question::DriveInUse { drive, users } => {
                 let refused = Refused::InUse(users.clone());
                 let large = file_kit::drives::refused(&refused, Text::data(drive));
-                let shows = users.iter().find(|user| user.window);
+                let shows = users.iter().find(|user| programs::has_window(user.process));
                 let shows = shows.map(|user| Reply::ShowProgram(user.process, shown(&user.name)));
                 let replies = shows.into_iter().chain([Reply::Eject]).collect();
                 say(drive_icon(drive, common), large, Some(t!("atlas-drive-in-use-ask")), replies)
@@ -287,13 +288,18 @@ impl Question {
         }
     }
 
-    /// The window that asks it.
+    /// The window that asks it. Each button sends what `command` makes of
+    /// its answer and the words on it.
     #[must_use]
-    pub fn dialog(&self, common: &Common) -> Dialog<AtlasCommand> {
+    pub fn dialog<C: Commands>(
+        &self,
+        common: &Common,
+        command: impl Fn(Reply, Text) -> C,
+    ) -> Dialog<C> {
         let Said { icon, large, below, replies } = self.said(common);
         let command = |reply: Reply| {
             let words = reply.words(self);
-            AtlasCommand::Reply(reply, words)
+            command(reply, words)
         };
         let dialog = task_dialog(large).icon(icon);
         let dialog = match below {
@@ -330,9 +336,7 @@ impl Atlas {
                 cx.edit_row(self.used().list(), key);
             }
             (Reply::Properties, _) => self.properties(&About::Chosen, cx),
-            (Reply::ShowProgram(process, _), Question::DriveInUse { drive: name, .. }) => {
-                self.ask_drive(Ask::Show { name, process: *process }, cx);
-            }
+            (Reply::ShowProgram(process, _), _) => programs::bring_forward(*process),
             (Reply::Eject, Question::DriveInUse { drive, .. })
             | (Reply::Eject, Question::DriveTrash(TrashOn { drive, .. })) => {
                 self.eject_now(drive, cx);

@@ -53,7 +53,7 @@ pub enum AtlasCommand {
     /// Atlas was opened with this from outside.
     Came(Opened),
     /// That is this.
-    Show(Vec<Asked>),
+    Show(Asked),
     /// Something in a folder, or about where it is.
     Pane(PaneId, Said),
     /// Something with a tab.

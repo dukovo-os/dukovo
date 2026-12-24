@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Words in the color of what is wrong, which DukUI's text has none of.
+//! Words in a color that says how something stands: red for a name that
+//! cannot be given, amber for a drive that is nearly full. The words say it
+//! too, since a color alone tells nothing to many.
 
 use dukui::TextStyle;
 use dukui::access::{Node, Role};
@@ -14,35 +16,37 @@ use dukui::widget::{
     UpdateCx, Widget,
 };
 
-/// `words` in red and in `style`, over as many lines as they need.
-pub fn red<V: Commands>(words: &Text, style: TextStyle) -> Element<V> {
-    <Red as Widget<V>>::element_with((words.clone(), style), [])
+/// What is said, how it looks and its color.
+type Said = (Text, TextStyle, Token);
+
+/// `words` in `style` and in the color `tone`, over as many lines as they
+/// need.
+pub fn toned<V: Commands>(words: Text, style: TextStyle, tone: Token) -> Element<V> {
+    <Toned as Widget<V>>::element_with((words, style, tone), [])
 }
 
-struct Red {
-    words: Text,
-    style: TextStyle,
+struct Toned {
+    said: Said,
     laid: Option<TextLayout>,
 }
 
-impl<C: Commands> Widget<C> for Red {
-    type Element = (Text, TextStyle);
+impl<C: Commands> Widget<C> for Toned {
+    type Element = Said;
 
-    fn build((words, style): &(Text, TextStyle), _cx: &mut BuildCx<'_>) -> Self {
-        Red { words: words.clone(), style: style.clone(), laid: None }
+    fn build(said: &Said, _cx: &mut BuildCx<'_>) -> Self {
+        Toned { said: said.clone(), laid: None }
     }
 
-    fn update(&mut self, (words, style): &(Text, TextStyle), cx: &mut UpdateCx<'_>) {
-        if self.words != *words || self.style != *style {
-            self.words = words.clone();
-            self.style = style.clone();
+    fn update(&mut self, said: &Said, cx: &mut UpdateCx<'_>) {
+        if self.said != *said {
+            self.said = said.clone();
             cx.relayout();
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let width = room.max.width.is_finite().then_some(room.max.width);
-        let laid = cx.layout_text(&cx.words(&self.words), &self.style, width);
+        let laid = cx.layout_text(&cx.words(&self.said.0), &self.said.1, width);
         let size = Size::new(laid.width(), laid.height());
         self.laid = Some(laid);
         room.fit(size)
@@ -51,7 +55,7 @@ impl<C: Commands> Widget<C> for Red {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let Some(laid) = &self.laid else { return };
         let at = cx.bounds().origin;
-        cx.draw_text(painter, laid, at, cx.color(Token::Bad));
+        cx.draw_text(painter, laid, at, cx.color(self.said.2));
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_, C>, _event: &Event) -> Handled {
@@ -60,6 +64,6 @@ impl<C: Commands> Widget<C> for Red {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
         node.set_role(Role::Label);
-        node.set_name(self.words.clone());
+        node.set_name(self.said.0.clone());
     }
 }

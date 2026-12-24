@@ -11,11 +11,10 @@ use dukui::style::Token;
 use file_kit::kinds;
 use file_kit::names;
 
-use super::red::red;
 use super::rules::{self, Given, RenameWay, Wrong};
 use super::{Field, OnNames, RenameMany, SHOWN};
 use crate::commands::AtlasCommand;
-use crate::look::{Inset, Sign, sign, sized};
+use crate::look::{Inset, Sign, sign, sized, toned};
 use crate::names::wrong;
 use crate::window::{Atlas, Sheet};
 
@@ -26,6 +25,11 @@ const LABEL: f64 = 80.0;
 const ROW: f64 = 32.0;
 const ICON: f64 = 22.0;
 const START: f64 = 90.0;
+
+/// `words` in the color of what is wrong.
+fn red(words: Text, style: TextStyle) -> Element<AtlasCommand> {
+    toned(words, style, Token::Bad)
+}
 
 fn said(said: OnNames) -> AtlasCommand {
     AtlasCommand::Names(said)
@@ -68,7 +72,7 @@ impl RenameMany {
         let below = if self.preview.wrong == 0 {
             text(t!("atlas-names-one-undo")).caption().into_element()
         } else {
-            red(&t!("atlas-names-bad", count = self.preview.wrong), TextStyle::caption())
+            red(t!("atlas-names-bad", count = self.preview.wrong), TextStyle::caption())
         };
         let content = col![
             text(t!("atlas-names-title", count = count)).heading(),
@@ -161,7 +165,7 @@ impl Atlas {
         let new = Text::data(&names::shown(&given.name));
         let why = why(given, sheet);
         let new = match why {
-            Some(_) => red(&new, TextStyle::body()),
+            Some(_) => red(new, TextStyle::body()),
             None => text(new).single_line().into_element(),
         };
         let names = row![
@@ -174,7 +178,7 @@ impl Atlas {
         .align(Align::Center);
         let Some(why) = why else { return names.min_height(ROW) };
         // The reason has the width of the whole row, close under its names.
-        let under = row![row![].width(Length::Fixed(ICON)), red(&why, TextStyle::caption())]
+        let under = row![row![].width(Length::Fixed(ICON)), red(why, TextStyle::caption())]
             .spacing(Space::Related);
         Inset::of(6.0, 0.0).around(col![names, under].spacing(Space::Tight))
     }

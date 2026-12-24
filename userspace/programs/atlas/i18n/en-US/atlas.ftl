@@ -374,12 +374,6 @@ atlas-properties-cancel = Cancel
 atlas-properties-run = May be run as a program
 atlas-properties-inside = Use for everything inside
 atlas-properties-eject = Eject
-atlas-properties-eject-now = Eject
-atlas-properties-eject-when-done = Eject when done
-atlas-properties-stop-and-eject = Stop and eject
-atlas-properties-empty-and-eject = Empty it and eject
-atlas-properties-empty-now = Empty
-atlas-properties-show-program = Show { $program }
     .title = Show the program
 # General.
 atlas-properties-name = Name
@@ -525,7 +519,6 @@ atlas-properties-free = Free
 atlas-properties-its-trash = Its Trash
 atlas-properties-empty = Empty it…
 atlas-properties-files = Files
-atlas-properties-up-to = up to { $size } each
 atlas-properties-for = For
 atlas-properties-me = Only me
 atlas-properties-everyone-here = Everyone here
@@ -536,3 +529,22 @@ properties-level-change = Can change
 properties-level-look = Can look
 properties-level-nothing = Nothing
 properties-level-mixed = Mixed
+
+## This computer and the Trash
+
+atlas-room-used = How full it is
+atlas-up-to-each = up to { $size } each
+atlas-drive-yours = Yours
+atlas-drive-change = to read and change
+atlas-drive-only-read = to read
+atlas-drive-files = Files
+atlas-eject-after-work = Leaves when the work on it is done
+atlas-eject-after-emptying = Leaves when its Trash is empty
+atlas-eject-under-way = Being ejected. Leave it in
+atlas-not-ejected = { $drive } was not ejected
+atlas-trash-goes = { $days ->
+    [one] Items are deleted for good a day after they came here.
+   *[other] Items are deleted for good { $days } days after they came here.
+}
+atlas-trash-stays = Items stay here until you empty the Trash.
+atlas-trash-change = Change…

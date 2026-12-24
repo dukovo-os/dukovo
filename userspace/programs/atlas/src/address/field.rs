@@ -317,8 +317,11 @@ mod tests {
             "There is no “taxs” in Documents. Did you mean “Taxes 2025”?"
         );
         assert_eq!(wrong("~/documents/zzz"), "There is no “zzz” in Documents");
-        assert_eq!(wrong("smb://nas/media"), "nas is not connected to this computer.");
-        assert_eq!(wrong("https://example.org"), "An address that begins with https is no folder.");
+        assert_eq!(wrong("smb://nas/media"), "The folders of nas are not attached here");
+        assert_eq!(
+            wrong("https://example.org"),
+            "Atlas cannot open addresses that begin with “https”"
+        );
     }
 
     #[test]

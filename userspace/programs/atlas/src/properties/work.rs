@@ -139,7 +139,6 @@ impl Properties {
 
     /// Empties the Trash of the drive.
     pub(super) fn empty_now(&mut self, cx: &mut Cx<Properties>) {
-        self.front = None;
         let path = self.paths().into_iter().next();
         if path.is_some() {
             let told = self.docd.empty_trash(path.filter(|path| path != "/"));

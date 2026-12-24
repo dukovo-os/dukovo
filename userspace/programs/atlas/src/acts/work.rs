@@ -18,9 +18,10 @@ use file_work::{join, split};
 
 use super::files::Paste;
 use crate::commands::AtlasCommand;
-use crate::pane::PaneId;
+use crate::pane::{Naming, PaneId};
 use crate::paths;
 use crate::window::Atlas;
+use crate::work_window::WorkWindow;
 use crate::working::{Asked, Then};
 
 impl Atlas {
@@ -37,7 +38,7 @@ impl Atlas {
             let shows = self.working.began(number, job).is_some_and(Asked::shows_in_window);
             self.working.mark(&mut self.tabs.shown_mut().holds);
             if shows {
-                self.show_work(cx);
+                cx.open_window(WorkWindow::window(self.common.clone()));
             }
             return;
         }
@@ -58,13 +59,18 @@ impl Atlas {
 
     fn ended(&mut self, asked: Asked, end: &End, cx: &mut Cx<Atlas>) {
         self.take_out(&asked, end, cx);
+        // Files may be on their way into a folder that was made for them.
+        let naming = match asked.then {
+            Then::Rest => Naming::No,
+            Then::Name => Naming::OrUndo(end.act),
+            Then::Fill(_) => Naming::OrLeave,
+        };
         let made: Vec<_> = end.made.iter().filter_map(|path| split(path)).collect();
         for pane in self.halves_mut().iter_mut() {
             let here = made.iter().filter(|(above, _)| Some(*above) == pane.path());
             let names: Vec<Name> = here.map(|(_, name)| Name::from(*name)).collect();
             if !names.is_empty() {
-                let named = asked.then != Then::Rest;
-                pane.expect(names, named.then_some(end.act).flatten(), cx);
+                pane.expect(names, naming, cx);
             }
         }
         match asked.then {

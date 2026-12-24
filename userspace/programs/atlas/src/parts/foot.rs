@@ -15,6 +15,7 @@ use super::name_of;
 use crate::commands::AtlasCommand;
 use crate::look::{Ground, Inset, ground, sized};
 use crate::pane::Pane;
+use crate::places;
 use crate::window::Atlas;
 use crate::words;
 
@@ -87,6 +88,10 @@ fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand>
 fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let (name, icon) = name_of(pane, common.places());
+    if let Some(drive) = common.drive_chosen(pane) {
+        let below = drive.note().unwrap_or_else(|| drive.kind());
+        return put(drive.icon(), drive.words(), below, places::facts(drive, &common));
+    }
     let Some(rows) = pane.rows() else {
         let count = common.drives().all().len();
         return put(icon, name, t!("atlas-drives-line", count = count), Vec::new());

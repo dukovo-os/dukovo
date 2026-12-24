@@ -8,8 +8,10 @@
 mod ground;
 mod inset;
 mod press;
+mod room;
 mod sign;
 mod steps;
+mod toned;
 
 use dukui::layout::{Length, Point, Rect};
 use dukui::prelude::{Commands, Element, IntoElement};
@@ -18,8 +20,10 @@ use dukui::style::{Color, Gradient};
 pub use ground::{Ground, ground};
 pub use inset::Inset;
 pub use press::{Face, Press, press};
+pub use room::room;
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
+pub use toned::toned;
 
 /// White that lets all but `share` of what is under it through.
 fn white(share: f32) -> Color {

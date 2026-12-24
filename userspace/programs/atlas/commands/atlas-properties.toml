@@ -50,25 +50,6 @@ description = "Closes the dialog in front."
 [commands.eject]
 description = "Ejects the drive, after the questions there may be."
 
-[commands.eject-now]
-description = "Ejects it, whatever is in its Trash."
-
-[commands.eject-when-done]
-description = "Ejects it once the work on it is done."
-
-[commands.stop-and-eject]
-description = "Stops the work on it, and ejects it then."
-
-[commands.empty-and-eject]
-description = "Empties its Trash, and ejects it then."
-
-[commands.show-program]
-description = "Brings the program that uses the drive to the front."
-args = [{ name = "process", type = "u64", description = "Its number." }, { name = "program", type = "string", description = "Its name." }]
-
-[commands.empty-now]
-description = "Empties it."
-
 [commands.everyone]
 description = "Lets everyone here use the drive, or only the person."
 args = [{ name = "value", type = "bool" }]
@@ -147,6 +128,9 @@ args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }]
 [internal.told]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[internal.reply]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
 
 [internal.ask-empty]
 

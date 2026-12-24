@@ -17,9 +17,12 @@ use super::front::Front;
 use super::general::ICON;
 use super::parts::{Row, fact, facts, link};
 use super::{Properties, PropertiesCommand, Subject};
+use crate::acts::TrashOn;
 use crate::asking::{self, Asked, At, work_on_drive};
 use crate::common::CommonCommand;
 use crate::look::sized;
+use crate::programs;
+use crate::questions::{Question, Reply};
 
 impl Properties {
     /// The General page of the drive `device`.
@@ -72,20 +75,12 @@ impl Properties {
             rows.extend(drive.note().map(|note| Row::Across(text(note).into_element())));
             return rows;
         };
-        let used = f64::from(room.used());
-        let mut bar = meter(used, 0.0..=1.0);
-        if drive.is_nearly_full() {
-            // Amber: past the last good value, and one step from the best.
-            bar = bar.low(0.0).high(used * 0.99).optimum(used * 0.5);
-        }
-        let bar = bar.into_element().accessible_name(t!("atlas-properties-used"));
-        let bar = bar.width(Length::Fill);
-        let mut rows = vec![
-            Row::Line,
-            Row::Across(bar),
+        let mut rows = vec![Row::Line];
+        rows.extend(crate::look::room(drive).map(Row::Across));
+        rows.extend([
             fact(t!("atlas-properties-used"), size(room.total.saturating_sub(room.free))),
             fact(t!("atlas-properties-free"), size(room.free)),
-        ];
+        ]);
         let trash = self.read.as_ref().map_or(0, |read| read.trash);
         if trash > 0 {
             let empty = link(t!("atlas-properties-empty"), PropertiesCommand::AskEmpty);
@@ -119,7 +114,7 @@ impl Properties {
     /// Has the drive service do `ask`, and hear its answer here.
     fn ask_drive(&mut self, ask: Ask, at: At, cx: &mut Cx<Properties>) {
         self.trouble = None;
-        let asked = Asked { ask, by: self.by, at };
+        let asked = Asked { ask, by: self.asker.by(), at };
         cx.send(&self.common, CommonCommand::Drive(asked));
     }
 
@@ -146,67 +141,72 @@ impl Properties {
 
     /// Ejects the drive, after the questions there may be.
     pub(super) fn eject(&mut self, cx: &mut Cx<Properties>) {
-        let Subject::Drive(device) = &self.subject else { return };
+        let (Subject::Drive(device), Some((name, _))) = (&self.subject, self.known()) else {
+            return;
+        };
         let common = self.common.get();
         let Some(drive) = common.drive(device) else { return };
         let work = work_on_drive(drive, common.jobs()).next().cloned();
         drop(common);
-        let trash = self.read.as_ref().map_or(0, |read| read.trash);
+        let bytes = self.read.as_ref().map_or(0, |read| read.trash);
         if let Some(row) = work {
-            self.front = Some(Front::Works(Box::new(row)));
-        } else if trash > 0 {
-            self.front = Some(Front::Trash);
+            self.front =
+                Some(Front::Asks(Question::DriveWorks { drive: name, row: Box::new(row) }));
+        } else if bytes > 0 {
+            self.front = Some(Front::Asks(Question::DriveTrash(TrashOn { drive: name, bytes })));
         } else {
-            self.eject_now(cx);
+            self.eject_at(At::UnderWay, cx);
         }
     }
 
-    /// Ejects the drive, whatever is in its Trash.
-    pub(super) fn eject_now(&mut self, cx: &mut Cx<Properties>) {
-        self.front = None;
-        if let Some((name, _)) = self.known() {
-            self.ejecting = true;
-            self.ask_drive(Ask::Eject { name }, At::UnderWay, cx);
+    /// Asks whether the Trash of the drive is to be emptied.
+    pub(super) fn ask_empty(&mut self) {
+        if let Some((_, path)) = self.known() {
+            self.front = Some(Front::Asks(Question::Empty { drive: Some(path), count: None }));
         }
     }
 
-    /// Ejects the drive once the work on it is done; with `stop` that work is
-    /// stopped for it.
-    pub(super) fn eject_after_work(&mut self, stop: bool, cx: &mut Cx<Properties>) {
+    /// The question about the drive was answered.
+    pub(super) fn replied(&mut self, reply: &Reply, cx: &mut Cx<Properties>) {
         self.front = None;
-        let (Some((name, place)), Subject::Drive(device)) = (self.known(), &self.subject) else {
-            return;
-        };
-        if stop {
-            let common = self.common.get();
-            let jobs: Vec<u64> = common.drive(device).map_or_else(Vec::new, |drive| {
-                work_on_drive(drive, common.jobs()).map(|row| row.doing.id).collect()
-            });
-            drop(common);
-            for job in jobs {
-                self.stop_job(job, cx);
+        match reply {
+            Reply::Eject => self.eject_at(At::UnderWay, cx),
+            Reply::EjectWhenDone => self.eject_after_work(cx),
+            Reply::StopAndEject => {
+                self.stop_its_work(cx);
+                self.eject_after_work(cx);
             }
+            Reply::EmptyAndEject => self.eject_at(At::AfterEmptying, cx),
+            Reply::Empty => self.empty_now(cx),
+            Reply::ShowProgram(process, _) => programs::bring_forward(*process),
+            _ => {}
         }
-        self.ejecting = true;
-        self.ask_drive(Ask::Eject { name }, At::AfterWork(place), cx);
     }
 
-    /// Empties the Trash of the drive, which is ejected once that is done.
-    pub(super) fn empty_and_eject(&mut self, cx: &mut Cx<Properties>) {
-        self.front = None;
+    /// Has the drive ejected, when it is as `at` says.
+    fn eject_at(&mut self, at: At, cx: &mut Cx<Properties>) {
         if let Some((name, _)) = self.known() {
             self.ejecting = true;
-            self.ask_drive(Ask::Eject { name }, At::AfterEmptying, cx);
+            self.ask_drive(Ask::Eject { name }, at, cx);
         }
     }
 
-    /// Brings the program `process`, which uses the drive, to the front.
-    pub(super) fn show_program(&mut self, process: u64, cx: &mut Cx<Properties>) {
-        self.front = None;
-        let (Some((name, _)), Ok(process)) = (self.known(), u32::try_from(process)) else {
-            return;
-        };
-        self.ask_drive(Ask::Show { name, process }, At::UnderWay, cx);
+    /// Ejects the drive once the work on it is done.
+    fn eject_after_work(&mut self, cx: &mut Cx<Properties>) {
+        if let Some((_, path)) = self.known() {
+            self.eject_at(At::AfterWork(path), cx);
+        }
+    }
+
+    /// Stops all work on the drive.
+    fn stop_its_work(&mut self, cx: &mut Cx<Properties>) {
+        let Subject::Drive(device) = &self.subject else { return };
+        let common = self.common.get();
+        let jobs: Vec<u64> = common.drive(device).map_or_else(Vec::new, |drive| {
+            work_on_drive(drive, common.jobs()).map(|row| row.doing.id).collect()
+        });
+        drop(common);
+        jobs.into_iter().for_each(|job| self.stop_job(job, cx));
     }
 
     /// The drives, the work or the settings changed: says what a drive
@@ -229,15 +229,16 @@ impl Properties {
     /// Says why the drive service would not do what was asked.
     fn drive_refused(&mut self, cx: &mut Cx<Properties>) {
         let common = self.common.get();
-        let Some((ask, why)) = common.asking().refused(|id| id == self.by) else { return };
+        let Some((ask, why)) = common.asking().refused(&self.asker) else { return };
         let name = asking::name(ask).to_owned();
-        let words = common.drives().get(&name).map(Drive::words);
-        let words = words.unwrap_or_else(|| Text::data(&name));
+        let words = common.drive_words(&name);
         match why {
             // The person has just closed the prompt.
             Refused::Canceled => {}
             Refused::InUse(users) if matches!(ask, Ask::Eject { .. }) => {
-                self.front = Some(Front::InUse(users.clone()));
+                let users = users.clone();
+                let drive = name.clone();
+                self.front = Some(Front::Asks(Question::DriveInUse { drive, users }));
             }
             why => self.trouble = Some(refused(why, words)),
         }
@@ -271,17 +272,8 @@ fn what_it_is(drive: &Drive) -> Vec<Row> {
 
 /// The largest file that the format of the drive takes.
 fn limits(drive: &Drive) -> Vec<Row> {
-    let largest = match drive.said.format.as_deref() {
-        Some("FAT32") => Some(1 << 32),
-        Some("FAT16") => Some(1 << 31),
-        Some("FAT12") => Some(32 << 20),
-        _ => None,
-    };
-    // As FAT counts: in 1,024s, and 4 GB is said.
-    let largest = largest.map(|bytes: u64| names::size(bytes, names::Units::Binary));
-    let row = largest
-        .map(|size| fact(t!("atlas-properties-files"), t!("atlas-properties-up-to", size = size)));
-    row.map_or_else(Vec::new, |row| vec![Row::Line, row])
+    crate::places::largest_file(drive)
+        .map_or_else(Vec::new, |size| vec![Row::Line, fact(t!("atlas-properties-files"), size)])
 }
 
 /// Only me, or everyone here.

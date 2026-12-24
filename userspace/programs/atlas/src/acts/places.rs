@@ -6,14 +6,11 @@
 
 use dukui::prelude::*;
 use file_kit::names;
-use file_kit::order::{Column, Groups, Order};
 use file_kit::places::Where;
 use file_kit::settings::Change;
-use file_kit::views::View;
 use file_work::names::stem_and_ending;
 use file_work::plan::{Act, Item as Planned};
 use file_work::split;
-use settings_file::files::Look;
 
 use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
@@ -94,10 +91,7 @@ impl Atlas {
             self.use_goes(place, Left::default(), cx);
         }
         let id = self.used().id();
-        self.on_pane(id, |pane, _| {
-            let view = pane.view().clone().looking(Look::Details);
-            pane.show_once_as(by_size(view), cx);
-        });
+        self.on_pane(id, |pane, _| pane.show_by_size(cx));
     }
 
     pub(crate) fn properties(&mut self, about: &About, cx: &mut Cx<Atlas>) {
@@ -147,7 +141,7 @@ impl Atlas {
 
     /// Opens the window with the work under way, or brings it forward.
     pub(super) fn show_work(&mut self, cx: &mut Cx<Atlas>) {
-        cx.open_window(WorkWindow::window(self.common.clone()));
+        cx.open_window(WorkWindow::by_hand(self.common.clone()));
     }
 
     pub(super) fn every_key(&mut self, cx: &mut Cx<Atlas>) {
@@ -220,10 +214,4 @@ impl Atlas {
     pub(super) fn uninstall(&mut self, _cx: &mut Cx<Atlas>) {
         // The question comes with the app's own sheet.
     }
-}
-
-/// `view` with the largest first and what each takes of the whole.
-fn by_size(view: View) -> View {
-    let order = Order { down: true, groups: Groups::No, ..view.order.sorted_by(Column::Size) };
-    View { order, ..view }
 }

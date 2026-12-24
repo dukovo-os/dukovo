@@ -6,7 +6,6 @@
 //! what it holds and what is done in it. The new names are one act of docd,
 //! so one Undo takes all of it back.
 
-mod red;
 mod rules;
 #[cfg(test)]
 mod tests;

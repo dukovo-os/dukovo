@@ -33,16 +33,26 @@ _folder_
 _file_
 	Opens the folder it is in, with the file chosen. A file that is not
 	there is handled the same way.
-*atlas:computer*
-	The drives of this computer.
-*atlas:trash*
-	The Trash.
-*atlas:work*
-	The window with the work under way.
 
-With several places, the first shows in the new window, and the rest open
+With several of them, the first shows in the new window, and the rest open
 in tabs, or in windows of their own, as _new_in_ of *files.json*(5) says.
-While Atlas runs, the places go to it in the same way.
+While Atlas runs, they go to it in the same way.
+
+These have a new window of their own each time:
+
+*atlas://home*
+	Your home folder.
+*atlas://computer*
+	The drives of this computer.
+*atlas://trash*
+	The Trash.
+*atlas://empty-trash*
+	The Trash, with the question whether to empty it.
+*atlas://work*
+	The window with the work under way, which comes forward if it is
+	open.
+
+With *atlas://by-size* beside them, folders open with the largest first.
 
 Atlas has no options. An argument that begins with _-_ is passed over, up
 to a _--_, after which every argument is a _place_.

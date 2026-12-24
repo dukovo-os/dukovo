@@ -278,22 +278,6 @@ fn app(folder: &str) -> Option<App> {
     })
 }
 
-/// What the files in the Trash at `folder` take, in bytes, with all that is
-/// in the folders there. What cannot be looked at counts for nothing.
-#[must_use]
-pub fn taken(folder: &str) -> u64 {
-    /// The bytes that the folder at `path` takes, with all in it.
-    fn of(path: &Path) -> u64 {
-        let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
-        if !meta.is_dir() {
-            return meta.len();
-        }
-        let inside = fs::read_dir(path).into_iter().flatten().flatten();
-        inside.map(|entry| of(&entry.path())).sum()
-    }
-    of(Path::new(folder))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -302,7 +286,7 @@ mod tests {
     use file_kit::kinds::Kind;
     use file_kit::list::What;
 
-    use super::{host, read, taken, whole};
+    use super::{host, read, whole};
     use crate::scratch::Scratch;
 
     #[test]
@@ -352,13 +336,8 @@ mod tests {
     }
 
     #[test]
-    fn paths_and_sizes() {
+    fn a_link_leads_where_its_words_say() {
         assert_eq!(whole("/a/b", "../c"), "/a/c");
         assert_eq!(whole("/a/b", "/x/./y"), "/x/y");
-        let scratch = Scratch::new();
-        scratch.write("t/one", "123");
-        scratch.write("t/deep/two", "45");
-        assert_eq!(taken(&scratch.path("t")), 5);
-        assert_eq!(taken(&scratch.path("gone")), 0);
     }
 }

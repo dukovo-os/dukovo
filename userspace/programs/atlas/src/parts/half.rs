@@ -25,7 +25,8 @@ use crate::window::Atlas;
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
     let content = content(atlas, pane).height(Length::Fill);
-    let half = col![address, head(atlas, pane), waiting(pane), content].spacing(0.0);
+    let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
+    let half = col![address, head(atlas, pane), trash, waiting(pane), content].spacing(0.0);
     let half = drops::onto(half.into_element(), pane.place());
     if two {
         let used = pane.id() == atlas.used().id();

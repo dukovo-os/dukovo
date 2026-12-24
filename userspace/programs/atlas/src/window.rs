@@ -18,6 +18,7 @@ use file_kit::names;
 use file_kit::places::Where;
 use file_kit::work::words;
 
+use crate::asking::Asker;
 use crate::commands::{About, AtlasCommand, Notice, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
 use crate::halves::Halves;
@@ -55,6 +56,8 @@ pub struct Atlas {
     pub(crate) hidden: Option<bool>,
     /// The work that was asked for from here and goes on.
     pub(crate) working: Working,
+    /// By what the drives tell this window from the others.
+    pub(crate) asker: Asker,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
     /// The names that are being typed for files, a favorite or a drive.
@@ -64,8 +67,6 @@ pub struct Atlas {
     /// The instant that dates are said beside: this day's.
     pub(crate) now: DateTime,
     pub(crate) full_screen: bool,
-    /// Whether it was opened for something that is still to be told.
-    pub(crate) awaits: bool,
 }
 
 impl Atlas {
@@ -87,12 +88,12 @@ impl Atlas {
             sidebar: Sidebar::new(),
             hidden: None,
             working: Working::default(),
+            asker: Asker::default(),
             question: None,
             sheet: None,
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
-            awaits: false,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
@@ -345,6 +346,10 @@ impl Component for Atlas {
         }
     }
 
+    fn start(&self, cx: &mut Cx<Atlas>) {
+        self.note_opened(self.halves(), cx);
+    }
+
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
@@ -378,7 +383,8 @@ impl Atlas {
     /// What stands in front of the window: a question, or a sheet.
     pub(crate) fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         let common = self.common.get();
-        let question = self.question.as_ref().map(|question| question.dialog(&common));
+        let question =
+            self.question.as_ref().map(|question| question.dialog(&common, AtlasCommand::Reply));
         question.or_else(|| {
             self.sheet.as_ref().map(|sheet| match sheet {
                 Sheet::Name(sheet) => sheet.dialog(),

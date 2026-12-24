@@ -22,19 +22,11 @@ mod people;
 mod rights;
 mod several;
 mod work;
-/// The line at the foot, with Close.
-fn foot() -> Element<PropertiesCommand> {
-    let note = text(t!("atlas-properties-at-once")).caption().width(Length::Fill);
-    let close = button(PropertiesCommand::Close).primary();
-    let row = row![note, close].spacing(Space::Related).align(Align::Center);
-    ground(Ground::Foot, Inset::of(9.0, 13.0).around(row)).width(Length::Fill)
-}
 
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::clipboard::{ClipboardData, PasteError};
 use dukui::prelude::*;
@@ -43,9 +35,10 @@ use file_kit::names;
 use file_kit::places::Where;
 use file_kit::work::{Docd, Failure, Step};
 
+use crate::asking::Asker;
 use crate::common::Common;
 use crate::look::{Ground, Inset, ground};
-use crate::pane::PaneId;
+use crate::questions::Reply;
 use access::Bit;
 use facts::Thing;
 use front::Front;
@@ -131,7 +124,7 @@ pub struct Properties {
     /// The person who looks.
     me: u32,
     /// By what the drives tell this window from the others.
-    by: PaneId,
+    asker: Asker,
     accounts: Accounts,
     /// The folders whose own folders are apps.
     apps: Vec<String>,
@@ -271,32 +264,15 @@ pub enum PropertiesCommand {
     Told(Result<(), Failure>),
     /// Ejects the drive, after the questions there may be.
     Eject,
-    /// Ejects it, whatever is in its Trash.
-    EjectNow,
-    /// Ejects it once the work on it is done.
-    EjectWhenDone,
-    /// Stops the work on it, and ejects it then.
-    StopAndEject,
-    /// Empties its Trash, and ejects it then.
-    EmptyAndEject,
-    /// Brings the program that uses the drive to the front.
-    ShowProgram {
-        /// Its number.
-        process: u64,
-        /// Its name.
-        program: String,
-    },
+    /// An answer to the question in front, with the words on its button.
+    #[command(internal)]
+    Reply(Reply, Text),
     /// Asks whether the Trash of the drive is to be emptied.
     #[command(internal)]
     AskEmpty,
-    /// Empties it.
-    EmptyNow,
     /// Lets everyone here use the drive, or only the person.
     Everyone(bool),
 }
-
-/// The windows made so far, by which the drives know each.
-static MADE: AtomicU64 = AtomicU64::new(0);
 
 impl Properties {
     /// The window about `of`, at `now`.
@@ -327,15 +303,13 @@ impl Properties {
                 Subject::Files(items.iter().map(|item| item.path(&folder)).collect())
             }
         };
-        // From the other end than the panes, whose numbers count up.
-        let by = PaneId(u64::MAX - MADE.fetch_add(1, Ordering::Relaxed));
         Properties {
             common,
             subject,
             now,
             docd,
             me,
-            by,
+            asker: Asker::default(),
             accounts,
             apps,
             page: PropertiesPage::General,
@@ -406,7 +380,7 @@ impl Properties {
                 beside: folder.map_or_else(Vec::new, facts::beside),
                 things: facts::read(&paths, &apps),
                 people: People::read(&accounts.passwd, &accounts.group),
-                trash: trash.map_or(0, |folder| facts::taken(&folder)),
+                trash: trash.map_or(0, |folder| crate::paths::taken(&folder)),
             })
         };
         cx.spawn_blocking(work, PropertiesCommand::Read);
@@ -415,7 +389,13 @@ impl Properties {
     /// Takes in what was read, and counts what folders hold where that is new.
     fn take(&mut self, read: Read, cx: &mut Cx<Properties>) {
         self.reading = false;
+        let before = self.one().map(|thing| thing.seen);
         self.read = Some(read);
+        if self.one().map(|thing| thing.seen) != before {
+            // The sum was that of the file as it was.
+            cx.cancel("sum");
+            self.sum = Sum::Idle;
+        }
         self.count_folders(cx);
         if std::mem::take(&mut self.stale) {
             self.read_again(cx);
@@ -541,17 +521,20 @@ impl Properties {
             PropertiesCommand::Told(Ok(())) => {}
             PropertiesCommand::Told(Err(failure)) => self.refused(&failure),
             PropertiesCommand::Eject => self.eject(cx),
-            PropertiesCommand::EjectNow => self.eject_now(cx),
-            PropertiesCommand::EjectWhenDone => self.eject_after_work(false, cx),
-            PropertiesCommand::StopAndEject => self.eject_after_work(true, cx),
-            PropertiesCommand::EmptyAndEject => self.empty_and_eject(cx),
-            PropertiesCommand::ShowProgram { process, .. } => self.show_program(process, cx),
-            PropertiesCommand::AskEmpty => self.front = Some(Front::Empty),
-            PropertiesCommand::EmptyNow => self.empty_now(cx),
+            PropertiesCommand::Reply(reply, _) => self.replied(&reply, cx),
+            PropertiesCommand::AskEmpty => self.ask_empty(),
             PropertiesCommand::Everyone(everyone) => self.set_everyone(everyone, cx),
             _ => {}
         }
     }
+}
+
+/// The line at the foot, with Close.
+fn foot() -> Element<PropertiesCommand> {
+    let note = text(t!("atlas-properties-at-once")).caption().width(Length::Fill);
+    let close = button(PropertiesCommand::Close).primary();
+    let row = row![note, close].spacing(Space::Related).align(Align::Center);
+    ground(Ground::Foot, Inset::of(9.0, 13.0).around(row)).width(Length::Fill)
 }
 
 impl Component for Properties {
