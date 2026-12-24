@@ -25,6 +25,9 @@ use crate::window::Atlas;
 pub(crate) use drops::{carried, drag_preview};
 pub(crate) use trouble::{instead, nothing_here};
 
+/// The least the folders are high over the details, in points.
+const FOLDERS: f64 = 120.0;
+
 /// How narrow a window is, in points, whose sidebar is a menu in the command bar.
 const NARROW: f64 = 720.0;
 
@@ -70,8 +73,10 @@ fn folders(atlas: &Atlas) -> Element<AtlasCommand> {
     };
     // What was done, with its Undo, is said over their foot, clear of the
     // details.
-    let folders = folders.height(Length::Fill).holds_notes();
-    if atlas.kept.get().details { col![folders, foot::foot(atlas)].spacing(0.0) } else { folders }
+    let folders = pane(folders.height(Length::Fill).holds_notes()).min_height(FOLDERS);
+    let details = atlas.kept.get().details.then(|| pane(foot::foot(atlas)).fits().key("details"));
+    // The two have keys, so that details that come back leave the folders be.
+    split([folders.key("folders")].into_iter().chain(details)).down().id("atlas.foot").into_element()
 }
 
 /// The name of what `pane` shows, and its icon.

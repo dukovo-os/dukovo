@@ -333,7 +333,7 @@ impl Question {
                 let large = t!("atlas-link-broken", name = shown(name));
                 let below = t!("atlas-link-broken-to", to = shown(to));
                 let replies = vec![Reply::PointElsewhere, Reply::Trash];
-                say("emblem-symbolic-link", large, Some(below), replies)
+                say("insert-link", large, Some(below), replies)
             }
             Question::NothingOpens { name, kind } => {
                 let large = t!("atlas-nothing-opens", name = shown(name));

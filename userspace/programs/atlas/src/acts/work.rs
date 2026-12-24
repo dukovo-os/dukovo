@@ -5,6 +5,8 @@
 //! made is chosen, and the bar at the bottom offers to undo it. And undo,
 //! redo, and files that are dropped.
 
+use std::time::Duration;
+
 use dukui::drag::{DataKind, DropData, DropOffer, DropOperation};
 use dukui::{Cx, Place, Text, t};
 use file_kit::drag::{self, Held, Target};
@@ -23,8 +25,12 @@ use crate::pane::Naming;
 use crate::paths;
 use crate::questions::Question;
 use crate::window::Atlas;
-use crate::work_window::WorkWindow;
+use crate::work_window::{WorkWindow, clashes};
 use crate::working::{Asked, Then};
+
+/// How long what was done is offered to be taken back, which Ctrl+Z does
+/// for longer.
+const UNDO: Duration = Duration::from_secs(8);
 
 impl Atlas {
     /// Follows what docd tells of the work `asked`.
@@ -53,6 +59,11 @@ impl Atlas {
                 }
                 return;
             }
+            Step::Names { job, count } => {
+                let docd = self.common.get().docd().clone();
+                cx.open_window(clashes::window(self.common.clone(), docd, job, count));
+                return;
+            }
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let Some(asked) = self.working.ended(number) else { return };
@@ -66,7 +77,7 @@ impl Atlas {
                 self.trouble = Some(why);
             }
             Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
-            Step::Job(_) | Step::GoesOn => {}
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
         }
     }
 
@@ -137,7 +148,7 @@ impl Atlas {
         };
         let note = cx.show_note(said);
         if let Some(act) = end.act {
-            note.command(AtlasCommand::TakeBack(act));
+            note.stays(UNDO).command(AtlasCommand::TakeBack(act));
         }
     }
 

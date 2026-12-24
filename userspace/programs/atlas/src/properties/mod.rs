@@ -62,6 +62,12 @@ pub enum Of {
     Folder(String),
 }
 
+/// How large the window opens, in points: the same for whatever it is about,
+/// as a window opens where and as large as the last of its kind was left.
+const SIZE: (f64, f64) = (460.0, 560.0);
+/// How small it can be made.
+const LEAST: (f64, f64) = (360.0, 320.0);
+
 /// What the window is about, as it follows it.
 #[derive(Clone, Debug, PartialEq)]
 enum Subject {
@@ -283,8 +289,7 @@ impl Properties {
         let docd = common.get().docd().clone();
         let accounts = Accounts { passwd: accounts::PASSWD.into(), group: accounts::GROUP.into() };
         let properties = Properties::new(common, of, now, docd, sysapi::process::uid(), accounts);
-        let (width, height) = properties.size();
-        Window::new(properties).size(width, height).min_size(360.0, 320.0)
+        Window::new(properties).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
     }
 
     fn new(
@@ -325,15 +330,6 @@ impl Properties {
             trouble: None,
             front: None,
             ejecting: false,
-        }
-    }
-
-    /// How large the window is at first.
-    fn size(&self) -> (f64, f64) {
-        match &self.subject {
-            Subject::Drive(_) => (400.0, 520.0),
-            Subject::Files(paths) if paths.len() > 1 => (400.0, 430.0),
-            Subject::Files(_) => (460.0, 560.0),
         }
     }
 

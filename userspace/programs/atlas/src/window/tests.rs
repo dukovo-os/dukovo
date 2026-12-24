@@ -19,6 +19,8 @@ use crate::kept::Kept;
 use crate::pane::Left;
 use crate::scratch::{PATIENCE, Played, Scratch};
 
+mod details;
+
 /// A home with a few folders and files.
 fn home() -> Scratch {
     let home = Scratch::new();
@@ -426,6 +428,8 @@ mod dropping {
         for (view, role) in VIEWS {
             app.press(view);
             app.press(keys);
+            // The bar with Undo from the last drop is over the last rows.
+            app.advance(Duration::from_secs(10));
             app.settle();
             // A press beside the name of a row that is not chosen draws a
             // frame, and a second one at once opens the file.

@@ -18,6 +18,7 @@ use dukui::prelude::*;
 use file_kit::places::{Places, Where};
 use file_work::split;
 
+use crate::address::path;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::halves::Halves;
@@ -30,8 +31,6 @@ use crate::work_window::WorkWindow;
 
 /// Atlas's name among the apps.
 const ID: &str = "org.dukovo.atlas";
-/// The scheme of Atlas's own links.
-const SCHEME: &str = "atlas";
 /// The link that has folders open with the largest first.
 const BY_SIZE: &str = "by-size";
 
@@ -57,7 +56,7 @@ pub fn launch() -> dukui::Result {
 
 /// What `link` names, if it is one of Atlas's own.
 fn own(link: &Url) -> Option<&str> {
-    (link.scheme() == SCHEME).then(|| link.host())
+    (link.scheme() == path::OWN).then(|| link.host())
 }
 
 /// The person's home, or the top of the main disk for somebody without one.
@@ -114,19 +113,13 @@ impl Atlas {
     /// The window of the place that `link` names, if it names one.
     fn of_link(link: &Url) -> Option<Atlas> {
         let at = |place| Atlas::at(place, Left::default());
-        Some(match own(link)? {
-            "home" => {
-                let home = Shared::<Common>::of_app().get().places().home().to_owned();
-                at(Where::Folder(home))
-            }
-            "computer" => at(Where::Computer),
-            "trash" => at(Where::Trash),
-            "empty-trash" => {
-                let question = Some(Question::Empty { drive: None, there: None });
-                Atlas { question, ..at(Where::Trash) }
-            }
-            _ => return None,
-        })
+        let name = own(link)?;
+        if name == "empty-trash" {
+            let question = Some(Question::Empty { drive: None, there: None });
+            return Some(Atlas { question, ..at(Where::Trash) });
+        }
+        let common = Shared::<Common>::of_app();
+        path::own(name, common.get().places().home()).map(at)
     }
 
     /// Opens what was asked for from outside.

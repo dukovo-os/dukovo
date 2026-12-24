@@ -58,6 +58,10 @@ atlas-free-label = Free
 atlas-free = { $free } of { $all }
 
 atlas-fact = { $fact }:
+atlas-folders = Folders
+atlas-files = Files
+atlas-hidden = Hidden
+atlas-number = { $count }
 # Beside the folder that something in the Trash was in.
 atlas-was-in = Was in
 # A folder, by the folders it is in.
@@ -294,6 +298,8 @@ atlas-keys-larger-smaller = Larger, smaller
 atlas-keys-views = The nine views
 atlas-keys-to = to
 atlas-keys-address = The address
+atlas-keys-to-name = Go to a name
+atlas-keys-letter = a letter
 atlas-keys-close-tab = Close
 atlas-keys-reopen = Open the last closed
 atlas-keys-in-tab = In a new tab
