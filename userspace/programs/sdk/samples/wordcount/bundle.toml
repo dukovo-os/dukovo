@@ -1,0 +1,7 @@
+# What Dukovo shows and asks about the command (bundle.toml(5)).
+id = "org.example.wordcount"
+name = "Wordcount"
+icon = "utilities-terminal"
+sdk = "1.0"
+# A program for the terminal, with no window.
+kind = "command"

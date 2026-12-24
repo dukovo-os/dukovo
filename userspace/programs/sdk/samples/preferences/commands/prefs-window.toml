@@ -1,0 +1,6 @@
+format = 1
+prefix = "prefs-window"
+uses = ["prefs"]
+
+[commands.use-usual]
+description = "Puts every preference back as it came."
