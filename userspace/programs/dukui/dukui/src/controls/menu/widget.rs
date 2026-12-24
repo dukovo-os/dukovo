@@ -193,6 +193,14 @@ struct MenuWidget {
     kind: MenuKind,
 }
 
+/// The item of the menu of `link` that is lit as a key comes: the one the
+/// pointer moved to since the last key, or else the one with the focus, if
+/// keys were used. A menu that a press opened has the focus on its first
+/// item, and nothing says so.
+fn lit(link: &Link, focused: usize, cx: &EventCx<'_>) -> Option<usize> {
+    link.pointed().map(|(on, _)| on).or(cx.ring_shown.then_some(focused))
+}
+
 impl AnyWidget for MenuWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
@@ -239,10 +247,13 @@ impl AnyWidget for MenuWidget {
                 let rtl = cx.direction() == Direction::RightToLeft;
                 match key.key() {
                     Key::Named(step @ (Named::Up | Named::Down)) => {
-                        let Some(from) = cx.via_child() else { return Handled::No };
+                        let Some(focused) = cx.via_child() else { return Handled::No };
                         let slots = &self.kind.slots;
                         let count = slots.len();
                         let down = *step == Named::Down;
+                        // With none lit, Down goes to the first and Up to the last.
+                        let from = lit(&self.kind.link, focused, cx);
+                        let from = from.unwrap_or(if down { count - 1 } else { 0 });
                         let next = (1..count).map(|by| {
                             if down { (from + by) % count } else { (from + count - by) % count }
                         });
@@ -274,6 +285,16 @@ impl AnyWidget for MenuWidget {
                         }
                         cx.relayout();
                     }
+                    // The item with the focus took it if it is lit.
+                    Key::Named(Named::Enter | Named::Space) => {
+                        if let Some((on, _)) = self.kind.link.pointed()
+                            && self.kind.slots.get(on).is_some_and(|slot| slot.selectable)
+                            && key.phase() == KeyPhase::Down
+                        {
+                            cx.focus_child(on);
+                            cx.activate_child(on);
+                        }
+                    }
                     Key::Character(typed) if held.alt && !held.control && !held.logo => {
                         let Some(letter) = typed.chars().next().map(lower) else {
                             return Handled::No;
@@ -290,6 +311,8 @@ impl AnyWidget for MenuWidget {
                     _ => return Handled::No,
                 }
                 self.kind.link.keyed();
+                // The item the pointer is on is not lit any more.
+                cx.repaint();
                 Handled::Yes
             }
             // Its edge, a line or a heading; an item says so itself.
@@ -534,7 +557,8 @@ impl AnyWidget for ItemWidget {
             painter.fill(&line, cx.color(Token::AreaBorder));
             return;
         }
-        let lit = self.shown.available && (self.touch.hovered || cx.ringed() || self.is_open());
+        let is_pointed = self.pointed_at().is_some();
+        let lit = self.shown.available && (is_pointed || cx.ringed() || self.is_open());
         if lit {
             let outline = RoundedRect::new(bounds, cx.token_size("corner.field"));
             painter.fill(&outline, cx.color_named("item.hover.1"));
@@ -685,6 +709,8 @@ impl AnyWidget for ItemWidget {
                 Some(found) => {
                     self.kind.link.keyed();
                     cx.focus_sibling(found);
+                    // Another item, which the pointer is on, is not lit now.
+                    cx.relayout();
                     Handled::Yes
                 }
                 None => Handled::No,
@@ -704,13 +730,27 @@ impl AnyWidget for ItemWidget {
                 return Handled::Yes;
             }
         }
+        // What the keys choose is what is lit.
+        if let Event::Key(key) = event
+            && matches!(key.key(), Key::Named(Named::Enter | Named::Space))
+            && !self.touch.pressed
+            && lit(&self.kind.link, self.kind.index, cx) != Some(self.kind.index)
+        {
+            return Handled::No;
+        }
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
         if let Event::Pointer(pointer) = event {
             // Only a pointer that moves chooses: a menu that opens under one
             // that lies still waits for it.
             match pointer.phase() {
                 PointerPhase::Move if self.touch.hovered => {
-                    self.kind.link.point(self.kind.index, cx.now());
+                    if self.kind.link.point(self.kind.index, cx.now()) {
+                        cx.repaint();
+                        // One item is lit, by the keys or by the pointer.
+                        if cx.ring_shown && self.shown.available {
+                            cx.focus_sibling(self.kind.index);
+                        }
+                    }
                 }
                 PointerPhase::Leave | PointerPhase::Cancel => self.kind.link.leave(self.kind.index),
                 _ => {}

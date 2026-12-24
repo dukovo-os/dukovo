@@ -78,6 +78,9 @@ pub(super) struct Keys {
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
+    /// Whether the last press was a key's, and not a pointer's or a
+    /// finger's.
+    pub(super) used: bool,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
     /// Alt was pressed and nothing else since, so letting go opens the
@@ -161,6 +164,7 @@ impl WindowHost {
             self.drag_modifiers(app, key.modifiers);
         }
         self.keys.last = key.time;
+        self.keys.used |= key.pressed;
         let code = KeyCode::from_evdev(key.code);
         if key.pressed {
             self.keys.down.press(code);
@@ -919,7 +923,6 @@ fn edit_key(kind: EditKind) -> &'static str {
     }
 }
 
-/// Whether `key` only modifies others.
 /// Whether `key` moves the keyboard's place within a widget: an arrow,
 /// Home, End or a page key.
 fn moves_the_place(key: &Key) -> bool {
@@ -938,6 +941,7 @@ fn moves_the_place(key: &Key) -> bool {
     )
 }
 
+/// Whether `key` only modifies others.
 pub(super) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,

@@ -346,6 +346,52 @@ fn a_submenu_stays_while_the_pointer_crosses_another_item_on_its_way_into_it() {
 }
 
 #[test]
+fn the_keys_begin_at_what_is_lit_in_a_menu_that_a_press_opened() {
+    // The focus is on Pin from the start, which nothing says.
+    for (key, on) in [("Down", "Pin"), ("Up", "Empty Trash")] {
+        let mut app = app();
+        app.click(Role::MenuItem, "Note");
+        for unlit in ["Enter", "Space"] {
+            app.press(unlit);
+            assert!(ran().is_empty() && app.surfaces().len() == 1, "{unlit} chose what is not lit");
+        }
+        app.press(key);
+        assert_eq!(focused(&mut app).as_deref(), Some(on));
+        app.press("Enter");
+        assert_eq!((ran().len(), app.surfaces().len()), (1, 0));
+    }
+    // One that a key opened has its first item lit.
+    let mut app = app();
+    app.press("F10");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Sort By"));
+    // Whether keys were used before the press does not matter.
+    app.press("Escape");
+    app.click(Role::MenuItem, "Note");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Pin"));
+}
+
+#[test]
+fn the_keys_go_on_from_the_item_that_the_pointer_lights() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Move To"));
+    // Once keys are used the focus goes with the pointer too, as one item is
+    // lit and no more.
+    app.hover(Role::MenuItem, "Empty Trash");
+    assert_eq!(focused(&mut app).as_deref(), Some("Empty Trash"));
+    app.press("Enter");
+    assert_eq!(ran(), [NoteCommand::EmptyTrash]);
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Empty Trash");
+    app.press("Space");
+    assert_eq!(ran().len(), 2);
+}
+
+#[test]
 fn a_submenu_that_a_key_closed_or_opened_goes_by_the_pointer_only_once_it_moves_elsewhere() {
     let mut app = app();
     app.click(Role::MenuItem, "Note");
@@ -499,7 +545,7 @@ fn typing_letters_moves_to_the_item_that_starts_with_them() {
 #[test]
 fn the_same_letter_typed_again_goes_on_to_the_next_item_that_starts_with_it() {
     let mut app = app();
-    app.click(Role::MenuItem, "Note");
+    app.press("F10");
     app.press("Down");
     app.press("Down");
     assert_eq!(focused(&mut app).as_deref(), Some("Move To"));
@@ -589,7 +635,7 @@ fn the_menu_key_and_shift_f10_open_the_context_menu_of_the_focused_element() {
 fn the_arrows_that_open_and_close_a_submenu_swap_in_a_right_to_left_window() {
     let mut app = app();
     app.set_direction(crate::testing::Direction::RightToLeft);
-    app.click(Role::MenuItem, "Note");
+    app.press("F10");
     app.press("Down");
     app.press("Left");
     app.expect(Role::RadioMenuItem, "Title");
@@ -791,6 +837,7 @@ fn growing() -> (TestApp, Rc<RefCell<Vec<&'static str>>>) {
 fn an_item_keeps_the_focus_when_an_entry_appears_above_it_in_an_open_menu() {
     let (mut app, picked) = growing();
     app.right_click(Role::Button, "Grow");
+    app.press("Down");
     app.press("Down");
     assert_eq!(focused(&mut app).as_deref(), Some("x.b"));
     app.run(Change::Grow);

@@ -796,6 +796,11 @@ impl WindowHost {
                 self.tree.focus_dialog(&[FIRST + index]);
             } else {
                 self.tree.focus_within(&[FIRST + index]);
+                // A menu that a key opened shows where the next key goes on
+                // from.
+                if self.keys.used {
+                    self.tree.show_ring(true);
+                }
             }
         }
     }

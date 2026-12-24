@@ -52,6 +52,7 @@ fn a_picture_is_under_everything_pixel_for_pixel_and_stays_when_desktopd_ends() 
     assert_eq!(world.showed(), before);
     desk.ends(&mut world);
     shows_paper(&mut world, 1);
+    world.all_pong();
     assert_eq!(world.desktop.due(world.now()), None);
 }
 
