@@ -115,6 +115,11 @@ pub(super) struct Keyboard {
     rate: u32,
     delay: Duration,
     held: Option<Held>,
+    /// The keys the app was told went down and not that they came up, and
+    /// when the last key did either. A key that closes a dialog may come up
+    /// before another window has the keyboard, and is told then.
+    down: Vec<u32>,
+    last: Duration,
     /// The window that has the keyboard.
     pub(super) focus: Option<WindowId>,
     /// The window that a popup had the keyboard for as it closed, until the
@@ -150,6 +155,8 @@ impl Default for Keyboard {
             rate: REPEAT_RATE,
             delay: REPEAT_DELAY,
             held: None,
+            down: Vec::new(),
+            last: Duration::ZERO,
             focus: None,
             after_popup: None,
             time: None,
@@ -255,12 +262,15 @@ impl Keyboard {
         now: Instant,
     ) -> Option<KeyEvent> {
         let event = self.event(code, pressed, false, time)?;
+        self.last = time;
+        self.down.retain(|down| *down != code);
         if !pressed {
             if self.held.is_some_and(|held| held.code == code) {
                 self.held = None;
             }
             return Some(event);
         }
+        self.down.push(code);
         let (keymap, _) = self.layout.as_ref()?;
         let repeats = keymap.key_repeats(xkb::Keycode::new(code + XKB_FROM_EVDEV));
         self.held = (repeats && self.rate > 0).then(|| Held {
@@ -287,6 +297,15 @@ impl Keyboard {
         self.held = None;
         self.focus = None;
         self.after_popup = None;
+    }
+
+    /// The keys that came up while no window had the keyboard, for the
+    /// window that has it now, with the keys `still` held.
+    fn came_up(&mut self, still: &[u32]) -> Vec<KeyEvent> {
+        let (down, up) = self.down.drain(..).partition(|code| still.contains(code));
+        self.down = down;
+        let up: Vec<u32> = up;
+        up.into_iter().filter_map(|code| self.event(code, false, false, self.last)).collect()
     }
 
     /// When the held key is next pressed again.
@@ -357,11 +376,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 told.keyboard.repeat_info(rate, delay);
             }
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter { surface, keys, .. } => {
                 let window = surface.data::<WindowId>().copied();
                 // One that closed meanwhile has it no more.
                 if let Some(window) = window.filter(|window| told.windows.contains_key(window)) {
-                    told.keyboard_entered(window);
+                    let (keys, _) = keys.as_chunks();
+                    let held: Vec<u32> = keys.iter().copied().map(u32::from_ne_bytes).collect();
+                    told.keyboard_entered(window, &held);
                 }
             }
             wl_keyboard::Event::Leave { .. } => told.lose_keyboard(),
@@ -408,14 +429,15 @@ impl Told {
         let after = &mut self.keyboard.after_popup;
         if after.as_ref().is_some_and(|(_, last)| last == asked) {
             let window = after.take().map(|(window, _)| window);
+            self.keyboard.down.clear();
             self.events.extend(window.map(|window| Event::Focus { window, focused: false }));
         }
     }
 
-    /// The window server gave the window `window` the keyboard. A popup's
-    /// parent that still waits to hear where the keyboard went, and is
-    /// another window, lost it.
-    fn keyboard_entered(&mut self, window: WindowId) {
+    /// The window server gave the window `window` the keyboard, with the
+    /// keys `held` down. A popup's parent that still waits to hear where the
+    /// keyboard went, and is another window, lost it.
+    fn keyboard_entered(&mut self, window: WindowId, held: &[u32]) {
         let waiting = self.keyboard.after_popup.as_ref().map(|(parent, _)| *parent);
         if let Some(parent) = waiting.filter(|parent| *parent != window) {
             self.events.push_back(Event::Focus { window: parent, focused: false });
@@ -423,6 +445,7 @@ impl Told {
         self.keyboard.left();
         self.keyboard.focus = Some(window);
         self.events.push_back(Event::Focus { window, focused: true });
+        self.events.extend(self.keyboard.came_up(held).into_iter().map(Event::Key));
     }
 
     /// The window that had the keyboard has it no more. If that was a popup
@@ -432,6 +455,8 @@ impl Told {
         if let Some(window) = self.keyboard.focus {
             self.events.push_back(Event::Focus { window, focused: false });
             self.keyboard.left();
+            // The window lets go of every key as it loses the keyboard.
+            self.keyboard.down.clear();
         }
     }
 }
@@ -446,6 +471,7 @@ mod tests {
     use super::super::Settles;
     use super::*;
 
+    const KEY_ESC: u32 = 1;
     const KEY_A: u32 = 30;
     const KEY_E: u32 = 18;
     const KEY_LEFTSHIFT: u32 = 42;
@@ -519,19 +545,50 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_comes_up_as_its_dialog_closes_is_up_for_the_window_that_has_the_keyboard_next() {
+        let (dialog, now) = (WindowId(2), Instant::now());
+        let mut told = Told { keyboard: keyboard("us", ""), ..Told::default() };
+        told.keyboard_entered(dialog, &[]);
+        press(&mut told.keyboard, KEY_ESC, now);
+        press(&mut told.keyboard, KEY_A, now);
+        assert_eq!(told.close_with_keyboard(dialog), None, "a dialog is no popup");
+        let up = told.keyboard.key(KEY_ESC, false, STARTED, now);
+        assert_eq!(up, None, "nobody has the keyboard");
+
+        told.events.clear();
+        told.keyboard_entered(WINDOW, &[KEY_A]);
+        let [Event::Focus { window: WINDOW, focused: true }, Event::Key(up)] =
+            told.events.make_contiguous()
+        else {
+            panic!("only Escape came up: {:?}", told.events);
+        };
+        assert_eq!((up.window, up.code, up.pressed), (WINDOW, KEY_ESC, false));
+    }
+
+    #[test]
+    fn a_window_that_loses_the_keyboard_lets_go_of_its_keys_and_the_next_hears_of_none() {
+        let mut told = Told { keyboard: keyboard("us", ""), ..Told::default() };
+        press(&mut told.keyboard, KEY_A, Instant::now());
+        told.lose_keyboard();
+        told.events.clear();
+        told.keyboard_entered(WINDOW, &[]);
+        assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: true }]);
+    }
+
+    #[test]
     fn a_popup_s_parent_hears_it_lost_the_keyboard_that_another_of_the_app_s_windows_got() {
         let [menu, _] = round_trips();
         let other = WindowId(WINDOW.0 + 1);
         let gained = |window| Event::Focus { window, focused: true };
         let mut told = Told::default();
         told.keyboard.after_popup = Some((WINDOW, menu.clone()));
-        told.keyboard_entered(other);
+        told.keyboard_entered(other, &[]);
         told.keyboard_settled(&menu);
         assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: false }, gained(other)]);
 
         told.events.clear();
         told.keyboard.after_popup = Some((WINDOW, menu));
-        told.keyboard_entered(WINDOW);
+        told.keyboard_entered(WINDOW, &[]);
         assert_eq!(told.events, [gained(WINDOW)]);
     }
 
