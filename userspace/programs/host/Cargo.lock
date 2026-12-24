@@ -1922,11 +1922,13 @@ dependencies = [
 name = "dukui-speed"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktopd",
  "display",
  "dukui",
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "launchers",
  "libc",
  "serde_json",
  "sysapi",

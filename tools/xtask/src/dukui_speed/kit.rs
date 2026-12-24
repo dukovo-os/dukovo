@@ -23,11 +23,12 @@ const MEASURED_TARGET: &str = "programs-measured";
 /// The package of the program that measures, and of its apps.
 const PACKAGE: &str = "dukui-speed";
 
-/// The apps, in both sorts.
-const APPS: [&str; 9] = [
+/// The apps, in both sorts, with the desktop some rows have.
+const APPS: [&str; 10] = [
     "speed-canvas",
     "speed-clock",
     "speed-counter",
+    "speed-desktop",
     "speed-editor",
     "speed-motion",
     "speed-notes",

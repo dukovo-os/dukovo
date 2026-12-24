@@ -83,6 +83,9 @@ impl Report {
     pub fn say_cost(&mut self, passed: &Passed, steps: u32) {
         self.say("window", Amount::Time(passed.window / steps));
         self.say("machine", Amount::Time(passed.machine / steps));
+        if let Some(desktop) = passed.desktop {
+            self.say("desktop", Amount::Time(desktop / steps));
+        }
         for Ran { name, cpu, wakes } in &passed.threads {
             let (ns, wakes) = ((*cpu / steps).as_nanos(), wakes / u64::from(steps));
             self.lines.push(format!("SPEED-THREAD {} {ns} ns {wakes} times {name}", self.row));
@@ -155,6 +158,7 @@ mod tests {
         let passed = Passed {
             window: ns(1_000),
             machine: ns(3_000),
+            desktop: Some(ns(200)),
             wakes: 9,
             threads: vec![ran("speed-notes", 700, 29), ran("dukui render", 300, 10)],
             others: vec![ran("logd", 90, 0)],
@@ -165,6 +169,7 @@ mod tests {
             [
                 "SPEED typing window 100 ns",
                 "SPEED typing machine 300 ns",
+                "SPEED typing desktop 20 ns",
                 "SPEED-THREAD typing 70 ns 2 times speed-notes",
                 "SPEED-THREAD typing 30 ns 1 times dukui render",
                 "SPEED-OTHER typing 9 ns logd",

@@ -47,6 +47,7 @@ pub mod person;
 pub mod pictures;
 pub mod preferences;
 pub mod previews;
+pub mod program;
 pub mod quick;
 pub mod run;
 pub mod search;

@@ -1,0 +1,323 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The rows of the desktop: desktopd(8) over a window, for a person with
+//! 500 apps ([`Stage::start_shell`]). Their counts have the window server,
+//! which moves the panels, and the desktop's own part.
+//!
+//! By the clock, a panel is complete with the last frame that the desktop
+//! draws for the key that opened it: its icons and what it has to ask for
+//! may come after its first.
+
+use std::time::Duration;
+
+use dukui::measure::Frame;
+use dukui_speed::window::RETITLE_KEYS;
+use dukui_speed::{COUNTER, WINDOW};
+use sysapi::time::monotonic_ns;
+
+use super::{Pace, Play, Row, Step, Way, count, list};
+use crate::cost::{self, Reading};
+use crate::frames::{Spread, Times};
+use crate::machine;
+use crate::report::{Amount, Report};
+use crate::stage::{Program, Stage};
+
+/// The window that has the keyboard.
+const BELOW: Program = Program { file: "speed-window", app_id: WINDOW };
+
+/// The app whose window comes and goes.
+const COMES: Program = Program { file: "speed-counter", app_id: COUNTER };
+
+/// What a row of steps is measured by: its frames too.
+const STEPS: &[Way] = &[Way::Counted, Way::Timed, Way::Frames];
+
+/// Between two steps of a panel: past its motion and its last icon, and at
+/// every moment of a refresh, as [`Pace::slow`].
+const PANEL: Duration = Duration::from_millis(503);
+
+/// The steps of a panel's row when it is counted: whole rounds of its keys.
+const COUNTED: u32 = 20;
+
+/// The steps before those that are timed.
+const FIRST: u32 = 10;
+
+/// The steps that are timed.
+const TIMED: u32 = 100;
+
+/// How often what a desktop does once is timed.
+const STARTS: usize = 5;
+
+/// From one start of the desktop to the next. The window server starts it
+/// three times in a minute at the most, and the time it lets one wait is not
+/// the desktop's.
+const STARTS_APART: Duration = Duration::from_secs(21);
+
+/// The new titles of a window.
+const TITLES: u32 = 50;
+
+/// How often a window comes and goes.
+const WINDOWS: u32 = 5;
+
+/// The keys of the row `search`: a word that begins the names of 20 apps,
+/// and what takes it back.
+const WORD: [&str; 10] =
+    ["B", "I", "R", "C", "H", "BackSpace", "BackSpace", "BackSpace", "BackSpace", "BackSpace"];
+
+pub(super) const ROWS: &[Row] = &[
+    Row {
+        name: "desktop_start",
+        about: "the desktop from the start of its program until all of it is drawn",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: start },
+    },
+    Row {
+        name: "desktop_rest",
+        about: "the desktop's memory, before and after the Super menu was open, and a minute in which nothing happens",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: at_rest },
+    },
+    Row {
+        name: "super_menu_first",
+        about: "Super opens the Super menu for the first time since the desktop started",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: super_menu_first },
+    },
+    Row {
+        name: "super_menu",
+        about: "Super opens the Super menu or closes it",
+        play: Play::Own { ways: STEPS, measure: super_menu },
+    },
+    Row {
+        name: "search",
+        about: "a letter more or less in the Super menu's search among 500 apps",
+        play: Play::Own { ways: STEPS, measure: search },
+    },
+    Row {
+        name: "desktop_title",
+        about: "a window changes its title, which the desktop hears",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: titles },
+    },
+    Row {
+        name: "desktop_window",
+        about: "what the desktop does for a window that opens or closes",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: windows },
+    },
+];
+
+/// Starts the desktop and opens a window over it that has the keyboard, and
+/// waits until the desktop has drawn what it has to. Returns the window.
+fn set(stage: &mut Stage) -> Result<u32, String> {
+    stage.start_shell()?;
+    let window = stage.open(BELOW, &[])?;
+    stage.find(window, "tab", "First")?;
+    stage.wait_active(window)?;
+    wait_at_rest(stage)?;
+    Ok(window)
+}
+
+fn wait_at_rest(stage: &Stage) -> Result<(), String> {
+    stage.shell().ok_or("the row has started no desktop")?.wait_at_rest()
+}
+
+/// The Super menu opens at Super and closes at Super, as a row that presses
+/// it takes for granted. It is closed again after this.
+fn opens_and_closes(stage: &mut Stage, window: u32) -> Result<(), String> {
+    stage.press("Super")?;
+    stage.wait_for_panel()?;
+    wait_at_rest(stage)?;
+    stage.press("Super")?;
+    stage.wait_active(window)?;
+    wait_at_rest(stage)
+}
+
+/// The frames the desktop told since the last time.
+fn told(stage: &Stage) -> Result<Vec<Frame>, String> {
+    let shell = stage.shell().ok_or("the row has started no desktop")?;
+    shell.frames.as_ref().ok_or("the desktop tells no frames")?.take()
+}
+
+/// From `began` until the last of `frames` that was drawn after it, if one
+/// was.
+fn complete(frames: &[Frame], began: u64) -> Option<Duration> {
+    let last = frames.iter().map(|frame| frame.record.commit).max()?;
+    last.checked_sub(began).map(Duration::from_nanos)
+}
+
+/// Measures `step`, done over and over and [`PANEL`] apart. By the clock,
+/// each step's name in `answers` is that of the time until what it asked for
+/// is complete, round after round; a step without one asks for nothing.
+fn steps(
+    stage: &mut Stage,
+    way: Way,
+    report: &mut Report,
+    answers: &[Option<&str>],
+    mut step: Step,
+) -> Result<(), String> {
+    let pace = Pace::new(COUNTED, PANEL);
+    match way {
+        Way::Counted => return count(stage, pace, step, report),
+        Way::Frames => return list(stage, pace, step, report),
+        Way::Timed => {}
+        Way::Wire => return Err("the desktop comes through no relay".to_owned()),
+    }
+    cost::pace(FIRST, PANEL, |number| step(stage, number))?;
+    told(stage)?;
+    let mut frames = Vec::new();
+    let mut times: Vec<Vec<Duration>> = vec![Vec::new(); answers.len()];
+    for number in FIRST..FIRST + TIMED {
+        let began = monotonic_ns();
+        step(stage, number)?;
+        std::thread::sleep(PANEL);
+        let drawn = told(stage)?;
+        let place = number as usize % answers.len();
+        if answers[place].is_some() {
+            let time = complete(&drawn, began).ok_or("the desktop drew nothing for a key")?;
+            times[place].push(time);
+        }
+        frames.extend(drawn);
+    }
+    report.say_times(&Times::of(&frames));
+    for (name, times) in answers.iter().zip(times) {
+        if let Some(name) = name {
+            report.say_spread(name, Spread::of(times));
+        }
+    }
+    Ok(())
+}
+
+fn super_menu(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    let window = set(stage)?;
+    opens_and_closes(stage, window)?;
+    let step: Step = Box::new(|stage, _| stage.press("Super"));
+    steps(stage, way, report, &[Some("complete"), None], step)
+}
+
+fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    let window = set(stage)?;
+    opens_and_closes(stage, window)?;
+    stage.press("Super")?;
+    stage.wait_for_panel()?;
+    wait_at_rest(stage)?;
+    let step: Step = Box::new(|stage, number| stage.press(WORD[number as usize % WORD.len()]));
+    steps(stage, way, report, &[Some("complete")], step)
+}
+
+fn super_menu_first(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    if way == Way::Counted {
+        set(stage)?;
+        let before = cost::settled(stage)?;
+        stage.press("Super")?;
+        stage.wait_for_panel()?;
+        report.say_cost(&cost::settled_since(stage, &before)?.since(&before), 1);
+        return Ok(());
+    }
+    let mut times = Vec::with_capacity(STARTS);
+    for _ in 0..STARTS {
+        set(stage)?;
+        told(stage)?;
+        let began = monotonic_ns();
+        stage.press("Super")?;
+        stage.wait_for_panel()?;
+        wait_at_rest(stage)?;
+        times.push(complete(&told(stage)?, began).ok_or("the desktop drew no Super menu")?);
+        stage.close()?;
+    }
+    report.say_spread("complete", Spread::of(times));
+    Ok(())
+}
+
+fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    // The first start reads the program and its pictures from a disk.
+    stage.start_shell()?;
+    wait_at_rest(stage)?;
+    stage.end_shell()?;
+    if way == Way::Counted {
+        let before = cost::settled(stage)?;
+        stage.start_shell()?;
+        let passed = cost::settled(stage)?.since(&before);
+        report.say_cost(&passed, 1);
+        let shell = stage.shell().ok_or("the desktop is gone")?;
+        let status = machine::status(shell.process)?;
+        report.say("desktop", Amount::Time(status.cpu));
+        report.say("read", Amount::Bytes(status.read));
+        return Ok(());
+    }
+    let (mut first, mut whole) = (Vec::new(), Vec::new());
+    for _ in 0..STARTS {
+        std::thread::sleep(STARTS_APART);
+        let began = monotonic_ns();
+        stage.start_shell()?;
+        wait_at_rest(stage)?;
+        let frames = told(stage)?;
+        let begins = frames.iter().map(|frame| frame.record.commit).min();
+        let begins = begins.ok_or("the desktop drew nothing")?;
+        first.push(Duration::from_nanos(begins.saturating_sub(began)));
+        whole.extend(complete(&frames, began));
+        stage.end_shell()?;
+    }
+    report.say_spread("first_frame", Spread::of(first));
+    report.say_spread("complete", Spread::of(whole));
+    Ok(())
+}
+
+fn at_rest(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+    let window = set(stage)?;
+    let before = cost::settled(stage)?;
+    say_memory(stage, report, "")?;
+    // Nothing is asked of it for the minute until the second reading.
+    let passed = cost::settled_since(stage, &before)?.since(&before);
+    report.say("wakes", Amount::Times(passed.wakes));
+    report.say_cost(&passed, 1);
+    opens_and_closes(stage, window)?;
+    cost::settled(stage)?;
+    say_memory(stage, report, "_used")
+}
+
+/// The desktop's memory now, each number's name ended with `when`: the
+/// pages only it holds, those of its program, and those it shares otherwise,
+/// which are its panels' pictures and the wallpaper.
+fn say_memory(stage: &Stage, report: &mut Report, when: &str) -> Result<(), String> {
+    let shell = stage.shell().ok_or("the row has started no desktop")?;
+    let memory = machine::memory(shell.process)?;
+    if memory.program == 0 {
+        return Err("the desktop's program is not shared: its file must have no write bits".into());
+    }
+    report.say(&format!("private{when}"), Amount::Kib(memory.private + memory.swapped));
+    report.say(&format!("program{when}"), Amount::Kib(memory.program));
+    report.say(&format!("windows{when}"), Amount::Kib(memory.shared));
+    Ok(())
+}
+
+fn titles(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    set(stage)?;
+    let pace = Pace::slow(TITLES);
+    if way == Way::Counted {
+        return count(stage, pace, Box::new(|stage, _| stage.press(RETITLE_KEYS)), report);
+    }
+    let before = Reading::take(stage)?;
+    cost::pace(pace.steps, pace.every, |_| stage.press(RETITLE_KEYS))?;
+    wait_at_rest(stage)?;
+    say_part(report, &Reading::take(stage)?.since(&before), TITLES)
+}
+
+/// The desktop's part of `passed` for each of `steps` steps. The rest is
+/// the apps', which other rows are for.
+fn say_part(report: &mut Report, passed: &cost::Passed, steps: u32) -> Result<(), String> {
+    let desktop = passed.desktop.ok_or("the desktop did not run all the time")?;
+    report.say("desktop", Amount::Time(desktop / steps));
+    Ok(())
+}
+
+fn windows(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+    set(stage)?;
+    let comes_or_goes = |stage: &mut Stage| {
+        cost::pace(2 * WINDOWS, PANEL, |number| match number % 2 {
+            0 => stage.open(COMES, &[]).map(drop),
+            _ => stage.close_last(),
+        })
+    };
+    // What only the first makes, such as the app's icon, is not of each.
+    comes_or_goes(stage)?;
+    let before = cost::settled(stage)?;
+    comes_or_goes(stage)?;
+    let passed = cost::settled_since(stage, &before)?.since(&before);
+    say_part(report, &passed, 2 * WINDOWS)
+}
