@@ -232,7 +232,7 @@ pub fn since(at: DateTime, now: DateTime) -> Text {
 }
 
 /// "December 2", or "December 2, 2025" for another year.
-fn day_alone(day: Date, today: Date) -> Text {
+pub(crate) fn day_alone(day: Date, today: Date) -> Text {
     if day.year() == today.year() {
         format::long_month_day(day)
     } else {

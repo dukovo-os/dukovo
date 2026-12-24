@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use dukui::time::Date;
 use dukui::{Text, format, t};
-use finding::ask::{Find, Inside};
+use finding::ask::{Find, Inside, MOST};
 use finding::class::Class;
 use finding::question::{Field, Kind, Question};
 use finding::sizes::Sizes;
@@ -169,8 +169,10 @@ impl Search {
             Within::Home => home,
             Within::Everywhere => "/",
         };
-        let is_in = |path: &&String| !file_work::is_in(path, first) || is_far(path);
-        std::iter::once(first.to_owned()).chain(self.also.iter().filter(is_in).cloned()).collect()
+        // What is far is left out of the folders around it.
+        let is_apart = |path: &&String| !file_work::is_in(path, first) || is_far(path);
+        let also = self.also.iter().filter(is_apart).cloned();
+        std::iter::once(first.to_owned()).chain(also).collect()
     }
 
     /// The question to findd for the first `most` files.
@@ -223,7 +225,13 @@ pub fn when_words(when: When, today: Date) -> Text {
         When::Week => t!("file-kit-search-last-days", days = 7),
         When::Month => t!("file-kit-search-last-days", days = 30),
         When::Year => t!("file-kit-search-last-days", days = 365),
-        When::Between(Some(first), Some(last)) if first == last => day(first),
+        When::Between(Some(first), Some(last)) if first == last => match first.parts() {
+            (year, None, _) if i32::from(year) == today.year() => t!("file-kit-search-this-year"),
+            (year, None, _) if i32::from(year) == today.year() - 1 => {
+                t!("file-kit-search-last-year")
+            }
+            _ => day(first),
+        },
         When::Between(Some(first), Some(last)) => {
             t!("file-kit-search-from-to", first = day(first), last = day(last))
         }
@@ -236,16 +244,14 @@ pub fn when_words(when: When, today: Date) -> Text {
     }
 }
 
-/// A day, a month or a year in words.
+/// A day, a month or a year in words that can stand within others.
 fn named_words(named: Named, today: Date) -> Text {
     let (year, month, day) = named.parts();
     let first = |month, day| Date::new(year.into(), month, day);
     let words = match (month, day) {
-        (None, _) if i32::from(year) == today.year() => Some(t!("file-kit-search-this-year")),
-        (None, _) if i32::from(year) == today.year() - 1 => Some(t!("file-kit-search-last-year")),
         (None, _) => None,
         (Some(month), None) => first(month, 1).map(format::month_year),
-        (Some(month), Some(day)) => first(month, day).map(|day| names::day(day, today)),
+        (Some(month), Some(day)) => first(month, day).map(|day| names::day_alone(day, today)),
     };
     words.unwrap_or_else(|| Text::from(year.to_string()))
 }
@@ -309,10 +315,11 @@ impl Progress {
             return t!("file-kit-search-stopped", found = listed);
         }
         let took = self.took.as_millis() as u64;
-        match self.found {
+        match listed {
             0 => t!("file-kit-search-nothing"),
-            found if found > listed as u64 => {
-                t!("file-kit-search-first", listed = listed, found = found)
+            // Fewer may be listed since some were deleted.
+            _ if self.found > u64::from(MOST) => {
+                t!("file-kit-search-first", listed = listed, found = self.found)
             }
             // What took so long that somebody noticed is no matter of
             // milliseconds.
@@ -419,7 +426,7 @@ mod tests {
             ("changed:2026-11", "November 2026"),
             ("changed:>2026-12-02", "After December 2"),
             ("changed:<2025-03", "Before March 2025"),
-            ("changed:2024..2025", "2024 to Last year"),
+            ("changed:2024..2025", "2024 to 2025"),
             ("size:empty", "Empty"),
             ("size:>1gb", "More than 1 GB"),
             ("size:>10mb", "Over 10 MB"),
@@ -445,10 +452,13 @@ mod tests {
         let took = Duration::from_millis(24);
         let done = Progress { is_done: true, found: 31, took, ..Progress::default() };
         assert_eq!(words(&done, 31), "31 found in 24 ms");
-        assert_eq!(words(&done, 30), "The first 30 of 31. More words find fewer");
+        // One of them was deleted since.
+        assert_eq!(words(&done, 30), "30 found in 24 ms");
+        let many = Progress { found: 81_000, ..done.clone() };
+        assert_eq!(words(&many, 10_000), "The first 10,000 of 81,000. More words find fewer");
         let slow = Progress { took: Duration::from_millis(1_240), ..done.clone() };
         assert_eq!(words(&slow, 31), "31 found in 1.2 s");
-        assert_eq!(words(&Progress { found: 0, ..done.clone() }, 0), "Nothing found");
+        assert_eq!(words(&done, 0), "Nothing found");
         let stopped = Progress { is_stopped: true, ..done.clone() };
         assert_eq!(words(&stopped, 4), "Stopped. 4 found so far");
 

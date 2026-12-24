@@ -293,8 +293,19 @@ fn a_file_that_the_index_still_has_does_not_show() {
     });
     let mut window = Window::new(&folder);
     window.types("tax");
-    window.until_done();
+    assert_eq!(window.until_done().found, 1);
     assert_eq!(window.told, ["tax.txt"]);
+}
+
+#[test]
+fn a_findd_that_ends_at_each_question_is_not_asked_forever() {
+    let folder = Scratch::new();
+    folder.write("tax.txt", "x");
+    findd(&folder, |_| Vec::new());
+    let mut window = Window::new(&folder);
+    window.types("tax");
+    assert_eq!(window.until_done().walked, [folder.path("")]);
+    assert_eq!(window.names(), "tax.txt");
 }
 
 #[test]
@@ -343,4 +354,33 @@ fn a_search_that_is_ended_keeps_what_it_found() {
     let progress = window.until_done();
     assert!(progress.is_done && progress.is_stopped);
     assert_eq!((window.names().as_str(), window.found_in("tax.txt")), ("tax.txt", FoundIn::Inside));
+}
+
+#[test]
+fn a_search_that_is_ended_while_all_files_come_keeps_the_first() {
+    let folder = Scratch::new();
+    let names: Vec<String> = (0..600).map(|at| format!("tax {at:03}")).collect();
+    names.iter().for_each(|name| folder.write(name, ""));
+    let top = folder.path("");
+    findd(&folder, move |ask| {
+        let Ask::Find(Find { most, .. }) = ask else { return vec![done(0)] };
+        let looking = |seen| (1, Answer::Looking { folder: "/volumes/STICK".into(), seen });
+        if *most > 500 {
+            return (0..60_000).map(looking).collect();
+        }
+        let first = names.iter().take(500);
+        let rows = first.map(|name| row(&top, name, Why::Begins)).collect();
+        vec![(0, Answer::Found(rows)), done(600)]
+    });
+    let mut window = Window::new(&folder);
+    window.types("tax");
+    window.until(|window| window.progress.last().is_some_and(|last| last.looking.is_some()));
+    window.line.end_search();
+    let progress = window.until_done().clone();
+    assert_eq!((progress.is_stopped, progress.found, window.rows.len()), (true, 500, 500));
+    // Asked for once more, it looks again and says so.
+    window.line.read_again();
+    window.until(|window| !window.progress.last().unwrap().is_done);
+    assert!(!window.progress.last().unwrap().is_stopped);
+    assert_eq!(window.rows.len(), 500);
 }

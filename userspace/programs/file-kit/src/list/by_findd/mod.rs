@@ -60,6 +60,8 @@ struct Open {
     again: bool,
     /// Whether some of its files are shown.
     shown: bool,
+    /// Whether a findd ended while it was asked this.
+    lost: bool,
     files: Vec<Row>,
     done: Option<Done>,
 }
@@ -138,9 +140,7 @@ impl Results<'_> {
     fn take_wants(&mut self) {
         let wanted = self.line.wanted();
         self.rows.want(&wanted);
-        // A place without an index would be looked through once more for
-        // each file that something is done with.
-        if !wanted.look_at.is_empty() && self.progress.walked.is_empty() {
+        if !wanted.look_at.is_empty() && wanted.looks && self.progress.walked.is_empty() {
             self.again_at = Some(Instant::now() + AGAIN);
         }
         self.wants.again |= wanted.again;
@@ -167,7 +167,8 @@ impl Results<'_> {
         }
         let is_due = self.again_at.is_some_and(|at| at <= Instant::now());
         if self.open.is_none() && (is_due || self.wants.again) {
-            self.wants.again = false;
+            // Only the person who asks for it is to see it at work.
+            self.progress.is_done &= !std::mem::take(&mut self.wants.again);
             return self.begin(MOST, true, Instant::now());
         }
         Ok(())
@@ -180,11 +181,12 @@ impl Results<'_> {
         let find = search.find(&self.finder.home, most);
         self.rows.begin(&search, &find, again);
         self.again_at = None;
+        self.progress.is_stopped = false;
         let (turn, files) = (self.line.turn(), Vec::new());
         let done = find.question.is_empty().then(Done::default);
         let is_done = done.is_some();
-        let open = Open { find, id: None, since, turn, again, shown: false, files, done };
-        self.open = Some(open);
+        let (id, shown, lost) = (None, false, false);
+        self.open = Some(Open { find, id, since, turn, again, shown, lost, files, done });
         self.errand.busy()?;
         if is_done { Ok(()) } else { self.ask() }
     }
@@ -303,7 +305,8 @@ impl Results<'_> {
         };
         open.id = None;
         open.files.clear();
-        self.ask()
+        // One that ends at each question would be asked forever.
+        if std::mem::replace(&mut open.lost, true) { self.walk() } else { self.ask() }
     }
 
     fn take(&mut self, answer: Answer) {
@@ -324,19 +327,21 @@ impl Results<'_> {
         let is_new = !open.shown;
         let waits = is_new && (open.again || open.since.elapsed() < GATHER);
         if waits && open.done.is_none() {
-            return Ok(());
+            let looks = open.again && self.progress.looking.is_some();
+            return if looks { self.tell_progress() } else { Ok(()) };
         }
         open.shown = true;
         // What was there before leaves with the first that take its place,
-        // or, where it is the answer to the same question, at the end.
-        let leaves = if open.again { open.done.is_some() } else { is_new };
+        // or, where it is the answer to the same question, at its end.
+        let is_stopped = self.progress.is_stopped;
+        let leaves = if open.again { open.done.is_some() && !is_stopped } else { is_new };
         self.rows.show(open.turn, &std::mem::take(&mut open.files), is_new, leaves)?;
         let Some(done) = open.done.take() else { return self.tell_progress() };
         let Open { find, since, again, .. } = &*open;
         let (since, again, is_all) = (*since, *again, find.most >= MOST);
         let is_whole = is_all || done.found <= self.rows.len() as u64;
         self.open = None;
-        if !(is_whole || self.progress.is_stopped) {
+        if !(is_whole || is_stopped) {
             // The first are there, so now all may come.
             return self.begin(MOST, true, since);
         }
@@ -346,6 +351,12 @@ impl Results<'_> {
             self.progress.took = since.elapsed();
         }
         let Done { found, walked, unread, half } = done;
+        // It counts files that went since, and none where it was stopped.
+        let is_more = found > u64::from(MOST) && !is_stopped;
+        let found = if is_more { found } else { self.rows.len() as u64 };
+        // A place without an index is not looked through once more for each
+        // file that something is done with.
+        self.again_at.take_if(|_| !walked.is_empty());
         let progress = std::mem::take(&mut self.progress);
         let looking = None;
         self.progress =
@@ -387,12 +398,12 @@ impl Results<'_> {
 
     /// Sleeps until there is something to do.
     fn sleep(&mut self) -> Result<(), Over> {
-        let gathers = self.open.as_ref().filter(|open| !open.shown && !open.again);
-        let gathers = gathers.map(|open| open.since + GATHER);
-        let until = [gathers, self.again_at].into_iter().flatten().min();
-        if self.open.is_none() {
+        let until = if let Some(open) = &self.open {
+            (!open.shown && !open.again).then(|| open.since + GATHER)
+        } else {
             self.errand.rest()?;
-        }
+            self.again_at
+        };
         self.errand.sleep(self.findd.as_ref().map(|(_, answers)| answers.as_fd()), until)
     }
 }
