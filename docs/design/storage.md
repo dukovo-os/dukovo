@@ -129,7 +129,8 @@ mounts' (`mnt_pcp`): processes opening files on one mount on different
 CPUs do not pass a count between them. To see how many there are,
 `unmount` pauses that counting and waits for an RCU grace period, after
 which every reference counts where it adds them up; a mount still in
-use goes back to counting on the CPUs. A mount that has left the tree is
+use goes back to counting on the CPUs. One whose disk is gone leaves the
+tree in spite of them (ADR 1263). A mount that has left the tree is
 freed by the last of its references, which adds the counts up as it
 goes.
 

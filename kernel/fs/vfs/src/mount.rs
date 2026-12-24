@@ -1760,7 +1760,9 @@ impl Vfs {
     /// Unmounts the filesystem whose root `path` beneath `base` is, after
     /// syncing it. Fails with [`Error::InUse`] while anything is mounted
     /// on it or any handle holds a place on it, and with the sync's error
-    /// if it fails, unless the mount's disk is gone.
+    /// if it fails. A mount whose disk is gone ([`Vfs::lose`]) leaves the
+    /// tree in spite of its handles and of the sync: its name is free, and
+    /// the last handle to go drops the filesystem (ADR 1263).
     pub fn unmount(&self, who: &Who, base: &Location, path: &str) -> Result<()> {
         if base.in_view() {
             return Err(Error::NotSupported);
@@ -1782,7 +1784,7 @@ impl Vfs {
         MountRef::pause(&mount);
         rcu::synchronize();
         // The table and `mount` hold it; anything more is a handle.
-        if MountRef::references(&mount) > 2 {
+        if MountRef::references(&mount) > 2 && !mount.lost.load(Ordering::Acquire) {
             MountRef::resume(&mount);
             return Err(Error::InUse);
         }

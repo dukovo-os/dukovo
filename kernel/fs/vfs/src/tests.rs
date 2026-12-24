@@ -1219,6 +1219,30 @@ fn a_mount_whose_disk_is_gone_unmounts_though_its_sync_fails() {
     vfs.remove(&K, &root, "stick").unwrap();
 }
 
+#[test]
+fn a_mount_whose_disk_is_gone_leaves_its_name_to_the_next_though_a_file_on_it_is_open() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "stick", DIR).unwrap();
+    let old = tmpfs(1 << 20);
+    vfs.mount(&K, &root, "stick", old.clone(), "sdb1", false).unwrap();
+    let file = vfs.open(&K, &root, "stick/file", create()).unwrap();
+    let folder = vfs.resolve(&K, &root, "stick").unwrap();
+    assert_eq!(vfs.unmount(&K, &root, "stick"), Err(Error::InUse));
+    vfs.lose(|source| source == "sdb1");
+    vfs.unmount(&K, &root, "stick").unwrap();
+
+    // The stick comes back, at the same place.
+    vfs.mount(&K, &root, "stick", tmpfs(1 << 20), "sdb1", false).unwrap();
+    assert_eq!(vfs.stat(&K, &root, "stick/file").err(), Some(Error::NotFound));
+    // Whoever holds the old one has what is left of it.
+    assert!(vfs.stat(&K, &folder, "file").is_ok());
+    assert_eq!(vfs.unmount(&K, &root, "stick"), Ok(()));
+    let held = KArc::strong_count(&old);
+    drop((file, folder));
+    assert!(KArc::strong_count(&old) < held, "the last handle lets go of the filesystem");
+}
+
 /// A filesystem holding changes it keeps a while before it writes them,
 /// as Btrfs keeps a transaction: its syncs counted.
 struct Waiting {
