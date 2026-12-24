@@ -263,7 +263,7 @@ impl WindowHost {
             return;
         }
         // An Escape the focused widget and those around it left closes the
-        // last surface opened that takes input.
+        // popover it is in, or the last surface opened that takes input.
         if escape && self.escape_closes_surface() {
             self.take_sent_key(app, code);
             self.escape_surface(app);

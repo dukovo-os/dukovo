@@ -137,6 +137,9 @@ pub(crate) struct WindowTree {
     /// The first of the root's children that are drawn on surfaces of
     /// their own, if any are.
     surfaces_from: Option<usize>,
+    /// Those that Tab goes through as part of the window, each with the
+    /// serial of the widget it comes after.
+    beside: Vec<(usize, u64)>,
     /// The root's child a modal dialog is on, while one shows: the person
     /// is kept from what is on those before it.
     modal: Option<usize>,
@@ -264,6 +267,7 @@ impl WindowTree {
             flat_scrolls: HashSet::new(),
             element_layers: Vec::new(),
             surfaces_from: None,
+            beside: Vec::new(),
             modal: None,
             read_apart: Vec::new(),
             tips: Vec::new(),
