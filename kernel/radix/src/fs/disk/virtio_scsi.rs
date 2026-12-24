@@ -48,7 +48,7 @@ use radix_sync::{Once, SpinLock};
 use radix_virtio::Transport;
 use radix_virtio::scsi::{Address, Answer, Direction, Scsi, response, scsi_status};
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Submitted, Volume};
 use super::scsi_health::{self, ATA_VENDOR};
 use super::{Entry, Ident, Name, SERIAL, Size, partitions, register, selftest};
 use crate::{Arch, sched};
@@ -140,11 +140,7 @@ pub struct ScsiLun {
 }
 
 impl Controller for ScsiLun {
-    fn room(&self, _op: Op, segments: usize) -> bool {
-        self.adapter.shared.lock_irq().scsi.room(segments) > 0
-    }
-
-    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<Submitted, Error> {
         let Request { op, sector, data, .. } = *request;
         let (cdb, direction) = match op {
             Op::Read | Op::Write | Op::WriteThrough => {
@@ -174,12 +170,13 @@ impl Controller for ScsiLun {
             }
         };
         let mut shared = self.adapter.shared.lock_irq();
-        let head = shared.scsi.submit_held(self.at, cdb.bytes(), data, direction).map_err(
-            |err| match err {
-                radix_virtio::Error::BadRequest => Error::OutOfRange,
-                _ => Error::Io,
-            },
-        )?;
+        let head = match shared.scsi.submit_held(self.at, cdb.bytes(), data, direction) {
+            Ok(head) => head,
+            // The adapter's other disks have what there was.
+            Err(radix_virtio::Error::Full) => return Ok(Submitted::NoRoom),
+            Err(radix_virtio::Error::BadRequest) => return Err(Error::OutOfRange),
+            Err(_) => return Err(Error::Io),
+        };
         let flush = op == Op::Flush;
         let query = scsi_health::may_refuse(op, data);
         if let Some(owner) = shared.owner.get_mut(usize::from(head)) {
@@ -189,7 +186,7 @@ impl Controller for ScsiLun {
         if !more {
             shared.scsi.notify();
         }
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn kick(&mut self) {

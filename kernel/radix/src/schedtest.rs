@@ -60,7 +60,7 @@ use radix_sched::{CpuSet, handon};
 use radix_sync::{Mutex, SpinLock};
 
 use crate::Arch;
-use crate::domains::{self, DomainRef, OomClass, Settings};
+use crate::domains::{self, DomainRef, OomClass, SERVER_RESERVE, Settings};
 use crate::sched::{self, Options, Policy, Run, STACK_PAGES, ThreadRef, wait};
 
 fn kmalloc() -> Kmalloc {
@@ -1505,6 +1505,37 @@ pub fn oom() {
     outcome.check(
         limited.usage_pages() == 0,
         format_args!("the limited domain still has {} pages charged", limited.usage_pages()),
+    );
+    // Its server goes on past the limit, up to the reserve, which nobody
+    // else has any of.
+    let refused = |pages, server| limited.charge_for(pages, server).is_err();
+    let held = 64 + SERVER_RESERVE;
+    let served = !refused(64, false)
+        && refused(1, false)
+        && !refused(SERVER_RESERVE, true)
+        && refused(1, true)
+        && limited.usage_pages() == held;
+    // With the others' pages gone, the server's still fill the limit.
+    limited.uncharge(64);
+    let kept = refused(1, false) && !refused(1, true);
+    // A server of a domain below has no part in this one's reserve.
+    let below = Settings { limit_pages: Some(1), ..Settings::new(OomClass::App) };
+    let above = match domains::create("oom-below", &limited, below, None) {
+        Ok(below) => {
+            let refused = below.charge_for(1, true).is_err();
+            domains::remove(&below);
+            refused
+        }
+        Err(_) => false,
+    };
+    limited.uncharge(SERVER_RESERVE + 1);
+    outcome.check(
+        served && kept && above && limited.usage_pages() == 0,
+        format_args!(
+            "a domain's reserve for its server: within it {served}, the server's alone {kept}, \
+             not for a domain below {above}, {} pages left",
+            limited.usage_pages()
+        ),
     );
     domains::remove(&limited);
 

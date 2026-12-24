@@ -142,7 +142,7 @@ export const dateWords = (seconds, zone) => day({
 /** What the dialog says after a send of `drafted`, whose answer is `shared`: one line for each. */
 export function sentLines(shared, drafted) {
   if (shared.waiting !== null) {
-    return [`The profile waits to be sent: ${shared.waiting.replace(/\.$/, '')}. reportd tries again by itself; it is listed under Sent profiles.`];
+    return [`The profile waits to be sent: ${shared.waiting.replace(/\.$/, '')}. reportd sends it later by itself, within a few hours of when the server can be reached; it is listed under Sent profiles.`];
   }
   const from = shared.countedFrom === null ? '' : ` from ${countedWords(shared.countedFrom)}`;
   const lines = [`Thank you. Your profile was sent and counts toward dukovo.org/hardware${from}.`];

@@ -204,6 +204,34 @@ flags OpenFlags: u32 {
     /// from the root, by the directory's path (ADR 0089). Kept only for
     /// a directory. (Since Phase 16, ADR 0498.)
     absolute_links_leave = 9;
+    /// What is opened may have its owner, mode, times and extended
+    /// attributes changed through a capability with the read right alone,
+    /// as fchmod(2) and futimens(2) change them through any descriptor on
+    /// Linux: radix-file(2)'s and, of `.`, radix-directory(2)'s
+    /// `set_access`, `set_times`, `set_attribute` and `remove_attribute`
+    /// then take the read right for the write right, and check what they
+    /// always do. It holds for the process that opened it alone, while
+    /// that acts for the user it did so for, and only if this directory's
+    /// capability has the write right, through which it could change them
+    /// by path: whoever else is handed the capability to read needs the
+    /// write right. The C library asks for it on every open but O_PATH's.
+    /// (Since version 20, ADR 0213.)
+    changes_by_owner = 10;
+    /// The write right of the directory capability it makes counts only in
+    /// a process that acts for the same user as this one
+    /// (radix-names(2)): handed to one that acts for another, the
+    /// capability reads, what needs the write or the control right fails
+    /// with denied, and what a call makes from it (`make_view`,
+    /// `copy_view`, `map_owners`) or attaches of it is as if it had
+    /// neither right.
+    /// The C library asks for it on every open, as it takes the write
+    /// right on a directory opened to read, which POSIX makes files
+    /// beneath, and on Linux whoever receives such a descriptor makes them
+    /// with permissions of their own or not at all. Kept only for a
+    /// directory whose name is this process's; `stamp` makes a capability
+    /// without it. (Since version 20, ADR 0214; for what is made from it
+    /// since version 22.)
+    writes_by_user = 11;
 }
 
 /// How `stat`, `set_times` and `set_access` find what they look at.
@@ -602,7 +630,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 19 {
+interface directory = 0x000b version 22 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -995,10 +1023,12 @@ interface directory = 0x000b version 19 {
                 read_only, io, corrupt, too_many_links, denied];
     /// Makes an empty view (ADR 0215) acting for this capability's name,
     /// and puts a capability to its root in slot `to` with the read,
-    /// write, control, copy and transfer rights, and this capability's
-    /// bypass right if it has it, which the view then has too. Deriving a
-    /// copy without the control right gives a program a view it cannot
-    /// add to.
+    /// control, copy and transfer rights, and this capability's write and
+    /// bypass rights if it has them, which the view then has too. A view
+    /// made without the write right changes nothing of what is attached to
+    /// it, whatever that was attached with. Deriving a copy without the
+    /// control right gives a program a view it cannot add to. (The write
+    /// right only from a capability that has it since version 22.)
     method make_view = 33 (to: slot) -> ()
         raises [no_such_slot, empty_slot, occupied, no_memory];
     /// Attaches the directory, file or device node the capability in slot
@@ -1358,10 +1388,21 @@ interface directory = 0x000b version 19 {
     /// kernel queues FUSE's `INIT` and returns; calls wait for the
     /// program's answer. A connection is served once: a second time fails
     /// with in_use, and one whose program has gone with not_connected.
-    /// Needs no right: only the capability reaches it. (Since Phase 18.)
-    method serve_fuse = 58 (connection: u32, to: slot) -> ()
+    /// The header of a request made by a call has the machine number of
+    /// the thread that made it in its last word (Linux's `total_extlen`
+    /// and `padding`, which are 0 with `mount_fuse`), as the server of a
+    /// Linux program's `/proc` needs it (ADR 0621). `map` is the slot of a
+    /// user map, which needs the write right, or 0 for none: with one, the
+    /// owners and groups the program gives are ids inside the map, which is
+    /// what a capability with a map shows and checks of them, as of the ids
+    /// a file's record keeps (ADR 0632), and in truth every file is the
+    /// map's maker's. Needs the write right on this directory, whose name
+    /// changes the files, and no other: only the capability reaches what it
+    /// makes. (Since Phase 18; the thread and `map` since version 21, the
+    /// right since version 22.)
+    method serve_fuse = 58 (connection: u32, to: slot, map: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
-                in_use, not_connected];
+                in_use, not_connected, denied];
     /// Makes a memory filesystem of its own, as `/devices/shm` is, on a
     /// mount in no tree, and puts a capability to its root in slot `to`,
     /// acting for this capability's name, with the read, write, copy,
@@ -1375,12 +1416,21 @@ interface directory = 0x000b version 19 {
     /// on to a program is narrowed first. Its root has mode 1777 and root
     /// as its owner. Its files and segments take their pages from the
     /// room memory files share, half of memory, and it may hold a file
-    /// for every two pages of memory. It goes with the last capability to
-    /// it or to anything in it. Needs no right: only the capability
-    /// reaches it. (Since Phase 18, ADR 0628; the bypass right since
-    /// version 19, ADR 0957.)
-    method memory_filesystem = 59 (to: slot) -> ()
-        raises [no_such_slot, empty_slot, wrong_kind, occupied, no_memory];
+    /// for every two pages of memory. Its files hold `size` bytes
+    /// together at most, rounded up to a page, and a write or a touch past
+    /// that is no_space or SIGBUS, as past the room; a `size` of 0 is no
+    /// limit but the room's, and segments never count towards it, as on
+    /// Linux. The pages of both are charged to the resource domain in slot
+    /// `domain`, on which that needs the write right or the control right,
+    /// as making a process in it does; 0 is the caller's own domain. It
+    /// goes with the last capability to it or to anything in it. Needs the
+    /// write right on this directory, whose name makes the files, and no
+    /// other: only the capability reaches it. (Since Phase 18, ADR 0628;
+    /// the bypass right since version 19, ADR 0957; `size` and `domain`
+    /// since version 20, ADR 0614; the write right since version 22.)
+    method memory_filesystem = 59 (to: slot, size: u64, domain: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
+                denied];
     /// Puts in slot `to` a capability to this directory whose name carries
     /// the user map in slot `map` (radix-user-map(2)), with this one's
     /// rights but the bypass right, which no mapped capability has. Each
@@ -1508,14 +1558,16 @@ interface directory = 0x000b version 19 {
     /// `ptmx` makes pseudo-terminals numbered from 0 among its own alone,
     /// each of which appears in it as its number, as `/devices/pts` holds
     /// the machine's. A view attaches it at a container's `/dev/pts`. It
-    /// goes with the last capability to it or to anything in it. Needs no
-    /// right: its `ptmx` makes at most 256 terminals, and all the folders
-    /// but `/devices/pts` together at most 768, which leaves the machine's
-    /// own its 256 whatever containers make (no_space past either), as
-    /// Linux's `kernel.pty.max` and `kernel.pty.reserve` do. (Since
-    /// version 19, ADR 0957.)
+    /// goes with the last capability to it or to anything in it. Needs the
+    /// write right, as `memory_filesystem` does. Its `ptmx` makes at most
+    /// 256 terminals, and all the folders but `/devices/pts` together at
+    /// most 768, which leaves the machine's own its 256 whatever containers
+    /// make (no_space past either), as Linux's `kernel.pty.max` and
+    /// `kernel.pty.reserve` do. (Since version 19, ADR 0957; the write
+    /// right since version 22.)
     method pts_instance = 66 (to: slot) -> ()
-        raises [no_such_slot, empty_slot, wrong_kind, occupied, no_memory];
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
+                denied];
     /// Writes an ipc record (radix-checkpoint(2)) for each System V
     /// segment and semaphore set of the memory filesystem at `path`, from
     /// the first numbered `from` or after, as many as fit in `records`, and

@@ -4,8 +4,8 @@
 # watchfiles, file watching on the notify crate, in Rust over PyO3: a shared
 # library for the stable ABI that maturin builds once, with the oldest line
 # (ADRs 0914 and 0915), at the version of Open WebUI's lock. It imports
-# anyio, whose recipe is beside it. Radix has no inotify yet, so notify's
-# `inotify` backend is not what runs (docs/deferred.md).
+# anyio, whose recipe is beside it. notify builds its `inotify` backend for
+# Linux only, so on Radix its `PollWatcher` runs (docs/deferred.md).
 name = "watchfiles"
 version = "1.3.0"
 license = "MIT"

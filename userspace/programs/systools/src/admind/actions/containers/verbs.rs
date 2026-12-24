@@ -977,8 +977,9 @@ verb! {
 }
 
 verb! {
-    /// `containers image remove ID`.
-    ImageRemove(RemovedImage): Change "image-remove" at "/image/{id}/remove", "Remove an image",
+    /// `containers image remove ID`, which with `force` waits for each of
+    /// the image's containers to stop.
+    ImageRemove(RemovedImage): Task "image-remove" at "/image/{id}/remove", "Remove an image",
     errors ["CTR-109"],
     words |args| flagged(&["image", "remove", &args.id], &[("--force", args.force)]),
     subject |args| Some(&args.id),

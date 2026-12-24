@@ -10,8 +10,9 @@
 //! and `exec` keeps it, as a Linux child shares its parent's UTS
 //! namespace. The Linux table's `uname` gives what the object in that slot
 //! holds ([`held`]), and its `sethostname` and `setdomainname` change it
-//! with CAP_SYS_ADMIN inside the program's user map and the write right
-//! on the slot. A program that holds none sees the machine's name.
+//! with the write right on the slot and CAP_SYS_ADMIN over the user map
+//! that owns the name ([`changeable`]). A program that holds none sees the
+//! machine's name.
 //! `/processes/<n>/hostname` shows the one a process holds.
 //!
 //! Locking: an object's names are behind one spin lock, held only to copy
@@ -28,9 +29,11 @@ use radix_abi::startup::SLOT_HOST;
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::info;
+use radix_linux::magic::Namespace;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::SpinLock;
 
+use super::linux::namespaces::{admin_over, linked};
 use super::methods::{Answer, answer};
 use super::objects::{self, Object};
 use super::process::ProcessObject;
@@ -148,12 +151,16 @@ pub fn held_rights(process: &ProcessObject) -> Option<(HostNameRef, Rights)> {
     }
 }
 
-/// The host name in `user`'s SLOT_HOST, if its capability has `needs`.
-pub fn held_with(user: &UserRef, needs: Rights) -> Option<HostNameRef> {
-    match objects::lookup(user.cspace, SLOT_HOST, ObjectKind::HostName, needs) {
-        Ok((_, Object::HostName(host))) => Some(host),
-        _ => None,
-    }
+/// The host name in `user`'s SLOT_HOST, if a program in a user map may
+/// change it: it holds the write right, and its process has CAP_SYS_ADMIN
+/// over the map that owns the name, as Linux asks of a UTS namespace's
+/// owner, whatever map the process has entered since. None for a process
+/// in no map.
+pub fn changeable(user: &UserRef) -> Option<HostNameRef> {
+    let held = objects::lookup(user.cspace, SLOT_HOST, ObjectKind::HostName, Rights::WRITE);
+    let Ok((_, Object::HostName(host))) = held else { return None };
+    let guard = linked(&user.process, Namespace::Uts).guard;
+    admin_over(user, guard.as_ref()).then_some(host)
 }
 
 /// Copies the caller's `buffer`, at most LENGTH_MAX bytes, into `out`, and
@@ -229,6 +236,13 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         abi::SET => {
             let a = SetArgs::decode(args)?;
             let host = lookup(Rights::WRITE)?;
+            // A program in a user map changes its container's name by
+            // Linux's rule, not by what its slot holds alone.
+            if user.process.in_user_map()
+                && !changeable(user).is_some_and(|held| Arc::ptr_eq(&held, &host))
+            {
+                return Err(error(Kernel::NotPermitted));
+            }
             let names = read_names(a.name, a.domain)?;
             *host.names.lock() = names;
             answer(label, 0, [0; 8])

@@ -133,11 +133,16 @@ export function imageWords(reference) {
 const ANY_ADDRESS = Object.freeze(['', '0.0.0.0', '::']);
 const isLoopback = (address) => address === '::1' || address.startsWith('127.');
 
+const bracketed = (address) => (address.includes(':') ? `[${address}]` : address);
+
+/** The address of the machine's a port is published on, in words. */
+export const boundWords = ({ host_ip: address }) => (ANY_ADDRESS.includes(address ?? '') ? 'All addresses' : address);
+
 /** A published port: "8080→80", with the address it is bound to if it is one, and "/udp". */
 export function portWords({
   host_ip: address = '', host, container, protocol,
 }) {
-  const bound = ANY_ADDRESS.includes(address ?? '') ? '' : `${address.includes(':') ? `[${address}]` : address}:`;
+  const bound = ANY_ADDRESS.includes(address ?? '') ? '' : `${bracketed(address)}:`;
   return `${bound}${host}→${container}${protocol && protocol !== 'tcp' ? `/${protocol}` : ''}`;
 }
 
@@ -157,7 +162,7 @@ export function openAddress(port, firewall, host) {
   const decision = decides(deciding.map((rule) => ({ ...rule, from: null, on: null })), { protocol: 'tcp', port: port.host, program: '' });
   if (decision.action !== 'allow') return null;
   const name = ANY_ADDRESS.includes(bound) ? host : bound;
-  const where = name.includes(':') && !name.startsWith('[') ? `[${name}]` : name;
+  const where = name.startsWith('[') ? name : bracketed(name);
   return `${port.host === 443 ? 'https' : 'http'}://${where}:${port.host}/`;
 }
 

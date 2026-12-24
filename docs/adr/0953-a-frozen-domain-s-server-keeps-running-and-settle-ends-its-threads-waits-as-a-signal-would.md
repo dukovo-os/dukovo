@@ -34,6 +34,19 @@ thread waits on, so the thread could not come to rest.
   linuxd now answers a call that was waiting, and the thread that wakes
   parks on its way back as any woken thread does. The server was never
   part of the container's figures (`LINUXD_THREADS`).
+- **The server's memory** is charged to the domain with the rest, but may
+  take the domain 16 MiB past its limit (radix-resource-domain(2) version
+  8), and nothing else in the domain can use any of that: a page or a
+  charge of the server's is refused at the limit and 16 MiB, every other at
+  the limit. linuxd in a container at its limit would otherwise end at the
+  next page it needs, and again each time it is started. The limits of the
+  domains above hold for the server as for all. The limit a person set, and
+  the `limit_pages`, `memory.max` and *hull*(1) that show it, stay what they
+  are; `memory.current` may say more. A process made in a domain that has no
+  server charges so until it runs, as Hull can mark linuxd only once it is
+  made. linuxd keeps what a container can make it hold well below the
+  reserve: the texts being read (4 MiB) and its netlink sockets' answers (1
+  MiB, ADR 0621).
 - **Settle is a thread flag.** `settle(wait_ns)` of a frozen domain sets
   `SETTLE` (bit 8) in the flags of each thread of the domain and of the
   domains below it. Interruptible waits end through `Thread::interrupted()`,
@@ -106,6 +119,9 @@ slept in a call needs no signal handler to run. It differs in these ways:
 ## Consequences
 
 - A checkpoint reads parked threads whose state is whole.
+- A container that has used all its memory still has its `/proc` and its
+  netlink sockets, and may use 16 MiB of the machine more than its limit
+  says, all of it linuxd's.
 - A paused container's linuxd runs, so `/proc` reads of a paused
   container's files can be answered while it is paused.
 - A thread that cannot be settled in the time given (a brief wait that

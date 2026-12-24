@@ -152,6 +152,18 @@ pub struct Container {
     pub network: Option<String>,
     /// When Podman pulls the image.
     pub pull: Pull,
+    /// The person whose folders the machine's paths in `volumes` may be:
+    /// no part of the way to one may belong to an account other than root
+    /// and this one (ADR 1156). `service add` writes who asked for the
+    /// service; none in a file that says nothing of it.
+    pub asker: Option<String>,
+}
+
+impl Container {
+    /// Whether the machine's folder or file at `path` is one it mounts.
+    pub fn mounts(&self, path: &str) -> bool {
+        self.volumes.iter().any(|volume| volume.source == path)
+    }
 }
 
 /// A transport protocol of a published port.
@@ -247,6 +259,7 @@ pub(super) struct ContainerFile {
     network: Option<String>,
     #[serde(default, deserialize_with = "pull")]
     pull: Pull,
+    asker: Option<String>,
 }
 
 fn pull<'de, D: Deserializer<'de>>(d: D) -> Result<Pull, D::Error> {
@@ -267,6 +280,11 @@ impl ContainerFile {
         }
         if let Some(network) = &self.network {
             check_network(network)?;
+        }
+        if let Some(asker) = &self.asker {
+            super::check_account(asker).map_err(|why| {
+                Problem::about("container.asker", format!("container.asker: {why}"))
+            })?;
         }
         let publish = self
             .publish
@@ -301,6 +319,7 @@ impl ContainerFile {
             environment: self.environment.0,
             network: self.network.filter(|network| network != "default"),
             pull: self.pull,
+            asker: self.asker,
         })
     }
 }

@@ -91,6 +91,14 @@ fn tagged(mut frame: Vec<u8>, id: u16) -> Vec<u8> {
     frame
 }
 
+/// What network(5) says of a bond whose section has no such lines, and
+/// netd takes a bond just made for.
+#[test]
+fn a_bond_told_nothing_goes_by_the_settings_documented() {
+    let Settings { mode, hash, fast, .. } = Settings::default();
+    assert_eq!((mode.name(), hash.name(), fast), ("active-backup", "layer2", false));
+}
+
 #[test]
 fn a_bond_has_its_first_ports_address_and_all_that_its_ports_have() {
     let mut bond = bond(Mode::Xor, &[ONE, TWO]);
@@ -169,8 +177,9 @@ fn packets_go_round_the_ports_or_to_all_of_them() {
 
 #[test]
 fn a_connection_stays_on_its_port() {
-    let settings = Settings { mode: Mode::Xor, ..Settings::default() };
+    let settings = Settings { mode: Mode::Xor, hash: Hash::Layer34, ..Settings::default() };
     let mut bond = bond(Mode::Xor, &[ONE, TWO, THREE]);
+    bond.set(settings, 0);
     let went = |bond: &mut Bond, change: &dyn Fn(Vec<u8>) -> Vec<u8>| -> BTreeSet<usize> {
         (0..64)
             .map(|port| {

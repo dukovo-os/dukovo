@@ -13,20 +13,20 @@
 use std::sync::Arc;
 
 use radix_abi::capability::{self, ObjectKind};
-use radix_abi::directory::FileStatus;
 use radix_abi::errors::Kernel;
 use radix_abi::file::{self, SocketOption};
 use radix_abi::linux_call::{self, GiveFlags};
 use radix_abi::{number_space, process, startup};
 
 use crate::netlink::space::{KernelSpace, Space};
+use crate::serve::CONNECTION;
 use crate::sys::{SYS, errno_of};
 
 /// What a handler answers: Linux's result, or the errno it fails with.
 pub type Answer = Result<i64, i32>;
 
-/// Who made a call: the process's and thread's numbers, and the user and
-/// group it acts for.
+/// Who made a call: the process's and thread's numbers, and whether it is
+/// root.
 ///
 /// linuxd runs in the machine's number space, so `process` and `thread`
 /// are machine numbers. A container's linuxd shows and takes only the
@@ -43,10 +43,10 @@ pub struct Who {
     pub local_process: u64,
     /// The thread's number in the container's space; 0 if it has none.
     pub local_thread: u64,
-    /// The user it acts for.
-    pub user: u32,
-    /// The group it acts for.
-    pub group: u32,
+    /// Whether it acts for the machine's root and is in no container, as
+    /// Linux's `capable` asks: no process in a container's user map has a
+    /// capability over the machine, whoever's container it is.
+    pub root: bool,
 }
 
 /// The process that made a call, as far as the call reaches it.
@@ -77,8 +77,11 @@ pub trait Process {
     /// the descriptor is not open.
     fn take(&mut self, fd: i32, slot: u32) -> Result<ObjectKind, i32>;
 
-    /// The node number (`st_ino`) of the file the caller's descriptor `fd`
-    /// holds: EBADF if it is not open, ENOTSOCK if it is not a file.
+    /// The node number (`st_ino`) of the file of linuxd's own filesystem
+    /// that the caller's descriptor `fd` holds: EBADF if it is not open,
+    /// ENOTSOCK if it holds anything else, a file that another filesystem
+    /// gives the same number included. No filesystem is asked, so that one
+    /// that does not answer holds no worker.
     fn node_of(&mut self, fd: i32) -> Result<u64, i32>;
 
     /// Whether the caller's descriptor `fd` is a socket of the kernel's, a
@@ -117,15 +120,19 @@ pub struct Call {
 impl Who {
     /// Who a call's `info` describes, its machine numbers `process` and
     /// `thread`, with the numbers `local` gives them in the container's
-    /// space (0 for a number it has none for).
-    pub fn of_info(call: &linux_call::InfoResults, local: impl Fn(u64) -> Option<u64>) -> Who {
+    /// space (0 for a number it has none for). `container` is whether linuxd
+    /// serves one.
+    pub fn of_info(
+        call: &linux_call::InfoResults,
+        container: bool,
+        local: impl Fn(u64) -> Option<u64>,
+    ) -> Who {
         Who {
             process: call.machine_process,
             thread: call.machine_thread,
             local_process: local(call.machine_process).unwrap_or(0),
             local_thread: local(call.machine_thread).unwrap_or(0),
-            user: call.user,
-            group: call.group,
+            root: call.user == 0 && !container,
         }
     }
 }
@@ -147,7 +154,7 @@ impl Call {
                 return Err(errno_of(status));
             }
         };
-        let who = Who::of_info(&call, |machine| {
+        let who = Who::of_info(&call, container, |machine| {
             if container {
                 number_space::local(&SYS, startup::SLOT_NUMBERS, machine).ok().map(|n| n.number)
             } else {
@@ -233,19 +240,16 @@ impl Process for Call {
     }
 
     fn node_of(&mut self, fd: i32) -> Result<u64, i32> {
-        let kind = self.take(fd, self.scratch)?;
-        // The file's id, which FUSE's attributes give as the node number
-        // (radix-file(2)'s `stat`, a radix-directory(2) FileStatus).
-        let mut status = [0u8; FileStatus::SIZE];
-        let stated = if kind == ObjectKind::File {
-            file::stat(&SYS, self.scratch, &mut status).map_err(errno_of)
-        } else {
-            Err(libc::ENOTSOCK)
-        };
-        let _ = capability::delete(&SYS, self.scratch);
-        stated?;
-        let id = &status[FileStatus::OFFSET_ID..FileStatus::OFFSET_ID + 8];
-        Ok(u64::from_le_bytes(id.try_into().expect("eight bytes")))
+        let fd = u32::try_from(fd).map_err(|_| libc::EBADF)?;
+        let connection = startup::SLOT_FD_BASE + CONNECTION.unsigned_abs();
+        match linux_call::served_node(&SYS, self.slot, fd, connection) {
+            Ok(found) => Ok(found.node),
+            Err(status) => Err(match Kernel::from_status(status) {
+                Some(Kernel::WrongKind) => libc::ENOTSOCK,
+                Some(Kernel::EmptySlot | Kernel::NoSuchSlot) => libc::EBADF,
+                _ => errno_of(status),
+            }),
+        }
     }
 
     fn is_kernel_socket(&mut self, fd: i32) -> Result<bool, i32> {
@@ -278,7 +282,7 @@ pub struct Fake {
     /// Its memory: each region's address and bytes.
     pub regions: Vec<(u64, Vec<u8>)>,
     /// Its descriptors, by number: the kind of what each holds, and its
-    /// node number if it is a file.
+    /// node number if it is a file of linuxd's.
     pub descriptors: std::collections::BTreeMap<i32, (ObjectKind, Option<u64>)>,
     /// What linuxd's slots hold, for `give`, as the descriptors do.
     pub slots: std::collections::BTreeMap<u32, (ObjectKind, Option<u64>)>,
@@ -418,20 +422,28 @@ mod tests {
             80003 => Some(3),
             _ => None,
         };
-        let who = Who::of_info(&info(), local);
+        let who = Who::of_info(&info(), true, local);
         assert_eq!((who.process, who.thread), (80001, 80003));
         assert_eq!((who.local_process, who.local_thread), (1, 3));
     }
 
     #[test]
     fn a_caller_outside_the_space_has_no_local_numbers() {
-        let who = Who::of_info(&info(), |_| None);
+        let who = Who::of_info(&info(), true, |_| None);
         assert_eq!((who.process, who.local_process, who.local_thread), (80001, 0, 0));
     }
 
     #[test]
     fn outside_a_container_the_local_numbers_are_the_machines() {
-        let who = Who::of_info(&info(), Some);
+        let who = Who::of_info(&info(), false, Some);
         assert_eq!((who.local_process, who.local_thread), (80001, 80003));
+    }
+
+    #[test]
+    fn roots_program_is_root_outside_a_container_and_in_none() {
+        assert!(Who::of_info(&info(), false, Some).root);
+        assert!(!Who::of_info(&info(), true, |_| Some(1)).root);
+        let persons = linux_call::InfoResults { user: 1000, ..info() };
+        assert!(!Who::of_info(&persons, false, Some).root);
     }
 }

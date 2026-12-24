@@ -101,6 +101,18 @@ that record back when it runs with such storage.
   a small state and the record, never held across `get_attribute`, which
   is read first, the cell then set if nothing changed the attribute
   meanwhile. Setting or removing the attribute forgets it.
+- **Writes.** A change of a file's contents or size through a mapped
+  capability first takes from the file what would run it with more than
+  its writer has: its record's set-user-ID bit, the set-group-ID bit when
+  its group may run it, and its `security.capability`, as Linux's
+  `file_remove_privs`. Linux keeps them for a writer with CAP_FSETID in
+  the machine's own user namespace, which no process in a map is, so the
+  map's root loses them too. Every write, cut, `fallocate`, clone and
+  open with O_TRUNC goes through one place in the vfs,
+  `Location::contents_change`, which refuses the change if one of them
+  cannot be taken, and not if the look for it fails; the `OwnerCell` keeps
+  that a file has nothing to take, so a second write does not look, and a
+  write through a capability with no map never does.
 
 ### Credentials inside a map
 
@@ -133,7 +145,11 @@ that record back when it runs with such storage.
   `PR_CAP_AMBIENT`; and exec's, with a set-ID program's record owner as
   its effective id when the map holds it and `no_new_privs` is not set,
   and the file capabilities of a `security.capability` record of
-  revision 2, or of revision 3 for the map's root. The Linux table's
+  revision 2, or of revision 3 for the map's root. They are those of the
+  file whose code runs: a script's own count for nothing, as its
+  interpreter opens it by its path afterwards, when another file may be
+  there. A program that gets more than its runner had (Linux's
+  `secureexec`) is told so in `AT_SECURE`. The Linux table's
   credential calls use them for a process in a map; outside any map
   nothing changes.
 - **Who a mapped check acts for.** The caller's file-system ids, other
@@ -151,8 +167,32 @@ that record back when it runs with such storage.
   that has not run, from a `Credentials` block: `invalid_argument` unless
   the process is in a map and every id is the map's, effective is within
   permitted and ambient within permitted and inheritable; for the
-  caller's own, `not_permitted` for a change Linux's calls could not
-  make.
+  caller's own, and for any process when the caller is in a map,
+  `not_permitted` for a change Linux's calls could not make.
+- **No native call gives a program in a map more there.** A program in a
+  container can make Radix's calls as well as Linux's, so each that
+  touches a process's place in a map follows Linux's rule for a caller in
+  one. A process it makes with `create` is in the map with its maker's
+  credentials, never outside. Its `join` of a user map needs
+  CAP_SYS_ADMIN over that map, and the process it puts there is the map's
+  root within the caller's bounding set; its `join` of another space needs
+  CAP_SYS_ADMIN in its own map, and `namespace_of` gives it only what it
+  could join. It may not `restore` a process, whose record names any
+  credentials. It is always under `no_new_privs`: a program of Dukovo's
+  sets up what the programs it runs start with (their root, descriptors
+  and the endpoint their calls are forwarded to), which a program with
+  more than its runner could not trust. A caller in no map, as Hull and a
+  container's keeper are, acts for the person, whose every process a map
+  holds, and is asked for none of this.
+- **Two users of one map.** The kernel's checks of a call on another
+  process ask for the person each acts for (ADR 0214), who is one person
+  for the whole of a container. When both are in maps, Linux's own rule is
+  asked too, of the ids they have there, which are compared in the ids
+  outside their maps when the maps differ: for `kill` (with SIGCONT's
+  exception for a session), the priority and scheduling calls, `prlimit`
+  and `trace`, or CAP_KILL, CAP_SYS_NICE, CAP_SYS_RESOURCE or
+  CAP_SYS_PTRACE over the target's map. PRIO_USER names the processes of a
+  user of the caller's map.
 - **The startup slot.** radix-startup's `SLOT_USERS` (60) is where a
   program is given a map, for linuxd; a program's own slots start after
   it.
@@ -180,15 +220,16 @@ that record back when it runs with such storage.
 - The vfs unit tests check records' parsing and writing, maps'
   refusals, the mapped gate against a table of Linux's answers, and a
   mapped tree; radix-linux's check the credential rules. The posix boot
-  test `users` checks a mapped tree on Dukovo, and a mapped memory
-  filesystem. linux-core's
-  `credentials` case runs only when named, in a container, and passes
-  on Linux in a user namespace.
+  test `users` checks a mapped tree on Dukovo, a mapped memory
+  filesystem, and what the native calls give a program in the map.
+  linux-core's `credentials` and `users` cases run only when named, in
+  the container `containers-runtime` makes for them, and pass on Linux in
+  a user namespace.
 - Until a process can join a map, every mapped check acts for a process
   in no map, with no capabilities inside: the person's processes can
   chown a file through a mapped capability only to their own inside ids
   and read only what the file's shown mode lets them, and
   `set_credentials` answers `invalid_argument`.
-- System V IPC objects, snapshots and the auxiliary vector's ids still
-  use the person's name, and a node made through a mapped capability
-  gets no access list from its directory's default one.
+- System V IPC objects and snapshots still use the person's name, and a node
+  made through a mapped capability gets no access list from its directory's
+  default one.

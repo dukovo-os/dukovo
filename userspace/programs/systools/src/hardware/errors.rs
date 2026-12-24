@@ -9,11 +9,10 @@
 //! The area fails when this start has an error that was not corrected
 //! (recoverable or fatal) or the firmware recorded an error from before
 //! it (the BERT), and warns when a memory device had [`DAILY_LINE`]
-//! corrected errors or more in the last 24 hours. The times are the
-//! record's own, so a record that has dropped its oldest lines cannot
-//! say; the counts since the start, scaled to a day, stand in for them,
-//! and the check says so.
+//! corrected errors or more in the last 24 hours ([`busy_dimms`]), which
+//! come from the history metricsd(8) keeps and from the record's lines.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
@@ -25,6 +24,8 @@ use super::devices::{self, Failed, Sources};
 use super::ras::{Counts, Dimm, Error, Kind, Place, Record, Severity};
 use super::topology::Topology;
 use crate::args::{Arg, Args};
+use crate::metricsd::ledger::{self, Ledger};
+use crate::metricsd::store::{self, Selector};
 use crate::util::{self, Fail, fail};
 
 /// How many corrected errors of one memory device in a day make a
@@ -242,11 +243,38 @@ pub(crate) struct Busy {
     /// Its locator, or its handle.
     pub(crate) name: String,
     pub(crate) handle: Option<u32>,
-    /// Its corrected errors in the last 24 hours, or an estimate.
+    /// Its corrected errors in the last 24 hours, or as many of them as
+    /// are known of.
     pub(crate) errors: u64,
-    /// Whether `errors` is the counts since the start scaled to a day,
-    /// because the record had dropped older lines.
-    pub(crate) estimated: bool,
+}
+
+/// Each memory device's corrected errors, by its name.
+pub(crate) type DeviceErrors = BTreeMap<String, u64>;
+
+/// Each memory device's corrected errors in the 24 hours before `now`,
+/// seconds since 1970, from the history in metricsd's state folder
+/// `state`: the differences of the kernel's counts from one step to the
+/// next, which starts of the machine and lines that the record dropped do
+/// not take away. A module put in another's slot has only what came after
+/// the change. A history that does not read gives nothing.
+pub(crate) fn kept_errors(state: &Path, now: i64) -> DeviceErrors {
+    let from = now - DAY as i64;
+    let select = [Selector::parse("ras.dimm")];
+    let series = store::read(state, from, now + 1, &select, None).unwrap_or_default();
+    let ledger = Ledger::read(&state.join(ledger::FILE)).ok().flatten();
+    series
+        .into_iter()
+        .filter_map(|series| {
+            let name = series.name.strip_prefix("ras.dimm{")?.strip_suffix('}')?;
+            let changed = ledger
+                .as_ref()
+                .and_then(|ledger| ledger.parts.get(&format!("dimm:{name}")))
+                .map_or(0, |part| part.changed);
+            let points = series.points.iter().filter(|(at, value)| *at > changed && *value > 0.0);
+            let errors: f64 = points.map(|&(_, value)| f64::from(value)).sum();
+            Some((name.to_string(), errors.round() as u64))
+        })
+        .collect()
 }
 
 /// The name of memory device `handle`: from the counts if they list it.
@@ -259,43 +287,51 @@ fn dimm_name(counts: &Counts, handle: u32) -> String {
 }
 
 /// The memory devices with `line` corrected errors or more in the 24
-/// hours before `uptime`, the worst first.
+/// hours before `uptime`, the worst first, with what the history `kept`
+/// of those hours.
 ///
-/// The record's lines say when each error came. A record that dropped
-/// lines cannot say for the older ones, and the counts since the start
-/// take their place: as they are when the start is less than a day ago,
-/// and scaled down to a day when it is more.
-pub(crate) fn busy_dimms(record: &Record, uptime: f64, line: u64) -> Vec<Busy> {
-    let mut found: Vec<Busy> = Vec::new();
-    if record.counts.dropped > 0 {
-        let scale = if uptime > DAY { DAY / uptime } else { 1.0 };
-        for dimm in &record.counts.dimms {
-            let errors = (dimm.corrected as f64 * scale).round() as u64;
-            found.push(Busy {
-                name: dimm.name(),
-                handle: Some(dimm.handle),
-                errors,
-                estimated: uptime > DAY,
-            });
-        }
-    } else {
-        let from = uptime - DAY;
-        for error in record.errors.iter().filter(|error| {
-            error.severity == Severity::Corrected && error.seconds >= from && error.dimm.is_some()
-        }) {
-            let handle = error.dimm;
-            match found.iter_mut().find(|busy| busy.handle == handle) {
-                Some(busy) => busy.errors += error.count,
-                None => found.push(Busy {
-                    name: handle.map_or_else(String::new, |h| dimm_name(&record.counts, h)),
-                    handle,
-                    errors: error.count,
-                    estimated: false,
-                }),
-            }
+/// A device's errors are the most that any of these knows of: the
+/// history; the record's lines, which say when each error came but may
+/// have dropped older ones; and, less than a day after the start, the
+/// counts since it. None of them counts an error twice or one that did
+/// not come.
+pub(crate) fn busy_dimms(
+    record: &Record,
+    uptime: f64,
+    line: u64,
+    kept: &DeviceErrors,
+) -> Vec<Busy> {
+    let from = uptime - DAY;
+    let mut lines: BTreeMap<u32, u64> = BTreeMap::new();
+    for error in &record.errors {
+        if let Some(handle) = error.dimm
+            && error.severity == Severity::Corrected
+            && error.seconds >= from
+        {
+            *lines.entry(handle).or_default() += error.count;
         }
     }
-    found.retain(|busy| busy.errors >= line && busy.errors > 0);
+    let listed = record.counts.dimms.iter();
+    let mut handles: Vec<u32> =
+        listed.map(|dimm| dimm.handle).chain(lines.keys().copied()).collect();
+    handles.sort_unstable();
+    handles.dedup();
+    let mut found: Vec<Busy> = handles
+        .into_iter()
+        .map(|handle| {
+            let name = dimm_name(&record.counts, handle);
+            let dimm = record.counts.dimms.iter().find(|dimm| dimm.handle == handle);
+            let since_start = dimm.filter(|_| uptime <= DAY).map_or(0, |dimm| dimm.corrected);
+            let errors = lines
+                .get(&handle)
+                .copied()
+                .unwrap_or(0)
+                .max(kept.get(&name).copied().unwrap_or(0))
+                .max(since_start);
+            Busy { name, handle: Some(handle), errors }
+        })
+        .filter(|busy| busy.errors >= line && busy.errors > 0)
+        .collect();
     found.sort_by(|a, b| b.errors.cmp(&a.errors).then_with(|| a.name.cmp(&b.name)));
     found
 }
@@ -317,8 +353,9 @@ fn serious_words(fatal: u64, recoverable: u64) -> String {
 }
 
 /// The check of the area for `record`, `uptime` seconds after the start,
-/// with `line` corrected errors of one memory device in a day a warning.
-pub(crate) fn check_of(record: &Record, uptime: f64, line: u64) -> Check {
+/// with `line` corrected errors of one memory device in a day a warning,
+/// and what the history `kept` of the last day.
+pub(crate) fn check_of(record: &Record, uptime: f64, line: u64, kept: &DeviceErrors) -> Check {
     if !record.counted && record.errors.is_empty() {
         return Check::skipped(
             Area::Errors,
@@ -333,7 +370,7 @@ pub(crate) fn check_of(record: &Record, uptime: f64, line: u64) -> Check {
     let recoverable = total(Severity::Recoverable, record.counts.by_severity.recoverable);
     let earlier: u64 =
         record.errors.iter().filter(|error| error.before_this_boot()).map(|e| e.count).sum();
-    let busy = busy_dimms(record, uptime, line);
+    let busy = busy_dimms(record, uptime, line, kept);
     if fatal + recoverable > 0 || earlier > 0 {
         let mut said = Vec::new();
         if fatal + recoverable > 0 {
@@ -362,18 +399,7 @@ pub(crate) fn check_of(record: &Record, uptime: f64, line: u64) -> Check {
             .iter()
             .map(|busy| format!("{} had {}", busy.name, counted(busy.errors, "corrected error")))
             .collect();
-        let estimated = busy.iter().any(|busy| busy.estimated);
-        let note = if estimated {
-            "; the record lost its older lines, so these are the counts since the start scaled \
-             to a day"
-        } else {
-            " in the last 24 hours"
-        };
-        let detail = if estimated {
-            format!("{}{note}", each.join(", "))
-        } else {
-            format!("{}{note}", each.join(" and "))
-        };
+        let detail = format!("{} in the last 24 hours", each.join(" and "));
         return Check::warning(Area::Errors, NAME, Problem::DimmCorrectedRate, detail);
     }
     let corrected = record.counts.corrected.max(in_lines(record, Severity::Corrected));
@@ -409,10 +435,13 @@ pub(crate) fn pcie_checks(failed: &[Failed]) -> Vec<Check> {
         .collect()
 }
 
-/// The checks of the area, read from the kernel's record in `dir` and the
-/// state of the PCI devices in `pci`.
-pub(crate) fn run(dir: &Path, pci: &Sources) -> Vec<Check> {
-    let mut checks = vec![check_of(&Record::read(dir), uptime(), DAILY_LINE)];
+/// The checks of the area, read from the kernel's record in `dir`,
+/// metricsd's history in `state` and the state of the PCI devices in
+/// `pci`.
+pub(crate) fn run(dir: &Path, state: &Path, pci: &Sources) -> Vec<Check> {
+    let now = (util::now_ns() / 1_000_000_000) as i64;
+    let kept = kept_errors(state, now);
+    let mut checks = vec![check_of(&Record::read(dir), uptime(), DAILY_LINE, &kept)];
     checks.extend(pcie_checks(&devices::failed(pci)));
     checks
 }
@@ -443,6 +472,10 @@ mod tests {
 
     use super::super::check::Outcome;
     use super::*;
+
+    fn no() -> DeviceErrors {
+        DeviceErrors::new()
+    }
 
     fn record(errors: &str, counts: Option<&str>) -> Record {
         Record::parse(Some(errors), counts)
@@ -594,9 +627,9 @@ mod tests {
 
     #[test]
     fn no_record_at_all_skips_the_check_and_none_heard_of_passes_it() {
-        let check = check_of(&Record::default(), 100.0, 24);
+        let check = check_of(&Record::default(), 100.0, 24, &no());
         assert_eq!(check.outcome, Outcome::Skipped);
-        let quiet = check_of(&record("", Some("corrected 0\nuncorrected 0\n")), 100.0, 24);
+        let quiet = check_of(&record("", Some("corrected 0\nuncorrected 0\n")), 100.0, 24, &no());
         assert_eq!(quiet.outcome, Outcome::Passed);
         assert_eq!(quiet.detail, "none heard of since the start");
         assert_eq!(quiet.area, Area::Errors);
@@ -606,7 +639,7 @@ mod tests {
     #[test]
     fn a_fatal_or_recoverable_error_fails_the_check_and_names_the_part() {
         let text = "7 50.000 aer recoverable pcie x1 - 0000:00:1c.0: bad TLP\n";
-        let check = check_of(&record(text, None), 100.0, 24);
+        let check = check_of(&record(text, None), 100.0, 24, &no());
         assert_eq!(check.outcome, Outcome::Failed);
         assert_eq!(check.id.as_deref(), Some("HW-161"));
         assert_eq!(
@@ -615,7 +648,7 @@ mod tests {
         );
         // The counts say how many there were when lines were dropped.
         let counts = "severity recoverable 3\nseverity fatal 1\nrecorded 9\ndropped 0\n";
-        let check = check_of(&record(text, Some(counts)), 100.0, 24);
+        let check = check_of(&record(text, Some(counts)), 100.0, 24, &no());
         assert!(
             check.detail.starts_with("1 fatal and 3 recoverable errors counted since the start"),
             "{}",
@@ -626,7 +659,7 @@ mod tests {
     #[test]
     fn any_bert_error_fails_the_check_even_a_corrected_one() {
         let text = "1 3.000 bert corrected memory x2 dimm=0x1100 DIMM 0: memory error\n";
-        let check = check_of(&record(text, None), 100.0, 24);
+        let check = check_of(&record(text, None), 100.0, 24, &no());
         assert_eq!(check.outcome, Outcome::Failed);
         assert_eq!(
             check.detail,
@@ -637,16 +670,17 @@ mod tests {
     #[test]
     fn a_device_with_24_corrected_errors_in_a_day_warns_and_23_passes() {
         let day = memory_lines("0x1100", 1, 24, 100.0, 10.0);
-        let check = check_of(&record(&day, Some(COUNTS)), 500.0, 24);
+        let counts = COUNTS.replace("corrected 30 uncorrected 0", "corrected 24 uncorrected 0");
+        let check = check_of(&record(&day, Some(&counts)), 500.0, 24, &no());
         assert_eq!(check.outcome, Outcome::Warning);
         assert_eq!(check.id.as_deref(), Some("HW-162"));
         assert_eq!(check.detail, "DIMM_A1 had 24 corrected errors in the last 24 hours");
         let few = memory_lines("0x1100", 1, 23, 100.0, 10.0);
-        let check = check_of(&record(&few, None), 500.0, 24);
+        let check = check_of(&record(&few, None), 500.0, 24, &no());
         assert_eq!(check.outcome, Outcome::Passed);
         assert!(check.detail.starts_with("23 corrected errors heard of since the start"));
         // The line is the setting's.
-        assert_eq!(check_of(&record(&few, None), 500.0, 20).outcome, Outcome::Warning);
+        assert_eq!(check_of(&record(&few, None), 500.0, 20, &no()).outcome, Outcome::Warning);
     }
 
     #[test]
@@ -654,12 +688,12 @@ mod tests {
         // 12 errors a day ago and 12 now: 12 in the last day.
         let mut text = memory_lines("0x1100", 1, 12, 100.0, 1.0);
         text.push_str(&memory_lines("0x1100", 13, 12, 300_000.0, 1.0));
-        let check = check_of(&record(&text, None), 300_100.0, 24);
+        let check = check_of(&record(&text, None), 300_100.0, 24, &no());
         assert_eq!(check.outcome, Outcome::Passed);
         // Two devices with 12 each are two quiet devices.
         let mut two = memory_lines("0x1100", 1, 12, 100.0, 1.0);
         two.push_str(&memory_lines("0x1101", 13, 12, 100.0, 1.0));
-        assert_eq!(check_of(&record(&two, None), 200.0, 24).outcome, Outcome::Passed);
+        assert_eq!(check_of(&record(&two, None), 200.0, 24, &no()).outcome, Outcome::Passed);
     }
 
     #[test]
@@ -669,49 +703,62 @@ mod tests {
                 writeln!(text, "{n} {n}.000 mce corrected memory x1 - CPU 0 bank 7 channel 1: x");
             text
         });
-        assert_eq!(check_of(&record(&many, None), 100.0, 24).outcome, Outcome::Passed);
+        assert_eq!(check_of(&record(&many, None), 100.0, 24, &no()).outcome, Outcome::Passed);
         let info =
             memory_lines("0x1100", 1, 30, 100.0, 1.0).replace(" corrected ", " informational ");
-        assert_eq!(check_of(&record(&info, None), 200.0, 24).outcome, Outcome::Passed);
+        assert_eq!(check_of(&record(&info, None), 200.0, 24, &no()).outcome, Outcome::Passed);
+    }
+
+    /// 500 corrected errors of one module since a start 200 days ago, on
+    /// a record that dropped lines.
+    const LONG_UP: &str = "corrected 500\nuncorrected 0\nrecorded 500\ndropped 244\ndimm \
+                           0x1100 DIMM_A1 16384M corrected 500 uncorrected 0\n";
+
+    #[test]
+    fn errors_of_the_last_hour_on_a_long_running_machine_are_not_averaged_away() {
+        let uptime = 200.0 * DAY;
+        let lines = memory_lines("0x1100", 245, 256, uptime - 3600.0, 10.0);
+        let check = check_of(&record(&lines, Some(LONG_UP)), uptime, 24, &no());
+        assert_eq!(check.outcome, Outcome::Warning);
+        assert_eq!(check.detail, "DIMM_A1 had 256 corrected errors in the last 24 hours");
+        // The counts since the start are not a day's.
+        assert_eq!(
+            check_of(&record("", Some(LONG_UP)), uptime, 24, &no()).outcome,
+            Outcome::Passed
+        );
+        // Less than a day after a start they are.
+        let busy = busy_dimms(&record("", Some(LONG_UP)), 3600.0, 24, &no());
+        assert_eq!(busy[0].errors, 500);
     }
 
     #[test]
-    fn a_record_that_dropped_lines_uses_the_counts_scaled_to_a_day_and_says_so() {
-        let counts = "corrected 480\nuncorrected 0\nrecorded 480\ndropped 224\ndimm 0x1100 \
-                      DIMM_A1 16384M corrected 480 uncorrected 0\ndimm 0x1101 DIMM_B1 8192M \
-                      corrected 5 uncorrected 0\n";
-        // Two days of uptime: 480 since the start is 240 a day.
-        let check = check_of(&record("", Some(counts)), 2.0 * DAY, 24);
-        assert_eq!(check.outcome, Outcome::Warning);
-        assert_eq!(
-            check.detail,
-            "DIMM_A1 had 240 corrected errors; the record lost its older lines, so these are \
-             the counts since the start scaled to a day"
-        );
-        // Less than a day since the start: the counts are the day's.
-        let busy = busy_dimms(&record("", Some(counts)), 3600.0, 24);
-        assert_eq!(busy.len(), 1);
-        assert_eq!((busy[0].errors, busy[0].estimated), (480, false));
-        // Over five days, 480 is 96 a day, and 5 is nothing.
-        let busy = busy_dimms(&record("", Some(counts)), 5.0 * DAY, 24);
-        assert_eq!(
-            (busy[0].name.as_str(), busy[0].errors, busy[0].estimated),
-            ("DIMM_A1", 96, true)
-        );
-        assert!(busy_dimms(&record("", Some(counts)), 5.0 * DAY, 100).is_empty());
+    fn the_history_knows_of_errors_that_the_record_dropped() {
+        let dir = crate::hardware::topology::tests::folder("errors-kept");
+        let now = (util::now_ns() / 1_000_000_000) as i64;
+        let mut history = store::Store::open(&dir, now).unwrap();
+        for (ago, errors) in [(2 * 86_400, 900.0), (7200, 20.0), (3600, 10.0)] {
+            history.push(now - ago, &[("ras.dimm{DIMM_A1}".into(), errors)]);
+        }
+        history.flush().unwrap();
+        let kept = kept_errors(&dir, now);
+        assert_eq!(kept.get("DIMM_A1"), Some(&30));
+        let uptime = 200.0 * DAY;
+        let busy = busy_dimms(&record("", Some(LONG_UP)), uptime, 24, &kept);
+        assert_eq!((busy[0].name.as_str(), busy[0].errors), ("DIMM_A1", 30));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn the_worst_device_comes_first() {
         let mut text = memory_lines("0x1101", 1, 30, 100.0, 1.0);
         text.push_str(&memory_lines("0x1100", 31, 40, 100.0, 1.0));
-        let busy = busy_dimms(&record(&text, Some(COUNTS)), 500.0, 24);
+        let busy = busy_dimms(&record(&text, Some(COUNTS)), 500.0, 24, &no());
         let names: Vec<(&str, u64)> =
             busy.iter().map(|busy| (busy.name.as_str(), busy.errors)).collect();
         assert_eq!(names, [("DIMM_A1", 40), ("DIMM_B1", 30)]);
         // A handle the counts do not list is named by the handle.
         let unlisted =
-            busy_dimms(&record(&memory_lines("0x9", 1, 30, 100.0, 1.0), None), 100.0, 24);
+            busy_dimms(&record(&memory_lines("0x9", 1, 30, 100.0, 1.0), None), 100.0, 24, &no());
         assert_eq!(unlisted[0].name, "0x0009");
     }
 

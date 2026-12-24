@@ -14,7 +14,7 @@ VS Code's Dev Containers extension, `@devcontainers/cli`, `docker -H ssh://`
 and `podman --url ssh://` reach a remote machine's containers by running
 `docker system dial-stdio` over SSH, which connects the session's input and
 output to the Docker API socket. `docker` is Podman on Dukovo, and nothing
-starts its API service: only `podman compose` did (ADR 0643), so the first
+starts its API service: only `podman compose` did (ADR 0644), so the first
 `dial-stdio` on a machine found no socket. These clients open several
 connections at once, and two processes that each find the socket dead would
 each remove it and start a service, one of them taking the other's socket.

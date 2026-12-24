@@ -12,8 +12,9 @@
 //! capability or the whole tree, is refused: what runs so never holds
 //! more than an account's service does.
 //!
-//! The `admin-websites` boot test covers this file: website(8) has nginx
-//! check its settings through it.
+//! The `admin-websites` boot test covers this file, as website(8) has
+//! nginx check its settings through it, and so does `containers-service`,
+//! which reads a service's Podman store through it (containers(1)).
 
 use alloc::format;
 use alloc::string::String;
@@ -27,7 +28,7 @@ use radix_rt::fs::File;
 use radix_rt::{SYS, println};
 use spark_api::run::{self, Run};
 
-use super::{CONNECTION_WAIT, Connection, SECOND, Supervisor, now};
+use super::{CONNECTION_WAIT, Connection, SECOND, State, Supervisor, now};
 
 /// The program that runs, and the connection that asked for it.
 pub(super) struct Running {
@@ -109,11 +110,20 @@ impl Supervisor {
             return Err(run::BUSY.into());
         }
         let asked = Run::parse(words)?;
-        let index = self
-            .services
-            .iter()
-            .position(|s| s.spec.name == asked.service)
-            .ok_or_else(|| format!("there is no service {}", asked.service))?;
+        let name = &asked.service;
+        let unknown = || format!("there is no service {name}");
+        // A service that is off is read again, and one whose file came
+        // since boot read for the first time, as at a start.
+        let index = match self.services.iter().position(|s| s.spec.name == *name) {
+            Some(_) if self.file_gone(name) => return Err(unknown()),
+            Some(index) => {
+                if matches!(self.services[index].state, State::Stopped | State::Failed) {
+                    self.reread(index);
+                }
+                index
+            }
+            None => self.add_linked(name).map_err(|_| unknown())?,
+        };
         let spec = &self.services[index].spec;
         if spec.account.is_none() {
             return Err(format!(
