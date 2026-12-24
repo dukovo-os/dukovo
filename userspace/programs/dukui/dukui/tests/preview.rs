@@ -117,14 +117,18 @@ fn uneasy() -> Uneasy {
 mod asked {
     use std::collections::BTreeMap;
     use std::io::BufReader;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
 
-    use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
+    use accesskit::{Action, ActionRequest, NodeId, TreeId};
+    use dukui_host::report::{Ask, HOME, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
     use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
     use dukui_host::wire::{Heard, Receiver, Say, Sender, Tell};
     use dukui_host::{Input, News, Room};
-    use dukui_platform::{Area, Button, Modifiers, PointerKind, Scheme, Size};
+    use dukui_platform::{Area, Button, Modifiers, PointerKind, Scheme, Size, WindowId};
 
     /// This program, asked `mode` of the preview tests named by `filter`.
     fn program(mode: &str, filter: &str) -> Command {
@@ -149,7 +153,7 @@ mod asked {
 
     /// A preview that runs, and the window that shows it.
     struct Live {
-        program: Child,
+        program: Arc<Mutex<Child>>,
         to: Sender<ChildStdin>,
         from: Receiver<BufReader<ChildStdout>>,
         picture: Vec<u32>,
@@ -158,10 +162,17 @@ mod asked {
 
     impl Live {
         fn start(test: &str, shown: &Shown) -> Live {
-            let mut program =
-                program(LIVE, test).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            Live::begin(program(LIVE, test), shown, None)
+        }
+
+        /// Starts `program`, which plays the recording in `plays`.
+        fn begin(mut program: Command, shown: &Shown, plays: Option<PathBuf>) -> Live {
+            let mut program = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let mut to = Sender::new(program.stdin.take().unwrap());
             let mut from = Receiver::new(BufReader::new(program.stdout.take().unwrap()));
+            if let Some(recording) = plays {
+                to.tell(&Tell::Play(recording)).unwrap();
+            }
             let room = Room { width: 900, height: 700, scale: 1.0 };
             to.tell(&Tell::Input(Input::Room(room))).unwrap();
             to.tell(&Tell::Input(Input::Focus(true))).unwrap();
@@ -169,6 +180,15 @@ mod asked {
             // There is room for its first picture.
             to.tell(&Tell::Painted).unwrap();
             from.greeting().unwrap().expect("it speaks");
+            let program = Arc::new(Mutex::new(program));
+            // A test waits for what does not come no longer than this.
+            let watched = Arc::downgrade(&program);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(60));
+                if let Some(program) = watched.upgrade() {
+                    let _ = program.lock().unwrap().kill();
+                }
+            });
             Live { program, to, from, picture: Vec::new(), size: (0, 0) }
         }
 
@@ -210,11 +230,34 @@ mod asked {
             })
         }
 
+        /// Waits for a node of the app's tree that says `words`, and gives
+        /// where it is.
+        fn says(&mut self, words: &str) -> (WindowId, NodeId) {
+            self.until(|said| {
+                let Say::News(News::Tree { window, update }) = said else { return None };
+                let found = update.nodes.iter().find(|(_, node)| {
+                    let texts = [node.label(), node.value()].into_iter().flatten();
+                    // Fluent sets off what it puts into a message.
+                    let plain = |text: &str| text.replace(['\u{2068}', '\u{2069}'], "");
+                    texts.map(plain).any(|text| text == words)
+                });
+                found.map(|(id, _)| (*window, *id))
+            })
+        }
+
+        /// Presses the button at `at` as a screen reader does.
+        fn press(&mut self, (window, target_node): (WindowId, NodeId)) {
+            let action = Action::Click;
+            let request =
+                ActionRequest { action, target_tree: TreeId::ROOT, target_node, data: None };
+            self.to.tell(&Tell::Input(Input::Act { window, request })).unwrap();
+        }
+
         fn end(mut self) {
             self.to.tell(&Tell::End).unwrap();
             // The pictures that are still on their way are let through.
             while self.from.heard().unwrap().is_some() {}
-            assert!(self.program.wait().unwrap().success());
+            assert!(self.program.lock().unwrap().wait().unwrap().success());
         }
     }
 
@@ -265,6 +308,64 @@ mod asked {
         live.to.tell(&Tell::Answer { question, allow: true, once: false }).unwrap();
         live.shows(|picture| picture != before);
         live.end();
+    }
+
+    /// The app as the window starts it, with its files in `home`.
+    fn whole(home: &Path) -> Command {
+        let mut program = program(LIVE, "whole::dukui_preview");
+        program.env(HOME, home);
+        program
+    }
+
+    #[test]
+    fn the_next_build_goes_on_where_this_one_stood() {
+        let home = folder("home");
+        let file = home.join("recording.jsonl");
+        let read = Tell::Input(Input::Read(true));
+        let mut old = Live::begin(whole(&home), &Shown::default(), None);
+        old.to.tell(&read).unwrap();
+        let button = old.says("Let in");
+        old.press(button);
+        old.says("Count: 1");
+        old.press(button);
+        old.says("Count: 2");
+        old.to.tell(&Tell::Save(file.clone())).unwrap();
+        let steps = old.until(|said| match said {
+            Say::Saved { steps } => Some(*steps),
+            Say::NotSaved(why) => panic!("{why}"),
+            _ => None,
+        });
+        assert_eq!(steps, 2);
+
+        let mut new = Live::begin(whole(&home), &Shown::default(), Some(file.clone()));
+        let played = new.until(|said| match said {
+            Say::Played { .. } => Some(said.clone()),
+            Say::News(News::Main { .. }) => panic!("it shows before the old one ended"),
+            _ => None,
+        });
+        assert_eq!(played, Say::Played { kept: 2, steps: 2, stopped: None, differs: None });
+        old.end();
+        assert!(home.join("home/Documents").is_dir(), "the files are the window's");
+        new.to.tell(&Tell::TakeOver).unwrap();
+        new.to.tell(&read).unwrap();
+        new.says("Count: 2");
+        new.end();
+
+        // A recording of another app is played by none.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("org.example.gate", "org.example.door")).unwrap();
+        let mut other = Live::begin(whole(&home), &Shown::default(), Some(file));
+        let (kept, why) = other.until(|said| match said {
+            Say::Played { kept, stopped, .. } => Some((*kept, stopped.clone())),
+            _ => None,
+        });
+        let door = "it is a recording of org.example.door".to_owned();
+        assert_eq!((kept, why), (0, Some(door)));
+        other.to.tell(&Tell::TakeOver).unwrap();
+        other.to.tell(&read).unwrap();
+        other.says("Count: 0");
+        other.end();
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     fn folder(name: &str) -> PathBuf {

@@ -11,6 +11,11 @@
 //! (`runtime/playing.rs`), and here are the windows that open and close. A
 //! window a command of the app's asked for waits, as it did then, for the
 //! app host to come to it: the recording has a mark there.
+//!
+//! An app that takes the place of one that still runs plays first
+//! ([`AppHost::play`]), and takes over once the other has ended
+//! ([`AppHost::take_over`]): until then nothing of it shows or reaches a
+//! file.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -19,13 +24,14 @@ use dukui_platform::{Claim, Platform, PlatformError};
 
 use super::AppHost;
 use super::opening::{MadeWindow, OwnWindows};
+use super::saving::Returning;
 use super::windows::Opening;
 use crate::context;
 use crate::ids::InstanceId;
-use crate::recording::Recording;
 use crate::recording::batch::{Batch, Input, Opened};
 use crate::recording::kept::Own as _;
 use crate::recording::play::{Misfit, Played};
+use crate::recording::{Left, Recording};
 use crate::window::{WindowCall, WindowId as PublicId, WindowSpec};
 use crate::{FileRef, Origin};
 
@@ -35,6 +41,13 @@ struct Shown {
     root: InstanceId,
     spec: WindowSpec,
     opening: Opening,
+}
+
+/// What the playing of a recording came to, for the app to go on from.
+pub(crate) struct Rehearsed {
+    windows: Playing,
+    /// How far it went. Until the app takes over, no window is open.
+    pub(crate) played: Played,
 }
 
 /// The windows of the app as far as the recording was played.
@@ -146,18 +159,23 @@ impl Playing {
 }
 
 impl<P: Platform> AppHost<P> {
+    /// What entered the app so far, if that is kept, with what its windows
+    /// show now.
+    pub(crate) fn recording(&mut self) -> Option<Recording> {
+        let mut left = Left::default();
+        for window in self.windows.iter_mut().filter(|window| window.open) {
+            if let Some(nth) = self.app.runtime.nth_window(window.root) {
+                window.enter();
+                left.windows.insert(nth, window.exact_place());
+            }
+        }
+        self.app.runtime.recording(left)
+    }
+
     /// Plays `recording` in the app, which has just started and whose
-    /// runtime was told of it, and opens the windows it leaves open. `own`
-    /// is the app's own windows, which open at its commands from then on.
-    ///
-    /// # Errors
-    ///
-    /// When the window server lacks what a window needs.
-    pub(crate) fn play(
-        &mut self,
-        own: OwnWindows,
-        recording: &Recording,
-    ) -> Result<Played, PlatformError> {
+    /// runtime was told of it. `own` is the app's own windows, which open at
+    /// its commands once it took over.
+    pub(crate) fn play(&mut self, own: OwnWindows, recording: &Recording) -> Rehearsed {
         self.take_own(own);
         self.keep_files();
         let mut playing = Playing::default();
@@ -174,11 +192,33 @@ impl<P: Platform> AppHost<P> {
                 break;
             }
         }
+        for window in &mut playing.windows {
+            let nth = self.app.runtime.nth_window(window.root);
+            if let Some(place) = nth.and_then(|nth| recording.left(nth)) {
+                window.opening.returning = Some(match window.opening.returning.take() {
+                    Some(returning) => returning.at(place.clone()),
+                    None => Returning::to(place.clone()),
+                });
+            }
+        }
+        let differs = self.app.runtime.play_differs();
         let steps = self.app.runtime.steps_run();
-        let differs = self.app.runtime.end_play();
+        let played = Played { steps, of: recording.steps(), misfit, differs };
+        Rehearsed { windows: playing, played }
+    }
+
+    /// The app goes on from what it `rehearsed`: its files are as whoever
+    /// ran before left them, what was still open starts, and its windows
+    /// show.
+    ///
+    /// # Errors
+    ///
+    /// When the window server lacks what a window needs.
+    pub(crate) fn take_over(&mut self, rehearsed: Rehearsed) -> Result<Played, PlatformError> {
+        self.app.runtime.end_play();
         // They open in the order they did then, for one may belong to
         // another, with the one used last in front.
-        let Playing { windows, calls } = playing;
+        let Playing { windows, calls } = rehearsed.windows;
         let used = self.app.runtime.used_last();
         let front = used.or_else(|| windows.last().map(|window| window.root));
         for Shown { public, root, spec, mut opening } in windows {
@@ -191,7 +231,7 @@ impl<P: Platform> AppHost<P> {
         for (from, call) in calls {
             self.carry_out(from, call);
         }
-        Ok(Played { steps, of: recording.steps(), misfit, differs })
+        Ok(rehearsed.played)
     }
 
     /// The window that opened with what `opened` says, and how.

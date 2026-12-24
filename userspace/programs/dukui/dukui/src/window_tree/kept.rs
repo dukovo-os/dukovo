@@ -9,11 +9,19 @@
 //! around it: two pages of one kind in a page stack, and two rows of a
 //! list, hold elements of the same ids. What no element has taken yet,
 //! such as that of a page not gone back to, is saved again as it was.
+//!
+//! A recording of the app (section 24.4) keeps what the elements without an
+//! id have too, for it is played at once, most often by the next build of
+//! the app: such a one is known by its way from the window's root, each step
+//! the kind of the element and which of that kind among its siblings, as the
+//! next view would match it.
+
+use std::fmt::Write as _;
 
 use super::WindowTree;
 use super::focus::find_serial;
 use crate::collection;
-use crate::keep::{Kept, Place, name_of};
+use crate::keep::{Kept, LONGEST_NAME, Place, name_of};
 use crate::key::ElementKey;
 use crate::reconcile::{Retained, coming_serial};
 
@@ -27,28 +35,68 @@ fn name(id: &ElementKey, keys: &[ElementKey]) -> Option<String> {
     Some(names?.join(" / "))
 }
 
-/// Calls `visit` with each node in `node` that has an `.id(..)`, the ones
-/// its page stacks keep out of the view among them, its id, and the keys
-/// around it.
-fn each_named(
-    node: &mut Retained,
-    keys: &mut Vec<ElementKey>,
-    visit: &mut dyn FnMut(&mut Retained, &ElementKey, &[ElementKey]),
-) {
+/// The first character of the name of an element without an id, which no
+/// other name has.
+const UNNAMED: char = '@';
+
+/// How the elements are walked.
+#[derive(Default)]
+struct Walk {
+    /// The keys around the element.
+    keys: Vec<ElementKey>,
+    /// The way to it, while those without an id are visited too.
+    way: Option<String>,
+}
+
+impl Walk {
+    /// A walk to each element with an id, and to `every` other.
+    fn to(every: bool) -> Walk {
+        Walk { keys: Vec::new(), way: every.then(|| UNNAMED.to_string()) }
+    }
+
+    /// The name of `node`, which the walk is at.
+    fn name(&self, node: &Retained) -> Option<String> {
+        match node.id() {
+            Some(id) => name(id, &self.keys),
+            None => self.way.clone().filter(|way| way.len() <= LONGEST_NAME),
+        }
+    }
+}
+
+/// Calls `visit` with each node in `node` that has an `.id(..)`, or with
+/// every one, as `walk` says, which gives its name. The ones its page
+/// stacks keep out of the view are among them.
+fn each(node: &mut Retained, walk: &mut Walk, visit: &mut dyn FnMut(&mut Retained, &Walk)) {
     let key = node.key().cloned();
     let keyed = key.is_some();
-    keys.extend(key);
-    if let Some(id) = node.id().cloned() {
-        visit(node, &id, keys);
+    walk.keys.extend(key);
+    if node.id().is_some() || walk.way.is_some() {
+        visit(node, walk);
     }
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
     for child in &mut node.children {
-        each_named(child, keys, visit);
+        let long = walk.way.as_ref().map(String::len);
+        if let Some(way) = &mut walk.way {
+            let seen = match kinds.iter_mut().find(|(kind, _)| *kind == child.name) {
+                Some((_, seen)) => seen,
+                None => &mut kinds.push_mut((child.name, 0)).1,
+            };
+            let _ = write!(way, "/{}{seen}", child.name);
+            *seen += 1;
+        }
+        each(child, walk, visit);
+        if let (Some(way), Some(long)) = (&mut walk.way, long) {
+            way.truncate(long);
+        }
     }
+    // What is out of the view has no way to it, and is known by its id alone.
+    let way = walk.way.take();
     for stashed in &mut node.stash {
-        each_named(&mut stashed.node, keys, visit);
+        each(&mut stashed.node, walk, visit);
     }
+    walk.way = way;
     if keyed {
-        keys.pop();
+        walk.keys.pop();
     }
 }
 
@@ -73,13 +121,14 @@ impl WindowTree {
     /// them, once.
     pub(super) fn give_kept(&mut self) {
         let made_from = std::mem::replace(&mut self.given_to, coming_serial());
+        let every = self.returning.is_of_every_element();
         let waiting = &mut self.returning.elements;
         let Some(root) = self.root.as_mut().filter(|_| !waiting.is_empty()) else { return };
-        each_named(root, &mut Vec::new(), &mut |node, id, keys| {
+        each(root, &mut Walk::to(every), &mut |node, walk| {
             if node.serial < made_from {
                 return;
             }
-            let Some(kept) = name(id, keys).and_then(|name| waiting.remove(&name)) else { return };
+            let Some(kept) = walk.name(node).and_then(|name| waiting.remove(&name)) else { return };
             if let Some(widget) = &mut node.state {
                 widget.take_kept(&kept);
             }
@@ -89,23 +138,38 @@ impl WindowTree {
         });
     }
 
-    /// What the window's elements keep now, and which has the focus.
+    /// What the window's elements with an id keep now, and which has the
+    /// focus.
     pub(crate) fn place(&mut self) -> Place {
+        self.kept_place(false)
+    }
+
+    /// What all the window's elements keep now, and which has the focus,
+    /// for the app's recording.
+    pub(crate) fn exact_place(&mut self) -> Place {
+        self.kept_place(true)
+    }
+
+    fn kept_place(&mut self, every: bool) -> Place {
         let mut place = self.returning.clone();
+        if !every {
+            // The app's files are for a view that may be another by then.
+            place.elements.retain(|name, _| !name.starts_with(UNNAMED));
+        }
         let focused = self.focused_serials();
         let Some(root) = &mut self.root else { return place };
         let mut focus = None;
-        each_named(root, &mut Vec::new(), &mut |node, id, keys| {
+        each(root, &mut Walk::to(every), &mut |node, walk| {
             let holds_focus = focused.contains(&node.serial);
             let kept = kept_of(node);
             if kept.is_none() && !holds_focus {
                 return;
             }
-            let Some(name) = name(id, keys) else { return };
+            let Some(name) = walk.name(node) else { return };
             if let Some(kept) = kept {
                 place.keep(&name, &kept);
             }
-            // The deepest named element around the focus comes last.
+            // The deepest element around the focus that has a name comes last.
             if holds_focus {
                 focus = Some(name);
             }
@@ -134,12 +198,20 @@ impl WindowTree {
     pub(super) fn returning_focus(&mut self) -> Option<Vec<usize>> {
         let wanted = self.returning.focus.take()?;
         let mut serial = None;
-        each_named(self.root.as_mut()?, &mut Vec::new(), &mut |node, id, keys| {
-            if serial.is_none() && name(id, keys).as_ref() == Some(&wanted) {
+        let mut walk = Walk::to(wanted.starts_with(UNNAMED));
+        each(self.root.as_mut()?, &mut walk, &mut |node, walk| {
+            if serial.is_none() && walk.name(node).as_ref() == Some(&wanted) {
                 serial = Some(node.serial);
             }
         });
         let path = find_serial(self.root.as_ref()?, serial?)?;
         self.stop_within(&path)
+    }
+}
+
+impl Place {
+    /// Whether it has what elements without an id keep.
+    fn is_of_every_element(&self) -> bool {
+        self.elements.keys().any(|name| name.starts_with(UNNAMED))
     }
 }

@@ -80,10 +80,12 @@ pub enum Tell {
     },
     /// The app is to write what it recorded so far into this file.
     Save(PathBuf),
-    /// The app is to play this recording, before anything of it shows.
+    /// The app is to play this recording, before anything of it shows. This
+    /// comes before the first [`Tell::Shown`]. It answers [`Say::Played`] and
+    /// waits.
     Play(PathBuf),
-    /// The app that ran before has ended, and what it kept is whole: the app
-    /// that played goes on from there and shows itself.
+    /// The one before it has ended: the app that played its recording takes
+    /// over its files as they are, and shows.
     TakeOver,
     /// The app is to end, as if its last window closed.
     End,
@@ -120,10 +122,6 @@ pub enum Say {
         /// Why, in the app's words.
         reason: String,
     },
-    /// Its first picture is complete: nothing of it is still on its way.
-    Settled,
-    /// It never comes to rest: this is what goes on.
-    Restless(String),
     /// It wrote what it recorded into the file it was told: so many steps.
     Saved {
         /// How many steps of the person's it holds.
@@ -133,12 +131,17 @@ pub enum Say {
     NotSaved(String),
     /// It played the recording.
     Played {
-        /// The last step that was played, and how many there are.
+        /// How many steps were played.
         kept: u64,
         /// How many there are.
         steps: u64,
-        /// Why the rest was not, as a sentence.
+        /// Why the rest was not, as a sentence with no period: "`AddNote`
+        /// takes one thing more". With no step at all, the recording is
+        /// none of this app's, which starts afresh.
         stopped: Option<String>,
+        /// The step after which the app is known to have gone another way
+        /// than it did then.
+        differs: Option<u64>,
     },
 }
 

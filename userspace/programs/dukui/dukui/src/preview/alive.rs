@@ -5,6 +5,11 @@
 //! (`dukui_host`), with the clock, the network and the answers to
 //! permission questions that the window says.
 //!
+//! What enters the app is written down. As the app's next build comes, the
+//! window has this one write it into a file ([`Tell::Save`]) and the new
+//! one play it ([`Tell::Play`]), which waits until this one has ended
+//! ([`Tell::TakeOver`]) before it touches a file or shows.
+//!
 //! Three threads run beside the app's UI thread: DukUI's render thread, one
 //! that paints the stage and sends the pictures, and one that hears the
 //! window. What the person does goes to the stage at once. What else the
@@ -12,10 +17,12 @@
 
 use std::cell::Cell;
 use std::io::{self, BufReader};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Instant;
 
+use dukui_host::report::HOME;
 use dukui_host::serve::{self, Voice};
 use dukui_host::shown::{Clock, Shown};
 use dukui_host::wire::{Receiver, Say, Sender, Tell};
@@ -24,10 +31,11 @@ use dukui_platform::WindowOptions;
 
 use super::stay::Stay;
 use super::{allow, catalog, named_fonts, no_window, shared};
-use crate::app::{App, Folders};
-use crate::host::AppHost;
+use crate::app::{App, Begin, Folders};
+use crate::host::{AppHost, OwnWindows};
 use crate::launch::Request;
 use crate::permission::{PermissionKind, PermissionState};
+use crate::recording::{Played, Recording};
 use crate::rng::Rng;
 use crate::window_tree::env::Direction;
 use crate::{DateTime, log};
@@ -38,22 +46,45 @@ use crate::{DateTime, log};
 /// # Errors
 ///
 /// When nobody is at the other end of the pipe, or the app cannot start.
-pub(super) fn run(app: App) -> io::Result<()> {
+pub(super) fn run(mut app: App) -> io::Result<()> {
     let mut to = Sender::new(sysapi::output::take()?);
     to.greet()?;
     let mut from = Receiver::new(BufReader::new(io::stdin()));
-    let Some(first) = First::hear(&mut from)? else { return Ok(()) };
-    let stay = Stay::new()?;
+    let mut first = First::default();
+    if !first.hear(&mut from, |tell| matches!(tell, Tell::Shown(_)))? {
+        return Ok(());
+    }
+    let stay = Stay::new(std::env::var_os(HOME).map(PathBuf::from))?;
     let stage = Stage::new(Dress::Dukovo, first.shown.look());
     let desk = stage.desk();
+    let painting = serve::paint_into(&desk, named_fonts(), to)?;
+    let recording = match first.plays.take().map(|file| Recording::of_app(app.id(), &file)) {
+        Some(Err(why)) => {
+            // It starts afresh, from the files as the one before leaves them.
+            let stopped = Some(why);
+            painting.voice().say(Say::Played { kept: 0, steps: 0, stopped, differs: None });
+            if !first.hear(&mut from, |tell| *tell == Tell::TakeOver)? {
+                return Ok(());
+            }
+            None
+        }
+        Some(Ok(recording)) => Some(recording),
+        None => None,
+    };
     for input in first.inputs {
         desk.input(input);
     }
+    if first.room {
+        painting.voice().picture_was_shown();
+    }
     desk.input(Input::Size(first.shown.size));
-    let painting = serve::paint_into(&desk, named_fonts(), to)?;
     let (tells, told) = mpsc::channel();
+    app.begin = match &recording {
+        Some(recording) => Begin::Played(recording.clone(), None),
+        None => Begin::Recorded,
+    };
     let started = start(app, stage, &first.shown, &stay);
-    let (mut host, clock) = started.map_err(io::Error::other)?;
+    let (mut host, windows, clock) = started.map_err(io::Error::other)?;
     let waker = host.waker();
     serve::hear_from(&desk, painting.voice(), from, move |tell| {
         // The app may have ended meanwhile.
@@ -71,40 +102,80 @@ pub(super) fn run(app: App) -> io::Result<()> {
         asked: false,
         ended: false,
     };
+    let opened = match recording {
+        Some(recording) => {
+            let rehearsed = host.play(windows, &recording);
+            alive.voice.say(said(&rehearsed.played));
+            if !alive.waits_for_its_turn(&mut host) {
+                return Ok(());
+            }
+            host.take_over(rehearsed).map(drop)
+        }
+        None => host.open_first(windows, Request::default()),
+    };
+    opened.map_err(io::Error::other)?;
+    host.set_direction(direction(&alive.shown));
     host.run_with(|host| alive.turn(host)).map_err(io::Error::other)
 }
 
 /// What the window told before the app starts.
+#[derive(Default)]
 struct First {
     shown: Shown,
     inputs: Vec<Input>,
+    /// It has room for a picture.
+    room: bool,
+    /// The recording the app begins with.
+    plays: Option<PathBuf>,
 }
 
 impl First {
-    /// Hears the window until it said what the preview is shown with. None
-    /// if it went before.
-    fn hear(from: &mut Receiver<BufReader<io::Stdin>>) -> io::Result<Option<First>> {
-        let mut inputs = Vec::new();
+    /// Hears the window until it told what `last` is true of. Returns
+    /// whether it did before it went.
+    fn hear(
+        &mut self,
+        from: &mut Receiver<BufReader<io::Stdin>>,
+        last: impl Fn(&Tell) -> bool,
+    ) -> io::Result<bool> {
         while let Some(tell) = from.told()? {
+            let is_last = last(&tell);
             match tell {
-                Tell::Shown(shown) => return Ok(Some(First { shown: *shown, inputs })),
-                Tell::Input(input) => inputs.push(input),
-                Tell::End => return Ok(None),
+                Tell::Shown(shown) => self.shown = *shown,
+                Tell::Input(input) => self.inputs.push(input),
+                Tell::Painted => self.room = true,
+                Tell::Play(file) => self.plays = Some(file),
+                Tell::End => return Ok(false),
+                _ if is_last => {}
                 other => log::info(format_args!("told too early: {other:?}")),
             }
+            if is_last {
+                return Ok(true);
+            }
         }
-        Ok(None)
+        Ok(false)
+    }
+}
+
+/// How far a recording was played, for the window.
+fn said(played: &Played) -> Say {
+    let number = |steps| u64::try_from(steps).unwrap_or(u64::MAX);
+    Say::Played {
+        kept: number(played.steps()),
+        steps: number(played.of),
+        stopped: played.misfit(),
+        differs: played.differs_from().map(number),
     }
 }
 
 /// Starts `app` on `stage` as it starts on Dukovo, with its files in
-/// `stay`, and gives the clock it reads.
+/// `stay`, and gives its windows, none of which is open yet, and the clock
+/// it reads.
 pub(super) fn start(
     app: App,
     stage: Stage,
     shown: &Shown,
     stay: &Stay,
-) -> crate::Result<(AppHost<Stage>, Rc<Cell<Reading>>)> {
+) -> crate::Result<(AppHost<Stage>, OwnWindows, Rc<Cell<Reading>>)> {
     let clock = Rc::new(Cell::new(Reading::of(&shown.clock)));
     let reads = Rc::clone(&clock);
     let id = app.id().to_owned();
@@ -119,13 +190,10 @@ pub(super) fn start(
     runtime.use_test_permissions();
     runtime.keep_choosers_within(stay.home());
     let options = WindowOptions { title, app_id: id.clone(), ..WindowOptions::default() };
-    let failed = |error| crate::Error::new(format!("{id} could not start"), error);
     let mut host = AppHost::start(stage, runtime, shared, options, sysapi::time::monotonic_ns)
-        .map_err(failed)?;
+        .map_err(|error| crate::Error::new(format!("{id} could not start"), error))?;
     allow(&mut host, shown);
-    host.open_first(windows, Request::default()).map_err(failed)?;
-    host.set_direction(direction(shown));
-    Ok((host, clock))
+    Ok((host, windows, clock))
 }
 
 /// How the app's clock reads the time.
@@ -172,6 +240,19 @@ struct Alive {
 }
 
 impl Alive {
+    /// Waits until the one before it has ended. Returns whether the app is
+    /// to go on.
+    fn waits_for_its_turn(&mut self, host: &mut AppHost<Stage>) -> bool {
+        while let Ok(tell) = self.told.recv() {
+            match tell {
+                Tell::TakeOver => return true,
+                Tell::End => return false,
+                tell => self.hear(host, tell),
+            }
+        }
+        false
+    }
+
     /// Does what the window told, and tells it what the app asks. Returns
     /// whether the app goes on.
     fn turn(&mut self, host: &mut AppHost<Stage>) -> bool {
@@ -207,7 +288,16 @@ impl Alive {
             // The stage hears what the person does by itself, and the
             // painting thread that a picture was shown.
             Tell::Input(_) | Tell::Painted => {}
-            Tell::Pressed { .. } | Tell::Save(_) | Tell::Play(_) | Tell::TakeOver => {}
+            Tell::Pressed { .. } => {}
+            Tell::Save(file) => self.voice.say(match host.recording() {
+                Some(recording) => match recording.save(&file) {
+                    Ok(()) => Say::Saved { steps: recording.steps() as u64 },
+                    Err(error) => Say::NotSaved(error.to_string()),
+                },
+                None => Say::NotSaved("the app keeps no recording".to_owned()),
+            }),
+            // Each is told once, before the app shows.
+            Tell::Play(_) | Tell::TakeOver => {}
         }
     }
 

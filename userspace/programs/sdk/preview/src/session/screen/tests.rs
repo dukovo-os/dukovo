@@ -185,7 +185,7 @@ fn the_next_build_does_what_was_done_and_shows_once_the_last_program_has_ended()
     rig.says(1, Say::Saved { steps: 9 });
     assert_eq!(rig.asked(), [told(2, Tell::Play("steps".into())), shown(2)]);
 
-    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None });
+    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
     assert_eq!(rig.asked(), [(1, Asked::Dropped)]);
     assert_eq!(rig.screen.step(), Some(Step::Leaves));
 
@@ -204,7 +204,7 @@ fn what_the_person_does_meanwhile_goes_to_the_next_program() {
     for input in [press(true), press(false)] {
         rig.screen.input(input);
     }
-    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None });
+    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
     rig.ends(1, true);
     rig.asked();
     rig.paints(2, 8);
@@ -224,7 +224,7 @@ fn what_the_person_does_meanwhile_goes_to_the_next_program() {
 fn the_line_says_up_to_which_step_what_was_done_is_kept() {
     let mut rig = Rig::playing();
     let why = "`AddNote` takes one thing more".to_owned();
-    rig.says(2, Say::Played { kept: 4, steps: 9, stopped: Some(why.clone()) });
+    rig.says(2, Say::Played { kept: 4, steps: 9, stopped: Some(why.clone()), differs: None });
     rig.ends(1, true);
     assert_eq!(rig.screen.kept(), None, "it is about what does not show yet");
     rig.paints(2, 8);
@@ -244,7 +244,7 @@ fn a_program_that_ends_as_it_does_what_was_done_begins_as_the_app_does() {
     // The next build has it all again.
     rig.build("quick");
     rig.says(3, Say::Saved { steps: 1 });
-    rig.says(4, Say::Played { kept: 1, steps: 1, stopped: None });
+    rig.says(4, Say::Played { kept: 1, steps: 1, stopped: None, differs: None });
     rig.ends(3, true);
     rig.paints(4, 9);
     assert_eq!(rig.screen.kept(), None);
@@ -297,10 +297,10 @@ fn a_build_that_ends_while_another_takes_over_takes_its_place() {
     let plays = told(3, Tell::Play("steps".into()));
     assert_eq!(rig.asked(), [(2, Asked::Dropped), start, plays, shown(3)]);
     rig.ends(2, false);
-    rig.says(3, Say::Played { kept: 9, steps: 9, stopped: None });
+    rig.says(3, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
     // Even once the last program was told to end.
     rig.build("quick");
-    rig.says(4, Say::Played { kept: 9, steps: 9, stopped: None });
+    rig.says(4, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
     assert_eq!(rig.screen.step(), Some(Step::Leaves));
     rig.asked();
     rig.ends(1, true);
@@ -369,12 +369,19 @@ fn a_change_that_ends_the_app_at_once_keeps_the_last_picture() {
 }
 
 #[test]
-fn a_program_that_never_rests_is_ended_with_the_name_of_what_goes_on() {
-    let mut rig = Rig::showing();
-    rig.says(1, Say::Restless("Spin".into()));
-    assert_eq!(rig.screen.trouble(), Some(&Trouble::Restless("Spin".into())));
+fn a_recording_the_next_build_does_otherwise_or_not_at_all_is_said() {
+    let mut rig = Rig::playing();
+    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: Some(4) });
     rig.ends(1, true);
-    assert_eq!(rig.screen.trouble(), Some(&Trouble::Restless("Spin".into())));
+    rig.paints(2, 8);
+    assert_eq!(rig.screen.kept(), Some(&Kept::Otherwise { after: 4 }));
+
+    let mut rig = Rig::playing();
+    let why = "it is of `org.example.other`".to_owned();
+    rig.says(2, Say::Played { kept: 0, steps: 0, stopped: Some(why.clone()), differs: None });
+    rig.ends(1, true);
+    rig.paints(2, 8);
+    assert_eq!(rig.screen.kept(), Some(&Kept::Nothing(Lost::Foreign(why))));
 }
 
 #[test]

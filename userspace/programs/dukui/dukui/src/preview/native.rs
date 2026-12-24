@@ -18,6 +18,8 @@ use dukui_host::{Dress, Stage};
 use dukui_platform::{Size, WindowOptions};
 
 use super::{allow, named_fonts, no_window, shared_of};
+#[cfg(not(target_os = "macos"))]
+use crate::app::past::Asked;
 use crate::app::{App, Folders, opening_title};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
@@ -48,7 +50,7 @@ pub fn launch(id: &str, data: PathBuf, make: impl FnOnce() -> App + Send + 'stat
 }
 
 /// Runs `app` as Dukovo's desktop would show it, until its last window
-/// closed.
+/// closed. It begins with a recording if `dukovo replay` names one.
 ///
 /// macOS wants the program's first thread for the window, and an app cannot
 /// be moved to another.
@@ -57,12 +59,16 @@ pub fn launch(id: &str, data: PathBuf, make: impl FnOnce() -> App + Send + 'stat
     any(feature = "wayland", test, not(debug_assertions)),
     expect(dead_code, reason = "an app is on the window server there, or is not for this system")
 )]
-pub(crate) fn run(app: App) -> Result {
+pub(crate) fn run(mut app: App) -> Result {
     let id = app.id().to_owned();
     let failed = |error: std::io::Error| Error::new(format!("{id} cannot start"), error);
-    let stay = super::stay::Stay::new().map_err(failed)?;
+    let stay = super::stay::Stay::new(None).map_err(failed)?;
+    let past = Asked::of(&app, &stay.data())?;
+    past.begins(&mut app);
     let ran = window::show_beside(showing(&id, Dress::Dukovo), |stage| {
-        let (mut host, _) = super::alive::start(app, stage, &freely(), &stay)?;
+        let (mut host, windows, _) = super::alive::start(app, stage, &freely(), &stay)?;
+        let failed = |error| Error::new(format!("{id} could not start"), error);
+        past.opens(&mut host, windows, Request::default()).map_err(failed)?;
         host.run().map_err(|error| stopped(&id, error))
     });
     ran.unwrap_or_else(|error| Err(not_shown(&id, &error)))

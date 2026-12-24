@@ -95,10 +95,10 @@ fn what_a_test_harness_prints_first_is_passed_over() {
     let mut bytes = b"\nrunning 1 test\ntest editor::long_titles::dukui_preview ... ".to_vec();
     let before = bytes.len();
     Sender::new(&mut bytes).greet().unwrap();
-    Sender::new(&mut bytes).say(&Say::Settled).unwrap();
+    Sender::new(&mut bytes).say(&Say::Saved { steps: 3 }).unwrap();
     let mut from = Receiver::new(&bytes[..]);
     assert_eq!(from.greeting().unwrap().unwrap(), &bytes[..before]);
-    assert_eq!(from.heard().unwrap(), Some(Heard::Said(Say::Settled)));
+    assert_eq!(from.heard().unwrap(), Some(Heard::Said(Say::Saved { steps: 3 })));
 }
 
 #[test]

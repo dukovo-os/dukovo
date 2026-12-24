@@ -361,14 +361,12 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// What wakes the app's loop, for a thread that has something for it.
-    #[cfg(feature = "preview")]
     pub(crate) fn waker(&self) -> dukui_platform::Waker {
         self.app.event_loop.waker()
     }
 
     /// Reads the app's words anew, from `catalog`, and its pictures from
     /// their files, and shows both.
-    #[cfg(feature = "preview")]
     pub(crate) fn read_again(&mut self, catalog: crate::i18n::Catalog) {
         self.app.shared.read_again(catalog);
         for window in &mut self.windows {

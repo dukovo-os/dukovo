@@ -91,6 +91,8 @@ pub enum Lost {
     Ended(Ended),
     /// It did not come to an end with it.
     Endless,
+    /// The next one can do nothing of it: its words.
+    Foreign(String),
 }
 
 /// What of what was done is in a program that took another's place.
@@ -105,6 +107,12 @@ pub enum Kept {
         /// Why the rest was not, in the program's words.
         why: Option<String>,
     },
+    /// All steps, but after the one of this number the app is known to have
+    /// gone another way than it did when the person took them.
+    Otherwise {
+        /// The step.
+        after: u64,
+    },
     /// Nothing.
     Nothing(Lost),
 }
@@ -118,8 +126,6 @@ pub enum Trouble {
     Ended(Ended),
     /// It ended as an app does whose last window closed.
     Closed,
-    /// It never came to rest, and was ended: what went on.
-    Restless(String),
 }
 
 /// A program and what it shows.
@@ -414,9 +420,6 @@ impl<S: Starts> Screen<S> {
             Heard::Said(Say::NotSaved(why)) if step == Some(Step::Saves) => {
                 self.forget(Lost::NotSaved(cut(&why)));
             }
-            Heard::Said(Say::Restless(what)) if step.is_none() => {
-                self.fail(Trouble::Restless(cut(&what)));
-            }
             Heard::Said(said) => return front.scene.hear(said),
             Heard::Ended(ended) => {
                 front.ended = true;
@@ -446,15 +449,20 @@ impl<S: Starts> Screen<S> {
                     self.take_over();
                 }
             }
-            Heard::Said(Say::Played { kept, steps, stopped }) if next.step == Step::Plays => {
+            Heard::Said(Say::Played { kept, steps, stopped, differs })
+                if next.step == Step::Plays =>
+            {
                 next.played = true;
-                if kept < steps || stopped.is_some() {
-                    let why = stopped.map(|why| cut(&why));
-                    self.keeps = Some(Kept::UpTo { step: kept, steps, why });
-                }
+                let why = stopped.map(|why| cut(&why));
+                self.keeps = match (why, differs) {
+                    (Some(why), _) if steps == 0 => Some(Kept::Nothing(Lost::Foreign(why))),
+                    (why, _) if why.is_some() || kept < steps => {
+                        Some(Kept::UpTo { step: kept, steps, why })
+                    }
+                    (_, differs) => differs.map(|after| Kept::Otherwise { after }),
+                };
                 self.leave();
             }
-            Heard::Said(Say::Restless(what)) => self.fail(Trouble::Restless(cut(&what))),
             Heard::Said(said) => return next.side.scene.hear(said),
             Heard::Ended(ended) if next.step == Step::Plays => {
                 self.begin_again(Lost::Ended(ended));

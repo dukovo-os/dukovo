@@ -18,15 +18,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dukui_host::report::{LIVE, MODE, PROJECT, RESOURCES};
+use dukui_host::report::{HOME, LIVE, MODE, PROJECT, RESOURCES};
 use dukui_host::wire::{self, Painted, Receiver, Say, Sender, Tell};
 
 use crate::job;
 use crate::previews::Program;
 
-/// The variable with the folder the program keeps its files in while it is
-/// previewed, which the program of the next build finds again.
-const HOME: &str = "DUKUI_PREVIEW_HOME";
 /// How long the program has to end once it was asked to.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 /// How long its end is waited for between two looks, once it is near.

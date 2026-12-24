@@ -100,11 +100,7 @@ impl Scene {
                 });
             }
             // They are about the program, and not of what it shows.
-            Say::Settled
-            | Say::Restless(_)
-            | Say::Saved { .. }
-            | Say::NotSaved(_)
-            | Say::Played { .. } => {}
+            Say::Saved { .. } | Say::NotSaved(_) | Say::Played { .. } => {}
         }
         None
     }

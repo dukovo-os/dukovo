@@ -86,7 +86,7 @@ fn show(
     variant: &Variant,
     make: &(dyn Fn() -> App + Sync),
 ) -> io::Result<(Option<PathBuf>, Vec<Finding>)> {
-    let stay = Stay::new()?;
+    let stay = Stay::new(None)?;
     let app = make();
     let shared = shared(app.image_cache_size());
     let (mut app, restless) = TestApp::preview(app, &variant.shown, shared, stay.home());
