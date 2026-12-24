@@ -233,7 +233,9 @@ _target/userspace/_).
 	apps with where there is no source tree (*dukovo-sdk*(7)), in
 	_out/sdk/_<number>: _rust_ and _dev_, each with a _licenses_ folder
 	and each packed into a _.tar.zst_ file beside it. The same files pack
-	to the same bytes.
+	to the same bytes. _dev_ has the pages of *docs developer* for this
+	version alone, with pictures of one pixel for a point, and the command
+	fails when it is more than 60 MB packed.
 
 	*--machine* makes the third package, _machine_, alone: _disk.qcow2_,
 	the disk of the test machine that *dukovo machine* starts. It is an

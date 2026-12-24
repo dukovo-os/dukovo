@@ -32,12 +32,23 @@ pub struct Picture {
     pub height: u32,
 }
 
+/// Which files of a picture go with the pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharpness {
+    /// One pixel for a point.
+    One,
+    /// That, and two pixels for a point, which a screen with many shows.
+    OneAndTwo,
+}
+
 /// What a page is dressed with.
 pub struct Dress<'a> {
     /// The way from the page to the top of the pages: empty or `../`.
     pub top: &'a str,
     /// Every picture, by the words after [`PICTURE`].
     pub pictures: &'a BTreeMap<String, Picture>,
+    /// Which files of a picture are beside the page.
+    pub sharpness: Sharpness,
     /// The page of each public name of the SDK, from the top.
     pub items: &'a BTreeMap<String, String>,
     /// The page itself, which no link in it needs to lead to.
@@ -308,21 +319,26 @@ impl Image {
         };
         let html = format!(
             "<figure>{}<figcaption>{caption}</figcaption></figure>\n",
-            picture_html(picture, dress.top, words)
+            picture_html(picture, dress, words)
         );
         Ok(Piece::Picture { html, side })
     }
 }
 
 /// A picture in both looks, of which the page's style shows one.
-pub fn picture_html(picture: &Picture, top: &str, words: &str) -> String {
+fn picture_html(picture: &Picture, dress: &Dress, words: &str) -> String {
     let Picture { path, width, height } = picture;
+    let top = dress.top;
     let words = escape(words);
     ["dark", "light"]
         .map(|look| {
+            let sharper = match dress.sharpness {
+                Sharpness::One => String::new(),
+                Sharpness::OneAndTwo => format!("srcset=\"{top}{path}.{look}@2x.webp 2x\" "),
+            };
             format!(
                 "<img class=\"in-{look}\" src=\"{top}{path}.{look}.webp\" \
-                 srcset=\"{top}{path}.{look}@2x.webp 2x\" width=\"{width}\" height=\"{height}\" \
+                 {sharper}width=\"{width}\" height=\"{height}\" \
                  loading=\"lazy\" alt=\"{words}\">"
             )
         })
@@ -437,10 +453,15 @@ mod tests {
     use super::*;
 
     fn shown(text: &str) -> Result<Shown> {
+        shown_with(Sharpness::OneAndTwo, text)
+    }
+
+    fn shown_with(sharpness: Sharpness, text: &str) -> Result<Shown> {
         let picture = Picture { path: "pictures/a".into(), width: 40, height: 30 };
         let pictures = BTreeMap::from([("a.rs#a".to_string(), picture)]);
         let items = BTreeMap::from([("Selection".to_string(), "reference/selection".to_string())]);
-        let dress = Dress { top: "../", pictures: &pictures, items: &items, path: "guides/a" };
+        let dress =
+            Dress { top: "../", pictures: &pictures, sharpness, items: &items, path: "guides/a" };
         show(text, &dress, &|url| url.replace(".md", ".html"))
     }
 
@@ -471,6 +492,16 @@ mod tests {
         assert!(page.body.contains("<b class=\"right\">Right</b> One main button."));
         assert!(page.body.contains("alt=\"Three\""));
         assert_eq!(page.body.matches("<div").count(), 1);
+    }
+
+    #[test]
+    fn a_page_names_no_sharper_picture_than_there_is() {
+        let picture = "![A window](picture:a.rs#a)\n";
+        let both = shown(picture).unwrap().body;
+        assert!(both.contains(" srcset=\"../pictures/a.light@2x.webp 2x\" width=\"40\""));
+        let one = shown_with(Sharpness::One, picture).unwrap().body;
+        assert!(one.contains("src=\"../pictures/a.light.webp\" width=\"40\""), "{one}");
+        assert!(!one.contains("srcset") && !one.contains("@2x"));
     }
 
     #[test]

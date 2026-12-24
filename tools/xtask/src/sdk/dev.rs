@@ -3,16 +3,18 @@
 
 //! The SDK's `dev` package, what the developer's own computer shows and
 //! reads with: the system's icons, the fonts the desktop's words are set
-//! in, the time zones, and the manual pages; and the license files of the
-//! packages. An app that is seen on that computer finds the first three
-//! there as it does in `/system/resources` on a Dukovo.
+//! in, the time zones, the manual pages and the pages of
+//! developer.dukovo.org; and the license files of the packages. An app that
+//! is seen on that computer finds the first three there as it does in
+//! `/system/resources` on a Dukovo. `dukovo docs` and `dukovo mcp` read the
+//! developer pages.
 
 use std::path::{Path, PathBuf};
 
 use app_build::kit::{About, Crate};
 
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, image, licenses, ports, userspace};
+use crate::{Context, Ctx, Error, Result, developer, image, licenses, ports, userspace};
 
 /// The ports whose fonts the desktop's look needs, each in the folder of
 /// its name below the system's fonts.
@@ -34,7 +36,8 @@ const FOLDER: &str = "licenses";
 ///
 /// # Errors
 ///
-/// If a font, a time zone or a page is not there, or cannot be copied.
+/// If a font, a time zone or a page is not there, or cannot be copied, or
+/// the developer pages cannot be made.
 pub fn package(ctx: &Ctx, ports: &ports::Ports, folder: &Path) -> Result<()> {
     step("Making the SDK's package for the developer's computer");
     if folder.exists() {
@@ -52,6 +55,7 @@ pub fn package(ctx: &Ctx, ports: &ports::Ports, folder: &Path) -> Result<()> {
     // A link to a zone becomes a copy of it, which Windows can have too.
     image::copy_tree(&resources.join("zoneinfo"), &folder.join("zoneinfo"))?;
     pages(&ctx.root.join("docs/man"), &folder.join("man"))?;
+    developer::package(ctx, &folder.join(dev_pages::FOLDER))?;
     ours(ctx, folder)?;
     of_ports(ports, &[&FONTS[..], &[ZONES]].concat(), folder)
 }

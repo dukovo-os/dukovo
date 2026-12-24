@@ -100,6 +100,13 @@ impl Say {
         Say { form, color: false, error_color: false, agreed: true }
     }
 
+    /// Says in lines with color, whatever the test's output is.
+    #[cfg(test)]
+    #[must_use]
+    pub fn colored() -> Say {
+        Say { color: true, ..Say::uncolored(Form::Lines) }
+    }
+
     /// Whether what would be asked is agreed to beforehand.
     #[must_use]
     pub fn is_agreed(self) -> bool {
@@ -121,6 +128,12 @@ impl Say {
     #[must_use]
     pub fn is_json(self) -> bool {
         self.form == Form::Json
+    }
+
+    /// Whether a tone is seen. Where none is, marks say what it would.
+    #[must_use]
+    pub fn has_color(self) -> bool {
+        self.color
     }
 
     /// `text` in `tone`, where there is color.
@@ -379,6 +392,13 @@ pub fn printable(text: &str, most: usize) -> String {
     text.chars().map(|letter| if letter.is_control() { ' ' } else { letter }).take(most).collect()
 }
 
+/// `line` as a terminal may show it, with its tabs: the control characters
+/// become spaces, as in [`printable`].
+#[must_use]
+pub fn printable_code(line: &str) -> String {
+    line.chars().map(|c| if c.is_control() && c != '\t' { ' ' } else { c }).collect()
+}
+
 /// `bytes` as a person reads a size, in the units disks and downloads are
 /// sold in: `999 B`, `52 kB`, `3.1 MB`, `450 MB`, `2.4 GB`.
 #[must_use]
@@ -448,6 +468,7 @@ mod tests {
     fn text_from_outside_holds_no_control_character_and_is_cut() {
         assert_eq!(printable("a\x1b[31mb\nc", 100), "a [31mb c");
         assert_eq!(printable("abcdef", 3), "abc");
+        assert_eq!(printable_code("\ta\x1b[31mb\r"), "\ta [31mb ");
     }
 
     #[test]

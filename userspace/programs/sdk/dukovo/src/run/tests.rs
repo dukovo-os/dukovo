@@ -31,6 +31,7 @@ impl Bench {
             home: Home::in_folder(&folder.path().join("home")),
             here: folder.path().to_path_buf(),
             package: None,
+            confined: None,
         };
         let bundle = folder.path().join("bundle");
         std::fs::create_dir_all(bundle.join("bin")).unwrap();

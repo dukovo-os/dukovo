@@ -318,10 +318,10 @@ CI uses it.
 The first makes the packages of the SDK ([The SDK](sdk.md)) from what the
 tree builds, building the ports first where they are not built: the
 standard library and the C library, the crates that are changed for Dukovo
-and DukUI go into `out/sdk/<number>/`, with the icons, fonts and manual
-pages beside them. The second makes the disk of the test machine that
-`dukovo run` starts, an installed system of the tree, and needs
-`qemu-img`. The third lists what the other two made in an index in
+and DukUI go into `out/sdk/<number>/`, with the icons, fonts, manual
+pages and developer pages beside them. The second makes the disk of the
+test machine that `dukovo run` starts, an installed system of the tree,
+and needs `qemu-img`. The third lists what the other two made in an index in
 `out/sdk-mirror/`, signed with keys made for that folder, and prints the
 two variables, `DUKOVO_SDK_MIRROR` and `DUKOVO_SDK_ROOT`, with which
 `dukovo` takes the packages from there. After a change to the tree, run

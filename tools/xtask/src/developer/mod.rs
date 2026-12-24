@@ -32,7 +32,7 @@ use dev_pages::Index;
 
 use self::contents::{Written, WrittenGroup};
 use self::layout::{Frame, Look, Sheet, Tree};
-use self::page::{Dress, PICTURE, Picture, Shown};
+use self::page::{Dress, PICTURE, Picture, Sharpness, Shown};
 use self::pictures::Wanted;
 use crate::process::{self, step};
 use crate::site::{self, include};
@@ -132,18 +132,16 @@ pub fn build(ctx: &Ctx, out: Option<&Path>, check: bool) -> Result<()> {
     step(&format!("Writing {} pages to {}", release.pages.len(), ctx.display(&out)));
     let folder = out.join(&release.sdk);
     empty(&folder)?;
-    let (index, problems) = release.write(ctx, &folder, "../")?;
+    let (index, problems) = release.write(ctx, &folder, "../", Sharpness::OneAndTwo)?;
     if newest {
         // The newest SDK's pages have no number in their address.
         empty_but_numbers(&out)?;
-        release.write(ctx, &out, "")?;
+        release.write(ctx, &out, "", Sharpness::OneAndTwo)?;
     }
     let mut sdks = older;
     sdks.push(release.sdk.clone());
     sdks.sort_by_key(|sdk| std::cmp::Reverse(number(sdk)));
-    site::write(&out.join("versions.html"), &layout::versions(&sdks))?;
-    let list: Vec<String> = sdks.iter().map(|sdk| site::json_string(sdk)).collect();
-    site::write(&out.join("versions.js"), &format!("var SDKS = [{}];\n", list.join(", ")))?;
+    write_versions(&out, &sdks)?;
 
     if check {
         step("Checking the developer site's links, pictures and search (ADR 1254)");
@@ -151,6 +149,25 @@ pub fn build(ctx: &Ctx, out: Option<&Path>, check: bool) -> Result<()> {
     }
     step(&format!("Developer site ready: {}/index.html", ctx.display(&out)));
     Ok(())
+}
+
+/// Writes the pages of this tree's SDK into `folder`, which is made anew,
+/// for the SDK's package `dev`: they name no other SDK, and their pictures
+/// are there at one pixel for a point, so that the package stays small.
+///
+/// # Errors
+///
+/// If a page, an example or a picture is not there or not right.
+pub fn package(ctx: &Ctx, folder: &Path) -> Result<()> {
+    read(ctx, false)?.write_alone(ctx, folder)
+}
+
+/// Writes what the pages in `out` know of `sdks`, the newest first: the page
+/// that lists them, and the list a page of an older one looks itself up in.
+fn write_versions(out: &Path, sdks: &[String]) -> Result<()> {
+    site::write(&out.join("versions.html"), &layout::versions(sdks))?;
+    let list: Vec<String> = sdks.iter().map(|sdk| site::json_string(sdk)).collect();
+    site::write(&out.join("versions.js"), &format!("var SDKS = [{}];\n", list.join(", ")))
 }
 
 /// Reads every page and builds what the pages show.
@@ -367,9 +384,24 @@ fn picture_address(address: &str, from: &Path) -> String {
 }
 
 impl Release {
-    /// Writes the pages into `folder`, whose site is `up` of it, and gives
-    /// the index and what is wrong with the pages.
-    fn write(&self, ctx: &Ctx, folder: &Path, up: &str) -> Result<(Index, Vec<String>)> {
+    /// Writes the pages into `folder`, which is made anew, as the only ones
+    /// there are, with their pictures at one pixel for a point.
+    fn write_alone(&self, ctx: &Ctx, folder: &Path) -> Result<()> {
+        empty(folder)?;
+        self.write(ctx, folder, "", Sharpness::One)?;
+        write_versions(folder, std::slice::from_ref(&self.sdk))
+    }
+
+    /// Writes the pages into `folder`, whose site is `up` of it, with
+    /// pictures as sharp as `sharpness` says, and gives the index and what
+    /// is wrong with the pages.
+    fn write(
+        &self,
+        ctx: &Ctx,
+        folder: &Path,
+        up: &str,
+        sharpness: Sharpness,
+    ) -> Result<(Index, Vec<String>)> {
         let frame = Frame { sdk: &self.sdk, up, tabs: &self.tabs };
         let mut index = Index::default();
         let problems = RefCell::new(Vec::new());
@@ -381,7 +413,7 @@ impl Release {
         let mut tab = "";
         for page in &self.pages {
             let top = layout::top_of(&page.path);
-            let (text, shown) = self.shown(page, &top, &problems)?;
+            let (text, shown) = self.shown(page, &top, sharpness, &problems)?;
             let body = match page.look {
                 Look::Front => {
                     let title = format!("<h1>{}</h1>\n{}", page.title, shown.body);
@@ -430,7 +462,7 @@ impl Release {
                 &folder.join("site/icons").join(&file),
             )?;
         }
-        pictures::copy(ctx, &self.pictures, folder)?;
+        pictures::copy(ctx, &self.pictures, sharpness, folder)?;
         Ok((index, problems.into_inner()))
     }
 
@@ -439,6 +471,7 @@ impl Release {
         &self,
         page: &Page,
         top: &str,
+        sharpness: Sharpness,
         problems: &RefCell<Vec<String>>,
     ) -> Result<(String, Shown)> {
         let resolve = |url: &str, end: &str| {
@@ -447,7 +480,13 @@ impl Release {
                 url.to_string()
             })
         };
-        let dress = Dress { top, pictures: &self.pictures, items: &self.items, path: &page.path };
+        let dress = Dress {
+            top,
+            pictures: &self.pictures,
+            sharpness,
+            items: &self.items,
+            path: &page.path,
+        };
         let named = |error: Error| Error::new(format!("{}: {error}", page.path));
         let mut shown = page::show(&page.text, &dress, &|url| match url.strip_prefix(PICTURE) {
             Some(address) => format!("{PICTURE}{}", picture_address(address, &page.from)),
@@ -622,6 +661,70 @@ mod tests {
         assert_eq!(picture_of(file, "text_field").as_deref(), Some("text_field_picture"));
         assert_eq!(picture_of(file, "TextField").as_deref(), Some("text_field_picture"));
         assert_eq!(picture_of(file, "list"), None);
+    }
+
+    /// Every file below `folder` with its bytes.
+    fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(next) = folders.pop() {
+            for entry in std::fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let below = path.strip_prefix(folder).unwrap().to_path_buf();
+                    files.insert(below, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn the_package_s_pages_name_only_what_is_beside_them_and_are_the_same_each_time() {
+        let scratch =
+            std::env::temp_dir().join(format!("xtask-developer-package-{}", std::process::id()));
+        let mut ctx = Ctx::load(false).unwrap();
+        ctx.target = scratch.join("target");
+        for look in ["dark", "dark@2x", "light", "light@2x"] {
+            let picture = ctx.target.join(format!("developer/pictures/a.{look}.webp"));
+            site::write(&picture, look).unwrap();
+        }
+        let mut front = Page::new("index".into(), "Front".into(), "Start", "");
+        front.text = "Read [Lists](page:guides/lists).\n".into();
+        let mut guide = Page::new("guides/lists".into(), "Lists".into(), "Guide", "Guides");
+        guide.text = format!("Rows.\n\n![Two rows]({PICTURE}a.rs#a)\n");
+        let picture = Picture { path: "pictures/a".into(), width: 40, height: 30 };
+        let release = Release {
+            root: ctx.root.clone(),
+            sdk: "1.1".into(),
+            pages: vec![front, guide],
+            trees: Vec::new(),
+            tabs: vec![("Guides".into(), "guides/lists".into())],
+            icons: Vec::new(),
+            files: BTreeMap::new(),
+            items: BTreeMap::new(),
+            pictures: BTreeMap::from([("a.rs#a".into(), picture)]),
+            problems: Vec::new(),
+        };
+        let docs = scratch.join("docs");
+        site::write(&docs.join("old.md"), "of the package made before").unwrap();
+        release.write_alone(&ctx, &docs).unwrap();
+        let first = files(&docs);
+        release.write_alone(&ctx, &docs).unwrap();
+        assert!(first == files(&docs), "the same tree gives the same bytes");
+
+        assert_eq!(site::check::link_problems(&docs).unwrap(), Vec::<String>::new());
+        let page = |name: &str| String::from_utf8(first[Path::new(name)].clone()).unwrap();
+        assert!(page("guides/lists.md").contains("![Two rows](../pictures/a.dark.webp)"));
+        assert!(!page("guides/lists.html").contains("@2x"));
+        let has = |name: &str| first.contains_key(Path::new(name));
+        assert!(has("pictures/a.light.webp") && !has("pictures/a.light@2x.webp"));
+        assert!(has(dev_pages::FILE) && has("llms.txt") && has("site/site.js"));
+        assert!(!has("old.md"));
+        assert_eq!(page("versions.js"), "var SDKS = [\"1.1\"];\n");
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

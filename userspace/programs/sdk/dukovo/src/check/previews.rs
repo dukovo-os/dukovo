@@ -33,9 +33,9 @@ use crate::{Env, outside, work};
 /// What every clock says, so that the same project has the same findings on
 /// another day. The names of its weekday and month are the longest English
 /// has.
-const CLOCK: &str = "2026-09-30T10:08:00Z";
+pub const CLOCK: &str = "2026-09-30T10:08:00Z";
 /// The window of a phone held upright, or of half a small screen.
-const NARROW: Size = Size { width: 400, height: 700 };
+pub const NARROW: Size = Size { width: 400, height: 700 };
 /// The variant in which the app is refused everything.
 const REFUSED: &str = "refused";
 /// The rule that every preview can be shown.
@@ -133,7 +133,7 @@ pub fn look(env: &Env, project: &Project, ready: &work::Ready, timed: bool) -> R
     let mut languages: BTreeSet<String> = messages.into_iter().map(|m| m.language).collect();
     languages.remove(&Shown::default().language);
     let looks = looks(&languages);
-    let shown = until_stopped(|stop| show(env, &app, &resources, &looks, timed, stop));
+    let shown = until_stopped(env, |stop| show(env, &app, &resources, &looks, timed, stop));
     // The line is gone before anything else is said, such as why it failed.
     env.say.progress("");
     let shown = shown?.ok_or_else(|| Error::new("the check was stopped"))?;

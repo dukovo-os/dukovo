@@ -71,6 +71,41 @@ A preview is a function that gives the app in a state worth seeing, with
 and how to put it right, and how one place is let through with a reason.
 `dukovo pack` looks for the same, and does not pack an app with an error.
 
+## The developer pages without a network
+
+The pages of developer.dukovo.org come with the SDK, so what you read is
+about the SDK you build with:
+
+```
+$ dukovo docs button
+$ dukovo docs save a file
+$ dukovo docs --open button
+```
+
+A name shows its page, other words list the pages that have them, and
+`dukovo docs` alone says what there is. `--open` shows the page in your
+browser, with its pictures. It opens the file on your disk.
+
+## AI clients
+
+`dukovo mcp` gives an AI client the same pages, so that it reads about
+DukUI before it writes code for it. In an app's folder it also lets the
+client check the app, run its tests and see its previews as pictures. It
+speaks the Model Context Protocol on standard input and output: the client
+starts it, and there is no server to keep running. Most clients take it by
+this JSON, in their settings or in a file of the project's:
+
+```
+{ "mcpServers": { "dukovo": { "command": "dukovo", "args": ["mcp"] } } }
+```
+
+Checks, tests and pictures build the app, and that runs its build scripts,
+macros and tests with your own access and without a sandbox, as
+`cargo test` does. So start a client in the folder of an app that you would
+build yourself. `dukovo mcp` fetches nothing for a client, signs and
+publishes nothing, and writes only in the app's `target/`. dukovo(1) has
+the tools and their bounds.
+
 ## Your Rust stays as it is
 
 `dukovo` asks rustup for the one nightly the SDK was built with, and makes

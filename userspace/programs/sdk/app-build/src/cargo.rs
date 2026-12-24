@@ -304,6 +304,15 @@ impl Cargo<'_> {
         Ok(Crates { settled, lock: own_lock })
     }
 
+    /// Whether a build leaves the app's own `Cargo.lock` as it is: there is
+    /// one, and [`Self::settle`] has nothing to change in it.
+    #[must_use]
+    pub fn keeps_the_lock(&self) -> bool {
+        let patches = [self.kit.given(), self.kit.changed()].concat();
+        let lock = std::fs::read_to_string(self.package.workspace.join(kit::LOCK));
+        lock.is_ok_and(|lock| patches::is_settled(&lock, &self.package.name, &patches))
+    }
+
     /// The lock of the builds for Dukovo, which begins as the app's own,
     /// `lock`. Cargo puts the changed crates into it at the first build and
     /// says each of them, so it stays until the app's lock or the SDK's

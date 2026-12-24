@@ -42,6 +42,24 @@ const TEXT: Weight = Weight { whole: 4, begun: 2 };
 const IS_THE_TITLE: u32 = 1000;
 const IS_A_NAME: u32 = 500;
 
+impl Page {
+    /// Whether `typed` is all of its title or of another name of it, as the
+    /// order of [`Index::find`] has it.
+    #[must_use]
+    pub fn is_named(&self, typed: &str) -> bool {
+        let asked = telling_words(typed);
+        !asked.is_empty() && (self.has_title(&asked) || self.has_name(&asked))
+    }
+
+    fn has_title(&self, asked: &[String]) -> bool {
+        telling_words(&self.title) == asked
+    }
+
+    fn has_name(&self, asked: &[String]) -> bool {
+        self.names.iter().any(|name| telling_words(name) == asked)
+    }
+}
+
 impl Index {
     /// The pages that `typed` finds.
     #[must_use]
@@ -90,10 +108,9 @@ fn score(page: &Page, asked: &[String]) -> Option<u32> {
         .filter_map(|(place, weight)| weight_in(place, word, &weight))
         .max()?;
     }
-    let same = |name: &str| telling_words(name) == asked;
-    if same(&page.title) {
+    if page.has_title(asked) {
         score += IS_THE_TITLE;
-    } else if page.names.iter().any(|name| same(name)) {
+    } else if page.has_name(asked) {
         score += IS_A_NAME;
     }
     Some(score)
@@ -172,6 +189,16 @@ mod tests {
         assert_eq!(titles(&index.find("menu button"))[0], "menu_button");
         assert_eq!(titles(&index.find("primary")), ["button"]);
         assert_eq!(titles(&index.find("menus and commands")), ["Commands and menus"]);
+    }
+
+    #[test]
+    fn a_page_is_named_by_its_title_or_another_name_and_by_no_part_of_them() {
+        let index = index();
+        let [commands, menu_button, button, _] = &index.pages[..] else { unreachable!() };
+        assert!(commands.is_named("Commands and Menus") && commands.is_named("commands menus"));
+        assert!(menu_button.is_named("menu button") && button.is_named("primary"));
+        assert!(!menu_button.is_named("button") && !commands.is_named("commands"));
+        assert!(!button.is_named("") && !button.is_named("..."));
     }
 
     #[test]

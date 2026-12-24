@@ -8,12 +8,12 @@
 
 use std::path::Path;
 
-use crate::cli::{Command, EVERYWHERE, Flag, Group, typed};
+use crate::cli::{Command, EVERYWHERE, Flag, Group, any_number, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, doctor, key, machine, outside, pack, packages, permissions, preview,
-    replay, run, test, words, work,
+    check, completions, docs, doctor, key, machine, mcp, outside, pack, packages, permissions,
+    preview, replay, run, test, words, work,
 };
 
 /// The first line of the list.
@@ -52,6 +52,8 @@ pub const COMMANDS: &[Command] = &[
     key::KEY,
     machine::commands::MACHINE,
     packages::SDK,
+    docs::DOCS,
+    mcp::MCP,
     completions::COMPLETIONS,
 ];
 
@@ -129,9 +131,12 @@ fn list(say: Say, commands: &[Command], app: Option<&str>) -> String {
         }
         text.push_str(&format!("{}\n", say.tone(Tone::Strong, heading)));
         for command in commands {
-            // The list shows what a command needs; `--help` shows what it
-            // may be given besides, in brackets.
-            let typed = if command.operands.starts_with('[') {
+            // The list shows what a command needs, or is given most of the
+            // time; `--help` shows what it may be given besides, in
+            // brackets.
+            let typed = if let Some(words) = any_number(command.operands) {
+                format!("{} {words}", command.name)
+            } else if command.operands.starts_with('[') {
                 command.name.to_string()
             } else {
                 usage(command)
@@ -233,6 +238,7 @@ Hand it out
 The kit
   machine          test machines and Dukovo computers
   sdk              versions of the SDK
+  docs WORDS       the developer pages, also without a network
 
 Each has --help and --json. In ~/notes: Notes 0.1.0, SDK 1.1."
         );

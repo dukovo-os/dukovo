@@ -24,6 +24,9 @@ pub use find::{Found, distance};
 /// The file of the index, at the top of a release's pages.
 pub const FILE: &str = "search-index.js";
 
+/// The folder of a release's pages in the SDK's package `dev`.
+pub const FOLDER: &str = "docs";
+
 /// What stands before and after the JSON in [`FILE`].
 const OPEN: &str = "var PAGES = ";
 const CLOSE: &str = ";\n";

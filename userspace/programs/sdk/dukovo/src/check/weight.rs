@@ -299,6 +299,7 @@ mod tests {
             home: crate::home::Home::in_folder(&home),
             here: folder.0.clone(),
             package: None,
+            confined: None,
         };
         let number = computer(&env).unwrap();
         assert_eq!((number.len(), computer(&env).unwrap()), (16, number.clone()));

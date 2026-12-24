@@ -17,7 +17,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::apps::Program;
-use super::page::Picture;
+use super::page::{Picture, Sharpness};
 use crate::process::{self, step};
 use crate::{Context, Ctx, Error, Result, image, ports, userspace};
 
@@ -103,16 +103,28 @@ fn is_in(file: &str, folder: &str) -> bool {
     file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Copies the pictures into the pages' folder `to`.
-pub fn copy(ctx: &Ctx, pictures: &BTreeMap<String, Picture>, to: &Path) -> Result<()> {
+/// Copies the files of the pictures that `sharpness` says into the pages'
+/// folder `to`.
+pub fn copy(
+    ctx: &Ctx,
+    pictures: &BTreeMap<String, Picture>,
+    sharpness: Sharpness,
+    to: &Path,
+) -> Result<()> {
     let from = ctx.target.join("developer");
     for picture in pictures.values() {
-        for (look, _, _) in LOOKS {
+        for look in looks(sharpness) {
             let file = format!("{}.{look}.webp", picture.path);
             process::copy(&from.join(&file), &to.join(&file))?;
         }
     }
     Ok(())
+}
+
+/// The ends of the names of a picture's files.
+fn looks(sharpness: Sharpness) -> impl Iterator<Item = &'static str> {
+    let kept = move |scale: f64| sharpness == Sharpness::OneAndTwo || scale <= 1.0;
+    LOOKS.into_iter().filter(move |(_, _, scale)| kept(*scale)).map(|(look, _, _)| look)
 }
 
 /// The pictures of one program, taken again if it or what is wanted of it
@@ -327,6 +339,12 @@ mod tests {
         assert_eq!(name("docs/developer/learn/notes/step-2/src/main.rs#a"), "notes/step-2/main/a");
         assert_eq!(Wanted::read("a.rs"), None);
         assert!(is_in("a/b/c.rs", "a/b") && !is_in("a/bc.rs", "a/b"));
+    }
+
+    #[test]
+    fn pictures_at_two_pixels_for_a_point_can_be_left_out() {
+        assert!(looks(Sharpness::One).eq(["dark", "light"]));
+        assert_eq!(looks(Sharpness::OneAndTwo).count(), LOOKS.len());
     }
 
     #[test]

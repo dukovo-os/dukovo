@@ -36,8 +36,9 @@ An SDK is made of packages, each fetched when it is first needed:
 	Dukovo, and DukUI.
 
 *dev*
-	The system's icons, the fonts the desktop's words are set in, and
-	the manual pages.
+	The system's icons, the fonts the desktop's words are set in, the
+	manual pages, and the developer pages with their pictures, which
+	*dukovo docs* shows without a network.
 
 *machine*
 	The disk image of the test machine, fetched by the first command
