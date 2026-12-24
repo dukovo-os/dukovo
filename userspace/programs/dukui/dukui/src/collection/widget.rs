@@ -345,7 +345,6 @@ impl ListWidget {
                 items: self.entries.section_items(section).len(),
                 folded: (!matches!(self.source.folds(), Folds::Never))
                     .then(|| self.entries.folded(section)),
-                selects: self.source.selecting().headers,
             },
         }
     }

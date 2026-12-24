@@ -21,6 +21,9 @@
 //! A dead key's accent waits at its caret for the letter it goes on
 //! (`text_input.rs`).
 //!
+//! F6 moves the focus from region to region (`dock.rs`) before any widget
+//! hears of it, unless a command of the app's that can run has the key.
+//!
 //! While a modal dialog or a popup that grabs has the keyboard, a key
 //! reaches only the commands in it: the window behind a modal dialog
 //! takes no input (section 20.3), so neither its shortcuts, its access
@@ -221,6 +224,7 @@ impl WindowHost {
         if key.pressed
             && plain
             && key.key == Key::Named(Named::F(6))
+            && !self.is_the_apps(app, key)
             && self.region_f6(key.modifiers.shift)
         {
             self.keys.taken.push(code);
@@ -560,6 +564,23 @@ impl WindowHost {
         true
     }
 
+    /// Whether a command of the app's has `key` and can run now: one that
+    /// DukUI has a use for itself is then the app's.
+    fn is_the_apps<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
+        let Some(view) = self.view.clone() else { return false };
+        let has =
+            |keys: &Vec<Shortcut>| matches!(keys.as_slice(), [only] if keymap::matches(only, key));
+        let reachable = self.reachable(app, &view);
+        let mut found = reachable.iter().filter(|found| found.keys.iter().any(has));
+        found.any(|found| match &found.reached {
+            Reached::Act(path, act) => {
+                app.runtime.act_state(self.root, &view, path, act).is_available()
+            }
+            Reached::Keyed(to, command) => keyed_state(app, *to, &**command).is_available(),
+            Reached::Standard(..) | Reached::Own(_) => false,
+        })
+    }
+
     /// The commands a key may reach now, the nearest first: those in the
     /// surface that holds the keys while one has the keyboard.
     pub(super) fn reachable<P: Platform>(
@@ -724,12 +745,7 @@ impl WindowHost {
                 }
             }
             Reached::Keyed(to, command) => {
-                let state = if command.attributes().internal {
-                    CommandState::available()
-                } else {
-                    app.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
-                };
-                if !self.refused(&state) {
+                if !self.refused(&keyed_state(app, to, &*command)) {
                     self.send_to(app, to, command);
                 }
             }
@@ -889,6 +905,19 @@ impl WindowHost {
             }
         }
     }
+}
+
+/// Whether `command` can run now, which a component or a model answers to
+/// with no offer, `to`.
+fn keyed_state<P: Platform>(
+    app: &mut Common<P>,
+    to: Address,
+    command: &dyn AnyCommand,
+) -> CommandState {
+    if command.attributes().internal {
+        return CommandState::available();
+    }
+    app.runtime.state_at(to, command).unwrap_or_else(CommandState::available)
 }
 
 /// The name of `step` (section 9.10): for a step a text control's
