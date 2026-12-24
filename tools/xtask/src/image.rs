@@ -39,6 +39,7 @@ use disk::blockfile::BlockFile;
 use crate::boot::{self, Boot};
 use crate::grub::{self, Grub};
 use crate::identity::Ids;
+use crate::sdk::machine;
 use crate::{
     Context, Ctx, Error, Result, VERSION, kernel, lab, licenses, release, rootfs, userspace,
 };
@@ -46,14 +47,21 @@ use crate::{
 mod uefi;
 pub use uefi::{restage_startup, restage_startup_of_stub};
 
+/// The folder of `out` where [`build_release`] puts the files of the image's
+/// boot partition together, and which stays as it was for the last image.
+pub(crate) const STAGING: &str = "image-root";
+
 /// What goes into an image and where it is written.
 pub struct ImageSpec<'a> {
-    /// What kind of image it is: `stick`, `iso`, `installed`, `lab` or
-    /// `cloud` for a release's ([`Kind::name`]), a test image's own name
-    /// for a boot test's. Every identifier the image carries is made of
-    /// it, with the version and the time ([`Ids`], ADR 0535), so that two
-    /// builds of one kind agree and two kinds do not.
+    /// What kind of image it is: one of [`Kind::name`]'s for `ob image`'s
+    /// and `ob sdk`'s, a test image's own name for a boot test's. Every
+    /// identifier the image carries is made of it, with the version and the
+    /// time ([`Ids`], ADR 0535), so that two builds of one kind agree and
+    /// two kinds do not.
     pub kind: &'a str,
+    /// The version of the system the image starts, which its startup image
+    /// names: Spark refuses to start a slot of another.
+    pub version: &'a str,
     /// Kernel to boot.
     pub kernel: &'a Path,
     /// GRUB menu timeout in seconds.
@@ -133,13 +141,17 @@ pub enum Kind {
     /// and sshd turned on, raw and in the formats of [`CLOUD_FORMATS`]
     /// beside it (ADR 0328).
     Cloud,
+    /// The disk of the SDK's test machine, which `ob sdk --machine` makes
+    /// (ADR 1243): an installed system's, with what [`machine::stage`] puts
+    /// in it. Never a release itself.
+    Machine,
 }
 
 impl Kind {
     /// Whether the image is an installed system's disk, which boots its
     /// root rather than the live system.
     pub fn installed(self) -> bool {
-        matches!(self, Self::Installed | Self::Lab | Self::Cloud)
+        matches!(self, Self::Installed | Self::Lab | Self::Cloud | Self::Machine)
     }
 
     /// The kind's name, which its identifiers are made of ([`Ids`]).
@@ -150,6 +162,7 @@ impl Kind {
             Self::Installed => "installed",
             Self::Lab => "lab",
             Self::Cloud => "cloud",
+            Self::Machine => "machine",
         }
     }
 }
@@ -162,6 +175,7 @@ pub fn file_name(kind: Kind) -> String {
         Kind::Installed => format!("dukovo-{VERSION}-x86_64-installed.img"),
         Kind::Lab => format!("dukovo-{VERSION}-x86_64-lab.img"),
         Kind::Cloud => format!("dukovo-{VERSION}-x86_64-cloud.img"),
+        Kind::Machine => format!("dukovo-{VERSION}-x86_64-machine.img"),
     }
 }
 
@@ -220,7 +234,7 @@ pub fn convert_cloud(raw: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Runs the host's `qemu-img` with `args`, writing `output`.
-fn qemu_img(args: &[std::ffi::OsString], output: &Path) -> Result<()> {
+pub(crate) fn qemu_img(args: &[std::ffi::OsString], output: &Path) -> Result<()> {
     let status = std::process::Command::new("qemu-img").args(args).status().map_err(|err| {
         Error::new(format!(
             "running qemu-img: {err} (install it: qemu-utils on Debian and Ubuntu, qemu-img on \
@@ -290,7 +304,7 @@ pub fn build_release(
     let (root, live) = (ctx.out.join("root.btrfs"), ctx.out.join("live.btrfs"));
     let rescue = ctx.out.join("rescue-staging");
     let menu = match kind {
-        Kind::Installed | Kind::Lab | Kind::Cloud => {
+        Kind::Installed | Kind::Lab | Kind::Cloud | Kind::Machine => {
             let staging = ctx.out.join("root-staging");
             let secure_boot = (kind == Kind::Cloud).then(|| ctx.out.join("secure-boot"));
             let extras = Extras {
@@ -298,7 +312,9 @@ pub fn build_release(
                 lab: overrides.lab.as_ref(),
                 cloud: kind == Kind::Cloud,
                 secure_boot: secure_boot.as_deref(),
-                rescue: Some(&rescue),
+                machine: kind == Kind::Machine,
+                // A test machine that does not start is made anew.
+                rescue: (kind != Kind::Machine).then_some(rescue.as_path()),
             };
             Menu::Installed(make_root(ctx, &kernel, &programs, &staging, &root, extras)?)
         }
@@ -318,10 +334,12 @@ pub fn build_release(
     // The features' flags go on whichever command line the image boots.
     let cmdline = overrides.cmdline.as_deref().unwrap_or(&ctx.config.boot.cmdline);
     let cmdline = ctx.config.features.cmdline(cmdline);
+    let version = if kind == Kind::Machine { machine::version() } else { VERSION.into() };
     let built = build(
         ctx,
         &ImageSpec {
             kind: kind.name(),
+            version: &version,
             kernel: &kernel,
             timeout: ctx.config.boot.timeout,
             cmdline: &cmdline,
@@ -331,9 +349,11 @@ pub fn build_release(
             root: kind.installed().then_some(root.as_path()),
             live: (kind == Kind::Stick).then_some(live.as_path()),
             release: release.as_deref(),
-            rescue: kind.installed().then(|| rescue.join("esp")).as_deref(),
+            rescue: (kind.installed() && kind != Kind::Machine)
+                .then(|| rescue.join("esp"))
+                .as_deref(),
             menu,
-            staging: ctx.out.join("image-root"),
+            staging: ctx.out.join(STAGING),
             output: ctx.out.join(file_name(kind)),
             iso: kind == Kind::Iso,
         },
@@ -344,6 +364,10 @@ pub fn build_release(
     let _ = std::fs::remove_dir_all(&rescue);
     built?;
     let output = ctx.out.join(file_name(kind));
+    // Its budget is the packed disk's ([`machine::package`]).
+    if kind == Kind::Machine {
+        return Ok(output);
+    }
     let mut written = vec![output.clone()];
     if kind == Kind::Cloud {
         written.extend(convert_cloud(&output)?);
@@ -1258,6 +1282,9 @@ pub struct Extras<'a> {
     /// system as it is staged ([`secure_boot_cloud`]); used with
     /// [`Extras::cloud`].
     pub secure_boot: Option<&'a Path>,
+    /// What makes the system the SDK's test machine ([`machine::stage`],
+    /// ADR 1243), on a disk of the size it needs.
+    pub machine: bool,
     /// A folder to put Rescue of the slot's release in, as it goes on the
     /// EFI system partition (ADR 0460): the slot signed with this
     /// machine's release keys, its repository in `repo`, and Rescue in
@@ -1265,12 +1292,13 @@ pub struct Extras<'a> {
     pub rescue: Option<&'a Path>,
 }
 
-/// Makes the Dukovo root's Btrfs in the file `output`, of [`ROOT_BYTES`],
-/// with the kernel's own Btrfs crate ([`rootfs::make`], ADR 0304):
-/// `@system.a` holds the system's slot as [`stage_system`] stages it in
-/// `staging` first; the other [`SUBVOLUMES`] are empty but for what
-/// `extras` adds. Data is compressed with zstd, and every file is root's
-/// but the lab account's home. Returns the Btrfs's UUID.
+/// Makes the Dukovo root's Btrfs in the file `output`, of [`ROOT_BYTES`]
+/// or the test machine's [`machine::ROOT_BYTES`], with the kernel's own
+/// Btrfs crate ([`rootfs::make`], ADR 0304): `@system.a` holds the system's
+/// slot as [`stage_system`] stages it in `staging` first; the other
+/// [`SUBVOLUMES`] are empty but for what `extras` adds. Data is compressed
+/// with zstd, and every file is root's but those in the homes of the lab's
+/// account and the test machine's. Returns the Btrfs's UUID.
 pub fn make_root(
     ctx: &Ctx,
     kernel: &Path,
@@ -1314,13 +1342,19 @@ pub fn make_root(
             secure_boot_cloud::report(&written, folder);
         }
     }
-    let kind = match (extras.lab, extras.cloud) {
-        (Some(_), _) => Kind::Lab,
-        (None, true) => Kind::Cloud,
-        (None, false) => Kind::Installed,
+    if extras.machine {
+        step("Adding what makes this the SDK's test machine");
+        owned.push(machine::stage(ctx, staging, &system)?);
+    }
+    let kind = match (extras.lab, extras.cloud, extras.machine) {
+        (Some(_), ..) => Kind::Lab,
+        (None, true, _) => Kind::Cloud,
+        (None, false, true) => Kind::Machine,
+        (None, false, false) => Kind::Installed,
     };
+    let bytes = if extras.machine { machine::ROOT_BYTES } else { ROOT_BYTES };
     let ids = Ids::new(VERSION, image_time(ctx), kind.name());
-    let made = rootfs::make(staging, output, ROOT_BYTES, ROOT_LABEL, &SUBVOLUMES, &ids, &owned);
+    let made = rootfs::make(staging, output, bytes, ROOT_LABEL, &SUBVOLUMES, &ids, &owned);
     let _ = std::fs::remove_dir_all(staging);
     made
 }
@@ -1497,20 +1531,26 @@ pub fn stage_system(
 /// Writes `bytes` to `path`, a file of a slot's startup folder: mode 0644,
 /// dated `time` (seconds since 1970) as the folder's other files are.
 fn write_startup_file(path: &Path, bytes: &[u8], time: u64) -> Result<()> {
+    write_dated(path, bytes, 0o644, time)
+}
+
+/// Writes `bytes` to `path` with the mode `mode`, dated `time` (seconds
+/// since 1970).
+pub(crate) fn write_dated(path: &Path, bytes: &[u8], mode: u32, time: u64) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::write(path, bytes).context(|| format!("writing {}", path.display()))?;
     std::fs::File::options()
         .write(true)
         .open(path)
         .and_then(|file| {
-            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
             file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(time))
         })
         .context(|| format!("dating {}", path.display()))
 }
 
 /// Removes `dir` if it is there, and makes it again, empty.
-fn fresh_dir(dir: &Path) -> Result<()> {
+pub(crate) fn fresh_dir(dir: &Path) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
     }
@@ -1519,7 +1559,7 @@ fn fresh_dir(dir: &Path) -> Result<()> {
 
 /// Gives `path` the mode `mode`, whatever the umask ob runs with: a
 /// user's is often 002.
-fn set_mode(path: &Path, mode: u32) -> Result<()> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))
         .context(|| format!("setting the mode of {}", path.display()))

@@ -67,6 +67,10 @@ and ADR 0223 (what a removal leaves).
     0593), and bundled's history of what it did; the other files of the
     registry are written whole at each change and are empty when nothing
     is installed;
+  - the records of the apps a person runs from their developer's folder
+    and of the keys of their other computers (ADRs 1244 and 1252), which
+    are of folders and keys and of no installed bundle, and are there
+    only once a person used them;
   - the folder bundled keeps the records of its service files in;
   - authd's retired numbers (ADR 0220), which are never given again;
   - `/shared/services`, the folder of every service bundle's data, made at

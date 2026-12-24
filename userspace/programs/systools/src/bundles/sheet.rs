@@ -19,10 +19,10 @@ use manifest::bundle::{Manifest, RunsWith};
 use dkv::flaws::List;
 use serde::Serialize;
 
-use super::documents::Withdrawn;
+use super::documents::{InFolder, Withdrawn};
 use super::grants::Grant;
 use super::minisign::PublicKey;
-use super::protocol::WithdrawnBy;
+use super::protocol::{DevelopedIn, WithdrawnBy};
 use super::registry::{Place, Trust};
 use super::sizes::DataSize;
 use crate::{json, util};
@@ -161,6 +161,15 @@ pub fn write(facts: &Facts<'_>) -> String {
         }
         Trust::Developer => {
             let _ = writeln!(o, "  Your developer key, which this computer trusts for you alone.");
+        }
+        Trust::Added { from, since } => {
+            let _ = writeln!(
+                o,
+                "  The key of {}, which you added on {}: it signs apps you\n  run from folders, \
+                 and installs nothing.",
+                shown(from, 40),
+                day(*since)
+            );
         }
         Trust::Bound { since } => {
             let _ = writeln!(o, "  Its key since its first install here, on {}.", day(*since));
@@ -303,6 +312,9 @@ pub struct Installation<'a> {
     pub started: &'a [String],
     /// The bundles of the same place that use what it provides.
     pub used_by: &'a [Dependent],
+    /// The folder of its developer's it runs from, if it is not installed
+    /// (ADR 1244): `installed` is then when it last ran.
+    pub developed: Option<DevelopedIn>,
 }
 
 /// A bundle that uses an interface or a socket another provides: its full
@@ -394,6 +406,7 @@ pub struct Details {
     provides: Vec<Offered>,
     uses: Vec<Offered>,
     used_by: Vec<Dependent>,
+    developed: Option<InFolder>,
 }
 
 /// A service of the bundle: its name, the account it runs as, and whether
@@ -413,11 +426,12 @@ struct Offered {
     socket: Option<String>,
 }
 
-/// Why the bundle's key is trusted: `catalog`, `developer`, `bound`,
-/// `bound_for_everyone`, `new_key`, `takes` or `unknown`, with the catalog
-/// and since when where there are any. `new_key` and `takes` also name the
-/// key they replace, as `old`; `new_key` says when the publisher moved the
-/// app to its new key, as `moved`.
+/// Why the bundle's key is trusted: `catalog`, `developer`, `added` (the
+/// person added it, for apps in folders), `bound`, `bound_for_everyone`,
+/// `new_key`, `takes` or `unknown`, with the catalog and since when where
+/// there are any. `new_key` and `takes` also name the key they replace, as
+/// `old`; `new_key` says when the publisher moved the app to its new key,
+/// as `moved`.
 #[derive(Serialize)]
 struct TrustDetails {
     kind: &'static str,
@@ -484,6 +498,7 @@ fn trust_details(trust: &Trust) -> TrustDetails {
     let (kind, catalog, since) = match trust {
         Trust::Catalog { name, since } => ("catalog", Some(name.clone()), *since),
         Trust::Developer => ("developer", None, None),
+        Trust::Added { since, .. } => ("added", None, Some(*since)),
         Trust::Bound { since } => ("bound", None, Some(*since)),
         Trust::BoundForEveryone { since } => ("bound_for_everyone", None, Some(*since)),
         Trust::Unknown => ("unknown", None, None),
@@ -637,6 +652,7 @@ pub fn details(facts: &Facts<'_>, grants: &[Grant], installation: &Installation<
         provides: provides_of(m),
         uses: uses_of(m),
         used_by: installation.used_by.to_vec(),
+        developed: installation.developed.clone().map(InFolder::of),
     }
 }
 
@@ -1000,6 +1016,7 @@ mod tests {
             }),
             started: &["notes-sync".to_string()],
             used_by: &used_by,
+            developed: None,
         };
         let line = json::line(&details(&facts, &grants, &installation)).unwrap();
         json::assert_golden(&line, include_str!("../../tests/json/bundle-info.json"));
@@ -1163,6 +1180,7 @@ mod tests {
                 withdrawn: None,
                 started,
                 used_by: &[],
+                developed: Some(DevelopedIn { path: "/users/alex/notes".into(), there: true }),
             };
             let facts = Facts {
                 manifest: &provider,
