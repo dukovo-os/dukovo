@@ -1359,6 +1359,25 @@ screen-reader kernel/drivers/virtio/ kernel/radix/src/audio/ ports/espeak-ng/ us
 screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs userspace/programs/reading/
 sd-card-change kernel/drivers/sdhci/ kernel/radix/src/fs/disk/sdhci.rs kernel/radix/src/fs/disk/removable.rs
 sd-card-change kernel/fs/fat/ userspace/programs/systools/src/eject.rs userspace/programs/systools/src/volumed.rs
+sdk-advice abi/trace.ridl kernel/lib/posix/src/trace.rs kernel/radix/src/fs/trace.rs userspace/posix/advicetest.c
+sdk-advice kernel/radix/src/user/crash.rs kernel/radix/src/user/process.rs userspace/posix/names.h
+sdk-advice userspace/programs/systools/src/bundled/
+sdk-advice userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/reach.rs
+sdk-advice userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+sdk-advice userspace/programs/systools/src/bundles/ userspace/programs/systools/src/notifyd.rs
+sdk-advice userspace/programs/systools/src/reportd/ userspace/programs/systools/src/rtrace.rs
+sdk-develop userspace/defaults/bundled.toml userspace/programs/dkv/ userspace/programs/manifest/
+sdk-develop userspace/programs/systools/src/authd/runs.rs userspace/programs/systools/src/bundled.rs
+sdk-develop userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs
+sdk-develop userspace/programs/systools/src/bundles/
+sdk-machine tools/xtask/src/sdk.rs tools/xtask/src/sdk/dev.rs tools/xtask/src/sdk/machine.rs tools/xtask/src/sdk/machine/ image/sdk/ tools/xtask/src/image.rs tools/xtask/src/userspace.rs
+sdk-machine userspace/programs/sdk/test-machine/ userspace/programs/sdk/dukovo/ userspace/programs/sdk/app-build/ userspace/programs/sdk/sdk-index/
+sdk-machine userspace/programs/sshd/ userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/dkv/
+sdk-machine userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+sdk-machine userspace/programs/systools/src/netd.rs userspace/programs/systools/src/timerd.rs userspace/programs/systools/src/session.rs userspace/programs/slots/src/version.rs
+sdk-machine kernel/lib/random/ kernel/lib/uacpi/src/generation.rs kernel/radix/src/acpi/generation.rs kernel/arch/x86_64/src/generation.rs
+sdk-machine kernel/arch/x86_64/src/random.rs kernel/radix/src/fs/devfs.rs
+sdk-machine kernel/drivers/virtio/ kernel/radix/src/fs/disk/virtio.rs kernel/radix/src/fs/sysfs.rs
 secure-boot boot/efiapi/ boot/manager/ boot/stub/ boot/startup-image/ tools/xtask/src/secure_boot.rs
 secure-boot kernel/hal/src/cmdline.rs kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
 secure-boot userspace/programs/authenticode/ userspace/programs/systools/src/boot_setup.rs
