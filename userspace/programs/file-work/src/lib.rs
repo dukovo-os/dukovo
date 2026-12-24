@@ -9,8 +9,9 @@
 //! plan that authd(8) checked. So a [`plan`], what is [`said`] while it
 //! runs, how a [`trash`] folder is laid out, how files are named when a
 //! name is taken ([`names`]) and which [`places`] nobody changes by hand
-//! are written once, here. This crate only holds words and rules: it opens
-//! no file and draws nothing.
+//! are written once, here, and so is how the words go along a socket, with
+//! descriptors beside them ([`wire`]). This crate opens no file and draws
+//! nothing.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +25,7 @@ pub mod places;
 pub mod plan;
 pub mod said;
 pub mod trash;
+pub mod wire;
 
 /// The folder a path is in and its last part. None for `/`, for a path that
 /// is not absolute, and for one with an empty, `.` or `..` part: such a

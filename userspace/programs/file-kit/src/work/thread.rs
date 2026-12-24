@@ -15,8 +15,7 @@
 //! place.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Read, Write};
-use std::ops::Range;
+use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -24,7 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use file_work::ask::{Answered, Ask, Asked, Hello, OPEN_MAX, VERSION};
-use file_work::lines::{self, LINE_MAX};
+use file_work::lines;
+use file_work::wire::Reader;
 use sysapi::poll::{PollFd, poll};
 
 use super::Failure;
@@ -44,6 +44,9 @@ const SOUND_AFTER: Duration = Duration::from_secs(10);
 const TRIES: u32 = 4;
 /// How many bytes are made ready for docd ahead of what it took.
 const AHEAD: usize = 256 << 10;
+/// How often in a row what docd says is taken in before it is looked at
+/// what else there is to do.
+const IN_A_ROW: usize = 64;
 
 /// A connection to docd.
 struct Link {
@@ -51,9 +54,8 @@ struct Link {
     /// What docd is to read, and how much of it it took.
     out: Vec<u8>,
     taken: usize,
-    /// What docd said, and how much of it was heard.
-    said: Vec<u8>,
-    heard: usize,
+    /// What docd says.
+    said: Reader,
     /// Since when docd said that it knows these words.
     greeted: Option<Instant>,
 }
@@ -153,8 +155,7 @@ impl Thread {
                     stream,
                     out: Vec::new(),
                     taken: 0,
-                    said: Vec::new(),
-                    heard: 0,
+                    said: Reader::default(),
                     greeted: None,
                 };
                 link.say(&Hello { version: VERSION });
@@ -242,28 +243,34 @@ impl Thread {
     /// When the connection ended, or what came is not docd's.
     fn talk(&mut self) -> io::Result<()> {
         let Some(link) = &mut self.link else { return Ok(()) };
-        let is_open = link.read();
-        while let Some(line) = link.next_line()? {
-            let line = &link.said[line];
-            if link.greeted.is_some() {
-                let Answered { id, answer } = serde_json::from_slice(line)?;
-                let Some(mut request) = self.requests.remove(&id) else { continue };
-                match request.sink.take(answer) {
-                    Some(sink) => {
-                        request.sink = sink;
-                        self.requests.insert(id, request);
+        for _ in 0..IN_A_ROW {
+            match link.said.receive(&link.stream) {
+                Ok(true) => {}
+                Ok(false) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error),
+            }
+            while let Some(line) = link.said.line()? {
+                if link.greeted.is_some() {
+                    let Answered { id, answer } = serde_json::from_slice(line)?;
+                    let Some(mut request) = self.requests.remove(&id) else { continue };
+                    match request.sink.take(answer) {
+                        Some(sink) => {
+                            request.sink = sink;
+                            self.requests.insert(id, request);
+                        }
+                        None => self.open -= 1,
                     }
-                    None => self.open -= 1,
+                } else {
+                    let hello: Hello = serde_json::from_slice(line)?;
+                    if hello.version != VERSION {
+                        return Err(io::ErrorKind::Unsupported.into());
+                    }
+                    link.greeted = Some(Instant::now());
                 }
-            } else {
-                let hello: Hello = serde_json::from_slice(line)?;
-                if hello.version != VERSION {
-                    return Err(io::ErrorKind::Unsupported.into());
-                }
-                link.greeted = Some(Instant::now());
             }
         }
-        if is_open { link.write() } else { Err(io::ErrorKind::UnexpectedEof.into()) }
+        link.write()
     }
 
     /// The connection is over: each who asked on it is told, and what is
@@ -321,37 +328,5 @@ impl Link {
             }
         }
         Ok(())
-    }
-
-    /// Reads what is there, and says whether more can come.
-    fn read(&mut self) -> bool {
-        self.said.drain(..self.heard);
-        self.heard = 0;
-        let mut part = [0; 16 << 10];
-        // The rest of a line stays in the socket until this much was heard.
-        while self.said.len() <= LINE_MAX {
-            match self.stream.read(&mut part) {
-                Ok(0) => return false,
-                Ok(count) => self.said.extend_from_slice(&part[..count]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        true
-    }
-
-    /// Where the next whole line is in what was said.
-    fn next_line(&mut self) -> io::Result<Option<Range<usize>>> {
-        let rest = &self.said[self.heard..];
-        let Some(end) = rest.iter().position(|&byte| byte == b'\n') else {
-            if rest.len() > LINE_MAX {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            return Ok(None);
-        };
-        let start = self.heard;
-        self.heard += end + 1;
-        Ok(Some(start..start + end))
     }
 }
