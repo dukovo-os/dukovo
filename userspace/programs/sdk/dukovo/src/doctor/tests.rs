@@ -49,6 +49,7 @@ fn found() -> Found {
         sdk_bytes: GB + GB / 10,
         machine_bytes: 2 * GB + 4 * GB / 10,
         key: Some(DeveloperKey { shown: "RWS4 kT9e 2Fqa".into(), copied: None }),
+        ending: Vec::new(),
         app: Some(App {
             folder: "~/notes".into(),
             asks: Ok(vec!["network.outbound".into()]),
@@ -392,6 +393,28 @@ fn the_key_s_row_shows_the_start_of_its_public_half_and_when_it_was_copied() {
     std::fs::write(key.path.with_file_name("developer.copied"), &encoded).unwrap();
     let copied = developer_key(&env).unwrap().unwrap().copied;
     assert_eq!(copied, Some(times::day(times::now())));
+}
+
+#[test]
+fn an_app_whose_feed_ends_soon_is_named_with_what_renews_it() {
+    let mut found = found();
+    let note = |name: &str, expires| Note {
+        id: "org.example.notes".into(),
+        name: name.into(),
+        project: "/srv/notes".into(),
+        address: "https://example.org/notes/".into(),
+        key: "RW".into(),
+        version: 1,
+        expires,
+    };
+    found.ending = vec![note("Notes", i64::MAX / 4), note("A name that is far too long", 1)];
+    let text = whole(&ubuntu(), &found);
+    assert!(text.contains("\nWhat you published\n  ends     Notes "), "{text}");
+    let rows = sections(&ubuntu(), &found).into_iter().flat_map(|section| section.rows);
+    let rows: Vec<Row> = rows.filter(|row| row.state == State::Ends).collect();
+    assert_eq!(shown(&rows[0]), "cd /srv/notes\ndukovo publish --renew");
+    assert!(rows[0].text.starts_with("computers take no update of it after "));
+    assert!(rows[1].text.starts_with("computers take no update of it since "));
 }
 
 #[test]

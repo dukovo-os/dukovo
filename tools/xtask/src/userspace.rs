@@ -755,6 +755,7 @@ pub const HOST_TESTED: &[&str] = &[
     "app-watch",
     "audio",
     "authenticode",
+    "bundle-feed",
     "catalog-repo",
     "consent",
     "consoled",

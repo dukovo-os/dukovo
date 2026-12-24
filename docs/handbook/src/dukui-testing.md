@@ -82,7 +82,9 @@ With `CI` set, `DUKUI_RECORD=1` writes it too.
 `snapshot_in("name", Variants::SCHEMES)` does so in each color scheme. A
 preview marked `#[dukui::preview(golden)]` is compared in the same way with
 `tests/pictures/`. The images are the same on every computer, since the
-tests draw with letters of their own.
+tests draw with letters of their own. One marked `#[dukui::preview(page)]`
+is on the page that `dukovo publish` makes of the app, in the order of the
+code: mark the one or two that show best what the app is for.
 
 An image that differs, or is not there yet, fails its test. The failure
 names three files: the image as it was, the window as it is now, and the

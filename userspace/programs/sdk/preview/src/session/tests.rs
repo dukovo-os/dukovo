@@ -127,6 +127,7 @@ fn found(name: &str) -> Found {
         file: "src/editor.rs".into(),
         line: 7,
         golden: false,
+        page: false,
     };
     Found { program: "notes-tests".into(), listed }
 }

@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dependencies]
 app-build = { path = "../app-build" }
+# The update feed of a published app, read, signed and checked.
+bundle-feed = { path = "../../bundle-feed" }
 # The project, built as its files change (`run --watch`).
 app-watch = { path = "../app-watch" }
 # The terminal's raw mode and keys: a shell on a machine, and a password
@@ -40,6 +42,8 @@ jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-sy
 manifest = { path = "../../manifest", features = ["bundle"] }
 # The parts of a program's file (Apache-2.0 OR MIT).
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
+# The words of an app's page, which are Markdown (MIT).
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # The attributes in the app's code, with their lines (MIT OR Apache-2.0).
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 # SSH to machines (Apache-2.0), with ring's cryptography, as sshd(8) has it.

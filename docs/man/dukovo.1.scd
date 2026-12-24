@@ -5,7 +5,7 @@ dukovo(1) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-dukovo - write, run, test and pack an app for Dukovo
+dukovo - write, run, test, pack and publish an app for Dukovo
 
 # SYNOPSIS
 
@@ -17,8 +17,8 @@ dukovo - write, run, test and pack an app for Dukovo
 # DESCRIPTION
 
 *dukovo* is Dukovo's SDK in one command. It writes an app's project, builds
-it for Dukovo, runs it on a Dukovo, tests, checks and packs it, on Linux,
-macOS, Windows and Dukovo. It is not part of the image: a developer installs
+it for Dukovo, runs it on a Dukovo, tests, checks, packs and publishes it, on
+Linux, macOS, Windows and Dukovo. It is not part of the image: a developer installs
 it. Besides Rust it needs an SDK, which it fetches when a command first
 needs one, after saying how large it is and where it goes, and asking once.
 Dukovo has no Rust compiler of its own yet, so on a Dukovo an app is built
@@ -193,7 +193,66 @@ app's name, version and SDK.
 
 *pack* [*--out* _file_]
 	Looks for what *check* does, builds the app for release and writes the
-	signed _.dkv_, the same bytes on every system.
+	signed _.dkv_, the same bytes on every system. For an app that is
+	published with a page, the pictures of its previews marked
+	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
+
+*publish* [*--notes* _file_] [*--test*] [*--built* _folder_] [*--key* _file_]
+	Puts out the version _Cargo.toml_ names, where *[publish]* in
+	_bundle.toml_ says (*bundle.toml*(5)): in a folder that a web server
+	serves, or on the pages of the repository on GitHub, with a release for
+	each version. The first time it asks where to. There the app has its
+	newest version as one file to install, its page, and its update feed,
+	where computers that have it look once a day.
+
+	It wants everything committed and a version higher than the last one,
+	then it checks, tests and packs the app. It says what the version asks
+	people for that the last one did not, and asks before anything is
+	public: a version can be withdrawn, and never replaced. GitHub is
+	reached with *git*(1) and GitHub's own command *gh*, as the account that
+	is signed in there.
+
+	What is new comes from _file_ of *--notes*, or else from the version's
+	section of _CHANGELOG.md_, the words of its tag, such as _v1.3.0_, or
+	your editor. It is on the page and beside the update.
+
+	*--test* puts out a version for a few people to try, at _test/_ below
+	the address: _1.3.0-test.1_, then _1.3.0-test.2_. Who installs it from
+	there gets the next test versions, and goes back by installing from the
+	app's own page. The data stays, since it is the same app.
+
+	Where _DUKOVO_KEY_ holds the key, as in a job of CI, *publish* builds
+	nothing, since the code of each crate could read it. *--built* takes the
+	package that *pack* left in _folder_ in a job without the key, checks
+	that it is of the commit that is checked out, signs it and puts it out.
+	In such a job the version's tag has to be at that commit.
+
+*publish* *--withdraw* _version_ *--because* _words_ [*--harmful*] [*--key* _file_]
+	Takes a version back. People who have it are told why, in _words_, and
+	get the next higher one, or the last one before it. With *--harmful*,
+	for a version that does harm, computers also stop it at once.
+
+*publish* *--renew* [*--key* _file_]
+	Signs the app's feed again. A feed is good for 30 days, so that nobody
+	can serve an old one as new, and each *publish* and *--renew* begins them
+	anew. After them computers keep the version they have and take no other.
+	*doctor* warns a week before.
+
+*report* [*--package-at* _url_] [*--pictures-at* _url_] [*--than* _words_] [*--mark* _word_]
+	Prints what the last *check*, *test* and *pack* found, as Markdown for the
+	page of a job's run: how each ended, what is to fix, the tests that
+	failed with what they wrote, the golden pictures that differ, what the
+	app asks for that it did not before, and its size. The commands leave it
+	in the folder _DUKOVO_REPORT_ names, and the GitHub Action does all of
+	this by itself. The two addresses are where people get the package and
+	see the pictures, and _words_ say what the size is compared with, such as
+	*"on main"*.
+
+*report* *--gather* _folder_ [*--mark* _word_]
+	Copies the package into _folder_, and the pictures that differ as one
+	page for a browser, each beside the one before it, and prints where each
+	is, as *package=*_file_ and *pictures=*_file_. _word_ goes into both
+	names, as in _notes-1.3.0-pr12.dkv_.
 
 *key*
 	Shows the developer key, which signs what you pack: its public half,
@@ -206,6 +265,20 @@ app's name, version and SDK.
 *key use* [*--replace*] _file_
 	Takes over the key of _file_, such as a copy from another computer.
 	With *--replace* it takes the place of the key there is.
+
+*key move*
+	Moves the app at hand from the key it is published with to your
+	developer key, or to a new one if that is it. The old key signs a link
+	to the new one, in the file _rollover_ beside _bundle.toml_, which each
+	later version holds, and computers that have the app follow it. Commit
+	both files. Nothing helps once the old key is lost: then the app needs a
+	new ID.
+
+*key github*
+	Gives the key the app is published with to its repository on GitHub, as
+	the secret _DUKOVO_KEY_ of the environment _release_, which only the jobs
+	of tags such as _v1.3.0_ and of the main branch get. Whoever may push
+	those can publish then.
 
 *machine list*
 	Lists the test machines and the Dukovo computers kept by name.
@@ -267,7 +340,8 @@ app's name, version and SDK.
 	type on this system. *--fix* runs those commands one by one, asking
 	before each; what takes a person, such as turning on Windows' hypervisor
 	as an administrator, it says. With nothing to do the report is a line
-	each for the computer, the key and the app. With *--json* each row is
+	each for the computer, the key and the app. An app published from here
+	is named in the last week before its feed ends. With *--json* each row is
 	an object.
 
 *completions* _shell_
@@ -316,6 +390,14 @@ Every command takes these, before or after its words. *--* ends them.
 	The root to trust the packages of *DUKOVO_SDK_MIRROR* by, for one that
 	signs its own.
 
+*DUKOVO_KEY*, *DUKOVO_KEY_PASSWORD*
+	The text of the key's file that *publish* signs with, and its password
+	if it has one, for a job of CI.
+
+*DUKOVO_REPORT*
+	The folder in which *check*, *test* and *pack* leave what they find, for
+	*report*.
+
 *DUKOVO_CLANG*
 	The Clang that compiles C code inside an app.
 
@@ -324,7 +406,8 @@ Every command takes these, before or after its words. *--* ends them.
 
 *CI*
 	When set and no terminal is there to answer, what would be asked is
-	taken as agreed, as with *--yes*.
+	taken as agreed, as with *--yes*. *publish* then wants the version's
+	tag, and succeeds for a version that is out already.
 
 *CARGO_TARGET_DIR*
 	Cargo's target folder, where a run leaves what *permissions* reads.
@@ -357,8 +440,9 @@ _~/.local/share/dukovo_
 	tells whether times were taken on it. It is in no bundle.
 
 _~/.config/dukovo_
-	The developer key and the choices, and what was chosen in the preview
-	window; _%APPDATA%\\dukovo_ on Windows.
+	The developer key and the choices, what was chosen in the preview
+	window, and in _published/_ how new the feed of each app you published
+	was; _%APPDATA%\\dukovo_ on Windows.
 
 The completion scripts go where each shell reads them, for example:
 
@@ -404,6 +488,14 @@ A permission and a second language:
 ```
 dukovo permissions add network.outbound --why "Syncs your notes."
 dukovo words add de
+```
+
+A first version for everybody, and the next one:
+
+```
+dukovo publish
+dukovo key copy /media/stick/dukovo-key
+git commit -am "Version 0.2.0" && dukovo publish
 ```
 
 # SEE ALSO

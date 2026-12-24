@@ -6,7 +6,8 @@
 //!
 //! The index is a TUF repository, made and checked with the `tuf` crate.
 //! Each package of each SDK is one target, `1.1/rust.tar.zst`, and each
-//! build of `dukovo` to download is one, `dukovo/linux-x86_64`. What a
+//! build of a program to download is one, `dukovo/1.2.0/linux-x86_64`: of
+//! `dukovo` itself, and of those that draw its windows. What a
 //! target's `custom` fields say is an [`Entry`]. A field that an older
 //! `dukovo` does not know is ignored, and so is an entry of a kind it does
 //! not know.
@@ -19,7 +20,7 @@
 //! |---|---|
 //! | [`INDEX_TAG`]`/` | `N.root.json`, `N.targets.json`, `N.snapshot.json`, `timestamp.json` |
 //! | `1.1/` | The packages of SDK 1.1, `SHA256.rust.tar.zst` |
-//! | `dukovo-1.2.0/` | The programs of `dukovo` 1.2.0, `SHA256.dukovo-linux-x86_64` |
+//! | `dukovo-1.2.0/` | The programs of `dukovo` 1.2.0, `SHA256.dukovo-linux-x86_64` and others |
 //!
 //! [`make`] packs and signs, with the feature of that name.
 #![forbid(unsafe_code)]
@@ -164,7 +165,7 @@ pub enum Channel {
 pub enum Entry {
     /// A package of an SDK.
     Package(Package),
-    /// A build of `dukovo` to download.
+    /// A build of a program to download.
     Program(Program),
 }
 
@@ -195,9 +196,15 @@ pub struct Rust {
     pub download: u64,
 }
 
-/// A build of `dukovo` to download.
+/// The program that all else comes through.
+pub const DUKOVO: &str = "dukovo";
+
+/// A build of a program to download.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Program {
+    /// Which one: [`DUKOVO`], or one that draws a window for the `dukovo` of
+    /// the same version, `dukovo-preview`.
+    pub name: String,
     /// Its version.
     pub version: String,
     /// The system it runs on, as [`system`] names one.
@@ -216,7 +223,9 @@ impl Entry {
     pub fn path(&self) -> String {
         match self {
             Entry::Package(package) => format!("{}/{}{ARCHIVE}", package.sdk, package.part),
-            Entry::Program(program) => format!("dukovo/{}", program.system),
+            Entry::Program(program) => {
+                format!("{}/{}/{}", program.name, program.version, program.system)
+            }
         }
     }
 
@@ -232,8 +241,8 @@ impl Entry {
             }
             Entry::Program(program) => {
                 let suffix = if program.system.starts_with("windows") { ".exe" } else { "" };
-                let release = format!("dukovo-{}", program.version);
-                (release, format!("dukovo-{}{suffix}", program.system))
+                let release = format!("{DUKOVO}-{}", program.version);
+                (release, format!("{}-{}{suffix}", program.name, program.system))
             }
         };
         let plain = |word: &str| {
@@ -314,13 +323,17 @@ mod tests {
         });
         assert_eq!(package.path(), "1.1/rust.tar.zst");
         assert_eq!(package.file("ab"), Some(("1.1".into(), "ab.rust.tar.zst".into())));
-        let program =
-            Entry::Program(Program { version: "1.2.0".into(), system: "windows-x86_64".into() });
+        let program = |name: &str, version: &str| {
+            let (name, version) = (name.into(), version.into());
+            Entry::Program(Program { name, version, system: "windows-x86_64".into() })
+        };
+        let window = program("dukovo-preview", "1.2.0");
+        assert_eq!(window.path(), "dukovo-preview/1.2.0/windows-x86_64");
         assert_eq!(
-            program.file("cd"),
-            Some(("dukovo-1.2.0".into(), "cd.dukovo-windows-x86_64.exe".into()))
+            window.file("cd"),
+            Some(("dukovo-1.2.0".into(), "cd.dukovo-preview-windows-x86_64.exe".into()))
         );
-        let outside = Entry::Program(Program { version: "1/..".into(), system: "linux".into() });
+        let outside = program(DUKOVO, "1/..");
         assert_eq!(outside.file("cd"), None, "a word of the index leads nowhere else");
     }
 

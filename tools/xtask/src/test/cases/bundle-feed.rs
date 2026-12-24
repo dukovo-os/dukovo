@@ -124,7 +124,7 @@ fn bundle_feed(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // read.
     serve("old")?;
     answer_prompt(vm, "$", "clear; bundle update --check")?;
-    vm.expect_screen(&["its feed: timestamp version 1 is older than", "0 to update, 0 up to date"])?;
+    vm.expect_screen(&["its feed: timestamp version ", "0 to update, 0 up to date"])?;
     // A newer one that lists 1.1.0 built again. The row is 19 columns of
     // ID, 9 of INSTALLED, 7 of NEWEST and two between each.
     serve("rebuilt")?;

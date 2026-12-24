@@ -392,6 +392,7 @@ pub(super) fn remove_all(env: &Env, outside: &Outside) -> Result<()> {
         env.home.sdks(),
         env.home.toolchains(),
         env.home.machines(),
+        data.join(super::windows::WINDOWS),
         data.join("downloads"),
         data.join("index"),
     ];

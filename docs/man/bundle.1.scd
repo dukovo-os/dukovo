@@ -236,8 +236,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	which must be the one the files' manifests name in *update.key*.
 	The feed is good for _n_ days, 30 unless given, at most 180: run
 	*bundle feed* _folder_ again before then. Serve _folder_*/site* at
-	the address *update.feed* names; _folder_*/repository* holds what it
-	signed and _folder_*/store* the files, which are signed once each.
+	the address *update.feed* names. It is all there is of the feed: the
+	next run goes on from it, on any computer that has the key.
+	*dukovo publish* signs the same feed for an app of the Dukovo SDK, and
+	puts it on its site.
 	To publish a version again with other files, give it the next build
 	number, as in *1.1.0\_2* (*manifest.json*(5)); a file with no other
 	files than the build it follows is refused, and one of a version
@@ -1247,8 +1249,9 @@ small TUF repository served by *https* or *http*, and the minisign key
 it is rooted in (*manifest.json*(5)); the sheet says *It updates from
 its own feed at* that address. *bundled*(8) reads the feed that the
 installed version names with the client it reads catalogs with,
-starting from the feed's first root, which must name that key alone for
-root and be signed by it, so a feed cannot name a new key for itself.
+starting from the feed's first root that names that key alone for root
+and is signed by it, so a feed cannot name a new key for itself; when its
+publisher moves to a new key, the key before signs that change too.
 From there TUF refuses an old feed served again, one past its time, and
 files other than those it signs. bundled fetches the newest version the
 feed lists of the bundle's ID and line, and installs it as any file is:
