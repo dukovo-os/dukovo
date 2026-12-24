@@ -37,7 +37,7 @@
 //! [`Headless::press_elsewhere`] (`popups`). The desktop's own platform,
 //! with its panels, is [`Headless::desktop`] (`panels`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
 use std::ops::Range;
@@ -56,7 +56,8 @@ use crate::shell::{PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
     Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
-    Size, Spots, TextInputEvent, TextInputState, Why, WindowId, WindowOptions, WindowState,
+    Size, Spots, TextInputEvent, TextInputState, Why, WindowAnswer, WindowId, WindowOptions,
+    WindowState,
 };
 
 mod drag;
@@ -292,6 +293,10 @@ pub struct Headless {
     services_wanted: usize,
     /// The addresses the app handed to the system to open.
     links_opened: Vec<String>,
+    /// The other programs' processes that have a window, and those whose
+    /// window the app showed the person.
+    windowed: BTreeSet<u64>,
+    windows_shown: Vec<u64>,
     server: Server,
     /// The desktop's half, for an app that is the desktop.
     desk: Option<panels::Desk>,
@@ -349,6 +354,8 @@ impl Headless {
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
+            windowed: BTreeSet::new(),
+            windows_shown: Vec::new(),
             server: Server::Up,
             desk: None,
         }
@@ -394,6 +401,17 @@ impl Headless {
     /// How often the app asked for the service that answers AI clients.
     pub fn services_wanted(&self) -> usize {
         self.services_wanted
+    }
+
+    /// Has `processes`, of other programs, and no more of them have a
+    /// window that the app can find and show.
+    pub fn give_windows_to(&mut self, processes: impl IntoIterator<Item = u64>) {
+        self.windowed = processes.into_iter().collect();
+    }
+
+    /// The processes whose window the app showed the person, in order.
+    pub fn windows_shown(&self) -> &[u64] {
+        &self.windows_shown
     }
 
     /// The addresses the app handed to the system to open, in order.
@@ -806,6 +824,18 @@ impl Platform for Headless {
 
     fn wants_service(&mut self) {
         self.services_wanted += 1;
+    }
+
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        answer.give(self.windowed.contains(&process));
+        Ok(())
+    }
+
+    fn show_window_of(&mut self, process: u64) -> Result<(), PlatformError> {
+        if self.windowed.contains(&process) {
+            self.windows_shown.push(process);
+        }
+        Ok(())
     }
 
     /// The window's own number, as there is no surface it could be of.

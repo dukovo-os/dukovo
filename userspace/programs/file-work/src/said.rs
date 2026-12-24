@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::lines::ROWS_BYTES;
+use crate::places::Keeper;
 use crate::plan::{Moment, Step};
 
 /// What stood in a job's way. The program that shows it has the words.
@@ -51,6 +52,8 @@ pub enum Why {
     DriveGone,
     /// The computer that has the folder does not answer.
     ServerGone,
+    /// Nobody changes it by hand, since this one looks after it (ADR 1235).
+    Kept(Keeper),
     /// None of these: the system's own words.
     Other(String),
 }

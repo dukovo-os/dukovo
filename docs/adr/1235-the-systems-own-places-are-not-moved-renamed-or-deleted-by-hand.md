@@ -41,7 +41,13 @@ warning is all that stands between them and a machine that no longer starts.
 - **authd's refusal is the one that counts.** docd runs as the person and
   could be made to say anything. The child of authd's that reads a plan as
   root holds each path in it against the list, with every person's home and
-  not only that of the one who asks.
+  not only that of the one who asks. The job does the same with what it meets
+  on its way.
+- **What is in such a place is not reached from around it either.** A folder
+  that is copied or moved to where one of them is does not merge into an app's
+  folder, and replaces no place in the list whatever is answered; a change of
+  rights for all that is in a home leaves the installed apps out. The job names
+  what it left.
 - **It goes by the path as it is written**, whole and without `.` or `..`. A
   link that leads into such a place does not get around it, since a job
   follows no link: a link is moved or deleted itself.

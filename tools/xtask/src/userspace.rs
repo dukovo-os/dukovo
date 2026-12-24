@@ -153,7 +153,9 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/consoled", "consoled"),
     ("system/commands/desktop-reader", "desktop-reader"),
     ("system/commands/desktopd", "desktopd"),
+    ("system/commands/docd", "docd"),
     ("system/commands/dukovo-install", "dukovo-install"),
+    ("system/commands/file-job", "file-job"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),
     ("system/commands/nfs", "nfs"),
@@ -418,6 +420,11 @@ pub const LAUNCHERS_DIR: &str = "system/resources/launchers";
 /// they go: where desktopd looks for a wallpaper named in desktop.json(5).
 pub const WALLPAPERS: &str = "userspace/wallpapers";
 pub const WALLPAPERS_DIR: &str = "system/resources/wallpapers";
+
+/// The documents that Atlas's *New* begins from (atlas(1)), and where in the
+/// boot archive they go. A person's own are in their home.
+pub const TEMPLATES: &str = "userspace/templates";
+pub const TEMPLATES_DIR: &str = "system/resources/templates";
 
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
@@ -1014,6 +1021,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
     install_tree(ctx, LAUNCHERS, LAUNCHERS_DIR, &[], &mut files)?;
     install_tree(ctx, WALLPAPERS, WALLPAPERS_DIR, &[], &mut files)?;
+    install_tree(ctx, TEMPLATES, TEMPLATES_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;

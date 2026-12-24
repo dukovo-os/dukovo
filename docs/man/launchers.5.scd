@@ -88,9 +88,10 @@ comes from its sealed bundle, and the system's from the file here.
   bundle runs the same program with. An app that is started again after an
   update starts without the task.
 - *terminal* opens a terminal window, which closes as the program ends.
-- The system's own may be started in a folder, as a stick's *Open* starts
-  the terminal in it. It is entered with the person's own rights; where
-  they may not enter it, the program starts in their home folder.
+- The system's own start in the person's home folder. They may be started
+  in another, as a stick's *Open* starts the terminal in it. It is entered
+  with the person's own rights; where they may not enter it, the program
+  starts at home.
 - The system's own may also be started as the administrator, through
   *elevate*(8), once the secure screen has a password.
 

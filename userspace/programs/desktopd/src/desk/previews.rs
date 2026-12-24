@@ -159,7 +159,11 @@ impl Desk {
                 self.previews.leave_panel(now);
                 Vec::new()
             }
-            PreviewCommand::Point(card) => self.previews.choose(card, now),
+            PreviewCommand::Point(card) => {
+                // The panel itself does not hear of a pointer on a card.
+                self.previews.enter_panel();
+                self.previews.choose(card, now)
+            }
             PreviewCommand::Step(by) => self.step(by, now),
             PreviewCommand::Show(card) => self.show_card(card),
             PreviewCommand::Enter => match self.previews().and_then(|open| open.chosen) {

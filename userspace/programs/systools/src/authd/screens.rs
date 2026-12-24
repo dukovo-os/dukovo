@@ -1014,7 +1014,7 @@ impl Authd {
     /// `task`: its program starts as a terminal does. The file in the
     /// sealed image says what that is, so whoever asks chooses one of a few
     /// commands and gives none (ADR 1203). It starts in `folder`, if one was
-    /// chosen and the person may enter it. As the `administrator` it runs
+    /// chosen that the person may enter, and else in their home. As the `administrator` it runs
     /// through elevate(8), which asks on the secure screen as for a command
     /// typed in a terminal.
     pub(super) fn screen_program(
@@ -1056,8 +1056,8 @@ impl Authd {
 
     /// Starts `command`, a path of the system's and its arguments, in
     /// `user`'s screen session `number`: its process number. It starts in
-    /// `folder`, if one is named, or in their home folder where they may not
-    /// enter that one.
+    /// `folder`, if one is named that they may enter, and else in their home
+    /// folder.
     pub(super) fn start_in_screen(
         &mut self,
         files: &Files,
@@ -1071,6 +1071,7 @@ impl Authd {
             .map_err(|err| format!("cannot open /devices/null: {err}"))?;
         let groups = guest::other_groups(files, user);
         let domain = self.people.of(user);
+        let folder = folder.unwrap_or(&user.home);
         let runs = signin::InScreen { number, null: null.as_fd(), domain, command, folder };
         let process = signin::start_in_screen(names, user, &groups, &runs)?;
         if command.first() == Some(&signin::TERMINAL)

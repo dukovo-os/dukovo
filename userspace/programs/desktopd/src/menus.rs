@@ -623,7 +623,9 @@ pub fn notification(note: &Notification, sender: &str, shown: Show, all: Vec<u64
     let ask = |id: &str, words: Text, ask: NoteAsk| line(id, words, Action::Notes(ask));
     let own = note.actions.iter().map(|action| {
         let icon = match action.does {
-            Some(Does::OpenFolder(_)) => Some("folder-open"),
+            Some(Does::OpenFolder(_) | Does::OpenBySize(_)) => Some("folder-open"),
+            Some(Does::EmptyTrash) => Some(Opens::EmptyTrash.icon()),
+            Some(Does::ShowWork) => Some(Opens::Work.icon()),
             Some(Does::Eject(_)) => Some("media-eject"),
             _ => (note.open.as_ref() == Some(&action.id)).then_some("folder-open"),
         };

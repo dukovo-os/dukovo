@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "A USB stick formatted FAT holds a file through unmounting, and its check finds no fault"
+about = "A USB stick formatted FAT holds a file through unmounting, its check finds no fault, and label gives it another name"
 time = "4m"
 
 # The disks there before the stick, so the stick is the one that is new
@@ -43,5 +43,10 @@ expect = "1 files"
 run = "sh -c 'blkid /devices/$(cat /users/lab/lab-stick)'"
 root = true
 expect = ["LABEL=\"LABSTICK\"", "TYPE=\"vfat\""]
+# Another name, which the stick itself keeps.
+[[step]]
+run = "sh -c 'label $(cat /users/lab/lab-stick) LABOTHER && label $(cat /users/lab/lab-stick)'"
+root = true
+expect = "LABOTHER"
 [[step]]
 usb = "unplug"

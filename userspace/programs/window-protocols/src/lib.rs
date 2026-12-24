@@ -23,6 +23,7 @@ use wayland_backend::protocol::Interface;
 pub mod accessibility;
 pub mod client;
 pub mod consent;
+pub mod find_window;
 pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod look;

@@ -39,7 +39,7 @@ fn look(list: &Path, me: u32, room: impl Fn(&str) -> Option<Room>) -> Vec<Drive>
 }
 
 fn room(path: &str) -> Option<Room> {
-    sysapi::fs::statvfs(Path::new(path)).ok().map(|stats| Room::of(&stats))
+    Room::at(Path::new(path))
 }
 
 /// What the thread told.

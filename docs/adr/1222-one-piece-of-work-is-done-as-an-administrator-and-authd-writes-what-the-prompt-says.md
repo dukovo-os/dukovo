@@ -72,7 +72,17 @@ locked is typed.
 - **What nobody may do, no password allows**: a place that belongs to the
   system (ADR 1235), more than 10,000 items, a path that is not whole.
 - **What a job makes belongs to the owner of the folder** it is made in, so a
-  person's own folders do not fill with files of root's.
+  person's own folders do not fill with files of root's. Nobody else may write
+  to it: a copy takes no access list with it, and no right of a group or of
+  everyone to write, as with root's `cp`. Such rights were for the place that
+  the file was in, and the prompt does not name them.
+- **A move is a rename only where that opens nothing.** A renamed file keeps
+  its owner, its rights and whoever has it open. That is right between folders
+  of one owner in which nobody else writes, and in a folder in which everyone
+  writes. Everywhere else, and always on the way into the system's settings or
+  out of them, the file is copied and the old one deleted. The prompt says of a
+  link that goes to the settings that whoever can change what it leads to
+  changes them.
 - **Three wrong passwords close the prompt**, and each waits as anywhere else.
   A member of `elevate-without-password` is not asked, and the audit log has a
   line all the same, as it has for every job: who allowed it and how, and the
@@ -89,7 +99,8 @@ locked is typed.
   another child of authd's reads it and tries the keys. A person may have a
   key kept in their keyring (ADR 0393), under the number that BitLocker gave
   the drive and not under its name; it is tried before anything is asked, and
-  kept only after it opened the drive.
+  kept only after it opened the drive. The yes is for the drive that the prompt
+  showed: another one with its name or its device by then is left alone.
 
 ## Alternatives
 

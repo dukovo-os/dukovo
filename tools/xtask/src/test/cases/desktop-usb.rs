@@ -76,17 +76,24 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     refused_behind(vm, alice, "eject HOLIDAY")?;
 
-    vm.type_text("exec 9> /volumes/HOLIDAY/open\n")?;
+    // What is on it is hers to change, as she is at the screen it was
+    // plugged in at.
+    vm.type_text(
+        "touch /volumes/HOLIDAY/note; exec 9< /volumes/HOLIDAY/note; logger opened $?\n",
+    )?;
+    vm.expect("alice: opened 0")?;
     answers(vm, "busy", "eject HOLIDAY", "no Terminal still uses HOLIDAY.")?;
     told(vm, "still", "Terminal still uses HOLIDAY")?;
-    vm.type_text("exec 9>&-\n")?;
+    vm.type_text("exec 9<&-\n")?;
     answers(vm, "out", "eject HOLIDAY", "ok HOLIDAY can be pulled out.")?;
     told(vm, "safe", "HOLIDAY can be pulled out")?;
 
     vm.monitor("device_del again")?;
     plugged(vm, case, "third")?;
-    vm.type_text("head -c 4000000 /dev/zero > /volumes/HOLIDAY/cut; logger copied\n")?;
-    vm.expect("alice: copied")?;
+    vm.type_text(
+        "dd if=/devices/zero of=/volumes/HOLIDAY/cut bs=1M count=4; logger copied $?\n",
+    )?;
+    vm.expect("alice: copied 0")?;
     pulled(vm, "third")?;
     told(vm, "cut", "HOLIDAY was pulled out too soon")?;
     power_off(vm)

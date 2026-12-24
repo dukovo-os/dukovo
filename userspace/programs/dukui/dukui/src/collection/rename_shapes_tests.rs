@@ -110,6 +110,12 @@ impl Files {
         taken.then(|| Text::verbatim("There is already a file with that name"))
     }
 
+    /// The fifth is a folder, whose name has no ending.
+    #[allow(clippy::unused_self, clippy::trivially_copy_pass_by_ref)]
+    fn before_ending(&self, file: &u32, name: &str) -> usize {
+        name.rfind('.').filter(|_| *file != 5).unwrap_or(name.len())
+    }
+
     #[allow(clippy::trivially_copy_pass_by_ref)]
     fn file(&self, id: &u32) -> Element<Act> {
         text(self.name_of(id)).into_element()
@@ -128,7 +134,7 @@ impl Component for Files {
         CHOSEN.with_borrow_mut(|chosen| *chosen = self.chosen.keys().to_vec());
         let renaming = || {
             row_edit(Files::name_of, |file, name| Act::Rename { file, name })
-                .selects(|name| name.rfind('.').unwrap_or(name.len()))
+                .selects(Files::before_ending)
                 .check(Files::problem)
                 .tab_goes_on()
                 .slow_press(false)
@@ -219,6 +225,19 @@ fn a_file_is_renamed_in_every_shape_with_its_ending_kept() {
         app.expect(role_in(shape), "ship.png");
         app.press("F2");
         assert_eq!(draft(&mut app), "ship.png", "the keyboard is on it still: {shape:?}");
+    }
+}
+
+#[test]
+fn how_much_of_the_name_is_replaced_goes_by_the_item() {
+    for shape in SHAPES {
+        let mut app = showing(shape);
+        rename(&mut app, shape, "plan");
+        app.type_text("site.old");
+        app.press("Enter");
+        app.press("F2");
+        app.type_text("site");
+        assert_eq!(draft(&mut app), "site", "{shape:?}");
     }
 }
 

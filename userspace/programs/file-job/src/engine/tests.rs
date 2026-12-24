@@ -162,8 +162,15 @@ fn run(model: &Model, plan: &Plan, items: &[Item], choice: Choice) -> Came {
 }
 
 fn undo(model: &Model, steps: Vec<Step>) -> Came {
+    undo_with(model, &plan(Act::Undo), steps)
+}
+
+/// Undoes `steps` as the job with the plan `done` ran: as the person or as
+/// root.
+fn undo_with(model: &Model, done: &Plan, steps: Vec<Step>) -> Came {
     let mut starter = Starter::new(model, Choice::LeaveOut);
-    Job::new(model, &mut starter, &plan(Act::Undo)).run(&[], steps);
+    let plan = Plan { as_of: done.as_of, ..plan(Act::Undo) };
+    Job::new(model, &mut starter, &plan).run(&[], steps);
     Came::of(starter.said)
 }
 

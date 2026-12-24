@@ -58,6 +58,9 @@ mod explore;
 #[cfg(test)]
 mod explore_tests;
 mod files;
+mod find_window;
+#[cfg(test)]
+mod find_window_tests;
 #[cfg(test)]
 mod following_tests;
 mod found;

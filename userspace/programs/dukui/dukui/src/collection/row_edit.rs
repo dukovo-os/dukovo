@@ -24,9 +24,9 @@ type NameOf<T, K> = Rc<dyn Fn(&T, &K) -> Text>;
 /// A method that says what is wrong with a name typed for an item.
 type Check<T, K> = Rc<dyn Fn(&T, &K, &str) -> Option<Text>>;
 
-/// Says how much of a name, in bytes from its start, is selected as the
-/// field opens.
-type Selects = Rc<dyn Fn(&str) -> usize>;
+/// A method that says how much of an item's name, in bytes from its start,
+/// is selected as the field opens.
+type Selects<T, K> = Rc<dyn Fn(&T, &K, &str) -> usize>;
 
 /// How the items of a list, a table, a tree or a grid list are renamed in
 /// place, made with [`row_edit`] for `.edit_row_with`: `T` is the component,
@@ -34,7 +34,7 @@ type Selects = Rc<dyn Fn(&str) -> usize>;
 pub struct RowEdit<T, K, C> {
     name_of: NameOf<T, K>,
     make: Rc<dyn Fn(K, String) -> C>,
-    selects: Option<Selects>,
+    selects: Option<Selects<T, K>>,
     check: Option<Check<T, K>>,
     cancel: Option<Rc<dyn Fn(K) -> Option<C>>>,
     how: RenameBy,
@@ -67,8 +67,9 @@ pub(crate) trait Renames {
     /// The command for a draft that was dropped.
     fn canceled(&self, key: &ElementKey) -> Option<Act>;
 
-    /// How much of `name` is selected as the field opens, in bytes.
-    fn selected(&self, name: &str) -> usize;
+    /// How much of the item's `name` is selected as the field opens, in
+    /// bytes.
+    fn selected(&self, owner: &dyn Any, key: &ElementKey, name: &str) -> usize;
 
     fn how(&self) -> RenameBy;
 }
@@ -100,8 +101,12 @@ where
         (self.cancel.as_ref()?)(key.downcast::<K>()?.clone()).map(act)
     }
 
-    fn selected(&self, name: &str) -> usize {
-        self.selects.as_ref().map_or(name.len(), |selects| selects(name))
+    fn selected(&self, owner: &dyn Any, key: &ElementKey, name: &str) -> usize {
+        let length = || {
+            let selects = self.selects.as_ref()?;
+            Some(selects(owner.downcast_ref()?, key.downcast()?, name))
+        };
+        length().unwrap_or(name.len())
     }
 
     fn how(&self) -> RenameBy {
@@ -129,6 +134,9 @@ where
 ///     fn name_problem(&self, _file: &u32, name: &str) -> Option<Text> {
 ///         name.contains('/').then(|| Text::data("A name cannot hold /"))
 ///     }
+///     fn before_ending(&self, _file: &u32, name: &str) -> usize {
+///         name.rfind('.').filter(|dot| *dot > 0).unwrap_or(name.len())
+///     }
 ///     fn all(&self) -> &[u32] { &self.listed }
 /// }
 /// # impl Component for Files {
@@ -137,8 +145,7 @@ where
 /// list(Files::all, |files: &Files, file: &u32| text(files.name_of(file)))
 ///     .edit_row_with(
 ///         row_edit(Files::name_of, |file, name| FilesCommand::Rename { file, name })
-///             // The name without its ending is selected.
-///             .selects(|name| name.rfind('.').filter(|dot| *dot > 0).unwrap_or(name.len()))
+///             .selects(Files::before_ending)
 ///             .check(Files::name_problem)
 ///             .tab_goes_on()
 ///             .one_only(),
@@ -168,12 +175,13 @@ where
 }
 
 impl<T, K, C: Commands> RowEdit<T, K, C> {
-    /// How much of the name is selected when the field opens, in bytes from
-    /// its start, so that typing replaces that much: the name without its
-    /// ending, for a file. All of it, without this. A length within a
-    /// character is taken back to its start.
+    /// Asks `length`, a method of the component, how much of the item's name
+    /// is selected when the field opens, in bytes from its start, so that
+    /// typing replaces that much: the name without its ending for a file,
+    /// and all of it for a folder. All of it, without this. A length within
+    /// a character is taken back to its start.
     #[must_use]
-    pub fn selects(mut self, length: impl Fn(&str) -> usize + 'static) -> RowEdit<T, K, C> {
+    pub fn selects(mut self, length: impl Fn(&T, &K, &str) -> usize + 'static) -> RowEdit<T, K, C> {
         self.selects = Some(Rc::new(length));
         self
     }

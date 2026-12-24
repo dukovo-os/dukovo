@@ -38,6 +38,7 @@ mod access;
 mod activation;
 mod clipboard;
 mod desk;
+mod find_window;
 mod pointer;
 mod popup;
 mod present;
@@ -74,8 +75,8 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    AppActions, Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject,
-    PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
+    AppActions, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
+    Power as PowerObject, PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -89,7 +90,8 @@ use crate::shell::{PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
-    Shortcut, Size, Spots, Subpixel, TextInputState, Why, WindowColor, WindowId, WindowOptions,
+    Shortcut, Size, Spots, Subpixel, TextInputState, Why, WindowAnswer, WindowColor, WindowId,
+    WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -188,6 +190,8 @@ struct Told {
     /// What the app asks for actionsd through, bound when the window server
     /// offered it.
     app_actions: Option<AppActions>,
+    /// What finds the windows of other programs' processes.
+    finder: find_window::Finder,
     /// The desktop's objects, for the program the window server started as
     /// the desktop, and the screens, which it alone is told of.
     desk: Option<desk::Desk>,
@@ -447,6 +451,7 @@ impl Link {
         told.hear_above();
         told.hear_readers();
         told.hear_desk();
+        told.hear_found();
         Ok(())
     }
 
@@ -683,6 +688,14 @@ impl Platform for Wayland {
             }
             link.flush().map(drop)
         });
+    }
+
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.find_window(process, answer))
+    }
+
+    fn show_window_of(&mut self, process: u64) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.show_window_of(process))
     }
 
     fn wants_service(&mut self) {
@@ -1036,6 +1049,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.app_actions =
                     AppActions::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_find_window_v1" => {
+                let global = (name, version);
+                told.finder.object =
+                    FindWindow::bind(&connection.backend(), &registry.id(), global).ok();
             }
             // On the desktop's connection alone, which is told of the
             // screens too. Those are bound once all of the three are there.

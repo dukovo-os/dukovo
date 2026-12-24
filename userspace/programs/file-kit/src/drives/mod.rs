@@ -60,6 +60,13 @@ impl Room {
         self.total.saturating_sub(self.free) as f32 / self.total as f32
     }
 
+    /// The room on the drive that has the folder `path`; none if that does
+    /// not say.
+    #[must_use]
+    pub fn at(path: &Path) -> Option<Room> {
+        sysapi::fs::statvfs(path).ok().map(|stats| Room::of(&stats))
+    }
+
     /// What statvfs(3) says.
     pub(crate) fn of(stats: &libc::statvfs) -> Room {
         let bytes = |blocks: u64| blocks.saturating_mul(stats.f_frsize);

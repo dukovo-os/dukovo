@@ -255,11 +255,12 @@ impl Prompts {
     }
 
     /// The person of session `number` leaves it, as `leaving` says, while
-    /// work is `running`: they are asked about it, once.
+    /// work is `running`: they are asked about it, once, and before anything
+    /// that a program of theirs asks.
     pub fn unfinished(&mut self, number: Number, running: Running, leaving: Leaving) {
         self.take(Key::Unfinished(number));
         let what = What::Unfinished { running, leaving };
-        self.waiting.push(Asked { id: Key::Unfinished(number), session: number, what });
+        self.waiting.insert(0, Asked { id: Key::Unfinished(number), session: number, what });
     }
 
     /// The work in session `number` stands as `now` says. The question about
@@ -425,14 +426,15 @@ mod tests {
             more: 0,
         };
         assert_eq!(prompts.runs_on(40, copying(3)), None);
+        assert_eq!(prompts.heard(ask(1, 40)), None);
         prompts.unfinished(40, copying(3), Leaving::SignOut);
         prompts.unfinished(40, copying(3), Leaving::Restart);
         let what = |count| What::Unfinished { running: copying(count), leaving: Leaving::Restart };
         assert_eq!(prompts.first_for(40).map(|asked| &asked.what), Some(&what(3)));
         assert_eq!(prompts.runs_on(40, copying(4)).map(|asked| &asked.what), Some(&what(4)));
-        // It needs no secure key, and stays when authd comes again.
-        assert_eq!(prompts.sessions().count(), 0);
+        // It stays when authd comes again, and needs no secure key.
         prompts.clear();
+        assert_eq!(prompts.sessions().count(), 0);
         assert!(prompts.take(Key::Unfinished(40)).is_some());
         assert_eq!(prompts.first_for(40), None);
     }

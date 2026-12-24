@@ -1622,6 +1622,8 @@ dependencies = [
  "dukui",
  "dukui-render",
  "file-kit",
+ "file-work",
+ "futures-core",
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",

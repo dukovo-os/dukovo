@@ -129,6 +129,10 @@ windowd offers these Wayland globals:
 :  A terminal's word that an Enter the person pressed went to one of
    its tabs, offered to the session's terminals alone (*THE PERSON'S
    TYPING*).
+|  *dukovo_find_window_v1*
+:  The window that the process of another program shows itself in,
+   offered to the person's own programs, and neither to an app in its
+   sandbox nor to root's (*THE WINDOW OF A PROCESS*).
 |  *dukovo_consent_v1*
 :  The cards that ask the person for an AI client, and the marks that
    show where one acts, offered to the *actionsd* windowd started and
@@ -1110,6 +1114,19 @@ terminal then says which terminal of its own the press went to
 (*dukovo_typed_v1*), within 2 seconds. A word so completed counts once,
 for 2 seconds, and shows that the person pressed Enter in that
 terminal.
+
+# THE WINDOW OF A PROCESS
+
+A program of the person's own may ask whether a process has a window, and
+have it shown (*dukovo_find_window_v1*): the window of files does, to show
+what holds a drive that cannot be taken out. The window is one of the
+process, or of the nearest process above it that has one, at most 63 up,
+as a command in a shell has the terminal's; of several it is the one used
+last, and none is the asking program's own. It is shown with the keyboard,
+on its own desktop, for a key or button event that the program was sent, or
+an act of the screen reader's in it, within the last second, which shows
+one window. A request without one is passed over and logged, once a minute at
+the most.
 
 # TOUCHPADS
 

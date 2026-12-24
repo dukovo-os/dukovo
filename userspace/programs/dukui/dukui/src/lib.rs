@@ -59,6 +59,7 @@ mod encoding;
 mod error;
 pub mod feedback;
 mod file;
+mod find_window;
 #[doc(hidden)]
 pub mod folder;
 pub mod format;

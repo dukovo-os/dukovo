@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Work on files in Atlas, by the keyboard, with the file service behind it
+//! (ADRs 1220, 1222 and 1224). The first boot sets the machine up as
+//! desktop-start's does, and alice writes a large file that the second boot
+//! has not read yet.
+//!
+//! In the second boot she opens Atlas with Super+E beside a terminal. In
+//! Atlas she makes a folder, gives a file another name, copies a folder's
+//! files into another one, undoes that and does it again, and throws them
+//! away and undoes that. After each the shell in the terminal says what is
+//! on the disk. A copy to a folder of root's opens the trusted prompt, and
+//! what comes after her password is root's.
+//!
+//! Then the same for 2,000 files in 100 folders, against the clock: a copy,
+//! a way into the Trash and a delete for good may take [`SLOWER`] times as
+//! long as `cp -r` and `rm -r` in the terminal, and [`START`] more. What
+//! goes into the Trash is gone from its folder at once.
+//!
+//! Last, the power goes in the middle of a copy to a USB stick, whose source
+//! is on a disk that is made slow for it. On the stick is no file with the
+//! name of the copy. When she signs in again the desktop says that it was
+//! cut off, and *Go on* finishes it.
+
+use super::super::*;
+use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
+use super::desktop_terminal::window_shows;
+use super::desktop_windows::CARD_AND_TABLET;
+use super::help_session::as_root;
+use super::session_prompts::{CARD_SHOWS, terminal};
+use super::session_sign_in::{ALICE_PASSWORD, powers_off};
+
+/// Dukovo's root, as session-sign-in has it, and the stick.
+const DISKS: &[Disk] = &[
+    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+    fat_disk(256 * 1024, 32, STICK, Table::None, Bus::Usb("2")),
+];
+
+const STICK: &str = "HOLIDAY";
+
+/// The test.
+pub const CASE: Case = Case {
+    name: "atlas-files",
+    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
+    firmware: Firmware::Uefi,
+    media: Media::Usb,
+    cmdline: "lockdep",
+    cpus: 2,
+    memory: "1G",
+    reboot: true,
+    image: TestImage::Plain,
+    cpu_model: None,
+    qemu: CARD_AND_TABLET,
+    script: set_up,
+    disks: DISKS,
+    second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: works }),
+};
+
+/// How many MiB alice's large file has, and how many bytes a second the disk
+/// it is on gives for the copy that is cut off: 30 seconds of work.
+const LARGE: u32 = 60;
+const SLOW: u32 = 2 * 1024 * 1024;
+
+/// How long that copy runs. After 5 seconds docd has a record of it.
+const BEFORE_THE_CUT: Duration = Duration::from_secs(12);
+
+/// Folders and files in each, for the clock.
+const MANY: (usize, usize) = (100, 20);
+
+/// How much longer than `cp` and `rm` the work may take: Atlas shows how far
+/// it is, and can undo it.
+const SLOWER: u32 = 2;
+const START: Duration = Duration::from_secs(3);
+
+/// A folder of root's that everyone may look into.
+const ROOTS: &str = "/shared/roots";
+
+/// How long what is thrown away may still show in its folder.
+const TRASHED: Duration = Duration::from_secs(2);
+
+/// How long a view, a menu or a sheet may take to have the keyboard after the
+/// key that opens it.
+const SHOWS: Duration = Duration::from_secs(3);
+
+fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    prepare_untouched(vm, case)?;
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; dd if=/devices/urandom of=large.bin bs=1M count={LARGE}; \
+             cksum <large.bin >large.sum; echo \"written $?\""
+        ),
+    )?;
+    vm.expect_screen(&["written 0"])?;
+    powers_off(vm)
+}
+
+fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+    let (alice, _) = alice_has_a_desktop(vm)?;
+    terminal(vm, alice)?;
+    vm.type_text(&format!(
+        "mkdir -p w/from w/to; for i in 1 2 3; do echo $i >w/from/$i.txt; done; {}; \
+         logger made $?\n",
+        as_root(&format!("mkdir -p {ROOTS}"))
+    ))?;
+    vm.expect("alice: made 0")?;
+    vm.press(&["meta_l-e"])?;
+    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
+    window_shows(vm)?;
+
+    small_work(vm)?;
+    as_administrator(vm, alice)?;
+    against_the_clock(vm)?;
+    cut_off(vm)?;
+    powers_off(vm)
+}
+
+/// Presses `keys` one after another in Atlas, each when what the one before
+/// opened may have the keyboard.
+fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
+    for key in keys {
+        vm.press(&[key])?;
+        std::thread::sleep(SHOWS);
+    }
+    Ok(())
+}
+
+/// Shows the folder `path` in Atlas.
+fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
+    keys(vm, &["ctrl-l"])?;
+    vm.type_text(&format!("{path}\n"))?;
+    std::thread::sleep(SHOWS);
+    Ok(())
+}
+
+/// Has the shell in the terminal wait until `test` is true and say `mark`,
+/// with what `answer` prints. The terminal is the window that was used
+/// before Atlas, and Atlas is in front again afterwards.
+fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
+    vm.press(&["alt-tab"])?;
+    std::thread::sleep(SHOWS);
+    vm.type_text(&format!("until {test}; do sleep 1; done; logger \"{mark}: $({answer})\"\n"))?;
+    vm.expect(&format!("alice: {mark}: "))?;
+    vm.press(&["alt-tab"])?;
+    std::thread::sleep(SHOWS);
+    Ok(())
+}
+
+fn small_work(vm: &mut Vm) -> Result<(), String> {
+    goes_to(vm, "~/w/from")?;
+    keys(vm, &["ctrl-shift-n"])?;
+    vm.type_text("New one\n")?;
+    on_the_disk(vm, "new", "[ -d 'w/from/New one' ]", "true")?;
+
+    // The name's end stays: only what is before it is chosen for typing.
+    vm.type_text("2")?;
+    keys(vm, &["f2"])?;
+    vm.type_text("two\n")?;
+    on_the_disk(vm, "renamed", "[ \"$(cat w/from/two.txt)\" = 2 ]", "true")?;
+
+    keys(vm, &["ctrl-a", "ctrl-c"])?;
+    goes_to(vm, "~/w/to")?;
+    keys(vm, &["ctrl-v"])?;
+    let copied = "diff -r w/from w/to";
+    on_the_disk(vm, "copied", copied, "ls w/to | wc -l")?;
+    vm.expect("4")?;
+    keys(vm, &["ctrl-z"])?;
+    let empty = "[ -z \"$(ls -A w/to)\" ]";
+    on_the_disk(vm, "undone", empty, "true")?;
+    keys(vm, &["ctrl-y"])?;
+    on_the_disk(vm, "redone", copied, "true")?;
+
+    keys(vm, &["ctrl-a", "delete"])?;
+    on_the_disk(vm, "thrown away", empty, "ls .local/share/Trash/files | wc -l")?;
+    keys(vm, &["ctrl-z"])?;
+    on_the_disk(vm, "back", copied, "true")
+}
+
+/// A copy to a folder where only an administrator may write.
+fn as_administrator(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    keys(vm, &["ctrl-a", "ctrl-c"])?;
+    goes_to(vm, ROOTS)?;
+    vm.press(&["ctrl-v"])?;
+    // Atlas asks first, and Enter says yes to the administrator's way.
+    std::thread::sleep(SHOWS);
+    vm.press(&["ret"])?;
+    vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
+    std::thread::sleep(CARD_SHOWS);
+    vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
+    vm.expect(&format!("sessiond: session {alice} is in front"))?;
+    on_the_disk(
+        vm,
+        "root's",
+        &format!("diff -r w/to {ROOTS}"),
+        &format!("stat -c %U {ROOTS}/two.txt"),
+    )?;
+    vm.expect("root")
+}
+
+/// The same work by `cp` and `rm` in the terminal and by Atlas, against the
+/// clock.
+fn against_the_clock(vm: &mut Vm) -> Result<(), String> {
+    let (folders, files) = MANY;
+    vm.press(&["alt-tab"])?;
+    std::thread::sleep(SHOWS);
+    vm.type_text(&format!(
+        "mkdir -p w/many/1 w/there; for i in $(seq {files}); do cp w/from/two.txt w/many/1/$i; \
+         done; for i in $(seq 2 {folders}); do cp -r w/many/1 w/many/$i; done; logger many $?\n"
+    ))?;
+    vm.expect("alice: many 0")?;
+    vm.type_text("logger begins; cp -r w/many w/plain; logger copied $?\n")?;
+    let copy = between(vm, "alice: begins", "alice: copied 0")?;
+    vm.type_text("logger begins; rm -r w/plain; logger removed $?\n")?;
+    let delete = between(vm, "alice: begins", "alice: removed 0")?;
+    vm.press(&["alt-tab"])?;
+    std::thread::sleep(SHOWS);
+
+    goes_to(vm, "~/w")?;
+    vm.type_text("many")?;
+    keys(vm, &["ctrl-c"])?;
+    goes_to(vm, "~/w/there")?;
+    let count = folders * files;
+    let copied = format!("[ \"$(find w/there -type f 2>/dev/null | wc -l)\" = {count} ]");
+    let took = timed(vm, "copied by Atlas", &copied, &["ctrl-v"])?;
+    held_to(took, copy * SLOWER + START, "a copy of many files")?;
+
+    let gone = "[ ! -e w/there/many ]";
+    let took = timed(vm, "thrown away", gone, &["ctrl-a", "delete"])?;
+    held_to(took, TRASHED, "the way of many files into the Trash")?;
+    keys(vm, &["ctrl-z"])?;
+    on_the_disk(vm, "all back", &copied, "true")?;
+
+    // Shift+Delete asks, and Enter says yes.
+    keys(vm, &["ctrl-a", "shift-delete"])?;
+    let took = timed(vm, "deleted", gone, &["ret"])?;
+    held_to(took, delete * SLOWER + START, "a delete of many files for good")
+}
+
+/// How long it is from the line `first` to the line `then`.
+fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
+    vm.expect(first)?;
+    let from = Instant::now();
+    vm.expect(then)?;
+    Ok(from.elapsed())
+}
+
+/// Presses `keys` in Atlas, and how long after the last of them `test` is
+/// true in the terminal's shell, which says `mark` then.
+fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration, String> {
+    vm.press(&["alt-tab"])?;
+    std::thread::sleep(SHOWS);
+    vm.type_text(&format!("(until {test}; do sleep 0.1; done; logger {mark}) &\n"))?;
+    vm.press(&["alt-tab"])?;
+    std::thread::sleep(SHOWS);
+    vm.press(keys)?;
+    let from = Instant::now();
+    vm.expect(&format!("alice: {mark}"))?;
+    Ok(from.elapsed())
+}
+
+fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
+    println!("    {what} took {took:.1?} of {limit:.1?}");
+    if took > limit {
+        return Err(format!("{what} took {took:.1?}, more than {limit:.1?}"));
+    }
+    Ok(())
+}
+
+/// The power goes in the middle of a copy to the stick, and the copy goes on
+/// after the next sign-in.
+fn cut_off(vm: &mut Vm) -> Result<(), String> {
+    goes_to(vm, "~")?;
+    vm.type_text("large.bin")?;
+    keys(vm, &["ctrl-c"])?;
+    goes_to(vm, &format!("/volumes/{STICK}"))?;
+    vm.monitor(&format!("block_set_io_throttle disk0 {SLOW} 0 0 0 0 0"))?;
+    vm.press(&["ctrl-v"])?;
+    std::thread::sleep(BEFORE_THE_CUT);
+    vm.monitor("block_set_io_throttle disk0 0 0 0 0 0 0")?;
+    vm.monitor("system_reset")?;
+
+    let (alice, _) = alice_has_a_desktop(vm)?;
+    terminal(vm, alice)?;
+    let place = format!("/volumes/{STICK}/large.bin");
+    vm.type_text(&format!("[ ! -e {place} ]; logger \"half a copy has no name: $?\"\n"))?;
+    vm.expect("alice: half a copy has no name: 0")?;
+    vm.type_text(&format!(
+        "until notifications | grep -q 'A copy to {STICK} was cut off'; do sleep 1; done; \
+         logger offered\n"
+    ))?;
+    vm.expect("alice: offered")?;
+    vm.type_text(&format!(
+        "until cksum <{place} 2>/dev/null | cmp -s - large.sum; do sleep 1; done; logger whole\n"
+    ))?;
+    vm.press(&["meta_l-e"])?;
+    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
+    window_shows(vm)?;
+    vm.expect("alice: whole")
+}

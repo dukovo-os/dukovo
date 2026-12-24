@@ -38,6 +38,7 @@ use super::session::Session;
 use super::taskbar;
 use super::{AppHost, Common, WindowHost, lock};
 use crate::context;
+use crate::find_window::WindowAsk;
 use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::inspector::record::SystemValue;
@@ -469,6 +470,20 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// Asks the window server about the windows of other programs.
+    fn ask_of_windows(&mut self) {
+        let platform = &mut self.app.platform;
+        for ask in self.app.runtime.windows_asked() {
+            let asked = match ask {
+                WindowAsk::Find(process, answer) => platform.find_window(process, answer),
+                WindowAsk::Show(process) => platform.show_window_of(process),
+            };
+            if let Err(error) = asked {
+                log::info(format_args!("another program's window is not to be had: {error}"));
+            }
+        }
+    }
+
     /// Carries out what was asked of the app's windows, and lets those
     /// that closed go, until nothing more of the windows is to change:
     /// a window that opens may ask for another, and one that closes takes
@@ -477,6 +492,7 @@ impl<P: Platform> AppHost<P> {
         loop {
             self.carry_out_asks();
             self.ask_shell();
+            self.ask_of_windows();
             for (from, call) in self.app.runtime.take_window_calls() {
                 self.carry_out(from, call);
             }

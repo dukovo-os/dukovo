@@ -3,6 +3,7 @@
 
 //! Each act once, where nothing goes wrong.
 
+use file_work::places::Keeper;
 use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
 
@@ -433,6 +434,59 @@ fn a_full_drive_holds_the_job_until_there_is_room() {
     assert!(held > 5, "{held} of {calls}");
 }
 
+/// The copy got a number, the drive went, and the file that was there first
+/// holds the same: undone, no copy stays.
+#[test]
+fn a_copy_with_a_number_is_known_again_when_its_drive_is_back() {
+    let mut computer = computer(1);
+    computer.put("/volumes/STICK/a", file("one"));
+    computer.put("/shared/a", file("one"));
+    let before = computer.tree();
+    let items = [Item::going("/volumes/STICK/a", "/shared/a")];
+    let model = Model::new(computer.clone());
+    run(&model, &plan(Act::Move), &items, Choice::KeepBoth);
+    for at in 1..=model.now().calls {
+        computer.trouble = Some((at, Trouble::Gone(2)));
+        let model = Model::new(computer.clone());
+        let came = run(&model, &plan(Act::Move), &items, Choice::KeepBoth);
+        model.now().put_in();
+        undo(&model, came.steps);
+        assert_eq!(model.now().tree(), before, "at {at}");
+    }
+}
+
+/// A folder has a number since a file has its name, and the power went while
+/// a file was copied into it.
+#[test]
+fn half_a_file_goes_from_a_folder_with_a_number_too() {
+    let items = [Item::going("/shared/from", "/shared/to")];
+    let mut half = 0;
+    // What a drive keeps of the last calls is up to chance.
+    for seed in 1..20 {
+        let mut computer = computer(seed);
+        computer.put("/shared/from/a/a", file("one that takes some time"));
+        computer.put("/shared/to/a", file("a file"));
+        let model = Model::new(computer.clone());
+        run(&model, &plan(Act::Copy), &items, Choice::KeepBoth);
+        for at in 1..=model.now().calls {
+            computer.trouble = Some((at, Trouble::Cut));
+            let model = Model::new(computer.clone());
+            run(&model, &plan(Act::Copy), &items, Choice::KeepBoth);
+            let Some(cut) = model.cut.lock().unwrap().take() else { continue };
+            let model = Model::new(cut);
+            let parts = || {
+                let now = list(&model, "/shared/to/a (2)");
+                now.iter().filter(|path| path.contains(".part-")).count()
+            };
+            half += parts();
+            let clearing = Plan { clearing: true, ..plan(Act::Copy) };
+            run(&model, &clearing, &items, Choice::KeepBoth);
+            assert_eq!(parts(), 0, "seed {seed}, at {at}");
+        }
+    }
+    assert!(half > 0);
+}
+
 #[test]
 fn only_an_older_file_is_replaced_if_that_is_the_choice() {
     let mut computer = computer(1);
@@ -476,4 +530,59 @@ fn a_file_with_two_names_moves_and_a_special_one_stays() {
     assert_eq!(list(&model, HOME), ["/users/dana/in/", "/users/dana/in/socket ?"]);
     let left: Vec<_> = came.left.iter().map(|left| (left.path.as_str(), &left.why)).collect();
     assert_eq!(left, [("/users/dana/in/socket", &Why::Special)]);
+}
+
+/// The folders that a home is made with, and what is in the one with its
+/// apps, stay whatever the answer is (ADR 1235).
+#[test]
+fn nothing_takes_the_place_of_what_a_program_looks_after() {
+    let start = || {
+        let mut computer = computer(1);
+        computer.put("/users/dana/documents/letter", file("letter"));
+        computer.put("/users/dana/applications/game/run", file("game"));
+        computer.put("/shared/from/documents", file("a file"));
+        computer.put("/shared/from/applications/game/run", file("another"));
+        computer.put("/shared/from/applications/more", file("more"));
+        Model::new(computer)
+    };
+    let kept = list(&start(), HOME);
+    for act in [Act::Copy, Act::Move] {
+        for (name, keeper) in [("documents", Keeper::HomeFolder), ("applications", Keeper::App)] {
+            let model = start();
+            let from = format!("/shared/from/{name}");
+            let to = format!("{HOME}/{name}");
+            let before = list(&model, "/shared");
+            let items = [Item::going(&*from, &*to)];
+            let came = run(&model, &plan(act.clone()), &items, Choice::Replace);
+            let row = Left { path: from, to: Some(to), why: Why::Kept(keeper) };
+            assert_eq!(came.left, [row], "{act:?}");
+            assert_eq!(list(&model, HOME), kept, "{act:?} {name}");
+            assert_eq!(list(&model, "/shared"), before, "{act:?} {name}");
+        }
+    }
+    // Into a folder that is no app's, all the same.
+    let model = start();
+    model.now().put("/shared/from/folder/documents/more", file("more"));
+    let items = [Item::going("/shared/from/folder/documents", format!("{HOME}/documents"))];
+    let came = run(&model, &plan(Act::Move), &items, Choice::Replace);
+    assert_eq!(came.left, []);
+    assert!(model.now().look("/users/dana/documents/more").is_some());
+}
+
+#[test]
+fn rights_for_all_that_is_in_a_home_leave_its_apps_alone() {
+    let mut computer = computer(1);
+    for path in ["documents/letter", "applications/game/run"] {
+        let path = format!("{HOME}/{path}");
+        computer.put(&path, file("text"));
+        computer.give(&path, (1000, 1000), 0o600);
+    }
+    let model = Model::new(computer);
+    let change = Rights { mode: Some(0o755), inside: true, ..Rights::default() };
+    let came = run(&model, &plan(Act::Rights(change)), &[Item::new(HOME)], Choice::LeaveOut);
+    let apps = format!("{HOME}/applications");
+    assert_eq!(came.left, [Left { path: apps, to: None, why: Why::Kept(Keeper::App) }]);
+    let mode = |path: &str| model.now().facts_of(&format!("{HOME}/{path}")).unwrap().mode & 0o777;
+    assert_ne!(mode("documents/letter"), 0o600);
+    assert_eq!(mode("applications/game/run"), 0o600);
 }

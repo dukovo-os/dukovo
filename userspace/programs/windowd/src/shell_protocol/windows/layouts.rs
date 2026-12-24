@@ -105,10 +105,10 @@ impl Shell {
             (windows::ARRANGE, [Argument::Object(output), Argument::Uint(number)]) => {
                 let layout = Layout::ALL.into_iter().find(|one| named(*one) as u32 == *number);
                 // A later desktop may name one that there is not here.
-                if *number == 0 || layout.is_some() {
-                    if let Some(screen) = screen_of(handle, output) {
-                        self.arrange(&screen, layout);
-                    }
+                if (*number == 0 || layout.is_some())
+                    && let Some(screen) = screen_of(handle, output)
+                {
+                    self.arrange(&screen, layout);
                 }
             }
             (windows::SHOW_GROUP, &[Argument::Uint(group), Argument::Uint(serial)]) => {

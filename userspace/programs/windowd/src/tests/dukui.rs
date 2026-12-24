@@ -24,7 +24,7 @@ use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Area, Button, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
     Placement, Platform, PlatformError, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland,
-    WindowId, WindowOptions, WindowState,
+    WindowAnswer, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
@@ -39,10 +39,12 @@ use window_test::{KINDS, ReaderTold};
 use super::clipboard::app as reader_kind;
 use super::consent::Actionsd;
 use super::desks::{SUPER_CTRL, chord};
+use super::desktopd::shows;
 use super::dialogs::dimmed;
 use super::glass::dress;
 use super::screens::set;
 use super::seeing::shows_enlarged;
+use super::typed::program;
 use super::{PATIENCE, PERSON, World, framed, look, middle};
 use crate::clients::{App as Bundle, Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
@@ -1074,6 +1076,52 @@ fn an_app_asks_for_the_service_and_names_its_window_by_its_surface() {
         pump.platform.surface(window)
     });
     assert_eq!(closed, None);
+}
+
+/// What `app` is answered of whether `process` has a window: nothing where
+/// no answer comes.
+fn has_window(world: &mut World, app: &App, process: u64) -> Option<bool> {
+    ask(world, app, move |pump| {
+        let (tell, told) = mpsc::channel();
+        let answer = WindowAnswer::new(move |has| tell.send(has).unwrap());
+        pump.platform.find_window(process, answer).unwrap();
+        loop {
+            match told.try_recv() {
+                Ok(has) => return Some(has),
+                Err(TryRecvError::Empty) => pump.turn(Duration::from_millis(20)),
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        }
+    })
+}
+
+#[test]
+fn an_app_of_the_person_s_own_finds_the_window_of_a_process_and_shows_it_as_they_press() {
+    let (mut world, app, _) = with_window();
+    let terminal = program(&mut world, 40, Kind::Own);
+    shows(&mut world, &terminal, "Terminal");
+    assert_eq!(
+        [40, 41].map(|process| has_window(&mut world, &app, process)),
+        [Some(true), Some(false)]
+    );
+    // Its window opened first, and lies free at its corner.
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.click(left as i32 + 10, top as i32 + 10);
+    world.settle();
+    assert_eq!(world.desktop.active_title().unwrap(), "Notes");
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+                if matches!(pointer.kind, PointerKind::Button { pressed: false, .. }))
+        });
+        pump.platform.show_window_of(40).unwrap();
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(world.desktop.active_title().unwrap(), "Terminal");
+
+    let sandboxed = start_as(&mut world, reader_kind(false));
+    assert_eq!(has_window(&mut world, &sandboxed, 40), None);
 }
 
 #[test]

@@ -187,9 +187,13 @@ Only a desktop answers. *authd*(8) opens a connection for it as root, says
 *{"ask":"desktop","account":1000,"session":4}* and hands it on; from then
 on it speaks for that account. It is told the account's settings, the apps
 that listen for answers, what is kept, *"ready"*, and then each thing as it
-happens. A second one for the same session ends the first. It sends,
-withdraws and forgets nothing: the program that holds it is the person's, and
-neither root's nor the system's.
+happens. A second one for the same session ends the first.
+
+A desktop also tells its person of the system's work, such as files that
+were copied while no window showed that (*docd*(8)). What it sends on its
+connection is the system's, for its own account alone, never critical and
+without a picture; it withdraws nothing that another sent, and forgets no
+account.
 
 # WHAT IS KEPT
 
