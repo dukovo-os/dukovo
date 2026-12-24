@@ -103,7 +103,8 @@ pub struct StatusPage<C> {
     icon: String,
     title: Text,
     description: Option<Text>,
-    command: Option<Element<C>>,
+    /// The first is the one that most people want.
+    commands: Vec<Element<C>>,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -120,7 +121,7 @@ pub fn status_page<C>(icon: &str, title: impl Into<Text>) -> StatusPage<C> {
         icon: icon.to_owned(),
         title: title.into(),
         description: None,
-        command: None,
+        commands: Vec::new(),
         made: MadeAt::here(),
     }
 }
@@ -133,14 +134,16 @@ impl<C> StatusPage<C> {
         self
     }
 
-    /// Adds the button of `command`, the page's one way forward: "Try
-    /// again", "Add a Folder".
+    /// Adds the button of `command`, the page's way forward: "Try again",
+    /// "Add a Folder". Those of further ones stand beside it, plainer.
     #[must_use]
     pub fn command<G: Commands>(mut self, command: G) -> StatusPage<C>
     where
         C: Uses<G>,
     {
-        self.command = Some(button::<C, G>(command).primary().into_element());
+        let button = button::<C, G>(command);
+        let button = if self.commands.is_empty() { button.primary() } else { button };
+        self.commands.push(button.into_element());
         self
     }
 }
@@ -154,7 +157,9 @@ impl<C: 'static> IntoElement<C> for StatusPage<C> {
             let words: Words = text(description).caption().text_align(crate::TextAlign::Center);
             parts.push(words.into_element().max_width(DESCRIPTION_WIDTH));
         }
-        parts.extend(self.command);
+        if !self.commands.is_empty() {
+            parts.push(arrange(Arrangement::Wrap, self.commands).spacing(PAGE_SPACING));
+        }
         let content = arrange(Arrangement::Col, parts).align(Align::Center).spacing(PAGE_SPACING);
         let kind = PanelKind { act: None, page: true };
         Element::new(Kind::Widget(Rc::new(kind)), vec![content], false).made(made)

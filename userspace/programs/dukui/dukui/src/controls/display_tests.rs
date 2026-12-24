@@ -331,7 +331,8 @@ fn a_card_is_drawn_in_the_pane_color_with_a_border() {
 fn a_status_page_fills_its_room_and_centers_its_message_under_a_heading() {
     let view = status_page::<Cmd>("document-save", Text::verbatim("Nothing here yet"))
         .description(Text::verbatim("Notes you make show up here."))
-        .command(Cmd::Save);
+        .command(Cmd::Save)
+        .command(Cmd::Pin(true));
     let mut window = shown_in(env(), &view.into_element(), 300.0, 200.0);
     assert_eq!(place(&window, &[]).size, Size::new(300.0, 200.0));
     let content = place(&window, &[0]);
@@ -343,11 +344,11 @@ fn a_status_page_fills_its_room_and_centers_its_message_under_a_heading() {
         .flat_map(|node| node.children.iter())
         .find(|node| node.node.role() == Some(Role::Heading));
     assert!(heading.is_some(), "a heading in the page");
-    // The page's button is its own.
-    let button_path = (0..4)
-        .map(|n| vec![0, n])
-        .find(|path| window.node(path).is_some_and(|node| node.name == "button"));
-    assert_eq!(click(&mut window, &button_path.unwrap()), [Cmd::Save]);
+    // The page's buttons are its own, side by side.
+    let (save, pin) = (place(&window, &[0, 3, 0]), place(&window, &[0, 3, 1]));
+    assert!(save.right() < pin.left() && (save.top() - pin.top()).abs() < 0.5, "{save:?} {pin:?}");
+    assert_eq!(click(&mut window, &[0, 3, 0]), [Cmd::Save]);
+    assert_eq!(click(&mut window, &[0, 3, 1]), [Cmd::Pin(true)]);
 }
 
 // Key caps.
