@@ -33,6 +33,7 @@
 //! three as the host does.
 
 use super::super::*;
+use super::session_prompts::people_in_front;
 use super::session_sign_in::{ALICE_PASSWORD, BOB_PASSWORD, opened, set_up};
 
 /// Dukovo's root, as session-sign-in's, and the two sticks that are in from
@@ -203,7 +204,7 @@ fn drives(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of {name} at "))?;
     }
     vm.expect_anywhere("volumed: watching for volumes; ")?;
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     alice_in_sdc(vm)?;
     bob_at_the_screen(vm)?;
     for stick in STICKS {
