@@ -198,6 +198,18 @@ fn slides_open_documents_books_and_rtf_give_their_text() {
 }
 
 #[test]
+fn rtf_s_bytes_are_in_the_code_page_of_their_font_or_file() {
+    let rtf = b"{\\rtf1\\ansi\\ansicpg1251\\deff0{\\fonttbl{\\f0 A;}{\\f1\\fcharset128 B;}\
+        {\\*\\f2\\fcharset161{\\*\\panose 0}C;}}{\\info{\\title \\'cc\\'e8\\'f0}}\
+        \\'cc\\'e8\\'f0 {\\f1 \\'93\\'fa\\'96{\\b }\\'83n\\'83\r\n\\'8d} {\\f2 \\'e1}\\f0  \\'e1\\par\
+        \\uc1\\u-10179?\\u-8704?\\u-10179?x\\u-8704?\\u233 e}";
+    let text = preview(given("a.rtf", rtf), 64).unwrap();
+    assert_eq!(text.preview.facts, [Fact::Title("Мир".into())]);
+    // A letter cut in two by a group is lost, as is half of one.
+    assert_eq!(text.preview.text.unwrap().text, "Мир 日ハロ α б\n😀xé");
+}
+
+#[test]
 fn words_and_lines_are_only_so_many() {
     let text = words(given("a.docx", &sample()), 7).unwrap();
     assert_eq!(
@@ -232,7 +244,9 @@ fn deep_nesting_ends_the_reading() {
 
 #[test]
 fn no_cut_and_no_changed_byte_is_more_than_damage() {
-    let samples = [sample(), workbook(), slides(), open_document(), book(), RTF.to_vec()];
+    let two_bytes = b"{\\rtf1\\ansicpg932 \\'93\\'fa\\u-10179?\\u-8704?}".to_vec();
+    let samples =
+        [sample(), workbook(), slides(), open_document(), book(), RTF.to_vec(), two_bytes];
     for whole in samples {
         for at in 0..whole.len() {
             let _ = preview(given("a", &whole[..at]), 16);
