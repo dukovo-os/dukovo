@@ -2322,11 +2322,14 @@ dependencies = [
 name = "dukovo-preview"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accesskit",
  "app-build",
  "app-watch",
+ "dukui",
  "dukui-host",
  "dukui-platform",
  "futures-core",
+ "reading",
 ]
 
 [[package]]
@@ -2350,6 +2353,7 @@ dependencies = [
  "futures-core",
  "gif",
  "http",
+ "iana-time-zone",
  "icu_casemap",
  "icu_collator",
  "icu_datetime",

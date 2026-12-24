@@ -75,7 +75,7 @@ impl Plain {
     fn cargo(&self, words: &[&str]) -> Result<Command> {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
         let mut cmd = Command::new(cargo);
-        cmd.args(words).args(["--offline", "--manifest-path"]).arg(&self.0.manifest);
+        cmd.args(words).arg("--manifest-path").arg(&self.0.manifest);
         cmd.env("CARGO_TARGET_DIR", &self.0.target);
         Ok(cmd)
     }
@@ -91,7 +91,7 @@ impl Commands for Plain {
     }
 
     fn settle(&self, _: &dyn Fn(&str)) -> Result<Command> {
-        self.cargo(&["metadata", "--format-version", "1"])
+        self.cargo(&["metadata", "--offline", "--format-version", "1"])
     }
 
     fn build(&self, library: bool) -> Result<Command> {

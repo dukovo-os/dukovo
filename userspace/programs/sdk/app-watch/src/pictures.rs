@@ -18,7 +18,8 @@ use std::{fs, io};
 use app_build::cargo::Package;
 use dukui_host::report::{Listed, stem};
 use dukui_render::kept::{FOLDER, KEEP, Kept, Kind, PICTURES, VARIANTS};
-use dukui_render::picture::{Differs, Picture};
+use dukui_render::picture::Picture;
+pub use dukui_render::picture::{Differs, Place};
 
 use crate::previews::{End, Program, SILENT_MOST, Stop};
 

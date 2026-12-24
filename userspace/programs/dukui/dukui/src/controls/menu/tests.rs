@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use dukui_render::tiles::{CallingThread, Pixels, Renderer};
 
+use super::menu_button;
 use super::spec::Link;
 use super::widget::content;
 use crate::access::{Action, Role};
@@ -270,6 +271,37 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     app.click(Role::RadioMenuItem, "Date");
     assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
+}
+
+/// A menu whose choices have the words the view gives them.
+struct Counted;
+
+impl Component for Counted {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let words = [(Order::Title, "Titles, 3"), (Order::Date, "Dates, 1")];
+        let words = words.map(|(order, words)| (order, Text::verbatim(words)));
+        let menu = menu![
+            Text::verbatim("Sort"),
+            super::radio_items_of(Order::Date, words, NoteCommand::Sort)
+        ];
+        menu_button(Text::verbatim("Sort"), menu).into_element()
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Counted>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn radio_items_can_have_words_of_their_own() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Counted);
+    app.click(Role::PopupButton, "Sort");
+    assert!(app.find(Role::RadioMenuItem, "Dates, 1").is_checked());
+    app.click(Role::RadioMenuItem, "Titles, 3");
+    assert_eq!(ran(), [NoteCommand::Sort(Order::Title)]);
 }
 
 #[test]

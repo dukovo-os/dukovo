@@ -184,7 +184,7 @@ const REGIONAL_SCRIPTS: [(&str, &str, &str); 18] = [
 /// Which way the language of the BCP 47 tag `tag` reads: its script's way
 /// when the tag names a script, the script its language takes in its
 /// region when that differs, else its language's.
-fn reads(tag: &str) -> Direction {
+pub fn direction_of(tag: &str) -> Direction {
     let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase).peekable();
     let language = subtags.next().unwrap_or_default();
     let named = subtags.next_if(|subtag| {
@@ -313,7 +313,9 @@ impl Translations {
 
     /// The direction the person's first language reads.
     pub(crate) fn direction(&self) -> Direction {
-        self.requested.first().map_or(Direction::LeftToRight, |first| reads(&first.to_string()))
+        self.requested
+            .first()
+            .map_or(Direction::LeftToRight, |first| direction_of(&first.to_string()))
     }
 
     /// The person's languages, most wanted first.

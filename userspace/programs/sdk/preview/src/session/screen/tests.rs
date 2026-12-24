@@ -1,17 +1,31 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use dukui_host::Room;
-use dukui_host::wire::{Heard as Wire, Receiver, Sender};
+use dukui_host::wire::{Heard as Wire, Painted, Receiver, Sender};
 use dukui_platform::{Button, Rect};
 
 use super::*;
 
+mod alive;
+mod past;
+
 /// What was asked of the programs, in its order, by their numbers.
-pub type Log = Rc<RefCell<Vec<(u64, Asked)>>>;
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Vec<(u64, Asked)>>>);
+
+impl Log {
+    fn put(&self, number: u64, asked: Asked) {
+        self.0.lock().unwrap().push((number, asked));
+    }
+
+    /// What was asked since this was last called.
+    pub fn take(&self) -> Vec<(u64, Asked)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
@@ -43,8 +57,8 @@ impl Starts for Fakes {
         if self.broken {
             return Err(io::Error::other("there is\nno such program"));
         }
-        self.log.borrow_mut().push((number, Asked::Started { test: which.test.clone(), fresh }));
-        Ok(Fake { log: Rc::clone(&self.log), number })
+        self.log.put(number, Asked::Started { test: which.test.clone(), fresh });
+        Ok(Fake { log: self.log.clone(), number })
     }
 
     fn recording(&self) -> PathBuf {
@@ -54,13 +68,17 @@ impl Starts for Fakes {
 
 impl Runs for Fake {
     fn tell(&self, tell: Tell) {
-        self.log.borrow_mut().push((self.number, Asked::Told(tell)));
+        self.log.put(self.number, Asked::Told(tell));
+    }
+
+    fn printed(&self) -> Vec<String> {
+        vec!["loaded 3 notes".to_owned()]
     }
 }
 
 impl Drop for Fake {
     fn drop(&mut self) {
-        self.log.borrow_mut().push((self.number, Asked::Dropped));
+        self.log.put(self.number, Asked::Dropped);
     }
 }
 
@@ -74,7 +92,7 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let log = Log::default();
-        let starts = Fakes { log: Rc::clone(&log), broken: false };
+        let starts = Fakes { log: log.clone(), broken: false };
         Rig { screen: Screen::new(starts), log, now: Instant::now() }
     }
 
@@ -137,10 +155,15 @@ fn which(test: &str) -> Which {
     Which { program, test: Some(test.to_owned()) }
 }
 
-pub fn pixel(color: u32) -> dukui_host::wire::Painted {
+pub fn pixel(color: u32) -> Painted {
+    painted(1, 1, &[color])
+}
+
+/// The message of a whole picture.
+pub fn painted(width: u32, height: u32, pixels: &[u32]) -> Painted {
     let mut pipe = Vec::new();
-    let changed = vec![Rect { x: 0, y: 0, width: 1, height: 1 }];
-    let picture = dukui_host::Picture { width: 1, height: 1, pixels: &[color], changed };
+    let changed = vec![Rect { x: 0, y: 0, width, height }];
+    let picture = dukui_host::Picture { width, height, pixels, changed };
     Sender::new(&mut pipe).picture(&picture).unwrap();
     let Some(Wire::Painted(painted)) = Receiver::new(&pipe[..]).heard().unwrap() else {
         panic!("no picture");

@@ -1,0 +1,208 @@
+format = 1
+prefix = "preview"
+uses = ["with", "viewing"]
+
+[commands.open-another]
+standard = "Open"
+description = "Shows the previews of another app, in a window of their own."
+
+[commands.save-picture]
+standard = "Save"
+description = "Writes the chosen picture into a file."
+
+[commands.save-all-pictures]
+flags = ["view"]
+description = "Writes the pictures of every preview in every variant into a folder."
+shortcut = ["Ctrl+Shift+S"]
+
+[commands.save-pictures]
+flags = ["view"]
+description = "Writes those of the chosen preview into a folder."
+
+[commands.copy-picture]
+standard = "Copy"
+description = "Copies the chosen picture."
+
+[commands.open-in-editor]
+flags = ["view"]
+description = "Opens the code of the preview in the person's editor."
+shortcut = ["Ctrl+E"]
+
+[commands.show-code]
+flags = ["view"]
+description = "Opens a place in the code there."
+args = [{ name = "value", type = "spot" }]
+value = "value"
+
+[commands.show-printed]
+flags = ["view"]
+description = "Shows what the app wrote to its standard error."
+
+[commands.hide-printed]
+flags = ["view"]
+description = "Shows it no more."
+
+[commands.follow]
+flags = ["view"]
+description = "Builds and shows the code again as it changes, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.start-again]
+standard = "Refresh"
+description = "Shows the preview from its beginning."
+
+[commands.larger]
+standard = "ZoomIn"
+description = "Draws the picture larger."
+
+[commands.smaller]
+standard = "ZoomOut"
+description = "Draws it smaller, until all of it shows."
+
+[commands.real-size]
+standard = "ZoomReset"
+description = "Draws it as large as the app is on the screen."
+
+[commands.set-search]
+flags = ["view"]
+description = "Lists only the previews whose name holds this text."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.choose]
+flags = ["view"]
+description = "Shows the preview of this test."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.copy-name]
+flags = ["view"]
+description = "Copies the name of the chosen preview."
+
+[commands.show-panel]
+flags = ["view"]
+description = "Shows what the preview is shown with over the picture."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.open-variant]
+flags = ["view"]
+description = "Shows the preview in this variant, alive."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.only-this-theme]
+flags = ["view"]
+description = "Shows only the variants in the theme of the chosen one, or all."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.copy-example]
+flags = ["view"]
+description = "Copies an example of a preview."
+
+[commands.read-more]
+flags = ["view"]
+description = "Opens the page about previews."
+uses = ["link.open"]
+
+[commands.take]
+flags = ["view"]
+description = "Takes the new picture as the one it is to be."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.leave]
+flags = ["view"]
+description = "Leaves the picture of before as the one it is to be."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.take-all-of-preview]
+flags = ["view"]
+description = "Takes the new pictures of the chosen one's preview."
+
+[commands.take-all]
+flags = ["view"]
+description = "Takes every new picture."
+
+[commands.allow]
+flags = ["view"]
+description = "Allows the app what it asks for."
+
+[commands.allow-once]
+flags = ["view"]
+description = "Allows it this time."
+
+[commands.refuse]
+flags = ["view"]
+description = "Does not allow it."
+
+[internal.open-line]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.press-notice]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.press-notice-button]
+args = [{ name = "0", type = "string" }, { name = "1", type = "u32" }]
+
+[internal.select]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.select-variant]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.select-difference]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.input]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.leave-picture]
+
+[internal.staged]
+args = [{ name = "0", type = "f64" }, { name = "1", type = "f64" }, { name = "2", type = "f64" }]
+
+[internal.heard]
+args = [{ name = "value", type = "native" }]
+value = "value"
+uses = ["link.open"]
+
+[internal.presented]
+
+[internal.time-is-up]
+
+[internal.with-changed]
+
+[internal.was-changed]
+
+[internal.viewing-changed]
+
+[internal.save-into]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.save-all-into]
+args = [{ name = "0", type = "native" }, { name = "1", type = "bool" }]
+
+[internal.open-folder]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.test-written]
+args = [{ name = "0", type = "native" }, { name = "1", type = "spot" }]
+
+[internal.done]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[types.spot]
+fields = [{ name = "file", type = "string" }, { name = "line", type = "u32" }, { name = "column", type = "u32" }]

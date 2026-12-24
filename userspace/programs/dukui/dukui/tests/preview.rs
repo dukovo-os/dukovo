@@ -485,6 +485,8 @@ mod asked {
         let (file, step) = asked;
         let plays = Tell::Past { file: file.clone(), step };
         let mut past = Live::begin(whole(&home), &Shown::default(), Some(plays));
+        let area = past.window();
+        assert_eq!((area.x, area.y), (0, 0), "its window is that of the copy: {area:?}");
         past.to.tell(&read).unwrap();
         let let_in = past.says("Let in");
         let one = Say::Played { kept: 1, steps: 2, stopped: None, differs: None };

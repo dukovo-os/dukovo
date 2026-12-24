@@ -6,7 +6,7 @@
 //! A build has two steps. The first settles which crates the app takes,
 //! which writes its `Cargo.lock`, and learns which of them are the
 //! developer's own; it is run again only when a file that says so changed.
-//! The second builds.
+//! The second builds, without the network where nothing is missing.
 
 use std::collections::BTreeSet;
 use std::io::Read as _;
@@ -166,26 +166,17 @@ pub(crate) fn compile(
     followed: &Followed,
     kept: Option<&Mutex<Kept>>,
     stop: &Stop,
-    said: impl FnMut(&str) + Send,
+    mut said: impl FnMut(&str) + Send,
 ) -> Option<Outcome<Compiled>> {
     let app = commands.package();
-    let cmd = match commands.build(packages.library) {
-        Ok(cmd) => quietly(cmd, app),
-        Err(why) => return Some(Err(wrong(&why))),
-    };
-    let ran = job::run(cmd, stop, said, |output| {
-        let mut heard = Heard::default();
-        // What cannot be read is as what was not written.
-        let _ = job::lines(output, |line| {
-            if let Ok(message) = serde_json::from_slice::<Value>(line) {
-                heard.hear(&message, app, packages, followed, commands.builds_tests());
-            }
-        });
-        heard
-    });
+    let mut run = |offline| run(commands, packages, followed, offline, stop, &mut said);
+    let mut ran = run(true)?;
+    if ran.as_ref().is_ok_and(misses_something) {
+        ran = run(false)?;
+    }
     let Ran { good, gave: heard, said } = match ran {
-        Ok(ran) => ran?,
-        Err(why) => return Some(Err(wrong(&Error::new(format!("cannot run Cargo: {why}"))))),
+        Ok(ran) => ran,
+        Err(problems) => return Some(Err(problems)),
     };
     let (errors, warnings): (Vec<_>, Vec<_>) =
         heard.problems.into_iter().partition(|problem| problem.level == Level::Error);
@@ -211,6 +202,48 @@ pub(crate) fn compile(
     let compiled = |(programs, same)| Compiled { programs, inputs, warnings, same };
     Some(programs.map(compiled).map_err(|why| wrong(&why)))
 }
+
+/// Runs the build and hears what it writes. None if it was stopped.
+///
+/// Where it is `offline` it does not ask the crates' index whether there is
+/// something newer, which it does at every build and which takes longer than
+/// the build of a changed line.
+fn run(
+    commands: &dyn Commands,
+    packages: &Packages,
+    followed: &Followed,
+    offline: bool,
+    stop: &Stop,
+    said: impl FnMut(&str) + Send,
+) -> Option<Outcome<Ran<Heard>>> {
+    let app = commands.package();
+    let mut cmd = match commands.build(packages.library) {
+        Ok(cmd) => quietly(cmd, app),
+        Err(why) => return Some(Err(wrong(&why))),
+    };
+    cmd.args(offline.then_some(OFFLINE));
+    let ran = job::run(cmd, stop, said, |output| {
+        let mut heard = Heard::default();
+        // What cannot be read is as what was not written.
+        let _ = job::lines(output, |line| {
+            if let Ok(message) = serde_json::from_slice::<Value>(line) {
+                heard.hear(&message, app, packages, followed, commands.builds_tests());
+            }
+        });
+        heard
+    });
+    let wrong = |why| wrong(&Error::new(format!("cannot run Cargo: {why}")));
+    ran.map_err(wrong).transpose()
+}
+
+/// Whether the build that `ran` without the network needs it, for a crate
+/// that is not on the computer: Cargo then names the argument it was given.
+fn misses_something(ran: &Ran<Heard>) -> bool {
+    !ran.good && ran.gave.problems.is_empty() && ran.said.contains(OFFLINE)
+}
+
+/// Cargo's argument to do without the network.
+const OFFLINE: &str = "--offline";
 
 /// `cmd` with no color in what it says, which is read here, in the folder of
 /// `app`, whose settings of Cargo count wherever the watch was started.
@@ -326,6 +359,75 @@ mod tests {
         assert_eq!(program.built.len(), 5);
         let tests = heard(&messages, true);
         assert_eq!(tests.programs, ["/t/store-1f", "/t/notes-1f"].map(PathBuf::from));
+    }
+
+    /// Commands whose build is this script of the shell.
+    #[cfg(unix)]
+    struct Scripted(Package, String);
+
+    #[cfg(unix)]
+    impl Commands for Scripted {
+        fn package(&self) -> &Package {
+            &self.0
+        }
+
+        fn kit(&self) -> &Path {
+            Path::new("/no-kit")
+        }
+
+        fn settle(&self, _: &dyn Fn(&str)) -> Result<Command> {
+            Ok(Command::new("false"))
+        }
+
+        fn build(&self, _: bool) -> Result<Command> {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &self.1, "cargo"]);
+            Ok(cmd)
+        }
+
+        fn builds_tests(&self) -> bool {
+            false
+        }
+    }
+
+    /// What a build says and how it ends that is `script`, with what is
+    /// written in its messages for `$BUILT`.
+    #[cfg(unix)]
+    fn build_of(name: &str, script: &str) -> (Vec<String>, Outcome<Compiled>) {
+        let folder = crate::testing::Scratch::new(name);
+        let app = crate::testing::package_of(&folder);
+        let built = artifact(&app, "notes", false, &json!("/t/notes"));
+        let script = script.replace("$BUILT", &format!("echo '{built}'"));
+        let (packages, stop, mut said) = (Packages::alone(&app), Stop::default(), Vec::new());
+        let followed = packages.followed(&app);
+        let commands = Scripted(app, script);
+        let hears = |line: &str| said.push(line.to_owned());
+        let ended = compile(&commands, &packages, &followed, None, &stop, hears);
+        (said, ended.expect("nobody stopped it"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_asks_the_network_only_for_a_crate_that_is_not_here() {
+        let (said, ended) = build_of("steps-here", "echo run $1 >&2; $BUILT");
+        assert_eq!(said, ["run --offline"]);
+        assert_eq!(ended.unwrap().programs, [PathBuf::from("/t/notes")]);
+
+        let script = r#"echo run $1 >&2
+            [ -z "$1" ] || { echo "error: no matching package, with --offline" >&2; exit 101; }
+            $BUILT"#;
+        let (said, ended) = build_of("steps-missing", script);
+        assert_eq!(said, ["run --offline", "error: no matching package, with --offline", "run"]);
+        assert_eq!(ended.unwrap().programs, [PathBuf::from("/t/notes")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_that_fails_for_another_reason_is_not_run_again() {
+        let script = "echo 'error: a script of the build failed' >&2; exit 101";
+        let (said, ended) = build_of("steps-fails", script);
+        assert_eq!(said.len(), 1);
+        assert_eq!(ended.unwrap_err()[0].message, "a script of the build failed");
     }
 
     #[test]
