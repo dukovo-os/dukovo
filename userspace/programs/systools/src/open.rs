@@ -222,7 +222,7 @@ fn open(words: &[OsString], with: Option<&str>, wait: bool) -> Result<i32, Fail>
         if !folders.is_empty() {
             opened.starts.push(Starts::atlas(folders));
         }
-        hand(files, with.as_ref().map(with_of), &mut opened);
+        hand(files, with.as_ref().map(|opener| With::of(&opener.launcher)), &mut opened);
     } else {
         for folder in folders {
             opened.no_desktop(&folder, "a folder opens in Atlas, and there is no desktop here");
@@ -342,7 +342,7 @@ fn in_terminal(files: Vec<String>, with: Option<&Opener>, screen: Screen, opened
         }
     }
     for (opener, files) in goes {
-        hand(files, Some(with_of(&opener)), opened);
+        hand(files, Some(With::of(&opener.launcher)), opened);
     }
 }
 
@@ -449,15 +449,6 @@ fn named(word: &str, kinds: &[Openers]) -> Result<Opener, Fail> {
         }
     }
     Err(fail(format!("no app here that opens anything is called {}", shown(word))))
-}
-
-/// `opener` as docd is told it.
-fn with_of(opener: &Opener) -> With {
-    let (app, launcher) = opener
-        .launcher
-        .split_once('/')
-        .map_or((opener.launcher.as_str(), None), |(app, launcher)| (app, Some(launcher.into())));
-    With { app: app.into(), launcher }
 }
 
 // Explaining and choosing.

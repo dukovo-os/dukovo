@@ -30,6 +30,7 @@ pub mod look;
 mod menu;
 mod name_sheet;
 mod names;
+mod opening;
 mod pane;
 mod parts;
 mod paths;

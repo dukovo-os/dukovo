@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use dukui::prelude::*;
 use file_kit::drives::Drive;
-use file_kit::kinds::{Class, Kind};
+use file_kit::kinds::Kind;
 use file_kit::list::Item;
 use file_kit::names::Name;
 use file_kit::places::Where;
@@ -28,21 +28,14 @@ use crate::window::Atlas;
 /// How many files or folders open at once without a question.
 const AT_ONCE: usize = 15;
 
-/// The editor for text.
-const EDITOR: &str = "nano";
-
 /// What opens something.
 enum Opens {
     /// It is a folder.
     Folder(Where),
-    /// It is text, for the editor.
-    Text,
-    /// It is a program.
-    Program,
     /// It is a link that leads nowhere.
     Broken,
-    /// Nothing here opens it.
-    Nothing,
+    /// It is a file, which docd hands to the app that opens it.
+    File,
 }
 
 /// What opens the row `item`, which is at `path`.
@@ -50,10 +43,7 @@ fn opens(item: &Item, path: &str) -> Opens {
     match item.kind {
         _ if item.is_folder() => Opens::Folder(Where::Folder(path.to_owned())),
         Kind::BrokenLink => Opens::Broken,
-        _ if item.runs() => Opens::Program,
-        kind if kind.class() == Class::Program => Opens::Program,
-        kind if kind.class() == Class::Text => Opens::Text,
-        _ => Opens::Nothing,
+        _ => Opens::File,
     }
 }
 
@@ -121,9 +111,12 @@ impl Atlas {
         }
         let chosen = self.chosen_with_paths();
         let is_one = chosen.len() == 1;
-        for (item, path) in chosen {
-            self.open_one(&item, path, is_one, cx);
-        }
+        let files = chosen.into_iter().filter_map(|(item, path)| {
+            // An app gets all that it opens at once, in one window.
+            self.open_one(&item, path, is_one, cx)
+        });
+        let files = files.collect();
+        self.hand_over(files, None, cx);
     }
 
     /// The row `key` of the pane `id` was opened.
@@ -135,8 +128,9 @@ impl Atlas {
         }
         let folder = pane.path().unwrap_or("/");
         if let Some((item, path)) = pane.get(key).map(|item| (Arc::clone(item), item.path(folder)))
+            && let Some(file) = self.open_one(&item, path, true, cx)
         {
-            self.open_one(&item, path, true, cx);
+            self.hand_over(vec![file], None, cx);
         }
     }
 
@@ -151,17 +145,25 @@ impl Atlas {
         }
     }
 
-    fn open_one(&mut self, item: &Arc<Item>, path: String, alone: bool, cx: &mut Cx<Atlas>) {
+    /// Opens the row `item`, which is at `path`, or gives the path back of
+    /// a file, which an app is to open.
+    fn open_one(
+        &mut self,
+        item: &Arc<Item>,
+        path: String,
+        alone: bool,
+        cx: &mut Cx<Atlas>,
+    ) -> Option<String> {
         if *self.used().place() == Where::Trash {
             // What is in the Trash is looked at, and opened once it is back.
             self.properties(&About::Chosen, cx);
-            return;
+            return None;
         }
         let folder = split(&path).map_or("/", |(folder, _)| folder);
         let app = self.common.get().apps().get(folder, &item.name).cloned();
         if let Some(app) = app {
             self.trouble = programs::app(&app).err();
-            return;
+            return None;
         }
         match opens(item, &path) {
             Opens::Folder(there) => {
@@ -176,23 +178,10 @@ impl Atlas {
                     self.open_tab(there, Left::default(), Beside::Behind, cx);
                 }
             }
-            Opens::Text => self.read_in_terminal(&path),
-            Opens::Program => self.question = Some(Question::program(item, path)),
             Opens::Broken => self.question = Some(Question::broken(item, path)),
-            Opens::Nothing => {
-                let (name, kind) = (item.name.clone(), item.kind);
-                self.question = Some(Question::NothingOpens { name, kind });
-            }
+            Opens::File => return Some(path),
         }
-    }
-
-    /// Opens the text at `path` in the editor.
-    pub(crate) fn read_in_terminal(&mut self, path: &str) {
-        if let Some((folder, name)) = split(path) {
-            // A name that begins with a dash is no option.
-            let read = programs::terminal(folder, &[EDITOR, &format!("./{name}")]);
-            self.trouble = read.err();
-        }
+        None
     }
 
     /// Runs the program at `path` in a terminal. One that came from the
@@ -253,10 +242,18 @@ impl Atlas {
         }
     }
 
-    pub(super) fn ask_to_run(&mut self, _cx: &mut Cx<Atlas>) {
-        if let [(item, path)] = &self.chosen_with_paths()[..] {
-            self.question = Some(Question::program(item, path.clone()));
+    /// Says what the file that is chosen is, before it runs or is installed.
+    pub(super) fn look_at_chosen(&mut self, cx: &mut Cx<Atlas>) {
+        if let [(_, path)] = &self.chosen_with_paths()[..] {
+            Atlas::look_first(path.clone(), cx);
         }
+    }
+
+    /// Asks which app is to open what is chosen.
+    pub(super) fn ask_for_app(&mut self, cx: &mut Cx<Atlas>) {
+        let chosen = self.chosen_with_paths().into_iter();
+        let files = chosen.map(|(item, path)| (path, item.name.clone(), item.kind));
+        self.ask_open_with(files.collect(), cx);
     }
 
     /// Opens the folder of an app, which a double press does not.

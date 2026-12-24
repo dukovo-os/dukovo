@@ -10,7 +10,7 @@ use settings_file::files::Look;
 
 use super::{Around, Does, Line, Menu, Part, Template};
 use crate::drives::Drive;
-use crate::list::There;
+use crate::list::{There, What};
 use crate::order::{Column, Groups};
 use crate::places::Where;
 
@@ -81,10 +81,14 @@ impl Around<'_> {
             parts.extend(self.parts([Does::OpenBeside, Does::OpenInTerminal]));
             "folder"
         } else if item.runs() {
-            parts.extend(self.parts([Does::Run, Does::OpenInTerminal]));
+            parts.extend([self.part(Does::Run), self.open_with()]);
+            parts.push(self.part(Does::OpenInTerminal));
             "program"
+        } else if item.installs() {
+            parts.extend([self.part(Does::Install), self.open_with()]);
+            "file"
         } else {
-            parts.push(self.part(Does::Open));
+            parts.extend([self.part(Does::Open), self.open_with()]);
             "file"
         };
         match item.there() {
@@ -110,11 +114,31 @@ impl Around<'_> {
     /// The menu of several files.
     fn several(&self) -> Menu {
         let mut parts = self.parts([Does::Open]);
+        if self.chosen.iter().all(|item| item.what == What::File) {
+            parts.push(self.open_with());
+        }
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::NewFolderWithThese, Does::Rename, Does::CopyPath]));
         parts.push(self.more(false));
         parts.extend(self.end(Does::Properties));
         Menu { name: "several-files", row: self.row(), parts }
+    }
+
+    /// "Open with": the apps that open what is chosen, and a window that has
+    /// them all.
+    fn open_with(&self) -> Part {
+        let words = t!("file-kit-line-open-with");
+        Part::More { id: "open-with", words, icon: None, parts: self.apps() }
+    }
+
+    fn apps(&self) -> Vec<Part> {
+        let apps = self.openers.iter().map(|opener| Does::OpenWith(opener.launcher.clone()));
+        let mut parts = self.parts(apps);
+        if !parts.is_empty() {
+            parts.push(Part::Rule);
+        }
+        parts.push(self.part(Does::OpenWithOther));
+        parts
     }
 
     /// "More", with "Use as a template" for a file.
@@ -409,7 +433,8 @@ impl Around<'_> {
         ]
     }
 
-    /// "Open" of the command bar: for a folder, where.
+    /// "Open" of the command bar: for a folder, where, and for files, with
+    /// which app.
     fn opens(&self) -> Part {
         match self.chosen {
             [item] if item.is_folder() => Part::More {
@@ -419,6 +444,13 @@ impl Around<'_> {
                 parts: self.opens_folder().into(),
             },
             [item] if item.runs() => self.part(Does::Run),
+            [item] if item.installs() => self.part(Does::Install),
+            chosen if chosen.iter().all(|item| item.what == What::File) => Part::More {
+                id: "open",
+                words: t!("file-kit-line-open"),
+                icon: Does::Open.icon(),
+                parts: self.apps(),
+            },
             _ => self.part(Does::Open),
         }
     }

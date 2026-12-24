@@ -11,7 +11,10 @@
 //!
 //! [`choose_request`] makes an app the one that opens a kind, which bundled
 //! has the person say yes to unless Settings or Atlas asks. It is answered
-//! with an `ok` or an `error` line.
+//! with an `ok` or an `error` line. [`ask`] sends both to bundled for a
+//! program of the desktop.
+
+pub mod ask;
 
 use std::io::{self, BufRead};
 

@@ -15,6 +15,7 @@ use dukui::DateTime;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
+use file_types::marks::{Origin, URL, ZONE};
 use file_work::plan::{Item, Moment, Seen};
 use file_work::{join, places, split};
 use sysapi::dir::Dir;
@@ -23,10 +24,6 @@ use sysapi::fs::Link;
 use super::access::Owned;
 use crate::apps::{self, Installed};
 
-/// The attribute with the address a file was downloaded from.
-pub const ORIGIN: &str = "user.xdg.origin.url";
-/// The one with the zone it came from, as Windows writes it.
-pub const ZONE: &str = "user.Zone.Identifier";
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,15 +36,6 @@ pub struct Target {
     pub there: Option<What>,
     /// How many things a folder there holds, if it can be looked into.
     pub items: Option<usize>,
-}
-
-/// Where a file was downloaded from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Origin {
-    /// This computer on the network.
-    Host(String),
-    /// Some computer that the mark does not name.
-    Network,
 }
 
 /// One file or folder as it is now.
@@ -228,28 +216,10 @@ fn made(path: &str) -> Option<SystemTime> {
     Dir::open(folder).ok()?.made_at(name).ok()?
 }
 
-/// Where the file was downloaded from, as its marks say.
+/// Where the file came from, as its marks say.
 fn origin(path: &str) -> Option<Origin> {
-    let attribute = |name| sysapi::fs::xattr(Path::new(path), name, Link::Itself).ok();
-    let url = attribute(ORIGIN);
-    if url.is_none() && attribute(ZONE).is_none() {
-        return None;
-    }
-    let url = url.map(|url| String::from_utf8_lossy(&url).into_owned());
-    Some(url.as_deref().and_then(host).map_or(Origin::Network, Origin::Host))
-}
-
-/// The computer that the address `url` names, made safe to show.
-fn host(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    // What stands before an `@` is a sign-in, not the computer.
-    let host = authority.rsplit('@').next()?;
-    let host = match host.strip_prefix('[') {
-        Some(address) => address.split(']').next()?,
-        None => host.split(':').next()?,
-    };
-    (!host.is_empty()).then(|| names::shown(host).into_owned())
+    let mark = |name| sysapi::fs::xattr(Path::new(path), name, Link::Itself).ok();
+    Origin::of_values(mark(URL).as_deref(), mark(ZONE).as_deref())
 }
 
 #[cfg(test)]
@@ -260,7 +230,7 @@ mod tests {
     use file_kit::kinds::{self, Kind};
     use file_kit::list::What;
 
-    use super::{host, read, whole};
+    use super::{read, whole};
     use crate::scratch::Scratch;
 
     #[test]
@@ -299,15 +269,6 @@ mod tests {
         let app = found[0].app.as_ref().unwrap();
         assert_eq!((app.version.as_str(), app.publisher.as_str()), ("0.1.0", "Example"));
         assert_eq!(read(&[folder], "/")[0].app, None, "elsewhere it is a folder like any");
-    }
-
-    #[test]
-    fn a_download_names_its_computer_alone() {
-        assert_eq!(host("https://example.org/a/b?c").as_deref(), Some("example.org"));
-        assert_eq!(host("http://me:pw@host.example:8080/").as_deref(), Some("host.example"));
-        assert_eq!(host("http://[2001:db8::1]:80/x").as_deref(), Some("2001:db8::1"));
-        assert_eq!(host("file.iso"), None);
-        assert_eq!(host("file:///tmp/x"), None);
     }
 
     #[test]

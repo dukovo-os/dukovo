@@ -63,6 +63,8 @@ macro_rules! does {
             ShowColumn(Column),
             /// Goes to the folder with this path.
             Go(String),
+            /// Opens what is chosen with this app, by its launcher.
+            OpenWith(String),
         }
 
         impl Does {
@@ -80,6 +82,7 @@ macro_rules! does {
                     Does::Group(_) => "group",
                     Does::ShowColumn(_) => "column",
                     Does::Go(_) => "go",
+                    Does::OpenWith(_) => "open-with",
                 }
             }
 
@@ -98,6 +101,7 @@ macro_rules! does {
                     Does::Group(_) => "files.group",
                     Does::ShowColumn(_) => "files.column",
                     Does::Go(_) => "files.go",
+                    Does::OpenWith(_) => "files.open-with",
                 }
             }
 
@@ -112,7 +116,8 @@ macro_rules! does {
                     | Does::Sort(_)
                     | Does::Down(_)
                     | Does::Group(_)
-                    | Does::ShowColumn(_) => None,
+                    | Does::ShowColumn(_)
+                    | Does::OpenWith(_) => None,
                 }
             }
 
@@ -172,6 +177,10 @@ does! {
 
     /// Opens what is chosen.
     Open, "open", Some("document-open"), ["Enter"];
+    /// Asks for the app that is to open what is chosen.
+    OpenWithOther, "open-with-other", None, [];
+    /// Shows what would be installed, and installs it.
+    Install, "install", Some("package-x-bundle"), [];
     /// Opens the folder in a new tab.
     OpenInTab, "open-in-tab", None, ["Ctrl+Enter"];
     /// Opens the folder in a new window.
@@ -425,6 +434,8 @@ fn plain_words(does: &Does) -> Text {
         Does::Home => t!("file-kit-line-home"),
         Does::EditPath => t!("file-kit-line-edit-path"),
         Does::Open => t!("file-kit-line-open"),
+        Does::OpenWithOther => t!("file-kit-line-open-with-other"),
+        Does::Install => t!("file-kit-line-install"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
         Does::OpenBeside => t!("file-kit-line-open-beside"),

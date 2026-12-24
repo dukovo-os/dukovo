@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 use dukui::{Text, t};
+use file_work::apps::Start;
 
 use crate::apps::{Installed, Starts};
 
@@ -75,6 +76,12 @@ pub fn settings(page: &str) -> Result<(), Text> {
     let mut settings = Command::new("settings");
     settings.arg(page);
     start(settings, |why| t!("atlas-no-settings", why = why))
+}
+
+/// Starts the app of `start` with the files that docd handed it.
+pub fn open(app: &Start) -> Result<(), Text> {
+    let command = file_kit::opening::command(app).map_err(|why| t!("atlas-no-app", why = why))?;
+    start(command, |why| t!("atlas-no-app", why = why))
 }
 
 fn start(mut program: Command, or: impl FnOnce(String) -> Text) -> Result<(), Text> {

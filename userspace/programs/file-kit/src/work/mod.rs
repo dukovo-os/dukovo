@@ -18,10 +18,12 @@
 //! longer gives its job's number first, and [`Step::GoesOn`] once a window may
 //! show it. A window that goes away in between stops nothing. The list of all
 //! jobs ([`Docd::jobs`], [`Jobs`]) and what can be undone ([`Docd::back`]) are
-//! followed the same way, once for a program.
+//! followed the same way, once for a program. What docd knows of apps and the
+//! files in their hands ([`Docd::open`]) is asked for one at a time.
 //!
 //! When nothing that is asked is done, `log docd` says what docd made of it.
 
+mod apps;
 mod client;
 pub mod jobs;
 #[cfg(test)]
@@ -38,12 +40,14 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use file_work::allow::Refused;
+use file_work::apps as hands;
 use file_work::ask::{Ask, Back, End, Items, Refusal, Say, Saying, Trashed, Work};
 use file_work::plan::{Act, Item};
 use file_work::said::{Clash, Entry, Left};
 use futures_core::Stream;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+pub use apps::Starts;
 pub(crate) use client::NoLook;
 use client::{Client, Dropped};
 pub use jobs::{Jobs, JobsNews};
@@ -56,6 +60,8 @@ pub enum Failure {
     NoService,
     /// It says why.
     Refused(Refusal),
+    /// It says why of files and apps.
+    App(hands::Refused),
 }
 
 impl Failure {

@@ -152,6 +152,12 @@ impl Apps {
         }
     }
 
+    /// The app with the bundle's ID `id`, the person's own before everyone's.
+    #[must_use]
+    pub fn by_id(&self, id: &str) -> Option<&Installed> {
+        self.found.iter().rev().flat_map(HashMap::values).find(|app| app.id == id)
+    }
+
     /// The app that the folder `name` in the one at `folder` is.
     #[must_use]
     pub fn get(&self, folder: &str, name: &str) -> Option<&Installed> {

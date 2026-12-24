@@ -37,6 +37,9 @@ use crate::address::field::Astray;
 use crate::app::Asked;
 use crate::history::Along;
 use crate::listed::ListId;
+use crate::opening::OnOpening;
+use crate::opening::install::{InstallFor, OnInstall};
+use crate::opening::with::OnWith;
 use crate::pane::PaneId;
 use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
@@ -104,6 +107,8 @@ pub enum AtlasCommand {
     Names(OnNames),
     /// Something in the sheet that uninstalls an app.
     Uninstalling(OnUninstall),
+    /// Something of files that are opened, or of a sheet for that.
+    Opening(OnOpening),
     /// The program with this number, which uses a drive that is to be
     /// ejected, has a window, or has none.
     HasWindow(u32, bool),
@@ -323,6 +328,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(_) => "atlas.sheet",
             AtlasCommand::Names(_) => "atlas.names",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
+            AtlasCommand::Opening(_) => "atlas.opening",
             AtlasCommand::Pane(..) => "atlas.pane",
             AtlasCommand::List(..) => "atlas.list",
             AtlasCommand::Tab(..) => "atlas.tab",
@@ -368,6 +374,11 @@ impl Commands for AtlasCommand {
             AtlasCommand::Uninstalling(OnUninstall::Go { .. } | OnUninstall::Leave) => {
                 return Attributes::new();
             }
+            AtlasCommand::Opening(said) if said.words().is_some() => {
+                let asks = matches!(said, OnOpening::Install(OnInstall::Go(InstallFor::Everyone)));
+                let attributes = Attributes::new();
+                return if asks { attributes.icon("shield") } else { attributes };
+            }
             _ => {}
         }
         let Some(does) = self.does() else { return Attributes::new().internal() };
@@ -396,6 +407,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),
             AtlasCommand::Uninstalling(said) => said.words(),
+            AtlasCommand::Opening(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
@@ -427,8 +439,31 @@ impl SetsValue<String> for AtlasCommand {
             AtlasCommand::Names(OnNames::Typed(field, _)) => {
                 AtlasCommand::Names(OnNames::Typed(field, value))
             }
+            AtlasCommand::Opening(OnOpening::With(OnWith::Find(_))) => {
+                AtlasCommand::Opening(OnOpening::With(OnWith::Find(value)))
+            }
             other => other,
         }
+    }
+}
+
+impl SetsValue<bool> for AtlasCommand {
+    fn with_value(self, value: bool) -> AtlasCommand {
+        AtlasCommand::Opening(match self {
+            AtlasCommand::Opening(OnOpening::With(OnWith::Always(_))) => {
+                OnOpening::With(OnWith::Always(value))
+            }
+            AtlasCommand::Opening(OnOpening::Install(OnInstall::Trash(_))) => {
+                OnOpening::Install(OnInstall::Trash(value))
+            }
+            other => return other,
+        })
+    }
+}
+
+impl SetsValue<InstallFor> for AtlasCommand {
+    fn with_value(self, value: InstallFor) -> AtlasCommand {
+        AtlasCommand::Opening(OnOpening::Install(OnInstall::Whose(value)))
     }
 }
 

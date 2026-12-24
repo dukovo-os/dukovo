@@ -70,6 +70,7 @@ pub struct Dialog<C> {
     footer: Option<Text>,
     cancel: Option<Act>,
     cancel_words: Option<Text>,
+    cancel_by_default: bool,
     width: f64,
 }
 
@@ -102,6 +103,7 @@ impl<C> Dialog<C> {
             footer: None,
             cancel: None,
             cancel_words: None,
+            cancel_by_default: false,
             width: WIDTH,
         }
     }
@@ -146,6 +148,15 @@ impl<C> Dialog<C> {
         C: Uses<G>,
     {
         self.cancel = Some(Act::new(Rc::new(command), C::route()));
+        self
+    }
+
+    /// Makes that button the default one, which Enter presses, in place of
+    /// the first: for a dialog that a person reads before they do anything,
+    /// such as what a program from elsewhere is.
+    #[must_use]
+    pub fn cancel_by_default(mut self) -> Dialog<C> {
+        self.cancel_by_default = true;
         self
     }
 
@@ -228,10 +239,13 @@ impl<C> Dialog<C> {
     /// What the dialog shows and what its dismissal does.
     pub(crate) fn into_open(self) -> Open {
         let dismissal = self.cancel.clone().map(Press::Act);
-        let order = order(
+        let mut order = order(
             self.buttons.iter().map(|choice| (&*choice.command, choice.primary)),
             self.cancel.is_some(),
         );
+        if self.cancel_by_default && self.cancel.is_some() {
+            order = Order { listed: (0..self.buttons.len()).collect(), default: Default::Cancel };
+        }
         let mut buttons: Vec<Element<C>> = Vec::new();
         for index in &order.listed {
             let choice = &self.buttons[*index];

@@ -118,6 +118,11 @@ impl Kind {
         }
     }
 
+    /// Whether it is a bundle of Dukovo's, which can be installed.
+    pub(crate) fn is_package(self) -> bool {
+        matches!(self, Kind::Known(kind) if kind.acts() == Some(Acts::Bundle))
+    }
+
     /// Whether files of this kind are run by themselves: programs and
     /// scripts.
     pub(crate) fn is_run(self) -> bool {

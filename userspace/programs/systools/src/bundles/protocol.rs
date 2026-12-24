@@ -51,8 +51,11 @@ pub fn why_ok(text: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Installs the archive sent with the request, for everyone or for the
-    /// asker; with `yes`, without asking after the sheet.
-    Install { everyone: bool, yes: bool },
+    /// asker; with `yes`, without asking after the sheet. With `facts` its
+    /// facts come before the question as one JSON document, for a program
+    /// that shows the sheet its own way. With `sha256`, only the file that
+    /// has it is installed: the one that somebody saw the sheet of.
+    Install { everyone: bool, yes: bool, facts: bool, sha256: Option<String> },
     /// Lists the bundles the asker can run.
     List,
     /// Shows an installed bundle's sheet, or, with `json`, says its facts
@@ -448,8 +451,11 @@ impl Request {
     /// The request's line, with its newline.
     pub fn line(&self) -> String {
         match self {
-            Request::Install { everyone, yes } => {
-                format!("install\t{}\t{}\n", whose(*everyone), if *yes { "yes" } else { "ask" })
+            Request::Install { everyone, yes, facts, sha256 } => {
+                let asks = if *yes { "yes" } else { "ask" };
+                let facts = if *facts { "\tfacts" } else { "" };
+                let only = sha256.as_ref().map_or_else(String::new, |hex| format!("\t{hex}"));
+                format!("install\t{}\t{asks}{facts}{only}\n", whose(*everyone))
             }
             Request::List => "list\n".into(),
             Request::Info { id, json: false } => format!("info\t{id}\n"),
@@ -584,8 +590,15 @@ impl Request {
             _ => Err(format!("{word:?} is neither on nor off")),
         };
         match words.as_slice() {
-            ["install", place, answer] => {
-                Ok(Request::Install { everyone: everyone(place)?, yes: yes(answer)? })
+            ["install", place, answer, rest @ ..] => {
+                let facts = rest.first() == Some(&"facts");
+                let sha256 = match &rest[usize::from(facts)..] {
+                    [] => None,
+                    [hex] => Some(checked_sha256(hex)?),
+                    _ => return Err("an install names one file".into()),
+                };
+                let (everyone, yes) = (everyone(place)?, yes(answer)?);
+                Ok(Request::Install { everyone, yes, facts, sha256 })
             }
             ["get", id, catalog, place, answer, rest @ ..] if rest.len() <= 1 => Ok(Request::Get {
                 id: checked_bundle(id)?,
@@ -1567,8 +1580,14 @@ mod tests {
     #[test]
     fn requests_read_back() {
         for request in [
-            Request::Install { everyone: false, yes: false },
-            Request::Install { everyone: true, yes: true },
+            Request::Install { everyone: false, yes: false, facts: false, sha256: None },
+            Request::Install { everyone: false, yes: false, facts: true, sha256: None },
+            Request::Install {
+                everyone: true,
+                yes: true,
+                facts: false,
+                sha256: Some("0d".repeat(32)),
+            },
             Request::List,
             Request::Info { id: "org.example.notes".into(), json: false },
             Request::Info { id: "org.example.notes".into(), json: true },

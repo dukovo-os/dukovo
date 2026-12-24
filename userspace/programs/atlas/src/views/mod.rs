@@ -20,6 +20,7 @@ use std::sync::Arc;
 use dukui::Selecting;
 use dukui::prelude::*;
 use file_kit::list::Item;
+use file_kit::menus::Around;
 use file_kit::names::Name;
 use file_kit::order::Group;
 use settings_file::files::{Files, Look, When};
@@ -64,7 +65,8 @@ impl Atlas {
         let Some(pane) = self.pane(id) else { return dukui::menu::Menu::untitled(|_| {}) };
         let chosen = pane.chosen_items();
         let goals = common.drives().goals();
-        let around = self.around(&common, pane, &chosen, &goals);
+        let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
+        let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
         let menu = if chosen.is_empty() { around.empty_part() } else { around.menu() };
         context(&common, menu, &About::Chosen)
     }

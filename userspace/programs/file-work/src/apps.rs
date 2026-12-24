@@ -293,6 +293,18 @@ pub struct With {
     pub launcher: Option<String>,
 }
 
+impl With {
+    /// The app and the launcher in `BUNDLE/LAUNCHER`, as bundled(8) names
+    /// one, or a program of the system's.
+    #[must_use]
+    pub fn of(launcher: &str) -> With {
+        let (app, launcher) = launcher
+            .split_once('/')
+            .map_or((launcher, None), |(app, launcher)| (app, Some(launcher.to_owned())));
+        With { app: app.to_owned(), launcher }
+    }
+}
+
 /// What docd answers to either.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

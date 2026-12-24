@@ -183,6 +183,13 @@ impl Item {
         self.what == What::File && may && self.kind.is_run()
     }
 
+    /// Whether it is an app's package, whose press shows what would be
+    /// installed.
+    #[must_use]
+    pub fn installs(&self) -> bool {
+        self.what == What::File && self.kind.is_package()
+    }
+
     /// Its path in `folder`.
     #[must_use]
     pub fn path(&self, folder: &str) -> String {

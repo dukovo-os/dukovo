@@ -9,6 +9,7 @@
 
 use dukui::{Text, t};
 use file_work::allow::Refused;
+use file_work::apps as hands;
 use file_work::ask::{Doing, End, Refusal, Row, State};
 use file_work::places::Keeper;
 use file_work::plan::Act;
@@ -292,6 +293,7 @@ pub fn refused(failure: &Failure, places: &Places) -> Text {
     let refusal = match failure {
         Failure::NoService => return t!("file-kit-refused-no-service"),
         Failure::Refused(refusal) => refusal,
+        Failure::App(refused) => return not_handed(refused),
     };
     match refusal {
         Refusal::Kept(path) => match file_work::places::keeper(path, places.home()) {
@@ -304,6 +306,22 @@ pub fn refused(failure: &Failure, places: &Places) -> Text {
         Refusal::NoJob => t!("file-kit-refused-no-job"),
         Refusal::TooLong | Refusal::TooMany => t!("file-kit-refused-too-much"),
         Refusal::Words => t!("file-kit-refused-unclear"),
+    }
+}
+
+/// Why files were not handed to an app.
+fn not_handed(refused: &hands::Refused) -> Text {
+    match refused {
+        hands::Refused::NoApp => t!("file-kit-refused-no-app"),
+        hands::Refused::Busy => t!("file-kit-refused-chooser-open"),
+        hands::Refused::TooMany => t!("file-kit-refused-too-much"),
+        hands::Refused::Failed(failed) => why(failed),
+        // The app is started again, and so is what the person asked for.
+        hands::Refused::Unknown
+        | hands::Refused::NotAllowed
+        | hands::Refused::NotYours
+        | hands::Refused::NoTicket
+        | hands::Refused::NoDesktop => t!("file-kit-refused-unclear"),
     }
 }
 

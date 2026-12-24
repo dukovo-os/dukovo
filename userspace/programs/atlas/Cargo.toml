@@ -22,6 +22,8 @@ file-kit = { path = "../file-kit" }
 file-types = { path = "../file-types" }
 # The words between the programs that work on files.
 file-work = { path = "../file-work" }
+# The apps that open files, and how bundled(8) is told which.
+launchers = { path = "../launchers" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070), for the number of a failed call.
 libc = "0.2.191"

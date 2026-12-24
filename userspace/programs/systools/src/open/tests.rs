@@ -162,10 +162,10 @@ fn an_app_is_named_by_any_of_its_names_that_only_it_has() {
         launcher: launcher.map(str::to_owned),
     };
     assert_eq!(
-        with_of(&named("sketch", &kinds).unwrap()),
+        With::of(&named("sketch", &kinds).unwrap().launcher),
         with("org.example.notes", Some("sketch"))
     );
-    assert_eq!(with_of(&named("nano", &kinds).unwrap()), with("nano", None));
+    assert_eq!(With::of(&named("nano", &kinds).unwrap().launcher), with("nano", None));
 }
 
 #[test]

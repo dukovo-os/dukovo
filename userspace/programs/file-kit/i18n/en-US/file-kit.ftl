@@ -44,6 +44,9 @@ file-kit-line-up = The folder above
 file-kit-line-home = Home
 file-kit-line-edit-path = Edit the path
 file-kit-line-open = Open
+file-kit-line-open-with = Open with
+file-kit-line-open-with-other = Choose another app...
+file-kit-line-install = Install...
 file-kit-line-open-in-tab = Open in a new tab
 file-kit-line-open-in-window = Open in a new window
 # These two come after “Open”.
@@ -592,6 +595,8 @@ file-kit-refused-unclear = The file service did not understand this. Restart the
 file-kit-refused-no-job = This work is over
 file-kit-refused-too-much = That is too much at once
 file-kit-refused-no-service = The file service does not answer
+file-kit-refused-no-app = This app is not here any more, or opens no files
+file-kit-refused-chooser-open = This window asks for a file already
 
 ## What stands in the way before work starts
 

@@ -17,6 +17,7 @@ mod work;
 
 use dukui::Cx;
 use file_kit::menus::Does;
+use file_work::apps::With;
 use file_work::plan::Act;
 
 pub use drives::TrashOn;
@@ -61,7 +62,12 @@ impl Atlas {
             Does::OpenBeside => self.open_beside(about, cx),
             Does::OpenItsFolder => self.open_its_folder(cx),
             Does::OpenInTerminal => self.open_in_terminal(cx),
-            Does::Run => self.ask_to_run(cx),
+            Does::Run => self.look_at_chosen(cx),
+            Does::OpenWith(app) => {
+                self.hand_over(self.chosen_paths(), Some(With::of(&app)), cx);
+            }
+            Does::OpenWithOther => self.ask_for_app(cx),
+            Does::Install => self.look_at_chosen(cx),
             Does::LookInside => self.look_inside(cx),
             Does::Uninstall => self.uninstall(cx),
             Does::ShowTarget => self.show_target(cx),

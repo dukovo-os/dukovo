@@ -28,6 +28,9 @@ use crate::common::{Common, CommonCommand};
 use crate::halves::Halves;
 use crate::kept::{Kept, KeptCommand};
 use crate::name_sheet::NameSheet;
+use crate::opening::OnOpening;
+use crate::opening::install::Installing;
+use crate::opening::with::OpenWith;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::questions::Question;
@@ -42,8 +45,8 @@ const SIZE: (f64, f64) = (980.0, 620.0);
 /// How small it can be made: every command can still be reached.
 const LEAST: (f64, f64) = (360.0, 240.0);
 
-/// A sheet of the window with something to type.
-#[derive(Clone, Debug, PartialEq)]
+/// A sheet of the window, with more in it than a question and its answers.
+#[derive(Clone, Debug)]
 pub enum Sheet {
     /// One name.
     Name(NameSheet),
@@ -51,6 +54,10 @@ pub enum Sheet {
     Rename(RenameMany),
     /// Whether an app is to be uninstalled.
     Uninstall(Uninstalling),
+    /// Which app is to open some files.
+    With(OpenWith),
+    /// Whether the app in a file is to be installed.
+    Install(Installing),
 }
 
 /// One window.
@@ -339,6 +346,7 @@ impl Atlas {
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
+            AtlasCommand::Opening(said) => self.opened(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
@@ -370,10 +378,15 @@ impl Component for Atlas {
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
-        if let (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) =
-            (command, &self.sheet)
-        {
-            return sheet.state();
+        match (command, &self.sheet) {
+            (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) => return sheet.state(),
+            (AtlasCommand::Opening(OnOpening::With(said)), Some(Sheet::With(sheet))) => {
+                return sheet.state(said);
+            }
+            (AtlasCommand::Opening(OnOpening::Install(said)), Some(Sheet::Install(sheet))) => {
+                return sheet.state(said);
+            }
+            _ => {}
         }
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
@@ -400,6 +413,7 @@ impl Component for Atlas {
             subscription::at(names::next_day(self.now), AtlasCommand::Day),
             match &self.sheet {
                 Some(Sheet::Uninstall(sheet)) => sheet.looks(),
+                Some(Sheet::Install(sheet)) => sheet.looks(),
                 _ => None,
             },
         ];
@@ -415,10 +429,12 @@ impl Atlas {
         let question =
             self.question.as_ref().map(|question| question.dialog(&common, AtlasCommand::Reply));
         question.or_else(|| {
-            self.sheet.as_ref().map(|sheet| match sheet {
-                Sheet::Name(sheet) => sheet.dialog(),
-                Sheet::Rename(sheet) => sheet.dialog(),
-                Sheet::Uninstall(sheet) => sheet.dialog(),
+            self.sheet.as_ref().and_then(|sheet| match sheet {
+                Sheet::Name(sheet) => Some(sheet.dialog()),
+                Sheet::Rename(sheet) => Some(sheet.dialog()),
+                Sheet::Uninstall(sheet) => Some(sheet.dialog()),
+                Sheet::With(sheet) => Some(sheet.dialog()),
+                Sheet::Install(sheet) => sheet.dialog(&common),
             })
         })
     }

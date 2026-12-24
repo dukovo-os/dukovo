@@ -99,7 +99,7 @@ const USAGE: &str =
        bundle verify [FOLDER | FILE.dkv] [--key PUBLIC-KEY]
        bundle feed FOLDER [FILE.dkv...] [--key SECRET-KEY-FILE] [--days N]
        bundle unpack FILE.dkv FOLDER
-       bundle install FILE.dkv [--unsigned] [--for-everyone] [--yes]
+       bundle install FILE.dkv [--unsigned | --sha256 HEX] [--for-everyone] [--yes]
        bundle install ID [--from CATALOG] [--sha256 HEX] [--for-everyone] [--yes]
        bundle search WORD...
        bundle search --json [WORD...]
@@ -274,7 +274,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let rolling = sub == Some("key") && operands == ["rollover"];
     let from_ok = matches!(sub, Some("install" | "sheet")) || rolling || from.is_none();
     let rollover_ok = rolling || (id.is_none() && to.is_none() && add_to.is_none());
-    let sha256_ok = sub == Some("install") || sha256.is_none();
+    // What is signed here has another SHA-256 than the file.
+    let sha256_ok = sha256.is_none() || (sub == Some("install") && !unsigned);
     let update_ok = sub == Some("update") || (!check_only && automatic.is_none());
     let automatic_ok = automatic.is_none() || (!check_only && !yes && operands.is_empty());
     let clear_ok = (sub == Some("default") && operands.len() == 1) || !clear;
@@ -330,8 +331,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         (Some("unpack"), []) if confined => Ok(confine::confined()),
         (Some("unpack"), [archive, folder]) => unpack(archive, folder),
-        (Some("install"), [what]) if from.is_none() && sha256.is_none() && is_file(what) => {
-            install(what, everyone, yes, unsigned)
+        (Some("install"), [what]) if from.is_none() && is_file(what) => {
+            install(what, everyone, yes, unsigned, sha256)
         }
         (Some("install"), [id]) if !unsigned => get(id, from, everyone, yes, sha256),
         (Some("sheet"), [id]) => sheet(id, from, json),
@@ -947,8 +948,15 @@ fn is_file(what: &str) -> bool {
 /// `bundle install FILE.dkv`: bundled shows the install sheet, asks, and
 /// installs it sealed, for this person or for everyone. With `--unsigned`,
 /// a file with no signature at all is signed with the developer key first,
-/// after a warning (ADR 0391).
-fn install(archive: &str, everyone: bool, yes: bool, unsigned: bool) -> Result<i32, Fail> {
+/// after a warning (ADR 0391). With `sha256` only the file that has it is
+/// installed, whatever is at `archive` by then.
+fn install(
+    archive: &str,
+    everyone: bool,
+    yes: bool,
+    unsigned: bool,
+    sha256: Option<String>,
+) -> Result<i32, Fail> {
     let path = Path::new(archive);
     if path.is_dir() {
         return Err(fail(format!(
@@ -959,7 +967,8 @@ fn install(archive: &str, everyone: bool, yes: bool, unsigned: bool) -> Result<i
     let file = File::open(path).map_err(|e| util::failed(&archive, e))?;
     let signed_here = if unsigned { sign_unsigned(archive, &file)? } else { None };
     let sent = signed_here.as_ref().map_or(&file, |(file, _)| file);
-    let asked = ask(&Request::Install { everyone, yes }, Some(sent)).map_err(fail);
+    let request = Request::Install { everyone, yes, facts: false, sha256: checked(sha256)? };
+    let asked = ask(&request, Some(sent)).map_err(fail);
     let done = asked.and_then(|(stream, input)| installing(archive, &stream, input));
     if let Some((_, path)) = &signed_here {
         let _ = fs::remove_file(path);
@@ -1045,17 +1054,21 @@ pub(crate) fn get(
     if let Some(name) = &from {
         catalogs::check_name(name).map_err(usage)?;
     }
-    // The file's SHA-256 as `bundle sheet --json` says it, in either case.
-    let sha256 = sha256
-        .map(|hex| {
-            let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
-            ok.then(|| hex.to_ascii_lowercase())
-                .ok_or_else(|| usage("--sha256 takes the 64 hex digits of a SHA-256".into()))
-        })
-        .transpose()?;
-    let request = Request::Get { id: id.into(), catalog: from, everyone, yes, sha256 };
+    let request =
+        Request::Get { id: id.into(), catalog: from, everyone, yes, sha256: checked(sha256)? };
     let (stream, input) = ask(&request, None).map_err(fail)?;
     installing(id, &stream, input)
+}
+
+/// What `--sha256` names: a file's SHA-256 as `bundle sheet --json` says it,
+/// in either case.
+fn checked(sha256: Option<String>) -> Result<Option<String>, Fail> {
+    let check = |hex: String| {
+        let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| hex.to_ascii_lowercase())
+            .ok_or_else(|| usage("--sha256 takes the 64 hex digits of a SHA-256".into()))
+    };
+    sha256.map(check).transpose()
 }
 
 /// Shows an install's sheet, asks, and says what bundled did.

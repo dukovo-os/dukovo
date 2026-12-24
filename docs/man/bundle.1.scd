@@ -31,7 +31,7 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle feed* _folder_ [_file_*.dkv*...] [*--key* _secret-key-file_] [*--days* _n_]
 
-*bundle install* _file_*.dkv* [*--unsigned*] [*--for-everyone*] [*--yes*]
+*bundle install* _file_*.dkv* [*--unsigned* | *--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
 *bundle install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
@@ -238,7 +238,7 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	holds one line, at most 200 bytes, that computers show with the
 	update as why it was built again.
 
-*install* _file_*.dkv* [*--unsigned*] [*--for-everyone*] [*--yes*]
+*install* _file_*.dkv* [*--unsigned* | *--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Installs the bundle for you, in your _applications_ folder, or with
 	*--for-everyone*, which only an administrator may, through
 	*elevate*(8), in _/applications_. *bundled*(8) unpacks and checks it,
@@ -258,7 +258,11 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	bundle built for an earlier Dukovo, whose programs lack the note
 	that marks Dukovo's, would run them as Linux programs, which stop
 	at their first call. A file with no signature is refused, unless
-	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
+	*--unsigned* says to install it anyway (UNSIGNED BUNDLES). With
+	*--sha256*, only a file whose SHA-256 is _hex_, 64 hexadecimal
+	digits, installs: whoever showed a sheet of the file and then asks an
+	administrator installs what was shown, and not what took its place
+	since.
 
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Fetches the newest version of _id_ from the first catalog that lists

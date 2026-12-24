@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use file_work::apps::{Start, With};
 use launchers::openers::Opener;
 
-use super::{Screen, with_of};
+use super::Screen;
 use crate::util;
 
 const ATLAS: &str = "/system/commands/atlas";
@@ -49,7 +49,7 @@ impl Starts {
     /// `opener`, with `things` that no one has to hand it.
     pub(super) fn app(opener: &Opener, things: Vec<String>) -> Starts {
         let (name, terminal) = (opener.name.clone(), opener.terminal);
-        Starts { name, what: What::App(with_of(opener)), terminal, things }
+        Starts { name, what: What::App(With::of(&opener.launcher)), terminal, things }
     }
 
     /// The app that docd handed files to.

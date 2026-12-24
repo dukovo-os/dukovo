@@ -4,11 +4,14 @@
 //! What is written of a file in a column, beside its icon and in the
 //! details at the bottom.
 
+use dukui::format::{self, DateStyle};
 use dukui::prelude::*;
+use dukui::time::Date;
 use file_kit::list::{Facts, Item, There, What};
 use file_kit::names;
 use file_kit::order::Column;
 use file_kit::places::Where;
+use file_types::marks::Origin;
 use file_work::names::stem_and_ending;
 use file_work::plan::Moment;
 use file_work::split;
@@ -80,6 +83,32 @@ pub fn kind(item: &Item, common: &Common) -> Text {
             t!("atlas-kind-link", to = to)
         }
         None => item.kind.words(),
+    }
+}
+
+/// A day by its date, also when it is today or yesterday: within a sentence
+/// those words would not read right.
+#[must_use]
+pub fn plain_day(day: Date, today: Date) -> Text {
+    if day.year() == today.year() {
+        format::long_month_day(day)
+    } else {
+        format::date(day, DateStyle::Long)
+    }
+}
+
+/// Where a file marked with `origin` came from and when, as the end of a
+/// sentence or by itself: "example.org on December 12".
+#[must_use]
+pub fn came_from(origin: &Origin, since: DateTime, now: DateTime, common: &Common) -> Text {
+    let day = plain_day(since.date(), now.date());
+    match origin {
+        Origin { host: Some(host), .. } => t!("atlas-came-host", host = &**host, day = day),
+        Origin { app: Some(app), .. } => {
+            let name = common.apps().by_id(app).map_or(&**app, |app| &app.name);
+            t!("atlas-came-app", app = name, day = day)
+        }
+        _ => t!("atlas-came-network", day = day),
     }
 }
 

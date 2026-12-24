@@ -336,7 +336,7 @@ fn a_download_says_where_it_came_from_until_that_is_forgotten() {
     let path = scratch.path("docs/setup.iso");
     let url = b"https://example.org/setup.iso";
     // A temporary folder that keeps no attributes has nothing to show.
-    if sysapi::fs::set_xattr(path.as_ref(), super::facts::ORIGIN, url).is_err() {
+    if sysapi::fs::set_xattr(path.as_ref(), file_types::marks::URL, url).is_err() {
         return;
     }
     let mut app = window(&scratch, Of::Folder(path), &no_docd(&scratch));

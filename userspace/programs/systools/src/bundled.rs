@@ -563,6 +563,19 @@ struct How<'a> {
     /// then its sheet and its facts are sent, with the first thing that
     /// would stop the install said beside them, and nothing is installed.
     sheet_only: bool,
+    /// Sends the facts too before it asks, as one document, for a program
+    /// that shows the sheet its own way. What would stop the install is said
+    /// in them, and ends it then.
+    facts: bool,
+    /// The SHA-256, in hex, of the only file that is installed.
+    only: Option<&'a str>,
+}
+
+impl How<'_> {
+    /// Whether what stops the install is said with the sheet.
+    fn says_what_stops(&self) -> bool {
+        self.sheet_only || self.facts
+    }
 }
 
 /// What an update that asks for more says, when nobody is there to ask.
@@ -788,10 +801,10 @@ fn owners(id: &str) -> Vec<String> {
 }
 
 /// What stops an install, `why`: it ends the install with an error, but
-/// for one that only reads the sheet, which keeps the first and goes on to
-/// say it with the sheet.
+/// for one that says it with the sheet, which keeps the first and goes on
+/// that far.
 fn stop(how: &How<'_>, refused: &mut Option<String>, why: String) -> Result<(), String> {
-    if !how.sheet_only {
+    if !how.says_what_stops() {
         return Err(why);
     }
     refused.get_or_insert(why);
@@ -844,6 +857,9 @@ fn install_in(
     // The bytes a catalog may vouch for: those of the archive, which
     // the unpacked folder came from and has been checked against.
     let (sha256, length) = archive_hash(archive)?;
+    if how.only.is_some_and(|only| only != sha256) {
+        return Err("the file is not the one that was looked at: it changed".into());
+    }
     let listed = listing(&id, &sha256, length, how.from);
     // The catalogs that vouch for the publisher of the ID (ADR 0592).
     let owners = owners(&id);
@@ -872,9 +888,12 @@ fn install_in(
         let registry = shared.lock();
         let trust = match registry.trust(place, asker, &claim) {
             // The sheet still says where the file is from.
-            Err(why) if how.sheet_only => {
+            Err(why) if how.says_what_stops() => {
                 refused.get_or_insert(why);
-                Trust::Catalog { name: how.from.unwrap_or_default().into(), since: None }
+                how.from.map_or(Trust::Unknown, |from| Trust::Catalog {
+                    name: from.into(),
+                    since: None,
+                })
             }
             trusted => trusted?,
         };
@@ -966,6 +985,13 @@ fn install_in(
         };
         return send_sheet(shared, talk, asker, &facts, &wanted, &file);
     }
+    if let Some(why) = refused {
+        let talk = talk.ok_or("a sheet is for somebody to read")?;
+        let file =
+            OfferedFile { catalog: "", sha256: &sha256, length, refusal: Some(why.as_str()) };
+        talk.send(&offered(shared, asker, &facts, &file)?).map_err(|e| format!("{e}"))?;
+        return Err(why);
+    }
     // A managed person installs what a manager allows (ADR 1113): a first
     // install, or an update that asks for more, is asked of authd, which
     // files an ask for their managers when their rule is to ask. An update
@@ -1009,6 +1035,10 @@ fn install_in(
             let Some(talk) = talk else {
                 return Err("not installed: nobody was there to say yes".into());
             };
+            if how.facts {
+                let file = OfferedFile { catalog: "", sha256: &sha256, length, refusal: None };
+                talk.send(&offered(shared, asker, &facts, &file)?).map_err(|e| format!("{e}"))?;
+            }
             talk.send(&Answer::Question).map_err(|e| format!("{e}"))?;
             match talk.line(ANSWER_TIME).as_deref() {
                 Ok("yes") => {}
@@ -1206,6 +1236,17 @@ fn send_sheet(
         let _ = writeln!(text, "  It would not install: {why}");
     }
     talk.send(&Answer::Sheet(text)).map_err(|e| format!("{e}"))?;
+    talk.send(&offered(shared, asker, facts, file)?).map_err(|e| format!("{e}"))?;
+    Ok("its sheet".into())
+}
+
+/// The facts of a file that `asker` may install, as one JSON document.
+fn offered(
+    shared: &Shared,
+    asker: u32,
+    facts: &Facts<'_>,
+    file: &OfferedFile<'_>,
+) -> Result<Answer, String> {
     // The version the asker has, or else everyone has.
     let installed = {
         let registry = shared.lock();
@@ -1224,8 +1265,7 @@ fn send_sheet(
     };
     let document =
         crate::json::line(&sheet::offer(facts, &download)).map_err(|fail| fail.message)?;
-    talk.send(&Answer::Document(document)).map_err(|e| format!("{e}"))?;
-    Ok("its sheet".into())
+    Ok(Answer::Document(document))
 }
 
 /// What each socket of another bundle that `manifest` uses comes to
@@ -5135,6 +5175,8 @@ fn install_tonight(shared: &Shared, want: &tonight::Want) {
         tonight: Some(want.by),
         dry: false,
         sheet_only: false,
+        facts: false,
+        only: None,
     };
     let result = File::open(&file)
         .map_err(|e| format!("{}: {e}", file.display()))
@@ -5245,6 +5287,8 @@ fn tonight_ask(
                 tonight: Some(by),
                 dry: true,
                 sheet_only: false,
+                facts: false,
+                only: None,
             };
             let result = File::open(file).map_err(|e| format!("{}: {e}", file.display())).and_then(
                 |archive| install(shared, Some(&mut *connection), 0, &archive, true, how),
@@ -5781,9 +5825,9 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
     let request = request.and_then(|request| by_full_id(&shared.lock(), asker, request));
     let result = match request {
         Err(why) => Err(why),
-        Ok(Request::Install { everyone, yes }) => match fds.pop() {
+        Ok(Request::Install { everyone, yes, facts, sha256 }) => match fds.pop() {
             Some(fd) if fds.is_empty() => {
-                let how = How { yes, ..How::default() };
+                let how = How { yes, facts, only: sha256.as_deref(), ..How::default() };
                 install(shared, Some(&mut connection), asker, &File::from(fd), everyone, how)
             }
             _ => Err("an install request comes with its archive, and nothing else".into()),

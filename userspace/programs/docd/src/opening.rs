@@ -13,11 +13,10 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use file_job::files::{Files, Held, reach};
+use file_job::files::reach;
 use file_job::system::System;
 use file_job::why::why;
-use file_types::marks::Origin;
-use file_types::{ANYTHING, HEAD, Kind, Opening, TEXT, opening};
+use file_types::{ANYTHING, Kind, Look, Opening};
 use file_work::apps::{self, Along, NotOpened, NotOpenedWhy, Openers, Opens, Refused, Start, With};
 use file_work::names::stem_and_ending;
 use file_work::places::keeper;
@@ -44,49 +43,21 @@ pub struct Named {
     pub file: tickets::File,
 }
 
-/// What kind of file one is.
-struct Is {
-    /// The media type.
-    kind: &'static str,
-    /// The one whose apps open it: what starts something here or elsewhere
-    /// is text to an app, if it is written as text.
-    as_kind: Option<&'static str>,
-    /// What a double press does with it.
-    opening: Opening,
-}
-
-/// The kind of the file at `place`.
-fn kind_of(place: &str) -> io::Result<Is> {
+/// What the file at `place` is.
+fn look(place: &str) -> io::Result<Look<'static>> {
     let (folder, name) = split(place).ok_or(io::ErrorKind::InvalidInput)?;
     let folder = reach(&System, folder)?;
-    let file = open_file(&folder, name, false)?;
-    let mut head = [0; HEAD];
-    let length = System.read(&file, 0, &mut head)?;
-    let kinds = file_types::system();
-    let kind = kinds.of(name, &head[..length]);
-    let may_run = System.facts_of(Held::File(&file))?.mode & 0o111 != 0;
-    let asks_first = Origin::of(&file).is_some_and(|origin| origin.asks_first());
-    let acts = kind.filter(|kind| kind.acts().is_some());
-    let is_text = |kind: &Kind| kinds.opened_as(kind.name()).iter().any(|kind| kind == TEXT);
-    Ok(Is {
-        kind: kind.map_or(ANYTHING, Kind::name),
-        as_kind: acts.is_some_and(is_text).then_some(TEXT),
-        opening: opening(kind, may_run, asks_first),
-    })
+    Look::at(file_types::system(), &open_file(&folder, name, false)?, name)
 }
 
-/// The app and the launcher in `BUNDLE/LAUNCHER`, or a program of the
-/// system's.
-fn with(launcher: &str) -> With {
-    let (app, launcher) = launcher
-        .split_once('/')
-        .map_or((launcher, None), |(app, launcher)| (app, Some(launcher.to_owned())));
-    With { app: app.to_owned(), launcher }
+/// The media type of what `look` is.
+fn type_of<'a>(look: &Look<'a>) -> &'a str {
+    look.kind.map_or(ANYTHING, Kind::name)
 }
 
-/// Whether `opener` is what `with` names.
+/// Whether `opener` is what `asked` names.
 fn is_with(opener: &Opener, asked: &With) -> bool {
-    let is = with(&opener.launcher);
+    let is = With::of(&opener.launcher);
     is.app == asked.app && (asked.launcher.is_none() || is.launcher == asked.launcher)
 }
 
@@ -104,12 +75,11 @@ struct Goes {
 }
 
 impl Handing {
-    /// The apps that open the file `name` that is `is`.
-    fn openers_of(&self, is: &Is, name: &str) -> io::Result<launchers::openers::Openers> {
-        match is.as_kind {
-            Some(kind) => self.bundled.openers(kind, None),
-            None => self.bundled.openers(is.kind, Some(name)),
-        }
+    /// The apps that open the file `name` that is `look`.
+    fn openers_of(&self, look: &Look, name: &str) -> io::Result<launchers::openers::Openers> {
+        let kind = look.opened_as();
+        // The name says what a file is, and not that it is read as text.
+        self.bundled.openers(kind, (kind == type_of(look)).then_some(name))
     }
 
     /// Which apps open the file at `place`.
@@ -119,12 +89,12 @@ impl Handing {
     /// Why that cannot be said.
     pub fn openers(&self, place: &str) -> Result<Openers, Refused> {
         let failed = |error: &io::Error| Refused::Failed(why(error));
-        let is = kind_of(place).map_err(|e| failed(&e))?;
+        let look = look(place).map_err(|e| failed(&e))?;
         let name = split(place).map_or("", |(_, name)| name);
-        let found = self.openers_of(&is, name).map_err(|e| failed(&e))?;
-        let goes_first = is.opening == Opening::App;
+        let found = self.openers_of(&look, name).map_err(|e| failed(&e))?;
+        let goes_first = look.opening == Opening::App;
         let apps = found.apps.iter().enumerate().map(|(at, opener)| apps::Opener {
-            with: with(&opener.launcher),
+            with: With::of(&opener.launcher),
             name: opener.name.clone(),
             change: opener.change,
             terminal: opener.terminal,
@@ -133,7 +103,7 @@ impl Handing {
         });
         let apps = apps.collect();
         // What acts is called what it is, and not a text.
-        let own = is.as_kind.and_then(|_| file_types::system().by_type(is.kind));
+        let own = look.kind.filter(|kind| kind.name() != look.opened_as());
         let (kind, words) = own.map_or_else(
             || (found.kind.clone(), found.words.clone()),
             |own| (own.name().to_owned(), own.words().to_owned()),
@@ -169,7 +139,7 @@ impl Handing {
             }
         }
         for Goes { opener, files, named } in goes.into_values() {
-            let with = with(&opener.launcher);
+            let with = With::of(&opener.launcher);
             let given = match key_of(&opener) {
                 Some(key) => self.hand(&key, None, files, true),
                 None => Ok(theirs(files)),
@@ -211,11 +181,11 @@ impl Handing {
             opener.clone()
         } else {
             let of = |error: io::Error| NotOpenedWhy::Failed(why(&error));
-            let is = kind_of(&entry.place).map_err(of)?;
-            if asked.is_none() && is.opening != Opening::App {
-                return Err(NotOpenedWhy::Acts(is.kind.to_owned()));
+            let look = look(&entry.place).map_err(of)?;
+            if asked.is_none() && look.opening != Opening::App {
+                return Err(NotOpenedWhy::Acts(type_of(&look).to_owned()));
             }
-            let openers = self.openers_of(&is, entry.name()).map_err(of)?;
+            let openers = self.openers_of(&look, entry.name()).map_err(of)?;
             match asked {
                 Some((asked, other)) => {
                     let named = openers.apps.iter().find(|opener| is_with(opener, asked));
@@ -279,7 +249,7 @@ impl Handing {
     #[must_use]
     pub fn with_along(&self, key: &AppKey, entry: Entry) -> (Entry, String) {
         let related = || -> io::Result<Vec<String>> {
-            let openers = self.openers_of(&kind_of(&entry.place)?, entry.name())?;
+            let openers = self.openers_of(&look(&entry.place)?, entry.name())?;
             let own = openers.apps.into_iter().find(|opener| key_of(opener).as_ref() == Some(key));
             Ok(own.map_or_else(Vec::new, |opener| opener.related))
         };
@@ -311,6 +281,6 @@ impl Handing {
 
 /// Under which key docd keeps what a confined app has.
 fn key_of(opener: &Opener) -> Option<AppKey> {
-    let id = with(&opener.launcher).app;
+    let id = With::of(&opener.launcher).app;
     is_confined(opener).then(|| AppKey { id, key: opener.key.clone().unwrap_or_default() })
 }
