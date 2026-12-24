@@ -278,6 +278,9 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         if run.whole_home {
             guarded::make_folders(&home);
         }
+        for why in guarded::leave_one_name(&home) {
+            eprintln!("linux: the program may change this file by its other name: {why}");
+        }
         Guarded::of(&home)
     } else {
         Guarded::NONE

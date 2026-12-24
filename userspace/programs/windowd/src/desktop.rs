@@ -41,7 +41,7 @@ use radix_abi::input::{PRESSED, RELEASED};
 use reading::{Pressed, ReaderKey};
 use serde_json::Value;
 use settings_file::hours::{self, WallClock};
-use settings_file::screens::entry_key;
+use settings_file::screens::{entry_key, lay_layout};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
@@ -1127,7 +1127,9 @@ where
     /// pixel to a point larger, up to three, or smaller for `down`,
     /// down to one (ADR 0888): the screen's `scale`, which programs are
     /// told as any change of it, and which is kept in the person's
-    /// file. What the scale is now is said, at its ends too.
+    /// file. The layout in use goes with it, so that the screens stand to
+    /// each other as they did. What the scale is now is said, at its ends
+    /// too.
     fn rescale(&mut self, down: bool) {
         let Some((name, monitor, zoom)) = self.screens.named_at(self.shell.pointer_at()) else {
             return;
@@ -1139,17 +1141,22 @@ where
         };
         let percent = (now.number() * 100.0).round() as u32;
         self.shell.reader.did(&format!("Scale {percent} percent"));
-        if now == zoom {
+        // It has that one already, or gets it as the screens are arranged.
+        if now == zoom || self.screens_set.of(name, monitor).zoom == Some(now) {
             return;
         }
+        let layout = self.screens.layout_with(name, now, &self.screens_set.layouts);
         let by_name = self.screens_set.screens.get(name).is_some_and(|set| set.zoom.is_some());
         let entry = entry_key(name, monitor, by_name).to_owned();
         self.screens_set.screens.entry(entry.clone()).or_default().zoom = Some(now);
         // A frame is due, before which the screens are arranged.
         self.rescaled = true;
         self.screens.stale();
-        self.chose
-            .push(Choice { entry: Some(entry), ..Choice::of("screens", "scale", now.number()) });
+        if let Some(layout) = layout.clone() {
+            lay_layout(&mut self.screens_set.layouts, layout);
+        }
+        let scale = Choice::of("screens", "scale", now.number());
+        self.chose.push(Choice { entry: Some(entry), layout, ..scale });
     }
 
     /// Brings into the magnifier's view what the person works with by
@@ -2028,7 +2035,7 @@ where
             }
             Some(Kept::Aid(aid)) => {
                 if let (Aid::MagnifyOff, Some(on)) = (aid, &asked) {
-                    given_keys::take_back(&self.shell.seat, on);
+                    self.shell.given_keys.take_back(&self.shell.seat, on);
                 }
                 self.aid(time_ns, aid);
             }
@@ -2262,7 +2269,9 @@ where
         let event = ButtonEvent { serial, time: ms(time_ns), button: u32::from(code), state };
         self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
         if pressed {
-            self.pressed_for(pointer.current_focus().as_ref(), time_ns);
+            let on = pointer.current_focus();
+            self.pressed_for(on.as_ref(), time_ns);
+            on.iter().for_each(|on| self.shell.given_keys.pressed_in(on));
         }
         self.sent_input(pointer.current_focus().as_ref(), serial.into(), pressed);
         pointer.button(&mut self.shell, &event);

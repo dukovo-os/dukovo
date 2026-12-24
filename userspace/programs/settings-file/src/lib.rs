@@ -14,7 +14,8 @@
 //!   every other byte as it was: the keys keep their order and the
 //!   person's own spacing, and a key no program here knows stays.
 //! - [`change`] does that to a file: under a lock, in a new file beside
-//!   the old one, which then takes its place.
+//!   the old one, which then takes its place. [`leave_one_name`] puts a new
+//!   file there in the same way for one that has a second name.
 //! - [`Watched`] says when a file holds something else.
 //! - [`desktop`] is what desktop.json holds, [`windows`] the keys of
 //!   windowd.json for a program that shows them, and [`region`] how a
@@ -45,6 +46,8 @@ mod watched;
 pub mod windows;
 
 pub use edit::{with, without};
-pub use file::{Change, FILE_MOST, change, read, read_within, replace, written_in};
+pub use file::{
+    Change, FILE_MOST, change, leave_one_name, locked_by, read, read_within, replace, written_in,
+};
 pub use reading::{Reading, object_of};
 pub use watched::Watched;

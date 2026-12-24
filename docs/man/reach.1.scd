@@ -57,7 +57,10 @@ you. Each app shows the most any of its programs reaches, why, and the
 day you allowed the permission that gives it. An app with all of your files
 only reads the desktop's settings and your own launchers, whose commands
 start outside its sandbox (*bundle*(1), *files.home*), and its line says
-_but only reads what the desktop goes by_. *every app* is a file of
+_but only reads what the desktop goes by_. Where your _~/.config_ or
+_~/.local_ is a link to a folder outside your home, an app with your home
+alone has nothing by that link, so it is not listed for a file there.
+*every app* is a file of
 the system's that every app's sandbox holds, such as
 _/system/commands_. An app with a command that runs with your access
 reaches what you do, once you allowed that. Every program of an app

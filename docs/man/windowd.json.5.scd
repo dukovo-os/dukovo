@@ -146,7 +146,9 @@ by key (ADR 0725).
 	*Ctrl+Alt+Minus* change the scale of the screen the pointer is on
 	and write this key (*desktop*(1), *LARGER*): into the entry by the
 	monitor, or into the one by the screen's name if that sets a scale
-	already or the monitor says no maker and model.
+	already or the monitor says no maker and model. If a layout of
+	*layouts* is in use, they write it as well, with the screens moved to
+	each other's edges at the new size.
 
 *screens.*_key_*.turn*
 	How far the picture is turned, clockwise, for a monitor that stands

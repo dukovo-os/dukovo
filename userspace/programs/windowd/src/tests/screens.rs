@@ -6,13 +6,17 @@
 //! and where each is on the desktop.
 
 use display_pattern::pattern;
-use input::abi::{BTN_LEFT, KEY_LEFT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT};
+use input::abi::{
+    BTN_LEFT, KEY_EQUAL, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
+    KEY_MINUS, KEY_RIGHT,
+};
 use window_frame::{Bar, Layout, Shape, Theme};
 use window_test::{Drawn, Screen};
 
 use super::laid::settings;
 use super::{Program, World};
 use crate::screens::BACKGROUND;
+use crate::settings::Choice;
 
 /// Has the desktop be as the settings file of `text` says.
 pub(super) fn set(world: &mut World, text: &str) {
@@ -232,6 +236,44 @@ fn the_layout_for_the_screens_there_are_says_where_each_is() {
     world.kernel.borrow_mut().found(1, None);
     world.settle();
     assert_eq!(places(&told(&mut world, &program)), [(0, 0)]);
+    assert_eq!(world.desktop.said(), Vec::<String>::new());
+}
+
+#[test]
+fn the_keys_for_the_scale_keep_how_the_screens_stand_to_each_other() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    let program = world.program();
+    // The second screen stands left of the first, and its top is lower.
+    let text = r#"{"layouts": [{"screens": {"virtio0/0": [800, 0], "virtio0/1": [0, 168]}}]}"#;
+    set(&mut world, text);
+    let places = |world: &mut World| -> Vec<(i32, i32)> {
+        told(world, &program).iter().map(|screen| (screen.x, screen.y)).collect()
+    };
+    let presses = |world: &mut World, code: u16| {
+        world.key(KEY_LEFTCTRL, true);
+        world.chord(KEY_LEFTALT, code);
+        world.key(KEY_LEFTCTRL, false);
+        world.settle();
+    };
+    let chose = |scale: f64, first: (i32, i32), second: (i32, i32)| {
+        let layout = [("virtio0/0".to_owned(), first), ("virtio0/1".to_owned(), second)];
+        let entry = Some("virtio0/1".to_owned());
+        let layout = Some(layout.into());
+        vec![Choice { entry, layout, ..Choice::of("screens", "scale", scale) }]
+    };
+    let now = world.now();
+    world.desktop.moved(now, -700, 0);
+    world.settle();
+    // 640 points across: the first moves up to it, and their bottoms are
+    // level as they were.
+    presses(&mut world, KEY_EQUAL);
+    assert_eq!(world.desktop.said(), Vec::<String>::new(), "no gap, and not side by side");
+    assert_eq!(places(&mut world), [(640, 0), (0, 288)]);
+    assert_eq!(world.desktop.chose(), chose(1.25, (640, 0), (0, 288)));
+    // And back again.
+    presses(&mut world, KEY_MINUS);
+    assert_eq!(places(&mut world), [(800, 0), (0, 168)]);
+    assert_eq!(world.desktop.chose(), chose(1.0, (800, 0), (0, 168)));
     assert_eq!(world.desktop.said(), Vec::<String>::new());
 }
 

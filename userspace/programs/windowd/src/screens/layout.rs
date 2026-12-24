@@ -45,19 +45,32 @@ pub fn places(
     shown: &[Shown<'_>],
     layouts: &[Places],
 ) -> (Vec<Rectangle<i32, Logical>>, Option<Unused>) {
-    let asked: Vec<rules::Shown<'_>> = shown
-        .iter()
-        .map(|screen| rules::Shown {
-            name: screen.name,
-            monitor: screen.monitor,
-            size: (screen.size.w, screen.size.h),
-        })
-        .collect();
-    let (areas, unused) = rules::places(&asked, layouts);
+    let (areas, unused) = rules::places(&asked(shown), layouts);
     let areas = areas.into_iter().map(|area| {
         Rectangle::new(Point::from((area.x, area.y)), Size::from((area.width, area.height)))
     });
     (areas.collect(), unused)
+}
+
+/// The layout of `layouts` that is in use for `shown`, once the area of the
+/// one at `changed` has the size `size` and the others stand to it as they
+/// did, if that moves one.
+pub fn kept(
+    shown: &[Shown<'_>],
+    layouts: &[Places],
+    changed: usize,
+    size: Size<i32, Logical>,
+) -> Option<Places> {
+    rules::layout_kept(&asked(shown), layouts, changed, (size.w, size.h))
+}
+
+/// `shown`, as the rules ask for them.
+fn asked<'a>(shown: &[Shown<'a>]) -> Vec<rules::Shown<'a>> {
+    let asked = |screen: &Shown<'a>| {
+        let size = (screen.size.w, screen.size.h);
+        rules::Shown { name: screen.name, monitor: screen.monitor, size }
+    };
+    shown.iter().map(asked).collect()
 }
 
 /// The place in `to` that is as far across and down it as `at` is

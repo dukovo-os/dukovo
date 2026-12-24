@@ -363,6 +363,7 @@ fn the_choice_is_kept_for_the_bundle_and_the_app_is_not_asked_again() {
         entry: Some("org.example.notes".to_owned()),
         key: "quick".to_owned(),
         value: "Ctrl+Alt+N".into(),
+        layout: None,
     };
     assert_eq!(chose, vec![expected]);
     // The app starts again: a new connection of the same bundle.

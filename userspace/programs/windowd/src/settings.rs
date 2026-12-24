@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aids::settings::Access;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use settings_file::desktop::Whose;
 use settings_file::hours::{self, WallClock};
 use settings_file::keys::DesktopKeys;
@@ -49,9 +49,11 @@ use screen_colors::filter::Kind;
 pub mod at_sign_in;
 mod files;
 pub mod screens;
+mod writer;
 
-pub use files::{Files, OwnScreens};
-use screens::ScreensSet;
+pub use files::{Files, OwnScreens, Written};
+use screens::{Places, ScreensSet};
+pub use writer::Edit;
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/windowd.json";
@@ -1519,12 +1521,15 @@ pub struct Choice {
     pub key: String,
     /// What it is now.
     pub value: Value,
+    /// The layout of the screens that goes with it, for a scale that would
+    /// have them overlap or stand apart in the one there was.
+    pub layout: Option<Places>,
 }
 
 impl Choice {
     /// The setting `key` of `group` is `value` now.
     pub fn of(group: &'static str, key: &'static str, value: impl Into<Value>) -> Choice {
-        Choice { group, entry: None, key: key.to_owned(), value: value.into() }
+        Choice { group, entry: None, key: key.to_owned(), value: value.into(), layout: None }
     }
 
     /// The setting's name, as a mistake in it is named.
@@ -1545,7 +1550,35 @@ impl Choice {
 /// settings file is, and is not to be written over.
 pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String> {
     let within: Vec<&str> = [choice.group].into_iter().chain(choice.entry.as_deref()).collect();
-    with(text, &within, &choice.key, &choice.value)
+    let after = with(text, &within, &choice.key, &choice.value)?;
+    match &choice.layout {
+        Some(layout) => with_layout(&after, layout),
+        None => Ok(after),
+    }
+}
+
+/// The text of a settings file that had `text` once `layouts` has `layout`,
+/// in the place of the one for the same screens if it has one.
+fn with_layout(text: &str, layout: &Places) -> Result<String, String> {
+    let root: Value = serde_json::from_str(text).unwrap_or_default();
+    let mut layouts = match root.get("layouts") {
+        Some(Value::Array(layouts)) => layouts.clone(),
+        Some(_) => return Err("`layouts` is not a list".to_owned()),
+        None => Vec::new(),
+    };
+    let is_for_them = |entry: &&mut Value| {
+        let screens = entry.get("screens").and_then(Value::as_object);
+        screens.is_some_and(|screens| {
+            screens.len() == layout.len() && layout.keys().all(|key| screens.contains_key(key))
+        })
+    };
+    let new = json!({ "screens": layout });
+    // Of two for the same screens the last is in use.
+    match layouts.iter_mut().rev().find(is_for_them) {
+        Some(entry) => *entry = new,
+        None => layouts.push(new),
+    }
+    with(Some(text), &[], "layouts", &Value::Array(layouts))
 }
 
 #[cfg(test)]

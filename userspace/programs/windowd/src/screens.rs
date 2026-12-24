@@ -68,7 +68,7 @@ use crate::magnify::{self, View};
 use crate::near::Near;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
-use crate::settings::screens::{ScreensSet, Turn, Zoom};
+use crate::settings::screens::{Places, ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use screen_colors::filter::{Filter, Part};
 use window_frame::Colour;
@@ -1001,6 +1001,18 @@ where
     pub fn named_at(&self, at: Point<f64, Logical>) -> Option<(&str, &str, Zoom)> {
         let named = &self.shown[self.on(at)?].named;
         Some((named.name.as_str(), named.monitor.as_str(), named.zoom))
+    }
+
+    /// The layout of `layouts` that is in use, once the screen named `name`
+    /// has the zoom `zoom` and the others stand to it as they did, if that
+    /// moves one.
+    pub fn layout_with(&self, name: &str, zoom: Zoom, layouts: &[Places]) -> Option<Places> {
+        let changed = self.shown.iter().position(|screen| screen.named.name == name)?;
+        let shown: Vec<layout::Shown<'_>> = self.shown.iter().map(Screen::laid).collect();
+        let screen = &self.shown[changed];
+        let mode = (screen.on.mode.width, screen.on.mode.height);
+        let size = layout::area(mode, screen.named.turn, zoom);
+        layout::kept(&shown, layouts, changed, size)
     }
 
     /// Which screen the place `at` of the desktop is on.

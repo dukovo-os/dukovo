@@ -12,6 +12,11 @@
 //! their tops level. A layout must leave the desktop in one piece and no
 //! place on two screens, or the pointer could not reach a screen, or a
 //! window would show twice.
+//!
+//! A layout has corners and no sizes, so a screen whose scale, mode or turn
+//! changes would leave a gap or stand over another. Whoever changes one of
+//! these writes the layout with it: [`kept`] has the areas the screens then
+//! have, and [`layout_kept`] the layout.
 
 use std::collections::BTreeMap;
 
@@ -173,6 +178,24 @@ impl Area {
         let stacked = self.bottom() == other.y || other.bottom() == self.y;
         (side_by_side && down) || (stacked && across)
     }
+
+    /// Whether it is wholly left of `other`, right of it, above it and below
+    /// it. Of one that it touches it is one of these, and of one that it
+    /// overlaps none.
+    fn sides_of(self, other: Area) -> [bool; 4] {
+        [
+            self.right() <= other.x,
+            self.x >= other.right(),
+            self.bottom() <= other.y,
+            self.y >= other.bottom(),
+        ]
+    }
+
+    /// It on a desktop whose corner goes from `was` to `is`.
+    fn with_corner(self, was: (i32, i32), is: (i32, i32)) -> Area {
+        let to = |at: i32, was: i32, is: i32| at.saturating_sub(was).saturating_add(is);
+        Area { x: to(self.x, was.0, is.0), y: to(self.y, was.1, is.1), ..self }
+    }
 }
 
 /// The places of a set of screens: for each, by its name or its monitor,
@@ -240,6 +263,35 @@ pub fn places(shown: &[Shown<'_>], layouts: &[Places]) -> (Vec<Area>, Option<Unu
     }
 }
 
+/// What `layout` has the place of `screen` by: its name, or else its monitor.
+fn key_in<'a>(layout: &Places, screen: &Shown<'a>) -> Option<&'a str> {
+    let named = [screen.name, screen.monitor].into_iter();
+    named.filter(|key| !key.is_empty()).find(|key| layout.contains_key(*key))
+}
+
+/// The layout for `shown` once the one at `changed` has an area of the size
+/// `size` there, as after another scale, mode or turn of it: that of
+/// `layouts` which is in use for them, with the screens as [`kept`] puts them.
+/// None where none is in use, as the screens are side by side then at any
+/// size, and none where it stays as it is.
+#[must_use]
+pub fn layout_kept(
+    shown: &[Shown<'_>],
+    layouts: &[Places],
+    changed: usize,
+    size: (i32, i32),
+) -> Option<Places> {
+    let fits = |layout| Some((layout, by_layout(shown, layout)?));
+    let (layout, before): (&Places, Vec<Area>) = layouts.iter().find_map(fits)?;
+    check(&before).ok()?;
+    let areas = shown.iter().zip(kept(&before, changed, size));
+    let corner = |(screen, area): (&Shown<'_>, Area)| {
+        Some((key_in(layout, screen)?.to_owned(), (area.x, area.y)))
+    };
+    let after: Places = areas.filter_map(corner).collect();
+    (after != *layout).then_some(after)
+}
+
 /// The areas `layout` gives `shown`, if it is for exactly them.
 #[must_use]
 pub fn by_layout(shown: &[Shown<'_>], layout: &Places) -> Option<Vec<Area>> {
@@ -249,9 +301,7 @@ pub fn by_layout(shown: &[Shown<'_>], layout: &Places) -> Option<Vec<Area>> {
     let mut keys: Vec<&str> = Vec::new();
     let mut areas = Vec::new();
     for screen in shown {
-        let key = [screen.name, screen.monitor]
-            .into_iter()
-            .find(|key| !key.is_empty() && layout.contains_key(*key))?;
+        let key = key_in(layout, screen)?;
         // Two monitors of one model are told apart by their names alone.
         if keys.contains(&key) {
             return None;
@@ -286,6 +336,126 @@ pub fn check(areas: &[Area]) -> Result<(), Unused> {
         next.extend((0..areas.len()).filter(beside));
     }
     if reached.contains(&false) { Err(Unused::Apart) } else { Ok(()) }
+}
+
+/// Where the screens that stood as `before` stand once the one at `changed`
+/// has the size `size`, as after another scale, mode or turn of it. `before`
+/// is good ([`check`]), and so is what comes back, in the same order.
+///
+/// The others move up to its edges, so that they stand to each other as they
+/// did: each on the side it was on of each screen that it touched, with level
+/// tops, level bottoms or level sides as they were. Where that cannot be had
+/// for all of them, a screen keeps as much of it as there is a place for. The
+/// corner of the whole desktop stays where it was.
+#[must_use]
+pub fn kept(before: &[Area], changed: usize, size: (i32, i32)) -> Vec<Area> {
+    let corner = corner_of(before);
+    // From 0, 0 on the sums below stay far from what an i32 holds, wherever
+    // the person's file has the screens.
+    let before: Vec<Area> = before.iter().map(|area| area.with_corner(corner, (0, 0))).collect();
+    let mut after = before.clone();
+    if let Some(changed) = after.get_mut(changed) {
+        (changed.width, changed.height) = size;
+    }
+    // The screens that have their place, in the order in which the edges lead
+    // to them from the one that changed.
+    let mut placed = vec![changed];
+    let mut from = 0;
+    while let Some((&beside, was)) = placed.get(from).and_then(|at| Some((at, before.get(*at)?))) {
+        from += 1;
+        for (at, area) in before.iter().enumerate() {
+            if placed.contains(&at) || !was.touches(*area) {
+                continue;
+            }
+            let others: Vec<(Area, Area)> =
+                placed.iter().map(|&other| (before[other], after[other])).collect();
+            after[at] = nearest(*area, moved_up(*area, *was, after[beside]), &others);
+            placed.push(at);
+        }
+    }
+    let now = corner_of(&after);
+    after.into_iter().map(|area| area.with_corner(now, corner)).collect()
+}
+
+/// The column of the leftmost edge of `areas`, and the row of the topmost.
+fn corner_of(areas: &[Area]) -> (i32, i32) {
+    let least = |edge: fn(&Area) -> i32| areas.iter().map(edge).min().unwrap_or(0);
+    (least(|area| area.x), least(|area| area.y))
+}
+
+/// Where `area` goes with a screen it touches, which stood at `was` and
+/// stands at `is`: against the same side of it.
+fn moved_up(area: Area, was: Area, is: Area) -> Area {
+    let down = along((area.y, area.height), (was.y, was.height), (is.y, is.height));
+    let across = along((area.x, area.width), (was.x, was.width), (is.x, is.width));
+    match area.sides_of(was) {
+        [true, ..] => Area { x: is.x - area.width, y: down, ..area },
+        [_, true, ..] => Area { x: is.right(), y: down, ..area },
+        [_, _, true, _] => Area { x: across, y: is.y - area.height, ..area },
+        _ => Area { x: across, y: is.bottom(), ..area },
+    }
+}
+
+/// Where an edge begins along another, which was `was` and is `is`, each its
+/// beginning and its length. An edge that ended level with the other, and did
+/// not begin so, still does. Any other begins as far before the other as it
+/// did, or as large a share of the way along it: so a screen that gets its
+/// old size back finds the others where they were.
+fn along(edge: (i32, i32), was: (i32, i32), is: (i32, i32)) -> i32 {
+    if edge.0 != was.0 && edge.0 + edge.1 == was.0 + was.1 {
+        return is.0 + is.1 - edge.1;
+    }
+    if edge.0 <= was.0 {
+        return is.0 - (was.0 - edge.0);
+    }
+    let (within, long) = (i64::from(edge.0 - was.0), i64::from(was.1));
+    let share = (within * i64::from(is.1) + long / 2) / long;
+    // They share one point at the least. What is left is less than a length,
+    // which an i32 holds.
+    is.0 + share.min(i64::from(is.1) - 1) as i32
+}
+
+/// The place for the screen that stood at `was`, among `others`, each where
+/// it stood and where it stands. That is the place against one of them and
+/// over none at which it touches the most of those it touched, then is on the
+/// most of the sides it was on, then is nearest to `wanted`.
+fn nearest(was: Area, wanted: Area, others: &[(Area, Area)]) -> Area {
+    let lost = |place: Area| {
+        let mut lost = (0, 0);
+        for &(other_was, other_is) in others {
+            let sides = was.sides_of(other_was).into_iter().zip(place.sides_of(other_is));
+            let left = sides.filter(|&(before, after)| before && !after).count();
+            let apart = was.touches(other_was) && (left > 0 || !place.touches(other_is));
+            lost = (lost.0 + usize::from(apart), lost.1 + left);
+        }
+        lost
+    };
+    let far = |place: Area| {
+        let (x, y) = (i64::from(place.x - wanted.x), i64::from(place.y - wanted.y));
+        x * x + y * y
+    };
+    // Against each side of each, in line with an edge of any of them or as
+    // far along as is wanted.
+    let level = |(_, is): &(Area, Area)| {
+        let columns = [is.x, is.right() - was.width, is.x - was.width, is.right()];
+        let rows = [is.y, is.bottom() - was.height, is.y - was.height, is.bottom()];
+        columns.into_iter().zip(rows)
+    };
+    let lines: Vec<(i32, i32)> =
+        others.iter().flat_map(level).chain([(wanted.x, wanted.y)]).collect();
+    let against = |&(_, is): &(Area, Area)| {
+        let places = lines.iter().flat_map(move |&(x, y)| {
+            let beside = [is.x - was.width, is.right()].map(|x| Area { x, y, ..was });
+            let stacked = [is.y - was.height, is.bottom()].map(|y| Area { x, y, ..was });
+            beside.into_iter().chain(stacked)
+        });
+        places.filter(move |place| place.touches(is))
+    };
+    let free = |place: &Area| !others.iter().any(|(_, is)| is.overlaps(*place));
+    let places = [wanted].into_iter().chain(others.iter().flat_map(against)).filter(free);
+    // Beside the screen that reaches furthest to the right there is always a
+    // place.
+    places.min_by_key(|&place| (lost(place), far(place))).unwrap_or(wanted)
 }
 
 /// The key of the entry of `screens` that a change of a screen is written
@@ -338,6 +508,169 @@ mod tests {
         assert_eq!(check(&[first, rect(799, 0, 800, 600)]), Err(Unused::Overlap));
         assert_eq!(check(&[first, rect(800, 600, 800, 600)]), Err(Unused::Apart));
         assert_eq!(check(&[]), Ok(()));
+    }
+
+    /// [`kept`], which is good whatever it is asked.
+    fn keeps(before: &[Area], changed: usize, size: (i32, i32)) -> Vec<Area> {
+        assert_eq!(check(before), Ok(()), "{before:?}");
+        let after = kept(before, changed, size);
+        assert_eq!(check(&after), Ok(()), "{before:?}, {changed} at {size:?}: {after:?}");
+        assert_eq!((after[changed].width, after[changed].height), size);
+        after
+    }
+
+    #[test]
+    fn a_screen_that_was_dragged_to_the_left_stays_there_at_another_size() {
+        // Screen 2 is left of screen 1, and is set to 150%.
+        let before = [rect(2560, 0, 1920, 1080), rect(0, 0, 2560, 1440)];
+        let after = keeps(&before, 1, area((2560, 1440), Turn::None, 1.5));
+        assert_eq!(after, [rect(1707, 0, 1920, 1080), rect(0, 0, 1707, 960)]);
+        assert_eq!(keeps(&after, 1, (2560, 1440)), before);
+        // The one on the right leaves the other where it is, and turned it
+        // still begins there.
+        assert_eq!(keeps(&before, 0, (1080, 1920)), [rect(2560, 0, 1080, 1920), before[1]]);
+        // Above it, the corner of the desktop stays too.
+        let above = [rect(-100, 300, 800, 600), rect(-100, -300, 800, 600)];
+        let smaller = [rect(-100, 0, 800, 600), rect(-100, -300, 400, 300)];
+        assert_eq!(keeps(&above, 1, (400, 300)), smaller);
+    }
+
+    #[test]
+    fn screens_side_by_side_are_so_at_any_size_of_one() {
+        let sizes = [(1920, 1080), (2560, 1440), (1280, 800)];
+        let row = |sizes: [(i32, i32); 3]| {
+            let shown = sizes.map(|size| Shown { name: "", monitor: "", size });
+            places(&shown, &[]).0
+        };
+        for changed in 0..3 {
+            let mut after = sizes;
+            after[changed] = (1080, 1920);
+            assert_eq!(keeps(&row(sizes), changed, (1080, 1920)), row(after), "{changed}");
+        }
+    }
+
+    #[test]
+    fn level_bottoms_stay_level_and_a_place_along_an_edge_keeps_its_share_of_it() {
+        let level = [rect(0, 360, 1920, 1080), rect(1920, 0, 2560, 1440)];
+        assert_eq!(
+            keeps(&level, 0, (1280, 720)),
+            [rect(0, 720, 1280, 720), rect(1280, 0, 2560, 1440)]
+        );
+        // Half the way down it, and back.
+        let half = [rect(0, 0, 1920, 1080), rect(1920, 540, 2560, 1440)];
+        let after = keeps(&half, 0, (1280, 720));
+        assert_eq!(after, [rect(0, 0, 1280, 720), rect(1280, 360, 2560, 1440)]);
+        assert_eq!(keeps(&after, 0, (1920, 1080)), half);
+        // The last row of it is where they touch, however small it gets.
+        let last = [rect(0, 0, 1920, 1080), rect(1920, 1079, 800, 600)];
+        assert_eq!(keeps(&last, 0, (640, 360))[1], rect(640, 359, 800, 600));
+    }
+
+    #[test]
+    fn two_that_touched_each_other_and_a_third_still_do() {
+        // Two monitors above a laptop's screen in their middle.
+        let desk = [rect(1152, 1080, 1536, 864), rect(0, 0, 1920, 1080), rect(1920, 0, 1920, 1080)];
+        let larger = keeps(&desk, 0, (1920, 1080));
+        assert_eq!(larger, [rect(1152, 1080, 1920, 1080), desk[1], desk[2]]);
+        assert_eq!(keeps(&larger, 0, (1536, 864)), desk);
+        // One that no longer reaches both is below the one it can be.
+        let small = keeps(&desk, 1, (960, 540));
+        assert!(small[1].right() == small[2].x && small[0].y == small[2].bottom(), "{small:?}");
+    }
+
+    #[test]
+    fn four_screens_in_a_square_are_on_the_sides_they_were_when_one_is_smaller() {
+        let square = [
+            rect(0, 0, 1920, 1080),
+            rect(1920, 0, 1920, 1080),
+            rect(0, 1080, 1920, 1080),
+            rect(1920, 1080, 1920, 1080),
+        ];
+        let after = keeps(&square, 0, (1280, 720));
+        let [first, right, below, across] = after[..] else { unreachable!() };
+        assert!(right.x == first.right() && below.y == first.bottom());
+        assert!(across.x == below.right() && across.y == right.bottom());
+        assert_eq!((right.y, across.x), (first.y, right.x));
+    }
+
+    #[test]
+    fn whatever_the_screens_and_the_size_the_desktop_is_in_one_piece() {
+        let sizes = [(1920, 1080), (1080, 1920), (2560, 1440), (683, 384), (3840, 1600)];
+        // Each screen goes to a side of one before it, as the digits of
+        // `round` say, where there is room.
+        let mut kinds = 0;
+        for round in 0..6000_usize {
+            let mut digits = round;
+            let mut next = |most: usize| {
+                let digit = digits % most;
+                digits /= most;
+                digit
+            };
+            let mut screens = vec![rect(0, 0, 1920, 1080)];
+            for at in 1..4 {
+                let (width, height) = sizes[(round + at) % sizes.len()];
+                let beside = screens[next(at) % screens.len()];
+                let place = match next(4) {
+                    0 => (beside.right(), beside.y),
+                    1 => (beside.x - width, beside.bottom() - height),
+                    2 => (beside.x + 300, beside.bottom()),
+                    _ => (beside.right() - width, beside.y - height),
+                };
+                let place = rect(place.0, place.1, width, height);
+                if !screens.iter().any(|screen| screen.overlaps(place)) {
+                    screens.push(place);
+                }
+            }
+            kinds += usize::from(screens.len() == 4);
+            let changed = round % screens.len();
+            for size in sizes {
+                let after = keeps(&screens, changed, size);
+                assert_eq!(corner_of(&after), corner_of(&screens));
+                // The first that it touches is still on the same side of it.
+                let beside = (0..screens.len()).find(|&at| screens[at].touches(screens[changed]));
+                let beside = beside.expect("the desktop is in one piece");
+                let sides = |all: &[Area]| all[beside].sides_of(all[changed]);
+                let was = sides(&screens).iter().position(|side| *side).unwrap();
+                assert!(sides(&after)[was], "{screens:?}, {changed} at {size:?}: {after:?}");
+            }
+        }
+        assert!(kinds > 1000, "{kinds}");
+    }
+
+    #[test]
+    fn screens_at_the_end_of_what_a_number_holds_are_kept_without_a_sum_past_it() {
+        for x in [i32::MIN, i32::MAX - 4000] {
+            let before = [rect(x, 0, 1920, 1080), rect(x + 1920, 0, 1920, 1080)];
+            let after = keeps(&before, 0, (1280, 720));
+            assert_eq!(after[1].x, x + 1280);
+        }
+        assert_eq!(kept(&[], 0, (800, 600)), []);
+    }
+
+    #[test]
+    fn the_layout_in_use_has_the_screens_where_they_stay_and_by_the_keys_it_had() {
+        let screen = |name, monitor, size| Shown { name, monitor, size };
+        let shown = [screen("DP-1", "A 27", (1920, 1080)), screen("DP-2", "B 24", (1600, 900))];
+        let layout = |places: &[(&str, (i32, i32))]| -> Places {
+            places.iter().map(|(key, at)| ((*key).to_owned(), *at)).collect()
+        };
+        // The second stands left of the first, which its monitor names.
+        let left = layout(&[("A 27", (1600, 0)), ("DP-2", (0, 0))]);
+        let other = layout(&[("A 27", (0, 0))]);
+        let layouts = [other.clone(), left.clone()];
+        let smaller = layout_kept(&shown, &layouts, 1, (800, 450));
+        assert_eq!(smaller, Some(layout(&[("A 27", (800, 0)), ("DP-2", (0, 0))])));
+        let (areas, unused) = places(
+            &[shown[0], screen("DP-2", "B 24", (800, 450))],
+            &[other.clone(), smaller.unwrap()],
+        );
+        assert_eq!((areas[0].x, unused), (800, None));
+        // The size of the one on the right moves none.
+        assert_eq!(layout_kept(&shown, &layouts, 0, (960, 540)), None);
+        // None is for these screens, or it is not used.
+        assert_eq!(layout_kept(&shown, &[other], 1, (800, 450)), None);
+        let gap = layout(&[("A 27", (1700, 0)), ("DP-2", (0, 0))]);
+        assert_eq!(layout_kept(&shown, &[gap, left], 1, (800, 450)), None);
     }
 
     #[test]
