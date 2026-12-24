@@ -259,8 +259,7 @@ fn spec_of<C>(content: &Element<C>) -> (PaneSpec, Tall) {
         collapsible: false,
         title: None,
     };
-    let tall =
-        Tall { min: modifiers.min_height.unwrap_or(0.0).max(0.0), height: modifiers.height };
+    let tall = Tall { min: modifiers.min_height.unwrap_or(0.0).max(0.0), height: modifiers.height };
     (spec, tall)
 }
 

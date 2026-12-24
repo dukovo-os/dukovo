@@ -20,9 +20,10 @@ pub fn pairs<C: 'static>(
     pairs: impl IntoIterator<Item = (Element<C>, Element<C>)>,
     first: usize,
 ) -> Element<C> {
-    let parts = pairs.into_iter().enumerate().flat_map(|(at, (label, value))| {
-        [label.key((at, "label")), value.key((at, "value"))]
-    });
+    let parts = pairs
+        .into_iter()
+        .enumerate()
+        .flat_map(|(at, (label, value))| [label.key((at, "label")), value.key((at, "value"))]);
     layout(Pairs { first }, parts)
 }
 
@@ -45,8 +46,7 @@ impl Pairs {
         let step = line + children.space(Space::Tight);
         // A hair more, for a room that was measured by what is in it.
         let holds = (room.height + step - line + 0.1) / step;
-        let lines =
-            if holds.is_finite() { (holds.floor() as usize).max(LINES) } else { LINES };
+        let lines = if holds.is_finite() { (holds.floor() as usize).max(LINES) } else { LINES };
         let all = sizes.len() / 2;
         let shown = if lines > LINES { all } else { all.min(self.first) };
 

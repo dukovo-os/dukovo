@@ -79,7 +79,10 @@ fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {
     let folders = pane(folders.height(Length::Fill).holds_notes()).min_height(FOLDERS);
     let details = details.then(|| pane(foot::foot(atlas)).fits().key("details"));
     // The two have keys, so that details that come back leave the folders be.
-    split([folders.key("folders")].into_iter().chain(details)).down().id("atlas.foot").into_element()
+    split([folders.key("folders")].into_iter().chain(details))
+        .down()
+        .id("atlas.foot")
+        .into_element()
 }
 
 /// The name of what `pane` shows, and its icon.

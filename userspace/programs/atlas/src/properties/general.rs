@@ -223,7 +223,8 @@ impl Properties {
             }
             Sum::Done(sum) => {
                 let copy = link(t!("atlas-properties-copy"), PropertiesCommand::CopySum);
-                let same = (self.copied.as_ref() == Some(sum)).then(|| text(t!("atlas-properties-same")).caption());
+                let same = (self.copied.as_ref() == Some(sum))
+                    .then(|| text(t!("atlas-properties-same")).caption());
                 col![text(Text::data(sum)).mono(), copy, same].spacing(Space::Tight)
             }
             Sum::Failed(why) => text(why.clone()).into_element(),
