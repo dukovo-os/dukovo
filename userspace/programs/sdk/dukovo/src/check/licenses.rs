@@ -6,7 +6,9 @@
 //! `dukovo pack` writes the text of each into the bundle
 //! ([`app_build::stage::licenses`]). What it cannot mend is a finding: a crate
 //! that came without the text its license wants to be carried, and one that
-//! may not be in an app whose source is not open.
+//! may not be in an app whose source is not open, or only if that can be
+//! linked again. A crate that is a macro runs in the compiler, and neither it
+//! nor what it alone uses is looked at.
 //!
 //! This is no legal advice, and says only what the well known licenses ask
 //! for; of any other it says that somebody has to read it.
@@ -50,16 +52,19 @@ const CARRIED: [&str; 23] = [
     "Unicode-DFS-2016",
 ];
 /// What the names begin with of those that ask for the source of the whole
-/// program, or for what is needed to link it again.
-const OPEN: [&str; 9] =
-    ["AGPL-", "CC-BY-SA-", "CECILL-2", "EUPL-", "GPL-", "LGPL-", "OSL-", "RPL-", "SSPL-"];
-/// The exceptions to those that let a program link the crate as any other.
-const LINKING: [&str; 5] = [
+/// program. An error keeps an app from being packed, so what lawyers do not
+/// agree on, such as whether a program that links a crate under the EUPL or
+/// the OSL is made from it, is none of these.
+const OPEN: [&str; 5] = ["AGPL-", "CECILL-2", "GPL-", "RPL-", "SSPL-"];
+/// The same of those that ask only that a person can link the program again,
+/// with a version of the crate of their own.
+const RELINKED: &str = "LGPL-";
+/// The exceptions to both that let a program link the crate as any other.
+const LINKING: [&str; 4] = [
     "Classpath-exception-2.0",
     "GCC-exception-2.0",
     "GCC-exception-3.1",
     "LGPL-3.0-linking-exception",
-    "openvpn-openssl-exception",
 ];
 /// The longest expression that is read: ten times the longest on crates.io.
 const EXPRESSION_MOST: usize = 1000;
@@ -72,6 +77,8 @@ enum Asks {
     Nothing,
     /// That its text is carried.
     Text,
+    /// That the program can be linked again.
+    Relinking,
     /// Something this does not know.
     Unknown,
     /// That the app is open.
@@ -82,17 +89,20 @@ impl Asks {
     /// What the license of the SPDX name `name` asks, with `exception`.
     fn of(name: &str, exception: Option<&str>) -> Asks {
         let is = |known: &&str| known.eq_ignore_ascii_case(name);
-        let begins = |known: &&str| {
+        let begins = |known: &str| {
             name.get(..known.len()).is_some_and(|start| start.eq_ignore_ascii_case(known))
         };
         if FREE.iter().any(&is) {
             Asks::Nothing
         } else if CARRIED.iter().any(is) {
             Asks::Text
-        } else if OPEN.iter().any(begins) {
+        } else if begins(RELINKED) || OPEN.iter().any(|open| begins(open)) {
+            let links =
+                |exception: &str| LINKING.iter().any(|known| known.eq_ignore_ascii_case(exception));
             match exception {
+                None if begins(RELINKED) => Asks::Relinking,
                 None => Asks::Source,
-                Some(exception) if LINKING.contains(&exception) => Asks::Text,
+                Some(exception) if links(exception) => Asks::Text,
                 Some(_) => Asks::Unknown,
             }
         } else {
@@ -101,53 +111,57 @@ impl Asks {
     }
 }
 
-/// What `expression` asks, by SPDX's rules: of licenses with `OR` between
-/// them the app takes the one that asks the least, and `AND` binds it to
-/// all. Unknown for one that is not written by them.
+/// What `expression` asks. Unknown for one that is not written by SPDX's
+/// rules.
 fn asks(expression: &str) -> Asks {
+    least(expression, &Asks::of).unwrap_or(Asks::Unknown)
+}
+
+/// What `of` gives for each license of `expression`, with its exception, as
+/// one, by SPDX's rules: of licenses with `OR` between them whoever takes the
+/// crate has the choice, and so the least, and `AND` binds them to all. None
+/// for what is no such expression.
+fn least<T: Ord>(expression: &str, of: &dyn Fn(&str, Option<&str>) -> T) -> Option<T> {
     if expression.len() > EXPRESSION_MOST {
-        return Asks::Unknown;
+        return None;
     }
     // Cargo's older way of writing a choice.
     let spaced = expression.replace('/', " OR ").replace('(', " ( ").replace(')', " ) ");
     let words: Vec<&str> = spaced.split_whitespace().collect();
     let mut left = &words[..];
-    match any(&mut left) {
-        Some(asks) if left.is_empty() => asks,
-        _ => Asks::Unknown,
-    }
+    any(&mut left, of).filter(|_| left.is_empty())
 }
 
 /// Reads licenses with `OR` between them off the start of `words`.
-fn any(words: &mut &[&str]) -> Option<Asks> {
-    let mut least = all(words)?;
+fn any<T: Ord>(words: &mut &[&str], of: &dyn Fn(&str, Option<&str>) -> T) -> Option<T> {
+    let mut least = all(words, of)?;
     while take(words, "OR") {
-        least = least.min(all(words)?);
+        least = least.min(all(words, of)?);
     }
     Some(least)
 }
 
 /// Reads licenses with `AND` between them.
-fn all(words: &mut &[&str]) -> Option<Asks> {
-    let mut most = one(words)?;
+fn all<T: Ord>(words: &mut &[&str], of: &dyn Fn(&str, Option<&str>) -> T) -> Option<T> {
+    let mut most = one(words, of)?;
     while take(words, "AND") {
-        most = most.max(one(words)?);
+        most = most.max(one(words, of)?);
     }
     Some(most)
 }
 
 /// Reads a license with its exception, or an expression in parentheses.
-fn one(words: &mut &[&str]) -> Option<Asks> {
+fn one<T: Ord>(words: &mut &[&str], of: &dyn Fn(&str, Option<&str>) -> T) -> Option<T> {
     if take(words, "(") {
-        let asks = any(words)?;
-        return take(words, ")").then_some(asks);
+        let inside = any(words, of)?;
+        return take(words, ")").then_some(inside);
     }
     let name = next(words)?;
-    if ["AND", "OR", "WITH", ")"].contains(&name) {
+    if ["AND", "OR", "WITH", ")"].iter().any(|word| word.eq_ignore_ascii_case(name)) {
         return None;
     }
     let exception = if take(words, "WITH") { Some(next(words)?) } else { None };
-    Some(Asks::of(name.trim_end_matches('+'), exception))
+    Some(of(name.trim_end_matches('+'), exception))
 }
 
 fn next<'w>(words: &mut &[&'w str]) -> Option<&'w str> {
@@ -156,9 +170,10 @@ fn next<'w>(words: &mut &[&'w str]) -> Option<&'w str> {
     Some(first)
 }
 
-/// Whether the next of `words` is `word`, which is taken then.
+/// Whether the next of `words` is `word`, large or small, which is taken
+/// then.
 fn take(words: &mut &[&str], word: &str) -> bool {
-    let is = words.first() == Some(&word);
+    let is = words.first().is_some_and(|next| next.eq_ignore_ascii_case(word));
     if is {
         *words = &words[1..];
     }
@@ -184,16 +199,26 @@ fn license_of(manifest: &str) -> String {
     manifest["license"].as_str().unwrap_or_default().to_string()
 }
 
-/// Whether an app under `license` is one whose source nobody is promised.
+/// Whether an app under `license` is one whose source nobody is promised:
+/// every choice there is holds a license of the publisher's own.
 fn is_closed(license: &str) -> bool {
-    license.is_empty() || license.starts_with("LicenseRef-")
+    least(license, &|name, _| name.starts_with("LicenseRef-")).unwrap_or(true)
+}
+
+/// Whether a crate of `cargo metadata` runs in the compiler, as a macro does,
+/// and is no part of the program.
+fn is_macro(krate: &Value) -> bool {
+    let targets = krate["targets"].as_array().into_iter().flatten();
+    let mut kinds = targets.filter_map(|target| target["kind"].as_array()).flatten();
+    kinds.any(|kind| kind == "proc-macro")
 }
 
 /// The findings of the crates in the program of the package `app`, which is
 /// under `license`.
 fn found(metadata: &Value, app: &str, license: &str) -> Result<Vec<Finding>> {
-    let (mut bare, mut unread, mut open) = (Vec::new(), Vec::new(), Vec::new());
-    for krate in stage::crates(metadata, app)? {
+    let (mut bare, mut unread) = (Vec::new(), Vec::new());
+    let (mut open, mut relinked) = (Vec::new(), Vec::new());
+    for krate in stage::crates(metadata, app, &is_macro)? {
         // One from a folder is the developer's own.
         if krate["source"].is_null() {
             continue;
@@ -201,14 +226,17 @@ fn found(metadata: &Value, app: &str, license: &str) -> Result<Vec<Finding>> {
         let word = |key: &str| krate[key].as_str().unwrap_or_default();
         let (name, expression) = (format!("{} {}", word("name"), word("version")), word("license"));
         let has_text = !stage::license_files(krate)?.is_empty();
-        match asks(expression) {
-            Asks::Nothing => {}
-            Asks::Text if has_text => {}
-            Asks::Text => bare.push(format!("{name} ({expression})")),
+        let asked = asks(expression);
+        if !has_text && !matches!(asked, Asks::Nothing | Asks::Unknown) {
+            bare.push(format!("{name} ({expression})"));
+        }
+        match asked {
+            Asks::Nothing | Asks::Text => {}
             Asks::Unknown if expression.is_empty() => {
                 unread.push(format!("{name} ({})", if has_text { "its own" } else { "none" }));
             }
             Asks::Unknown => unread.push(format!("{name} ({expression})")),
+            Asks::Relinking => relinked.push(format!("{name} ({expression})")),
             Asks::Source => open.push(format!("{name} ({expression})")),
         }
     }
@@ -221,6 +249,17 @@ fn found(metadata: &Value, app: &str, license: &str) -> Result<Vec<Finding>> {
         findings.push(Finding::new(Level::Error, "licenses", what).fixed_by(
             "Give the app a license that goes with it, as `license = \"..\"` in Cargo.toml,\n\
              or use another crate.",
+        ));
+    }
+    if !relinked.is_empty() && is_closed(license) {
+        let what = format!(
+            "the license wants that whoever has the app can link it with a version of \
+             their own of these: {}",
+            listed(&relinked)
+        );
+        findings.push(Finding::new(Level::Advice, "licenses", what).fixed_by(
+            "Offer the app's object files too, or give it an open license, as\n\
+             `license = \"..\"` in Cargo.toml, or use another crate.",
         ));
     }
     if !bare.is_empty() {
@@ -268,10 +307,18 @@ mod tests {
             ("(MIT OR Apache-2.0) AND Unicode-3.0", Asks::Text),
             ("GPL-3.0-only OR MIT", Asks::Text),
             ("GPL-2.0+", Asks::Source),
-            ("MIT AND LGPL-2.1-or-later", Asks::Source),
+            ("MIT AND LGPL-2.1-or-later", Asks::Relinking),
+            ("LGPL-3.0-only OR LicenseRef-Paid", Asks::Relinking),
+            ("LGPL-3.0-only WITH LGPL-3.0-linking-exception", Asks::Text),
+            ("GPL-3.0-only OR LicenseRef-Paid", Asks::Unknown),
             ("Apache-2.0 WITH LLVM-exception", Asks::Nothing),
             ("GPL-3.0-only WITH GCC-exception-3.1", Asks::Text),
             ("GPL-2.0-only WITH a-name-of-its-own", Asks::Unknown),
+            ("GPL-2.0-only WITH openvpn-openssl-exception", Asks::Unknown),
+            ("gpl-2.0-only with classpath-exception-2.0", Asks::Text),
+            ("mit or gpl-3.0-only", Asks::Text),
+            ("EUPL-1.2", Asks::Unknown),
+            ("CC-BY-SA-4.0", Asks::Unknown),
             ("MIT AND BSD-3-Clause OR GPL-2.0-only", Asks::Text),
             ("LicenseRef-Mine", Asks::Unknown),
         ] {
@@ -344,7 +391,46 @@ mod tests {
             assert_eq!((found.len(), found[0].level), (1, Level::Error));
             assert!(found[0].message.contains("strict 2.0.0"), "{found:?}");
         }
-        assert_eq!(found_in("open", &crates, "GPL-3.0-or-later"), []);
+        for open in ["GPL-3.0-or-later", "LicenseRef-Paid OR GPL-3.0-only"] {
+            assert_eq!(found_in("open", &crates, open), [], "{open}");
+        }
+    }
+
+    #[test]
+    fn a_crate_that_a_closed_app_may_hold_so_it_can_be_linked_again_is_advice() {
+        let crates = [("shared", "LGPL-2.1-only", true, true)];
+        let found = found_in("linked", &crates, "");
+        assert_eq!((found.len(), found[0].level), (1, Level::Advice));
+        assert!(found[0].message.ends_with("shared 2.0.0 (LGPL-2.1-only)"), "{found:?}");
+        assert_eq!(found_in("linked-open", &crates, "MIT"), []);
+    }
+
+    #[test]
+    fn what_runs_in_the_compiler_alone_is_no_part_of_the_app() {
+        let crates = [("derive", "GPL-3.0-only", false, true), ("parser", "MIT", false, true)];
+        let (folder, mut metadata) = metadata("macro", &crates);
+        metadata["packages"][1]["targets"] = json!([{ "kind": ["proc-macro"] }]);
+        // The macro alone uses the parser.
+        let nodes = &mut metadata["resolve"]["nodes"];
+        let parser = nodes[0]["deps"].as_array_mut().unwrap().remove(1);
+        nodes.as_array_mut().unwrap().push(json!({ "id": "derive", "deps": [parser] }));
+        let found = found(&metadata, "app", "").unwrap();
+        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn an_app_is_closed_when_no_choice_of_its_license_is_open() {
+        for (license, closed) in [
+            ("", true),
+            ("LicenseRef-Proprietary", true),
+            ("LicenseRef-Mine AND MIT", true),
+            ("LicenseRef-Mine OR LicenseRef-Paid", true),
+            ("LicenseRef-Mine OR AGPL-3.0-only", false),
+            ("MIT", false),
+        ] {
+            assert_eq!(is_closed(license), closed, "{license}");
+        }
     }
 
     #[test]

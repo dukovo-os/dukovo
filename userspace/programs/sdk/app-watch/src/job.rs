@@ -7,7 +7,10 @@
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read as _};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// The longest line that is read of a program. A message of the compiler's
 /// is far below it, but for one about code that a macro wrote.
@@ -15,6 +18,15 @@ const LINE_MOST: usize = 1 << 20;
 /// How many of the last lines of a program's standard error are kept: what
 /// Cargo says when it fails is at their end.
 const SAID_MOST: usize = 100;
+/// How many pieces of a program's output wait to be read, and how large one
+/// is, which is what a pipe holds.
+const PIECES_MOST: usize = 4;
+const PIECE: usize = 64 << 10;
+/// How soon a stop is seen by who waits for output.
+const LOOKS_EVERY: Duration = Duration::from_millis(50);
+/// How long the programs that a stop ended may take to be gone, which closes
+/// their pipes: the next one may write the same files.
+const GOING_MOST: Duration = Duration::from_secs(1);
 
 /// Stops the programs that are run with it, from any thread.
 #[derive(Clone, Debug, Default)]
@@ -43,6 +55,61 @@ impl Stop {
     fn lock(&self) -> MutexGuard<'_, Running> {
         // What it guards is whole at every step.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a program writes to one of its pipes, up to its end or until the
+/// program is stopped. One that it started may have left its group and hold
+/// the pipe open for as long as it runs, so a thread of its own reads the
+/// pipe, which nobody waits for after a stop.
+struct Output {
+    pieces: mpsc::Receiver<io::Result<Vec<u8>>>,
+    piece: io::Cursor<Vec<u8>>,
+    stop: Stop,
+    /// When it was seen to be stopped.
+    stopped: Option<Instant>,
+}
+
+impl Output {
+    fn of(mut pipe: impl io::Read + Send + 'static, stop: &Stop) -> Output {
+        let (sender, pieces) = mpsc::sync_channel(PIECES_MOST);
+        thread::spawn(move || {
+            let mut piece = vec![0; PIECE];
+            loop {
+                let read = match pipe.read(&mut piece) {
+                    Ok(0) => return,
+                    Ok(read) => Ok(piece[..read].to_vec()),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => Err(error),
+                };
+                let is_last = read.is_err();
+                if sender.send(read).is_err() || is_last {
+                    return;
+                }
+            }
+        });
+        Output { pieces, piece: io::Cursor::default(), stop: stop.clone(), stopped: None }
+    }
+}
+
+impl io::Read for Output {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let read = self.piece.read(into)?;
+            if read > 0 || into.is_empty() {
+                return Ok(read);
+            }
+            if self.stop.is_stopped()
+                && self.stopped.get_or_insert_with(Instant::now).elapsed() > GOING_MOST
+            {
+                return Ok(0);
+            }
+            match self.pieces.recv_timeout(LOOKS_EVERY) {
+                Ok(piece) => self.piece = io::Cursor::new(piece?),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+            }
+        }
     }
 }
 
@@ -81,7 +148,8 @@ pub(crate) fn run<T>(
         running.child = Some(child);
         ends.ok_or_else(|| io::Error::other("a program without its output"))?
     };
-    let (gave, said) = std::thread::scope(|scope| {
+    let (output, errors) = (Output::of(output, stop), Output::of(errors, stop));
+    let (gave, said) = thread::scope(|scope| {
         let said = scope.spawn(move || {
             let mut said = VecDeque::new();
             // What cannot be read is as what was not said.
@@ -205,6 +273,29 @@ mod tests {
         );
         assert!(ran.unwrap().is_none());
         assert!(run(script(), &stop, |_| (), |_| panic!("it started")).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_does_not_wait_for_a_program_that_left_the_group() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "setsid sleep 60 & echo started; wait"]);
+        let stop = Stop::default();
+        let stops = stop.clone();
+        let began = Instant::now();
+        let ran = run(
+            cmd,
+            &stop,
+            |_| (),
+            |from| {
+                let mut line = String::new();
+                from.read_line(&mut line).unwrap();
+                stops.stop();
+                line
+            },
+        );
+        assert!(ran.unwrap().is_none());
+        assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
     }
 
     #[test]

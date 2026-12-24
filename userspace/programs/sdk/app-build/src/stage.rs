@@ -230,7 +230,7 @@ pub fn asks_more(before: &str, now: &str) -> Result<Vec<String>> {
 pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
     let mut text = "The crates this app is made of, with their licenses.\n".to_string();
     let mut told = BTreeSet::new();
-    for krate in crates(metadata, package)? {
+    for krate in crates(metadata, package, &|_| false)? {
         crate_license(&mut text, krate)?;
         let word = |key: &str| krate[key].as_str().unwrap_or_default();
         told.insert(format!("{}-{}", word("name"), word("version")));
@@ -245,12 +245,17 @@ pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
 /// The crates that go into the program of the app `package`, as `cargo
 /// metadata` describes each in `metadata`, by their names. The packages of
 /// the developer's workspace are not among them, nor the crates that only
-/// the tests and the build of a package use.
+/// the tests and the build of a package use, nor those that `is_left_out` holds
+/// for, with what they alone use.
 ///
 /// # Errors
 ///
 /// If `metadata` is not as `cargo metadata` writes it.
-pub fn crates<'m>(metadata: &'m Value, package: &str) -> Result<Vec<&'m Value>> {
+pub fn crates<'m>(
+    metadata: &'m Value,
+    package: &str,
+    is_left_out: &dyn Fn(&Value) -> bool,
+) -> Result<Vec<&'m Value>> {
     let wrong = || Error::new("`cargo metadata` wrote what this program cannot read");
     let packages: BTreeMap<&str, &Value> = metadata["packages"]
         .as_array()
@@ -284,6 +289,7 @@ pub fn crates<'m>(metadata: &'m Value, package: &str) -> Result<Vec<&'m Value>> 
                 .is_some_and(|kinds| kinds.iter().any(|kind| kind["kind"].is_null()));
             if let Some(next) = dep["pkg"].as_str()
                 && normal
+                && !packages.get(next).is_some_and(|krate| is_left_out(krate))
                 && reached.insert(next)
             {
                 pending.push_back(next);

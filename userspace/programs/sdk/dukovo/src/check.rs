@@ -289,7 +289,7 @@ pub fn of_project(folder: &Path) -> Result<Read> {
         // A comment in it is somebody's, who may want it elsewhere.
         if at.column == 1 && !line.contains('#') {
             let (file, from) = (bundle::FILE.into(), line.to_string());
-            finding.edit = Some(Edit { file, at, from, to: String::new() });
+            finding.edit = sure(&text, Edit { file, at, from, to: String::new() });
         }
         findings.push(finding);
     }
@@ -332,12 +332,13 @@ fn of_problem(text: &str, problem: &bundle::Problem) -> Finding {
     let mut finding = Finding::new(Level::Error, "bundle", problem.message.clone()).found_at(spot);
     if let Some(suggestion) = &problem.suggestion {
         finding = finding.fixed_by(format!("Did you mean `{}`?", suggestion.meant));
-        finding.edit = Some(Edit {
+        let edit = Edit {
             file: bundle::FILE.into(),
             at: problem.at,
             from: suggestion.written.clone(),
             to: suggestion.meant.clone(),
-        });
+        };
+        finding.edit = sure(text, edit);
     }
     finding
 }
@@ -601,6 +602,7 @@ pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Resul
     let Some(project) = &read.project else { return Ok(Looked::default()) };
     let mut looked = previews::look(env, project, ready, timed)?;
     looked.findings.extend(licenses::look(read, ready)?);
+    cut(&mut looked.findings);
     Ok(looked)
 }
 
@@ -759,7 +761,7 @@ fn shown(env: &Env, finding: &Finding) -> String {
     };
     let mut text = format!("{}: {}", env.say.tone(tone, finding.level.word()), finding.message);
     if let Some(place) = &finding.place {
-        let at = format!("{}:{}", place.file, place.line);
+        let at = printable(&format!("{}:{}", place.file, place.line), MESSAGE_MAX);
         text.push_str(&format!("\n  {}", env.say.tone(Tone::Place, &at)));
         if let Some(code) = &finding.code {
             text.push_str(&format!("    {code}"));
@@ -769,7 +771,7 @@ fn shown(env: &Env, finding: &Finding) -> String {
         text.push_str(&format!("\n  {}", shows.words));
     }
     for line in finding.fix.iter().flat_map(|fix| fix.lines()) {
-        text.push_str(&format!("\n  {line}"));
+        text.push_str(&format!("\n  {}", printable(line, MESSAGE_MAX)));
     }
     text
 }
@@ -860,18 +862,35 @@ fn apply(folder: &Path, findings: &[Finding], say: &dyn Fn(&Edit)) -> Result<usi
     let mut made = 0;
     for edit in findings.iter().filter_map(|finding| finding.edit.as_ref()) {
         let path = folder.join(&edit.file);
-        let text = outside::read(&path, SOURCE_MAX)?;
-        let Some(range) = place_of(&text, edit) else { continue };
-        say(edit);
-        let (before, mut after) = (&text[..range.start], &text[range.end..]);
-        if edit.to.is_empty() && (before.is_empty() || before.ends_with('\n')) {
-            let rest = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n'));
-            after = rest.unwrap_or(after);
+        // What a link leads to may be no file of the project's.
+        if path.is_symlink() {
+            continue;
         }
-        outside::replace(&path, [before, &edit.to, after].concat().as_bytes())?;
+        let text = outside::read(&path, SOURCE_MAX)?;
+        let Some(changed) = changed(&text, edit) else { continue };
+        say(edit);
+        outside::replace(&path, changed.as_bytes())?;
         made += 1;
     }
     Ok(made)
+}
+
+/// `edit`, unless `text`, the TOML it is of, would not read any more: the
+/// key that was meant may be there too, and a text may go on in the next
+/// line.
+fn sure(text: &str, edit: Edit) -> Option<Edit> {
+    changed(text, &edit)?.parse::<toml::Table>().is_ok().then_some(edit)
+}
+
+/// `text` with `edit` made, if what it changes is there.
+fn changed(text: &str, edit: &Edit) -> Option<String> {
+    let range = place_of(text, edit)?;
+    let (before, mut after) = (&text[..range.start], &text[range.end..]);
+    if edit.to.is_empty() && (before.is_empty() || before.ends_with('\n')) {
+        let rest = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n'));
+        after = rest.unwrap_or(after);
+    }
+    Some([before, &edit.to, after].concat())
 }
 
 /// Where in `text` the word is that `edit` changes: the first on its line
@@ -919,8 +938,11 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         let built = pack::build(env, project, Profile::Run)?;
         findings.extend(built.look(env, &read)?.0);
         let last = Weight::last(built.builds(), &project.bundle.id);
-        let here = computer(env)?;
-        let timed = last.as_ref().is_some_and(|last| last.computer == here);
+        // A time is worth something only beside another of this computer.
+        let timed = match &last {
+            Some(last) if !last.openings.is_empty() => last.computer == computer(env)?,
+            _ => false,
+        };
         let looked = built.closer(env, &read, timed)?;
         findings.extend(looked.findings);
         previews = looked.count;

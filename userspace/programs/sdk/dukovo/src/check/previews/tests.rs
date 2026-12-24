@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-use dukui_host::report::Listed;
-
 use super::*;
 
 /// The lines of an app's `src/main.rs`: a preview, a function that lets a
@@ -167,6 +165,106 @@ fn what_no_line_of_the_app_made_is_at_its_preview() {
     let found: Vec<_> = found.iter().map(|f| (&*f.rule, f.place.clone().unwrap())).collect();
     let preview = Place { file: "src/main.rs".into(), line: 1 };
     assert_eq!(found, [("overlap", preview.clone()), ("restless", preview)]);
+}
+
+#[test]
+fn a_preview_in_no_file_of_the_developers_is_told_all_the_same() {
+    let mut answer = answer("Empty", &[], &[("narrow", "it panicked")]);
+    answer.preview.file = "/elsewhere/previews.rs".into();
+    let [finding] = &found_of(&[answer])[..] else { panic!("it cannot be shown") };
+    assert_eq!((&*finding.rule, &finding.place), (PREVIEWS, &None));
+    assert_eq!(finding.shows.as_ref().unwrap().words, "Seen in \"Empty\", 400 points wide.");
+}
+
+#[test]
+fn a_module_that_a_path_leads_to_is_the_file_it_is() {
+    let of_logo = wrong("contrast", report::Level::Error, Some(("notes/src/ui/../main.rs", LOGO)));
+    let answers = [answer("Empty", &[("dark", of_logo)], &[])];
+    let found = found(&mut files(&folder()), &looks(&BTreeSet::new()), &answers);
+    assert_eq!(found, [], "it is allowed there, and the line that does so is of use");
+    let outside = Path::new("notes/../../other/src/lib.rs");
+    assert!(files(&folder()).named(outside).is_none());
+}
+
+#[test]
+fn a_finding_begins_with_the_preview_and_the_variant_that_it_tells_of() {
+    let advice = wrong("cut-words", report::Level::Advice, Some(("notes/src/main.rs", BUTTON)));
+    let answers = [
+        answer("Empty", &[("dark", advice.clone()), ("light", advice.clone())], &[]),
+        answer("Many", &[("dark", advice), ("text-200", error("cut-words", BUTTON))], &[]),
+    ];
+    let found = found_of(&answers);
+    let shows = found[0].shows.as_ref().unwrap();
+    assert_eq!(shows.previews, ["Many", "Empty"]);
+    assert_eq!(shows.variants, ["text-200", "dark", "light"]);
+}
+
+#[test]
+fn a_preview_that_ends_the_program_is_one_finding_whatever_that_wrote() {
+    let ends = |thread: u32| {
+        format!("it ended the program, which wrote last:\nthread 'Empty' ({thread}) has overflowed")
+    };
+    let (one, other) = (ends(11), ends(12));
+    let answers = [answer("Empty", &[], &[("dark", &*one), ("light", &*other)])];
+    let found = found_of(&answers);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("thread 'Empty' (11)"), "{found:?}");
+}
+
+#[test]
+fn an_exception_in_code_the_previews_may_lack_is_not_said_to_be_idle() {
+    let folder = folder();
+    let allows = "#[dukui::allow(overlap, reason = \"a badge\")]\nfn badge() {}\n";
+    let idle = |before: &str| {
+        let text = format!("{before}{allows}");
+        let source = Source { file: Path::new("src").join("main.rs"), text };
+        let mut files = Files::new(&folder, &folder, vec![source]);
+        found(&mut files, &looks(&BTreeSet::new()), &[answer("Empty", &[], &[])]).len()
+    };
+    assert_eq!((idle(""), idle("#[cfg(target_os = \"radix\")]\n")), (1, 0));
+}
+
+#[test]
+fn a_preview_in_two_programs_is_one_with_a_name_that_can_be_told() {
+    let listed = |name: &str, line: u32| Listed { line, ..answer(name, &[], &[]).preview };
+    let mut known = Known::new();
+    let long = "x".repeat(NAME_MOST + 1);
+    let mut library = vec![listed("a\x1b[2J", 1), listed(&long, 5), listed(&long, 5)];
+    add_known(&mut library, &mut known);
+    let names: Vec<_> = library.iter().map(|one| &*one.name).collect();
+    assert_eq!(names, ["a [2J", &long[1..]]);
+    let mut program = vec![listed(&long, 5), listed(&long, 9)];
+    add_known(&mut program, &mut known);
+    assert_eq!(program.iter().map(|one| one.line).collect::<Vec<_>>(), [9]);
+}
+
+#[test]
+fn what_keeps_the_previews_from_being_built_is_at_its_place_in_the_developers_files() {
+    let folder = folder();
+    let workspace = folder.parent().unwrap().to_path_buf();
+    let problem = |file: Option<PathBuf>| Problem {
+        level: Matters::Error,
+        code: None,
+        message: "no `x` here".into(),
+        file,
+        line: 3,
+        column: 5,
+        text: "    x()".into(),
+        marked: (4, 5),
+        rendered: String::new(),
+    };
+    let of = |file: Option<PathBuf>| of_build(&folder, &workspace, &problem(file));
+    let found = of(Some(workspace.join("widgets").join("lib.rs")));
+    let place = Place { file: "../widgets/lib.rs".into(), line: 3 };
+    assert_eq!(
+        (found.place, found.column, found.code.as_deref()),
+        (Some(place), Some(5), Some("x()"))
+    );
+    let elsewhere = std::env::temp_dir().join("registry").join("lib.rs");
+    let found = of(Some(elsewhere.clone()));
+    let wanted = format!("the previews do not build: {}:3: no `x` here", elsewhere.display());
+    assert_eq!((found.message, found.place), (wanted, None));
+    assert_eq!(of(None).message, "the previews do not build: no `x` here");
 }
 
 #[test]
