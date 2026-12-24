@@ -71,6 +71,9 @@ impl Variants {
     /// The three schemes crossed with 100 and 200 percent text and both
     /// directions: twelve images.
     pub const ALL: Variants = Variants(0x0fff);
+    /// Dark, light and high contrast, at 100 percent text, left to right:
+    /// three images.
+    pub const SCHEMES: Variants = Variants(0x0111);
     /// The window at a compact, a regular and an expanded width, in the
     /// default look.
     pub const SIZE_CLASSES: Variants = Variants(0x7000);
@@ -195,14 +198,19 @@ impl Variant {
 /// The folder of the app's golden images: `tests/golden/` beside the
 /// `Cargo.toml` of the crate whose test runs, as Cargo names it.
 pub(super) fn golden_folder() -> PathBuf {
-    let crate_folder =
-        std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(PathBuf::new, PathBuf::from);
-    crate_folder.join("tests/golden")
+    crate_folder().join("tests/golden")
 }
 
-/// Where an image that does not match is kept for review.
-fn kept_folder() -> PathBuf {
-    std::env::temp_dir().join("dukui-golden")
+/// The folder of the crate whose test runs.
+pub(super) fn crate_folder() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(PathBuf::new, PathBuf::from)
+}
+
+/// Where an image that does not match is kept for review: the folder that
+/// `DUKUI_KEPT` names, as `dukovo test` does to show it beside the other.
+pub(super) fn kept_folder() -> PathBuf {
+    std::env::var_os("DUKUI_KEPT")
+        .map_or_else(|| std::env::temp_dir().join("dukui-golden"), PathBuf::from)
 }
 
 impl TestApp {
@@ -418,6 +426,12 @@ mod tests {
         assert_eq!(all[11], "row-high-contrast-200-rtl");
         let looks: Vec<_> = Variants::ALL.each().map(Variant::look).collect();
         assert_eq!(looks[5], (Scheme::Light, 100, Direction::RightToLeft));
+    }
+
+    #[test]
+    fn the_schemes_are_the_usual_look_in_each() {
+        let names = names(Variants::SCHEMES);
+        assert_eq!(names, ["row", "row-light-100-ltr", "row-high-contrast-100-ltr"]);
     }
 
     #[test]

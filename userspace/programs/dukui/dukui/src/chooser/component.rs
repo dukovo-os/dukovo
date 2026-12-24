@@ -42,6 +42,8 @@ pub(crate) struct Setup {
     /// The folder shown first.
     pub(crate) folder: PathBuf,
     pub(crate) home: PathBuf,
+    /// The folder that the person sees nothing outside of.
+    pub(crate) within: PathBuf,
 }
 
 /// What the chooser asks the person for.
@@ -264,7 +266,9 @@ impl Chooser {
             folder: setup.folder.clone(),
             name: setup.name.clone(),
             // Nothing here reads the disk, which may not answer.
-            places: vec![(0, setup.home.clone()), (1, PathBuf::from("/"))],
+            places: std::iter::once((0, setup.home.clone()))
+                .chain((setup.within != setup.home).then(|| (1, setup.within.clone())))
+                .collect(),
             wanted: None,
             setup,
             entries: Vec::new(),
@@ -307,7 +311,8 @@ impl Chooser {
     }
 
     fn go(&mut self, folder: PathBuf, cx: &mut Cx<Chooser>) {
-        self.folder = folder;
+        let shown = folder.starts_with(&self.setup.within);
+        self.folder = if shown { folder } else { self.setup.home.clone() };
         self.asking = Asking::Nothing;
         self.typed.clear();
         self.refused = None;
@@ -999,6 +1004,7 @@ mod tests {
             name: String::new(),
             folder: home.clone(),
             home: home.clone(),
+            within: PathBuf::from("/"),
         });
         assert_eq!(chooser.places, [(0, home), (1, PathBuf::from("/"))]);
     }

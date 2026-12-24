@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The folders an app has while it is previewed: one for its own files, and
+//! a home with a few of a person's, which its choosers show. Both are made
+//! as it starts and go as it ends, so that nothing it does reaches the
+//! developer's files.
+
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+/// The files of the home, each with what is in it.
+const FILES: [(&str, &str); 9] = [
+    ("Documents/Letter to the landlord.txt", "Dear Ms. Okafor,\n\nThe tap drips again.\n"),
+    ("Documents/Budget.csv", "Month,Rent,Food\nJanuary,900,310\nFebruary,900,285\n"),
+    ("Documents/Trips/Packing list.md", "# Packing list\n\n- Boots\n- Lamp\n- Map\n"),
+    ("Documents/Trips/Lake.md", "# Lake\n\nLeave Friday after four.\n"),
+    ("Documents/Recipes/Bread.md", "# Bread\n\nFlour, water, salt, and a day.\n"),
+    ("Downloads/Ticket.html", "<!doctype html>\n<title>Ticket</title>\n<p>Seat 14A\n"),
+    ("Development/hello/main.rs", "fn main() {\n    println!(\"Hello\");\n}\n"),
+    ("Pictures/Sun.svg", SUN),
+    ("Pictures/Night/Moon.svg", MOON),
+];
+
+const SUN: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 96 64\">\
+    <rect width=\"96\" height=\"64\" fill=\"#8ec7ff\"/>\
+    <circle cx=\"66\" cy=\"22\" r=\"11\" fill=\"#ffd35a\"/>\
+    <path d=\"M0 64V44q24-14 48 0t48-4v24z\" fill=\"#3f8f57\"/></svg>\n";
+
+const MOON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 96 64\">\
+    <rect width=\"96\" height=\"64\" fill=\"#0b1530\"/>\
+    <circle cx=\"30\" cy=\"20\" r=\"9\" fill=\"#e9eefc\"/>\
+    <path d=\"M0 64V50q24-10 48 0t48-2v16z\" fill=\"#1c2f57\"/></svg>\n";
+
+/// The empty folders of the home.
+const FOLDERS: [&str; 3] = ["Desktop", "Music", "Videos"];
+
+/// The folders, which go with this.
+#[derive(Debug)]
+pub(super) struct Stay {
+    root: PathBuf,
+}
+
+impl Stay {
+    /// Makes the folders for this process.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be made.
+    pub(super) fn new() -> io::Result<Stay> {
+        let number = u64::from_le_bytes(sysapi::random::bytes()?);
+        let root = std::env::temp_dir().join(format!("dukovo-preview-{number:016x}"));
+        // One that is there is not this process's to use.
+        fs::create_dir(&root)?;
+        let stay = Stay { root };
+        fs::create_dir(stay.data())?;
+        for folder in FOLDERS {
+            fs::create_dir_all(stay.home().join(folder))?;
+        }
+        for (name, holds) in FILES {
+            let path = stay.home().join(name);
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::write(path, holds)?;
+        }
+        Ok(stay)
+    }
+
+    /// The folder of the app's own files.
+    pub(super) fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
+    /// The person's home.
+    pub(super) fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    #[cfg(test)]
+    fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Drop for Stay {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            let root: &Path = &self.root;
+            crate::log::info(format_args!("{} stays: {error}", root.display()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stay_has_a_home_with_files_and_leaves_nothing() {
+        let stay = Stay::new().unwrap();
+        let root = stay.root().to_path_buf();
+        assert!(stay.data().is_dir());
+        assert!(stay.home().join("Documents/Trips/Packing list.md").is_file());
+        assert!(stay.home().join("Music").is_dir());
+        fs::write(stay.data().join("notes.toml"), "").unwrap();
+        drop(stay);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn two_stays_share_nothing() {
+        let (one, other) = (Stay::new().unwrap(), Stay::new().unwrap());
+        assert_ne!(one.root(), other.root());
+    }
+}

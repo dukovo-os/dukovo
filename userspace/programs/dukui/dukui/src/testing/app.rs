@@ -176,7 +176,17 @@ pub struct TestApp {
     pub(super) stand: Stand,
     /// The screens the desktop's app starts with.
     pub(super) screens: Vec<Screen>,
+    /// Pixels to a point.
+    pub(super) scale: f64,
+    /// The fonts, words, icons and pictures, for a preview, which has not
+    /// a test's.
+    pub(super) shared: Option<Shared>,
+    /// What a preview sets before its first window opens.
+    pub(super) ready: Option<Ready>,
 }
+
+/// What is done to the app before its first window opens.
+pub(super) type Ready = Box<dyn FnOnce(&mut AppHost<Headless>)>;
 
 impl Engine {
     /// The driven window's ID on the platform.
@@ -229,6 +239,9 @@ impl TestApp {
             seed: SEED,
             stand: Stand::default(),
             screens: vec![super::shell::screen(1)],
+            scale: 1.0,
+            shared: None,
+            ready: None,
         }
     }
 
@@ -240,11 +253,15 @@ impl TestApp {
     /// never asks.
     #[must_use]
     pub fn showing<C: Component>(component: C) -> TestApp {
+        TestApp::new(TestApp::showing_as_app(component))
+    }
+
+    /// The app of one window that shows `component`.
+    pub(super) fn showing_as_app<C: Component>(component: C) -> App {
         let held = Cell::new(Some(component));
-        let app = App::new(SHOWING_ID).window(move || {
+        App::new(SHOWING_ID).window(move || {
             held.take().expect("an app made by `TestApp::showing` opens one window")
-        });
-        TestApp::new(app)
+        })
     }
 
     /// This test app with its frames drawn on the render thread and shown
@@ -798,14 +815,14 @@ impl TestApp {
         }
         AHEAD.set(0);
         let platform = if panels.is_empty() {
-            Headless::default()
+            Headless::with_scale(self.scale)
         } else {
             Headless::desktop(self.screens.clone())
         };
         let mut host = AppHost::start(
             platform,
             runtime,
-            Shared::for_tests_of(messages()),
+            self.shared.take().unwrap_or_else(|| Shared::for_tests_of(messages())),
             options,
             frames_clock,
         )
@@ -813,6 +830,9 @@ impl TestApp {
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
         host.platform_mut().push(Event::Look(self.look.clone()));
+        if let Some(ready) = self.ready.take() {
+            ready(&mut host);
+        }
         let opened = match windows {
             Some(windows) if panels.is_empty() => {
                 host.open_first(windows, self.asked.take().unwrap_or_default())
@@ -997,8 +1017,8 @@ impl TestApp {
         // A panel has the size its place gives it.
         if !engine.host.is_desktop() && engine.host.shown().size() != size {
             let state = WindowState { active: true, ..WindowState::default() };
-            let configure =
-                Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
+            let (size, scale) = (Some(size), self.scale);
+            let configure = Event::Configure { window, size, state, scale, serial: None };
             engine.host.platform_mut().push(configure);
         }
         self.settle_work();
@@ -1104,10 +1124,11 @@ impl TestWindow<'_> {
     }
 
     fn set_hidden(&mut self, suspended: bool) {
+        let scale = self.app.scale;
         let engine = self.app.engine_mut();
         let window = engine.window();
         let state = WindowState { suspended, active: !suspended, ..WindowState::default() };
-        let configure = Event::Configure { window, size: None, state, scale: 1.0, serial: None };
+        let configure = Event::Configure { window, size: None, state, scale, serial: None };
         engine.host.platform_mut().push(configure);
         self.app.settle_work();
     }

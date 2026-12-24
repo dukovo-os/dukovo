@@ -333,7 +333,21 @@ impl<P: Platform> AppHost<P> {
     /// When there is no window server for too long, or the render thread
     /// fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
-        while self.open_count() > 0 || self.is_quiet_start() || self.is_desktop() {
+        self.run_with(|_| true)
+    }
+
+    /// Runs the app as [`AppHost::run`] does, and calls `before` before each
+    /// wait, which says whether the app goes on.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppHost::run`]'s.
+    pub(crate) fn run_with(
+        &mut self,
+        mut before: impl FnMut(&mut Self) -> bool,
+    ) -> Result<(), PlatformError> {
+        while before(self) && (self.open_count() > 0 || self.is_quiet_start() || self.is_desktop())
+        {
             let left = self.wake_in();
             self.wait(Instant::now() + left)?;
             self.turn()?;
@@ -342,6 +356,25 @@ impl<P: Platform> AppHost<P> {
             self.save_at_quit();
         }
         self.finish()
+    }
+
+    /// What wakes the app's loop, for a thread that has something for it.
+    #[cfg(feature = "preview")]
+    pub(crate) fn waker(&self) -> dukui_platform::Waker {
+        self.app.event_loop.waker()
+    }
+
+    /// Reads the app's words anew, from `catalog`, and its pictures from
+    /// their files, and shows both.
+    #[cfg(feature = "preview")]
+    pub(crate) fn read_again(&mut self, catalog: crate::i18n::Catalog) {
+        self.app.shared.read_again(catalog);
+        for window in &mut self.windows {
+            window.enter();
+            window.retheme(&mut self.app);
+            window.carry_out_effects(&mut self.app);
+        }
+        self.app.runtime.rebuild_every_view(SystemValue::Look);
     }
 
     /// How long the loop may sleep: not at all while the last turn left

@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -99,6 +99,12 @@ pub(super) struct Choosers {
 }
 
 impl Choosers {
+    /// What the chooser shows no folder outside of: everything, unless the
+    /// home is one that was made for the app.
+    fn within(&self, home: &Path) -> PathBuf {
+        if self.home.is_some() { home.to_path_buf() } else { PathBuf::from("/") }
+    }
+
     fn home(&self) -> PathBuf {
         self.home.clone().unwrap_or_else(|| {
             std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
@@ -137,6 +143,7 @@ impl Runtime {
             kinds: ask.kinds,
             name: ask.name,
             folder: self.choosers.last_folder.clone().unwrap_or_else(|| home.clone()),
+            within: self.choosers.within(&home),
             home,
         };
         let id = InstanceId::new();

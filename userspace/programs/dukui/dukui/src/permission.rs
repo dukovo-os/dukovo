@@ -62,7 +62,7 @@ pub enum PermissionKind {
 
 impl PermissionKind {
     /// Every kind.
-    const ALL: [PermissionKind; 9] = [
+    pub(crate) const ALL: [PermissionKind; 9] = [
         PermissionKind::Camera,
         PermissionKind::Microphone,
         PermissionKind::ScreenCapture,

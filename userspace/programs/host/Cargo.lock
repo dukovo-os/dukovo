@@ -1826,6 +1826,7 @@ dependencies = [
  "accesskit",
  "consent",
  "dukui-actions-protocol",
+ "dukui-host",
  "dukui-macros",
  "dukui-platform",
  "dukui-render",

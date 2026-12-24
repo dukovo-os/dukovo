@@ -398,8 +398,23 @@ impl App {
     /// return: its process ends once its last writes have, and the new
     /// version starts.
     pub fn launch(self) -> Result {
+        #[cfg(feature = "preview")]
+        if crate::preview::launches() {
+            return crate::preview::launch(self);
+        }
         let id = self.id.clone();
         reported(&id, desktop::run(self))
+    }
+
+    /// The app's ID, and how much of its pictures is kept.
+    #[cfg(feature = "preview")]
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[cfg(feature = "preview")]
+    pub(crate) fn image_cache_size(&self) -> usize {
+        self.image_cache
     }
 
     /// The windows `main` described, if it named the first, and the About
@@ -475,7 +490,7 @@ pub(crate) fn name_in(translations: &Translations) -> Option<String> {
 /// name in `catalog`, or its ID when the catalog does not name it. The
 /// person's languages come with the desktop's look, after the window
 /// opens, and the window host gives the name in them once they come.
-fn opening_title(id: &str, catalog: &Catalog) -> String {
+pub(crate) fn opening_title(id: &str, catalog: &Catalog) -> String {
     name_in(&Translations::new(&["en-US"], catalog)).unwrap_or_else(|| id.to_owned())
 }
 

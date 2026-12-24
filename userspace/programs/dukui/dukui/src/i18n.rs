@@ -263,15 +263,17 @@ impl Translations {
                 let shown_in = formatting_language(&requested, formats.as_ref(), language);
                 let words = bundle(
                     language.clone(),
-                    &shown_in,
+                    // A test language changes the words, wherever the
+                    // person's numbers are written.
+                    &formatting_language(&requested, None, language),
                     std::iter::once(english_terms.as_str()).chain(files),
                 );
                 Written { words, shown_in }
             })
             .collect();
         let first = requested.first().cloned().unwrap_or_else(english);
-        let shown_in = formats.clone().unwrap_or(first);
-        let builtin = Written { words: bundle(english(), &shown_in, [DUKUI_ENGLISH]), shown_in };
+        let words = bundle(english(), &first, [DUKUI_ENGLISH]);
+        let builtin = Written { words, shown_in: formats.clone().unwrap_or(first) };
         Translations {
             requested,
             formats,
@@ -380,7 +382,8 @@ impl Translations {
     fn embedded(&self, source: &'static str) -> Rc<Written> {
         Rc::clone(self.embedded.borrow_mut().entry(source).or_insert_with(|| {
             let shown_in = self.formatting_language();
-            Rc::new(Written { words: bundle(english(), &shown_in, [source]), shown_in })
+            let first = self.requested.first().cloned().unwrap_or_else(english);
+            Rc::new(Written { words: bundle(english(), &first, [source]), shown_in })
         }))
     }
 }
@@ -416,13 +419,14 @@ fn format_value(value: &FluentValue, intls: &IntlLangMemoizer) -> Option<String>
 
 /// A bundle of messages in `language`, which picks their plural forms,
 /// holding `files`, later files over earlier ones, with Fluent's built-in
-/// functions (`NUMBER`). A test language `shown_in` changes the words.
+/// functions (`NUMBER`). Where the person's own tag of it, `asked`, is a test
+/// language, that changes the words.
 fn bundle<'a>(
     language: LanguageIdentifier,
-    shown_in: &LanguageIdentifier,
+    asked: &LanguageIdentifier,
     files: impl IntoIterator<Item = &'a str>,
 ) -> Bundle {
-    let transform = pseudo::transform(shown_in);
+    let transform = pseudo::transform(asked);
     let mut bundle = FluentBundle::new(vec![language]);
     // Arguments go between isolation marks, so a name in Arabic cannot
     // reorder an English sentence (section 43.5).

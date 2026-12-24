@@ -234,20 +234,35 @@ fn write_png(path: &Path, picture: &Picture) {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).unwrap_or_else(|why| panic!("{}: {why}", folder.display()));
     }
-    let file =
-        std::fs::File::create(path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
-    let mut encoder = png::Encoder::new(
-        std::io::BufWriter::new(file),
-        picture.width.into(),
-        picture.height.into(),
-    );
+    let size = (picture.width.into(), picture.height.into());
+    write(path, size, &picture.data, png::Compression::High)
+        .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+}
+
+/// Writes `pixels`, rows of `width` pixels of red, green, blue and alpha,
+/// to the PNG file `path`, quickly rather than small.
+///
+/// # Errors
+///
+/// When the file cannot be written.
+pub fn save(path: &Path, (width, height): (u32, u32), pixels: &[u8]) -> std::io::Result<()> {
+    write(path, (width, height), pixels, png::Compression::Fast)
+}
+
+fn write(
+    path: &Path,
+    (width, height): (u32, u32),
+    pixels: &[u8],
+    compression: png::Compression,
+) -> std::io::Result<()> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::High);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(&picture.data))
-        .expect("the PNG is written");
+    encoder.set_compression(compression);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixels)?;
+    Ok(writer.finish()?)
 }
 
 fn read_png(path: &Path) -> Option<Picture> {
