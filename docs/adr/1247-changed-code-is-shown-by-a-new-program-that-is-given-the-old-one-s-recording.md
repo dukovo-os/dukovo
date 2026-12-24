@@ -64,7 +64,7 @@ again reaches the same state.
   old code says nothing of a field the new code has.
 - **A state kept each 2,000 commands,** from which a long recording would
   play. It serves an app whose models are all `Stored` alone. A recording
-  of 10,000 commands plays within the time of the start (MEASURED).
+  of 10,000 commands plays in a quarter of a second as it is.
 - **DukUI as a shared library in watched builds.** It saves linking DukUI
   into each new program. A changed line is built and linked in 0.5 to 0.7 s
   as it is, and the library would be built with other flags than the app is
