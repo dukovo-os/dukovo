@@ -6,11 +6,11 @@
 //! What is wrong with it is in `testing/drawn.rs`.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use dukui_host::shown::{Clock, Shown};
-use dukui_host::{Drawn, Still};
+use dukui_host::{Drawn, Kit, Still};
 use dukui_render::golden;
 use dukui_render::tiles::{CallingThread, Renderer};
 
@@ -78,12 +78,12 @@ impl TestApp {
     }
 
     /// The window in its frame over the wallpaper, with what it opened over
-    /// itself, its title in the fonts below `fonts`.
+    /// itself. The frame is drawn with `kit`.
     ///
     /// # Errors
     ///
     /// When it has no picture, as one that is too large.
-    pub(crate) fn still(&mut self, fonts: Option<&Path>) -> io::Result<Still> {
+    pub(crate) fn still(&mut self, kit: &Kit) -> io::Result<Still> {
         // A list's rows are in the picture, where the render thread would
         // composite them from layers of their own.
         self.engine_mut().host.draw_flat(true);
@@ -104,7 +104,7 @@ impl TestApp {
             })
             .collect();
         let over: Vec<_> = over.iter().map(|(picture, at)| (drawn(picture), *at)).collect();
-        Still::framed(&title, drawn(&window), &over, (&self.look, self.scale), fonts)
+        Still::framed(&title, drawn(&window), &over, (&self.look, self.scale), kit)
     }
 }
 

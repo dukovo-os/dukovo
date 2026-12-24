@@ -5,13 +5,13 @@
 //! wallpaper, as a preview's variants are shown beside each other.
 
 use std::io;
-use std::path::Path;
 
 use dukui_platform::present::{LARGEST, PIXEL, stride_of};
 use dukui_platform::{Commit, Look, Size, WindowOptions};
 use window_frame::Rect;
 
 use crate::desk::{Dress, Input, Room};
+use crate::icon::Kit;
 use crate::paint::{Layer, Painter};
 use crate::region::Region;
 use crate::stage::Stage;
@@ -71,9 +71,8 @@ impl Drawn<'_> {
 
 impl Still {
     /// The window `window` titled `title`, at `scale` pixels to a point, in
-    /// the frame it has in `look`, with the title in the fonts below
-    /// `fonts` as [`Painter::new`] has them. `over` is what the window opened
-    /// over itself, each with its corner from the window's.
+    /// the frame it has in `look`, which is drawn with `kit`. `over` is what
+    /// the window opened over itself, each with its corner from the window's.
     ///
     /// # Errors
     ///
@@ -83,7 +82,7 @@ impl Still {
         window: Drawn<'_>,
         over: &[(Drawn<'_>, (i32, i32))],
         (look, scale): (&Look, f64),
-        fonts: Option<&Path>,
+        kit: &Kit,
     ) -> io::Result<Still> {
         let stage = Stage::new(Dress::Dukovo, look.clone());
         let desk = stage.desk();
@@ -105,7 +104,7 @@ impl Still {
         let around = (2.0 * AROUND * scale).ceil() as u32;
         let side = |length: i32| length.max(0).unsigned_abs() + around;
         desk.input(room(side(frame.w), side(frame.h)));
-        let mut painter = Painter::new(&desk, fonts);
+        let mut painter = Painter::new(&desk, kit);
         painter.paint();
         let corner = desk.shared.with(|server| server.surface(id));
         let picture = painter.again();
@@ -151,7 +150,8 @@ mod tests {
         let (window, menu) = (filled(RED, 200, 120), filled(GREEN, 40, 30));
         let window = Drawn { width: 200, height: 120, pixels: &window };
         let menu = Drawn { width: 40, height: 30, pixels: &menu };
-        Still::framed("Notes", window, &[(menu, (10, 100))], (&look, scale), None).unwrap()
+        Still::framed("Notes", window, &[(menu, (10, 100))], (&look, scale), &Kit::default())
+            .unwrap()
     }
 
     /// Where `color` begins and ends in the picture: left, top, right and
@@ -200,8 +200,8 @@ mod tests {
     #[test]
     fn pixels_that_are_not_what_they_say_are_refused() {
         let drawn = Drawn { width: 4, height: 4, pixels: &[0; 60] };
-        assert!(Still::framed("", drawn, &[], (&Look::default(), 1.0), None).is_err());
+        assert!(Still::framed("", drawn, &[], (&Look::default(), 1.0), &Kit::default()).is_err());
         let none = Drawn { width: 0, height: 0, pixels: &[] };
-        assert!(Still::framed("", none, &[], (&Look::default(), 1.0), None).is_err());
+        assert!(Still::framed("", none, &[], (&Look::default(), 1.0), &Kit::default()).is_err());
     }
 }

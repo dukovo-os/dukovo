@@ -235,7 +235,7 @@ impl Script {
         let (width, height) = WINDOW;
         let size = dukui_platform::Size { width, height };
         let (title, limits) = (title.to_owned(), Limits::default());
-        self.says(number, Say::News(Told::Main { title, size, limits, edited: false }));
+        self.says(number, Say::News(Told::Main { title, size, room: size, limits, edited: false }));
     }
 
     /// A change of src/editor.rs does not build.

@@ -4,7 +4,6 @@
 //! The window as the system has it: its size, whether it is seen, and its
 //! picture.
 
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -13,7 +12,8 @@ use softbuffer::SoftBufferError;
 use window_frame::Zoom;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::Window;
+use winit::monitor::MonitorHandle;
+use winit::window::{Icon, Window};
 
 use super::canvas::Canvas;
 use super::error::{ShowError, said};
@@ -24,6 +24,7 @@ use super::size::Asked;
 use super::typing::Wanted;
 use super::{Show, System, size};
 use crate::desk::{Cursor, Desk, Dress, Input, Room};
+use crate::icon::Kit;
 use crate::paint::Painter;
 
 /// The window, and what it shows.
@@ -35,6 +36,8 @@ pub(super) struct View {
     dress: Dress,
     zoom: Zoom,
     asked: Asked,
+    /// The largest room the app was told of.
+    most: Option<Size>,
     sight: Sight,
     focused: bool,
     /// The system says when to paint ([`super::pace`]), and was asked to.
@@ -55,6 +58,7 @@ pub(super) fn window(event_loop: &ActiveEventLoop, show: &Show) -> Result<Window
     let attributes = Window::default_attributes()
         .with_title(show.id.as_str())
         .with_visible(false)
+        .with_window_icon(show.kit.icon.as_ref().and_then(icon))
         .with_inner_size(LogicalSize::new(size.width, size.height));
     #[cfg(target_os = "linux")]
     let attributes = {
@@ -62,7 +66,21 @@ pub(super) fn window(event_loop: &ActiveEventLoop, show: &Show) -> Result<Window
         use winit::platform::wayland::WindowAttributesExtWayland;
         attributes.with_name(show.id.as_str(), show.id.as_str())
     };
+    #[cfg(windows)]
+    let attributes = {
+        // The window's icon is its title bar's alone there.
+        use winit::platform::windows::WindowAttributesExtWindows;
+        let icon = attributes.window_icon.clone();
+        attributes.with_taskbar_icon(icon)
+    };
     event_loop.create_window(attributes).map_err(|error| ShowError::Window(said(&error)))
+}
+
+/// The app's icon as a system's task bar and its list of windows show it.
+fn icon(icon: &crate::Icon) -> Option<Icon> {
+    /// Its side in pixels, from which the system makes others.
+    const SIDE: u32 = 64;
+    Icon::from_rgba(icon.drawn(SIDE)?, SIDE, SIDE).ok()
 }
 
 impl View {
@@ -71,12 +89,12 @@ impl View {
         window: Window,
         desk: Desk,
         dress: Dress,
-        fonts: Option<&Path>,
+        kit: &Kit,
     ) -> Result<View, ShowError> {
         let window = Rc::new(window);
         let canvas =
             canvas(event_loop, &window).map_err(|error| ShowError::Window(said(&error)))?;
-        let painter = Painter::new(&desk, fonts);
+        let painter = Painter::new(&desk, kit);
         let mut view = View {
             window,
             desk,
@@ -85,6 +103,7 @@ impl View {
             dress,
             zoom: Zoom::ONE,
             asked: Asked::default(),
+            most: None,
             sight: Sight::new(),
             focused: false,
             paced: wayland(event_loop) || System::HERE == System::Windows,
@@ -126,28 +145,57 @@ impl View {
         self.expose();
     }
 
-    /// It may be on another screen now, which shows more or fewer pictures a
-    /// second.
+    /// The screen the window is on, or will be: Wayland says so only once it
+    /// shows.
+    fn monitor(&self) -> Option<MonitorHandle> {
+        self.window.current_monitor().or_else(|| self.window.available_monitors().next())
+    }
+
+    /// It may be on another screen now, which has place for more or less, and
+    /// shows more or fewer pictures a second.
     pub fn screen(&mut self) {
-        let rate = self.window.current_monitor().and_then(|it| it.refresh_rate_millihertz());
+        let monitor = self.monitor();
+        let most = size::most(self.dress, self.zoom, monitor.as_ref().map(MonitorHandle::size));
+        if self.most.replace(most) != Some(most) {
+            self.desk.input(Input::Most(most));
+        }
+        let rate = monitor.and_then(|monitor| monitor.refresh_rate_millihertz());
         if let Some(refresh) = refresh_of(rate).filter(|refresh| *refresh != self.pace.refresh) {
             self.pace.refresh = refresh;
             self.desk.input(Input::Refresh(refresh));
         }
     }
 
-    /// The app's first window asks for `size` within `limits`.
-    pub fn adopt(&mut self, size: Size, limits: Limits) {
-        let (size, limited) = self.asked.ask(size, limits);
+    /// The app's first window asks for `size` within `limits`, and all of its
+    /// windows for `room`.
+    pub fn adopt(&mut self, size: Size, room: Size, limits: Limits) {
+        let (now, scale) = (self.window.inner_size(), self.window.scale_factor());
+        let (room, limited) = self.asked.ask((size, room), limits, now.to_logical(scale));
         if limited {
             self.limit();
         }
-        let Some(size) = size else { return };
+        let Some(room) = room else { return };
         if self.window.is_maximized() || self.window.fullscreen().is_some() {
             return;
         }
-        let screen = self.window.current_monitor().map(|monitor| monitor.size());
-        let wanted = size::window(self.dress, size, self.zoom, screen);
+        let monitor = self.monitor();
+        let screen = monitor.as_ref().map(MonitorHandle::size);
+        let wanted = size::window(self.dress, room, self.zoom, screen);
+        self.asked.give(wanted.to_logical(scale), now.to_logical(scale));
+        // Before it shows, the system says where it goes.
+        if self.sight.open
+            && let (Some(monitor), Ok(at)) = (monitor, self.window.outer_position())
+        {
+            let outer = self.window.outer_size();
+            let frame = |outer: u32, inner: u32| outer.saturating_sub(inner);
+            let whole = PhysicalSize::new(
+                wanted.width + frame(outer.width, now.width),
+                wanted.height + frame(outer.height, now.height),
+            );
+            if let Some(to) = size::moved(at, whole, (monitor.position(), monitor.size())) {
+                self.window.set_outer_position(to);
+            }
+        }
         // A size that is there at once is told by no event.
         if self.window.request_inner_size(wanted).is_some() {
             self.sized();

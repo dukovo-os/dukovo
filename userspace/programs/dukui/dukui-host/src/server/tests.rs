@@ -265,6 +265,189 @@ fn a_later_window_opens_all_of_it_in_the_room() {
     }
 }
 
+/// The room the news says the app's windows need.
+fn needs(news: &[News]) -> Option<Size> {
+    news.iter().rev().find_map(|news| match news {
+        News::Main { room, .. } => Some(*room),
+        _ => None,
+    })
+}
+
+impl Rig {
+    /// A stage whose room is made as large as its windows need, up to `most`.
+    fn made_to_measure(most: Size, scale: f64) -> Rig {
+        let mut rig = Rig::new(Dress::Dukovo, scale);
+        rig.0.input(Input::Most(most));
+        rig
+    }
+
+    fn make_room(&mut self, (width, height): (u32, u32)) {
+        let pixels = |points: u32| (f64::from(points) * self.0.zoom.number()) as u32;
+        let room =
+            Room { width: pixels(width), height: pixels(height), scale: self.0.zoom.number() };
+        self.0.input(Input::Room(room));
+        for window in self.0.windows.keys().copied().collect::<Vec<_>>() {
+            self.draw(window);
+        }
+    }
+
+    /// The frame of the window in points: left, top, right and bottom.
+    fn frame(&self, window: WindowId) -> [i32; 4] {
+        let (at, size) = (self.0.windows[&window].at, self.0.windows[&window].size);
+        let theme = &self.0.dressing.theme;
+        let (width, height) = Margins::of(theme, Shape::Normal, Bar::Full).around(pair(size));
+        [at.0, at.1, at.0 + width, at.1 + height]
+    }
+}
+
+#[test]
+fn windows_stand_side_by_side_in_a_room_that_is_made_for_them() {
+    for scale in [1.0, 2.0] {
+        let mut rig = Rig::made_to_measure(Size { width: 1600, height: 900 }, scale);
+        let app = rig.window();
+        let alone = needs(&rig.news()).unwrap();
+        rig.make_room((alone.width + 48, alone.height + 48));
+        let [left, top, right, bottom] = rig.frame(app);
+        assert_eq!((left, top), (24, 24));
+
+        let inspector = rig.open(Role::Toplevel, (600, 500));
+        let news = rig.news();
+        assert_eq!(asks_for(&news), Some(alone), "the first asks for no more than it did");
+        let both = needs(&news).unwrap();
+        rig.make_room((both.width + 48, both.height + 48));
+        assert_eq!(rig.frame(app), [left, top, right, bottom], "it stays where it was");
+        let beside = rig.frame(inspector);
+        assert_eq!((beside[0], beside[1]), (right + 24, 24));
+        assert_eq!(pair(both), (beside[2] - 24, beside[3] - 24));
+        assert_eq!(rig.0.windows[&inspector].size, Size { width: 600, height: 500 });
+
+        rig.0.close(inspector);
+        assert_eq!(needs(&rig.news()), Some(alone));
+    }
+}
+
+#[test]
+fn a_room_too_small_for_every_window_shows_all_of_their_buttons() {
+    let most = Size { width: 700, height: 500 };
+    let mut rig = Rig::made_to_measure(most, 1.0);
+    let sizes = [(400, 300), (500, 400), (5000, 5000)];
+    let windows = sizes.map(|size| rig.open(Role::Toplevel, size));
+    let least = Limits { min: Some(Size { width: 900, height: 200 }), ..Limits::default() };
+    assert_eq!(needs(&rig.news()), Some(most));
+    rig.make_room((700, 500));
+    let frames = windows.map(|window| rig.frame(window));
+    for (frame, before) in frames.iter().zip([None].into_iter().chain(frames.iter().map(Some))) {
+        let [left, top, right, bottom] = *frame;
+        assert!(left >= 0 && top >= 0 && right <= 700 && bottom <= 500, "{frames:?}");
+        assert!(before.is_none_or(|before| before[..2] != frame[..2]), "{frames:?}");
+    }
+    assert_eq!(rig.0.windows[&windows[0]].size, Size { width: 400, height: 300 });
+    // One that cannot be so small reaches out of the room on the left.
+    rig.0.set_limits(windows[2], least).unwrap();
+    let [left, top, right, _] = rig.frame(windows[2]);
+    assert!(left < 0 && top >= 0 && right == 700, "{left} {top} {right}");
+
+    // The person moves one, and makes the room larger, and small.
+    rig.draw(windows[2]);
+    let (from, before) = (rig.bar(windows[1]), rig.frame(windows[1]));
+    rig.0.raise(windows[1]);
+    rig.drag(from, (40, 30));
+    rig.make_room((1500, 900));
+    let [left, top, ..] = rig.frame(windows[1]);
+    assert_eq!((left, top), (before[0] + 40, before[1] + 30), "it is where the person put it");
+    assert!(rig.0.windows[&windows[2]].size.height > 800, "it has what room there is");
+    rig.make_room((80, 60));
+    let [left, top, ..] = rig.frame(windows[1]);
+    assert!(left < 80 && top < 60, "{left} {top}");
+}
+
+#[test]
+fn an_app_that_was_busy_hears_how_things_are_and_every_press() {
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    let surface = rig.0.surface(window);
+    rig.point(PointerKind::Move, (surface.x + 5, surface.y + 5));
+    rig.told();
+    let key = |code, repeat| {
+        Input::Key(KeyEvent {
+            window,
+            key: dukui_platform::Key::Character("a".into()),
+            code,
+            text: None,
+            latin: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::default(),
+            time: Duration::ZERO,
+        })
+    };
+    for step in 0..500 {
+        rig.point(PointerKind::Move, (surface.x + step % 300, surface.y + 9));
+        rig.0.input(Input::Room(Room { width: 1000 + step as u32, height: 700, scale: 1.5 }));
+        rig.0.input(Input::Room(Room { width: 1000 + step as u32, height: 700, scale: 1.0 }));
+        rig.0.input(Input::Look(Box::default()));
+    }
+    for step in 0..500 {
+        rig.0.input(key(30, step > 0));
+    }
+    let surface = rig.0.surface(window);
+    for _ in 0..3 {
+        rig.point(PointerKind::Move, (surface.x + 20, surface.y + 20));
+        rig.point(PointerKind::Move, (surface.x + 30, surface.y + 30));
+        rig.point(PRESS, (surface.x + 30, surface.y + 30));
+        rig.point(LET_GO, (surface.x + 30, surface.y + 30));
+    }
+    let told = rig.told();
+    assert!(told.len() < 40, "{}", told.len());
+    assert_eq!(configured(&told, window).unwrap().0, Size { width: 400, height: 300 });
+    let keys = told.iter().filter(|event| matches!(event, Event::Key(_))).count();
+    assert_eq!(keys, 2, "the key and that it is held");
+    let kinds: Vec<_> = Rig::pointer(&told, window).iter().map(|(kind, ..)| *kind).collect();
+    let of = |kind| kinds.iter().filter(|told| **told == kind).count();
+    assert_eq!((of(PRESS), of(LET_GO)), (3, 3));
+    assert!(of(PointerKind::Move) < 10, "{kinds:?}");
+}
+
+#[test]
+fn a_press_whose_pointer_is_taken_away_does_nothing() {
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    let surface = rig.0.surface(window);
+    let inside = (surface.x + 20, surface.y + 20);
+    rig.click(inside);
+    rig.told();
+    rig.point(PRESS, inside);
+    rig.point(PointerKind::Leave, inside);
+    let kinds = |told: &[Event]| -> Vec<PointerKind> {
+        let kinds = Rig::pointer(told, window).into_iter().map(|(kind, ..)| kind);
+        kinds.filter(|kind| *kind != PointerKind::Move).collect()
+    };
+    assert_eq!(kinds(&rig.told()), [PRESS, PointerKind::Leave]);
+    // The button comes up elsewhere, and the pointer is back.
+    rig.point(LET_GO, inside);
+    rig.point(PointerKind::Move, inside);
+    assert_eq!(kinds(&rig.told()), [PointerKind::Enter]);
+
+    rig.point(PRESS, rig.knob(window, Knob::Close));
+    rig.point(PointerKind::Leave, (0, 0));
+    assert_eq!(rig.0.buttons(window), (None, None));
+    let edge = (surface.right() + 2, surface.y + 100);
+    rig.point(PRESS, edge);
+    rig.point(PointerKind::Move, (edge.0 + 50, edge.1));
+    assert!(configured(&rig.told(), window).unwrap().1.resizing);
+    rig.point(PointerKind::Leave, edge);
+    let told = rig.told();
+    assert!(!configured(&told, window).unwrap().1.resizing);
+    assert!(!told.contains(&Event::Close(window)));
+
+    rig.point(PRESS, inside);
+    rig.0.start_drag(window).unwrap();
+    rig.told();
+    rig.point(PointerKind::Leave, inside);
+    let left = Event::Drag { window, event: DragEvent::Leave };
+    assert_eq!(rig.told(), [left, Event::DragEnded { dropped: false }]);
+}
+
 #[test]
 fn the_pointer_is_told_in_the_window_s_points_and_a_press_holds_it() {
     let mut rig = Rig::new(Dress::Dukovo, 2.0);
@@ -523,6 +706,7 @@ fn the_desk_hears_of_the_first_window_what_shows_and_the_field_that_is_typed_in(
     let main = |title: &str, edited| News::Main {
         title: title.into(),
         size: size_of(frame),
+        room: size_of(frame),
         limits: Limits::default(),
         edited,
     };

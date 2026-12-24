@@ -35,7 +35,7 @@ use dukui_platform::WindowOptions;
 
 use super::past::Copies;
 use super::stay::Stay;
-use super::{allow, catalog, named_fonts, no_window, project, shared};
+use super::{allow, catalog, kit, no_window, project, shared};
 use crate::app::{App, Begin, Folders};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
@@ -69,7 +69,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
     let dress = if is_past { Dress::Bare } else { Dress::Dukovo };
     let stage = Stage::new(dress, first.shown.look());
     let desk = stage.desk();
-    let painting = serve::paint_into(&desk, named_fonts(), to)?;
+    let painting = serve::paint_into(&desk, kit(), to)?;
     let (plays, to) = first.plays.take().unzip();
     let to = to.flatten();
     let recording = match plays.map(|file| Recording::of_app(app.id(), &file)) {

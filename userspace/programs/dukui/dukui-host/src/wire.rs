@@ -191,6 +191,24 @@ pub enum Say {
     },
 }
 
+impl Say {
+    /// Whether nothing is lost when this is said and `before`, which was not
+    /// said yet, never is: of the steps the inspector goes through the last
+    /// alone is shown, and a notification takes the place of the one before
+    /// it.
+    #[must_use]
+    pub fn replaces(&self, before: &Say) -> bool {
+        match (self, before) {
+            (Say::Past { .. } | Say::PastEnd, Say::Past { .. } | Say::PastEnd) => true,
+            (Say::Notice(Notice { id, .. }) | Say::NoticeGone(id), Say::Notice(before)) => {
+                *id == before.id
+            }
+            (Say::NoticeGone(id), Say::NoticeGone(before)) => id == before,
+            _ => false,
+        }
+    }
+}
+
 /// What a picture's message holds: the pixels that are another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Painted {

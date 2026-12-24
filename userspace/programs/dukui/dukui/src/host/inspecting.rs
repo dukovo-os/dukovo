@@ -234,6 +234,7 @@ impl<P: Platform> AppHost<P> {
         let Some(window) = self.windows.get(before) else { return false };
         let root = window.root;
         let public = window.public;
+        or_logged(self.app.platform.set_icon(window.id, "edit-find"));
         let announced = self.announced(root);
         self.inspecting = Some(Inspecting {
             asks,

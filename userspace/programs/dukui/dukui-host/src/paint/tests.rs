@@ -9,6 +9,7 @@ use dukui_platform::{
 
 use super::*;
 use crate::desk::{Input, Room};
+use crate::icon::Icon;
 use crate::stage::Stage;
 
 /// A stage, the presenter its windows are drawn through, and its painter.
@@ -27,10 +28,14 @@ const HEIGHT: u32 = 360;
 
 impl Rig {
     fn new(dress: Dress, scheme: Scheme, scale: f64) -> Rig {
+        Rig::with(dress, scheme, scale, &Kit::default())
+    }
+
+    fn with(dress: Dress, scheme: Scheme, scale: f64, kit: &Kit) -> Rig {
         let mut stage = Stage::new(dress, Look { scheme, ..Look::default() });
         let (frames, desk) = (stage.presenter().unwrap(), stage.desk());
         desk.input(Input::Room(Room { width: WIDTH, height: HEIGHT, scale }));
-        let (painter, anew) = (Painter::new(&desk, None), Painter::new(&desk, None));
+        let (painter, anew) = (Painter::new(&desk, kit), Painter::new(&desk, kit));
         Rig { stage, frames, desk, painter, anew, number: 0 }
     }
 
@@ -204,6 +209,42 @@ fn a_window_whose_dialog_shows_is_dimmed_and_striped_in_high_contrast() {
                 assert!(row.contains(&shown), "{shown:x} in {row:x?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_frame_has_the_app_s_icon_or_the_one_its_window_names() {
+    /// A dot, which leaves the corners of its square free.
+    const DOT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <circle cx="8" cy="8" r="4" fill="#12ab34"/></svg>"##;
+    let dot = 0xff12_ab34;
+    for scale in [1.0, 2.0] {
+        let kit = Kit { icon: Icon::new(DOT.into()), resources: None };
+        let mut rig = Rig::with(Dress::Dukovo, Scheme::HighContrast, scale, &kit);
+        let window = rig.open(Role::Toplevel, (200, 80), 0xffff_ffff);
+        rig.paint("it opened");
+        let square = |rig: &Rig| {
+            let (icon, corner) =
+                rig.desk.shared.with(|server| (server.layout(window).icon, server.corner(window)));
+            let icon = icon.moved(corner.0, corner.1);
+            let across = |y| (icon.x..icon.right()).map(move |x| (x, y));
+            let places = (icon.y..icon.bottom()).flat_map(across);
+            let pixels: Vec<u32> = places.map(|(x, y)| rig.pixel(x, y)).collect();
+            (rig.pixel(icon.x + icon.w / 2, icon.y + icon.h / 2), pixels)
+        };
+        let (middle, own) = square(&rig);
+        assert_eq!(middle, dot);
+        // Above the dot nothing of another icon shows.
+        let above = |pixels: &[u32]| {
+            pixels[..pixels.len() / 5].iter().filter(|pixel| **pixel != pixels[0]).count()
+        };
+        assert_eq!(above(&own), 0);
+
+        // The set is not there, so the window has the one of any window.
+        rig.stage.set_icon(window, "edit-find").unwrap();
+        rig.paint("its icon is another");
+        let (_, other) = square(&rig);
+        assert!(!other.contains(&dot) && above(&other) > 0);
     }
 }
 

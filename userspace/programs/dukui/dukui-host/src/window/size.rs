@@ -10,7 +10,7 @@
 
 use dukui_platform::{Limits, Size};
 use window_frame::Zoom;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 
 use crate::desk::Dress;
 
@@ -29,22 +29,85 @@ const MOST: u32 = 16_384;
 /// for the system's own bars and the window's title.
 const TENTHS: u64 = 9;
 
+/// How far a size may be from the one that was asked for, in the system's
+/// points, and still be it: a system rounds, at each change of its scale.
+const NEAR: f64 = 2.0;
+
 /// What the app asked for. Only what is new is done: a size the person gave
-/// the window stays until the app asks for another.
+/// the window stays until the app's first window asks for another.
 #[derive(Debug, Default)]
 pub(super) struct Asked {
     size: Option<Size>,
+    room: Option<Size>,
     /// The sizes the app's first window can have.
     pub limits: Limits,
+    /// The size the window was last to have, and the one it had then, which
+    /// it still has until the system comes to it.
+    given: Option<[LogicalSize<f64>; 2]>,
 }
 
 impl Asked {
-    /// The app asks for this. Gives the size where it is another than
-    /// before, and whether the limits are.
-    pub fn ask(&mut self, size: Size, limits: Limits) -> (Option<Size>, bool) {
+    /// The app's first window asks for `size` and all of its windows for
+    /// `room`, while the window is `now` large. Gives the room the window is
+    /// to show, where that is another than before, and whether the limits
+    /// are.
+    pub fn ask(
+        &mut self,
+        (size, room): (Size, Size),
+        limits: Limits,
+        now: LogicalSize<f64>,
+    ) -> (Option<Size>, bool) {
         let limited = std::mem::replace(&mut self.limits, limits) != limits;
         let sized = self.size.replace(size) != Some(size);
-        (sized.then_some(size), limited)
+        let roomed = self.room.replace(room) != Some(room);
+        ((sized || (roomed && !self.is_the_person_s(now))).then_some(room), limited)
+    }
+
+    /// The window is to be `size` large, and is `now`.
+    pub fn give(&mut self, size: LogicalSize<f64>, now: LogicalSize<f64>) {
+        self.given = Some([size, now]);
+    }
+
+    /// Whether the person gave the window the size it has `now`.
+    fn is_the_person_s(&self, now: LogicalSize<f64>) -> bool {
+        let near = |one: f64, other: f64| (one - other).abs() <= NEAR;
+        let is =
+            |size: LogicalSize<f64>| near(size.width, now.width) && near(size.height, now.height);
+        self.given.is_some_and(|given| !given.into_iter().any(is))
+    }
+}
+
+/// The largest room a window can show on a screen of `screen` pixels, in
+/// points.
+pub(super) fn most(dress: Dress, zoom: Zoom, screen: Option<PhysicalSize<u32>>) -> Size {
+    let whole = window(dress, Size { width: MOST, height: MOST }, zoom, screen);
+    let points = |pixels: u32| (f64::from(pixels) / zoom.number()).floor() as u32;
+    let side = |pixels: u32| points(pixels).saturating_sub(around(dress)).max(1);
+    Size { width: side(whole.width), height: side(whole.height) }
+}
+
+/// Where the corner of a window that is `size` large with its frame goes from
+/// `at`, so that all of it is on the screen at `corner` that is `screen`
+/// large. None if it is there.
+pub(super) fn moved(
+    at: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    (corner, screen): (PhysicalPosition<i32>, PhysicalSize<u32>),
+) -> Option<PhysicalPosition<i32>> {
+    let within = |at: i32, size: u32, corner: i32, screen: u32| {
+        let last = i64::from(corner) + i64::from(screen) - i64::from(size);
+        i32::try_from(last).map_or(at, |last| at.min(last).max(corner))
+    };
+    let x = within(at.x, size.width, corner.x, screen.width);
+    let y = within(at.y, size.height, corner.y, screen.height);
+    Some(PhysicalPosition::new(x, y)).filter(|to| *to != at)
+}
+
+/// How much wallpaper a window of `dress` shows beside the app's, in points.
+fn around(dress: Dress) -> u32 {
+    match dress {
+        Dress::Dukovo => 2 * AROUND,
+        Dress::Bare => 0,
     }
 }
 
@@ -60,19 +123,15 @@ fn pixels_of(size: Size, zoom: Zoom) -> PhysicalSize<u32> {
     PhysicalSize::new(pixels(size.width, zoom), pixels(size.height, zoom))
 }
 
-/// The size of a window that shows an app's window of `size`, on a screen
-/// of `screen` pixels.
+/// The size of a window that shows a room of `size`, on a screen of `screen`
+/// pixels.
 pub(super) fn window(
     dress: Dress,
     size: Size,
     zoom: Zoom,
     screen: Option<PhysicalSize<u32>>,
 ) -> PhysicalSize<u32> {
-    let around = match dress {
-        Dress::Dukovo => 2 * AROUND,
-        Dress::Bare => 0,
-    };
-    let side = |points: u32, least: u32| points.saturating_add(around).max(least);
+    let side = |points: u32, least: u32| points.saturating_add(around(dress)).max(least);
     let whole =
         Size { width: side(size.width, LEAST.width), height: side(size.height, LEAST.height) };
     let wanted = pixels_of(whole, zoom);
@@ -177,11 +236,53 @@ mod tests {
     #[test]
     fn the_person_s_size_stays_until_the_app_asks_for_another() {
         let mut asked = Asked::default();
+        let now = LogicalSize::new(960.0, 640.0);
         let limited = Limits { min: Some(size(200, 100)), ..Limits::default() };
-        assert_eq!(asked.ask(size(400, 300), limited), (Some(size(400, 300)), true));
-        assert_eq!(asked.ask(size(400, 300), limited), (None, false));
-        assert_eq!(asked.ask(size(400, 300), Limits::default()), (None, true));
-        assert_eq!(asked.ask(size(500, 300), Limits::default()), (Some(size(500, 300)), false));
+        let mut ask = |side, limits| asked.ask((size(side, 300), size(side, 300)), limits, now);
+        assert_eq!(ask(400, limited), (Some(size(400, 300)), true));
+        assert_eq!(ask(400, limited), (None, false));
+        assert_eq!(ask(400, Limits::default()), (None, true));
+        assert_eq!(ask(500, Limits::default()), (Some(size(500, 300)), false));
+    }
+
+    #[test]
+    fn another_window_makes_the_room_larger_unless_the_person_sized_it() {
+        let mut asked = Asked::default();
+        let (one, two) = (size(400, 300), size(900, 600));
+        let before = LogicalSize::new(960.0, 640.0);
+        let given = LogicalSize::new(448.0, 348.0);
+        let mut ask = |room, now| asked.ask((one, room), Limits::default(), now).0;
+        assert_eq!(ask(one, before), Some(one));
+        assert_eq!(ask(two, before), Some(two), "it was given no size yet");
+        asked.give(given, before);
+        let mut ask = |room, now| asked.ask((one, room), Limits::default(), now).0;
+        assert_eq!(ask(one, before), Some(one), "the system has not come to it");
+        assert_eq!(ask(two, LogicalSize::new(447.2, 349.0)), Some(two), "it rounds");
+        assert_eq!(ask(one, LogicalSize::new(700.0, 348.0)), None, "the person made it wider");
+        let mut ask = |size, now| asked.ask((size, two), Limits::default(), now).0;
+        assert_eq!(ask(two, LogicalSize::new(700.0, 348.0)), Some(two), "the app asks");
+    }
+
+    #[test]
+    fn the_largest_room_is_what_a_window_shows_on_its_screen() {
+        let screen = PhysicalSize::new(1920, 1080);
+        for (dress, room) in [(Dress::Dukovo, size(1680, 924)), (Dress::Bare, size(1728, 972))] {
+            assert_eq!(most(dress, ONE, Some(screen)), room);
+            assert_eq!(window(dress, room, ONE, Some(screen)), PhysicalSize::new(1728, 972));
+        }
+        assert_eq!(most(Dress::Dukovo, Zoom::nearest(2.0), Some(screen)), size(816, 438));
+        assert!(most(Dress::Dukovo, ONE, None).width > 10_000);
+    }
+
+    #[test]
+    fn a_window_that_grew_moves_back_onto_its_screen() {
+        let screen = (PhysicalPosition::new(1920, 0), PhysicalSize::new(1280, 1024));
+        let to = |x, y, width, height| {
+            moved(PhysicalPosition::new(x, y), PhysicalSize::new(width, height), screen)
+        };
+        assert_eq!(to(2000, 100, 700, 500), None);
+        assert_eq!(to(2500, 100, 1000, 900), Some(PhysicalPosition::new(2200, 100)));
+        assert_eq!(to(2500, 800, 1300, 600), Some(PhysicalPosition::new(1920, 424)), "too wide");
     }
 
     #[test]

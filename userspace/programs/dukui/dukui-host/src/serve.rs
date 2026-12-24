@@ -11,17 +11,21 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use crate::desk::Desk;
+use crate::icon::Kit;
 use crate::paint::Painter;
 use crate::wire::{Receiver, Say, Sender, Tell};
 
 /// How long an app has to end once its window is gone.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+
+/// How much an app says that its window has not taken before the oldest of
+/// its notifications are left out.
+const SAID_MOST: usize = 4096;
 
 /// What the painting thread is to do.
 #[derive(Default)]
@@ -48,9 +52,20 @@ impl std::fmt::Debug for Voice {
 }
 
 impl Voice {
-    /// Says `said`, soon.
+    /// Says `said`, soon. While the window takes nothing, what `said` takes
+    /// the place of is not said any more ([`Say::replaces`]), and an app that
+    /// shows one notification after another has the newest wait.
     pub fn say(&self, said: Say) {
-        self.with(|duty| duty.said.push_back(said));
+        self.with(|duty| {
+            duty.said.retain(|before| !said.replaces(before));
+            let of_notices = |said: &Say| matches!(said, Say::Notice(_) | Say::NoticeGone(_));
+            if duty.said.len() >= SAID_MOST
+                && let Some(oldest) = duty.said.iter().position(of_notices)
+            {
+                duty.said.remove(oldest);
+            }
+            duty.said.push_back(said);
+        });
     }
 
     /// The window showed the last picture: there is room for the next, and
@@ -99,14 +114,14 @@ impl Drop for Painting {
 }
 
 /// Has what happens on the stage of `desk` go into `to`, once the window
-/// said it has room for a picture. Dukovo's fonts are below `fonts`.
+/// said it has room for a picture. The frames are drawn with `kit`.
 ///
 /// # Errors
 ///
 /// When no thread can be started.
 pub fn paint_into(
     desk: &Desk,
-    fonts: Option<PathBuf>,
+    kit: Kit,
     mut to: Sender<impl Write + Send + 'static>,
 ) -> io::Result<Painting> {
     let voice = Voice::default();
@@ -114,7 +129,7 @@ pub fn paint_into(
     desk.on_change(move || ringing.with(|duty| duty.changed = true));
     let (desk, heard) = (desk.clone(), voice.clone());
     let thread = thread::Builder::new().name("preview-paint".into()).spawn(move || {
-        let mut painter = Painter::new(&desk, fonts.as_deref());
+        let mut painter = Painter::new(&desk, &kit);
         loop {
             let mut duty = heard.wait();
             let said = std::mem::take(&mut duty.said);
@@ -198,7 +213,7 @@ mod tests {
     use super::*;
     use crate::desk::{Dress, Input, News, Room};
     use crate::stage::Stage;
-    use crate::wire::Heard;
+    use crate::wire::{Heard, Notice};
 
     /// A stage whose window is at the other ends of two pipes.
     struct Rig {
@@ -213,7 +228,7 @@ mod tests {
         let stage = Stage::new(Dress::Dukovo, Look::default());
         let (from_app, app_says) = pipe().unwrap();
         let (app_hears, to_app) = pipe().unwrap();
-        let painting = paint_into(&stage.desk(), None, Sender::new(app_says)).unwrap();
+        let painting = paint_into(&stage.desk(), Kit::default(), Sender::new(app_says)).unwrap();
         let (voice, desk) = (painting.voice(), stage.desk());
         let (tells, told) = mpsc::channel();
         // Ending the process is for a real app's.
@@ -255,6 +270,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_a_window_that_hears_nothing_is_told_does_not_pile_up() {
+        let voice = Voice::default();
+        let past = |step| Say::Past { file: "steps".into(), step };
+        let notice = |id: usize| Notice { id: id.to_string(), ..Notice::default() };
+        for turn in 0..2 * SAID_MOST {
+            voice.say(past(turn as u64));
+            voice.say(Say::Notice(notice(turn)));
+        }
+        let asks = Say::Asks { question: 1, permission: String::new(), reason: String::new() };
+        voice.say(asks.clone());
+        let said = voice.wait().said.clone();
+        assert_eq!(said.len(), SAID_MOST);
+        let last = 2 * SAID_MOST - 1;
+        assert!(said.contains(&past(last as u64)) && said.contains(&asks));
+        assert!(said.contains(&Say::Notice(notice(last))));
+        assert!(!said.contains(&Say::Notice(notice(0))), "the oldest are left out");
     }
 
     #[test]

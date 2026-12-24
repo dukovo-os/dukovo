@@ -157,9 +157,11 @@ fn a_copy_has_the_size_of_the_apps_window_until_its_own_window_has_another() {
     let mut rig = Rig::showing();
     let room = |width, height| Tell::Input(Input::Room(Room { width, height, scale: 1.5 }));
     rig.screen.input(Input::Room(Room { width: 3000, height: 2000, scale: 1.5 }));
+    let size = Size { width: 760, height: 481 };
     let main = dukui_host::News::Main {
         title: "Notes".into(),
-        size: Size { width: 760, height: 481 },
+        size,
+        room: size,
         limits: dukui_platform::Limits::default(),
         edited: false,
     };

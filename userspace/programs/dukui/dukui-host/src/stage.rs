@@ -178,6 +178,14 @@ impl Platform for Stage {
         self.shared.with(|server| server.screen())
     }
 
+    fn window_most(&self) -> Option<Size> {
+        self.shared.with(|server| server.window_most())
+    }
+
+    fn set_icon(&mut self, window: WindowId, icon: &str) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_icon(window, icon))
+    }
+
     fn present(&mut self, _window: WindowId, _frame: &Frame<'_>) -> Result<bool, PlatformError> {
         // DukUI draws on its render thread alone.
         Err(PlatformError::PresenterTaken)
