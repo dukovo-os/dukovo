@@ -56,6 +56,7 @@ pub mod super_menu;
 pub mod switcher;
 pub mod taskbar;
 pub mod text;
+mod title_icons;
 pub mod usage;
 pub mod views;
 pub mod wallpaper;
