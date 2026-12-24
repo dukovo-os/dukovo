@@ -53,6 +53,7 @@ pub mod path;
 pub mod raw;
 pub mod synthetic;
 pub mod tmpfs;
+pub mod unwritten;
 pub mod view;
 pub mod writes;
 

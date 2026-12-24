@@ -803,11 +803,14 @@ fn clone_range(user: &UserRef, file: &FileRef, range: [u64; 4]) -> Result<()> {
     file.at.writable().map_err(fs::status)?;
     changes_contents(file)?;
     // A filesystem that cannot clone is EOPNOTSUPP, as on Linux.
-    file.at.node.clone_range(&source.at.node, range[1], range[2], range[3]).map_err(|err| match err
-    {
-        radix_vfs::Error::NotSupported => Kernel::NotSupported.status(0),
-        err => fs::status(err),
-    })
+    file.at.node.clone_range(&source.at.node, range[1], range[2], range[3]).map_err(
+        |err| match err {
+            radix_vfs::Error::NotSupported => Kernel::NotSupported.status(0),
+            err => fs::status(err),
+        },
+    )?;
+    fs::writeback::throttle();
+    Ok(())
 }
 
 /// A request of an input file (radix-input(2)): the hub's own, which
@@ -1084,11 +1087,54 @@ fn rename(
     Ok(())
 }
 
+/// Whether directory method `label` changes the names or nodes of a
+/// filesystem each time it is done. An open does only when it makes or
+/// cuts a file.
+const fn changes_nodes(label: u32) -> bool {
+    matches!(
+        label,
+        directory::MAKE_DIRECTORY
+            | directory::REMOVE
+            | directory::RENAME
+            | directory::RENAME_NEW
+            | directory::SET_TIMES
+            | directory::SET_ACCESS
+            | directory::SET_SIZE
+            | directory::MAKE_LINK
+            | directory::LINK
+            | directory::MAKE_NODE
+            | directory::BIND_SOCKET
+            | directory::MAKE_SUBVOLUME
+            | directory::SNAPSHOT
+            | directory::REMOVE_SUBVOLUME
+            | directory::SET_ATTRIBUTE
+            | directory::REMOVE_ATTRIBUTE
+    )
+}
+
 /// The directory interface, with the paths where `paths` says: the
 /// caller's own, or the Linux table's (ADR 0611), for the methods in
-/// [`GIVEN_PATHS`]. Out of line: the interface's one copy, for both.
-#[inline(never)]
+/// [`GIVEN_PATHS`]. A method that changed something then waits with
+/// writers for the disks, if too much waits for them (ADR 1261).
 pub(super) fn directory_call(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+    paths: Paths<'_>,
+) -> Result<Answer> {
+    let answer = answer_directory(user, found, label, args, paths)?;
+    if changes_nodes(label) {
+        // With no lock held: the writeback thread may need the filesystem's.
+        fs::writeback::throttle();
+    }
+    Ok(answer)
+}
+
+/// [`directory_call`]'s work. Out of line: the interface's one copy, for
+/// both.
+#[inline(never)]
+fn answer_directory(
     user: &UserRef,
     found: &Found,
     label: u32,
@@ -1218,6 +1264,9 @@ pub(super) fn directory_call(
                 && !a.flags.contains(OpenFlags::NO_TERMINAL)
             {
                 tty::Tty::opened_by(handle.tty(), &user.process);
+            }
+            if changes {
+                fs::writeback::throttle();
             }
             let results = directory::OpenResults { kind: file_kind(kind) };
             answer(label, directory::OpenResults::WORDS, results.encode())
@@ -2899,6 +2948,7 @@ fn attribute_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) 
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
             }
+            fs::writeback::throttle();
             answer(label, 0, [0; 8])
         }
         file::LIST_ATTRIBUTES => {
@@ -2918,6 +2968,7 @@ fn attribute_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) 
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
             }
+            fs::writeback::throttle();
             answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),
@@ -3227,6 +3278,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
             }
+            fs::writeback::throttle();
             answer(label, 0, [0; 8])
         }
         file::SET_ACCESS => {
@@ -3243,6 +3295,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
             }
+            fs::writeback::throttle();
             answer(label, 0, [0; 8])
         }
         file::SET_SIZE => {
@@ -3255,6 +3308,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             if notify::watched() {
                 notify::of_file(file, IN_MODIFY);
             }
+            fs::writeback::throttle();
             answer(label, 0, [0; 8])
         }
         file::SYNC => {

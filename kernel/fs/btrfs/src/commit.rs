@@ -28,6 +28,11 @@ const EXTENT_FLAG_TREE_BLOCK: u64 = 1 << 1;
 /// its tree.
 const TREE_BLOCK_ITEM: usize = 24 + 9;
 
+/// The bytes of blocks, every copy of one counted, that a commit puts into
+/// the disks' caches before it has them written: 8 MiB, which most commits
+/// stay under and so wait for each disk once.
+pub(crate) const PIECE: usize = 8 << 20;
+
 /// Where the superblock keeps its fields that a commit changes.
 mod at {
     pub const BYTENR: usize = 0x30;
@@ -317,17 +322,28 @@ impl Writer {
 
     /// Seals and writes every block the transaction made, to each of its
     /// copies, and returns the superblock that leads to them.
+    ///
+    /// The disks' caches take a copy of each block, so a large transaction
+    /// goes to them [`PIECE`] by [`PIECE`]: otherwise writing it would
+    /// first take as much memory again as it holds, for each copy, when
+    /// memory may be short because of it.
     fn write_blocks(&mut self, volume: &Volume) -> Result<KVec<u8>> {
         let csum = volume.superblock().csum_type;
-        let blocks = volume.blocks().take_all_dirty();
+        let (blocks, _unwritten) = volume.blocks().take_all_dirty();
+        let mut waiting = 0;
         for (bytenr, mut block) in blocks {
             let b = mem::KArc::get_mut(&mut block).ok_or(Error::InUse)?;
             b.seal(csum);
             for site in volume.place(bytenr)?.copies() {
                 let cache = volume.disk(site.disk)?.cache().ok_or(Error::NoDevice)?;
                 cache.write(site.at, b.bytes())?;
+                waiting += b.bytes().len();
             }
             volume.blocks().put_clean(&block);
+            if waiting >= PIECE {
+                Self::each_disk(volume, BlockCache::write_back)?;
+                waiting = 0;
+            }
         }
         let mut sb = volume.superblock_bytes()?;
         let root = volume.root_tree();
@@ -351,6 +367,21 @@ impl Writer {
         let sum = csum.sum(&sb[crate::csum::CSUM_SIZE..]);
         sb[..crate::csum::CSUM_SIZE].copy_from_slice(&sum);
         Ok(sb)
+    }
+
+    /// Runs `write` on the cache of every disk that is there. A disk it
+    /// fails on is left out from then on, if the others hold copies of what
+    /// it held ([`Volume::write_failed`]).
+    fn each_disk(
+        volume: &Volume,
+        write: fn(&BlockCache) -> core::result::Result<(), radix_block::Error>,
+    ) -> Result<()> {
+        for (i, disk) in volume.disks().iter().enumerate() {
+            if let Some(Err(e)) = disk.cache().map(write) {
+                volume.write_failed(i, e.into())?;
+            }
+        }
+        Ok(())
     }
 
     /// Fills the next of the superblock's four backup roots, as Linux
@@ -397,11 +428,7 @@ impl Writer {
     /// disk gets its superblock alone, as Linux's log of fsyncs writes it.
     #[inline(never)]
     pub(crate) fn write_superblocks(volume: &Volume, sb: &[u8], mirrors: bool) -> Result<()> {
-        for (i, disk) in volume.disks().iter().enumerate() {
-            if let Some(Err(e)) = disk.cache().map(BlockCache::sync) {
-                volume.write_failed(i, e.into())?;
-            }
-        }
+        Self::each_disk(volume, BlockCache::sync)?;
         let csum = volume.superblock().csum_type;
         let chunk_root = volume.chunk_root();
         for (i, disk) in volume.disks().iter().enumerate() {

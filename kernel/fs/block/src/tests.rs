@@ -648,6 +648,13 @@ fn block_cache_reads_writes_and_syncs() {
     assert_eq!(disk.flushes(), flushes + 1);
     disk.dump(4090, &mut raw);
     assert_eq!(&raw, b"across pages");
+    // Written back alone, they are on the device, and wait for its flush.
+    cache.write(4090, b"again").unwrap();
+    cache.write_back().unwrap();
+    assert!(!cache.is_dirty());
+    assert_eq!(disk.flushes(), flushes + 1);
+    disk.dump(4090, &mut raw);
+    assert_eq!(&raw, b"agains pages");
     // Whole sectors are written without being read.
     let requests = disk.requests();
     cache.fill(8192, 1024, 1).unwrap();

@@ -15,11 +15,12 @@ use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
+use radix_block::cache::SOFT_LIMIT;
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, DeviceRef};
 use radix_vfs::mem::{self, KArc};
 use radix_vfs::mount::{OpenFlags, Vfs};
-use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, SliceMut, Who};
+use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, SliceMut, Who, unwritten};
 
 use super::files::{contents, mount, noise};
 use super::write::{
@@ -521,6 +522,47 @@ fn the_writeback_thread_commits_early_once_more_pages_wait_than_the_limit() {
     fs.sync().unwrap();
     assert!(!fs.is_dirty(), "written");
     assert_checks(&image_of(&disk, 256 << 20));
+}
+
+#[test]
+fn what_new_files_hold_beside_their_pages_is_counted_until_the_sync_that_writes_it() {
+    const FILES: usize = 30_000;
+    let disk = writable(&mkfs_sized(512 << 20, &["-m", "dup"]));
+    let fs = mount_rw(&disk);
+    let root = fs.root();
+    assert_eq!(fs.held(), 0);
+    // Each is made as `touch` makes it: an open that cuts it too, which has
+    // its inode wait for the sync.
+    let make = |name: &str| {
+        let file = root.create(name, Kind::File, FILE).unwrap();
+        file.set_size(0).unwrap();
+        file
+    };
+    let first = make("first");
+    let with_first = fs.held();
+    drop(first);
+    root.remove("first").unwrap();
+    assert!(fs.held() < with_first, "a removed file's node waits for nothing");
+    for n in 0..FILES {
+        make(&format!("file-{n:06}"));
+    }
+    let held = fs.held();
+    // An inode's items and its names take 300 bytes and more in the trees,
+    // and its node as many.
+    assert!(held > FILES * 600, "{held}");
+    // Other tests' filesystems count too, but never less than this one's.
+    assert!(unwritten::held_pages() >= held / radix_block::PAGE_SIZE);
+
+    fs.sync().unwrap();
+    assert_eq!(fs.held(), 0, "written");
+    // Two copies of every block were written, and the disk's cache never
+    // held more of them than it keeps clean and the piece in hand.
+    let kept = fs.volume().disks()[0].cache().unwrap().pages();
+    assert!(kept < held / radix_block::PAGE_SIZE, "{kept}");
+    assert!(kept <= SOFT_LIMIT + crate::commit::PIECE / radix_block::PAGE_SIZE + 8, "{kept}");
+    drop(root);
+    drop(fs);
+    assert_checks(&image_of(&disk, 512 << 20));
 }
 
 #[test]

@@ -60,8 +60,8 @@ pub const CASE: Case = Case {
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: works }),
 };
 
-/// How many MiB alice's large file has, and how many bytes a second the disk
-/// it is on gives for the copy that is cut off: 30 seconds of work.
+/// How many MiB alice's large file has, and how many bytes a second the
+/// stick takes of the copy that is cut off: 30 seconds of work.
 const LARGE: u32 = 60;
 const SLOW: u32 = 2 * 1024 * 1024;
 
@@ -445,9 +445,9 @@ pub(super) fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(),
 /// The power goes in the middle of a copy to the stick, and the copy goes on
 /// after the next sign-in.
 fn cut_off(vm: &mut Vm) -> Result<(), String> {
-    copies_slowly(vm, "large")?;
+    copies_slowly(vm, "large", "stick1")?;
     std::thread::sleep(BEFORE_THE_CUT);
-    at_full_speed(vm)?;
+    at_full_speed(vm, "stick1")?;
     vm.monitor("system_reset")?;
 
     let (alice, _) = alice_has_a_desktop(vm)?;
@@ -458,18 +458,26 @@ fn cut_off(vm: &mut Vm) -> Result<(), String> {
     goes_on(vm, "large")
 }
 
-/// Copies `name`.bin to the stick in Atlas, whose disk is made slow for it.
-pub(super) fn copies_slowly(vm: &mut Vm, name: &str) -> Result<(), String> {
+/// Copies `name`.bin in Atlas to the stick, which QEMU has as the device
+/// `stick` and which is made slow for it.
+pub(super) fn copies_slowly(vm: &mut Vm, name: &str, stick: &str) -> Result<(), String> {
     goes_to(vm, "~")?;
     vm.type_text(&format!("{name}.bin"))?;
     keys(vm, &["ctrl-c"])?;
     goes_to(vm, &format!("/volumes/{STICK}"))?;
-    vm.monitor(&format!("block_set_io_throttle disk0 {SLOW} 0 0 0 0 0"))?;
+    takes(vm, stick, SLOW)?;
     vm.press(&["ctrl-v"])
 }
 
-pub(super) fn at_full_speed(vm: &mut Vm) -> Result<(), String> {
-    vm.monitor("block_set_io_throttle disk0 0 0 0 0 0 0").map(drop)
+pub(super) fn at_full_speed(vm: &mut Vm, stick: &str) -> Result<(), String> {
+    takes(vm, stick, 0)
+}
+
+/// Has the USB stick `stick` take `speed` bytes a second, or all that it can
+/// if 0. What QEMU throttles is the SCSI disk that it makes in the stick.
+fn takes(vm: &mut Vm, stick: &str, speed: u32) -> Result<(), String> {
+    let disk = format!("/machine/peripheral/{stick}/{stick}.0/legacy[0]");
+    vm.monitor(&format!("block_set_io_throttle {disk} {speed} 0 0 0 0 0"))
 }
 
 /// Whether the copy of `name`.bin on the stick is whole, for the shell.
