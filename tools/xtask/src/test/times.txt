@@ -275,6 +275,7 @@ ntfs-write 49
 offered-sockets 67
 ollama 72
 oom 23
+open-files 90
 open-webui 680
 optical 136
 optical-ide 105

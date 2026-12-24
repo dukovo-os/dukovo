@@ -94,6 +94,22 @@ pub(crate) fn interpreter(head: &[u8]) -> Option<String> {
     (!program.is_empty()).then_some(program)
 }
 
+/// The address in a web link as Windows writes one: the line `URL=` under
+/// `[InternetShortcut]`, if the whole of it is in `head`.
+pub(crate) fn address(head: &[u8]) -> Option<String> {
+    let text = text(head)?;
+    let (under, lines) = text.whole.split_once('\n')?;
+    if !under.trim().eq_ignore_ascii_case("[InternetShortcut]") {
+        return None;
+    }
+    let mut lines = lines.split_inclusive('\n').take_while(|line| !line.starts_with('['));
+    let address = lines.find_map(|line| {
+        let (key, address) = line.strip_suffix('\n')?.split_once('=')?;
+        key.trim().eq_ignore_ascii_case("URL").then(|| address.trim().to_owned())
+    })?;
+    (!address.is_empty() && !address.contains(char::is_control)).then_some(address)
+}
+
 /// The beginning of a file that is text.
 pub(crate) struct Text {
     whole: String,

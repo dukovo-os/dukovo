@@ -192,6 +192,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"admind", "the admin boot test's service: it serves the web console over HTTPS and signs people in through authd"},
 		{"actions", "the dukui-actions boot test's: it joins AI clients to the apps of a desktop session and shows what they did"},
 		{"atlas", "the atlas-files boot test's: the file manager, which needs a desktop to open its windows on"},
+		{"open", "the open-files boot test's: it hands a person's files to their apps, through bundled and docd"},
 		{"docd", "the atlas-files boot test's: a person's file service, which authd starts when a program of theirs first asks it, and which nobody starts by hand"},
 		{"trash", "the atlas-files boot test's: it asks docd, whose one Trash and one undo it shares with Atlas"},
 		{"file-job", "the atlas-files boot test's: one piece of work on files, which docd starts and tells what to do"},

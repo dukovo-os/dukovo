@@ -17,15 +17,16 @@
 //!
 //! **The name decides first.** The bytes a file begins with are asked where
 //! its name says nothing, and to say truly of a script what it would run.
-//! This crate reads no file for that. Who has the file open gives its first
-//! [`HEAD`] bytes, which are compared at fixed places and parsed by nothing.
+//! Of an open file its first [`HEAD`] bytes are compared at fixed places,
+//! and parsed by nothing.
 //!
 //! [`opening`] says what a double press on a file does. No answer of it is
 //! that something starts. [`marks`] has the mark of a file that came from
-//! elsewhere (ADR 1228).
+//! elsewhere (ADR 1228), and [`Look`] all of this for an open file.
 
 mod first_bytes;
 mod kinds;
+mod look;
 pub mod marks;
 mod opening;
 
@@ -34,6 +35,7 @@ use std::sync::OnceLock;
 
 pub use first_bytes::HEAD;
 pub use kinds::{Acts, Class, Kind, Kinds};
+pub use look::Look;
 pub use opening::{Opening, opening};
 
 /// Where the system's list is, in the sealed image.

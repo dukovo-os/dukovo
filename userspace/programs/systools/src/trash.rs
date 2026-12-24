@@ -5,7 +5,7 @@
 //! and the desktop, so there is one Trash and one history: what is thrown
 //! away here can be undone there.
 
-mod service;
+pub(crate) mod service;
 #[cfg(test)]
 mod tests;
 

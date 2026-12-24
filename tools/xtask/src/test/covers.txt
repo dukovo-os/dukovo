@@ -1208,6 +1208,11 @@ ollama userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/s
 ollama userspace/programs/systools/src/bundles/ userspace/programs/systools/src/authd.rs
 ollama ports/mlibc/
 oom kernel/mm/
+open-files userspace/launchers/nano.toml userspace/types/ userspace/programs/file-types/
+open-files userspace/programs/docd/ userspace/programs/launchers/ userspace/programs/manifest/
+open-files userspace/programs/systools/src/bundled/openers.rs
+open-files userspace/programs/systools/src/bundles/openers.rs
+open-files userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
 open-webui ports/open-webui/ wheels/ tools/xtask/src/wheels.rs tools/xtask/src/wheels/
 open-webui tools/xtask/src/python_packages.rs tools/xtask/src/python_packages/
 open-webui tools/xtask/src/bundles.rs tools/xtask/src/bundles/ tools/xtask/src/licenses.rs
