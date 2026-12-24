@@ -4,8 +4,8 @@
 //! "What an app can use of the system": a table made of
 //! `docs/developer/services.toml` and of the list of permissions that the
 //! system itself reads (`manifest::bundle::permissions`). A permission
-//! without a row is an error, and so is a row whose code is in no sample
-//! or example that uses it.
+//! without a row is an error, and so is a row whose code no sample or
+//! example uses.
 
 use std::path::Path;
 
@@ -125,7 +125,11 @@ impl Service {
             wrong("what is there needs its `page`".to_string());
         }
         let Some(file) = &self.used_by else {
-            wrong("what is there needs a sample or an example in `used-by`".to_string());
+            // A permission alone, such as that of a folder, has no name in
+            // an app's code that a sample could show.
+            if !self.code.is_empty() {
+                wrong("what is there needs a sample or an example in `used-by`".to_string());
+            }
             return problems;
         };
         match code(file) {
@@ -217,6 +221,11 @@ mod tests {
         assert_eq!(camera.problems(&|_| Ok(String::new())).len(), 1);
         let empty = service("what = \"Camera\"\npermission = [\"devices.lamp\"]\n");
         assert_eq!(empty.problems(&|_| Ok(String::new())).len(), 2);
+        let there = "what = \"Folders\"\npermission = [\"files.folder\"]\nsince = \"1.0\"\n";
+        let bare = service(there);
+        assert_eq!(bare.problems(&|_| Ok(String::new())), ["Folders: what is there needs its `page`"]);
+        let named = service(&format!("{there}page = \"a\"\ncode = [\"Cx::x\"]\n"));
+        assert_eq!(named.problems(&|_| Ok(String::new())).len(), 1, "no sample");
     }
 
     #[test]
