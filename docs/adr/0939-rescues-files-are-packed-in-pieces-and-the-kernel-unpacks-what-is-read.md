@@ -47,8 +47,8 @@ begins right after it. So the files have to become smaller.
   while each machine writes the archive itself, from the files it runs. So
   the bytes must come out the same on both: zstd at level 11, whose choices
   depend neither on the machine nor on how many threads pack, and one
-  version of the library, which each workspace pins (`zstd-sys =
-  "=2.1.2"`). A test holds the hash of an archive packed from given files,
+  version of the library, which `system-release`, the crate that packs,
+  pins for everyone who builds it (`zstd-sys = "=2.1.2"`). A test holds the hash of an archive packed from given files,
   so that a change of the library shows there and not on an installed
   machine.
 - **The room is asked before the partition is touched.** The writer makes
@@ -89,5 +89,5 @@ begins right after it. So the files have to become smaller.
   starts with the kernel of its own release.
 - `tar tvf` lists a packed archive and takes each file out as it is stored,
   not unpacked.
-- A new version of zstd in any of the pinned workspaces has to come to all
-  of them in one change.
+- A new version of zstd comes to the four lock files that hold it in one
+  change, with the test's new hash.

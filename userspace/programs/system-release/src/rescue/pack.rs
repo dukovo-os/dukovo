@@ -7,8 +7,8 @@
 //! `ob` and a running system must pack a file to the same bytes, as a
 //! release's `startup/live.efi` names the archive by its hash. zstd gives
 //! the same bytes for the same library, settings and piece, whatever the
-//! machine; so both have the library at one version, which a test of `ob`
-//! holds them to, and [`LEVEL`] is part of the format: a change of either
+//! machine; so this crate pins the library to one version for whoever
+//! builds it, and [`LEVEL`] is part of the format: a change of either
 //! changes the hash of every release, and `the_archive_has_not_changed`
 //! says so.
 

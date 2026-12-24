@@ -15,12 +15,13 @@
 //! priority, after the start has settled, and only while [`HOLDS`] names
 //! an older version than the one that runs, or none; a firmware set staged
 //! alone changes no version and writes nothing, and a rollback leaves
-//! Rescue on the newer release, which proved itself. The new copy is written beside the one there, which
-//! goes only once the new one has been read back. The room it needs is
-//! known once the release's files have been packed (ADR 0939), which
-//! [`rescue::needed`] does first, with nothing written: it reads the
-//! running slot back against the signed list, and finds whether the
-//! release's startup image names the archive they make. So a partition
+//! Rescue on the newer release, which proved itself. The new copy is
+//! written beside the one there, which goes only once the new one has been
+//! read back. The room it needs is known once the release's files have
+//! been packed (ADR 0939), which [`rescue::needed`] does first, with
+//! nothing written: it reads the running slot back against the signed
+//! list, and finds whether the release's startup image names the archive
+//! they make. So a partition
 //! without room for both copies takes the new one in place of the old, as
 //! only a write to the partition can then fail on the way: for the minute
 //! that takes it holds no Rescue, and the slots are untouched. A partition

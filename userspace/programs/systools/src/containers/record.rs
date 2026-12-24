@@ -618,7 +618,7 @@ pub mod tests {
     fn inspect_says_where_it_is_on_each_network() {
         let on = |inspected: &Inspected| inspected.detail(&BTreeMap::new(), false).network_details;
         let shown = |addresses: &[&str], names: &[&str]| {
-            let owned = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+            let owned = |words: &[&str]| words.iter().map(ToString::to_string).collect();
             [NetworkShown {
                 name: "podman".into(),
                 addresses: owned(addresses),
@@ -641,7 +641,7 @@ pub mod tests {
         let checked = |test: &[&str], interval: u64| {
             let mut inspected = web();
             inspected.config.healthcheck = Some(Healthcheck {
-                test: test.iter().map(|word| word.to_string()).collect(),
+                test: test.iter().map(ToString::to_string).collect(),
                 interval,
             });
             let check = inspected.detail(&BTreeMap::new(), false).health_check;
