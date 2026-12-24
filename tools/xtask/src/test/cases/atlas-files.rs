@@ -14,9 +14,9 @@
 //! what comes after her password is root's.
 //!
 //! Then the same for 2,000 files in 100 folders, against the clock: a copy,
-//! a way into the Trash and a delete for good may take [`SLOWER`] times what
-//! `cp -r` and `rm -r` take in the terminal, and [`START`] more. What goes
-//! into the Trash is gone from its folder at once.
+//! a way into the Trash and a delete for good may take [`SLOWER`] times as
+//! long as `cp -r` and `rm -r` in the terminal, and [`START`] more. What
+//! goes into the Trash is gone from its folder at once.
 //!
 //! Last, the power goes in the middle of a copy to a USB stick, whose source
 //! is on a disk that is made slow for it. On the stick is no file with the

@@ -63,7 +63,7 @@ atlas-drives userspace/programs/systools/src/label.rs
 atlas-files userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-files userspace/programs/file-kit/ userspace/programs/file-work/
 atlas-files userspace/programs/systools/src/authd/file_service.rs
-atlas-files userspace/programs/systools/src/authd/file_service/ userspace/launchers/atlas.toml
+atlas-files userspace/programs/systools/src/authd/file_service/
 atlas-files userspace/programs/desktopd/src/files.rs userspace/programs/desktopd/src/files/
 atlas-unlock kernel/fs/bitlocker/ kernel/fs/ntfs/ userspace/programs/sessiond/src/
 atlas-unlock userspace/programs/session-screens/ userspace/programs/disk/src/label.rs
