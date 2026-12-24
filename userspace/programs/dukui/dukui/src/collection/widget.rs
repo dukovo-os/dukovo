@@ -1142,6 +1142,10 @@ impl AnyWidget for ListWidget {
         self.handle(cx, event)
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn due(&self) -> Option<Duration> {
         let due = [self.frame_due(), self.rest_due(), self.find.shown_until()];
         due.into_iter().flatten().min()

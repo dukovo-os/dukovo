@@ -504,6 +504,10 @@ impl AnyWidget for ScrollWidget {
         true
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn due(&self) -> Option<Duration> {
         self.glide.map(|glide| glide.due)
     }
