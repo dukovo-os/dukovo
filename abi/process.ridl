@@ -451,7 +451,7 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 20 {
+interface process = 0x000a version 21 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -845,7 +845,8 @@ interface process = 0x000a version 20 {
     /// records, in slot `to` (radix-trace(2)). Only the caller's
     /// descendants may be traced, as Linux's Yama has it at level 1
     /// (not_permitted); one already traced fails with busy, and the
-    /// caller's own with invalid_argument.
+    /// caller's own with invalid_argument, as does the flag `caller`,
+    /// which only `trace_new` takes.
     method trace = 53 (pid: u64, flags: TraceFlags, to: slot) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, occupied,
                 no_such_process, not_permitted, busy, no_memory];
@@ -1347,4 +1348,19 @@ interface process = 0x000a version 20 {
     method start_beside = 88 (logins: slot, process: slot, pid: u64) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted, busy,
                 invalid_argument];
+    /// Traces the process in slot `process`, which the caller made and
+    /// which has not run (busy once it has, and for one already traced),
+    /// from its first system call on, and puts the trace file in slot `to`,
+    /// as `trace` does for a process that runs. It alone takes the flag
+    /// `caller`, which shows pieces of the process's stack: whoever holds
+    /// control of a process that has not started writes its memory, chooses
+    /// its program and gives it every capability it has, so its stack is
+    /// nothing its maker could not have. `caller` and `reached` without
+    /// `refused` are invalid_argument. A process its parent's trace
+    /// follows (`children`) keeps this trace instead. Needs the control
+    /// right on the caller's own process and on `process`. (Since version
+    /// 21, ADR 1245.)
+    method trace_new = 89 (process: slot, flags: TraceFlags, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, occupied,
+                busy, no_memory];
 }
