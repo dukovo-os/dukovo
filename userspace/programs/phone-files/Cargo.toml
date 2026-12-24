@@ -22,5 +22,10 @@ libc = "0.2.191"
 radix-abi = { path = "../../../kernel/abi" }
 sysapi = { path = "../sysapi" }
 
+[features]
+# The phone of the tests, for the fuzz target `phone-device` to write its
+# seeds from.
+fake = []
+
 [lints]
 workspace = true

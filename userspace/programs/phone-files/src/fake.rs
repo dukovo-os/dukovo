@@ -44,23 +44,36 @@ pub struct Oddities {
 /// An object it has.
 #[derive(Clone, Debug)]
 pub struct Item {
+    /// The folder it is in, or 0.
     pub parent: u32,
+    /// Its name, as the phone says it.
     pub name: String,
+    /// Whether it is a folder.
     pub is_folder: bool,
+    /// What is in it.
     pub bytes: Vec<u8>,
+    /// When it was taken and changed, as the phone says it.
     pub date: &'static str,
 }
 
 /// The phone.
 #[derive(Debug)]
 pub struct Fake {
+    /// Its maker's number.
     pub vendor: u16,
+    /// What is odd about it.
     pub odd: Oddities,
+    /// The operations it knows.
     pub operations: Vec<u16>,
+    /// The properties of its own that it knows.
     pub properties: Vec<u16>,
+    /// The name its owner gave it.
     pub name: &'static str,
+    /// Its model.
     pub model: &'static str,
+    /// Its maker.
     pub maker: &'static str,
+    /// The objects on it, by their numbers.
     pub items: BTreeMap<u32, Item>,
     /// It shows no storage, as it is locked.
     pub is_locked: bool,
@@ -72,6 +85,7 @@ pub struct Fake {
     pub is_silent: Option<u16>,
     /// The operations it was asked, in order.
     pub asked: Vec<u16>,
+    /// The packets of events that wait.
     pub events: VecDeque<Vec<u8>>,
     /// How often it was reset.
     pub resets: usize,

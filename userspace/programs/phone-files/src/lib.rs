@@ -30,8 +30,8 @@ pub mod session;
 pub mod turns;
 pub mod wire;
 
-#[cfg(test)]
-mod fake;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 
 /// syslog(3)'s priority of a daemon's warning: the facility, 3, times 8,
 /// and the level, 4.

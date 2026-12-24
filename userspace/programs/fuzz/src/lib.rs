@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod phone;
 pub mod value;
 
 use std::collections::BTreeMap;
