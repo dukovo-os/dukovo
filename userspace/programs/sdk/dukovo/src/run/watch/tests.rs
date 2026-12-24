@@ -28,6 +28,8 @@ enum Goes {
     Well,
     /// It shows its window, and panics when it is told to end.
     PanicsAtItsEnd,
+    /// It shows its window, and ends when it is told so for the second time.
+    WhenToldTwice,
     /// It starts, and ends with this code and reason.
     Ends(i32, Option<&'static str>),
     /// `bundle develop` does not start it.
@@ -43,7 +45,10 @@ struct Desk {
     goes: Mutex<VecDeque<Goes>>,
     /// Told when a run has shown what it shows.
     there: mpsc::Sender<()>,
+    /// The versions whose sending has begun.
     sent: AtomicUsize,
+    /// Sending goes on while a test has this.
+    sending: Mutex<()>,
     running: AtomicBool,
     /// Where the latest run of the app is kept.
     turn: PathBuf,
@@ -60,6 +65,8 @@ impl Machine for Desk {
 
     fn send(&self, _: &Path, _: &str) -> Result<u64> {
         self.sent.fetch_add(1, Ordering::SeqCst);
+        // A test that failed meanwhile says so itself.
+        drop(self.sending.lock());
         Ok(0)
     }
 
@@ -94,6 +101,14 @@ impl Machine for Desk {
                 stop.blocking_recv();
                 say(ended(101, Some("panicked: too late")));
                 Ok(101)
+            }
+            Goes::WhenToldTwice => {
+                say(started());
+                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                self.there.send(()).unwrap();
+                stop.blocking_recv();
+                stop.blocking_recv();
+                Ok(137)
             }
             Goes::Ends(code, why) => {
                 say(started());
@@ -152,12 +167,7 @@ impl Hands {
     }
 
     fn ends_well(&self) {
-        self.news(News::Built {
-            programs: vec![self.folder.join("target/notes")],
-            saved: SystemTime::now(),
-            took: Duration::from_millis(900),
-            warnings: Vec::new(),
-        });
+        self.news(built(&self.folder, Vec::new()));
     }
 
     fn builds(&self, names: &[&str]) {
@@ -183,9 +193,55 @@ impl Hands {
         self.desk.sent.load(Ordering::SeqCst)
     }
 
+    /// Waits until the sending of version `number` has begun.
+    fn sends(&self, number: usize) {
+        until("the next version", || self.sent() == number);
+    }
+
+    /// Has the app that runs write `line`, for which there is room as soon
+    /// as the watch hears what was written before.
+    fn writes(&self, line: &str) {
+        let line = format!("{}\n", Said::Out { text: format!("{line}\n") }.line());
+        until("room for a line of the app", || {
+            self.events.try_send(Event::Heard(Stream::Out, line.clone().into())).is_ok()
+        });
+    }
+
     fn stop(&self) {
         self.events.send(Event::Stop).unwrap();
     }
+}
+
+/// Waits for `what`, which is there once `is_there` says so.
+fn until(what: &str, is_there: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !is_there() {
+        assert!(began.elapsed() < COMES, "{what} does not come");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn built(folder: &Path, warnings: Vec<Problem>) -> News {
+    News::Built {
+        programs: vec![folder.join("target/notes")],
+        saved: SystemTime::now(),
+        took: Duration::from_millis(900),
+        warnings,
+    }
+}
+
+/// A desk whose runs go as `goes` says, and what hears that one is there.
+fn desk(bench: &Bench, goes: &[Goes]) -> (Arc<Desk>, mpsc::Receiver<()>) {
+    let (tell, there) = mpsc::channel();
+    let desk = Desk {
+        goes: Mutex::new(goes.iter().copied().collect()),
+        there: tell,
+        sent: AtomicUsize::new(0),
+        sending: Mutex::new(()),
+        running: AtomicBool::new(false),
+        turn: bench.kept("latest-run-the-test-machine"),
+    };
+    (Arc::new(desk), there)
 }
 
 /// Follows an app of `kind` whose runs go as `goes` says, on a machine that
@@ -199,18 +255,14 @@ fn follow(
     act: impl FnOnce(&Hands) + Send,
 ) -> (Result<Option<u8>>, Vec<String>) {
     let (events, heard) = sync_channel(EVENTS);
-    let (tell, there) = mpsc::channel();
     let (tell_end, ended) = mpsc::channel();
-    let desk = Arc::new(Desk {
-        goes: Mutex::new(goes.iter().copied().collect()),
-        there: tell,
-        sent: AtomicUsize::new(0),
-        running: AtomicBool::new(false),
-        turn: bench.kept("latest-run-the-test-machine"),
-    });
+    let (desk, there) = desk(bench, goes);
     let folder = bench.folder.path();
+    // All events pass here in one order, and the test learns of the ends of
+    // the runs.
+    let (passes, passing) = sync_channel(EVENTS);
     let hands = Hands {
-        events: events.clone(),
+        events: passes.clone(),
         there: Mutex::new(there),
         ended: Mutex::new(ended),
         desk: Arc::clone(&desk),
@@ -224,8 +276,6 @@ fn follow(
         let app = App { program: Some(program.into()), ..bench.app(kind) };
         Ok((app, bench.making()))
     };
-    // What the runs say passes here, where the test learns of their ends.
-    let (of_runs, passing) = sync_channel(EVENTS);
     std::thread::spawn(move || {
         for event in passing {
             let is_end = matches!(event, Event::Ended(_));
@@ -236,17 +286,43 @@ fn follow(
         }
     });
     std::thread::scope(|scope| {
-        scope.spawn(|| act(&hands));
+        scope.spawn(|| {
+            if let Err(why) = catch_unwind(AssertUnwindSafe(|| act(&hands))) {
+                // The watch would wait for ever for the rest of a test that
+                // failed.
+                hands.stop();
+                resume_unwind(why);
+            }
+        });
         hold(|| {
             let options = Options::default();
             let machine = (!late).then_some(desk as Arc<dyn Machine>);
             let mut follower =
-                Follower::new(&bench.env, &options, folder, &mut stage, of_runs, machine);
-            let ended = follower.follow(&heard);
-            follower.end_run(&heard);
+                Follower::new(&bench.env, &options, folder, &mut stage, passes, heard, machine);
+            let ended = follower.follow();
+            follower.end_run();
             ended
         })
     })
+}
+
+/// Has `act` hand each event to the watch of an app whose runs go as `goes`
+/// says, so that what they tell is heard when `act` wants it. Gives what was
+/// said.
+fn by_hand(
+    bench: &Bench,
+    goes: &[Goes],
+    act: impl FnOnce(&mut Follower<'_>, &Desk, &mpsc::Receiver<()>),
+) -> Vec<String> {
+    let (events, heard) = sync_channel(EVENTS);
+    let (desk, there) = desk(bench, goes);
+    let (options, folder) = (Options::default(), bench.folder.path());
+    let mut stage = |_: &Path| Ok((bench.app(Kind::App), bench.making()));
+    let machine = Some(Arc::clone(&desk) as Arc<dyn Machine>);
+    let mut follower =
+        Follower::new(&bench.env, &options, folder, &mut stage, events, heard, machine);
+    let ((), said) = hold(|| act(&mut follower, &desk, &there));
+    said
 }
 
 fn problem(file: Option<PathBuf>) -> Problem {
@@ -501,8 +577,9 @@ fn an_app_that_cannot_be_made_leaves_the_one_that_runs() {
         hands.assets(&["bundle.toml"]);
         hands.assets(&["bundle.toml"]);
         hands.news(News::Moved("libc 0.2.180 to 0.2.186".into()));
-        assert_eq!(hands.sent(), 1);
         hands.stop();
+        hands.run_ends();
+        assert_eq!(hands.sent(), 1);
     });
     assert_eq!(code.unwrap(), None);
     let said = without_times(&said);
@@ -519,6 +596,172 @@ fn ctrl_c_before_the_app_ran_and_a_machine_that_is_lost_end_the_watch() {
     assert_eq!(code.unwrap(), Some(130));
     let (code, _) = follow(&bench, Kind::App, false, &[Goes::Lost], |hands| hands.builds(&[]));
     assert_eq!(code.unwrap_err().message, "the connection was lost");
+}
+
+/// Both go over one connection, which stands still while nobody takes what
+/// the app writes.
+#[test]
+fn what_the_app_writes_is_shown_while_the_next_version_is_sent() {
+    let bench = Bench::new("watch-talks");
+    let lines: Vec<String> = (0..4 * EVENTS).map(|line| format!("line {line}")).collect();
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::Well; 2], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        let sending = hands.desk.sending.lock().unwrap();
+        hands.builds(&["src/main.rs"]);
+        hands.sends(2);
+        // A save meanwhile is heard after the version that is sent.
+        hands.begins(&["src/editor.rs"]);
+        lines.iter().for_each(|line| hands.writes(line));
+        drop(sending);
+        hands.runs();
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    let said = without_times(&said);
+    let from = said.iter().position(|line| *line == "line 0").unwrap();
+    assert_eq!(said[from..from + lines.len()], lines);
+    assert_eq!(without_seconds(said[from + lines.len()]), "src/main.rs        shown");
+}
+
+#[test]
+fn ctrl_c_while_a_version_is_sent_ends_the_app_at_once_and_starts_none() {
+    let bench = Bench::new("watch-sent-over");
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::Well], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        let sending = hands.desk.sending.lock().unwrap();
+        hands.builds(&["src/main.rs"]);
+        hands.sends(2);
+        hands.stop();
+        hands.run_ends();
+        drop(sending);
+    });
+    assert_eq!(code.unwrap(), None);
+    assert!(said.last().unwrap().contains("was refused"), "{said:?}");
+    let (code, _) = follow(&bench, Kind::App, false, &[], |hands| {
+        let sending = hands.desk.sending.lock().unwrap();
+        hands.builds(&[]);
+        hands.sends(1);
+        hands.stop();
+        drop(sending);
+    });
+    assert_eq!(code.unwrap(), Some(130));
+}
+
+#[test]
+fn the_app_stays_as_it_is_is_said_only_of_one_that_stays() {
+    let bench = Bench::new("watch-stays");
+    let said = by_hand(&bench, &[Goes::Well], |follower, _, there| {
+        let folder = bench.folder.path();
+        follower.hear(Event::News(built(folder, Vec::new()))).unwrap();
+        there.recv_timeout(COMES).unwrap();
+        let fails = |follower: &mut Follower<'_>| {
+            let files = vec![folder.join("src/main.rs")];
+            let saved = SystemTime::now();
+            follower.hear(Event::News(News::Building { files, saved })).unwrap();
+            let problems = Vec::new();
+            follower.hear(Event::News(News::Failed { problems, saved })).unwrap();
+        };
+        fails(follower);
+        // The next version is there, for which the app is told to end.
+        follower.hear(Event::News(built(folder, Vec::new()))).unwrap();
+        fails(follower);
+        follower.hear(Event::Stop).unwrap();
+        fails(follower);
+        follower.end_run();
+    });
+    let said = without_times(&said);
+    let fails: Vec<_> = said.iter().filter(|line| line.contains("does not build")).collect();
+    assert_eq!(
+        fails,
+        [
+            &"src/main.rs        does not build, the app stays as it is",
+            &"src/main.rs        does not build",
+        ],
+        "and nothing after Ctrl+C"
+    );
+}
+
+#[test]
+fn ctrl_c_while_the_app_is_waited_for_ends_it_at_once() {
+    let bench = Bench::new("watch-deaf");
+    by_hand(&bench, &[Goes::WhenToldTwice], |follower, desk, there| {
+        follower.hear(Event::News(built(bench.folder.path(), Vec::new()))).unwrap();
+        there.recv_timeout(COMES).unwrap();
+        follower.events.send(Event::Stop).unwrap();
+        follower.end_run();
+        assert!(!desk.running.load(Ordering::SeqCst));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_ctrl_c_ends_dukovo_and_the_watch_though_nobody_hears_it() {
+    let test = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(test)
+        .args(["--exact", "run::watch::tests::pressed_twice", "--ignored", "--nocapture"])
+        .env("PRESSED_TWICE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(130), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the watch ends"), "{out:?}");
+}
+
+/// A `dukovo` that waits for something else when Ctrl+C is pressed.
+#[cfg(unix)]
+#[test]
+#[ignore = "a program of another test, which starts it itself"]
+fn pressed_twice() {
+    use rustix::process::{Signal, getpid, kill_process};
+
+    if std::env::var_os("PRESSED_TWICE").is_none() {
+        return;
+    }
+    let press = || kill_process(getpid(), Signal::INT).unwrap();
+    // Ctrl+C ends no program that hears it, which the watch does a little
+    // after it was asked to.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let kind = tokio::signal::unix::SignalKind::interrupt();
+    let _heard = runtime.block_on(async { tokio::signal::unix::signal(kind).unwrap() });
+    let (events, heard) = sync_channel(1);
+    hear_ctrl_c(events.clone(), || println!("the watch ends"));
+    until("the first Ctrl+C", || {
+        press();
+        matches!(heard.recv_timeout(Duration::from_millis(500)), Ok(Event::Stop))
+    });
+    // There is no room for another event.
+    events.send(Event::Sent).unwrap();
+    press();
+    std::thread::sleep(COMES);
+}
+
+#[test]
+fn a_warning_is_said_again_only_of_another_file() {
+    let bench = Bench::new("watch-warnings");
+    let warning = |file: &str, number: usize, line| Problem {
+        level: Level::Warning,
+        message: format!("unused variable: `x{number}`"),
+        line,
+        ..problem(Some(bench.folder.path().join(file)))
+    };
+    let warnings = |line| (0..10).map(|number| warning("src/main.rs", number, line)).collect();
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::Well; 3], |hands| {
+        hands.news(built(&hands.folder, warnings(52)));
+        hands.runs();
+        hands.news(built(&hands.folder, warnings(53)));
+        hands.runs();
+        let mut more: Vec<Problem> = warnings(53);
+        more.push(warning("src/editor.rs", 3, 7));
+        hands.news(built(&hands.folder, more));
+        hands.runs();
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    let of = |start: &str| said.iter().filter(|line| line.starts_with(start)).count();
+    assert_eq!(of("warning: unused variable"), PROBLEMS_SHOWN + 1, "{said:?}");
+    assert_eq!((of("and 2 more"), of("and ")), (1, 1), "{said:?}");
+    assert_eq!(of("  src/editor.rs:7 "), 1, "{said:?}");
 }
 
 #[test]

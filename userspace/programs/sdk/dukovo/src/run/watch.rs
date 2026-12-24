@@ -14,10 +14,11 @@
 //! its news ([`app_watch`]), one for each start of the app what that writes,
 //! one Ctrl+C, and one the test machine, which starts beside the first build.
 
-use std::ops::ControlFlow;
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use app_build::bundle::{Bundle, Kind};
@@ -58,6 +59,8 @@ enum Event {
     News(News),
     /// The machine, or why there is none, and what was said on the way.
     Opened(Result<Box<dyn Machine>>, Vec<String>),
+    /// The next version of the app is on the machine, or cannot be.
+    Sent,
     /// What the run that goes on wrote.
     Heard(Stream, Vec<u8>),
     /// That run ended.
@@ -84,9 +87,11 @@ pub fn run(
         _ => Some(Arc::from(place.open(env, &bundle.sdk)?)),
     };
     let project = work::ready(env)?.followed();
+    let watch = Arc::new(Mutex::new(None));
     // From here on programs of their own process group run, which Ctrl+C
     // does not reach.
-    hear_ctrl_c(events.clone());
+    let last = Arc::clone(&watch);
+    hear_ctrl_c(events.clone(), move || end(&last));
     if machine.is_none() {
         let (env, place, sdk) = (env.clone(), place.clone(), bundle.sdk.clone());
         let events = events.clone();
@@ -110,21 +115,29 @@ pub fn run(
         let events = events.clone();
         move |news| drop(events.send(Event::News(news)))
     };
-    let watch = Watch::start(project, Wanted::ForDukovo, news)?;
-    let mut follower = Follower::new(env, options, folder, &mut stage, events, machine);
-    let ended = follower.follow(&heard);
-    follower.end_run(&heard);
+    let started = Watch::start(project, Wanted::ForDukovo, news)?;
+    *watch.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+    let mut follower = Follower::new(env, options, folder, &mut stage, events, heard, machine);
+    let ended = follower.follow();
+    follower.end_run();
     // First, or the watch would wait for its last news to be heard.
-    drop(heard);
-    drop(watch);
+    drop(follower);
+    end(&watch);
     ended
 }
 
+/// Ends the watch, and with it Cargo and the programs that were kept.
+fn end(watch: &Mutex<Option<Watch>>) {
+    // Locked until it has ended, for which whoever comes second waits.
+    drop(watch.lock().unwrap_or_else(PoisonError::into_inner).take());
+}
+
 /// Has Ctrl+C from now on told to `events`. At the second one `dukovo` ends,
-/// whatever it waits for, once what runs had [`LAST_TIME`] to be ended.
-fn hear_ctrl_c(events: SyncSender<Event>) {
+/// whatever it waits for, once what runs had [`LAST_TIME`] to be ended, and
+/// `last` to end the rest.
+fn hear_ctrl_c(events: SyncSender<Event>, last: impl FnOnce() + Send + 'static) {
+    let mut pressed = machine::ctrl_c();
     std::thread::spawn(move || {
-        let mut pressed = machine::ctrl_c();
         for _ in 0..2 {
             pressed.blocking_recv();
             let events = events.clone();
@@ -132,6 +145,8 @@ fn hear_ctrl_c(events: SyncSender<Event>) {
             // events while the next Ctrl+C has to be heard.
             std::thread::spawn(move || events.send(Event::Stop));
         }
+        // The watch does not end while there is no room for its news.
+        std::thread::spawn(last);
         std::thread::sleep(LAST_TIME);
         std::process::exit(INTERRUPTED.into());
     });
@@ -204,6 +219,11 @@ struct Follower<'a> {
     stage: &'a mut Stage<'a>,
     /// For the threads that hear a run.
     events: SyncSender<Event>,
+    heard: Receiver<Event>,
+    /// What was heard while the app was sent, and is not done yet. It has no
+    /// bound, as it is what the watch tells of the few builds that end while
+    /// one version is sent.
+    held: VecDeque<Event>,
     /// None while it starts.
     machine: Option<Arc<dyn Machine>>,
     /// The last program that was built.
@@ -226,7 +246,8 @@ struct Follower<'a> {
     wrong: bool,
     /// The warnings of the last build, which are not said again.
     warned: Vec<Problem>,
-    /// Whether Ctrl+C was pressed.
+    /// Whether the watch is over once no run goes on: Ctrl+C was pressed, or
+    /// a later run took the app's place.
     over: bool,
 }
 
@@ -237,6 +258,7 @@ impl<'a> Follower<'a> {
         folder: &'a Path,
         stage: &'a mut Stage<'a>,
         events: SyncSender<Event>,
+        heard: Receiver<Event>,
         machine: Option<Arc<dyn Machine>>,
     ) -> Follower<'a> {
         Follower {
@@ -245,6 +267,8 @@ impl<'a> Follower<'a> {
             folder,
             stage,
             events,
+            heard,
+            held: VecDeque::new(),
             machine,
             program: None,
             building: None,
@@ -260,59 +284,72 @@ impl<'a> Follower<'a> {
         }
     }
 
-    /// Does what each event asks for, until the watch is over.
-    fn follow(&mut self, heard: &Receiver<Event>) -> Result<Option<u8>> {
-        for event in heard {
-            if let ControlFlow::Break(code) = self.hear(event)? {
-                return Ok(code);
-            }
+    /// Does what each event asks for, until the watch is over. Gives the
+    /// exit code if that is not 0.
+    fn follow(&mut self) -> Result<Option<u8>> {
+        while !(self.over && self.run.is_none()) {
+            let next = self.held.pop_front().or_else(|| self.heard.recv().ok());
+            let Some(event) = next else { break };
+            self.hear(event)?;
         }
-        Ok(None)
+        self.finish()
     }
 
     /// Ends the run that goes on, if one does, and waits for its end.
-    fn end_run(&mut self, heard: &Receiver<Event>) {
-        let Some(run) = &mut self.run else { return };
+    fn end_run(&mut self) {
+        let has_ended = self.held.iter().any(|event| matches!(event, Event::Ended(_)));
+        let Some(run) = self.run.as_mut().filter(|_| !has_ended) else { return };
         run.stop();
         let began = Instant::now();
-        while let Some(left) = END_TIME.checked_sub(began.elapsed())
-            && !matches!(heard.recv_timeout(left), Ok(Event::Ended(_)) | Err(_))
-        {}
+        while let Some(left) = END_TIME.checked_sub(began.elapsed()) {
+            match self.heard.recv_timeout(left) {
+                Ok(Event::Ended(_)) | Err(_) => return,
+                Ok(Event::Stop) => run.stop_at_once(),
+                Ok(_) => {}
+            }
+        }
     }
 
-    fn hear(&mut self, event: Event) -> Result<ControlFlow<Option<u8>>> {
+    fn hear(&mut self, event: Event) -> Result<()> {
         match event {
+            // What becomes of the code is no matter any more.
+            Event::News(_) if self.over => {}
             Event::News(news) => self.news(news)?,
             Event::Opened(machine, said) => {
                 say::release(&said);
                 self.machine = Some(Arc::from(machine?));
                 self.show()?;
             }
-            Event::Heard(stream, bytes) => {
-                // Line by line, so that what the app writes from its start on
-                // comes after the line that says that it runs.
-                for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-                    if let Some(run) = &mut self.run {
-                        run.log.hear(stream, line);
-                    }
-                    self.say_running();
-                }
-            }
-            Event::Ended(code) => return self.run_ended(code),
-            Event::Stop => {
-                let again = std::mem::replace(&mut self.over, true);
-                self.next = None;
-                match &mut self.run {
-                    Some(run) if again => run.stop_at_once(),
-                    Some(run) => run.stop(),
-                    None if self.app.is_none() => {
-                        return Ok(ControlFlow::Break(Some(INTERRUPTED)));
-                    }
-                    None => return self.finish(),
-                }
-            }
+            Event::Heard(stream, bytes) => self.hear_run(stream, &bytes),
+            Event::Ended(code) => self.run_ended(code)?,
+            Event::Stop => self.stop(),
+            // [`Self::send`] takes it.
+            Event::Sent => {}
         }
-        Ok(ControlFlow::Continue(()))
+        Ok(())
+    }
+
+    /// Shows what the run that goes on wrote.
+    fn hear_run(&mut self, stream: Stream, bytes: &[u8]) {
+        // Line by line, so that what the app writes from its start on comes
+        // after the line that says that it runs.
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if let Some(run) = &mut self.run {
+                run.log.hear(stream, line);
+            }
+            self.say_running();
+        }
+    }
+
+    /// Ends the watch: asks the app to end, and at the second time ends it.
+    fn stop(&mut self) {
+        let again = std::mem::replace(&mut self.over, true);
+        self.next = None;
+        match &mut self.run {
+            Some(run) if again => run.stop_at_once(),
+            Some(run) => run.stop(),
+            None => {}
+        }
     }
 
     fn news(&mut self, news: News) -> Result<()> {
@@ -342,10 +379,13 @@ impl<'a> Follower<'a> {
                     say.news(Tone::Faint, "waiting", "for the test machine", &[]);
                 }
                 say.object(&json!({ "kind": "built", "seconds": took.as_secs_f32() }));
-                let new = warnings.iter().filter(|warning| {
-                    !self.warned.iter().any(|known| known.message == warning.message)
-                });
-                new.take(PROBLEMS_SHOWN).for_each(|warning| self.say_problem(warning));
+                // The line of one moves with what is written above it.
+                let is_new = |new: &&Problem| {
+                    let mut known = self.warned.iter();
+                    !known.any(|known| known.message == new.message && known.file == new.file)
+                };
+                let new: Vec<_> = warnings.iter().filter(is_new).collect();
+                self.say_problems(&new);
                 self.warned = warnings;
                 self.wrong = false;
                 self.program = programs.into_iter().next();
@@ -356,7 +396,9 @@ impl<'a> Follower<'a> {
                 let change = self.building.take().unwrap_or_default();
                 self.wrong = true;
                 self.say_failed(&change, "does not build");
-                self.say_problems(&problems);
+                say.lines("");
+                let is_error = |problem: &&Problem| problem.level == Level::Error;
+                self.say_problems(&problems.iter().filter(is_error).collect::<Vec<_>>());
             }
             News::Unchanged => {
                 self.building = None;
@@ -394,9 +436,14 @@ impl<'a> Follower<'a> {
                 return Ok(());
             }
         };
-        let words = send(machine.as_ref(), &app, self.options, self.app.is_none())?;
+        let machine = Arc::clone(machine);
+        let words = self.send(machine.as_ref(), &app)?;
         drop(making);
         self.app = Some((Arc::new(app), words));
+        // Ctrl+C may have been pressed meanwhile.
+        if self.over {
+            return Ok(());
+        }
         match &mut self.run {
             Some(run) => {
                 run.stop();
@@ -405,6 +452,30 @@ impl<'a> Follower<'a> {
             }
             None => self.start(change),
         }
+    }
+
+    /// Sends `app` to `machine` and gives the words that run it there. The
+    /// version that runs is heard meanwhile: both go over one connection,
+    /// which stands still while nobody takes what came of the app.
+    fn send(&mut self, machine: &dyn Machine, app: &App) -> Result<Vec<String>> {
+        let (options, first, events) = (self.options, self.app.is_none(), self.events.clone());
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(move || {
+                let words = catch_unwind(AssertUnwindSafe(|| send(machine, app, options, first)));
+                // It is heard below, which without it would never end.
+                let _ = events.send(Event::Sent);
+                words
+            });
+            while let Ok(event) = self.heard.recv() {
+                match event {
+                    Event::Sent => break,
+                    Event::Heard(stream, bytes) => self.hear_run(stream, &bytes),
+                    Event::Stop => self.stop(),
+                    event => self.held.push_back(event),
+                }
+            }
+            sending.join().flatten().unwrap_or_else(|why| resume_unwind(why))
+        })
     }
 
     /// Starts the app that is on the machine.
@@ -439,23 +510,21 @@ impl<'a> Follower<'a> {
     }
 
     /// The run that went on ended, with `code`.
-    fn run_ended(&mut self, code: Result<i32>) -> Result<ControlFlow<Option<u8>>> {
-        let Some(run) = self.run.take() else { return Ok(ControlFlow::Continue(())) };
+    fn run_ended(&mut self, code: Result<i32>) -> Result<()> {
+        let Some(run) = self.run.take() else { return Ok(()) };
         let outcome = run.log.finish();
         self.ended |= outcome.end.is_some();
         self.seen = Some(outcome.seen.clone());
         let code = code?;
-        if self.over {
-            return self.finish();
-        }
-        let Some(machine) = &self.machine else { return Ok(ControlFlow::Continue(())) };
+        let Some(machine) = self.machine.as_ref().filter(|_| !self.over) else { return Ok(()) };
         let (say, app) = (self.env.say, &*run.app);
         let end = outcome.end.as_ref();
         let code = end.map_or(code, |end| end.code);
         let why = end.and_then(|end| end.why.as_deref());
         if why.is_none() && run.turn.was_taken() {
             say.news(Tone::Notice, "ended", STARTED_BY_ANOTHER, &[]);
-            return self.finish();
+            self.over = true;
+            return Ok(());
         }
         // A command says by its code what it found, which is no bad end.
         let is_bad = code != 0 && !(app.kind == Kind::Command && end.is_some());
@@ -472,15 +541,17 @@ impl<'a> Follower<'a> {
             Some(change) => self.start(change)?,
             None => say.news(Tone::Faint, "waiting", "for a change, to start it again", &[]),
         }
-        Ok(ControlFlow::Continue(()))
+        Ok(())
     }
 
-    /// Says what all the runs showed of the permissions.
-    fn finish(&mut self) -> Result<ControlFlow<Option<u8>>> {
-        if let (Some((app, _)), Some(seen)) = (&self.app, &self.seen) {
-            advise(self.env, app, self.ended, &seen.end())?;
-        }
-        Ok(ControlFlow::Break(None))
+    /// Says what all the runs showed of the permissions. Without one, all
+    /// there was is Ctrl+C.
+    fn finish(&self) -> Result<Option<u8>> {
+        let (Some((app, _)), Some(seen)) = (&self.app, &self.seen) else {
+            return Ok(Some(INTERRUPTED));
+        };
+        advise(self.env, app, self.ended, &seen.end())?;
+        Ok(None)
     }
 
     /// Says once of each run that it is there: an app with a window when
@@ -523,7 +594,9 @@ impl<'a> Follower<'a> {
 
     /// Says that the app with `change` `cannot` be shown.
     fn say_failed(&self, change: &Change, cannot: &str) {
-        let rest = if self.run.is_some() { ", the app stays as it is" } else { "" };
+        // One that was told to end makes room for the version before this.
+        let stays = self.run.as_ref().is_some_and(|run| !run.stopped);
+        let rest = if stays { ", the app stays as it is" } else { "" };
         let say = self.env.say;
         let files = match said_files(&change.files, self.folder) {
             // The first build has no files.
@@ -534,12 +607,10 @@ impl<'a> Follower<'a> {
         say.object(&json!({ "kind": "failed", "text": cannot, "files": change.files }));
     }
 
-    fn say_problems(&self, problems: &[Problem]) {
-        self.env.say.lines("");
-        let errors = problems.iter().filter(|problem| problem.level == Level::Error);
-        let count = errors.clone().count();
-        errors.take(PROBLEMS_SHOWN).for_each(|problem| self.say_problem(problem));
-        if let Some(more @ 1..) = count.checked_sub(PROBLEMS_SHOWN) {
+    /// Says the first of `problems`, and how many more there are.
+    fn say_problems(&self, problems: &[&Problem]) {
+        problems.iter().take(PROBLEMS_SHOWN).for_each(|problem| self.say_problem(problem));
+        if let Some(more @ 1..) = problems.len().checked_sub(PROBLEMS_SHOWN) {
             self.env.say.lines(&format!("and {more} more"));
         }
     }

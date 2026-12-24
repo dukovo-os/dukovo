@@ -4,8 +4,9 @@
 //! The watch: a thread that looks at the files when something changed and
 //! says the news, and one that runs Cargo.
 
+use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,10 @@ const QUIET_MOST: Duration = Duration::from_secs(2);
 /// How often a folder that gives no notices is looked at, and one that
 /// cannot be read.
 const POLL: Duration = Duration::from_secs(1);
+/// The most files outside of the followed folders that are followed since a
+/// program was built from them: a few that the code includes, and those
+/// behind links.
+const OUTSIDE_MOST: usize = 1000;
 
 /// Follows a project, and builds it when its files change. The build and the
 /// threads end when it is dropped.
@@ -110,6 +115,7 @@ impl Watch {
             running: None,
             count: 0,
             is_settled: false,
+            outside: Vec::new(),
             was_built: false,
             is_lost: false,
             look: None,
@@ -224,8 +230,12 @@ struct Follow {
     running: Option<Running>,
     /// The number of the last build.
     count: u64,
-    /// Whether the first step of a build has nothing to do.
+    /// Whether the first step of a build has nothing to do: it was taken, and
+    /// nothing that it reads changed since it began.
     is_settled: bool,
+    /// The files that the last program was built from and that no walk of the
+    /// followed folders comes to.
+    outside: Vec<PathBuf>,
     /// Whether there is a program.
     was_built: bool,
     /// Whether the files could not be read at the last look.
@@ -336,6 +346,9 @@ impl Follow {
         match self.files.look() {
             Ok(changes) => {
                 self.follow();
+                if self.files.lacks_a_folder() && self.look.is_none() {
+                    self.look_later();
+                }
                 self.changed(&changes);
                 if std::mem::take(&mut self.is_lost) && !self.turn.is_building() {
                     self.tell(News::Unchanged);
@@ -349,6 +362,12 @@ impl Follow {
     fn lost(&mut self, why: &Error) {
         self.look_later();
         if !std::mem::replace(&mut self.is_lost, true) {
+            // Windows gives no notice of a folder that comes back in the
+            // place of a followed one, so each is asked for anew then. To
+            // follow none cannot fail.
+            if let Some(notices) = &mut self.notices {
+                let _ = notices.follow(&BTreeSet::new());
+            }
             let problems = vec![Problem::of_error(why)];
             self.tell(News::Failed { problems, saved: SystemTime::now() });
         }
@@ -394,7 +413,7 @@ impl Follow {
             Next::Build(Build { files, saved, asked }) => {
                 self.count += 1;
                 let (stop, began) = (Stop::default(), Instant::now());
-                let settles = !self.is_settled;
+                let settles = !std::mem::replace(&mut self.is_settled, true);
                 self.running = Some(Running { stop, saved, began, asked, settles });
                 self.tell(News::Building { files, saved });
                 if settles {
@@ -408,6 +427,7 @@ impl Follow {
 
     fn stop_build(&mut self) {
         if let Some(running) = self.running.take() {
+            self.is_settled &= !running.settles;
             running.stop.stop();
         }
     }
@@ -426,24 +446,54 @@ impl Follow {
 
     /// The crates are settled, and the build goes on with them.
     fn settled(&mut self, packages: Packages) {
-        let changes = self.files.follow(packages.followed(self.commands.package()));
         self.kinds.packages = packages;
-        self.is_settled = true;
+        let changes = self.files.follow(self.followed());
         self.compile();
-        self.follow();
-        match changes {
-            Ok(changes) => self.changed(&changes),
-            Err(why) => self.lost(&why),
-        }
+        self.take_in(changes);
         if let Some(running) = &mut self.running {
             running.settles = false;
         }
     }
 
+    /// What is followed: the packages, and what lies outside of them.
+    fn followed(&self) -> Followed {
+        let mut followed = self.kinds.packages.followed(self.commands.package());
+        followed.files.extend(self.outside.iter().cloned());
+        followed
+    }
+
+    /// Does what `changes` ask for, that came of following other files.
+    fn take_in(&mut self, changes: Result<Vec<Change>>) {
+        match changes {
+            Ok(changes) => {
+                self.follow();
+                self.changed(&changes);
+            }
+            Err(why) => self.lost(&why),
+        }
+    }
+
+    /// Those of `inputs`, which a program was built from, that no walk comes
+    /// to: a file beside the package that the code includes, and what is
+    /// behind a link. What builds write and the SDK's own are none of them.
+    fn outside_of(&self, inputs: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+        let app = self.commands.package();
+        let own = self.kinds.packages.followed(app);
+        let passed_over = [self.commands.kit(), &app.target];
+        inputs
+            .iter()
+            .filter(|path| !passed_over.iter().any(|folder| path.starts_with(folder)))
+            .filter(|path| !own.reaches(path))
+            .take(OUTSIDE_MOST)
+            .cloned()
+            .collect()
+    }
+
     fn compiled(&mut self, compiled: Compiled) {
         let Some(running) = self.running.take() else { return };
+        self.outside = self.outside_of(&compiled.inputs);
         self.kinds.built_from(compiled.inputs);
-        let is_same = compiled.fresh && self.was_built && !running.asked;
+        let is_same = compiled.same && self.was_built && !running.asked;
         self.was_built = true;
         self.tell(if is_same {
             News::Unchanged
@@ -457,10 +507,16 @@ impl Follow {
         });
         let next = self.turn.ended(true);
         self.act(next);
+        let followed = self.followed();
+        if followed != *self.files.followed() {
+            let changes = self.files.follow(followed);
+            self.take_in(changes);
+        }
     }
 
     fn failed(&mut self, problems: Vec<Problem>) {
         let Some(running) = self.running.take() else { return };
+        self.is_settled &= !running.settles;
         self.kinds.not_built();
         if self.look.is_some() && self.notices.is_some() {
             // Files are being saved, which may be what mends it.
