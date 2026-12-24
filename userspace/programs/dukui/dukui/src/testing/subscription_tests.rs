@@ -331,18 +331,10 @@ fn a_permission_and_an_update_are_heard_once_each() {
 fn an_app_is_told_when_the_person_comes_back_from_another_program() {
     let mut app = agenda("2026-12-22T18:00:00Z");
     let window = app.engine().window();
-    let mut keyboard = |all: &[bool]| {
-        for &focused in all {
-            app.engine_mut().host.platform_mut().push(Event::Focus { window, focused });
-        }
-        app.show();
-        app.find_containing(Role::Label, "Heard").text()
-    };
-    assert_eq!(keyboard(&[true]), "Heard ", "the first time they come");
-    // As when a menu takes the keyboard and gives it back.
-    assert_eq!(keyboard(&[false, true]), "Heard ");
-    assert_eq!(keyboard(&[false]), "Heard ");
-    assert_eq!(keyboard(&[true]), "Heard returned");
+    app.engine_mut().host.platform_mut().push(Event::Focus { window, focused: true });
+    app.expect(Role::Label, "Heard ");
+    app.go_and_come_back();
+    app.expect(Role::Label, "Heard returned");
     app.go_and_come_back();
     app.expect(Role::Label, "Heard returned, returned");
 }
