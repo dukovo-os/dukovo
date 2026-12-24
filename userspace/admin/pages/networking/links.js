@@ -94,7 +94,7 @@ export function makeLinks(view, page) {
     latest += 1;
     const mine = latest;
     const reads = [
-      get('ports', '/api/1/network/ports', ports.errors, mine),
+      get('ports', '/api/1/network/ports', ports.unread, mine),
       get('bonds', '/api/1/network/bonds', bonds.errors, mine),
     ];
     if (Date.now() - slowAt >= SLOW_MS) {

@@ -155,6 +155,8 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 // Hardware's row is 4,000 more than it was, for the card that asks to share a
 // hardware profile and the profiles sent, with their words; the dialog is read
 // when it is opened and is not in the row.
+// It is 3,000 more again for lib/redraw.js and the keys by which the cards that are drawn
+// again keep the focus and what was opened.
 // Add an app, Websites and Databases each keep about 1,000 of room over what
 // they bring; Websites' list reads the whole model of a site, its words and checks.
 // Databases' row is 4,200 more than it was, for the firewall's row and its rule that
@@ -167,7 +169,7 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 const PAGE_LIMITS = {
   updates: 82_700,
   apps: 62_700,
-  hardware: 76_500,
+  hardware: 79_500,
   certificates: 60_000,
   report: 67_000,
   alerts: 65_000,

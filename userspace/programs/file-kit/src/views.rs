@@ -100,10 +100,11 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
     let view = |look, order| View { look, points: None, order, columns: COLUMNS.to_vec() };
     let plain = view(files.view.default, order);
     match at {
-        Where::Trash => View {
-            columns: TRASH_COLUMNS.to_vec(),
-            ..view(Look::Details, order.sorted_by(Column::Deleted))
-        },
+        // What went last is what is looked for, be it a folder or a file.
+        Where::Trash => {
+            let newest = Order { folders_first: false, ..order.sorted_by(Column::Deleted) };
+            View { columns: TRASH_COLUMNS.to_vec(), ..view(Look::Details, newest) }
+        }
         Where::Folder(path) if !files.view.same => match places.place(path) {
             Some(Place::Pictures | Place::Videos) => view(Look::Large, order),
             Some(Place::Music) => view(Look::Details, order),
@@ -348,6 +349,7 @@ mod tests {
         assert_eq!(looks(&files, "/users/dana/pictures"), files.view.default);
         let trash = first(&Where::Trash, &files, &places());
         assert!(trash.columns.contains(&Column::From), "the Trash has columns of its own");
+        assert_eq!((trash.order.by, trash.order.folders_first), (Column::Deleted, false));
     }
 
     #[test]

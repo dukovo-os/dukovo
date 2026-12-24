@@ -5,9 +5,13 @@
 //! 0750), in `/system/state/reports/profiles`, root's alone:
 //!
 //! - `waiting/<id>.json`: one the person sent that the server did not take
-//!   yet, by an ID made here. It is tried as a report is
+//!   yet, by an ID made here. It is tried with the waits of a report
 //!   ([`super::queue`]), for 30 days, and then dropped; one the server may
-//!   have all the same is kept, as its key is what deletes it there.
+//!   have all the same is kept, as its key is what deletes it there. Each
+//!   try after the first comes later still, by a random time of the
+//!   entry's own, and never two in one look at the queue nor one with a
+//!   report: whoever sees the connections cannot tell from their times
+//!   that two profiles, or a profile and a report, are one machine's.
 //! - `sent/<id>.json`: one the server took, by the server's ID, with the
 //!   key that deletes it and the text that was sent, so that the person can
 //!   read it again and delete it.
@@ -42,6 +46,16 @@ const SHARED_BEFORE: &str = "shared-before";
 const DAY: u64 = 86_400;
 /// The fewest digits of an ID that name a profile.
 const ID_MIN: usize = 8;
+/// The shortest and the longest time of its own a profile that waits is
+/// held past the time of each try.
+const HOLD_MIN: u64 = 5 * 60;
+const HOLD_MAX: u64 = 3 * 60 * 60;
+/// A try this long past its time was not looked at when it was due: the
+/// machine was off, or its clock moved. All such would go out together.
+const LATE: u64 = 10 * 60;
+/// The longest such a one is held, which is short, so that a machine that
+/// is never on for long sends it too.
+const LATE_HOLD_MAX: u64 = 20 * 60;
 
 /// The refusals.
 const OFF: &str = "report.toml keeps this machine's hardware profile here (RPT-107)";
@@ -95,6 +109,8 @@ struct Entry {
     /// When it is tried next; 0 once it is tried no more.
     next: u64,
     tries: u32,
+    /// The random time, chosen once, that it is held past each try's time.
+    hold: u64,
     error: Option<String>,
     /// Whether a try may have got it there without an answer: deleting it
     /// then takes asking the server. It is on the disk before each try goes
@@ -312,10 +328,11 @@ impl Profiles {
         now: u64,
     ) -> Result<String, String> {
         let random = SystemRandom::new();
-        let (mut id, mut key) = ([0u8; 16], [0u8; 32]);
+        let (mut id, mut key, mut hold) = ([0u8; 16], [0u8; 32], [0u8; 8]);
         random
             .fill(&mut id)
             .and_then(|()| random.fill(&mut key))
+            .and_then(|()| random.fill(&mut hold))
             .map_err(|_| "the system has no random numbers to make the profile's key with")?;
         let entry = Entry {
             id: hex(&id),
@@ -323,6 +340,7 @@ impl Profiles {
             since: now,
             next: now,
             tries: 0,
+            hold: HOLD_MIN + u64::from_ne_bytes(hold) % (HOLD_MAX - HOLD_MIN),
             error: None,
             may_be_there: false,
             first_share,
@@ -354,7 +372,7 @@ impl Profiles {
         let was_there = entry.may_be_there;
         entry.may_be_there = true;
         entry.tries = entry.tries.saturating_add(1);
-        entry.next = now + wait_after(entry.tries);
+        entry.next = now + wait_after(entry.tries) + entry.hold;
         self.put(&entry).map_err(|err| {
             let why = crate::util::strip_os_error(&err);
             Failure::Unreachable(format!("this machine cannot note that it is sent: {why}"))
@@ -401,9 +419,12 @@ impl Profiles {
         }
     }
 
-    /// Tries the profiles that are due, unless report.toml no longer lets
-    /// any be sent, and gives those up that were tried for 30 days.
-    pub fn send_due(&self, settings: &Settings, reach: &dyn Reach, now: u64) {
+    /// Tries the profile that is due, unless report.toml no longer lets
+    /// any be sent, and gives those up that were tried for 30 days. One is
+    /// tried at most, and none when a report was tried (`report_tried`);
+    /// another that is due then waits for its own time.
+    pub fn send_due(&self, settings: &Settings, reach: &dyn Reach, now: u64, report_tried: bool) {
+        let mut busy = report_tried;
         for Entry { id, .. } in self.waiting() {
             let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(entry) = self.waits(&id).filter(|entry| entry.next != 0) else {
@@ -411,12 +432,29 @@ impl Profiles {
             };
             // A try further off than any wait was set by a clock that was
             // wrong.
-            let due = entry.next <= now || entry.next > now + WAIT_MAX;
+            let astray =
+                entry.next > now + WAIT_MAX + entry.hold || now.saturating_sub(entry.next) > LATE;
+            let due = entry.next <= now;
             if now.saturating_sub(entry.since) > DAYS_TRIED * DAY {
                 self.give_up(entry);
+            } else if settings.profiles && astray {
+                let hold = HOLD_MIN + entry.hold % (LATE_HOLD_MAX - HOLD_MIN);
+                self.hold_back(entry, now + hold);
+            } else if settings.profiles && busy && due {
+                let until = now + entry.hold;
+                self.hold_back(entry, until);
             } else if settings.profiles && due {
                 let _ = self.try_held(&id, reach, now);
+                busy = true;
             }
+        }
+    }
+
+    /// Puts `entry`'s next try off until `next`. `sending` is held.
+    fn hold_back(&self, mut entry: Entry, next: u64) {
+        entry.next = next;
+        if let Err(err) = self.put(&entry) {
+            log(3, &format!("cannot put a hardware profile's next try off: {err}"));
         }
     }
 
@@ -492,8 +530,8 @@ impl Profiles {
             Named::Waiting(entry) => {
                 match self.try_held(&entry.id, reach, now) {
                     Ok(sent) => (sent, Some(entry.id)),
-                    // It reads the text before it looks for the key: it
-                    // takes no profile like this, and so has none.
+                    // It looks for the key before it reads the text: what
+                    // it refuses as a text it has no profile of.
                     Err(Failure::Refused(422, _)) => {
                         self.forget_waiting(&entry.id);
                         return Ok(());
@@ -527,10 +565,14 @@ impl Profiles {
         devices: impl FnOnce() -> Vec<Listed>,
     ) -> profiles::Profiles {
         let (sent, waiting) = (self.sent(), self.waiting());
-        let earlier = |sent: &Sent| serde_json::from_str::<Earlier>(&sent.text).unwrap_or_default();
-        let offer = if !settings.profiles || !waiting.is_empty() {
+        let earlier = |text: &str| serde_json::from_str::<Earlier>(text).unwrap_or_default();
+        // One that is tried no more waits for nothing, and may be at the
+        // server: with none sent, it is what was shared last.
+        let given_up = waiting.iter().rev().find(|entry| entry.next == 0);
+        let last = sent.first().map(|sent| &sent.text).or(given_up.map(|entry| &entry.text));
+        let offer = if !settings.profiles || waiting.iter().any(|entry| entry.next != 0) {
             None
-        } else if let Some(last) = sent.first() {
+        } else if let Some(last) = last {
             let last = earlier(last);
             (last.system.version != version)
                 .then(|| changes(&last, &devices()))
@@ -547,7 +589,7 @@ impl Profiles {
             sent: sent
                 .into_iter()
                 .map(|sent| profiles::Sent {
-                    devices: u32::try_from(earlier(&sent).devices.len()).unwrap_or(u32::MAX),
+                    devices: u32::try_from(earlier(&sent.text).devices.len()).unwrap_or(u32::MAX),
                     id: sent.id,
                     sent: sent.sent,
                     counted_from: sent.counted_from,

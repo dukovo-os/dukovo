@@ -26,7 +26,10 @@
 //! makes net1, on which one container reaches the other's httpd and looks
 //! it up by name and by alias, while a container on `default` cannot find either. A
 //! memory limit of 64m shows in memory.max and refuses a hog that sorts 100
-//! MB, a limit of 16 processes shows in pids.max and holds 40 `sleep`s to
+//! MB and one that writes them to /dev/shm, which otherwise holds as much
+//! as `--shm-size` says, and an end at the limit by SIGKILL is told as out
+//! of memory. An internal network answers for no outside name and publishes
+//! no port, a limit of 16 processes shows in pids.max and holds 40 `sleep`s to
 //! 16. `podman build` of a Containerfile with a RUN and a COPY runs and
 //! root owns what they wrote in the image, `save` and `load` make a round
 //! trip, `diff` lists a file a container added and `commit` keeps it and
@@ -291,6 +294,9 @@ check workdir '^/usr/share$' "$out/workdir.out"
 # needs, not a plain folder.
 run shm podman run --rm $busybox grep ' /dev/shm ' /proc/mounts
 check shm '^shm /dev/shm tmpfs ' "$out/shm.out"
+# It holds what --shm-size says and no more.
+run shm-size podman run --rm --shm-size 1m $busybox sh -c 'head -c 2000000 /dev/zero > /dev/shm/big; wc -c < /dev/shm/big'
+check shm-size '^1048576$' "$out/shm-size.out"
 run exit3 podman run --rm $alpine sh -c 'exit 3'
 exits exit3 3
 
@@ -392,18 +398,60 @@ exits net-clean 0
 run net-rm podman network rm net1
 exits net-rm 0
 
-# Limits: the cgroup's files say them, and the hog is refused.
+# An internal network: its name server has no name for one it does not
+# hold, and a container on it alone runs without the ports it asks for,
+# which it has for as long as it is on another network too.
+run int-create podman network create --internal int1
+exits int-create 0
+run int-outside podman run --rm --network int1 $busybox nslookup example.com
+check int-outside 'NXDOMAIN' "$out/int-outside.out"
+run int-port podman run -d --name int-port --network int1 -p 8081:80 $busybox sh -c 'mkdir -p /www && echo int-ok > /www/index.html && exec httpd -f -p 80 -h /www'
+exits int-port 0
+waits_on int-port int-port-serves 60 podman exec int-port wget -q -T 5 -O - http://127.0.0.1/
+# 7 is curl's status for a connection that is refused.
+run int-port-closed curl -s -m 5 http://127.0.0.1:8081/index.html
+exits int-port-closed 7
+run open-create podman network create open1
+exits open-create 0
+run int-connect podman network connect open1 int-port
+exits int-connect 0
+waits int-port-open 60 curl -s -m 5 http://127.0.0.1:8081/index.html
+check int-port-answer '^int-ok$' "$out/int-port-open.out"
+run int-disconnect podman network disconnect open1 int-port
+exits int-disconnect 0
+run int-port-again curl -s -m 5 http://127.0.0.1:8081/index.html
+exits int-port-again 7
+run int-port-rm podman rm -f int-port
+exits int-port-rm 0
+run int-rm podman network rm -f int1 open1
+exits int-rm 0
+
+# Limits: the cgroup's files say them, and the hogs are refused, that of
+# the container's own memory filesystem too.
 seconds=300
 run memory-max podman run --rm --memory 64m $busybox cat /sys/fs/cgroup/memory.max
 check memory-max '^67108864$' "$out/memory-max.out"
 run hog podman run --name hog --memory 64m $busybox sh -c 'head -c 100000000 /dev/zero | sort > /dev/null; echo hog-status $?'
-state=$(timeout -k 2 60 podman inspect hog --format '{{.State.OOMKilled}} {{.State.ExitCode}}' 2>&1)
-said=$(grep '^hog-status' "$out/hog.out")
-case "$said $state" in
-"hog-status "[1-9]*" false 0" | *" true "[0-9]*) pass hog "$said OOMKilled and exit code: $state" ;;
-*) fail hog "the sort of 100 MB in 64m was not stopped ('$said', OOMKilled and exit code: $state)" ;;
+run shm-hog podman run --name shm-hog --memory 64m --shm-size 256m $busybox sh -c 'head -c 100000000 /dev/zero > /dev/shm/big; echo hog-status $?'
+for name in hog shm-hog; do
+	state=$(timeout -k 2 60 podman inspect $name --format '{{.State.OOMKilled}} {{.State.ExitCode}}' 2>&1)
+	said=$(grep '^hog-status' "$out/$name.out")
+	case "$said $state" in
+	"hog-status "[1-9]*" false 0" | *" true "[0-9]*) pass $name "$said OOMKilled and exit code: $state" ;;
+	*) fail $name "100 MB in 64m was not stopped ('$said', OOMKilled and exit code: $state)" ;;
+	esac
+	run $name-rm podman rm -f $name
+done
+# An end at the memory limit by SIGKILL is one Podman calls out of memory.
+run oom podman run --name oom --memory 64m $busybox tail /dev/zero
+state=$(timeout -k 2 60 podman inspect oom --format '{{.State.OOMKilled}} {{.State.ExitCode}}' 2>&1)
+case "$state" in
+"true 137") pass oom "$state" ;;
+"false 137") fail oom "OOMKilled and exit code do not agree: $state" ;;
+"false "[1-9]*) pass oom "the limit refused memory and tail ended itself: $state" ;;
+*) fail oom "tail did not run into its limit: $state" ;;
 esac
-run hog-rm podman rm -f hog
+run oom-rm podman rm -f oom
 run pids-max podman run --rm --pids-limit 16 $busybox cat /sys/fs/cgroup/pids.max
 check pids-max '^16$' "$out/pids-max.out"
 # A shell ends at the first fork the limit refuses, on Linux too, so the

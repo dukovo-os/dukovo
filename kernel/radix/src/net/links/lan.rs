@@ -519,7 +519,8 @@ fn make_room() -> Result<(), LinkError> {
 ///
 /// # Errors
 ///
-/// NotSupported for a parent that is a bridge's port or a tunnel; Taken
+/// NoDevice for a parent that was taken away; NotSupported for one that is
+/// a bridge's port or a tunnel; Taken
 /// for a MAC address that is the parent's or another port's on it; NoRoom
 /// past [`MEMBERS_MAX`] ports on the parent or [`PORTS_MAX`] in all;
 /// NoMemory.
@@ -552,6 +553,10 @@ pub fn add_port(
         }
         if state.master[parent].is_some() || state.roles[parent] == Some(Role::Tunnel) {
             return Err(LinkError::NotSupported);
+        }
+        // It may have been taken away since its number was looked up.
+        if !state.is_there(parent) {
+            return Err(LinkError::NoDevice);
         }
         let on_parent = state.ports.iter().flatten().filter(|port| port.parent == parent);
         if mode.is_macvlan() && (mac == parent_mac || state.is_port_mac(parent, mac)) {
@@ -702,22 +707,39 @@ pub fn port_stack(packed: usize) -> Option<Arc<Interface, Kmalloc>> {
     (port.serial & ((1 << 48) - 1) == serial).then(|| port.stack.upgrade())?
 }
 
+/// Whether an ipvlan port of interface `parent`, of any segment there, has
+/// `address`: every frame for it is that port's.
+pub fn is_port_address(parent: usize, address: IpAddress) -> bool {
+    let state = STATE.lock();
+    let demux = state.demux.get(parent).and_then(Option::as_ref);
+    demux.is_some_and(|demux| demux.by_ip(address).is_some())
+}
+
 /// Gives the port `id` the addresses `v4` and `v6`, which an ipvlan port's
-/// frames are sorted by.
-pub fn set_port_addresses(id: PortId, v4: Option<Ipv4Address>, v6: Option<Ipv6Address>) {
+/// frames are sorted by. False, with nothing changed, if it is an ipvlan
+/// port and another of its parent's has one of them.
+pub fn set_port_addresses(id: PortId, v4: Option<Ipv4Address>, v6: Option<Ipv6Address>) -> bool {
     let mut state = STATE.lock();
     let slot = id.slot;
-    let Some(port) = state.port_mut(id) else { return };
+    let Some(port) = state.port_mut(id) else { return true };
+    let (parent, ipvlan) = (port.parent, !port.mode.is_macvlan());
+    let State { demux, ports, .. } = &mut *state;
+    let mut addresses = [v4.map(IpAddress::Ipv4), v6.map(IpAddress::Ipv6)].into_iter().flatten();
+    let demux = demux[parent].as_mut();
+    let taken = |address| {
+        demux.as_ref().and_then(|demux| demux.by_ip(address)).is_some_and(|at| at != slot.into())
+    };
+    if ipvlan && addresses.any(taken) {
+        return false;
+    }
+    let Some(Some(port)) = ports.get_mut(usize::from(slot)) else { return true };
     port.v4 = v4;
     port.v6 = v6;
-    let parent = port.parent;
-    let State { demux, ports, .. } = &mut *state;
-    let (Some(demux), Some(Some(port))) = (demux[parent].as_mut(), ports.get(usize::from(slot)))
-    else {
-        return;
-    };
-    demux.by_ip.retain(|&(_, at)| at != slot);
-    demux.add_addresses(slot, port);
+    if let Some(demux) = demux {
+        demux.by_ip.retain(|&(_, at)| at != slot);
+        demux.add_addresses(slot, port);
+    }
+    true
 }
 
 /// Takes the port `id` away: it takes no more frames, and its stack's

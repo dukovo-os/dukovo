@@ -43,7 +43,8 @@ Files are thrown away as freedesktop.org lays it out: into
 _~/.local/share/Trash_, and on other drives into _.Trash-NUMBER_ at their
 top. Once a day docd deletes what has been there for as many days as
 *trash.days* of *files.json*(5) says, 30 as built. The days count from when
-docd first saw a file there, and only by a clock that *timed*(8) has set.
+docd first saw a file there, at its daily look or when the Trash was opened,
+and only by a clock that *timed*(8) has set.
 
 # AFTER A CRASH
 

@@ -374,15 +374,16 @@ impl WindowHost {
             }
         };
         let held = offered.modifiers.control || offered.modifiers.shift;
+        // What the drop would do with the key held, for an app that goes by
+        // the keys.
+        let mut with_key = offered.at(&over.place, other);
+        with_key.modifiers.control = other == DropOperation::Copy;
+        with_key.modifiers.shift = other == DropOperation::Move;
         let both = offered.allowed.contains(&other) && dragging.supports().contains(&other);
         let taken = !(offered.asks || held)
             && both
-            && self.accepted(
-                app,
-                (view, &over.path),
-                (&dragging, &offered.allowed),
-                &offered.at(&over.place, other),
-            ) == Some(other);
+            && self.accepted(app, (view, &over.path), (&dragging, &offered.allowed), &with_key)
+                == Some(other);
         let hint = taken.then(|| self.tree.env().text(&Text::message(id).arg("key", key)));
         Some(Caption { does, target: self.tree.name_at(&over.named), hint })
     }

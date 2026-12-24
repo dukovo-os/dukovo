@@ -15,7 +15,7 @@ use std::vec::Vec;
 use radix_packet::{BATCHES, Batch, Cutter, Gather, Work, is_sound};
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{tcp, udp};
-use smoltcp::wire::IpEndpoint;
+use smoltcp::wire::{IpAddress, IpEndpoint, Ipv6Address, Ipv6Cidr};
 
 use crate::tests::{memory, udp_memory};
 use crate::{
@@ -164,6 +164,8 @@ struct Pair {
 
 const A: Ipv4Address = Ipv4Address::new(10, 0, 0, 1);
 const B: Ipv4Address = Ipv4Address::new(10, 0, 0, 2);
+const A6: Ipv6Address = Ipv6Address::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+const B6: Ipv6Address = Ipv6Address::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
 
 fn pair(offloads: Offloads) -> Pair {
     let to_a: Way = Rc::default();
@@ -196,6 +198,8 @@ fn pair(offloads: Offloads) -> Pair {
     let mut b = Stack::new(b, memory(), 2, 0);
     a.set_ipv4(Ipv4Cidr::new(A, 24), None);
     b.set_ipv4(Ipv4Cidr::new(B, 24), None);
+    a.set_ipv6_addresses(&[Ipv6Cidr::new(A6, 64)]);
+    b.set_ipv6_addresses(&[Ipv6Cidr::new(B6, 64)]);
     Pair { a, b, room, handed, to_a, to_b, now: 0 }
 }
 
@@ -215,10 +219,15 @@ impl Pair {
 
     /// A connection from port `from` of `a` to port 7 of `b`.
     fn connect(&mut self, from: u16) -> (SocketHandle, SocketHandle) {
+        self.connect_to(B.into(), from)
+    }
+
+    /// The same, to `to`, one of `b`'s addresses.
+    fn connect_to(&mut self, to: IpAddress, from: u16) -> (SocketHandle, SocketHandle) {
         let server = self.b.add_socket(tcp_socket()).ok().unwrap();
         self.b.socket_mut::<tcp::Socket<'static>>(server).unwrap().listen(7).unwrap();
         let client = self.a.add_socket(tcp_socket()).ok().unwrap();
-        self.a.connect(client, (B.into(), 7), None, from).unwrap();
+        self.a.connect(client, (to, 7), None, from).unwrap();
         self.run(10);
         (client, server)
     }
@@ -262,26 +271,29 @@ const CUTS: Offloads = Offloads { checksums: true, cut: LARGE };
 fn a_connection_is_carried_whatever_its_card_does_itself() {
     let data = data(1_000_000);
     for offloads in [SOFTWARE, SUMS, CUTS, Offloads { cut: 9_000, ..CUTS }] {
-        let mut pair = pair(offloads);
-        let ends = pair.connect(50_000);
-        let before = (pair.a.counters(), pair.b.counters());
-        assert_eq!(pair.carry(ends, &data, |_| ()), data);
-        let longest = pair.handed.borrow().iter().map(|&(len, _)| len).max().unwrap();
-        match offloads.cut {
-            0 => assert_eq!(longest, FRAME),
-            // The rest of a packet too long for the card is cut here.
-            9_000 => assert!((FRAME..=9_000).contains(&longest), "{longest}"),
-            _ => assert!(longest > 20_000, "{longest}"),
+        // The bytes of the frame's headers before the data, by version.
+        for (to, headers) in [(B.into(), 54), (B6.into(), 74)] {
+            let mut pair = pair(offloads);
+            let ends = pair.connect_to(to, 50_000);
+            let before = (pair.a.counters(), pair.b.counters());
+            assert_eq!(pair.carry(ends, &data, |_| ()), data);
+            let longest = pair.handed.borrow().iter().map(|&(len, _)| len).max().unwrap();
+            match offloads.cut {
+                0 => assert_eq!(longest, FRAME),
+                // The rest of a packet too long for the card is cut here.
+                9_000 => assert!((FRAME..=9_000).contains(&longest), "{longest}"),
+                _ => assert!(longest > 20_000, "{longest}"),
+            }
+            // Each frame is counted, however it was cut, with its headers.
+            let (sent, came) = (pair.a.counters(), pair.b.counters());
+            let frames = sent.sent_packets - before.0.sent_packets;
+            assert!(frames >= 1_000_000_u64.div_ceil(FRAME as u64 - headers));
+            assert_eq!(came.received_packets - before.1.received_packets, frames);
+            let bytes = sent.sent_bytes - before.0.sent_bytes;
+            assert_eq!(bytes, 1_000_000 + headers * frames);
+            assert_eq!(came.received_bytes - before.1.received_bytes, bytes);
+            assert_eq!((sent.send_dropped, came.received_damaged), (0, 0));
         }
-        // Each frame is counted, however it was cut, with its headers.
-        let (sent, came) = (pair.a.counters(), pair.b.counters());
-        let frames = sent.sent_packets - before.0.sent_packets;
-        assert!(frames >= 1_000_000_u64.div_ceil(1460));
-        assert_eq!(came.received_packets - before.1.received_packets, frames);
-        let bytes = sent.sent_bytes - before.0.sent_bytes;
-        assert_eq!(bytes, 1_000_000 + 54 * frames);
-        assert_eq!(came.received_bytes - before.1.received_bytes, bytes);
-        assert_eq!((sent.send_dropped, came.received_damaged), (0, 0));
     }
 }
 

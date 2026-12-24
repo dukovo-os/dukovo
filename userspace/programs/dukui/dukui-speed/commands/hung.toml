@@ -1,0 +1,9 @@
+format = 1
+prefix = "hung"
+owner = "model"
+
+[internal.wait]
+
+[internal.returned]
+args = [{ name = "value", type = "u64" }]
+value = "value"

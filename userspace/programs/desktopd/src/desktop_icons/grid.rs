@@ -13,10 +13,13 @@ use super::edit::Change;
 use super::keys::Arrow;
 
 /// The height of a line of a name.
-pub const LINE: f64 = 16.0;
+pub const LINE: f64 = 15.0;
 
 /// The room of a cell above its icon.
 pub const ABOVE: f64 = 4.0;
+
+/// The room of a cell under the second line of its name.
+const BELOW: f64 = 2.0;
 
 /// The narrowest a cell is, and how much wider than its icon a wide one.
 const NARROWEST: f64 = 76.0;
@@ -42,7 +45,7 @@ impl Grid {
     #[must_use]
     pub fn new(area: Size, icon: u32) -> Grid {
         let icon = f64::from(icon);
-        let cell = Size::new((icon + BESIDE).max(NARROWEST), icon + ABOVE + 2.0 * LINE);
+        let cell = Size::new((icon + BESIDE).max(NARROWEST), icon + ABOVE + 2.0 * LINE + BELOW);
         let pitch = Size::new(cell.width + BETWEEN, cell.height);
         // One cell shows however small the screen is.
         let many = |room: f64, cell: f64, pitch: f64| {

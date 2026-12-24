@@ -197,7 +197,7 @@ new file mode 100644
 index 0000000..0c7fcd6
 --- /dev/null
 +++ b/pkg/specgen/generate/config_radix.go
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,173 @@
 +//go:build !remote && radix
 +
 +package generate
@@ -214,7 +214,6 @@ index 0000000..0c7fcd6
 +	"go.podman.io/podman/v6/libpod/define"
 +	"go.podman.io/podman/v6/pkg/rootless"
 +	"go.podman.io/podman/v6/pkg/util"
-+	"go.podman.io/storage/pkg/fileutils"
 +
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"github.com/opencontainers/runtime-tools/generate"
@@ -325,42 +324,27 @@ index 0000000..0c7fcd6
 +	}
 +}
 +
++// addDevice binds the device's node, for root as for a person: most nodes
++// of /devices have no number to name them by in the spec's devices.
 +func addDevice(g *generate.Generator, device string) error {
 +	src, dst, permissions, err := ParseDevice(device)
 +	if err != nil {
 +		return err
 +	}
-+	dev, err := util.DeviceFromPath(src)
-+	if err != nil {
++	if _, err := util.DeviceFromPath(src); err != nil {
 +		return fmt.Errorf("%s is not a valid device: %w", src, err)
 +	}
-+	if rootless.IsRootless() {
-+		if err := fileutils.Exists(src); err != nil {
-+			return err
-+		}
-+		perm := "ro"
-+		if strings.Contains(permissions, "w") {
-+			perm = "rw"
-+		}
-+		devMnt := spec.Mount{
-+			Destination: dst,
-+			Type:        define.TypeBind,
-+			Source:      src,
-+			Options:     []string{"slave", "nosuid", "noexec", perm, "rbind"},
-+		}
-+		g.Config.Mounts = append(g.Config.Mounts, devMnt)
-+		return nil
-+	} else if src == "/dev/fuse" {
-+		// if the user is asking for fuse inside the container
-+		// make sure the module is loaded.
-+		f, err := unix.Open(src, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-+		if err == nil {
-+			unix.Close(f)
-+		}
++	perm := "ro"
++	if strings.Contains(permissions, "w") {
++		perm = "rw"
 +	}
-+	dev.Path = dst
-+	g.AddDevice(*dev)
-+	g.AddLinuxResourcesDevice(true, dev.Type, &dev.Major, &dev.Minor, permissions)
++	devMnt := spec.Mount{
++		Destination: dst,
++		Type:        define.TypeBind,
++		Source:      src,
++		Options:     []string{"slave", "nosuid", "noexec", perm, "rbind"},
++	}
++	g.Config.Mounts = append(g.Config.Mounts, devMnt)
 +	return nil
 +}
 +

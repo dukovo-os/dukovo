@@ -12,8 +12,8 @@
 //! line Linux's initial namespace has. A write parses the text as Linux's
 //! `map_write` does ([`radix_linux::idmap::parse`]) and sets the map's
 //! ranges once ([`crate::user::users::set_ranges`]), by the rules of the
-//! writer, the process whose call it is; `setgroups` takes `allow` or
-//! `deny`. The Linux table finds them for the opens of its links
+//! writer, the process whose call it is, and of the process that opened the
+//! file; `setgroups` takes `allow` or `deny`. The Linux table finds them for the opens of its links
 //! (`crate::user::linux::namespaces`).
 
 use core::any::Any;
@@ -30,6 +30,7 @@ use radix_vfs::{Access, Error, In, Kind, Node, NodeRef, Out, Result, Stat, mem};
 use super::own_file;
 use crate::sched;
 use crate::user::UserRef;
+use crate::user::credentials::CredentialsRef;
 use crate::user::users::{self, UserMapRef, Which};
 
 /// A map file's node.
@@ -40,10 +41,11 @@ pub struct MapFileNode {
     which: MapFile,
     /// The map it is of: `None` for the machine's.
     map: Option<UserMapRef>,
-    /// The map the process that opened it was in: the ids a read shows
-    /// outside the map are the ones it numbers them by, as Linux's
-    /// `seq_user_ns` of the opener's credentials has it.
-    reader: Option<UserMapRef>,
+    /// The credentials of the process that opened it, as they were then,
+    /// Linux's `f_cred`: the ids a read shows outside the map are the ones
+    /// its map numbers them by (`seq_user_ns`), and a write asks for its
+    /// capabilities as well as the writer's (`file_ns_capable`).
+    opener: CredentialsRef,
 }
 
 /// Text in kernel memory that grows as it is written, or fails.
@@ -60,6 +62,11 @@ impl Write for Text {
 }
 
 impl MapFileNode {
+    /// The map the process that opened it was in.
+    fn reader(&self) -> Option<&UserMapRef> {
+        self.opener.inside.as_ref().map(|inside| &inside.map)
+    }
+
     /// The text a read of it shows.
     fn text(&self) -> Result<mem::KVec<u8>> {
         let mut text = Text(mem::vec());
@@ -69,11 +76,11 @@ impl MapFileNode {
                 idmap::text(&[Extent { inside: 0, outside: 0, count: u32::MAX }], &mut text)
             }
             (MapFile::Uid, Some(map)) => {
-                let seen = users::seen(map, Which::Users, self.reader.as_ref());
+                let seen = users::seen(map, Which::Users, self.reader());
                 lines(&seen.map_err(|_| Error::NoMemory)?, &mut text)
             }
             (MapFile::Gid, Some(map)) => {
-                let seen = users::seen(map, Which::Groups, self.reader.as_ref());
+                let seen = users::seen(map, Which::Groups, self.reader());
                 lines(&seen.map_err(|_| Error::NoMemory)?, &mut text)
             }
             (MapFile::Setgroups, map) => {
@@ -135,7 +142,7 @@ impl Node for MapFileNode {
         let mut bytes = radix_mm::bytes::zeroed(len, heap).map_err(|_| Error::NoMemory)?;
         data.get(0, &mut bytes)?;
         let thread = sched::running().ok_or(Error::NotPermitted)?;
-        let process = &thread.user().ok_or(Error::NotPermitted)?.process;
+        let writer = thread.user().ok_or(Error::NotPermitted)?.process.credentials();
         let Some(map) = &self.map else { return Err(Error::NotPermitted) };
         match self.which {
             MapFile::Setgroups => {
@@ -144,7 +151,8 @@ impl Node for MapFileNode {
             }
             MapFile::Uid | MapFile::Gid => {
                 let which = if self.which == MapFile::Uid { Which::Users } else { Which::Groups };
-                users::writable(process, map, which).map_err(refused)?;
+                users::writable(&writer, map, which).map_err(refused)?;
+                users::writable(&self.opener, map, which).map_err(refused)?;
                 // The lines go on the heap: 340 of them are over a frame's
                 // budget (ADR 0058).
                 let mut lines: mem::KVec<Extent> =
@@ -155,7 +163,8 @@ impl Node for MapFileNode {
                 let table: &mut [Extent; EXTENTS_MAX] =
                     (&mut lines[..]).try_into().map_err(|_| Error::InvalidArgument)?;
                 let count = idmap::parse(&bytes, table).map_err(refused)?;
-                users::set_ranges(process, map, which, &lines[..count]).map_err(refused)?;
+                users::set_ranges(&writer, &self.opener, map, which, &lines[..count])
+                    .map_err(refused)?;
             }
         }
         Ok(len)
@@ -180,9 +189,9 @@ pub fn make(
     close_on_exec: bool,
 ) -> core::result::Result<(), Status> {
     let id = crate::user::memberships::next_id();
-    let reader = user.process.credentials().inside.as_ref().map(|inside| inside.map.clone());
+    let opener = user.process.credentials();
     let node: NodeRef =
-        mem::arc(MapFileNode { id, which, map, reader }).map_err(|_| Kernel::NoMemory.status(0))?;
+        mem::arc(MapFileNode { id, which, map, opener }).map_err(|_| Kernel::NoMemory.status(0))?;
     let flags = if close_on_exec { PipeFlags::CLOSE_ON_EXEC } else { PipeFlags::NONE };
     own_file::install(user, node, to, flags)
 }

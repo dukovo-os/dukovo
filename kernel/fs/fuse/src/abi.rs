@@ -72,17 +72,13 @@ pub mod op {
     pub const RENAME2: u32 = 45;
 }
 
-/// The bit set in the number of a request that an earlier program read and
-/// did not answer, Linux's `FUSE_UNIQUE_RESEND`.
-pub const RESENT: u64 = 1 << 63;
-
-/// The notification that asks for those requests once more, Linux's
-/// `FUSE_NOTIFY_RESEND`: it stands where an answer has its error.
-pub const NOTIFY_RESEND: i32 = 7;
-
 /// `RENAME2`'s flag that a name that is there is not replaced, Linux's
 /// `RENAME_NOREPLACE`.
 pub const RENAME_NOREPLACE: u32 = 1 << 0;
+
+/// The notification that asks for the requests a program read and did not
+/// answer (Linux's `FUSE_NOTIFY_RESEND`).
+pub const NOTIFY_RESEND: i32 = 7;
 
 /// `INIT`'s flags the kernel offers.
 pub mod init {
@@ -323,20 +319,23 @@ pub struct InHeader {
     pub gid: u32,
     /// See [`InHeader::uid`].
     pub pid: u32,
+    /// The thread that made it, for a program that asks for it
+    /// ([`crate::Connection::name_threads`]); 0 for any other. On Linux
+    /// the word is the length of the request's extensions and padding.
+    pub thread: u32,
 }
 
 impl InHeader {
     /// Writes it.
     pub fn write(&self, w: &mut Writer) -> Result<()> {
         w.u32(self.len)?.u32(self.opcode)?.u64(self.unique)?.u64(self.nodeid)?;
-        // The last word is the extensions' length, 0: none are sent.
-        w.u32(self.uid)?.u32(self.gid)?.u32(self.pid)?.u32(0)?;
+        w.u32(self.uid)?.u32(self.gid)?.u32(self.pid)?.u32(self.thread)?;
         Ok(())
     }
 
     /// Reads one.
     pub fn read(r: &mut Reader<'_>) -> Result<InHeader> {
-        let header = InHeader {
+        Ok(InHeader {
             len: r.u32()?,
             opcode: r.u32()?,
             unique: r.u64()?,
@@ -344,9 +343,8 @@ impl InHeader {
             uid: r.u32()?,
             gid: r.u32()?,
             pid: r.u32()?,
-        };
-        r.u32()?;
-        Ok(header)
+            thread: r.u32()?,
+        })
     }
 }
 

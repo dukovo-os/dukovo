@@ -19,14 +19,16 @@
 //! 61, and of the domain in slot 56. It also serves the control socket
 //! Hull gives it on descriptor 5 ([`crate::control`]).
 
+use std::io;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 use radix_abi::linux_call::FORWARDED;
 use radix_abi::{startup, syscalls};
 
 use crate::call::{Answer, Call, Process};
-use crate::control::Control;
+use crate::control::{self, Control};
 use crate::fs;
 use crate::fs::container::{Container, Inside};
 use crate::netlink::{self, Netlinks};
@@ -57,7 +59,7 @@ const FILES: u32 = SLOTS_FIRST - startup::SLOT_FD_BASE;
 const _: () = assert!(SLOTS_FIRST > startup::SLOT_FD_BASE + ROOT.unsigned_abs());
 
 /// The descriptor of the `/devices/fuse` connection, from `linux run`.
-const CONNECTION: i32 = 3;
+pub const CONNECTION: i32 = 3;
 /// The descriptor of the filesystem's root, from `linux run`.
 const ROOT: i32 = 4;
 /// The descriptor of the control socket, from Hull, beside the two above.
@@ -161,7 +163,8 @@ pub fn run(again: bool, container: bool) -> i32 {
 /// Starts the thread that serves the control socket Hull handed down as
 /// [`CONTROL`]. A linuxd that serves no container has none, and a
 /// container's linuxd started with none (by a Hull that does not
-/// checkpoint) serves without.
+/// checkpoint) serves without. Once the socket's other end has closed the
+/// thread ends every other process of the container's domain, and linuxd.
 fn start_control(netlinks: &Arc<Netlinks>, inside: Option<&Inside>) -> Result<(), String> {
     let Some(inside) = inside else { return Ok(()) };
     let stream = match sysapi::fd::handed_down(CONTROL) {
@@ -174,21 +177,58 @@ fn start_control(netlinks: &Arc<Netlinks>, inside: Option<&Inside>) -> Result<()
     let control = Control::new(Arc::clone(netlinks), Box::new(inside.clone()));
     std::thread::Builder::new()
         .name("control".to_string())
-        .spawn(move || control.serve(&stream))
+        .spawn(move || {
+            control.serve(&stream);
+            control::wait_for_the_keepers_end(&stream);
+            eprintln!("linuxd: the container's keeper has ended; ending the container");
+            if let Err(why) = control::end_rest(&OwnDomain, END) {
+                eprintln!("linuxd: cannot end the container's processes: {why}");
+            }
+            std::process::exit(1);
+        })
         .map(drop)
         .map_err(|error| error.to_string())
+}
+
+/// How long the container's processes have to end once its keeper has
+/// gone: shorter than `hull delete` waits for them and this linuxd.
+const END: Duration = Duration::from_secs(5);
+
+/// The resource domain this linuxd is in, whose processes its
+/// `/processes` lists: Hull gives a container's linuxd that one.
+struct OwnDomain;
+
+impl control::Domain for OwnDomain {
+    fn others(&self) -> io::Result<Vec<u64>> {
+        let own = u64::from(std::process::id());
+        let numbers = std::fs::read_dir("/processes")?
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|&number: &u64| number != own);
+        // One that has gone since has no status, and a zombie only waits
+        // for its parent.
+        let lives = |number: &u64| {
+            std::fs::read_to_string(format!("/processes/{number}/status"))
+                .is_ok_and(|status| !status.lines().any(|line| line == "run: zombie"))
+        };
+        Ok(numbers.filter(lives).collect())
+    }
+
+    fn kill(&self, machine: u64) -> io::Result<()> {
+        let pid = libc::pid_t::try_from(machine).map_err(io::Error::other)?;
+        sysapi::process::kill(pid, libc::SIGKILL)
+    }
 }
 
 /// Keeps the workers' slots for them: lowers linuxd's descriptor limit,
 /// soft and hard, to [`FILES`], so that no descriptor it opens is in one,
 /// then grows its capability space to hold them, as `linux run` makes it
 /// smaller.
-fn keep_slots() -> std::io::Result<()> {
+fn keep_slots() -> io::Result<()> {
     let (resource, most) = (libc::RLIMIT_NOFILE as libc::c_int, u64::from(FILES));
     let (soft, hard) = sysapi::process::limit(resource)?;
     sysapi::process::set_limit(resource, soft.min(most), hard.min(most))?;
     radix_abi::process::grow(&SYS, startup::SLOT_PROCESS, startup::SLOTS)
-        .map_err(|status| std::io::Error::from_raw_os_error(errno_of(status)))?;
+        .map_err(|status| io::Error::from_raw_os_error(errno_of(status)))?;
     Ok(())
 }
 

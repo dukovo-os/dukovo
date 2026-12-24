@@ -24,7 +24,7 @@ use radix_abi::process::{
 };
 use radix_abi::startup::SLOT_PROCESS;
 use radix_cap::Rights;
-use radix_hal::CpuLocal;
+use radix_hal::{CpuLocal, Smp};
 use radix_linux::errno::{ECHILD, EFAULT, EINVAL, EPERM, ESRCH};
 use radix_linux::records::{self, RUSAGE_SIZE, SYSINFO_SIZE, Time};
 use radix_linux::seccomp;
@@ -603,7 +603,11 @@ pub fn capget(user: &UserRef, address: u64, data: u64) -> Result<u64> {
         return Ok(0);
     }
     let Ok(pid) = u64::try_from(pid) else { return fail(EINVAL) };
-    let own = pid == 0 || pid == user.process.number();
+    let pid = state::machine_number(user, pid)?;
+    // Its threads have its credentials.
+    let own = pid == 0
+        || pid == user.process.number()
+        || crate::user::posix::find_thread(&user.process, pid).is_some();
     if let Some(inside) = &user.process.credentials().inside {
         let mut out = [0u8; 2 * lx::CAP_DATA_SIZE];
         credentials::capget(inside, user, pid, own)?.write(records, &mut out);
@@ -624,10 +628,11 @@ pub fn capget(user: &UserRef, address: u64, data: u64) -> Result<u64> {
 
 /// `capset(header, data)`: the caller's sets may only be set to what they
 /// are, as a process keeps the capabilities of the user it acts for; any
-/// change is EPERM, as is another process's.
-pub fn capset(user: &UserRef, address: u64, data: u64) -> Result<u64> {
+/// change is EPERM, as is another process's. The header names the caller
+/// by 0 or by its own number, the calling thread's.
+pub fn capset(me: &ThreadRef, user: &UserRef, address: u64, data: u64) -> Result<u64> {
     let Some((pid, records)) = cap_header(address, data)? else { return fail(EINVAL) };
-    if pid != 0 && u64::try_from(pid).ok() != Some(user.process.number()) {
+    if pid != 0 && u32::try_from(pid).ok() != Some(state::tid(me)) {
         return fail(EPERM);
     }
     if data == 0 {
@@ -740,17 +745,19 @@ pub fn waitid(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
 }
 
 /// `getcpu(cpu, node, cache)`: the number of the CPU the thread runs on at
-/// `cpu` and the NUMA node, always 0, at `node`, each a 32-bit number a
-/// null pointer leaves out. EFAULT for one that cannot be written, as
-/// Linux's is; the third argument is unused, as it is there. The thread
-/// may move to another CPU before it reads the answer, as on Linux.
+/// `cpu` and its NUMA node, as `/sys/devices/system/node` numbers them, at
+/// `node`, each a 32-bit number a null pointer leaves out. EFAULT for one
+/// that cannot be written, as Linux's is; the third argument is unused, as
+/// it is there. The thread may move to another CPU before it reads the
+/// answer, as on Linux.
 pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
-    let here = Arch::current_cpu() as u32;
+    let here = Arch::current_cpu();
     if cpu != 0 {
-        copy_out(cpu, &here.to_le_bytes())?;
+        copy_out(cpu, &(here as u32).to_le_bytes())?;
     }
     if node != 0 {
-        copy_out(node, &0u32.to_le_bytes())?;
+        let place = Arch::cpu_place(here).unwrap_or_default();
+        copy_out(node, &u32::from(place.node).to_le_bytes())?;
     }
     Ok(0)
 }

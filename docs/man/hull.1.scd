@@ -50,7 +50,10 @@ network namespace of its own is.
 	_readonlyPaths_; the keeper (below); and process 1, which the keeper
 	makes, joined to the spaces, with the compiled _linux.seccomp_
 	filter, the user and capabilities of _process.user_ and
-	_process.capabilities_, and the rlimits. The
+	_process.capabilities_, and the rlimits. With
+	_process.noNewPrivileges_ and no _linux.seccomp_, the filter is one
+	that allows every call, as the kernel sets _no\_new\_privs_ with a
+	filter: *ps* then shows the seccomp mode 2. The
 	prestart, createRuntime and createContainer hooks then run. A
 	failure undoes what was built and says which step failed.
 	*--pid-file* gets process 1's number as the machine sees it. With
@@ -61,7 +64,9 @@ network namespace of its own is.
 *start* _id_
 	Runs the startContainer hooks and the program of _process.args_ in
 	process 1, looked for along the _PATH_ of _process.env_ when it has no
-	slash, then the poststart hooks.
+	slash, past anything there that is not a file it may run, then the
+	poststart hooks. The program's file mode mask is _process.user.umask_,
+	or 022 without one, as runc's is; *exec*'s are the same.
 
 *state* _id_
 	Writes the container's state, in the OCI's JSON, with runc's
@@ -130,12 +135,21 @@ network namespace of its own is.
 	by number, to process 1, or with *--all* to every process of the
 	container. A created container, whose process 1 has not run, ends
 	at any signal. *--all* to a stopped container does nothing and
-	succeeds; a signal to process 1 of one fails.
+	succeeds; a signal to process 1 of one fails. A container whose
+	keeper has gone is ending already: *kill* waits for its end, as
+	*delete* does, and fails if something of it still runs.
 
 *delete* [*--force*] _id_
 	Removes a stopped container's state, after its poststop hooks. A
 	created or running one is refused without *--force*, which ends it
-	first.
+	first. The state goes only once the keeper, process 1 and every other
+	process of the container's domain have ended. *delete* gives them 10 s,
+	kills what is left, and where something still runs 10 s later it keeps
+	the state and fails with the process's number on the machine:
+	"container web has not ended: process 1 (4242) still runs". A process
+	that _state.json_ does not prove to be the container's, such as one that
+	has its process 1's number since the machine started again, is left
+	alone and not waited for.
 
 *exec* [*--process* _file_ | _argument_...] [*--detach*] [*--pid-file* _file_] [*--console-socket* _socket_] [*--tty*] [*--cwd* _dir_] [*--env* _name_=_value_]... [*--user* _uid_[:_gid_]] [*--preserve-fds* _n_] _id_
 	Runs another process in a running container: the keeper starts it
@@ -173,7 +187,10 @@ network namespace of its own is.
 	of _linux.resources_. A period below 1 ms or above 1 s, a quota below
 	1 ms, and a burst above the quota fail with the kernel's
 	_invalid_argument_. The fields not given stay as they are, so
-	*--cpu-quota* alone keeps the period. *--cpuset-cpus* and
+	*--cpu-quota* alone keeps the period. *--memory* and *--pids-limit*
+	of *-1* take the limit away, and so does a rate of 0 in the _blockIO_
+	of _file_. The container keeps the devices it was made with, so
+	_devices_ in _file_ is ignored with a note. *--cpuset-cpus* and
 	*--cpuset-mems* name the CPUs and the memory nodes the container's
 	threads run on and take memory from, as _cpus_ and _mems_, in Linux's
 	list form (*0-2,5*); a CPU or node the machine lacks fails with
@@ -231,7 +248,12 @@ network namespace of its own is.
 *image unpack* _layout_[:_tag_] _dir_
 	Unpacks an image from an OCI image layout into _dir_/_layers_, a
 	read-only Btrfs snapshot for each layer made from the one below it,
-	named for its chain ID, and writes the top layer's chain ID.
+	named for its chain ID, and writes the top layer's chain ID. A second
+	*image unpack* into _dir_ waits for the first. Extended attributes are
+	kept, but *security.selinux* and POSIX access lists. A person's layers
+	also go without the *security.* and *trusted.* ones, which only root
+	may set: a file the image gave capabilities (*setcap*) has none then,
+	as with rootless Podman on Linux. A sparse file is refused.
 
 *image flaws* [*--json*] [*--refresh*|*--kept*] [*--osv* _file_] [*--service* _name_] _image_|_folder_
 	Says which known flaws the packages inside an image have (KNOWN
@@ -241,7 +263,10 @@ network namespace of its own is.
 	starts with */*, *./* or *../*, or is *.* or *..*. Anything else is
 	the name or ID of an image Podman knows. With *--service* _name_, the
 	image is looked up in the store of the container service _name_, read
-	from its file (*service*(8), *containers*(1)). Exits 3 when it finds a
+	from its file (*service*(8), *containers*(1)). For a service with an
+	*account*, Podman is asked as that account, through Spark, and the
+	image is read only in the service's state folder, through no link.
+	Exits 3 when it finds a
 	flaw.
 
 *layer create* [*--parent* _parent_] _dir_
@@ -320,11 +345,14 @@ network namespace of its own is.
 
 *network publish* _id_ [_address_:]_host_ _container_[/_proto_]
 	The same, taking what comes to the machine's _address_ alone, as
-	_127.0.0.1_ or _[::1]_.
+	_127.0.0.1_ or _[::1]_, or to all its addresses of one family, for
+	_0.0.0.0_ or _[::]_. Another address of the machine may have the same
+	port for another container, or for another port of this one.
 
-*network unpublish* _id_ _host_[/_proto_]
+*network unpublish* _id_ [_address_:]_host_[/_proto_]
 	Stops publishing the machine's port _host_, TCP unless */udp* is
-	given. Connections made through it go on.
+	given, on _address_, as it was published, or on every address without
+	one. Connections made through it go on.
 
 *connect*, *disconnect*, *publish* and *unpublish* act on a container
 that is running or created, which holds its network space, and are
@@ -357,7 +385,9 @@ does, as the programs in it did.
 	*--image-path* is where the image goes, by default _./checkpoint_,
 	and *--work-path* where _dump.log_ and the statistics go, by default
 	the image path. Both are made with mode 0700, and the image files
-	with 0600, as the image holds the container's memory.
+	with 0600, as the image holds the container's memory. An image
+	already there is replaced: it is gone from when the first file is
+	written, though the checkpoint should fail.
 
 	A container in its maker's IPC namespace, whose System V objects
 	are the machine's _/devices/shm_, in the IPC namespace of another
@@ -375,13 +405,14 @@ does, as the programs in it did.
 	checkpoint, ask *linuxd* for its netlink sockets (*linuxd*(8)),
 	refusing with a reason, before anything large is written, what
 	no record carries; and write the image, _hull.json_ last.
-	Without *--leave-running* and *--pre-dump*, the container's
-	domain is then stopped with its network space still quiet, so
-	that no FIN or RST goes out, and the container is deleted. With
-	them, or when the checkpoint fails, the network space is let
-	speak again and the container thawed, or left frozen if it was
-	paused. A container restored with *--frozen* is refused until it
-	is resumed.
+	Without *--leave-running* and *--pre-dump*, the image is synced
+	to its disk, and the container's domain then stopped with its
+	network space still quiet, so that no FIN or RST goes out, and
+	the container is deleted. With them, or when the checkpoint
+	fails, the network space is let speak again and the container
+	thawed, or left frozen if it was paused. A checkpoint that fails
+	removes the image's files it made. A container restored with
+	*--frozen* is refused until it is resumed.
 
 	*--leave-running*
 		Keeps the container running afterwards.
@@ -403,10 +434,17 @@ does, as the programs in it did.
 		hull refuses any other path, at the checkpoint and again when
 		a restore reads the parent that _hull.json_ names. The new
 		image names it, and lists the pages it takes from it. A
-		restore reads through the chain, of at most 16 pre-dumps.
+		restore reads through the chain, of at most 16 pre-dumps; a
+		checkpoint that would make a longer one, or write over an
+		image of the chain, is refused. It should be the
+		container's last pre-dump, with no other checkpoint that had
+		a parent, and none that failed, since: otherwise which pages
+		were written since is not known, and every page is written,
+		as _dump.log_ says.
 
 	*--tcp-established*
-		Carries established TCP connections (ADR 0958). Without it, a
+		Carries established TCP connections (ADR 0958), those that
+		wait for a listening socket's _accept_ too. Without it, a
 		container with one is refused, naming it.
 
 	*--file-locks*
@@ -442,11 +480,16 @@ does, as the programs in it did.
 	the container. Any failure ends the domain and removes what was
 	made, and _restore.log_ in *--work-path* says which record
 	failed and why; _stats-restore_ goes there too. It refuses a
-	pre-dump, an image of a newer format, a parent that is missing
-	or not _../NAME_, a mapped file whose SHA-256 changed, a
-	processor that lacks an extended state component or a feature
-	the image names, and an image that holds an established TCP
-	connection or a lock it was not asked to take.
+	pre-dump, an image of a newer format or whose kernel records are
+	of another version, a parent that is missing or not _../NAME_, a
+	mapped file whose SHA-256 changed, a processor that lacks an
+	extended state component or a feature the image names, and an
+	image that holds an established TCP connection or a lock it was
+	not asked to take. It refuses an image whose processes have another
+	filter than the bundle asks for, and so one that an older hull made
+	of a container with _process.noNewPrivileges_ and no
+	_linux.seccomp_: that hull gave such a container no filter, and its
+	processes no _no\_new\_privs_, so make the container again.
 
 	*--pid-file* gets process 1's number as the machine sees it, as
 	*create* writes it. With *--detach* (*-d*), hull returns once the
@@ -581,7 +624,10 @@ container with a terminal still comes from the machine's pseudo-terminals.
 *--root* _dir_
 	Where the state folders are, by default _/tmp/hull_, in the person's
 	own _/tmp_, which goes when the machine stops, and for root
-	_/system/state/hull_.
+	_/system/state/hull_. No container sees this folder or the default
+	one, whose files hull trusts: where a bind mount or the root filesystem
+	holds one, an empty read-only folder is in its place, and a bind of the
+	folder itself, or of something in it, is refused.
 
 *--log* _file_, *--log-format* *text*|*json*
 	Where failures and notes are written as well, in lines as runc's
@@ -589,12 +635,47 @@ container with a terminal still comes from the machine's pseudo-terminals.
 
 *--debug*, *--systemd-cgroup*, *--rootless*
 	Read as runc reads them. A container's cgroup path is not used: its
-	domain is named for its ID.
+	domain is named for its ID (see THE KEEPER).
 
 *--version*, *-v*
 	Prints Hull's version and the version of the runtime specification
 	it follows, in two lines as runc prints them, which Podman shows in
 	*podman info*.
+
+# DEVICES, MASKED PATHS AND MOUNT OPTIONS
+
+*Devices.* Every container has _null_, _zero_, _full_, _random_, _urandom_,
+_tty_ and _ptmx_ in its _/dev_. A device of _linux.devices_ is the node of
+_/devices_, or of a folder in it, that has its type, _major_ and _minor_,
+whatever the last part of its _path_ is; *create* fails if there is none.
+Only a few nodes have numbers, the memory devices and the terminals among
+them, and the others show 0:0. A disk, or any other of these, is given by
+its path, with a bind mount of _/devices/NAME_, which is what Podman's
+*--device* makes. An older Podman of Dukovo's wrote such a device into
+_linux.devices_ for a container of root's, which *create* refuses for its
+number 0:0: remove that container and make it again with the same
+*--device*. The rules of _linux.resources.devices_ say what a
+container may do with each device of _linux.devices_: one that they do not
+let it write is read-only, one that they do not let it read is left out, and
+a rule for a device that is not in _linux.devices_ gives nothing. The last
+two are noted in the log.
+
+*Masked and read-only paths.* A path of _linux.maskedPaths_ hides a folder
+with all that is mounted in it. A path of _linux.readonlyPaths_ takes the
+right to write from what is mounted there, and not from the mounts beneath
+it. Both work on a _tmpfs_ and on _/dev/shm_ as on a folder of the root
+filesystem. What is inside linuxd's _/proc_ and _/sys_ cannot be changed one
+by one, so a path there is left with a note. *create* fails for a path that
+it cannot mask or make read-only: one inside a _/dev/shm_ that is not the
+container's own or inside _/dev/pts_, _/dev/pts_ itself as a read-only path,
+and _/_.
+
+*Mount options.* A bind mount or a _tmpfs_ may be read-only (*ro*). Programs,
+set-ID files, device nodes and symbolic links work in every mount: *noexec*,
+*nosuid*, *nodev*, *nosymfollow* and their recursive forms are read and have
+no effect, *features* does not list them, and *create* notes them in the log
+for the mounts outside _/dev_. _process.noNewPrivileges_ keeps set-ID programs
+from gaining rights in the whole container.
 
 # NAMESPACES AND NETWORKS
 
@@ -666,6 +747,21 @@ Podman sets for every container, and records it, and refuses the other
 three; every other key is refused, with the ones hull takes named. The
 _/proc/sys/net/ipv4_ files of the container show them (*linuxd*(8)).
 
+# MEMORY FILESYSTEMS
+
+Each _tmpfs_ mount is a memory filesystem of its own, and so is _/dev/shm_
+when the container has an ipc namespace of its own. What the container
+writes there counts against its memory limit, and its option *size=*_n_,
+in bytes or with *k*, *m* or *g*, is the most its files hold: a write past
+either fails with ENOSPC. *podman run --shm-size* and *--tmpfs* set it.
+System V shared memory counts against the memory limit alone, as on Linux.
+A page a program maps counts once more for each process that maps it, which
+it does not on Linux (*radix-containers*(7)): a program that fills a mapping
+of its _/dev/shm_ needs a memory limit of twice that size.
+The folder is root's, with the mode 1777. hull takes *mode=*, *uid=*,
+*gid=*, *nr_inodes=* and a *size=* in percent and changes nothing for
+them, and says so in its log, but for the mode of _/dev_.
+
 # THE KEEPER
 
 *create* starts a keeper, *hull keeper*, which holds what the container
@@ -677,9 +773,22 @@ to start process 1, to start *exec*'s
 processes and say when they end, to signal every process, to set new
 limits, to freeze and thaw the domain, to list its processes, to read the
 domain's figures and to stop. It starts
-linuxd again when linuxd ends, at most five times a minute, and when
+linuxd again when linuxd ends, at most five times a minute; one that ends
+more often is given up, and the container goes on with a _/proc_ and a
+_/sys_ that fail with ENOTCONN and without the calls linuxd answers
+(ENOSYS). linuxd goes on in a container whose programs have used all its
+memory limit: it may take up to 16 MiB past it, which
+_memory.usage_ then shows. When
 process 1 ends it ends the container's other processes, as Linux does
-when a namespace's init ends.
+when a namespace's init ends. A container does not outlive its keeper: if
+the keeper is killed, linuxd ends every process of the container's domain
+(*linuxd*(8)). A container that others joined by a path, as a pod's do,
+is in a domain of its own, and lives on when one of theirs ends so.
+
+The container's domain, which *ps*(1) shows, is named for its ID. A name
+has at most 23 bytes, so a longer ID gives its first 14, a *-* and 8
+hexadecimal digits, a hash of *--root* and the ID, which tells apart two
+that start alike.
 
 There is no *hull-init*: process 1 waits unstarted, its filter set, and
 the keeper runs the container's program in it.
@@ -689,8 +798,11 @@ the keeper runs the container's program in it.
 _<root>/<id>/_ holds:
 
 _state.json_
-	The status, process 1's and the keeper's numbers, the bundle and
-	the annotations, written whole each time.
+	The status, process 1's and the keeper's numbers and when each was
+	made, the domain's path and its _domain\_id_ (*radix-proc*(5)), the
+	bundle and the annotations, written whole each time. A state without
+	those times and that ID, of an older hull, is of a container that ended
+	with the system it ran on, and *state* says *stopped* of it.
 
 _lock_
 	Taken by each command that changes the container.

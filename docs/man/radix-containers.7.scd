@@ -54,6 +54,12 @@ container calls:
 :  clock offsets of a number space, set by a restore alone
 :  *radix-number-space*(2)
 
+The pages of a memory filesystem's files, of its System V segments and of a
+memory file count against the memory limit of the container's resource
+domain, and each once more for every process that maps it, as all a process
+maps does. Linux counts such a page once, so a container whose programs map
+much shared memory needs a higher limit here.
+
 # NUMBER SPACES
 
 Every process and thread has a *machine number*, the kernel's, unique
@@ -137,9 +143,31 @@ effective, inheritable, bounding and ambient capability sets, and the
 securebits. *set_credentials* narrows them from a *Credentials* block:
 every id must be one of the map's inside ids, effective capabilities
 within the permitted ones, and ambient within permitted and inheritable
-ones. For the caller's own process it also refuses what Linux's
-*setresuid*, *capset* and *prctl* could not do (*not_permitted*). A
-process in no map is *invalid_argument* to it.
+ones. For the caller's own process, and for any process when the caller is
+in a map, it also refuses what Linux's *setresuid*, *setgroups*, *capset*
+and *prctl* could not do (*not_permitted*). A process in no map is
+*invalid_argument* to it.
+
+A process that one in a map makes with *create* is in the map too, with its
+maker's credentials: no native call gives a program in a map more there than
+Linux's calls would. Its *join* of a number space, a host name, a network
+space or a namespace file needs CAP_SYS_ADMIN in its map (for a file, over the
+map that owns the namespace too), and its *join* of a user map CAP_SYS_ADMIN
+over that map, whose root the process then is within the caller's bounding set;
+it may not *restore* a process; it changes a host name only as *sethostname*
+would; and it is always under *no_new_privs*, as a program of Dukovo's sets
+up what the programs it runs start with. Each is *not_permitted* otherwise. A
+runtime and a container's keeper are in no map, and none of this holds for
+them.
+
+Every process of a container acts for the one person who runs it. Between two
+processes in maps Linux's own rules are asked as well, of the ids they have
+there: *kill* needs the sender's real or effective user to be the target's real
+or saved one, or CAP_KILL (SIGCONT reaches the sender's session);
+*setpriority* and the *sched_* calls the effective user or CAP_SYS_NICE;
+*prlimit* of another process and *trace* every id the same, or CAP_SYS_RESOURCE
+and CAP_SYS_PTRACE. Calls from outside a container are judged by the person
+alone.
 
 The record is one object on the heap that never changes once a process has
 it, as Linux's *struct cred* does: *fork* shares it with the child, *exec*
@@ -149,6 +177,11 @@ The Linux table's credential calls (the *setuid* family, *setgroups*,
 capabilities and set-ID bits at *exec*) follow Linux's rules for a process
 in a map, and are what they were for one outside. The kernel's own checks
 of files and processes see the process's real user whatever the record says.
+
+A write, a cut or an *fallocate* of a file through a capability with a map
+takes from what the file shows the set-user-ID bit, the set-group-ID bit of
+one its group may run, and its _security.capability_, whoever inside
+writes, the map's root among them, as Linux does in a user namespace.
 
 ## A map a program makes
 
@@ -163,9 +196,9 @@ in the caller's number space or below it that has the caller's real user.
 Its outside ids are ids of the map below which it is made, and each range
 must lie within that map's inside ids. A write is Linux's: at most 340
 lines in 4095 bytes, EINVAL for text Linux refuses, EPERM for a second
-write of a kind, and, unless the writer holds CAP_SETUID (CAP_SETGID) in
-the parent map, one line that maps its own id, for groups only after
-_setgroups_ holds *deny*.
+write of a kind, and, unless the writer and the process that opened the file
+both hold CAP_SETUID (CAP_SETGID) in the parent map, one line that maps the
+opener's own id, for groups only after _setgroups_ holds *deny*.
 
 A process in a map it made acts for the ids that its map and the maps
 above it compose. It owns the files those ids stand for, sees a file's
@@ -186,8 +219,12 @@ file that is the process's namespace of that kind, as opening
 _/proc/PID/ns/NAME_ gives, which *join* (an *ipc* or *cgroup* file,
 version 16) and the Linux table's *setns* take. It fails with
 *invalid_argument* for a process in none of that kind and *not_permitted*
-unless the caller's user is the process's real user, and needs the
-control right on the caller's own process.
+unless the caller's user is the process's real user and, for a caller in a
+user map, it has CAP_SYS_ADMIN over the map that owns the namespace, as the
+join it is for needs. To such a caller a network space comes with the control
+right, which changes the space and publishes ports for it, only if it has
+CAP_NET_ADMIN over the map that owns the space. It needs the control right on
+the caller's own process.
 
 # OWNER RECORDS
 
@@ -286,8 +323,8 @@ gives the process the rights it has. *fork* copies the slot and *exec*
 keeps it, as a Linux child shares its parent's UTS namespace. *uname*
 gives the object's name and domain; with the slot empty it gives the
 machine's name and _(none)_. *sethostname* and *setdomainname* change it
-for every program that holds it, with CAP_SYS_ADMIN inside the program's
-user map and the write right on the slot, and are EPERM otherwise.
+for every program that holds it, with CAP_SYS_ADMIN over the user map that
+owns the object and the write right on the slot, and are EPERM otherwise.
 _/processes/_*n*_/hostname_ shows what a process holds.
 
 # NETWORK SPACES
@@ -301,7 +338,7 @@ most one place on a *segment*; the ports it publishes; and four settings.
 capability, up, with no place on a segment, and keeps that capability's
 rights and ports as what its sockets and published ports may use of the
 machine. A Linux program's *unshare(CLONE_NEWNET)* makes one below the
-caller's with *lo* down, as Linux's is.
+caller's with *lo* down, as Linux's is, at most 32 one below another.
 
 A program finds its space in *SLOT_NETWORK* (24, *radix-startup*(2)),
 which a socket made through it is made in. *join* of a space (with the

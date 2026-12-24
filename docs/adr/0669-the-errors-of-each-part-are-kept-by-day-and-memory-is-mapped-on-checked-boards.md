@@ -27,7 +27,11 @@ processor, channel or row a name stands for.
   are already added and the start they belong to. A file in the live
   folder, which a start of the machine empties, says that this start is
   that one. The boot time cannot say it alone: it moves when the clock is
-  set.
+  set. The keys of the hardware errors' alerts carry the same mark.
+- **A new module starts at none.** A module's part keeps its serial and part
+  number from the firmware's tables, which metricsd reads with the platform
+  capability to read only, and begins anew when another is in the slot.
+  Locators that two devices share are told apart by their SMBIOS handles.
 - **A slot's place only from a checked board.** Which processor, channel and
   row a slot is comes from a table of boards read against the board itself.
   On any other machine the slots are listed as the firmware names them.
@@ -52,6 +56,7 @@ processor, channel or row a name stands for.
   open the wrong slot.
 - **The history's series.** It keeps the minute for two weeks and the hour
   for a year, by UTC, and drops series past its limit; a count that decides
-  whether to replace a part wants its own small file.
+  whether to replace a part wants its own small file. The warning about the
+  last 24 hours does use it, as the ledger's days are local dates.
 - **A count kept by the kernel across starts.** The kernel would have to
   write to a disk or the firmware's storage.

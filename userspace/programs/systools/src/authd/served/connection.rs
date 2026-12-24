@@ -3,7 +3,7 @@
 
 //! What authd itself answers on the FUSE connection of a served folder:
 //! the kernel's first questions, before there is a server, and the calls
-//! that a server left behind, or that come while none is to be started.
+//! that come while none is to be started.
 //!
 //! The folder stands in the root of the person's view, and much looks at
 //! what is there: `ls -l /`, a path being completed, a file manager. The
@@ -33,10 +33,7 @@ const REQUEST_MAX: usize = 8192;
 /// who asks.
 const HEADER: usize = 40;
 
-/// The bit in the number of a request that a server read and did not answer.
-const RESENT: u64 = 1 << 63;
-
-/// The notification that asks for such requests once more.
+/// The notification that asks once more for what was read and not answered.
 const NOTIFY_RESEND: i32 = 7;
 
 /// The most requests failed in one go, so that somebody who asks without
@@ -171,24 +168,12 @@ pub(super) fn begin(connection: &File, root: &OwnedFd, owner: (u32, u32)) -> io:
     looked.map_err(sysapi::kernel::io_error)
 }
 
-/// Queues the requests that a server read and did not answer once more,
-/// before all others, for the next server.
+/// Has the kernel see to the requests that a server read and did not
+/// answer. Those that only ask are queued once more, before all others, for
+/// the next server. The calls of the rest fail, as the server may have done
+/// any part of them.
 pub(super) fn resend(mut connection: &File) -> io::Result<()> {
     connection.write_all(&answer(0, NOTIFY_RESEND, &[]))
-}
-
-/// Fails each call that a server took and did not answer. It may have done
-/// any part of them, so none is done again.
-pub(super) fn fail_taken(connection: &File) -> io::Result<()> {
-    resend(connection)?;
-    while let Some(request) = next(connection)? {
-        if request.number & RESENT == 0 {
-            // The first that no server had: it goes back to its place.
-            return resend(connection);
-        }
-        fail(connection, request)?;
-    }
-    Ok(())
 }
 
 /// Fails the calls that wait, while no server is to be started for them.
@@ -243,25 +228,10 @@ mod tests {
     }
 
     #[test]
-    fn what_a_server_took_fails_and_what_came_after_waits_for_the_next() {
+    fn the_kernel_is_asked_again_with_a_bare_header() {
         let (connection, kernels) = pair();
-        for (operation, number) in
-            [(op::GETATTR, RESENT | 2), (op::FORGET, RESENT | 4), (15, RESENT | 6), (15, 8)]
-        {
-            kernels.send(&request(operation, number)).unwrap();
-        }
-        fail_taken(&connection).unwrap();
-        // It asks for them, fails the two that somebody waits for, and
-        // gives back the one that it should not have taken.
-        assert_eq!(
-            answered(&kernels),
-            [
-                (0, NOTIFY_RESEND),
-                (RESENT | 2, -libc::EIO),
-                (RESENT | 6, -libc::EIO),
-                (0, NOTIFY_RESEND)
-            ]
-        );
+        resend(&connection).unwrap();
+        assert_eq!(answered(&kernels), [(0, NOTIFY_RESEND)]);
     }
 
     #[test]

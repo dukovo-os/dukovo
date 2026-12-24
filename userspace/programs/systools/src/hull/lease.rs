@@ -7,17 +7,22 @@
 //! The state machine is netd's [`Client`](crate::dhcp::Client); this module
 //! gives it the place's socket and the keeper's clock and turns what it
 //! decides into [`Change`]s of the place's address, which the keeper makes
-//! with `set_place_address`. It does no I/O of its own beyond the [`Wire`],
-//! so that the tests drive it with a fake socket and clock. The keeper's
+//! with `set_place_address`. Its I/O is the [`Wire`]'s, so that the tests
+//! drive it with a fake socket and clock, and [`Resolv`]'s. The keeper's
 //! log (`hull keeper: eth1: ...`) says what the kernel refused of a lease;
 //! a lease that never comes fails the container's start.
 //!
-//! The lease's DNS servers go to the container's resolv.conf, which
-//! [`resolv_with`] edits: the lines it added before are taken out and the
-//! servers now leased go in, so that a lease that ends leaves no server
+//! The lease's DNS servers go to the container's resolv.conf ([`Resolv`]),
+//! which [`resolv_with`] edits: the lines it added before are taken out and
+//! the servers now leased go in, so that a lease that ends leaves no server
 //! that is not there.
 
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
 use std::net::Ipv4Addr;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::places::Link;
@@ -211,6 +216,61 @@ pub fn first_leases<W: Wire>(
 /// `noun`, with an s for any `count` but one.
 fn plural(count: u32, noun: &str) -> String {
     if count == 1 { noun.to_owned() } else { format!("{noun}s") }
+}
+
+/// The most of a resolv.conf that is read: the container's programs may
+/// have made theirs as long as they like.
+const RESOLV_MAX: u64 = 64 << 10;
+
+/// The file a container reads as `/etc/resolv.conf`, which its leases' DNS
+/// servers go in, held open since before its program ran: what a program
+/// puts at the file's name later is never opened.
+#[derive(Debug)]
+pub struct Resolv {
+    path: PathBuf,
+    file: io::Result<File>,
+}
+
+impl Resolv {
+    /// Opens the file at `path`. One that cannot be opened is an error
+    /// only once it is to be written.
+    #[must_use]
+    pub fn open(path: &Path) -> Resolv {
+        let opened = || {
+            // Without a wait for the other end of a pipe, and without
+            // taking a terminal as this process's own.
+            let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
+            let file = File::options().read(true).write(true).custom_flags(flags).open(path)?;
+            if file.metadata()?.is_file() {
+                Ok(file)
+            } else {
+                Err(io::Error::other("not a regular file"))
+            }
+        };
+        Resolv { path: path.to_path_buf(), file: opened() }
+    }
+
+    /// Puts the servers `new` in the file in place of `old`
+    /// ([`resolv_with`]).
+    ///
+    /// # Errors
+    ///
+    /// Why the file could not be opened, read or written, with its path.
+    pub fn replace(&mut self, old: &[Ipv4Addr], new: &[Ipv4Addr]) -> Result<(), String> {
+        let failed = |why: &dyn fmt::Display| format!("{}: {why}", self.path.display());
+        let file = self.file.as_mut().map_err(|error| failed(error))?;
+        let mut written = || {
+            let mut text = String::new();
+            file.rewind()?;
+            if file.take(RESOLV_MAX + 1).read_to_string(&mut text)? as u64 > RESOLV_MAX {
+                return Err(io::Error::other(format!("longer than {RESOLV_MAX} bytes")));
+            }
+            file.rewind()?;
+            file.set_len(0)?;
+            file.write_all(resolv_with(&text, old, new).as_bytes())
+        };
+        written().map_err(|error| failed(&error))
+    }
 }
 
 /// The text of a resolv.conf with the `nameserver` lines of `old` taken
@@ -526,5 +586,36 @@ mod tests {
         assert_eq!(resolv_with(was, &[DNS], &[]), "search lab\nnameserver 10.0.0.1\n");
         assert_eq!(resolv_with("", &[], &[DNS]), "nameserver 192.168.77.53\n");
         assert_eq!(resolv_with("", &[], &[]), "");
+    }
+
+    #[test]
+    fn the_servers_go_in_the_file_first_opened_and_never_in_what_took_its_name() {
+        let dir = std::env::temp_dir().join(format!("hull-resolv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, kept) = (dir.join("resolv.conf"), dir.join("kept"));
+        std::fs::write(&path, "search lab\n").unwrap();
+        let mut resolv = Resolv::open(&path);
+        std::fs::rename(&path, &kept).unwrap();
+        std::fs::write(&path, "another's\n").unwrap();
+        resolv.replace(&[], &[DNS]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "another's\n");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert_eq!(text, "search lab\nnameserver 192.168.77.53\n");
+        resolv.replace(&[DNS], &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "search lab\n");
+
+        // A file the container made too long is left as it is.
+        let long = "#".repeat(usize::try_from(RESOLV_MAX).unwrap() + 1);
+        std::fs::write(&kept, &long).unwrap();
+        let why = resolv.replace(&[], &[DNS]).unwrap_err();
+        assert_eq!(why, format!("{}: longer than 65536 bytes", path.display()));
+        assert_eq!(std::fs::metadata(&kept).unwrap().len(), long.len() as u64);
+
+        // The open of a pipe waits for no other end.
+        std::fs::remove_file(&path).unwrap();
+        sysapi::fs::make_fifo(&path, 0o600).unwrap();
+        let why = Resolv::open(&path).replace(&[], &[DNS]).unwrap_err();
+        assert!(why.ends_with("resolv.conf: not a regular file"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -43,17 +43,22 @@ pub(super) fn arrow_start(level: usize) -> f64 {
 
 /// The row of `node`, with `content`, the row the app described, as its
 /// first child, and a busy or an empty row as its second under an
-/// expanded item with nothing else to show.
+/// expanded item with nothing else to show, which says what `empty` does
+/// or "Empty".
 pub(super) fn tree_row<K, C: 'static>(
     node: &Node<K>,
     branch: Option<Branch>,
     content: Element<C>,
+    empty: impl FnOnce() -> Option<Text>,
 ) -> Element<C> {
     let under = branch.filter(|branch| branch.expanded).and_then(|branch| match branch.contents {
         Contents::Loading => {
             Some(progress::ring().accessible_name(Text::message("dukui-tree-loading")))
         }
-        Contents::Nothing => Some(text(Text::message("dukui-tree-empty")).caption().into_element()),
+        Contents::Nothing => {
+            let words = empty().unwrap_or_else(|| Text::message("dukui-tree-empty"));
+            Some(text(words).caption().into_element())
+        }
         Contents::Children => None,
     });
     let kind = TreeRow { level: node.level, expanded: branch.map(|branch| branch.expanded) };

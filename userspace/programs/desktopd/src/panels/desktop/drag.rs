@@ -62,6 +62,7 @@ impl Desktop {
                 name: Text::data(&icon.name),
                 icon: f64::from(desk.icon_settings().size),
                 chosen: false,
+                resting: false,
                 shaded: false,
                 position: (1, 1),
             };

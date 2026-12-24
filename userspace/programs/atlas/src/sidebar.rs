@@ -132,6 +132,12 @@ impl Sidebar {
         self.read.get(home).is_some_and(|rows| *rows.phase() == Phase::Ready)
     }
 
+    /// The rows of the Trash, once it was read.
+    #[must_use]
+    pub fn trash(&self) -> Option<&Folder> {
+        self.trash.as_ref().filter(|trash| *trash.phase() == Phase::Ready)
+    }
+
     /// How many things are in the Trash.
     #[must_use]
     pub fn in_trash(&self) -> usize {

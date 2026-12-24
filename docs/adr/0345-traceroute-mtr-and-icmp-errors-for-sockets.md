@@ -122,11 +122,23 @@ a router's AS number.
 - Any UDP program learns of a closed port: a connected socket's next
   call fails with ECONNREFUSED, as on Linux, so a client that sent to a
   server not yet up sees it rather than waiting out its timeout.
-- TCP sockets do not hear ICMP errors yet: a connection to a machine a
-  router says cannot be reached waits for its timeout rather than
-  failing with EHOSTUNREACH. Path MTU discovery from "fragmentation
-  needed" and "packet too big" is not done either; those errors reach
-  the socket alone.
+- TCP sockets hear one ICMP error: a router's "fragmentation needed" or
+  "packet too big". Every packet the kernel sends says that it may not be
+  fragmented, so a segment too long for a link on its way is dropped
+  there, as from an interface of 9000 bytes whose way goes on over 1500.
+  The connection it names sends no longer segments from then on, and
+  what was under way again (RFC 1191, RFC 8201), with its congestion
+  window as it was. The error must come to an address of the interface
+  and quote the sequence number of a segment under way (RFC 5927), and
+  no segment gets shorter than 536 bytes over IPv4 and 1,220 over IPv6.
+  Each connection learns it for itself, at the cost of a round trip, and
+  keeps it for as long as it lives. A link that takes less than 576 bytes,
+  and a router that drops long packets without a word, still stop a
+  connection. For a UDP or ping socket these errors reach the socket
+  alone, which decides about its datagrams itself.
+- The other errors do not reach TCP: a connection to a machine a router
+  says cannot be reached waits for its timeout rather than failing with
+  EHOSTUNREACH.
 - A packet's type of service cannot be set; a program that sets one
   other than 0 is told ENOPROTOOPT.
 - Each UDP and ping socket call looks for an error first, each frame

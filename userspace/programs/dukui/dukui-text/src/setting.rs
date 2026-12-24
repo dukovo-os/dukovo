@@ -122,6 +122,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
     let limit = options.max_lines.map(|lines| usize::try_from(lines.max(1)).unwrap_or(usize::MAX));
     let one_line = limit.is_some() && options.truncate != Truncate::End;
     let text: Cow<'_, str> = if one_line { spaced(&key.text) } else { Cow::Borrowed(&key.text) };
+    measure!(crate::measure::shaped(&text));
     #[expect(clippy::cast_possible_truncation, reason = "a width in device pixels fits an f32")]
     let room = key.width().map(|width| (width * scale) as f32);
     let shaping = Shaping {

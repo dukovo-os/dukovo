@@ -70,12 +70,20 @@ domain.
   both run in the caller's own. The tree is then at most four deep, as
   DEPTH_MAX allows: `people`, the person, a run or a container, and one
   level for a container's own division.
+- **As many as leave room for others.** The kernel's table of domains is
+  one for the machine, so what a person may make without asking anybody
+  has a share of it: at most 64 domains below one child of `people`,
+  counted at every depth. Everything below services' and people's own
+  domains together leaves 128 of the table's 512 places alone, so a
+  service starts and a person signs in whatever others have made.
 - **A domain's path.** `/processes/N/status`'s `domain` line gives the
   domain's path below the root (`services/sshd`, `people/alice/linux-7`;
-  `system` for the root), and `ps -o domain` shows it. Programs that tell
-  a service's processes by their domain read the last name of the path.
-  reportd labels a crash whose domain is the name or number of the
-  account it ran as "in NAME's session".
+  `system` for the root), and `ps -o domain` shows it. A name holds no
+  `/` and no control character, so that a path reads one way. Whoever
+  divides a domain picks the names, `sshd` too: a program tells a
+  service's processes by the whole path, `services/NAME`, and never by
+  its last name. reportd labels a crash in `people/NAME`, NAME the name or
+  number of the account it ran as, "in NAME's session".
 
 ## Consequences
 
@@ -92,6 +100,5 @@ domain.
   alice's; linux-programs, that each run's domain is below alice's.
 - top(1) keeps procps's columns and shows no domain; `ps -o domain`
   does.
-- A crash record carries the name of its domain, not its path, so
-  reportd tells a person's session by the name alone: a crash in a run's
-  or a help session's domain is not labeled with the person.
+- A crash in a run's or a help session's domain is not labeled with the
+  person: only their own domain's path is theirs.

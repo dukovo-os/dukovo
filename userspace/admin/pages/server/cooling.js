@@ -8,6 +8,7 @@
 // the page reads.
 
 import { fill, h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { makeChart } from '../../lib/chart.js';
 import { modelOf } from '../../lib/chart-model.js';
 import { pointsFor } from '../../lib/series-model.js';
@@ -29,6 +30,7 @@ export function makeCooling(ctx) {
   const axis = h('div', { class: 'axis' });
   const range = rangeControl('Range', RANGES, ctx.state.coolingRange, (id) => ctx.setCoolingRange(id));
   const fans = h('div', {});
+  const setFans = stable(fans);
   const line = h('div', {});
   // The fans are listed open, and closed on a phone, where the list is long; the person's own choice after that is kept.
   let fansOpen = globalThis.matchMedia?.('(max-width: 480px)').matches !== true;
@@ -38,26 +40,28 @@ export function makeCooling(ctx) {
   function drawFans(cooling, now) {
     const rows = fanRows(cooling);
     if (rows.length === 0) {
-      fill(fans, h('p', { class: 'muted' }, 'The BMC lists no fans.'));
+      setFans([rows], () => h('p', { class: 'muted' }, 'The BMC lists no fans.'));
       return;
     }
-    const table = h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
-      h('caption', { class: 'sr-only' }, 'Fans'),
-      h('thead', {}, h('tr', {}, ['Fan', 'Speed', '24 h', 'State'].map((name, at) => h('th', { scope: 'col', class: at === 1 ? 'num' : null }, name)))),
-      h('tbody', {}, rows.map((row, at) => {
-        if (!sparks.has(row.name)) sparks.set(row.name, makeSpark());
-        const spark = sparks.get(row.name);
-        const points = pointsOf(pointsFor(ctx.data.series.sparks, fanSeries(cooling.fans[at])));
-        spark.update({ points, from: now - 86400, to: now, words: sparkWords(row.name, points, (value) => `${Math.round(value).toLocaleString('en-US')} RPM`) });
-        return h('tr', {},
+    // The sparklines are kept from draw to draw and take their new numbers where they stand.
+    rows.forEach((row, at) => {
+      if (!sparks.has(row.name)) sparks.set(row.name, makeSpark());
+      const points = pointsOf(pointsFor(ctx.data.series.sparks, fanSeries(cooling.fans[at])));
+      sparks.get(row.name).update({ points, from: now - 86400, to: now, words: sparkWords(row.name, points, (value) => `${Math.round(value).toLocaleString('en-US')} RPM`) });
+    });
+    setFans([rows], () => {
+      const table = h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
+        h('caption', { class: 'sr-only' }, 'Fans'),
+        h('thead', {}, h('tr', {}, ['Fan', 'Speed', '24 h', 'State'].map((name, at) => h('th', { scope: 'col', class: at === 1 ? 'num' : null }, name)))),
+        h('tbody', {}, rows.map((row) => h('tr', {},
           h('td', { 'data-label': 'Fan' }, row.name),
           h('td', { 'data-label': 'Speed', class: 'num' }, row.speed),
-          h('td', { 'data-label': '24 h' }, spark.element),
-          h('td', { 'data-label': 'State' }, h('span', { class: `st ${row.tone}` }, row.word)));
-      }))));
-    const details = h('details', { class: 'sv-details sv-fans', open: fansOpen }, h('summary', {}, showFansWords(rows.length)), table);
-    details.addEventListener('toggle', () => { fansOpen = details.open === true || details.hasAttribute('open'); });
-    fill(fans, details);
+          h('td', { 'data-label': '24 h' }, sparks.get(row.name).element),
+          h('td', { 'data-label': 'State' }, h('span', { class: `st ${row.tone}` }, row.word)))))));
+      const details = h('details', { class: 'sv-details sv-fans', open: fansOpen }, h('summary', { 'data-focus': 'fans' }, showFansWords(rows.length)), table);
+      details.addEventListener('toggle', () => { fansOpen = details.open === true || details.hasAttribute('open'); });
+      return details;
+    });
   }
 
   function draw() {

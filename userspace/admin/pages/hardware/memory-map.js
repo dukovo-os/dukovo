@@ -8,6 +8,7 @@
 // reads it for an unlocked administrator, and this file with the first answer.
 
 import { fill, h, icon, sheet } from '../../dom.js';
+import { refill, stable } from '../../lib/redraw.js';
 import { button, makeCard } from './cards.js';
 import {
   advicePill, barsOf, BARS, buttonLines, buttonName, dayLabel, factsOf, groupsOf, groupTitle, move, slotsOf, stateOf, toneOf, totalWords,
@@ -26,14 +27,14 @@ function svg(tag, attributes, ...children) {
 export function makeMemoryMap(ctx) {
   sheet('/boards.css');
   sheet('/pages/hardware/parts.css');
-  const card = makeCard('memorymap', 'Memory');
+  const total = h('p', { class: 'small muted' });
+  const card = makeCard('memorymap', 'Memory', { side: total });
   card.element.classList.add('hw-wide');
   const about = h('p', { class: 'small muted' });
-  const total = h('p', { class: 'small muted' });
   const maps = h('div', { class: 'hw-maps' });
   const panel = h('div', { class: 'hw-slot', hidden: true });
   const advice = h('ul', { class: 'hw-advice' });
-  fill(card.body, total, about, maps, panel, advice);
+  const set = stable(card.body);
   // The slot chosen, and the one that is the tab stop.
   let chosen = null;
   let focused = null;
@@ -43,7 +44,7 @@ export function makeMemoryMap(ctx) {
 
   function slotButton(slot) {
     const one = h('button', {
-      class: `hw-dimm ${toneOf(slot)}`, type: 'button', 'data-slot': slot.slot, 'aria-label': buttonName(slot), 'aria-pressed': String(slot.slot === chosen), tabindex: '-1',
+      class: `hw-dimm ${toneOf(slot)}`, type: 'button', 'data-slot': slot.slot, 'data-focus': `slot:${slot.slot}`, 'aria-label': buttonName(slot), 'aria-pressed': String(slot.slot === chosen), tabindex: '-1',
     }, buttonLines(slot).map((words, at) => h(at === 0 ? 'b' : 'span', { 'aria-hidden': 'true' }, words)));
     one.addEventListener('click', () => choose(slot.slot === chosen ? null : slot.slot));
     one.addEventListener('focus', () => stop(slot.slot));
@@ -106,7 +107,7 @@ export function makeMemoryMap(ctx) {
       })),
       svg('line', { class: 'limit', x1: 0, x2: BARS.width, y1: bars.limitY, y2: bars.limitY })),
       h('div', { class: 'axis' }, h('span', {}, dayLabel(now, slot.errors.days.length - 1, zone)), h('span', {}, `Today, ${slot.errors.today}`)),
-      bars.rows.length > 0 && h('details', {}, h('summary', {}, 'Show the numbers'),
+      bars.rows.length > 0 && h('details', { 'data-keep': `numbers:${slot.slot}` }, h('summary', { 'data-focus': `numbers:${slot.slot}` }, 'Show the numbers'),
         h('dl', { class: 'rows' }, bars.rows.flatMap(([day, count]) => [h('dt', {}, day), h('dd', {}, String(count))]))));
   }
 
@@ -116,17 +117,18 @@ export function makeMemoryMap(ctx) {
     panel.hidden = !slot;
     if (!slot) return;
     const state = stateOf(slot, map.limit);
-    const open = panel.querySelector('details')?.open === true;
-    fill(panel,
-      h('div', { class: 'hw-slot-about' },
-        h('div', { class: 'hw-slot-head' }, h('h3', {}, `Slot ${slot.slot}`), h('span', { class: `st ${state.tone}` }, state.words), button('Close', () => {
-          choose(null);
-          buttons.get(slot.slot)?.focus();
-        }, 'link small')),
-        h('dl', { class: 'rows' }, factsOf(slot, map.since).flatMap(([label, value, mono]) => [h('dt', {}, label), h('dd', { class: mono ? 'mono' : null }, value)]))),
-      slot.module && slot.errors && chart(slot, map));
-    const details = panel.querySelector('details');
-    if (details && open) details.open = true;
+    refill(panel, () => {
+      const close = button('Close', () => {
+        choose(null);
+        buttons.get(slot.slot)?.focus();
+      }, 'link small');
+      close.setAttribute('data-focus', 'close');
+      return [
+        h('div', { class: 'hw-slot-about' },
+          h('div', { class: 'hw-slot-head' }, h('h3', {}, `Slot ${slot.slot}`), h('span', { class: `st ${state.tone}` }, state.words), close),
+          h('dl', { class: 'rows' }, factsOf(slot, map.since).flatMap(([label, value, mono]) => [h('dt', {}, label), h('dd', { class: mono ? 'mono' : null }, value)]))),
+        slot.module && slot.errors && chart(slot, map)];
+    });
   }
 
   function choose(name) {
@@ -136,24 +138,29 @@ export function makeMemoryMap(ctx) {
     drawPanel();
   }
 
-  function draw() {
-    const map = ctx.data.map;
-    card.head(advicePill(map));
+  /** The maps, the chosen slot's panel and the advice, drawn from `map`. */
+  function parts(map) {
     total.textContent = totalWords(map);
     about.textContent = map.about ?? '';
-    const active = document.activeElement?.dataset?.slot;
     buttons.clear();
     fill(maps, groupsOf(map).map((group) => h('section', { class: 'hw-map', 'aria-label': groupTitle(group) },
       h('h3', {}, groupTitle(group)),
       map.layout === 'board' ? boardOf(group) : listOf(group))));
     stop(buttons.has(focused) ? focused : slotsOf(map)[0]?.slot);
     if (chosen !== null && !buttons.has(chosen)) chosen = null;
-    if (active) buttons.get(active)?.focus();
     drawPanel();
     fill(advice, (map.advice ?? []).map((one) => h('li', { class: one.tone === 'ok' ? 'hw-fine' : 'hw-todo' },
       icon(one.tone === 'ok' ? 'check' : 'warn'),
       h('p', {}, h('span', { class: 'sr-only' }, one.tone === 'ok' ? 'Fine: ' : 'Advice: '), one.words,
-        one.problem && [' ', h('a', { class: 'mono small', href: `/help/errors/${encodeURIComponent(one.problem)}` }, one.problem)]))));
+        one.problem && [' ', h('a', { class: 'mono small', href: `/help/errors/${encodeURIComponent(one.problem)}`, 'data-focus': `advice:${one.problem}` }, one.problem)]))));
+    return [about, maps, panel, advice];
+  }
+
+  function draw() {
+    const map = ctx.data.map;
+    card.head(advicePill(map));
+    // The day is part of what shows: the chart's ends are named by it.
+    set([map, dayLabel(Date.now(), 0, ctx.view.time.zone)], () => parts(map));
   }
 
   return { element: card.element, errors: card.errors, draw, choose };

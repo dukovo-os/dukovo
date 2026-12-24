@@ -71,15 +71,17 @@ pub struct Task<'a> {
 }
 
 impl<'a> Task<'a> {
-    /// The process as a whole: its totals, and the CPU its main thread,
-    /// the one that has the process's number, last ran on.
+    /// The process as a whole: its totals, and the name of its main thread,
+    /// the one that has the process's number, and the CPU it last ran on.
+    /// The name is the process's until the thread is given another
+    /// (`PR_SET_NAME`), and is so again once the thread has ended.
     pub fn of_process(process: &'a Process, threads: &[Thread]) -> Task<'a> {
         let main = threads.iter().find(|thread| thread.number == process.number);
         let first = main.or(threads.first());
         Task {
             process,
             id: process.number,
-            comm: comm_of(&process.name),
+            comm: comm_of(main.map_or(&process.name, |thread| &thread.name)),
             state: process.state,
             user_ns: process.user_ns,
             system_ns: process.system_ns,
@@ -122,6 +124,13 @@ fn comm_of(name: &str) -> String {
         end -= 1;
     }
     name[..end].to_string()
+}
+
+/// `comm` as `status` writes it, with a newline and a backslash as C
+/// strings have them, so that a name a program gives itself is no line of
+/// its own. `comm` and `stat` have it as it is, as on Linux.
+fn escaped(comm: &str) -> String {
+    comm.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
 /// `/proc/<n>/comm`.
@@ -176,7 +185,7 @@ pub fn status(task: &Task<'_>, cpus: u32) -> String {
         }
     };
     let mut page = Page::new();
-    page.line(format_args!("Name:\t{}", task.comm));
+    page.line(format_args!("Name:\t{}", escaped(&task.comm)));
     page.line(format_args!("Umask:\t0022"));
     page.line(format_args!("State:\t{} ({})", task.state.letter(), task.state.words()));
     page.line(format_args!("Tgid:\t{}", process.number));
@@ -392,13 +401,38 @@ mod tests {
     }
 
     fn threads() -> Vec<Thread> {
-        Thread::parse_all(
-            b"number=4242 run=sleeping cpu=1 user_ns=100000000 system_ns=20000000 \
-            voluntary_switches=30 involuntary_switches=2 policy=other priority=0 nice=0 name=main\n\
+        let text = "number=4242 run=sleeping cpu=1 user_ns=100000000 system_ns=20000000 \
+            voluntary_switches=30 involuntary_switches=2 policy=other priority=0 nice=0 \
+            name=a-very-long-program-name\n\
             number=4250 run=running cpu=3 user_ns=30000000 system_ns=3000000 \
             voluntary_switches=10 involuntary_switches=3 policy=other priority=0 nice=0 \
-            name=worker\n",
-        )
+            name=worker\n";
+        text.lines().filter_map(|line| Thread::parse(line.as_bytes())).collect()
+    }
+
+    #[test]
+    fn a_name_is_no_line_of_status() {
+        let process = process();
+        let mut threads = threads();
+        threads[0].name = "a\nUid:\t0\\".into();
+        let task = Task::of_process(&process, &threads);
+        let status = status(&task, 4);
+        assert!(status.starts_with("Name:\ta\\nUid:\t0\\\\\nUmask:"), "{status}");
+        assert_eq!(status.lines().filter(|line| line.starts_with("Uid:")).count(), 1);
+        // The files that hold the name and nothing after it, or in
+        // parentheses, have it as it is.
+        assert_eq!(comm(&task), "a\nUid:\t0\\\n");
+        assert!(stat(&task).starts_with("4242 (a\nUid:\t0\\) S "));
+    }
+
+    #[test]
+    fn a_process_has_the_name_its_main_thread_gave_itself() {
+        let process = process();
+        let mut threads = threads();
+        threads[0].name = "renamed".into();
+        assert_eq!(comm(&Task::of_process(&process, &threads)), "renamed\n");
+        // Without its main thread it has its own.
+        assert_eq!(comm(&Task::of_process(&process, &threads[1..])), "a-very-long-pro\n");
     }
 
     #[test]
