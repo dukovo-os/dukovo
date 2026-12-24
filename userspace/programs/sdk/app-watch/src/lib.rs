@@ -20,6 +20,7 @@ mod job;
 mod kept;
 mod kind;
 mod notices;
+pub mod previews;
 mod problem;
 mod steps;
 #[cfg(test)]

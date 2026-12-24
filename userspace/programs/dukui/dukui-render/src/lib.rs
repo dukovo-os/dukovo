@@ -34,3 +34,5 @@ pub mod painter;
 pub mod scene;
 pub mod stroke;
 pub mod tiles;
+#[cfg(feature = "testing")]
+pub mod words;

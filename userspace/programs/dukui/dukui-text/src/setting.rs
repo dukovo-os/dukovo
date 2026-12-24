@@ -406,6 +406,10 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
     };
     let mut laid = Laid::new(Arc::clone(text));
     laid.right_to_left = key.options.direction == Direction::RightToLeft;
+    #[cfg(feature = "testing")]
+    {
+        laid.letters = (key.style.text_size(), key.style.weight_value());
+    }
     for (number, line) in lines.iter().enumerate() {
         let x = line_start(line, room, key.options.align, key.options.direction);
         laid.line_starts.push(logical(x));

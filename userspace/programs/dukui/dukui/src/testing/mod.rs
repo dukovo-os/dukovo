@@ -54,6 +54,8 @@ mod chooser;
 mod chooser_tests;
 mod clipboard;
 mod drag;
+#[cfg(feature = "preview")]
+mod drawn;
 mod effects;
 mod emoji;
 mod explore;

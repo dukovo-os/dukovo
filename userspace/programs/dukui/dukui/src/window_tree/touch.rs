@@ -93,7 +93,7 @@ impl WindowTree {
 
     /// The root's child that holds the surface the widget at `path` is on;
     /// none for the window's own content.
-    fn layer_of(&self, path: &[usize]) -> Option<usize> {
+    pub(super) fn layer_of(&self, path: &[usize]) -> Option<usize> {
         let first = self.surfaces_from?;
         path.first().copied().filter(|index| *index >= first)
     }

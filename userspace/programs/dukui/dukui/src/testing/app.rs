@@ -289,23 +289,44 @@ impl TestApp {
     /// keep queueing more, or its motions keep starting others: the
     /// message says which.
     pub fn settle(&mut self) {
-        self.settle_work();
+        if let Err(why) = self.try_settle() {
+            panic!("the app did not settle: {why}");
+        }
+    }
+
+    /// Settles the app as [`TestApp::settle`] does.
+    ///
+    /// # Errors
+    ///
+    /// What still went on, when it does not settle.
+    pub(super) fn try_settle(&mut self) -> Result<(), String> {
+        self.try_settle_work()?;
         for _ in 0..MOTION_ROUNDS_MOST {
             let engine = self.engine_mut();
-            let Some(end) = engine.host.shown().tree().motions_end(REFRESH) else { return };
+            let Some(end) = engine.host.shown().tree().motions_end(REFRESH) else {
+                return Ok(());
+            };
             engine.animation = engine.animation.max(end.div_ceil(REFRESH) * REFRESH);
             engine.host.shown_mut().set_motion_clock(engine.animation);
-            self.settle_work();
+            self.try_settle_work()?;
         }
-        panic!(
-            "the app did not settle: its elements' motions kept starting others after \
-             {MOTION_ROUNDS_MOST} rounds"
-        );
+        Err(format!("its elements' motions kept starting others after {MOTION_ROUNDS_MOST} rounds"))
     }
 
     /// Runs the app's work as [`TestApp::settle`] does, and leaves its
     /// motions where the animation clock has them, as input does.
     pub(super) fn settle_work(&mut self) {
+        if let Err(why) = self.try_settle_work() {
+            panic!("the app did not settle: {why}");
+        }
+    }
+
+    /// Runs the app's work as [`TestApp::settle_work`] does.
+    ///
+    /// # Errors
+    ///
+    /// What still went on, when it does not end.
+    fn try_settle_work(&mut self) -> Result<(), String> {
         self.start();
         let deadline = Instant::now() + self.settle_most;
         self.engine_mut().host.runtime_mut().look_at_watched();
@@ -316,7 +337,7 @@ impl TestApp {
             // may be the test's to end.
             if !engine.host.is_running() || engine.host.is_leaving() {
                 self.let_writes_end();
-                return;
+                return Ok(());
             }
             if engine.host.runtime().has_input() {
                 continue;
@@ -331,24 +352,23 @@ impl TestApp {
                 }
                 self.check_chains();
                 self.show_on_screen(deadline);
-                return;
+                return Ok(());
             }
             let now = Instant::now();
-            assert!(
-                now < deadline,
-                "the app did not settle: {tasks} of its tasks were still running after {:?}",
-                self.settle_most
-            );
+            if now >= deadline {
+                let most = self.settle_most;
+                return Err(format!("{tasks} of its tasks were still running after {most:?}"));
+            }
             let until = deadline.min(now + Duration::from_millis(10));
             let engine = self.engine_mut();
             if let Err(error) = engine.host.wait(until) {
                 panic!("the test's loop could not wait for the app's tasks: {error}");
             }
         }
-        panic!(
-            "the app did not settle: its commands kept coming after {BATCHES_MOST} batches; a \
-             command that sends or queues another without end never lets it"
-        );
+        Err(format!(
+            "its commands kept coming after {BATCHES_MOST} batches; a command that sends or \
+             queues another without end never lets it"
+        ))
     }
 
     /// The names of the window's undo steps, the next to undo first, as
@@ -1021,6 +1041,13 @@ impl TestApp {
     /// Gives the running window the look, the direction and the size the
     /// test set, as the system's change would, and settles.
     pub(super) fn apply_look(&mut self) {
+        self.give_look();
+        self.settle_if_started();
+    }
+
+    /// Gives the running window what [`TestApp::apply_look`] does, which the
+    /// app then has to answer.
+    pub(super) fn give_look(&mut self) {
         let look = self.look.clone();
         let direction = self.direction;
         let (width, height) = self.size;
@@ -1036,7 +1063,6 @@ impl TestApp {
             let configure = Event::Configure { window, size, state, scale, serial: None };
             engine.host.platform_mut().push(configure);
         }
-        self.settle_work();
     }
 
     /// How many points a logical pixel of the window takes: the person's

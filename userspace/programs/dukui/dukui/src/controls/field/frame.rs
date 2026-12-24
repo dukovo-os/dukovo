@@ -86,13 +86,11 @@ pub(super) struct Notes {
 }
 
 impl Notes {
-    /// Lays out `notes` in the width of a field.
+    /// Lays out `notes`, each on as many lines as the width of a field asks.
     pub(super) fn lay_out(cx: &LayoutCx<'_>, notes: &[(String, NoteKind)], width: f64) -> Notes {
         let style = TextStyle::body();
-        let lines = notes
-            .iter()
-            .map(|(words, kind)| (cx.line(words, &style, Some(width)), *kind))
-            .collect();
+        let lines =
+            notes.iter().map(|(words, kind)| (cx.lines(words, &style, width), *kind)).collect();
         Notes { lines }
     }
 

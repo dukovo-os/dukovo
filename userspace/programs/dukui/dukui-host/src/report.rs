@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the program that runs an app's previews is asked, and what it
-//! answers in files: which previews there are, and how each looks in other
-//! themes, languages and sizes.
+//! answers: which previews there are, and how each looks in other themes,
+//! languages and sizes. It answers in lines of its output, and its pictures
+//! are files.
 //!
 //! The previews are tests of the app's test program, so its harness lists
 //! them, runs one or runs all on every core. What such a test does is said
@@ -11,9 +12,11 @@
 //! and its golden pictures; [`MODE`] has it say what it is, run it alive,
 //! or answer an [`Ask`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::shown::Shown;
@@ -32,9 +35,17 @@ pub const LIVE: &str = "live";
 /// What a line of [`LIST`] begins with, before its JSON.
 pub const LISTED: &str = "dukovo-preview: ";
 
+/// What a line that answers an [`Ask`] begins with, before the JSON of its
+/// [`Told`].
+pub const TOLD: &str = "dukovo-answer: ";
+
 /// The variable with the folder of Dukovo's own fonts, icons and time
 /// zones, which an app finds in `/system/resources` there.
 pub const RESOURCES: &str = "DUKUI_RESOURCES";
+
+/// The variable with the project's folder, whose words and pictures the app
+/// shows. Without it, it is the one Cargo names to a test it runs.
+pub const PROJECT: &str = "DUKUI_PREVIEW_PROJECT";
 
 /// The end of the name of every preview's test.
 pub const TEST: &str = "::dukui_preview";
@@ -63,13 +74,16 @@ pub struct Variant {
     pub shown: Shown,
 }
 
-/// What each preview that runs is asked for.
+/// What the previews of a program are asked for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
-    /// The folder the answers go to.
+    /// The folder the pictures go to.
     pub out: PathBuf,
-    /// The variants each preview is shown in.
+    /// The variants there are.
     pub variants: Vec<Variant>,
+    /// Which previews are shown, by the names of their tests, each in which
+    /// of `variants`, by their places. The others do nothing.
+    pub previews: BTreeMap<String, Vec<usize>>,
     /// A picture of each is wanted, in its frame over the wallpaper.
     pub pictures: bool,
     /// What is wrong with each is wanted.
@@ -102,6 +116,9 @@ pub struct Finding {
     pub short: String,
     /// Where in the window: left, top, width and height in points.
     pub place: Option<[i32; 4]>,
+    /// The file and the line where the app made the element, as the compiler
+    /// names them.
+    pub made: Option<(PathBuf, u32)>,
 }
 
 /// A variant's answer.
@@ -109,7 +126,7 @@ pub struct Finding {
 pub struct Seen {
     /// The variant's name.
     pub variant: String,
-    /// The file of its picture, below the folder of the answers.
+    /// The file of its picture, below [`Ask::out`].
     pub picture: Option<PathBuf>,
     /// What is wrong with it.
     pub findings: Vec<Finding>,
@@ -117,13 +134,26 @@ pub struct Seen {
     pub failed: Option<String>,
 }
 
-/// A preview's answer.
+/// What a program tells of the previews it was asked for, each in a line of
+/// its own as it comes: what had begun when the program ended is what ended
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answer {
-    /// Which it is.
-    pub preview: Listed,
-    /// Each variant, in the order they were asked for.
-    pub seen: Vec<Seen>,
+#[serde(rename_all = "kebab-case")]
+pub enum Told {
+    /// The preview of `test` begins to be shown in `variant`.
+    Begins {
+        /// The name of the preview's test.
+        test: String,
+        /// The variant's name.
+        variant: String,
+    },
+    /// It has been shown there.
+    Seen {
+        /// The name of the preview's test.
+        test: String,
+        /// What was seen.
+        seen: Seen,
+    },
 }
 
 impl Ask {
@@ -153,42 +183,36 @@ pub fn stem(test: &str) -> String {
     test.strip_suffix(TEST).unwrap_or(test).replace("::", "-")
 }
 
-impl Answer {
-    /// Writes the answer into the folder `out`, whole or not at all: it is
-    /// there once every picture of it is.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot be written.
-    pub fn write(&self, out: &Path) -> io::Result<()> {
-        let stem = stem(&self.preview.test);
-        let partial = out.join(format!("{stem}.partial"));
-        fs::write(&partial, serde_json::to_vec(self)?)?;
-        fs::rename(partial, out.join(format!("{stem}.json")))
+impl Told {
+    /// What `line` of a test program's output tells, if it tells anything.
+    #[must_use]
+    pub fn read(line: &str) -> Option<Told> {
+        read(line, TOLD)
     }
 
-    /// The answer of the preview whose test is `test` in the folder `out`,
-    /// if it is there.
+    /// The line that tells it.
     ///
     /// # Errors
     ///
-    /// When it is there and does not read.
-    pub fn read(out: &Path, test: &str) -> io::Result<Option<Answer>> {
-        match fs::read(out.join(format!("{}.json", stem(test)))) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    /// When a file's name is no text.
+    pub fn line(&self) -> io::Result<String> {
+        Ok(format!("{TOLD}{}", serde_json::to_string(self)?))
     }
+}
+
+/// The JSON after `begins` in `line`. What is before it is of the harness, or
+/// of the app, which may write a part of a line.
+fn read<T: DeserializeOwned>(line: &str, begins: &str) -> Option<T> {
+    let (_, json) = line.split_once(begins)?;
+    serde_json::from_str(json.trim_end()).ok()
 }
 
 impl Listed {
     /// The preview that `line` of a test program's output names, if it names
-    /// one. A line may begin with the harness's own words.
+    /// one.
     #[must_use]
     pub fn read(line: &str) -> Option<Listed> {
-        let (_, listed) = line.split_once(LISTED)?;
-        serde_json::from_str(listed.trim_end()).ok()
+        read(line, LISTED)
     }
 
     /// The line that names this preview.
@@ -224,12 +248,10 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_found_by_its_preview_s_test() {
-        let out = std::env::temp_dir().join(format!("dukui-host-report-{}", std::process::id()));
-        fs::create_dir_all(&out).unwrap();
-        let answer = Answer {
-            preview: listed(),
-            seen: vec![Seen {
+    fn what_a_program_tells_is_read_after_what_the_app_wrote_in_the_line() {
+        let told = Told::Seen {
+            test: listed().test,
+            seen: Seen {
                 variant: "long-words".into(),
                 picture: Some("editor-long_titles-long-words.png".into()),
                 findings: vec![Finding {
@@ -238,14 +260,15 @@ mod tests {
                     what: "The words of the button \"New note\" are cut.".into(),
                     short: "the button's words are cut".into(),
                     place: Some([12, 8, 90, 28]),
+                    made: Some(("src/editor.rs".into(), 31)),
                 }],
                 failed: None,
-            }],
+            },
         };
-        answer.write(&out).unwrap();
-        assert!(out.join("editor-long_titles.json").is_file());
-        assert_eq!(Answer::read(&out, &listed().test).unwrap(), Some(answer));
-        assert_eq!(Answer::read(&out, "sync::signing_in::dukui_preview").unwrap(), None);
-        fs::remove_dir_all(out).unwrap();
+        let line = told.line().unwrap();
+        assert_eq!(Told::read(&line), Some(told.clone()));
+        assert_eq!(Told::read(&format!("loading ... {line}\r")), Some(told));
+        assert_eq!(Told::read(&listed().line().unwrap()), None);
+        assert_eq!(Listed::read(&line), None);
     }
 }

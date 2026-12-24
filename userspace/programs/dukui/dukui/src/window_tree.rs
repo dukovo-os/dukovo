@@ -32,6 +32,8 @@
 
 pub(crate) mod access;
 mod adapter;
+#[cfg(feature = "preview")]
+pub(crate) mod drawn;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;

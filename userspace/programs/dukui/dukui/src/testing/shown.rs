@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A preview that stands still in a [`TestApp`], shown with what
-//! `dukovo preview` or `dukovo check` asks for: its picture, in its frame,
-//! and what is wrong with it.
+//! `dukovo preview` or `dukovo check` asks for: its picture, in its frame.
+//! What is wrong with it is in `testing/drawn.rs`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,12 +23,18 @@ const REST_MOST: Duration = Duration::from_secs(5);
 
 impl TestApp {
     /// `app` shown with `shown` and at rest, with what `shared` has, and
-    /// `home` as the folder its choosers begin in.
+    /// `home` as the folder its choosers begin in; and what still went on in
+    /// it after five seconds, if it does not come to rest.
     ///
     /// # Panics
     ///
-    /// When the app panics, or has not come to rest after five seconds.
-    pub(crate) fn preview(app: App, shown: &Shown, shared: Shared, home: PathBuf) -> TestApp {
+    /// When the app panics.
+    pub(crate) fn preview(
+        app: App,
+        shown: &Shown,
+        shared: Shared,
+        home: PathBuf,
+    ) -> (TestApp, Option<String>) {
         let mut test = TestApp::new(app);
         test.settle_most = REST_MOST;
         test.look = shown.look();
@@ -58,9 +64,15 @@ impl TestApp {
                 test.size = (size.width, size.height);
             }
         }
-        test.apply_look();
-        test.settle();
-        test
+        test.give_look();
+        let restless = test.try_settle().err();
+        (test, restless)
+    }
+
+    /// Whether the app still runs, with its window open.
+    pub(crate) fn is_open(&self) -> bool {
+        let host = &self.engine().host;
+        host.is_running() && !host.is_leaving()
     }
 
     /// The window in its frame over the wallpaper, with what it opened over
@@ -91,11 +103,6 @@ impl TestApp {
             .collect();
         let over: Vec<_> = over.iter().map(|(picture, at)| (drawn(picture), *at)).collect();
         Still::framed(&title, drawn(&window), &over, (&self.look, self.scale), fonts)
-    }
-
-    /// What is wrong with the window, each as a sentence.
-    pub(crate) fn wrong(&mut self) -> Vec<String> {
-        self.broken_rules()
     }
 }
 

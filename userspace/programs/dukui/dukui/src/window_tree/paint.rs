@@ -354,6 +354,9 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
         ringed: walk.ring == Some(node.serial),
         serial: node.serial,
     };
+    #[cfg(feature = "testing")]
+    painter.drawn_by(node.serial, |painter| widget.paint(&mut cx, painter));
+    #[cfg(not(feature = "testing"))]
     widget.paint(&mut cx, painter);
 }
 

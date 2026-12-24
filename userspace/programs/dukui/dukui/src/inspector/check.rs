@@ -21,6 +21,9 @@
 //! middle three are what switch access, voice control and braille lean
 //! on (section 17.7). Each failure names the element, by its role, its
 //! name or the nearest named element around it, and its place.
+//!
+//! What a preview is also held to, read from its picture, is in
+//! `testing/drawn.rs`; [`Rule`] names all of them.
 
 use std::fmt::Write as _;
 
@@ -74,22 +77,135 @@ const CONTROLS: [Reader; 22] = [
     Reader::Terminal,
 ];
 
+/// What a window is held to, each by its name in dukovo-check(7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// A control, a picture or an icon has a name.
+    Nameless,
+    /// Words stand out from what is behind them.
+    Contrast,
+    /// Words show whole.
+    CutWords,
+    /// The keyboard reaches every control.
+    OutOfReach,
+    /// A control leaves a finger room.
+    SmallTarget,
+    /// Nothing covers a control.
+    Overlap,
+    /// Names tell controls apart.
+    Names,
+    /// A name holds the label its control shows.
+    Labels,
+    /// What can be dragged can be moved by keyboard.
+    Drags,
+    /// An app that is refused everything still shows what to do.
+    Refused,
+    /// A window comes to rest.
+    Restless,
+}
+
+impl Rule {
+    /// Its name, as `#[dukui::allow(..)]` takes it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Rule::Nameless => "nameless",
+            Rule::Contrast => "contrast",
+            Rule::CutWords => "cut-words",
+            Rule::OutOfReach => "out-of-reach",
+            Rule::SmallTarget => "small-target",
+            Rule::Overlap => "overlap",
+            Rule::Names => "names",
+            Rule::Labels => "labels",
+            Rule::Drags => "drags",
+            Rule::Refused => "refused",
+            Rule::Restless => "restless",
+        }
+    }
+}
+
+/// What breaks a rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Culprit {
+    /// The element of this number in the reader's tree.
+    Node(u32),
+    /// The element of this serial.
+    Element(u64),
+    /// The whole window.
+    Window,
+}
+
+/// A rule that is broken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Finding {
+    pub(crate) rule: Rule,
+    pub(crate) culprit: Culprit,
+    /// The element and what is wrong with it, as a sentence.
+    pub(crate) what: String,
+    /// The same in a few words, for beneath a picture.
+    pub(crate) short: String,
+}
+
+impl Finding {
+    /// `node`, of which `wrong` says what is wrong, in a sentence and in a
+    /// few words.
+    fn of(tree: &Tree, node: &Node, rule: Rule, wrong: (&str, &str)) -> Finding {
+        let (sentence, words) = wrong;
+        Finding {
+            rule,
+            culprit: Culprit::Node(node.id),
+            what: format!("{} {sentence}", named(tree, node)),
+            short: format!("the {} {words}", called(node.role)),
+        }
+    }
+}
+
+/// What a developer calls an element of `role`.
+pub(crate) fn called(role: Reader) -> &'static str {
+    match role {
+        Reader::Button => "button",
+        Reader::ToggleButton => "toggle button",
+        Reader::PopupButton => "menu button",
+        Reader::Check => "check box",
+        Reader::Switch => "switch",
+        Reader::Radio => "radio button",
+        Reader::ComboBox => "combo box",
+        Reader::Slider => "slider",
+        Reader::SpinButton => "number field",
+        Reader::Field => "text field",
+        Reader::SearchField => "search field",
+        Reader::PasswordField => "password field",
+        Reader::DateField => "date field",
+        Reader::TimeField => "time field",
+        Reader::Link => "link",
+        Reader::Tab => "tab",
+        Reader::MenuItem | Reader::CheckMenuItem | Reader::RadioMenuItem => "menu item",
+        Reader::Item | Reader::TreeItem | Reader::Row => "row",
+        Reader::Cell | Reader::GridCell => "cell",
+        Reader::ColumnHeader | Reader::RowHeader => "header",
+        Reader::Terminal => "terminal",
+        Reader::Image => "picture",
+        Reader::Heading => "heading",
+        Reader::Label => "text",
+        _ => "element",
+    }
+}
+
 /// What the rules found wrong with `node` alone, if anything.
-fn failures_of(tree: &Tree, node: &Node) -> Vec<String> {
+fn failures_of(tree: &Tree, node: &Node) -> Vec<Finding> {
     let mut failures = Vec::new();
     let control = CONTROLS.contains(&node.role);
     if control && as_read(&node.name).trim().is_empty() {
-        failures.push(format!("{} has no name", named(tree, node)));
+        let wrong = ("has no name", "has no name");
+        failures.push(Finding::of(tree, node, Rule::Nameless, wrong));
     }
     if node.role == Reader::Image
         && as_read(&node.name).trim().is_empty()
         && as_read(&node.description).trim().is_empty()
     {
-        failures.push(format!(
-            "{} has no description: describe it, or make it decorative so the screen reader \
-             skips it",
-            named(tree, node)
-        ));
+        let sentence = "has no description: describe it, or make it decorative so the screen \
+                        reader skips it";
+        let wrong = (sentence, "has no description");
+        failures.push(Finding::of(tree, node, Rule::Nameless, wrong));
     }
     failures
 }
@@ -98,8 +214,8 @@ fn failures_of(tree: &Tree, node: &Node) -> Vec<String> {
 /// width and height of the place where a touch is for each control that
 /// takes the focus. Another control, such as a part that a canvas draws,
 /// has the place it is drawn in, which the reader's tree holds in points at
-/// `text_size`.
-fn crowded(tree: &Tree, rooms: &[(u32, Size)], text_size: f64) -> Vec<String> {
+/// `text_size`. One of `reachable` with no room is out of view.
+fn crowded(tree: &Tree, rooms: &[(u32, Size)], reachable: &[u32], text_size: f64) -> Vec<Finding> {
     let mut failures = Vec::new();
     for id in tree.order() {
         let Some(node) = tree.node(id).filter(|node| is_control(node)) else { continue };
@@ -108,6 +224,7 @@ fn crowded(tree: &Tree, rooms: &[(u32, Size)], text_size: f64) -> Vec<String> {
         }
         let (room, spare) = match rooms.iter().find(|(number, _)| *number == id) {
             Some((_, room)) => (*room, 0.0),
+            None if reachable.contains(&id) => continue,
             None => {
                 let Some([_, _, width, height]) = node.at else { continue };
                 let logical = |points: i32| f64::from(points) / text_size;
@@ -116,13 +233,13 @@ fn crowded(tree: &Tree, rooms: &[(u32, Size)], text_size: f64) -> Vec<String> {
             }
         };
         if room.width.min(room.height) < LEAST_TARGET - spare {
-            failures.push(format!(
-                "{} leaves a finger {:.0} by {:.0} logical pixels between the controls around \
-                 it, less than the {LEAST_TARGET} by {LEAST_TARGET} of a touch target",
-                named(tree, node),
-                room.width,
-                room.height
-            ));
+            let sentence = format!(
+                "leaves a finger {:.0} by {:.0} logical pixels between the controls around it, \
+                 less than the {LEAST_TARGET} by {LEAST_TARGET} of a touch target",
+                room.width, room.height
+            );
+            let wrong = (&*sentence, "is too small for a finger");
+            failures.push(Finding::of(tree, node, Rule::SmallTarget, wrong));
         }
     }
     failures
@@ -131,7 +248,7 @@ fn crowded(tree: &Tree, rooms: &[(u32, Size)], text_size: f64) -> Vec<String> {
 /// `node` as a failure names it: as the screen reader reads it, with the
 /// nearest named element around it when it has no name of its own, and
 /// its place.
-fn named(tree: &Tree, node: &Node) -> String {
+pub(crate) fn named(tree: &Tree, node: &Node) -> String {
     let mut out = described(node);
     if as_read(&node.name).is_empty() {
         let mut around = tree.parent(node.id);
@@ -150,26 +267,29 @@ fn named(tree: &Tree, node: &Node) -> String {
 }
 
 /// Whether `node` is a control a person operates.
-fn is_control(node: &Node) -> bool {
+pub(crate) fn is_control(node: &Node) -> bool {
     CONTROLS.contains(&node.role)
 }
 
 /// The controls whose name leaves out the label they show: `given` holds
 /// the name an element was given and the label its widget shows, by the
 /// node's number.
-fn lost_labels(tree: &Tree, given: &[(u32, String, String)]) -> Vec<String> {
+fn lost_labels(tree: &Tree, given: &[(u32, String, String)]) -> Vec<Finding> {
     let mut failures = Vec::new();
     for (id, name, label) in given {
         let Some(node) = tree.node(*id) else { continue };
         let (name, label) = (as_read(name), as_read(label));
+        // The language of long words ends each message with tildes.
+        let label = label.trim_end_matches('~');
         if label.trim().is_empty() || name.to_lowercase().contains(&label.trim().to_lowercase()) {
             continue;
         }
-        failures.push(format!(
-            "{} shows {label:?} but is named {name:?}: a name holds the label, so that \"click \
-             {label}\" reaches the control",
-            named(tree, node)
-        ));
+        let sentence = format!(
+            "shows {label:?} but is named {name:?}: a name holds the label, so that \"click \
+             {label}\" reaches the control"
+        );
+        let wrong = (&*sentence, "is not named by its label");
+        failures.push(Finding::of(tree, node, Rule::Labels, wrong));
     }
     failures
 }
@@ -221,7 +341,7 @@ type Told = (String, String, Vec<String>, Option<u32>, Option<u32>);
 /// The controls that share a name and a description with an earlier one of
 /// their surface and their row, when no named group around each tells them
 /// apart. `rows` holds the numbers of the rows of the collections.
-fn confusable(tree: &Tree, rows: &[u32]) -> Vec<String> {
+fn confusable(tree: &Tree, rows: &[u32]) -> Vec<Finding> {
     let mut seen: Vec<(Told, &Node)> = Vec::new();
     let mut failures = Vec::new();
     for id in tree.order() {
@@ -234,12 +354,13 @@ fn confusable(tree: &Tree, rows: &[u32]) -> Vec<String> {
         let row = row_of(tree, node, rows);
         let key = (name, as_read(&node.description), groups, row, surface);
         if let Some((_, first)) = seen.iter().find(|(earlier, _)| *earlier == key) {
-            failures.push(format!(
-                "{} has the same name and description as {}: a named group around each, or a \
-                 more exact name, tells them apart",
-                named(tree, node),
+            let sentence = format!(
+                "has the same name and description as {}: a named group around each, or a more \
+                 exact name, tells them apart",
                 named(tree, first)
-            ));
+            );
+            let wrong = (&*sentence, "has the name of another");
+            failures.push(Finding::of(tree, node, Rule::Names, wrong));
         } else {
             seen.push((key, node));
         }
@@ -251,7 +372,7 @@ fn confusable(tree: &Tree, rows: &[u32]) -> Vec<String> {
 /// numbers of the nodes the focus can land on, and with no shortcut. A
 /// control that cannot be used now is not asked to be reached, the arrows
 /// reach a row, and F10 a menu bar's menus.
-fn out_of_reach(tree: &Tree, reachable: &[u32]) -> Vec<String> {
+fn out_of_reach(tree: &Tree, reachable: &[u32]) -> Vec<Finding> {
     let mut failures = Vec::new();
     for id in tree.order() {
         let Some(node) = tree.node(id).filter(|node| is_control(node)) else { continue };
@@ -264,10 +385,9 @@ fn out_of_reach(tree: &Tree, reachable: &[u32]) -> Vec<String> {
         {
             continue;
         }
-        failures.push(format!(
-            "{} cannot be reached by keyboard: it takes no focus and has no shortcut",
-            named(tree, node)
-        ));
+        let sentence = "cannot be reached by keyboard: it takes no focus and has no shortcut";
+        let wrong = (sentence, "cannot be reached by keyboard");
+        failures.push(Finding::of(tree, node, Rule::OutOfReach, wrong));
     }
     failures
 }
@@ -288,12 +408,13 @@ pub(crate) struct Window<'a> {
     /// The numbers of the nodes that are rows of a list, a tree or a
     /// table, or cells of a grid.
     pub(crate) rows: &'a [u32],
-    /// What names each element that drags with no keyboard twin.
-    pub(crate) twinless: Vec<String>,
+    /// The serial of each element that drags with no keyboard twin, and
+    /// what names it.
+    pub(crate) twinless: Vec<(u64, String)>,
 }
 
 /// Every rule `window` breaks, each naming the element and the rule.
-pub(crate) fn check(window: Window<'_>) -> Vec<String> {
+pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
     let Window { tree, text_size, reachable, rooms, given, rows, twinless } = window;
     let mut failures = Vec::new();
     for id in tree.order() {
@@ -301,15 +422,18 @@ pub(crate) fn check(window: Window<'_>) -> Vec<String> {
             failures.extend(failures_of(tree, node));
         }
     }
-    failures.extend(crowded(tree, rooms, text_size));
+    failures.extend(crowded(tree, rooms, reachable, text_size));
     failures.extend(lost_labels(tree, given));
     failures.extend(confusable(tree, rows));
     failures.extend(out_of_reach(tree, reachable));
-    failures.extend(twinless.into_iter().map(|name| {
-        format!(
+    failures.extend(twinless.into_iter().map(|(serial, name)| Finding {
+        rule: Rule::Drags,
+        culprit: Culprit::Element(serial),
+        what: format!(
             "{name} can be dragged, but no Cut, Copy or Move To command the keyboard reaches does \
              the same"
-        )
+        ),
+        short: "it can be moved by dragging alone".to_owned(),
     }));
     failures
 }
@@ -325,6 +449,11 @@ mod tests {
         Node { id, role, name, at: Some(at), children: children.to_vec(), ..Node::default() }
     }
 
+    /// What `findings` say.
+    fn said(findings: Vec<Finding>) -> Vec<String> {
+        findings.into_iter().map(|finding| finding.what).collect()
+    }
+
     /// The failures of every node of a window holding `nodes` under a group
     /// named "Tools".
     fn failures(nodes: Vec<Node>) -> Vec<String> {
@@ -337,7 +466,7 @@ mod tests {
         let mut tree = Tree::default();
         tree.apply(Update { root: Some(1), focus: Some(1), nodes: all, ..Update::default() });
         let of_each = tree.order().into_iter().filter_map(|id| tree.node(id));
-        of_each.flat_map(|node| failures_of(&tree, node)).collect()
+        said(of_each.flat_map(|node| failures_of(&tree, node)).collect())
     }
 
     #[test]
@@ -355,6 +484,14 @@ mod tests {
         assert_eq!(found, ["Role::Button inside Role::Group \"Tools\" at 8,4 has no name"]);
         let unnamed = failures(vec![node(3, Reader::Check, "", [8, 4, 32, 32], &[])]);
         assert_eq!(unnamed, ["Role::CheckBox inside Role::Group \"Tools\" at 8,4 has no name"]);
+    }
+
+    #[test]
+    fn a_finding_names_its_rule_its_element_and_what_is_wrong_in_a_few_words() {
+        let tree = window_of(vec![node(3, Reader::Button, "", [8, 4, 32, 32], &[])]);
+        let found = failures_of(&tree, tree.node(3).unwrap());
+        assert_eq!((found[0].rule.name(), found[0].culprit), ("nameless", Culprit::Node(3)));
+        assert_eq!(found[0].short, "the button has no name");
     }
 
     #[test]
@@ -378,21 +515,28 @@ mod tests {
         ]);
         let rooms = |mute| [(2, mute), (3, Size::new(40.0, 40.0))];
         assert_eq!(
-            crowded(&tree, &rooms(Size::new(40.0, 19.6)), 1.0),
+            said(crowded(&tree, &rooms(Size::new(40.0, 19.6)), &[], 1.0)),
             ["Role::CheckBox \"Mute\" at 100,100 leaves a finger 40 by 20 logical pixels between \
               the controls around it, less than the 24 by 24 of a touch target"]
         );
-        assert!(crowded(&tree, &rooms(Size::new(24.0, 24.0)), 1.0).is_empty());
+        assert!(crowded(&tree, &rooms(Size::new(24.0, 24.0)), &[], 1.0).is_empty());
     }
 
     #[test]
     fn a_control_that_takes_no_focus_has_the_room_it_is_drawn_in() {
         let part = |side| window_of(vec![node(2, Reader::Button, "Peak", [0, 0, 40, side], &[])]);
-        assert_eq!(crowded(&part(10), &[], 1.0).len(), 1);
-        assert!(crowded(&part(24), &[], 1.0).is_empty());
+        assert_eq!(crowded(&part(10), &[], &[], 1.0).len(), 1);
+        assert!(crowded(&part(24), &[], &[], 1.0).is_empty());
         // 24 pixels at 110 percent are 26.4 points, which the tree rounds.
-        assert!(crowded(&part(26), &[], 1.1).is_empty());
-        assert_eq!(crowded(&part(40), &[], 2.0).len(), 1, "20 pixels at 200 percent");
+        assert!(crowded(&part(26), &[], &[], 1.1).is_empty());
+        assert_eq!(crowded(&part(40), &[], &[], 2.0).len(), 1, "20 pixels at 200 percent");
+    }
+
+    #[test]
+    fn a_control_out_of_view_is_not_asked_for_room() {
+        let tree = window_of(vec![node(2, Reader::Link, "Home", [0, 900, 57, 17], &[])]);
+        assert!(crowded(&tree, &[], &[2], 1.0).is_empty(), "it takes the focus, and has no room");
+        assert_eq!(crowded(&tree, &[], &[], 1.0).len(), 1, "a part that a canvas draws");
     }
 
     #[test]
@@ -400,7 +544,7 @@ mod tests {
         let rows = [Reader::Item, Reader::TreeItem, Reader::MenuItem, Reader::CheckMenuItem];
         let rows = (3..).zip(rows).map(|(id, role)| node(id, role, "Row", [0, 0, 200, 17], &[]));
         let tree = window_of(rows.collect());
-        assert!(crowded(&tree, &[], 1.0).is_empty());
+        assert!(crowded(&tree, &[], &[], 1.0).is_empty());
         assert!(out_of_reach(&tree, &[]).is_empty(), "the arrows reach them");
     }
 
@@ -433,7 +577,7 @@ mod tests {
             open,
         ]);
         assert_eq!(
-            out_of_reach(&tree, &[2]),
+            said(out_of_reach(&tree, &[2])),
             ["Role::Button \"Print\" at 0,80 cannot be reached by keyboard: it takes no focus \
               and has no shortcut"]
         );
@@ -466,7 +610,7 @@ mod tests {
             node(3, Reader::Button, "Open", [0, 40, 32, 32], &[]),
         ]);
         assert_eq!(
-            confusable(&same, &[]),
+            said(confusable(&same, &[])),
             ["Role::Button \"Open\" at 0,40 has the same name and description as Role::Button \
               \"Open\" at 0,0: a named group around each, or a more exact name, tells them apart"]
         );
@@ -482,7 +626,7 @@ mod tests {
             node(6, Reader::Button, "Delete", [0, 40, 32, 32], &[]),
         ]);
         // Two controls of one row act alike by name.
-        let found = confusable(&tree, &[2, 5]);
+        let found = said(confusable(&tree, &[2, 5]));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].starts_with("Role::Button \"Delete\" at 40,0"), "{found:?}");
         // Items that are no collection's rows have no place to go by.
@@ -494,11 +638,14 @@ mod tests {
         let tree = window_of(vec![node(2, Reader::Button, "Store", [0, 0, 32, 32], &[])]);
         let given = [(2, "Store".to_owned(), "Save".to_owned())];
         assert_eq!(
-            lost_labels(&tree, &given),
+            said(lost_labels(&tree, &given)),
             ["Role::Button \"Store\" at 0,0 shows \"Save\" but is named \"Store\": a name holds \
               the label, so that \"click Save\" reaches the control"]
         );
-        let holds = [(2, "Save the note".to_owned(), "save".to_owned())];
+        let holds = [
+            (2, "Save the note".to_owned(), "save".to_owned()),
+            (2, "Šåvé thé ñôté~~~~~".to_owned(), "Šåvé~~".to_owned()),
+        ];
         assert!(lost_labels(&tree, &holds).is_empty());
     }
 }

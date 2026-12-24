@@ -48,7 +48,7 @@ impl Component for Sliders {
             ),
             shown(
                 t!("caption-busy"),
-                row![
+                wrap![
                     progress::busy().accessible_name(t!("sliders-busy")),
                     progress::ring().accessible_name(t!("sliders-busy"))
                 ]

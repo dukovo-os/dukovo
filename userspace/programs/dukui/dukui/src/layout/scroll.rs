@@ -224,6 +224,14 @@ pub(crate) struct ScrollWidget {
     returning: Option<Vector>,
 }
 
+impl ScrollWidget {
+    /// How much of its content its height leaves out, in logical pixels.
+    #[cfg(feature = "preview")]
+    pub(crate) fn left_out(&self) -> f64 {
+        self.limit.y
+    }
+}
+
 impl AnyWidget for ScrollWidget {
     fn inspect(&self) -> Vec<(&'static str, String)> {
         let (at, limit, content) = (self.offset, self.limit, self.content);

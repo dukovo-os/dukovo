@@ -117,6 +117,13 @@ pub struct Gallery {
     drawing: Part<drawing::Drawing>,
 }
 
+/// The gallery, opened at `page` in a window as wide as a page beside the
+/// pages' names needs with text at twice its size.
+pub fn app(page: PageName) -> App {
+    App::new("org.dukovo.DukuiGallery")
+        .window(move || Window::new(Gallery::new(page)).size(1040.0, 680.0))
+}
+
 impl Gallery {
     pub fn new(page: PageName) -> Gallery {
         Gallery {
@@ -171,7 +178,7 @@ impl Component for Gallery {
         );
         let body = col![text(self.page.title()).heading(), self.shown()].padding(Space::Margin);
         split![
-            sidebar.width(Length::Fixed(220.0)).min_width(160.0),
+            scroll(sidebar).width(Length::Fixed(272.0)).min_width(160.0),
             scroll(body).id(self.page.slug())
         ]
         .into()

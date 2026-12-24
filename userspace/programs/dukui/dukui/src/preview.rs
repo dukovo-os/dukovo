@@ -23,7 +23,7 @@ mod variants;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, RESOURCES};
+use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, PROJECT, RESOURCES};
 use dukui_host::shown::{Allowed, Shown};
 use dukui_platform::Platform;
 use dukui_render::icon::IconSet;
@@ -38,10 +38,6 @@ use crate::network::Network;
 use crate::permission::{PermissionKind, PermissionState};
 use crate::testing::Previewed;
 use crate::window_tree::env::Shared;
-
-/// The variable with the project's folder, whose words and pictures the app
-/// shows. Without it, it is the one Cargo names to a test it runs.
-const PROJECT: &str = "DUKUI_PREVIEW_PROJECT";
 
 /// Does what the environment asks of the preview `what`, which `make` makes.
 /// Returns whether it asked anything.
@@ -63,7 +59,7 @@ pub(crate) fn asked(what: &Previewed, make: &(dyn Fn() -> App + Sync)) -> bool {
     } else if mode == LIVE {
         alive::run(make())
     } else {
-        Ask::read(mode.as_ref()).and_then(|ask| variants::answer(&ask, listed, make))
+        Ask::read(mode.as_ref()).and_then(|ask| variants::answer(&ask, &listed, make))
     };
     done.unwrap_or_else(|error| panic!("the preview {} cannot be shown: {error}", what.name));
     true

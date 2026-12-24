@@ -303,16 +303,35 @@ pub(crate) fn reach(sigma: f64) -> i32 {
 #[derive(Clone, Debug)]
 pub struct Scene {
     scale: f64,
-    items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
     /// The `Begin`s not yet ended, innermost last, while recording.
-    open: Vec<usize>,
+    pub(crate) open: Vec<usize>,
+    /// The words it draws, in the order they are drawn.
+    #[cfg(feature = "testing")]
+    pub(crate) words: Vec<crate::words::Words>,
+    /// The number of who draws now.
+    #[cfg(feature = "testing")]
+    pub(crate) by: u64,
+    /// How many groups were open when it began.
+    #[cfg(feature = "testing")]
+    pub(crate) around: usize,
 }
 
 impl Scene {
     /// An empty scene for a layer at `scale` device pixels a logical pixel.
     #[must_use]
     pub fn new(scale: f64) -> Self {
-        Self { scale, items: Vec::new(), open: Vec::new() }
+        Self {
+            scale,
+            items: Vec::new(),
+            open: Vec::new(),
+            #[cfg(feature = "testing")]
+            words: Vec::new(),
+            #[cfg(feature = "testing")]
+            by: 0,
+            #[cfg(feature = "testing")]
+            around: 0,
+        }
     }
 
     /// The device pixels a logical pixel.
@@ -332,12 +351,28 @@ impl Scene {
         self.scale = scale;
         self.items.clear();
         self.open.clear();
+        #[cfg(feature = "testing")]
+        self.words.clear();
     }
 
     /// The items, in drawing order. Every group has ended.
     pub(crate) fn items(&self) -> &[Item] {
         debug_assert!(self.open.is_empty(), "a group was begun and not ended");
         &self.items
+    }
+
+    /// Where the clips that are open end, but for the outermost `but`
+    /// groups, in logical pixels: the box that holds what they all show.
+    #[cfg(feature = "testing")]
+    pub(crate) fn clip(&self, but: usize) -> Option<crate::geometry::Rect> {
+        let clips = self.open.iter().skip(but).filter_map(|begin| match &self.items[*begin] {
+            Item::Begin(Group { kind: GroupKind::Clip(shape), .. }) => Some(shape.bounding_box()),
+            _ => None,
+        });
+        let all = clips.reduce(|one, other| one.intersect(other))?;
+        let [x0, y0, x1, y1] = [all.x0, all.y0, all.x1, all.y1].map(|at| at / self.scale);
+        let corner = crate::geometry::Point::new;
+        Some(crate::geometry::Rect::from_points(corner(x0, y0), corner(x1, y1)))
     }
 
     /// The pixels the scene can touch.
@@ -419,6 +454,8 @@ impl Scene {
         };
         if bounds.is_empty() {
             self.items.truncate(begin);
+            #[cfg(feature = "testing")]
+            self.words.retain(|words| words.items.end <= begin);
             return;
         }
         group.bounds = bounds;

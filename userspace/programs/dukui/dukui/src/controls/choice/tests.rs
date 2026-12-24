@@ -445,6 +445,27 @@ fn the_arrows_of_a_strip_follow_the_way_it_reads() {
     assert_eq!(focused(&mut app), "Do nothing");
 }
 
+/// Its items keep to their own places, and none is drawn past the room.
+#[test]
+fn a_strip_in_too_little_room_shares_it_among_its_items() {
+    let places = |app: &mut TestApp| {
+        ["Sleep", "Turn off the screen", "Do nothing"].map(|name| at(app, Role::RadioButton, name))
+    };
+    let mut app = showing(Show::LidStrip);
+    let wide = places(&mut app);
+    app.resize(200, 300);
+    let narrow = places(&mut app);
+    for pair in narrow.windows(2) {
+        let [x, _, width, _] = pair[0];
+        // Neighbors share the line between them.
+        assert!((x + width - 1..=x + width).contains(&pair[1][0]), "{narrow:?}");
+    }
+    let [x, _, width, _] = narrow[2];
+    assert!((199..=200).contains(&(x + width)), "{narrow:?}");
+    let shares = [0, 1, 2].map(|at| f64::from(narrow[at][2]) / f64::from(wide[at][2]));
+    assert!(shares.iter().all(|share| (share - shares[0]).abs() < 0.02), "{shares:?}");
+}
+
 // Several choices.
 
 #[test]
