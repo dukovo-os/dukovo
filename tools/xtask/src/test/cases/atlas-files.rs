@@ -141,7 +141,7 @@ pub(super) fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
 }
 
 /// Shows the folder `path` in Atlas.
-fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
+pub(super) fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
     keys(vm, &["ctrl-l"])?;
     vm.type_text(&format!("{path}\n"))?;
     std::thread::sleep(SHOWS);
