@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{Inside, Step, walk};
+use super::{FAR, Inside, Step, leads_to_folder, target, walk};
 use crate::order::Why;
 use crate::question::Question;
 use crate::text;
@@ -126,6 +126,23 @@ fn a_link_is_found_and_not_followed() {
     symlink("nowhere", scratch.0.join("tax gone")).unwrap();
     assert_eq!(scratch.names("", "tax"), ["a/tax", "tax folder", "tax gone"]);
     assert_eq!(scratch.names("", "tax kind:folder"), ["tax folder"]);
+}
+
+#[test]
+fn a_link_to_another_computer_is_known_by_its_words() {
+    let scratch = Scratch::new("far", &[("a", "x")]);
+    let of = |to: &str| {
+        let link = scratch.0.join("link");
+        let _ = fs::remove_file(&link);
+        symlink(to, &link).unwrap();
+        let target = target(&link).unwrap();
+        (FAR.iter().any(|far| target.starts_with(far)), leads_to_folder(&link))
+    };
+    let up = "../".repeat(scratch.0.components().count());
+    assert_eq!(of("/network/desk/plans"), (true, false));
+    assert_eq!(of(&format!("{up}./phones/a")), (true, false));
+    assert_eq!(of("/networks"), (false, false));
+    assert_eq!(of("."), (false, true));
 }
 
 #[test]

@@ -19,6 +19,7 @@ use std::path::Path;
 use file_work::join;
 use finding::class::Class;
 use finding::text::may_have_words;
+use finding::walk::leads_to_folder;
 
 use crate::rules::{Enters, Rules};
 use crate::store::{Id, Inside, Result, Seen, Store, Thing};
@@ -51,8 +52,7 @@ pub struct Taking {
 
 /// What `about`, of the file or link `name` at `path`, says.
 fn seen(path: &str, name: &str, about: &Metadata) -> Seen {
-    let is_folder = about.is_dir()
-        || about.is_symlink() && fs::metadata(path).is_ok_and(|about| about.is_dir());
+    let is_folder = about.is_dir() || about.is_symlink() && leads_to_folder(Path::new(path));
     Seen {
         class: if is_folder { Class::Folder } else { Class::of(name) },
         ino: about.ino(),

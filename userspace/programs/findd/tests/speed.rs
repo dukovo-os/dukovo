@@ -113,13 +113,13 @@ fn two_hundred_thousand_names_are_found_at_each_letter() {
 
     let store = Store::open_to_read(&file).unwrap();
     let since = Instant::now();
-    shared.with_shelf(&store, |_| ()).unwrap();
+    shared.with_shelf((1, &store), |_| ()).unwrap();
     println!("made ready in {:?}, {} MB", since.elapsed(), memory());
     let mut known = Known::default();
     for typed in ["t", "ta", "tax", "tax r", "tax report 1", "qx", "kind:picture tax", "budgat"] {
         for inside in [Inside::No, Inside::Index] {
             let shelf =
-                |asks: &mut dyn FnMut(&findd::shelf::Shelf)| shared.with_shelf(&store, asks);
+                |asks: &mut dyn FnMut(&findd::shelf::Shelf)| shared.with_shelf((1, &store), asks);
             let index =
                 Index { store: &store, shelf: &shelf, known: &mut known, unread: 0, half: false };
             let mut asker = Asker { rules: &rules, reads: &Plain, index: Some(index) };

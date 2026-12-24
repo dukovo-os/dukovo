@@ -94,8 +94,9 @@ pub fn serve(
     let keeper = Keeper::new(shared.clone(), told, Power::new(given.power.clone()), given.times);
     let keeps = std::thread::Builder::new().name("keeper".into()).spawn(|| keeper.run())?;
     let served = attend(socket, starter, given, shared, &tells);
-    drop(tells);
-    // What it has changed is written down before the end.
+    // Programs may still be connected, which end with this process. What was
+    // changed is written down before.
+    tells.tell(Word::End);
     let _ = keeps.join();
     served
 }

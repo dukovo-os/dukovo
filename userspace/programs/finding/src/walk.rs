@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirEntry, Metadata};
 use std::io;
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use file_work::{join, lines};
@@ -36,6 +36,10 @@ const NEAR_MOST: usize = 100;
 /// What stands at the top and holds no files of anybody: the kernel's
 /// folders, and the copies of all that is there already.
 const APART: [&str; 4] = ["/devices", "/kernel", "/processes", "/snapshots"];
+
+/// Where other computers and phones are. One that is there and does not
+/// answer keeps everybody waiting who asks for a file of it.
+const FAR: [&str; 2] = ["/network", "/phones"];
 
 /// Reads the words inside files.
 pub trait Inside {
@@ -281,8 +285,7 @@ impl Entry {
         let name = entry.file_name().into_string().map_err(|_: OsString| ()).ok()?;
         let kind = entry.file_type().ok()?;
         // A link to a folder shows as one, and is not followed.
-        let is_folder = kind.is_dir()
-            || kind.is_symlink() && fs::metadata(entry.path()).is_ok_and(|about| about.is_dir());
+        let is_folder = kind.is_dir() || kind.is_symlink() && leads_to_folder(&entry.path());
         let class = if is_folder { Class::Folder } else { Class::of(&name) };
         Some(Entry { entry, name, class })
     }
@@ -294,6 +297,29 @@ impl Entry {
     fn is_link(&self) -> bool {
         self.entry.file_type().is_ok_and(|kind| kind.is_symlink())
     }
+}
+
+/// Whether the link at `path` leads to a folder. One that leads to another
+/// computer or a phone is not asked.
+#[must_use]
+pub fn leads_to_folder(path: &Path) -> bool {
+    let is_far = |path: &Path| FAR.iter().any(|far| path.starts_with(far));
+    let may_ask = is_far(path) || target(path).is_some_and(|target| !is_far(&target));
+    may_ask && fs::metadata(path).is_ok_and(|about| about.is_dir())
+}
+
+/// Where the link at `path` leads, going by its words alone.
+fn target(path: &Path) -> Option<PathBuf> {
+    let to = path.parent()?.join(fs::read_link(path).ok()?);
+    let mut target = PathBuf::new();
+    for part in to.components() {
+        match part {
+            Component::ParentDir => drop(target.pop()),
+            Component::CurDir => {}
+            part => target.push(part),
+        }
+    }
+    Some(target)
 }
 
 /// When a file was changed, in seconds from 1970.

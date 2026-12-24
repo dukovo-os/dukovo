@@ -65,9 +65,9 @@ whatever a stranger sent, all day long and without anybody opening it.
   and which folders are in it and which not can be asked at any time, and an
   answer from half an index says that it is one.
 
-- **It takes a tenth of one processor at the most,** at the lowest priority:
-  after each piece of work it rests nine times as long as that took. The files
-  changed last are read first. None are read below 40 percent of a battery, or
+- **It works at the lowest priority, and reads files with a tenth of one
+  processor at the most:** after each it rests nine times as long as that took.
+  The files changed last are read first. None are read below 40 percent of a battery, or
   while the computer saves power. It keeps names up by watches, up to 32,000
   folders, and looks at the others every 15 minutes.
 

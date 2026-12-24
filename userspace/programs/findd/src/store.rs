@@ -589,9 +589,18 @@ impl Store {
 
     /// How many bytes the database has on the drive.
     pub fn bytes(&self) -> Result<u64> {
-        let number =
-            |name: &str| self.conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
-        Ok((number("page_count")? * number("page_size")?).cast_unsigned())
+        Ok((self.number("page_count")? * self.number("page_size")?).cast_unsigned())
+    }
+
+    /// How many of them hold something. What was taken away leaves room that
+    /// is used again before the database grows.
+    pub fn used(&self) -> Result<u64> {
+        let pages = self.number("page_count")? - self.number("freelist_count")?;
+        Ok((pages * self.number("page_size")?).cast_unsigned())
+    }
+
+    fn number(&self, name: &str) -> Result<i64> {
+        self.conn.pragma_query_value(None, name, |row| row.get(0))
     }
 }
 

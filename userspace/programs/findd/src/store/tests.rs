@@ -180,3 +180,18 @@ fn a_database_of_another_kind_or_damaged_is_told() {
     throw_away(&scratch.0).unwrap();
     assert!(!is_damage(&Store::open_to_read(&scratch.0).unwrap_err()));
 }
+
+#[test]
+fn what_was_taken_away_leaves_room_for_more() {
+    let scratch = Scratch::new("room");
+    let store = scratch.open();
+    let folder = store.add(0, "/users/dana", &seen(Class::Folder, 1), Inside::Nothing).unwrap();
+    for file in 0..2_000 {
+        store.add(folder, &format!("{file}.txt"), &seen(Class::Text, 2), Inside::Nothing).unwrap();
+    }
+    let full = store.used().unwrap();
+    assert_eq!(store.bytes().unwrap(), full);
+    store.remove(folder).unwrap();
+    assert_eq!(store.bytes().unwrap(), full);
+    assert!(store.used().unwrap() < full / 2);
+}

@@ -256,7 +256,7 @@ impl Answers {
     fn make_ready(&mut self) {
         self.shared.note_asked();
         let ready = self.open().and_then(|()| match &self.reader {
-            Some((_, store)) => self.shared.with_shelf(store, |_| ()),
+            Some((number, store)) => self.shared.with_shelf((*number, store), |_| ()),
             None => Ok(()),
         });
         if let Err(why) = ready {
@@ -285,11 +285,11 @@ impl Answers {
         let mut lost = None;
         let mut last = Ok(());
         let answer = {
-            let store = self.reader.as_ref().map(|(_, store)| store);
+            let reader = self.reader.as_ref();
             let shelf = |asks: &mut dyn FnMut(&crate::shelf::Shelf)| {
-                store.map_or(Ok(()), |store| shared.with_shelf(store, asks))
+                reader.map_or(Ok(()), |(number, store)| shared.with_shelf((*number, store), asks))
             };
-            let index = store.map(|store| Index {
+            let index = reader.map(|(_, store)| Index {
                 store,
                 shelf: &shelf,
                 known: &mut self.known,

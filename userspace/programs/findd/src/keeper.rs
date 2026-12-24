@@ -102,6 +102,8 @@ pub enum Word {
     Again(Option<String>),
     /// Reading the index found it damaged.
     Damaged,
+    /// The service ends.
+    End,
 }
 
 /// The one who keeps the index.
@@ -189,7 +191,7 @@ impl Keeper {
         Keeper { shared, told, power, times, index: None, databases: 0, opens_at: None }
     }
 
-    /// Keeps it until nobody is left who could tell anything.
+    /// Keeps it until the service ends.
     pub fn run(mut self) {
         // The kernel gives this thread what nobody else wants.
         if let Err(why) = set_policy(Policy::Idle) {
@@ -204,16 +206,16 @@ impl Keeper {
         }
     }
 
-    /// Takes what was told. Returns whether there is anybody who tells.
+    /// Takes what was told. Returns whether to go on.
     fn hear(&mut self) -> bool {
         loop {
             match self.told.hear() {
+                Ok(Some(Word::End)) | Err(_) => return false,
                 Ok(Some(word)) => {
                     let done = self.do_as_told(word);
                     self.check(done);
                 }
                 Ok(None) => return true,
-                Err(_) => return false,
             }
         }
     }
@@ -238,7 +240,7 @@ impl Keeper {
             }
             (Word::Again(None), Some(_)) => self.throw_away(),
             (Word::Damaged, Some(_)) => self.is_damaged(),
-            (Word::Again(_) | Word::Damaged, None) => {}
+            (Word::Again(_) | Word::Damaged, None) | (Word::End, _) => {}
         }
         Ok(())
     }
@@ -431,8 +433,11 @@ impl Index {
         }
         if self.unwatched_at.is_some_and(|at| at <= now) {
             self.unwatched_at = Some(now + times.unwatched);
-            let unwatched = self.unwatched.iter();
-            self.slowly.extend(unwatched.map(|&folder| Slowly { folder, below: false }));
+            // Not on a battery: there are thousands of them each time.
+            if power.waits(false).is_none() {
+                let unwatched = self.unwatched.iter();
+                self.slowly.extend(unwatched.map(|&folder| Slowly { folder, below: false }));
+            }
         }
         let next = if self.rests_until > now {
             Next::At(self.rests_until)
@@ -567,7 +572,7 @@ impl Index {
         if self.waits.is_some() {
             return Ok(Next::WithPower);
         }
-        if self.store.bytes()? > LARGEST {
+        if self.store.used()? > LARGEST {
             self.waits = Some(Waits::Large);
             return Ok(Next::WhenTold);
         }

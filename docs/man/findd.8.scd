@@ -51,12 +51,13 @@ snapshot and no backup, and goes with the account. A guest has none.
 
 findd watches the folders and notes a change once it was quiet for a moment.
 It watches 32,000 folders at the most, and looks at the others every 15
-minutes. At its start it looks for what changed while it did not run.
+minutes, but not on a battery. At its start it looks for what changed while it
+did not run.
 
 It takes names first and what is inside files after that, the files that were
-changed last first. It does this at the lowest priority on one processor, and
-rests nine times as long as each piece of work took, so that it uses a tenth of
-that processor at the most. It reads no files while a battery that runs down is
+changed last first, all of it at the lowest priority on one processor. After
+each file it rests nine times as long as reading it took, so that it uses a
+tenth of that processor at the most. It reads no files while a battery that runs down is
 below 40 percent, or at all with *search.battery* off, and none while the
 computer saves power (*tune*(8)). Names are always kept up.
 

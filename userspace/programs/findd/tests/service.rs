@@ -248,7 +248,9 @@ fn it_ends_with_the_one_who_started_it_and_goes_on_where_it_was() {
     let mut trial = Trial::new("again");
     trial.write("a.txt", "one");
     trial.start();
-    trial.connect().wait_for(|status| status.does == Does::Keeps && status.read == 1);
+    let mut stays = trial.connect();
+    stays.wait_for(|status| status.does == Does::Keeps && status.read == 1);
+    // It does not wait for the programs that are connected.
     trial.stop();
     trial.write("b.txt", "two");
     trial.start();

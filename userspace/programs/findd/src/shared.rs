@@ -92,9 +92,10 @@ impl Shared {
     /// Notes that there is a new database, the one of this number, or with
     /// 0 that there is none.
     pub fn set_database(&self, number: u64) {
-        self.drop_shelf();
         self.words.fetch_add(1, Ordering::AcqRel);
         self.database.store(number, Ordering::Release);
+        // Last: from here on none of an older one is kept.
+        self.drop_shelf();
     }
 
     /// How often the words of the index changed so far.
@@ -147,13 +148,17 @@ impl Shared {
         self.shelf().is_some()
     }
 
-    /// Loads the names from `store`, if they are not in memory, and gives
-    /// them to `asks`.
+    /// Loads the names from `store`, the database `number`, if they are not
+    /// in memory, and gives them to `asks`.
     ///
     /// # Errors
     ///
     /// What reading them fails with.
-    pub fn with_shelf<T>(&self, store: &Store, asks: impl FnOnce(&Shelf) -> T) -> Result<T> {
+    pub fn with_shelf<T>(
+        &self,
+        (number, store): (u64, &Store),
+        asks: impl FnOnce(&Shelf) -> T,
+    ) -> Result<T> {
         loop {
             if let Some(shelf) = &*self.shelf() {
                 return Ok(asks(shelf));
@@ -165,7 +170,13 @@ impl Shared {
             // A change that is written down after this is loaded waits until
             // it is there.
             if shelf.is_none() {
-                *shelf = Some(Shelf::load(store, &recent)?);
+                let loaded = Shelf::load(store, &recent)?;
+                if self.database() != Some(number) {
+                    // It is thrown away already, and good for this answer
+                    // alone.
+                    return Ok(asks(&loaded));
+                }
+                *shelf = Some(loaded);
             }
         }
     }

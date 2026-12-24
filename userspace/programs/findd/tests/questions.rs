@@ -58,7 +58,7 @@ fn found(
         inside: if asked.inside { Inside::All } else { Inside::No },
         most: MOST,
     };
-    let shelf = |asks: &mut dyn FnMut(&findd::shelf::Shelf)| shared.with_shelf(store, asks);
+    let shelf = |asks: &mut dyn FnMut(&findd::shelf::Shelf)| shared.with_shelf((1, store), asks);
     let index = Index { store, shelf: &shelf, known, unread: 0, half: false };
     let rules = shared.rules();
     let mut asker = Asker { rules: &rules, reads: &Plain, index: Some(index) };
