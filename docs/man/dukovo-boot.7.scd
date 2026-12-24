@@ -646,22 +646,6 @@ so its layout, may be predictable on that machine. Programs get random
 numbers from the same generator through the random capability every one
 of them receives (see *radix-random*(2)).
 
-A virtual machine that is taken up from a snapshot has the generator's
-key as it was, and so has every other machine taken up from it. The host
-tells them apart with the VM Generation ID, a number it writes into the
-machine's memory each time (QEMU's device *vmgenid*, and Hyper-V's own).
-The kernel compares it with the last one before it makes random numbers,
-and seeds the generator anew when it differs, with the number, *RDSEED*,
-*RDRAND* and the time-stamp counter. The boot log says that it does:
-
-```
-Random: seeded anew whenever this virtual machine is taken up from a snapshot
-```
-
-On a virtual machine without the device, whatever takes it up can write a
-seed of its own to _/devices/urandom_: what a program writes there is
-mixed into the generator, and never makes its numbers easier to guess.
-
 # MEMORY
 
 Physical memory is managed in 4 KiB frames by a buddy allocator, which

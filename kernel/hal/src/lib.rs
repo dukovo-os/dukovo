@@ -1138,16 +1138,6 @@ pub trait Aml {
     /// bytes. Panics if nothing is mapped there.
     fn unmap_firmware(virt: usize, len: usize);
 
-    /// Has the kernel's random number generator watch the 16 bytes at
-    /// physical address `phys`, which the host of a virtual machine writes
-    /// anew each time it takes the machine up from a snapshot (the VM
-    /// Generation ID). The address is the firmware's, so it is checked
-    /// against the memory map first. Once only; says what is wrong
-    /// otherwise.
-    fn watch_generation_id(_phys: u64) -> Result<(), &'static str> {
-        Err("this port of the kernel cannot watch it")
-    }
-
     /// Reads `width` bytes (1, 2 or 4) from I/O port `port`.
     fn read_port(port: u16, width: u8) -> u32;
 

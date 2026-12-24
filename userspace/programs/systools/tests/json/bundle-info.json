@@ -108,6 +108,5 @@
   ],
   "used_by": [
     {"id": "org.example.reader", "name": "A user", "what": "org.example.notes/api"}
-  ],
-  "developed": null
+  ]
 }

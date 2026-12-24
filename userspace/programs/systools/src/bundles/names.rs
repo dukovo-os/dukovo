@@ -41,22 +41,11 @@ const SYSTEM: &str = "startup/radix";
 /// move leaves one at each bundle's ID.
 pub const BY_ID: [&str; 1] = ["io.podman.podman"];
 
-/// The most bytes of a label in the short name of an app that runs from a
-/// folder: with `-dev` behind it, that is a label's 63.
-const DEVELOPED_LABEL_MAX: usize = 59;
-
-/// The short name of the ID `base_id`: its last label, as `meander` of
-/// `org.dukovo.meander`. An app that runs from its developer's folder (ADR
-/// 1244) has the one of its manifest's ID with `-dev` behind it, as
-/// `meander-dev` of `org.dukovo.meander.dev`.
+/// The short name of the ID `base_id`: its last label, as
+/// `meander` of `org.dukovo.meander`.
 #[must_use]
-pub fn short(base_id: &str) -> String {
-    let last = |id: &str| id.rsplit('.').next().unwrap_or(id).to_string();
-    let Some(released) = base_id.strip_suffix(dkv::develop::SUFFIX) else { return last(base_id) };
-    let mut label = last(released);
-    // A label is ASCII, and one that is cut may end in a `-`.
-    label.truncate(DEVELOPED_LABEL_MAX);
-    format!("{}-dev", label.trim_end_matches('-'))
+pub fn short(base_id: &str) -> &str {
+    base_id.rsplit('.').next().unwrap_or(base_id)
 }
 
 /// Checks an app's name: a lowercase letter or digit, then letters,
@@ -95,9 +84,9 @@ pub fn check_folder(text: &str) -> Result<(), String> {
 
 /// The names the ID `base_id` may have, in the order they are tried: its
 /// short name, then `SHORT-2` to `SHORT-999`.
-pub fn candidates(base_id: &str) -> impl Iterator<Item = String> {
+pub fn candidates(base_id: &str) -> impl Iterator<Item = String> + '_ {
     let short = short(base_id);
-    std::iter::once(short.clone())
+    std::iter::once(short.to_string())
         .chain((2..=LAST_SUFFIX).map(move |number| format!("{short}-{number}")))
 }
 
@@ -298,18 +287,6 @@ mod tests {
         assert_eq!(short("org.dukovo.meander"), "meander");
         assert_eq!(short("io.github.burntsushi.ripgrep"), "ripgrep");
         assert_eq!(short("org.dukovo.linux-base"), "linux-base");
-    }
-
-    #[test]
-    fn the_folders_of_an_app_that_runs_from_a_folder_end_in_dev() {
-        let all: Vec<String> = candidates("org.example.notes.dev").collect();
-        assert_eq!(all[..2], ["notes-dev", "notes-dev-2"]);
-        // A label of 63 and the longest number after it are still a name.
-        for label in ["a".repeat(63), format!("{}-bcd", "a".repeat(58))] {
-            let id = format!("org.example.{label}.dev");
-            assert!(candidates(&id).all(|name| check_name(&name).is_ok()), "{id}");
-        }
-        assert_eq!(short(&format!("org.example.{}-bcd.dev", "a".repeat(58))).len(), 62);
     }
 
     #[test]

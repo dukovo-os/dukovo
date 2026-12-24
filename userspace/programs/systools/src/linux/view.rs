@@ -173,10 +173,6 @@ pub struct Inputs<'a> {
     pub started_in: Option<&'a str>,
     /// A bundle's folder, for a bundle's program.
     pub bundle: Option<&'a str>,
-    /// Whether that folder is in the view alone, with nothing at its place
-    /// outside it, as that of an app that runs from its developer's folder
-    /// is (ADR 1244): it is on top of the home, given whole.
-    pub bundle_apart: bool,
     /// The person's home.
     pub home: &'a str,
     /// The program's data folder, or the home for a program that keeps its
@@ -458,14 +454,12 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             view.working = started.into();
         }
     }
-    let apart = inputs.bundle.filter(|_| inputs.bundle_apart);
-    if let Some(bundle) = inputs.bundle.filter(|_| apart.is_none()) {
+    if let Some(bundle) = inputs.bundle {
         wanted.push(Wanted { path: bundle.into(), write: false, asked: false, bundle: true });
     }
     if let Some((folder, _)) = inputs.program.rsplit_once('/')
         && !folder.is_empty()
         && !reserved(folder)
-        && !apart.is_some_and(|bundle| within(folder, bundle))
     {
         wanted.push(Wanted { path: folder.into(), write: false, asked: false, bundle: false });
     }
@@ -509,13 +503,8 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             if folder.bundle { Source::Bundle } else { Source::Person(folder.path.clone()) };
         view.attach(&folder.path, source, folder.write);
         if let Some(last) = view.attaches.last_mut() {
-            let mut on_top = inputs.handed.iter().map(|(at, _)| at.as_str()).chain(apart);
-            last.under = on_top.any(|at| within(at, &folder.path));
+            last.under = inputs.handed.iter().any(|(at, _)| within(at, &folder.path));
         }
-    }
-    if let Some(bundle) = apart {
-        view.mount(bundle, "dukovo", false);
-        view.attach(bundle, Source::Bundle, false);
     }
     for (at, write) in inputs.handed {
         view.mount(at, "dukovo", *write);
@@ -620,7 +609,6 @@ mod tests {
         terminal: Terminal,
         started_in: Option<String>,
         bundle: Option<String>,
-        bundle_apart: bool,
         program: String,
         allow: Vec<String>,
         allow_write: Vec<String>,
@@ -645,7 +633,6 @@ mod tests {
             terminal: Terminal::Absent,
             started_in: Some("/users/alice/work".into()),
             bundle: None,
-            bundle_apart: false,
             program: "/users/alice/tools/hello".into(),
             allow: Vec::new(),
             allow_write: Vec::new(),
@@ -666,7 +653,6 @@ mod tests {
                 program: &self.program,
                 started_in: self.started_in.as_deref(),
                 bundle: self.bundle.as_deref(),
-                bundle_apart: self.bundle_apart,
                 home: "/users/alice",
                 data: &self.data,
                 handed: &self.handed,
@@ -1103,27 +1089,6 @@ mod tests {
         let view = facts.plan().unwrap();
         assert_eq!(what(&view, everyone), Some((Source::Bundle, false)));
         assert_eq!(at(&view, &format!("{everyone}/bin")), None);
-    }
-
-    #[test]
-    fn a_bundle_that_is_in_the_view_alone_goes_on_top_of_the_home_read_only() {
-        let bundle = "/users/alice/applications/tool-dev";
-        for whole_home in [false, true] {
-            let mut facts = run();
-            facts.whole_home = whole_home;
-            (facts.bundle, facts.bundle_apart) = (Some(bundle.into()), true);
-            facts.program = format!("{bundle}/bin/tool");
-            let view = facts.plan().unwrap();
-            assert_eq!(what(&view, bundle), Some((Source::Bundle, false)));
-            assert_eq!(at(&view, &format!("{bundle}/bin")), None);
-            assert!(view.mounts.iter().any(|m| m.at == bundle && !m.write));
-            let place = |path: &str| view.attaches.iter().position(|attach| attach.at == path);
-            let home = place("/users/alice");
-            assert_eq!(home.is_some(), whole_home);
-            if let Some(home) = home {
-                assert!(view.attaches[home].under && Some(home) < place(bundle));
-            }
-        }
     }
 
     #[test]

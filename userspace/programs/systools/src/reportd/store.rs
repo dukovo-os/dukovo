@@ -244,7 +244,6 @@ mod tests {
                 signature: signature.into(),
                 seen: 1,
                 reported: None,
-                frames: Vec::new(),
             },
             signature: format!("crash-test SIGSEGV {signature}"),
             lines: vec!["line".into()],

@@ -18,15 +18,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use slots::version::is_test_machine;
 
 /// The format of the lists this crate writes and reads.
 pub const FORMAT: u32 = 1;
-
-/// The file that makes a system the SDK's test machine (ADR 1243), as a
-/// list has its path. Whoever reaches such a system signs in on it with no
-/// password, so no release has the file.
-pub const TEST_MACHINE: &str = "resources/test-machine";
 
 /// One release of the system.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,8 +139,8 @@ impl Release {
     ///
     /// # Errors
     ///
-    /// If it is not JSON of a release list, is of a newer format, is of a
-    /// test machine, or fails a check.
+    /// If it is not JSON of a release list, is of a newer format, or
+    /// fails a check.
     pub fn parse(bytes: &[u8]) -> Result<Release, String> {
         // The format first, so that a newer list says so instead of
         // failing on a field this program does not know.
@@ -167,25 +161,7 @@ impl Release {
         let release: Release = serde_json::from_slice(bytes)
             .map_err(|err| format!("the release list is malformed: {err}"))?;
         release.check()?;
-        release.check_source()?;
         Ok(release)
-    }
-
-    /// Checks that the list is of a system to install or update to, and not
-    /// of the SDK's test machine.
-    ///
-    /// # Errors
-    ///
-    /// If it is of a test machine.
-    pub fn check_source(&self) -> Result<(), String> {
-        let marked = self.files.iter().any(|entry| entry.path == TEST_MACHINE);
-        if marked || is_test_machine(&self.version) {
-            return Err(format!(
-                "Dukovo {} is the SDK's test machine, which is not installed on a computer",
-                self.version
-            ));
-        }
-        Ok(())
     }
 
     /// The list as it is signed: JSON in two-space lines, so that two
@@ -504,21 +480,6 @@ pub(crate) mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         NEXT.fetch_add(1, Ordering::Relaxed)
-    }
-
-    #[test]
-    fn a_test_machine_is_no_release() {
-        let named = parsed_with(|v| v["version"] = "1.0.0-dev".into());
-        assert!(named.unwrap_err().contains("Dukovo 1.0.0-dev is the SDK's test machine"));
-        // With the version of a release, the file still tells.
-        let dir = scratch("test-machine");
-        tree(&dir);
-        std::fs::create_dir(dir.join("resources")).unwrap();
-        std::fs::write(dir.join(TEST_MACHINE), "").unwrap();
-        let release = Release::of_tree(&dir, about()).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(release.check_source().unwrap_err().contains("test machine"));
-        assert!(Release::parse(&release.to_bytes()).is_err());
     }
 
     #[test]
