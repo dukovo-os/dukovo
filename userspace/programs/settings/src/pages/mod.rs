@@ -23,6 +23,7 @@ mod added;
 mod clipboard;
 mod colors;
 mod date_time;
+mod developers;
 mod display;
 mod keyboard;
 mod mouse;
@@ -38,6 +39,7 @@ pub const PAGES: &[Page] = &[
     display::PAGE,
     clipboard::PAGE,
     power::PAGE,
+    developers::PAGE,
     wallpaper::PAGE,
     colors::PAGE,
     taskbar::PAGE,

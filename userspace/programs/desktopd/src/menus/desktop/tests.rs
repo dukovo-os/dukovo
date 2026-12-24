@@ -84,6 +84,21 @@ fn an_icons_menu_has_what_can_be_done_with_one() {
 }
 
 #[test]
+fn the_icon_of_an_app_in_its_developers_folder_has_the_line_that_removes_it() {
+    const NOTES: &str = "org.a.notes.dev/main";
+    let notes = Launcher { id: NOTES.into(), name: "Notes".into(), ..Launcher::default() };
+    let apps = Apps::join(&[notes], &[], &[], &Language::new("en"));
+    let menu = |rules| icon(&[NOTES.to_owned()], &apps, &Desktop::default(), rules);
+    let shown = menu(rules());
+    assert!(!words(&shown).contains(&"App details".to_owned()));
+    let Some(Entry::Line(last)) = shown.last() else { panic!("no last line") };
+    assert_eq!(english(&last.words), "Remove it...");
+    assert_eq!(last.action, Some(Action::Uninstall(NOTES.into())));
+    let may_not = menu(Rules { uninstall: false, ..rules() });
+    assert!(!words(&may_not).contains(&"Remove it...".to_owned()));
+}
+
+#[test]
 fn a_menu_of_several_icons_opens_pins_and_removes_them() {
     let ids = ["terminal".to_owned(), "a/x".to_owned()];
     let menu = icon(&ids, &apps(), &Desktop::default(), rules());

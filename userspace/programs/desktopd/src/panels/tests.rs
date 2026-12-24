@@ -26,6 +26,7 @@ use crate::person::{Person, Places};
 mod bar;
 mod copies;
 mod desktop;
+mod developed;
 mod dialogs;
 mod edges;
 mod keys;

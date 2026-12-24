@@ -8,7 +8,9 @@
 //! A line that cannot be done is left out: what a fixed key, an app that is
 //! not there or the person's [`Rules`] do not allow has no line. One that
 //! only waits for a window to be there is dimmed instead. Lines that open a
-//! page of Settings are there where Settings is.
+//! page of Settings are there where Settings is. An app that runs from its
+//! developer's folder has lines of its own: it was never installed, so there
+//! is nothing to uninstall.
 //!
 //! The person takes lines out of the menus of the Super button, of an app,
 //! of the taskbar and of the empty desktop with "Edit this menu", the last
@@ -101,6 +103,7 @@ impl MenuName {
             ],
             MenuName::App => &[
                 "open",
+                "new-window",
                 "run-as-administrator",
                 TASKS,
                 "pin-menu",
@@ -294,8 +297,15 @@ impl Action {
             Action::Row(_, RowAct::Go(_)) => "folder-open",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
-            // A task has its app's icon.
-            Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
+            // A task has its app's icon, or the wrench alone, which would
+            // not be made out on one so small.
+            Action::Start { app, task: Some(_), .. } => {
+                return Some(if launchers::is_developed(app) {
+                    Icon::Set(app_icon::WRENCH)
+                } else {
+                    Icon::App(app.clone())
+                });
+            }
             Action::Icons(act) => return act.icon().map(Icon::Set),
             Action::Raise(_)
             | Action::Close(_)
@@ -533,9 +543,17 @@ fn change_line(app: &App, rules: Rules) -> Option<Line> {
     page("change", t!("change"), &format!("{OWN_PAGE}/{file}"), rules)
 }
 
+/// The line that removes an app that runs from its developer's folder.
+fn remove_developed(app: &App, rules: Rules) -> Option<Line> {
+    let action = Action::Uninstall(app.launcher.id.clone());
+    rules.uninstall.then(|| line("uninstall", t!("remove-developed-line"), action))
+}
+
 /// The lines about an app: what is known of it, and the one that removes it.
 fn about(app: &App, rules: Rules) -> Vec<Line> {
-    let lines = if app.own.is_some() {
+    let lines = if app.is_developed() {
+        [None, remove_developed(app, rules)]
+    } else if app.own.is_some() {
         let id = app.launcher.id.clone();
         [change_line(app, rules), Some(line("remove", t!("remove"), Action::Remove(id)))]
     } else {
@@ -579,7 +597,11 @@ fn app_groups(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Vec
     vec![
         open.into_iter().flatten().collect(),
         tasks(app, rules),
-        pins.into_iter().flatten().chain(on_desktop).chain(startup_line(id, desktop)).collect(),
+        pins.into_iter()
+            .flatten()
+            .chain(on_desktop)
+            .chain(startup_line(id, desktop).filter(|_| !app.is_developed()))
+            .collect(),
         about(app, rules),
     ]
 }
@@ -737,6 +759,13 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     let Some(app) = button.key.launcher().and_then(|id| apps.get(id)) else {
         return edited(MenuName::App, vec![close.into_iter().collect()], desktop);
     };
+    if app.is_developed() {
+        return edited(
+            MenuName::App,
+            developed_button(app, button, close, desktop, rules),
+            desktop,
+        );
+    }
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
     let more = Line {
@@ -760,6 +789,33 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
         menu.insert(0, Entry::Heading(t!("tasks")));
     }
     menu
+}
+
+/// The lines of the button of an app that runs from its developer's folder:
+/// "Open" shows the window used last, where one is open.
+fn developed_button(
+    app: &App,
+    button: &Button,
+    close: Option<Line>,
+    desktop: &Desktop,
+    rules: Rules,
+) -> Vec<Vec<Line>> {
+    let start = start(app, How::Person);
+    let open = match button.windows.first() {
+        Some(&window) => {
+            let shows = line("open", t!("open"), Action::Raise(window));
+            let another = Line { icon: None, ..line("new-window", t!("new-window"), start) };
+            vec![Line { icon: Some(Icon::Set("folder-open")), ..shows }, another]
+        }
+        None => vec![line("open", t!("open"), start)],
+    };
+    let pin = pin_line(&app.launcher.id, Pins::Taskbar, desktop);
+    vec![
+        open,
+        tasks(app, rules),
+        pin.into_iter().chain(remove_developed(app, rules)).collect(),
+        close.into_iter().collect(),
+    ]
 }
 
 fn show_desktop() -> Line {

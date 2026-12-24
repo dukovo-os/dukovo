@@ -58,12 +58,14 @@ use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states}
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
+use window_frame::developed::titled;
 use window_frame::draw::FADE_NS;
 use window_frame::letters::Letters;
 use window_frame::pill::Who;
 use window_frame::{
     Bar, Beneath, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
 };
+use window_protocols::shell::TITLE_MOST;
 
 use desks::{Desk, Desks, Moved, Row};
 use resize::Resize;
@@ -329,6 +331,9 @@ pub struct Framed {
     mark: Option<Rect>,
     /// Whether its program is elevated: its frame says so (ADR 0843).
     elevated: bool,
+    /// Whether its program is of an app that runs from its developer's
+    /// folder: its frame says so (ADR 1244).
+    developed: bool,
     /// Where a maximized window goes when it is restored.
     restore: Restore,
     /// The area a window that was asked to be maximized or snapped
@@ -713,12 +718,13 @@ impl Framed {
     fn draw(&mut self, dress: &Dress, zoom: Zoom, active: bool, pressed: Option<Button>) -> bool {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
-        let (elevated, lit) = (self.elevated, self.lit);
+        let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
         let edited = TitleBar::of(&self.window).hints().edited;
         let kept = TitleBar::of(&self.window).above();
         let acting = named(self.acting.as_ref());
         let title = self.title_shown().into_owned();
-        let look = Look { title: &title, acting, active, elevated, edited, kept, lit, pressed };
+        let look =
+            Look { title: &title, acting, active, elevated, developed, edited, kept, lit, pressed };
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
@@ -757,6 +763,7 @@ impl Framed {
                 acting: None,
                 active,
                 elevated,
+                developed,
                 edited: false,
                 kept: false,
                 lit: Lit::NONE,
@@ -790,6 +797,7 @@ impl Framed {
             acting: named(shown.acting.as_ref()),
             active,
             elevated: self.elevated,
+            developed: self.developed,
             edited: shown.edited,
             kept: shown.kept,
             lit: shown.lit,
@@ -810,15 +818,15 @@ impl Framed {
             return;
         };
         // The fill is the same whatever the title and the buttons are.
-        let (elevated, lit) = (self.elevated, Lit::NONE);
         let look = Look {
             title: "",
             acting: None,
             active,
-            elevated,
+            elevated: self.elevated,
+            developed: self.developed,
             edited: false,
             kept: false,
-            lit,
+            lit: Lit::NONE,
             pressed: None,
         };
         // The region is in the bar, which the first strip holds.
@@ -1851,6 +1859,7 @@ impl Windows {
             acting: None,
             mark: None,
             elevated: elevated(&window),
+            developed: developed(&window),
             restore: Restore::default(),
             fills: if shape == Shape::Full { screen.1 } else { work },
             zone: None,
@@ -2516,14 +2525,24 @@ pub fn elevated(window: &Window) -> bool {
     kind.is_some_and(|kind| kind.elevated())
 }
 
-/// The title the program of `window` gave it, or none.
+/// Whether the program of `window` is of an app that runs from its
+/// developer's folder, as the ID says that its runner gave.
+fn developed(window: &Window) -> bool {
+    let kind = window.wl_surface().and_then(|surface| clients::kind_of(&surface));
+    kind.is_some_and(|kind| kind.developed())
+}
+
+/// The title of `window`: the one its program gave it, or none. That of an
+/// app in the making has a word behind it that says so, which no title of
+/// the program's leaves out or pushes out of sight.
 fn title_of(window: &Window) -> String {
     let Some(surface) = window.wl_surface() else { return String::new() };
-    with_states(&surface, |states| {
+    let title = with_states(&surface, |states| {
         let role = states.data_map.get::<XdgToplevelSurfaceData>();
         let title = role.and_then(|role| role.lock().ok()?.title.clone());
         title.unwrap_or_default()
-    })
+    });
+    if developed(window) { titled(&title, TITLE_MOST) } else { title }
 }
 
 #[cfg(test)]

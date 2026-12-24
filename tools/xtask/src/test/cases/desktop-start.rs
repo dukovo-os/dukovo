@@ -54,7 +54,7 @@ pub const CASE: Case = Case {
 
 /// How long a panel may take to be on the screen and to have the keyboard
 /// after the key that opens it, on a machine without KVM.
-const PANEL_SHOWS: Duration = Duration::from_secs(3);
+pub(super) const PANEL_SHOWS: Duration = Duration::from_secs(3);
 
 /// The game's bundle, and its data under root's folder.
 const GAME: &str = "org.dukovo.rubble";

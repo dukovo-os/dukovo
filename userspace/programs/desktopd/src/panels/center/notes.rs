@@ -139,7 +139,7 @@ impl SetsValue<String> for NoteCommand {
 }
 
 /// The `icon` of a sender, or the plain program's.
-pub(super) fn sign<C>(desk: &Desk, icon: Option<&Icon>) -> Element<C> {
+pub(super) fn sign<C: Commands>(desk: &Desk, icon: Option<&Icon>) -> Element<C> {
     const SIDE: f64 = 16.0;
     match icon {
         Some(Icon::Set(name)) => {

@@ -39,6 +39,9 @@ keymap = { path = "../keymap" }
 # started (ADR 1203).
 launchers = { path = "../launchers" }
 libc = "0.2.191"
+# Which bundle IDs are of apps that run from their developers' folders (ADR
+# 1244).
+manifest = { path = "../manifest", features = ["bundle"] }
 # The files of the pictures of the screen (ADR 1211).
 png = "0.18.1"
 radix-abi = { path = "../../../kernel/abi" }

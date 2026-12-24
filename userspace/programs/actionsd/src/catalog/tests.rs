@@ -73,10 +73,11 @@ fn an_app_that_runs_from_its_developers_folder_is_read_under_its_own_id() {
     let read = |id: &str| {
         let source = Source { id: id.into(), ..source.clone() };
         let catalog = folders.read(std::slice::from_ref(&source), &[]);
-        catalog.app(&key(&source)).map(|app| app.key.id.clone())
+        catalog.app(&key(&source)).map(|app| (app.key.id.clone(), app.name.clone()))
     };
     let own = "org.example.notes.dev";
-    assert_eq!(read(own).as_deref(), Some(own));
+    // Whoever is asked about it sees that it is not the installed one.
+    assert_eq!(read(own), Some((own.into(), "Notes (developing)".into())));
     // The ID of another app is not taken for it, nor one twice marked.
     for id in ["org.example.mail.dev", "org.example.notes.dev.dev", "org.example.mail"] {
         assert_eq!(read(id), None, "{id}");

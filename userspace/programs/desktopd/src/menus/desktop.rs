@@ -132,12 +132,19 @@ pub fn icon(chosen: &[String], apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     let pins = pins.map(|pins| super::pin_line(id, pins, desktop));
     let rename = (!fixed(desktop, "items"))
         .then(|| of("rename", t!("rename"), IconsAct::Rename(id.clone())));
+    // An app that runs from its developer's folder has the line that removes
+    // it here too, in place of its details.
+    let last = if app.is_developed() {
+        super::remove_developed(app, rules)
+    } else {
+        Some(of("details", t!("app-details"), IconsAct::Details(id.clone())))
+    };
     joined([
         [Some(open), administrator_line(app, rules)].into_iter().flatten().collect(),
         tasks(app, rules),
         pins.into_iter().flatten().collect(),
         [rename, remove].into_iter().flatten().collect(),
-        vec![of("details", t!("app-details"), IconsAct::Details(id.clone()))],
+        last.into_iter().collect(),
     ])
 }
 
