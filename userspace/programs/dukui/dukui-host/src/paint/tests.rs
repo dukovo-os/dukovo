@@ -59,7 +59,8 @@ impl Rig {
         }
         let part = Changed { x: 0, y: rows.start, width: size.width, height: rows.len() as u32 };
         self.number += 1;
-        let commit = Commit { number: self.number, damage: &[part], configure: None, scale };
+        let commit =
+            Commit { number: self.number, damage: &[part], covers: false, configure: None, scale };
         self.frames.commit(window, &commit).unwrap();
     }
 
