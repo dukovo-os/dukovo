@@ -417,7 +417,7 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
 }
 
 /// Whether nothing that is half done is in `computer`.
-fn is_clean(computer: &Computer) -> bool {
+pub(super) fn is_clean(computer: &Computer) -> bool {
     !computer.everything().keys().any(|path| path.split('/').any(file_work::names::is_part))
 }
 

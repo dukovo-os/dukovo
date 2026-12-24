@@ -375,7 +375,7 @@ impl Question {
             }
             Question::Link(first, app) => {
                 let large = t!("atlas-ask-link", name = shown(&first.name));
-                let to = first.link.as_deref().map(shown).unwrap_or_default();
+                let to = first.link.as_deref().map_or_default(shown);
                 let below = match app {
                     Some(app) => t!("atlas-ask-link-to", to = to, app = &*app.name),
                     None => t!("atlas-ask-link-nowhere", to = to),

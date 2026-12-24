@@ -26,6 +26,7 @@ pub use go::FieldId;
 use crate::commands::About;
 use crate::every_key::EveryKey;
 use crate::history::Along;
+use crate::searching::SearchField;
 use crate::window::Atlas;
 
 impl Atlas {
@@ -53,7 +54,7 @@ impl Atlas {
             Does::Home => self.home(cx),
             Does::Go(path) => self.go_to(path, cx),
             Does::EditPath => self.edit_path(about, cx),
-            Does::Search => self.turn_to_search(cx),
+            Does::Search => cx.focus(SearchField),
             Does::ReadAgain => self.read_again(),
 
             Does::Open => self.open(about, cx),

@@ -31,6 +31,7 @@ mod copy;
 mod look;
 mod make;
 mod moves;
+mod pack;
 mod remove;
 mod rights;
 #[cfg(test)]
@@ -331,6 +332,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         // Nothing is counted before a delete, which would take as long again.
         if matches!(act, Act::Copy | Act::Move) {
             self.look_over(items)?;
+        } else if let Act::Pack(pack) = act {
+            self.look_over(items)?;
+            self.pace.of += if pack.throw { items.len() as u64 } else { 0 };
         } else if matches!(act, Act::Unpack(_)) {
             self.look_at_archives(items);
         } else {
@@ -357,6 +361,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
 
     /// Goes through `items`, of which the first `done` are finished.
     fn round(&mut self, items: &[Item], done: &mut usize) -> Done<()> {
+        if let Act::Pack(how) = &self.plan.act {
+            self.pack(items, how)?;
+        }
         for (at, item) in items.iter().enumerate().skip(*done) {
             self.listen()?;
             self.item(item)?;
@@ -385,10 +392,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::MakeFolder => self.make_folder_item(item),
             Act::MakeFile => self.make_file_item(item),
             Act::Rights(change) => self.rights_item(item, change),
-            Act::Pack(_) => Ok(()),
             Act::Unpack(how) => self.unpack_item(item, how),
-            // They have no items.
-            Act::Undo | Act::Look => Ok(()),
+            // They have no items, or do all of them as one.
+            Act::Undo | Act::Look | Act::Pack(_) => Ok(()),
         }
     }
 
@@ -922,7 +928,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             let Ok(Some(facts)) = self.files.facts(&at.folder, name) else { continue };
             let from = self.drive(&at);
             let mut rules = Rules::default();
-            if let Some((folder, _)) = item.to.as_deref().and_then(split) {
+            // What goes into an archive meets none of the drive's rules.
+            let to = item.to.as_deref().filter(|_| !matches!(self.plan.act, Act::Pack(_)));
+            if let Some((folder, _)) = to.and_then(split) {
                 let Ok(to) = self.place(folder) else { continue };
                 if self.plan.act == Act::Move && at.id.0 == to.id.0 {
                     // It only gets another name.

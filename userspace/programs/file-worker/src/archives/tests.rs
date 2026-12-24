@@ -527,6 +527,12 @@ fn every_packing_of_a_stream_is_undone() {
     // Two frames, and one of another program between them.
     let two = b"\x28\xb5\x2f\xfd\x20\x03\x19\0\0hel\x51\x2a\x4d\x18\x02\0\0\0??\x28\xb5\x2f\xfd\x20\x02\x11\0\0lo";
     hello("a.zst", two, "a");
+    // One with a sum over what it holds, which is also held against it.
+    let summed = *b"\x28\xb5\x2f\xfd\x24\x05\x29\0\0hello\xa3\x6d\x9f\x88";
+    hello("a.zst", &summed, "a");
+    let broken = summed.map(|byte| if byte == b'e' { b'a' } else { byte });
+    let things = all("a.zst", &broken, None).unwrap();
+    assert_eq!(things[0].1, Err(Failed::Damaged));
     // A window of 2 GiB.
     let vast = all("a.zst", b"\x28\xb5\x2f\xfd\0\xa8\x29\0\0hello", None);
     assert_eq!(vast.unwrap_err(), Failed::TooLarge);

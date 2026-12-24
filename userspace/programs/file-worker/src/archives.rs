@@ -455,7 +455,10 @@ fn reader(
             let mut start = vec![0; 512];
             let count = fill(&mut stream, &mut start)?;
             start.truncate(count);
-            let is_tar = tar::is_header(&start);
+            // One with nothing in it begins with its end, as many a file may.
+            let is_empty = start.len() == 512 && start.iter().all(|&byte| byte == 0);
+            let is_tar = tar::is_header(&start)
+                || is_empty && method.held(&given.name).to_ascii_lowercase().ends_with(".tar");
             let stream: Box<dyn Read> = Box::new(Cursor::new(start).chain(stream));
             if is_tar {
                 Box::new(tar::Tar::new(stream))

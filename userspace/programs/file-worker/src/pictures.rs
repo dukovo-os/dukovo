@@ -36,7 +36,8 @@ pub(crate) const FRAMES_MAX: usize = 2000;
 
 /// How long an animation's frames are read for, of the processor's time
 /// that this process has: what is not read by then is not shown.
-pub(crate) const READING: Duration = Duration::from_millis(2500);
+pub(crate) const READING: Duration =
+    if cfg!(test) { Duration::from_secs(60) } else { Duration::from_millis(2500) };
 
 /// Whether a file that begins with `start` is a picture, though maybe a
 /// broken one.
@@ -481,8 +482,7 @@ pub(crate) mod tests {
 
         let look = preview(given("a.gif", &gif(1500, 1500, 8)), 1500).unwrap();
         let shown = look.preview.picture.unwrap();
-        // A slow machine reads fewer in its time.
-        assert!(shown.frames.len() > 1);
+        assert_eq!(shown.frames.len(), 8);
         assert!((1400..1500).contains(&shown.width), "{shown:?}");
         // A picture in a list does not move.
         assert!(picture(given("a.gif", &gif(40, 20, 3)), 100).unwrap().picture.frames.is_empty());

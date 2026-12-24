@@ -117,7 +117,7 @@ impl Atlas {
                 self.question = Some(Question::NothingOpens { path, name, kind, app });
             }
             NotOpenedWhy::Failed(why) => {
-                self.not_handed(&Failure::App(Refused::Failed(why.clone())))
+                self.not_handed(&Failure::App(Refused::Failed(why.clone())));
             }
         }
     }

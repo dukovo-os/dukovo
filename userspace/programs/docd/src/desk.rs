@@ -123,9 +123,12 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
         Act::Undo | Act::Empty | Act::Look => false,
         Act::Point(to) => can_lead(to),
         Act::Pack(pack) => {
-            // All of them go into one archive.
+            // All of them go into one archive, which takes nobody's name: a
+            // job that goes on after a power cut knows by an item that is
+            // not free that the archive is whole.
             let to = items.first().map(|item| &item.to);
-            (!pack.locked || pack.format.locks()) && items.iter().all(|item| Some(&item.to) == to)
+            let goes_there = |item: &Item| item.free && Some(&item.to) == to;
+            (!pack.locked || pack.format.locks()) && items.iter().all(goes_there)
         }
         _ => true,
     };
@@ -180,6 +183,7 @@ mod tests {
     #[test]
     fn work_that_makes_no_sense_is_refused() {
         let (path, to) = (Item::new("/a/b"), Item::going("/a/b", "/c/d"));
+        let free = Item { free: true, ..to.clone() };
         for (act, item) in [
             (Act::Copy, &to),
             (Act::Move, &to),
@@ -195,8 +199,8 @@ mod tests {
             (Act::MakeFile, &Item::going("", "/a/new")),
             (Act::MakeFile, &to),
             (Act::Unpack(Unpack::default()), &to),
-            (pack(Format::Zip, true), &to),
-            (pack(Format::TarZst, false), &to),
+            (pack(Format::Zip, true), &free),
+            (pack(Format::TarZst, false), &free),
         ] {
             assert_eq!(check(&work(act.clone(), std::slice::from_ref(item))), Ok(()), "{act:?}");
         }
@@ -209,7 +213,8 @@ mod tests {
             (Act::Copy, &path),
             (Act::Unpack(Unpack::default()), &path),
             (pack(Format::Zip, false), &path),
-            (pack(Format::TarZst, true), &to),
+            (pack(Format::Zip, false), &to),
+            (pack(Format::TarZst, true), &free),
             (Act::Rename, &to),
             (Act::Trash, &to),
             (Act::MakeFolder, &to),
@@ -222,7 +227,7 @@ mod tests {
             assert_eq!(check(&work), Err(Refusal::Words), "{act:?} {item:?}");
         }
         assert_eq!(check(&work(Act::Trash, &[])), Err(Refusal::Words));
-        let apart = [to.clone(), Item::going("/a/e", "/c/e")];
+        let apart = [free.clone(), Item { free: true, ..Item::going("/a/e", "/c/e") }];
         assert_eq!(check(&work(pack(Format::Zip, false), &apart)), Err(Refusal::Words));
         let many = vec![path; ITEMS_MAX + 1];
         assert_eq!(check(&work(Act::Trash, &many)), Err(Refusal::TooLong));

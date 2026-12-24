@@ -82,7 +82,7 @@ impl LeftOut {
             !through && (!is_in(first) || finding::walk::is_far(path))
         };
         let drives = common.drives().all().iter();
-        let drives = drives.filter(|drive| drive.path().is_some_and(|path| is_apart(path)));
+        let drives = drives.filter(|drive| drive.path().is_some_and(is_apart));
         let drives = drives.filter(|drive| drive.path() != Some("/"));
         LeftOut {
             hidden: !search.hidden && !search.question().finds_hidden(),
@@ -112,11 +112,6 @@ impl Pane {
 }
 
 impl Atlas {
-    /// Goes to the field for what to look for.
-    pub(crate) fn turn_to_search(&mut self, cx: &mut Cx<Atlas>) {
-        cx.focus(SearchField);
-    }
-
     /// Something was said about what the pane `id` looks for.
     pub(crate) fn searched(&mut self, id: PaneId, said: OnSearch, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane(id) else { return };

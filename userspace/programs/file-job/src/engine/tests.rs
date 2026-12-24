@@ -18,6 +18,7 @@ use crate::talk::Talk;
 
 mod acts;
 mod chance;
+mod pack;
 mod root;
 mod unpack;
 

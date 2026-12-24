@@ -2361,11 +2361,22 @@ name = "file-job"
 version = "1.0.0-alpha.1"
 dependencies = [
  "acl",
+ "aes 0.9.3",
+ "cbc",
+ "ctr 0.10.1",
  "file-inside",
  "file-work",
+ "file-worker",
+ "hmac 0.13.0",
  "libc",
+ "lzma-rust2",
+ "pbkdf2 0.13.0",
  "serde_json",
+ "sha1",
+ "sha2 0.11.1",
  "sysapi",
+ "zlib-rs",
+ "zstd",
 ]
 
 [[package]]

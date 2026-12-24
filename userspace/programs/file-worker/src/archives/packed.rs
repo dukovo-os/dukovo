@@ -53,6 +53,16 @@ impl Method {
         }
     }
 
+    /// What the packed file `name` is called without its ending.
+    pub fn held(self, name: &str) -> String {
+        let small = name.to_ascii_lowercase();
+        let held = self.endings().iter().find_map(|(ending, instead)| {
+            let stem = name.get(..small.strip_suffix(ending)?.len())?;
+            (!stem.is_empty()).then(|| format!("{stem}{instead}"))
+        });
+        held.unwrap_or_else(|| name.to_owned())
+    }
+
     /// What `from` holds.
     pub fn unpack(self, from: Box<dyn Read>) -> Result<Box<dyn Read>, Failed> {
         Ok(match self {
@@ -113,6 +123,11 @@ impl Read for Zstd {
             if count > 0 || into.is_empty() {
                 return Ok(count);
             }
+            // The decoder leaves it to its caller to compare the sums.
+            let said = decoder.decoder.get_checksum_from_data();
+            if said.is_some() && said != decoder.decoder.get_calculated_checksum() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             let from = self.decoder.take().map(|decoder| decoder.into_inner().into_inner().1);
             let Some(from) = from else { break };
             let (from, magic) = frame(from)?;
@@ -135,12 +150,7 @@ pub struct Alone {
 
 impl Alone {
     pub fn new(name: &str, start: &[u8], method: Method, stream: Box<dyn Read>) -> Alone {
-        let small = name.to_ascii_lowercase();
-        let path = method.endings().iter().find_map(|(ending, instead)| {
-            let stem = name.get(..small.strip_suffix(ending)?.len())?;
-            (!stem.is_empty()).then(|| format!("{stem}{instead}"))
-        });
-        let path = path.unwrap_or_else(|| name.to_owned()).into_bytes();
+        let path = method.held(name).into_bytes();
         // Gzip says when the file it holds was changed, or 0.
         let changed = (method == Method::Gzip)
             .then(|| start.get(4..8)?.try_into().ok().map(u32::from_le_bytes))
