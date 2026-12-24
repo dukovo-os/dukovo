@@ -265,6 +265,14 @@ impl Pictures {
         Pictures { bundle, state: RefCell::new(state), answers, sender, waker: RefCell::new(None) }
     }
 
+    /// The same pictures with nothing read yet, whose files are others now.
+    #[cfg(feature = "preview")]
+    pub(crate) fn anew(&self) -> Pictures {
+        let anew = Pictures::new(self.bundle.clone(), self.state.borrow().budget);
+        *anew.waker.borrow_mut() = self.waker();
+        anew
+    }
+
     /// Wakes `waker`'s loop when a picture arrives.
     pub(crate) fn attach(&self, waker: Waker) {
         *self.waker.borrow_mut() = Some(waker);

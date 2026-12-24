@@ -34,9 +34,11 @@ pub mod serve;
 mod server;
 pub mod shown;
 mod stage;
+mod still;
 mod wallpaper;
 pub mod wire;
 
 pub use desk::{Cursor, Desk, Dress, Field, Input, News, Placed, Room, Side};
 pub use paint::{Painter, Picture};
 pub use stage::Stage;
+pub use still::{Drawn, Still};

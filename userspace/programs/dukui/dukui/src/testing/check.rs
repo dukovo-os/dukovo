@@ -20,6 +20,18 @@ impl TestApp {
     ///
     /// When any element breaks a rule, naming each element and the rule.
     pub fn check_accessibility(&mut self) {
+        let failures = self.broken_rules();
+        assert!(
+            failures.is_empty(),
+            "the window breaks {} of the screen reader's rules:\n  {}",
+            failures.len(),
+            failures.join("\n  ")
+        );
+    }
+
+    /// Every rule the window breaks, each naming the element and the rule.
+    pub(super) fn broken_rules(&mut self) -> Vec<String> {
+        self.start();
         let text_size = self.text_size();
         let reachable = self.reachable_numbers();
         let rooms = self.engine().host.shown().tree().rooms_for_a_finger();
@@ -36,12 +48,6 @@ impl TestApp {
             rows: &rows,
             twinless,
         };
-        let failures = check(window);
-        assert!(
-            failures.is_empty(),
-            "the window breaks {} of the screen reader's rules:\n  {}",
-            failures.len(),
-            failures.join("\n  ")
-        );
+        check(window)
     }
 }

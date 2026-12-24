@@ -135,6 +135,17 @@ mod tests {
     }
 
     #[test]
+    fn the_words_are_transformed_wherever_numbers_are_written_as_in_another_region() {
+        let formats = Some(language("de-DE"));
+        let shown = Translations::formatted_in(&["en-XA"], formats, &Catalog::new());
+        let text = crate::Text::message_in("save", "save = { $count } notes\n").arg("count", 1234);
+        assert_eq!(shown.format(&text), "\u{2068}1.234\u{2069} ñõtéš~~");
+        // DukUI's own words are too.
+        let own = shown.format(&crate::Text::message("dukui-notice-seen"));
+        assert!(own.contains('~'), "{own}");
+    }
+
+    #[test]
     fn ar_xb_wraps_the_words_of_a_message_to_run_right_to_left() {
         assert_eq!(
             show("ar-XB", "save = Save { $name }\n"),

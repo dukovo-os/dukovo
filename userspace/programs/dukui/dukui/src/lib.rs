@@ -96,6 +96,8 @@ mod pool;
 mod popover;
 mod power;
 pub mod prelude;
+#[cfg(feature = "preview")]
+mod preview;
 mod query;
 mod reconcile;
 pub mod render;
@@ -124,6 +126,14 @@ mod url;
 pub mod widget;
 mod window;
 mod window_tree;
+
+/// Without the feature `testing` a preview has no test.
+#[cfg(not(feature = "testing"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __preview_test {
+    ($($preview:tt)*) => {};
+}
 
 /// What the macros' expansions name, which no app names itself.
 #[doc(hidden)]
@@ -184,7 +194,8 @@ pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{
-    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, prompts, queries, t, test,
+    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, preview, prompts, queries,
+    t, test,
 };
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};

@@ -30,10 +30,10 @@ mod framed;
 
 /// A window's own pixels, or a part of its frame, that is laid over the
 /// picture: where it lies there, and its premultiplied rows.
-struct Layer<'a> {
-    rect: Rect,
-    pixels: &'a [u8],
-    stride: usize,
+pub(crate) struct Layer<'a> {
+    pub(crate) rect: Rect,
+    pub(crate) pixels: &'a [u8],
+    pub(crate) stride: usize,
 }
 
 /// The composed picture.
@@ -216,7 +216,12 @@ impl Painter {
 impl Layer<'_> {
     /// Lays the layer over the picture, whose rows are `width` pixels long,
     /// where it lies in `composed` and in `within`.
-    fn over(&self, (picture, width): (&mut [u32], i32), composed: &Region, within: &Rect) {
+    pub(crate) fn over(
+        &self,
+        (picture, width): (&mut [u32], i32),
+        composed: &Region,
+        within: &Rect,
+    ) {
         let within = within.shared(&self.rect);
         for part in composed.rects() {
             let part = part.shared(&within);

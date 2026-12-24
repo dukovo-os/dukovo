@@ -39,6 +39,10 @@ testing = [
     "dep:screen-colors",
     "dep:window-protocols",
 ]
+# An app shown on a developer's computer (ADR 1246): one of its previews, or
+# the app itself, alive in the window of `dukovo preview`, and in every theme,
+# language and size. `dukovo` turns it on; it is never in a bundle.
+preview = ["testing", "dep:dukui-host"]
 
 [dependencies]
 # Numbers, dates, lists, sorting and case folding in the person's language
@@ -119,6 +123,9 @@ unic-langid = "0.9"
 # and holds to its rules and in which `TestApp` finds elements, and what
 # the reader asks of a node.
 reading = { path = "../../reading" }
+# The window server inside a previewed app's own process, and what the app
+# and the window that shows it tell each other.
+dukui-host = { path = "../dukui-host", optional = true }
 window-protocols = { path = "../../window-protocols", optional = true }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
@@ -143,6 +150,11 @@ required-features = ["testing"]
 name = "custom_widget"
 path = "tests/custom_widget/main.rs"
 required-features = ["testing", "unstable-widget-api"]
+
+[[test]]
+name = "preview"
+path = "tests/preview.rs"
+required-features = ["testing"]
 
 [[test]]
 name = "properties"

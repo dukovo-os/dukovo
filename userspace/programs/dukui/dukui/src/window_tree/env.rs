@@ -92,6 +92,18 @@ impl Shared {
         }
     }
 
+    /// Has the app's words be `catalog`'s, in the same languages, and its
+    /// pictures be read anew.
+    #[cfg(feature = "preview")]
+    pub(crate) fn read_again(&mut self, catalog: Catalog) {
+        i18n::carry(&catalog);
+        self.catalog = Rc::new(catalog);
+        let languages: Vec<String> =
+            self.translations.languages().iter().map(ToString::to_string).collect();
+        self.translate(&languages, self.translations.formats().cloned());
+        self.pictures = Rc::new(self.pictures.anew());
+    }
+
     /// Translates into `languages` (BCP 47, most wanted first), unless
     /// they are the languages of the translations already made.
     pub(crate) fn set_languages(&mut self, languages: &[String]) {
