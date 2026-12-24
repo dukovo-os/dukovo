@@ -285,7 +285,7 @@ impl Past {
     /// a command of that batch broke. It breaks again when it is played.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn recording_of_broken(&self) -> Recording {
-        let mut recording = self.recording();
+        let mut recording = self.recording(Left::default());
         if let Some(batch) = &self.batch {
             let ran = u32::try_from(self.steps_of_batch()).unwrap_or(u32::MAX);
             let batch = Batch { steps: ran, ..batch.clone() };

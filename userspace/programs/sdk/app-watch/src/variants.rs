@@ -32,3 +32,24 @@ pub fn variants() -> Vec<Variant> {
     ];
     all.map(|(name, shown)| Variant { name: name.to_owned(), shown }).to_vec()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn each_variant_shows_what_no_other_does() {
+        let variants = variants();
+        assert_eq!(variants.len(), 9);
+        let names: BTreeSet<&str> = variants.iter().map(|one| &*one.name).collect();
+        assert_eq!(names.len(), 9);
+        // Each is the name of a file on every system.
+        let plain = |letter: char| letter.is_ascii_lowercase() || "-0123456789".contains(letter);
+        assert!(names.iter().all(|name| name.chars().all(plain)));
+        for (i, one) in variants.iter().enumerate() {
+            assert!(variants[..i].iter().all(|other| other.shown != one.shown), "{}", one.name);
+        }
+    }
+}

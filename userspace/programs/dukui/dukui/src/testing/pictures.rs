@@ -284,7 +284,7 @@ impl TestApp {
     }
 
     /// The window's last frame, and its size in logical pixels.
-    pub(super) fn scene(&mut self) -> (Arc<Scene>, (f64, f64)) {
+    pub(crate) fn scene(&mut self) -> (Arc<Scene>, (f64, f64)) {
         self.show();
         let engine = self.engine_mut();
         let scene = engine.host.shown().scene().cloned().expect("the window has drawn a frame");

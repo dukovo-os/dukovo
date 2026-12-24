@@ -59,6 +59,9 @@ pub struct Question {
     pub pictures: bool,
     /// What is wrong in each variant is wanted.
     pub findings: bool,
+    /// One is shown after the other, so that the times they take to open
+    /// are their own.
+    pub in_turn: bool,
 }
 
 /// A preview's answer.
@@ -138,6 +141,14 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
     }
     previews.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     Ok(Some(previews))
+}
+
+/// Whether the person means `preview` with `name`: as they read it, or as
+/// its function is called.
+#[must_use]
+pub fn is_called(preview: &Listed, name: &str) -> bool {
+    let function = preview.test.rsplit("::").nth(1);
+    preview.name.eq_ignore_ascii_case(name) || function == Some(name)
 }
 
 /// Has `program` show `previews` as `question` says, and calls `seen` with
@@ -256,14 +267,15 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
         for (preview, variant) in left {
             previews.entry(self.previews[*preview].test.clone()).or_default().push(*variant);
         }
-        let threads = previews.len().min(cores());
+        let cores = if self.question.in_turn { 1 } else { cores() };
+        let threads = previews.len().min(cores);
         let ask = Ask {
             out: self.folder.to_path_buf(),
             variants: self.question.variants.clone(),
             previews,
             pictures: self.question.pictures,
             findings: self.question.findings,
-            at_once: cores().div_ceil(threads),
+            at_once: cores.div_ceil(threads),
         };
         let file = self.folder.join("ask.json");
         ask.write(&file)?;
@@ -313,6 +325,7 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
                 picture: None,
                 findings: Vec::new(),
                 failed: Some(why.to_owned()),
+                opened: Duration::ZERO,
             };
             self.is_there(*which, seen);
         }

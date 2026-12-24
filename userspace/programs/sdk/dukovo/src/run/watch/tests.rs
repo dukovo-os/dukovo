@@ -786,7 +786,7 @@ fn a_warning_is_said_again_only_of_another_file() {
     });
     assert_eq!(code.unwrap(), None);
     let of = |start: &str| said.iter().filter(|line| line.starts_with(start)).count();
-    assert_eq!(of("warning: unused variable"), PROBLEMS_SHOWN + 1, "{said:?}");
+    assert_eq!(of("warning: unused variable"), problems::SHOWN + 1, "{said:?}");
     assert_eq!((of("and 2 more"), of("and ")), (1, 1), "{said:?}");
     assert_eq!(of("  src/editor.rs:7 "), 1, "{said:?}");
 }
@@ -802,16 +802,4 @@ fn a_later_build_says_only_what_the_last_one_did_not() {
     ] {
         assert_eq!(is_usual(line), usual, "{line}");
     }
-}
-
-#[test]
-fn the_marks_stand_below_what_they_are_about() {
-    let of =
-        |text: &str, marked| marked_text(&Problem { text: text.into(), marked, ..problem(None) });
-    let say = |text: &str, marks: &str| (text.to_string(), marks.to_string());
-    assert_eq!(of("    let x = y;", (12, 13)), say("let x = y;", "        ^"));
-    assert_eq!(of("\t\tx", (2, 3)), say("x", "^"));
-    assert_eq!(of("    x", (0, 90)), say("x", "^"));
-    assert_eq!(of("x", (1, 1)), say("x", " ^"), "what is missing at the end");
-    assert_eq!(of("", (0, 0)), say("", ""));
 }

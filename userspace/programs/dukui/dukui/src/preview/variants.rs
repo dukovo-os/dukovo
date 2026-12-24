@@ -12,6 +12,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Mutex, Once, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use dukui_host::report::{Ask, Finding, Level, Listed, Seen, Told, Variant, stem};
 use dukui_render::golden;
@@ -71,38 +72,53 @@ fn tell(told: &Told) -> io::Result<()> {
 /// Shows the preview in `variant`.
 fn see(ask: &Ask, preview: &Listed, variant: &Variant, make: &(dyn Fn() -> App + Sync)) -> Seen {
     listen_for_panics();
-    let shown = AssertUnwindSafe(|| show(ask, preview, variant, make));
-    let (picture, findings, failed) = match panic::catch_unwind(shown) {
-        Ok(Ok((picture, findings))) => (picture, findings, None),
-        Ok(Err(error)) => (None, Vec::new(), Some(error.to_string())),
-        Err(panicked) => (None, Vec::new(), Some(why(panicked.as_ref()))),
+    let mut seen = Seen {
+        variant: variant.name.clone(),
+        picture: None,
+        findings: Vec::new(),
+        failed: None,
+        opened: Duration::ZERO,
     };
-    Seen { variant: variant.name.clone(), picture, findings, failed }
+    let shown = AssertUnwindSafe(|| show(ask, preview, variant, make, &mut seen));
+    let failed = match panic::catch_unwind(shown) {
+        Ok(shown) => shown.err().map(|error| error.to_string()),
+        Err(panicked) => Some(why(panicked.as_ref())),
+    };
+    if failed.is_some() {
+        // What was seen on the way there is of no use.
+        (seen.picture, seen.findings) = (None, Vec::new());
+    }
+    Seen { failed, ..seen }
 }
 
+/// Opens the preview in `variant` and adds what is seen of it to `seen`.
 fn show(
     ask: &Ask,
     preview: &Listed,
     variant: &Variant,
     make: &(dyn Fn() -> App + Sync),
-) -> io::Result<(Option<PathBuf>, Vec<Finding>)> {
+    seen: &mut Seen,
+) -> io::Result<()> {
     let stay = Stay::new(None)?;
+    let began = Instant::now();
     let app = make();
     let shared = shared(app.image_cache_size());
     let (mut app, restless) = TestApp::preview(app, &variant.shown, shared, stay.home());
     if !app.is_open() {
         return Err(io::Error::other("the app closed its window by itself"));
     }
-    let mut picture = None;
+    // The scene is what the app gives; drawing it is the system's.
+    drop(app.scene());
+    seen.opened = began.elapsed();
     if ask.pictures {
         let still = app.still(named_fonts().as_deref())?;
         let file = format!("{}-{}.png", stem(&preview.test), variant.name);
         golden::save(&ask.out.join(&file), (still.width, still.height), &still.pixels)?;
-        picture = Some(PathBuf::from(file));
+        seen.picture = Some(PathBuf::from(file));
     }
-    let (mut findings, rests) = (Vec::new(), restless.is_none());
+    let rests = restless.is_none();
     // Whoever looks at the picture is told that it is one of many.
-    findings.extend(restless.map(|why| Finding {
+    seen.findings.extend(restless.map(|why| Finding {
         rule: Rule::Restless.name().to_owned(),
         level: Level::Error,
         what: format!("The window did not come to rest: {why}"),
@@ -111,9 +127,9 @@ fn show(
         made: None,
     }));
     if ask.findings {
-        findings.extend(app.wrong(&variant.shown, rests));
+        seen.findings.extend(app.wrong(&variant.shown, rests));
     }
-    Ok((picture, findings))
+    Ok(())
 }
 
 thread_local! {

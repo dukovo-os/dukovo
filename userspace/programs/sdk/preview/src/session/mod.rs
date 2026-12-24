@@ -130,8 +130,11 @@ pub struct Session<S: Starts = Apps> {
     builds: Builds,
     /// Whether good builds are shown as they come.
     follows: bool,
-    /// The one that came while they were not.
+    /// The one that came while they were not. The files of the one that
+    /// shows go as more come, so whatever else is to show shows this one.
     waits: Option<Good>,
+    /// What shows after the next listing begins with no files.
+    anew: bool,
     /// The number of the last listing, and what ends it.
     listing: (u64, Stop),
     /// None until the first were listed.
@@ -200,6 +203,7 @@ impl<S: Starts> Session<S> {
             builds: Builds::default(),
             follows: true,
             waits: None,
+            anew: false,
             listing: (0, Stop::default()),
             previews: None,
             unlisted: None,
@@ -282,9 +286,14 @@ impl<S: Starts> Session<S> {
     /// Shows good builds as they come, or none until this is said again.
     pub fn follow(&mut self, follows: bool) {
         self.follows = follows;
-        if follows && let Some(good) = self.waits.take() {
-            self.take(good);
+        if follows {
+            self.catch_up();
         }
+    }
+
+    /// Shows the build that waits. Returns whether there is one.
+    fn catch_up(&mut self) -> bool {
+        self.waits.take().map(|good| self.take(good)).is_some()
     }
 
     /// Hears `event`, and gives what is to be done for the app.
@@ -430,7 +439,7 @@ impl<S: Starts> Session<S> {
         self.own = None;
         let there = |test: &String| found.iter().any(|one| one.listed.test == *test);
         if let Some(asked) = &self.asked
-            && let Some(one) = found.iter().find(|one| is_called(&one.listed, asked))
+            && let Some(one) = found.iter().find(|one| previews::is_called(&one.listed, asked))
         {
             self.chosen = Some(one.listed.test.clone());
             self.asked = None;
@@ -438,7 +447,8 @@ impl<S: Starts> Session<S> {
             self.chosen = found.first().map(|one| one.listed.test.clone());
         }
         self.previews = Some(found);
-        self.show(false);
+        let anew = std::mem::take(&mut self.anew);
+        self.show(anew);
         self.ask_grid();
         self.look();
     }
@@ -479,13 +489,18 @@ impl<S: Starts> Session<S> {
         }
         self.chosen = Some(test.to_owned());
         self.asked = None;
-        self.show(false);
-        self.ask_grid();
+        if !self.catch_up() {
+            self.show(false);
+            self.ask_grid();
+        }
     }
 
     /// Shows what is chosen from its beginning, with no files.
     pub fn begin_anew(&mut self) {
-        self.show(true);
+        self.anew = self.catch_up();
+        if !self.anew {
+            self.show(true);
+        }
     }
 
     /// Whether the window shows the variants, which are made only then.
@@ -493,10 +508,10 @@ impl<S: Starts> Session<S> {
         if std::mem::replace(&mut self.shows_grid, shows) == shows {
             return;
         }
-        if shows {
-            self.ask_grid();
-        } else {
+        if !shows {
             self.grid.stop();
+        } else if !self.catch_up() {
+            self.ask_grid();
         }
     }
 
@@ -513,10 +528,10 @@ impl<S: Starts> Session<S> {
         if std::mem::replace(&mut self.shows_golden, shows) == shows {
             return;
         }
-        if shows {
-            self.look();
-        } else {
+        if !shows {
             self.golden.stop();
+        } else if !self.catch_up() {
+            self.look();
         }
     }
 
@@ -606,13 +621,6 @@ fn list(programs: &[Program], stop: &Stop) -> Option<std::result::Result<Vec<Fou
     all.sort_by_key(place);
     all.truncate(PREVIEWS_MOST);
     Some(Ok(all))
-}
-
-/// Whether the person means `preview` with `name`: as they read it, or as
-/// its function is called.
-fn is_called(preview: &Listed, name: &str) -> bool {
-    let function = preview.test.rsplit("::").nth(1);
-    preview.name.eq_ignore_ascii_case(name) || function == Some(name)
 }
 
 #[cfg(test)]

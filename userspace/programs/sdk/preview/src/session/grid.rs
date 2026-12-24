@@ -110,7 +110,8 @@ impl Grid {
         self.asks = Some(stop.clone());
         let asks = thread::Builder::new().name("preview-grid".into());
         let asks = asks.spawn(move || {
-            let question = Question { variants: variants(), pictures: true, findings: true };
+            let question =
+                Question { variants: variants(), pictures: true, findings: true, in_turn: false };
             let seen = |_: &Listed, seen: &Seen| said(number, Said::Seen(cell(seen)));
             let asked = previews::ask(&program, &[preview], &question, &stop, seen);
             said(number, Said::Done(asked.map(drop)));
@@ -174,6 +175,8 @@ fn read(file: &Path) -> io::Result<Arc<[u8]>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// A grid that was asked of a program that is not there, which came to
@@ -198,6 +201,7 @@ mod tests {
             picture: None,
             findings: Vec::new(),
             failed: Some("it ended".into()),
+            opened: Duration::ZERO,
         }))
     }
 
@@ -236,6 +240,7 @@ mod tests {
             picture: Some("no-such-picture.png".into()),
             findings: Vec::new(),
             failed: None,
+            opened: Duration::ZERO,
         };
         let cell = cell(&gone);
         assert!(cell.picture.is_none() && cell.failed.is_some());

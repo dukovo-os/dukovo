@@ -243,6 +243,21 @@ fn what_was_built_waits_while_the_code_is_not_followed() {
 }
 
 #[test]
+fn another_preview_shows_the_last_build_though_the_code_is_not_followed() {
+    let mut rig = Rig::showing();
+    rig.session.follow(false);
+    rig.builds(&["src/a.rs"]);
+    rig.session.choose(&test_of("quick"));
+    assert!(rig.starts().is_empty(), "its files are of a build that may be gone");
+    rig.lists(&["long", "quick"]);
+    assert_eq!(rig.starts(), [(2, started(&test_of("quick"), true))]);
+    rig.builds(&["src/b.rs"]);
+    rig.session.begin_anew();
+    rig.lists(&["long", "quick"]);
+    assert_eq!(rig.starts(), [(3, started(&test_of("quick"), true))]);
+}
+
+#[test]
 fn a_picture_the_app_reads_again_shows_in_the_program_that_runs() {
     let mut rig = Rig::showing();
     let files = vec![PathBuf::from("i18n/en-US/app.ftl")];

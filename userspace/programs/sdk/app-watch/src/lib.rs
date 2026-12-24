@@ -25,6 +25,7 @@ mod kept;
 mod kind;
 mod notices;
 mod once;
+mod opening;
 pub mod pictures;
 pub mod previews;
 mod problem;
@@ -35,7 +36,6 @@ mod turn;
 mod variants;
 mod watch;
 
-use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -43,13 +43,14 @@ use app_build::cargo::{Cargo, Package};
 use app_build::kit::Kit;
 use serde::{Deserialize, Serialize};
 
+pub use job::in_a_group;
 pub use once::{Built, build_once};
+pub use opening::Opening;
 pub use problem::{Level, Problem};
 pub use variants::variants;
 pub use watch::Watch;
 
-/// An app, and the SDK it is built with. `dukovo preview` says it to the
-/// program of its window as JSON, in [`Opening`].
+/// An app, and the SDK it is built with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     /// The folder with the app's `bundle.toml`.
@@ -74,40 +75,6 @@ impl Project {
             wrapper: &self.wrapper,
             package: &self.package,
         }
-    }
-}
-
-/// What `dukovo preview` gives the program of its window, as its one
-/// argument.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Opening {
-    /// The app.
-    pub project: Project,
-    /// The folder with Dukovo's fonts, icons and time zones.
-    pub resources: PathBuf,
-    /// Where the window keeps what the person chose in it.
-    pub data: PathBuf,
-    /// The preview to show first, by its name.
-    pub preview: Option<String>,
-}
-
-impl Opening {
-    /// It as an argument.
-    ///
-    /// # Errors
-    ///
-    /// When the path of a file has letters that are no Unicode.
-    pub fn argument(&self) -> io::Result<String> {
-        Ok(serde_json::to_string(self)?)
-    }
-
-    /// The one that `argument` is.
-    ///
-    /// # Errors
-    ///
-    /// When it is none.
-    pub fn of_argument(argument: &str) -> io::Result<Opening> {
-        Ok(serde_json::from_str(argument)?)
     }
 }
 
