@@ -85,13 +85,16 @@ pub struct Given {
     pub apps: Apps,
 }
 
+/// Finds out which app is at the other end of a connection.
+pub type Name = dyn Fn(&UnixStream) -> io::Result<Option<App>> + Send + Sync;
+
 /// How the apps that connect are told apart.
 pub struct Apps {
     /// Has the kernel keep, from now on, which processes are above the one
     /// that connects to this socket.
     pub keep: fn(&UnixListener) -> io::Result<()>,
     /// Which app is at the other end of a connection, if that can be told.
-    pub name: Box<dyn Fn(&UnixStream) -> io::Result<Option<App>> + Send + Sync>,
+    pub name: Box<Name>,
 }
 
 /// What comes to the one thread.

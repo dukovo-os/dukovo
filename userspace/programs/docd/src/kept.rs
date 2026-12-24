@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What docd writes down of the files in the hands of apps, so that an app
+//! that comes back finds them: a file for each app in `handed`, and
+//! `recent.json`, in docd's folder in the person's home.
+//!
+//! Only programs outside a sandbox can write there, and those have the
+//! person's files anyway: no folder that is handed to an app shows it
+//! (`documents`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+
+use file_work::apps::Recent;
+use serde::{Deserialize, Serialize};
+
+use crate::hands::{Hands, Has};
+use crate::recent::Recents;
+use crate::report::report;
+use crate::who::AppKey;
+
+/// The longest name of a file here: some drives take no longer ones.
+const NAME_MAX: usize = 250;
+
+/// What is to be written down again.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Changed {
+    /// The list of this app.
+    Hands(AppKey),
+    /// The files used lately.
+    Recent,
+    /// Nothing more: docd ends.
+    End,
+}
+
+/// The file of an app.
+#[derive(Debug, Serialize, Deserialize)]
+struct Down {
+    app: String,
+    key: String,
+    has: Has,
+}
+
+/// Docd's folder.
+#[derive(Clone, Debug)]
+pub struct Kept(PathBuf);
+
+impl Kept {
+    /// What is kept in `folder`, which need not be there.
+    #[must_use]
+    pub fn at(folder: PathBuf) -> Kept {
+        Kept(folder)
+    }
+
+    fn handed(&self) -> PathBuf {
+        self.0.join("handed")
+    }
+
+    fn recent_file(&self) -> PathBuf {
+        self.0.join("recent.json")
+    }
+
+    /// What the apps have. A file that makes no sense counts for nothing.
+    #[must_use]
+    pub fn hands(&self) -> BTreeMap<AppKey, Has> {
+        let mut hands = BTreeMap::new();
+        for entry in fs::read_dir(self.handed()).into_iter().flatten().flatten() {
+            if entry.path().extension().is_none_or(|ending| ending != "json") {
+                continue;
+            }
+            let down = fs::read(entry.path())
+                .and_then(|text| serde_json::from_slice(&text).map_err(io::Error::from));
+            match down {
+                Ok(Down { app, key, has }) => {
+                    hands.insert(AppKey { id: app, key }, has);
+                }
+                Err(why) => report(&format!("{}: {why}", entry.path().display())),
+            }
+        }
+        hands
+    }
+
+    /// The files used lately.
+    #[must_use]
+    pub fn recent(&self) -> Vec<Recent> {
+        let text = fs::read(self.recent_file()).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    /// Writes down what `changed` says, until it says that docd ends.
+    pub fn write_down(&self, hands: &Hands, recents: &Recents, changed: &Receiver<Changed>) {
+        while let Ok(first) = changed.recv() {
+            // What changed ten times since is written once.
+            let all: BTreeSet<Changed> = std::iter::once(first).chain(changed.try_iter()).collect();
+            for what in &all {
+                let written = match what {
+                    Changed::Hands(key) => self.write_hands(key, hands),
+                    Changed::Recent => {
+                        make(&self.0).and_then(|()| write(&self.recent_file(), &recents.to_write()))
+                    }
+                    Changed::End => return,
+                };
+                if let Err(why) = written {
+                    report(&format!("the list of files that apps have: {why}"));
+                }
+            }
+        }
+    }
+
+    fn write_hands(&self, key: &AppKey, hands: &Hands) -> io::Result<()> {
+        let Some(has) = hands.to_write(key) else { return Ok(()) };
+        make(&self.handed())?;
+        let down = Down { app: key.id.clone(), key: key.key.clone(), has };
+        write(&self.handed().join(file_name(key)?), &down)
+    }
+}
+
+fn make(folder: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
+/// The name of an app's file: its ID and its publisher's key, with each
+/// character that a name may not have, or that parts the two, as its number.
+fn file_name(key: &AppKey) -> io::Result<String> {
+    let plain = |text: &str| -> String {
+        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-');
+        text.bytes()
+            .map(
+                |byte| {
+                    if is_plain(byte) { char::from(byte).into() } else { format!("%{byte:02x}") }
+                },
+            )
+            .collect()
+    };
+    // The key first, so that no ID can make a hidden file.
+    let name = format!("{}_{}.json", plain(&key.key), plain(&key.id));
+    if name.len() > NAME_MAX {
+        return Err(io::Error::other(format!("{}: its ID is too long", key.id)));
+    }
+    Ok(name)
+}
+
+/// Writes `what` to the file at `path` in one step: after a power cut it is as
+/// it was or as it is now.
+///
+/// # Errors
+///
+/// What writing it fails with. Then the file is as it was.
+pub fn write(path: &Path, what: &impl Serialize) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = OpenOptions::new();
+    let mut file = file.write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+    file.write_all(&serde_json::to_vec(what)?)?;
+    file.sync_all()?;
+    fs::rename(&new, path)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::mpsc::channel;
+
+    use file_work::plan::Moment;
+
+    use super::{Changed, Kept, file_name};
+    use crate::hands::{Entry, Hands};
+    use crate::recent::Recents;
+    use crate::who::{App, AppKey};
+
+    /// A folder that goes with the test.
+    pub(crate) struct Folder(pub(crate) PathBuf);
+
+    impl Folder {
+        pub(crate) fn new(name: &str) -> Folder {
+            let folder = std::env::temp_dir().join(format!("docd-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            Folder(folder)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_app_that_comes_back_finds_its_files() {
+        let folder = Folder::new("kept");
+        let kept = Kept::at(folder.0.join("files"));
+        assert!(kept.hands().is_empty() && kept.recent().is_empty());
+        let (changed, hears) = channel();
+        let hands = Hands::new(BTreeMap::new(), changed.clone());
+        let none = folder.0.join("none");
+        let recents = Recents::new(Vec::new(), (none.clone(), none), changed.clone());
+        let key = |id: &str| AppKey { id: id.into(), key: "0a1b".into() };
+        let used = Moment(5, 0);
+        let entry = |place: &str, copy| Entry {
+            place: place.into(),
+            folder: false,
+            change: true,
+            used,
+            copy,
+        };
+        for id in ["org.one", "org.two"] {
+            let app = App { key: key(id), run: 1, network: false };
+            let entries = vec![entry("/home/a.txt", false), entry("/store/copy", true)];
+            assert_eq!(hands.hand(&app, entries), Some(vec![1, 2]));
+        }
+        recents.used(&["/home/a.txt".into()], None, used);
+        changed.send(Changed::End).unwrap();
+        kept.write_down(&hands, &recents, &hears);
+
+        fs::write(kept.handed().join("bad.json"), "{").unwrap();
+        let (changed, _hears) = channel();
+        let again = Hands::new(kept.hands(), changed);
+        assert_eq!(again.entry(&key("org.one"), 1), Some(entry("/home/a.txt", false)));
+        // A copy went with the app, and its number is not given again.
+        assert_eq!(again.entry(&key("org.one"), 2), None);
+        let app = App { key: key("org.one"), run: 2, network: false };
+        assert_eq!(again.hand(&app, vec![entry("/home/b.txt", false)]), Some(vec![3]));
+        assert_eq!(kept.recent(), recents.to_write());
+    }
+
+    #[test]
+    fn no_app_has_the_file_of_another() {
+        let name = |id: &str, key: &str| file_name(&AppKey { id: id.into(), key: key.into() });
+        assert_eq!(name("org.one", "0a").unwrap(), "0a_org.one.json");
+        assert_eq!(name("../x_y", "/").unwrap(), "%2f_..%2fx%5fy.json");
+        assert!(name(&"a".repeat(300), "0a").is_err());
+    }
+}
