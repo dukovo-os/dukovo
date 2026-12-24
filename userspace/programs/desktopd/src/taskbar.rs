@@ -15,6 +15,7 @@ use window_protocols::client::ShellWindow as Window;
 use window_protocols::shell::{How, Progress, ScreenId, state};
 
 use crate::apps::Apps;
+use crate::files::ATLAS;
 
 /// How tall the taskbar is, in the points of the screen.
 pub const HEIGHT: f64 = 40.0;
@@ -168,8 +169,8 @@ pub struct Button {
     /// Whether it can be started as the administrator.
     pub can_elevate: bool,
     /// How far something of its windows is, of
-    /// [`WHOLE`](window_protocols::shell::WHOLE); none while no window says
-    /// so.
+    /// [`WHOLE`](window_protocols::shell::WHOLE), and for Atlas the work on
+    /// files; none while there is nothing to say.
     pub progress: Option<(Progress, u32)>,
     /// How much waits in its app, or 0.
     pub badge: u32,
@@ -205,6 +206,8 @@ pub struct Inputs<'a> {
     pub windows: &'a [Window],
     /// What was kept of them.
     pub history: &'a History,
+    /// How far the work on files is, while there is any.
+    pub work: Option<(Progress, u32)>,
     /// Whether the person can run a program as the administrator.
     pub administrator: bool,
 }
@@ -217,8 +220,9 @@ fn program_name(program: &str) -> String {
 
 /// The buttons of the taskbar on the screen `screen` while it shows the
 /// desktop `desktop`: the pinned apps in the person's order, then the
-/// running ones in the order they opened. A pin of an app that is not
-/// there is not shown.
+/// running ones in the order they opened. While work on files runs, Atlas
+/// is there with or without a window. A pin of an app that is not there is
+/// not shown.
 #[must_use]
 pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Button> {
     let here: Vec<&Window> = inputs
@@ -241,7 +245,12 @@ pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Butto
         .filter(|key| !pinned.iter().any(|(pin, _)| pin == *key))
         .filter(|key| here.iter().any(|w| Key::of(w) == **key))
         .map(|key| (key.clone(), false));
-    let keys: Vec<(Key, bool)> = pinned.iter().cloned().chain(running).collect();
+    let atlas = Key { who: Who::Launcher(ATLAS.to_owned()), elevated: false };
+    let mut keys: Vec<(Key, bool)> = pinned.iter().cloned().chain(running).collect();
+    let works = inputs.work.is_some() && inputs.apps.get(ATLAS).is_some();
+    if works && !keys.iter().any(|(key, _)| *key == atlas) {
+        keys.push((atlas.clone(), false));
+    }
     keys.into_iter()
         .enumerate()
         .map(|(at, (key, pinned))| {
@@ -269,7 +278,7 @@ pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Butto
                 windows: windows.iter().map(|w| w.id).collect(),
                 number: u8::try_from(at + 1).ok().filter(|_| at < NUMBERED),
                 can_elevate: inputs.administrator && app.is_some_and(|app| app.systems),
-                progress: progress_of(&windows),
+                progress: inputs.work.filter(|_| key == atlas).or_else(|| progress_of(&windows)),
                 badge: windows.iter().map(|w| w.badge).max().unwrap_or(0),
                 key,
             }

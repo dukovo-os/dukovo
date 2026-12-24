@@ -26,7 +26,7 @@ fn apps() -> Apps {
     };
     Apps::join(
         &[launcher("a/x", "Alpha"), launcher("b/x", "Beta"), launcher("c/x", "Gamma")],
-        &[system("terminal", "Terminal"), system("help", "Help")],
+        &[system("terminal", "Terminal"), system("help", "Help"), system("atlas", "Atlas")],
         &Language::new("en"),
     )
 }
@@ -57,8 +57,18 @@ fn pins(ids: &[&str]) -> Vec<String> {
 }
 
 fn made(pins: &[String], windows: &[Window], history: &History) -> Vec<Button> {
+    working(None, pins, windows, history)
+}
+
+/// The buttons while the work on files is as far as `work` says.
+fn working(
+    work: Option<(Progress, u32)>,
+    pins: &[String],
+    windows: &[Window],
+    history: &History,
+) -> Vec<Button> {
     let apps = apps();
-    let inputs = Inputs { pins, apps: &apps, windows, history, administrator: true };
+    let inputs = Inputs { pins, apps: &apps, windows, history, work, administrator: true };
     buttons(&inputs, SCREEN, 0)
 }
 
@@ -331,4 +341,21 @@ fn a_pin_is_put_at_its_place_among_those_that_show() {
     ] {
         assert_eq!(put(&all, &shown, id, place), want.map(pins), "{id} to {place}");
     }
+}
+
+#[test]
+fn atlas_shows_the_work_on_files_with_or_without_a_window() {
+    let half = Some((Progress::Normal, 500));
+    let history = History::default();
+    for (pinned, names_then) in
+        [(vec!["help", "atlas"], ["Help", "Atlas"]), (vec!["help"], ["Help", "Atlas"])]
+    {
+        let got = working(half, &pins(&pinned), &[], &history);
+        assert_eq!(names(&got), names_then);
+        assert_eq!((got[0].progress, got[1].progress), (None, half));
+    }
+    assert_eq!(names(&made(&pins(&["help"]), &[], &history)), ["Help"]);
+    let windows = [window(1, "atlas"), window(2, "a/x")];
+    let got = working(half, &[], &windows, &self::history(&windows));
+    assert_eq!((names(&got), got[0].progress), (vec!["Atlas", "Alpha"], half));
 }

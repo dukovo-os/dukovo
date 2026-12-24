@@ -3,8 +3,8 @@
 
 //! A tour of notifications, quick settings and pictures of the screen that
 //! keeps a picture of each surface, to be laid beside its drawing. It checks
-//! next to nothing, and is not a part of the tests:
-//! `./ob test boot desktop-tour-3` writes `out/tour/NAME.ppm`.
+//! next to nothing, and is not a part of the tests. The pictures are written
+//! to `out/tour/NAME.ppm` by `./ob test boot desktop-tour-3`.
 
 use super::super::*;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};

@@ -19,6 +19,9 @@ use settings_file::files::{self, Files};
 
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod room;
+pub mod work;
+
 /// Atlas's launcher.
 pub const ATLAS: &str = "atlas";
 
@@ -37,6 +40,8 @@ const RECENT_MOST: usize = 5;
 pub enum Opens {
     /// A window of this folder.
     Folder(PathBuf),
+    /// One with what takes the most room in it first.
+    BySize(PathBuf),
     /// The window of the work that runs.
     Work,
     /// The question whether to empty the Trash.
@@ -49,6 +54,7 @@ impl Opens {
     pub fn start(self) -> (Option<String>, Option<PathBuf>) {
         let (task, folder) = match self {
             Opens::Folder(folder) => (Some(HERE), Some(folder)),
+            Opens::BySize(folder) => (Some("by-size"), Some(folder)),
             Opens::Work => (Some("work"), None),
             Opens::EmptyTrash => (Some("empty-trash"), None),
         };
@@ -59,7 +65,7 @@ impl Opens {
     #[must_use]
     pub fn icon(&self) -> &'static str {
         match self {
-            Opens::Folder(_) => "folder",
+            Opens::Folder(_) | Opens::BySize(_) => "folder",
             Opens::Work => "folder-copy",
             Opens::EmptyTrash => "user-trash-full",
         }

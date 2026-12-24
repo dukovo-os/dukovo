@@ -22,8 +22,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use notifications::{
-    BURST, Item, KEPT, Kind, Lines, List, NAME_MAX, PICTURE_MAX, ROOT, Request, Send, Told, WINDOW,
-    clean,
+    BURST, Item, KEPT, Kind, Lines, List, NAME_MAX, PICTURE_MAX, ROOT, Request, Send, Told,
+    Urgency, WINDOW, clean,
 };
 use serde::Serialize;
 use sysapi::lineage;
@@ -296,6 +296,16 @@ impl Client {
         listed.chain(self.sender.user).chain(desktop)
     }
 
+    /// Whose what it sends is. A desktop tells its person of the system's
+    /// work, such as files that were copied, and is the system to them: it
+    /// draws whatever they are told as it is, so nothing is gained by one
+    /// that says what is not so. The name keeps those of each account apart.
+    fn speaker(&self) -> Sender {
+        let Some(desktop) = self.desktop() else { return self.sender.clone() };
+        let name = format!("desktop of {}", desktop.account);
+        Sender { process: self.sender.process, name, user: Some(ROOT), ..Sender::default() }
+    }
+
     /// Answers a request, after which a connection that did not ask to stay
     /// open ends.
     fn answers(&mut self, told: &Told) {
@@ -546,16 +556,15 @@ impl Notifyd {
         }
         // The kernel says that root's service opened a desktop's connection,
         // which a program of the person's holds: it speaks for the person,
-        // and neither for the system nor for another account.
-        let as_sender =
-            matches!(request, Request::Send(_) | Request::Withdraw { .. } | Request::Forget { .. });
-        if as_sender && self.clients[i].desktop().is_some() {
-            return self.refuse(i, "a desktop's connection shows and answers, and sends nothing");
+        // and not for another account.
+        if let (Some(desktop), Request::Forget { .. }) = (self.clients[i].desktop(), &request) {
+            let why = format!("a desktop speaks for account {} alone", desktop.account);
+            return self.refuse(i, why);
         }
         match request {
             Request::Send(send) => self.send(i, send, clock),
             Request::Withdraw { key } => {
-                let events = self.accounts.withdraw(&self.clients[i].sender, &key, clock);
+                let events = self.accounts.withdraw(&self.clients[i].speaker(), &key, clock);
                 self.clients[i].answers(&Told::Done);
                 // A program may ask this as often as it likes: where nothing
                 // was withdrawn there is nothing more to do.
@@ -587,7 +596,15 @@ impl Notifyd {
     /// Takes the notification client `i` sends, or has its picture come
     /// first.
     fn send(&mut self, i: usize, send: Box<Send>, clock: Clock) {
-        let sender = &self.clients[i].sender;
+        let (sender, mut send) = (self.clients[i].speaker(), send);
+        if let Some(desktop) = self.clients[i].desktop() {
+            if send.picture.is_some() {
+                return self.refuse(i, "a desktop's connection sends no pictures");
+            }
+            send.to = vec![desktop.account];
+            // What cannot wait is for the services that see to it.
+            send.urgency = send.urgency.filter(|urgency| *urgency != Urgency::Critical);
+        }
         let taken = self.limiter.take(&sender.owner(), clock.now);
         if taken == Taken::First {
             let name = sender.app.as_ref().map_or(&sender.name, |app| &app.id);
@@ -687,7 +704,7 @@ impl Notifyd {
     }
 
     fn take(&mut self, i: usize, send: &Send, picture: Option<&[u8]>, clock: Clock) {
-        match self.accounts.send(&self.clients[i].sender, send, picture, clock) {
+        match self.accounts.send(&self.clients[i].speaker(), send, picture, clock) {
             Err(why) => self.refuse(i, why),
             Ok((id, events)) => {
                 self.clients[i].answers(&Told::Id(id));

@@ -53,10 +53,13 @@ use crate::wallpaper::{self, Painter, Shown};
 mod desktop_icons;
 mod previews;
 mod views;
+mod work;
 
 pub use desktop_icons::{DesktopCommand, DesktopItem};
 pub use previews::PreviewCommand;
 pub use views::{SpreadInput, SwitcherInput, ViewCommand};
+use work::Work;
+pub use work::WorkCommand;
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
@@ -126,6 +129,8 @@ pub enum DeskCommand {
     Settings,
     /// The folders of Atlas's list were read.
     Folders(Folders),
+    /// Something of the work on files, or of the room for it.
+    Work(WorkCommand),
     /// Pictures for the screens were made.
     Wallpaper(Vec<Hung>),
     /// The machine's state is to be read.
@@ -243,6 +248,7 @@ impl Commands for DeskCommand {
             DeskCommand::Portrait(_) => "desk.portrait",
             DeskCommand::Settings => "desk.settings",
             DeskCommand::Folders(_) => "desk.folders",
+            DeskCommand::Work(_) => "desk.work",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
             DeskCommand::Look => "desk.look",
             DeskCommand::Machine(_) => "desk.machine",
@@ -323,6 +329,7 @@ pub struct Desk {
     preferences: Preferences,
     /// Those of Atlas's list on the taskbar.
     folders: Folders,
+    work: Work,
     apps: Apps,
     index: Index,
     usage: Usage,
@@ -408,6 +415,7 @@ impl Desk {
     #[must_use]
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
+        let work = Work::new(person.uid);
         let [favorites, recent] = files::kept_in(&places.home);
         let beside = [Path::new(AUDIO), &favorites, &recent];
         let (mut preferences, wrong) = Preferences::new(places.settings.clone(), personal, &beside);
@@ -432,6 +440,7 @@ impl Desk {
             settings_looked: None,
             preferences,
             folders: Folders::default(),
+            work,
             apps: Apps::default(),
             usage,
             icons: Icons::default(),
@@ -646,6 +655,7 @@ impl Desk {
             apps: &self.apps,
             windows: &self.list.windows,
             history: &self.history,
+            work: self.work.share(),
             administrator: self.person.administrator,
         };
         taskbar::buttons(&inputs, screen, desktop)
@@ -740,6 +750,7 @@ impl Desk {
                 self.name_desktops(cx);
                 self.view_windows(cx);
                 self.preview_windows(cx);
+                self.look_at_work(cx);
             }
             ShellEvent::Key(key) => {
                 self.view_key(key, cx);
@@ -1143,6 +1154,7 @@ impl Desk {
         if self.follows != Follows::TheSystem {
             return Ok(());
         }
+        cx.run_next(DeskCommand::Work(WorkCommand::Room));
         let sender = cx.sender();
         let heard = move |list| {
             sender.send(DeskCommand::Apps(list));
@@ -1208,6 +1220,7 @@ impl Model for Desk {
             DeskCommand::Portrait(Err(why)) => log::say(&why),
             DeskCommand::Settings => self.look_at_settings(cx),
             DeskCommand::Folders(folders) => self.folders = folders,
+            DeskCommand::Work(command) => self.work_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Look => {
                 if let Follows::Nothing(machine) = &self.follows {
@@ -1292,7 +1305,11 @@ impl Model for Desk {
         let keep = self.usage.save_at(self.now).map(|due| self.clock.time_of(due));
         let times = [self.previews.due(), self.strip.due()];
         let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
+        let [work, waits, room] = self.work_subscriptions();
         subscriptions![
+            work,
+            waits,
+            room,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),

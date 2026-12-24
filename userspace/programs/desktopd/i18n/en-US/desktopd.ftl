@@ -404,4 +404,13 @@ bell = { $count ->
    *[other] Notifications, { $count } not seen
 }
 bell-quiet = { $bell }, do not disturb is on
+work-take-it-out = You can take it out.
+work-copy-cut-off = A copy to { $to } was cut off
+work-move-cut-off = A move to { $to } was cut off
+work-whole = { $done } of { $of } files are there and whole.
+work-go-on = Go on
+work-leave-it = Leave it
+disk-almost-full = Main disk has { $free } left
+disk-almost-full-trash = The Trash uses { $size }.
+see-what-uses-space = See what uses space
 eject-gone = The drive could not be ejected.

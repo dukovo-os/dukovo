@@ -70,7 +70,7 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text(&unlock_typed(1))?;
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     vm.press(&["esc"])?;
-    vm.expect("alice: unlock 1 ended 1")?;
+    vm.expect_ahead("alice: unlock 1 ended 1")?;
     vm.expect(&format!("sessiond: session {alice} is in front"))?;
 
     // The second time she mistypes, and then does not.
