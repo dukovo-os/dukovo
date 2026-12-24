@@ -955,10 +955,13 @@ where
 
     /// The output of each screen that [`Screens::draw`] draws a frame for at
     /// `now_ns`.
-    pub fn drawn_at(&self, now_ns: u64) -> Vec<Output> {
-        let due = |screen: &&Screen<L>| screen.pace.due(now_ns).is_some_and(|due| due <= now_ns);
-        let shown = if self.front { &self.shown[..] } else { &[] };
-        shown.iter().filter(due).map(|screen| screen.output.clone()).collect()
+    pub fn drawn_at(&mut self, now_ns: u64) -> Vec<Output> {
+        let shown = if self.front { &mut self.shown[..] } else { &mut [] };
+        let due = shown.iter_mut().filter_map(|screen| {
+            let due = screen.pace.due(now_ns)?;
+            (due <= now_ns).then(|| screen.output.clone())
+        });
+        due.collect()
     }
 
     /// Draws a frame for each screen that is due one at `now_ns`.
