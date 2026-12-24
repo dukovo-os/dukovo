@@ -18,7 +18,12 @@
 
 use display::loan::reader::Readers;
 
+use crate::SECOND;
 use crate::sessions::{Number, Sessions};
+
+/// How long readerd has to start or to end once the person asked for it.
+/// consoled looks for it every 2 seconds.
+const SETTLES: u64 = 10 * SECOND;
 
 /// Who has the screens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,10 +41,11 @@ pub enum Whose {
 impl Whose {
     /// Who has them as `sessions` stand.
     pub fn of(sessions: &Sessions) -> Whose {
-        if sessions.shows_own() {
-            return Whose::Own;
+        match sessions.heard() {
+            Some(number) => Whose::Session(number),
+            None if sessions.shows_own() => Whose::Own,
+            None => Whose::Nobody,
         }
-        sessions.front().map_or(Whose::Nobody, Whose::Session)
     }
 }
 
@@ -48,10 +54,15 @@ impl Whose {
 pub struct ReadOut {
     /// Whether the screen reader reads sessiond's own screens.
     on: bool,
+    /// What the person asked for last, and until when consoled may still
+    /// tell of what they asked for before.
+    asked: Option<(bool, u64)>,
     /// Who read when consoled last said so.
     readers: Readers,
-    /// Whose words were last read.
+    /// Whose words are read.
     whose: Whose,
+    /// Whether sessiond's own page is still to be read whole.
+    page: bool,
 }
 
 impl ReadOut {
@@ -60,30 +71,57 @@ impl ReadOut {
         self.on
     }
 
-    /// The person turned the reader on or off. It reads once consoled
-    /// tells that readerd listens.
-    pub fn turn(&mut self, on: bool) {
+    /// The person turned the reader on or off, at `now`. It reads once
+    /// consoled tells that readerd listens.
+    pub fn turn(&mut self, on: bool, now: u64) {
         self.on = on;
+        self.asked = Some((on, now + SETTLES));
     }
 
-    /// consoled told that `readers` read. A reader that began to listen is
-    /// on, whoever started it, and one that went away is off. Of whatever
-    /// began to read, sessiond's own screens are new to it.
-    pub fn told(&mut self, readers: Readers) {
+    /// consoled told, at `now`, that `readers` read. A reader that began to
+    /// listen is on, whoever started it, and one that went away is off; but
+    /// where the person has just asked for the other, it is what they asked
+    /// for before that began or ended. To whatever began to read,
+    /// sessiond's own page is new. A braille display that joins the voice
+    /// shows the row the voice is at, which the loan keeps, and nothing is
+    /// said again for it.
+    pub fn told(&mut self, readers: Readers, now: u64) {
         let before = std::mem::replace(&mut self.readers, readers);
         if readers.speech != before.speech {
-            self.on = readers.speech;
+            let asked = self.asked.filter(|&(_, until)| now < until);
+            if asked.is_none_or(|(on, _)| on == readers.speech) {
+                (self.on, self.asked) = (readers.speech, None);
+            }
         }
-        let began = (readers.speech && !before.speech) || (readers.braille && !before.braille);
-        if began && self.whose == Whose::Own {
-            self.whose = Whose::Nobody;
+        if (readers.speech && !before.speech) || (readers.any() && !before.any()) {
+            self.page = self.whose == Whose::Own;
         }
     }
 
     /// The screens are `whose` now. Returns whether they are newly so: what
     /// was being read of another's is then over.
     pub fn is_for(&mut self, whose: Whose) -> bool {
-        std::mem::replace(&mut self.whose, whose) != whose
+        if self.whose == whose {
+            return false;
+        }
+        (self.whose, self.page) = (whose, whose == Whose::Own);
+        true
+    }
+
+    /// Whether what session `number` has said is passed on.
+    pub fn hears(&self, number: Number) -> bool {
+        self.whose == Whose::Session(number)
+    }
+
+    /// Whether what changed on sessiond's own screens is read.
+    pub fn reads_own(&self) -> bool {
+        self.whose == Whose::Own
+    }
+
+    /// Takes whether sessiond's own page is to be read whole now, as it is
+    /// once after it came to the front or something began to read.
+    pub fn take_page(&mut self) -> bool {
+        std::mem::take(&mut self.page)
     }
 }
 
@@ -93,34 +131,64 @@ mod tests {
 
     const NONE: Readers = Readers { speech: false, braille: false };
     const SPEECH: Readers = Readers { speech: true, braille: false };
+    const BRAILLE: Readers = Readers { speech: false, braille: true };
     const BOTH: Readers = Readers { speech: true, braille: true };
 
     #[test]
     fn a_reader_that_runs_for_the_whole_computer_is_on_at_the_sign_in() {
         let mut out = ReadOut::default();
         assert!(!out.is_on());
-        out.told(SPEECH);
+        out.told(SPEECH, 0);
         assert!(out.is_on());
         // Turned off here, it is off, though readerd listens a moment more
         // and a display is plugged in meanwhile.
-        out.turn(false);
-        out.told(BOTH);
+        out.turn(false, SECOND);
+        out.told(BOTH, SECOND);
         assert!(!out.is_on());
-        out.told(NONE);
+        out.told(NONE, 2 * SECOND);
         assert!(!out.is_on());
     }
 
     #[test]
     fn a_reader_turned_on_is_on_before_it_listens_and_off_when_it_went() {
         let mut out = ReadOut::default();
-        out.turn(true);
-        out.told(NONE);
+        out.turn(true, 0);
+        out.told(NONE, 0);
         assert!(out.is_on());
-        out.told(SPEECH);
-        out.told(NONE);
+        out.told(SPEECH, SECOND);
+        out.told(NONE, 2 * SECOND);
         assert!(!out.is_on());
         // It came back, as when consoled was started again.
-        out.told(SPEECH);
+        out.told(SPEECH, 3 * SECOND);
+        assert!(out.is_on());
+    }
+
+    #[test]
+    fn of_two_quick_turns_the_last_one_counts() {
+        let mut out = ReadOut::default();
+        out.told(SPEECH, 0);
+        // Off and on again, before readerd ended for the first.
+        out.turn(false, SECOND);
+        out.turn(true, SECOND);
+        out.told(NONE, 2 * SECOND);
+        assert!(out.is_on());
+        out.told(SPEECH, 4 * SECOND);
+        // On and off again, before it listened for the first.
+        out.turn(false, 5 * SECOND);
+        out.told(NONE, 6 * SECOND);
+        out.turn(true, 7 * SECOND);
+        out.turn(false, 7 * SECOND);
+        out.told(SPEECH, 8 * SECOND);
+        assert!(!out.is_on());
+        out.told(NONE, 9 * SECOND);
+        assert!(!out.is_on());
+    }
+
+    #[test]
+    fn what_was_asked_long_ago_does_not_hide_a_reader_that_root_starts() {
+        let mut out = ReadOut::default();
+        out.turn(false, 0);
+        out.told(SPEECH, SETTLES);
         assert!(out.is_on());
     }
 
@@ -134,19 +202,54 @@ mod tests {
     }
 
     #[test]
-    fn what_begins_to_read_reads_these_screens_anew_and_leaves_a_session_s_alone() {
+    fn only_the_session_in_front_is_heard_and_none_behind_these_screens() {
+        let mut out = ReadOut::default();
+        assert!(!out.hears(40) && !out.reads_own());
+        out.is_for(Whose::Session(40));
+        assert!(out.hears(40) && !out.hears(41) && !out.reads_own());
+        out.is_for(Whose::Session(41));
+        assert!(!out.hears(40) && out.hears(41));
+        out.is_for(Whose::Own);
+        assert!(!out.hears(40) && !out.hears(41) && out.reads_own());
+        out.is_for(Whose::Nobody);
+        assert!(!out.hears(40) && !out.reads_own());
+    }
+
+    #[test]
+    fn the_page_that_came_to_the_front_waits_to_be_read_whoever_speaks_first() {
+        let mut out = ReadOut::default();
+        out.told(SPEECH, 0);
+        out.is_for(Whose::Session(40));
+        assert!(!out.take_page());
+        out.is_for(Whose::Own);
+        // A session behind is read off meanwhile.
+        out.is_for(Whose::Own);
+        assert!(!out.hears(40));
+        assert!(out.take_page());
+        assert!(!out.take_page());
+        // One that left the front again is not read over the session.
+        out.is_for(Whose::Nobody);
+        out.is_for(Whose::Own);
+        out.is_for(Whose::Session(40));
+        assert!(!out.take_page());
+    }
+
+    #[test]
+    fn what_begins_to_read_is_read_the_page_and_a_display_beside_the_voice_is_not() {
         let mut out = ReadOut::default();
         out.is_for(Whose::Own);
-        out.told(SPEECH);
-        assert!(out.is_for(Whose::Own));
-        out.told(BOTH);
-        assert!(out.is_for(Whose::Own));
-        // One that goes begins nothing.
-        out.told(SPEECH);
-        assert!(!out.is_for(Whose::Own));
-        // A session's own reader reads it whole when it starts.
+        assert!(out.take_page());
+        out.told(BRAILLE, 0);
+        assert!(out.take_page());
+        out.told(BOTH, 0);
+        assert!(out.take_page());
+        out.told(SPEECH, 0);
+        out.told(BOTH, 0);
+        assert!(!out.take_page());
+        // In a session its own reader begins to read.
         out.is_for(Whose::Session(40));
-        out.told(BOTH);
-        assert!(!out.is_for(Whose::Session(40)));
+        out.told(NONE, 0);
+        out.told(SPEECH, 0);
+        assert!(!out.take_page());
     }
 }

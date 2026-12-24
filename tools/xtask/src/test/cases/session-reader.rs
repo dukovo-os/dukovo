@@ -15,13 +15,17 @@
 //! - her lock screen, and nothing of what her terminal prints behind it;
 //! - Super+Ctrl+S in her session turns the reader off, after which nothing
 //!   is said, and on again, after which her window is;
+//! - sessiond, which she has restarted, after her password at a prompt that
+//!   is read to her: the people to choose from, and her session once she
+//!   has unlocked it;
 //! - a braille display that is plugged in shows her terminal's line, and
 //!   its routing key moves the shell's cursor; it shows the lock screen's
-//!   field while that is there, and her line again after it;
+//!   field while that is there, with the number of characters typed in it,
+//!   and her line again after it;
 //! - bob, who signs in while her session is behind, hears his own terminal
 //!   and nothing of hers, which prints all the while.
 //!
-//! Neither password is ever said, nor shown on the display.
+//! Neither password is ever said, and hers is not shown on the display.
 
 use super::super::*;
 use super::braille::Display;
@@ -51,7 +55,7 @@ const MACHINE: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "session-reader",
-    about: "the screen reader and a braille display from the graphical sign-in on (ADRs 0881, 0882, 1188): with the kernel flag speech, readerd says the people to choose from and alice's sign-in, then in her session the terminal and a command's output; the lock screen, and nothing her terminal prints behind it; Super+Ctrl+S turns the reader off and on; a braille display shows her terminal's line, moves the shell's cursor by its routing key, and shows the lock screen's field; bob, who signs in meanwhile, hears his terminal and nothing of hers; neither password is said or shown",
+    about: "the screen reader and a braille display from the graphical sign-in on (ADRs 0881, 0882, 1188): with the kernel flag speech, readerd says the people to choose from and alice's sign-in, then in her session the terminal and a command's output; the lock screen, and nothing her terminal prints behind it; Super+Ctrl+S turns the reader off and on; sessiond restarted from her terminal reads its screens and her session again; a braille display shows her terminal's line, moves the shell's cursor by its routing key, and shows how much is typed in the lock screen's field; bob, who signs in meanwhile, hears his terminal and nothing of hers; no password is said",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -81,6 +85,7 @@ fn reads(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let alice = alice_signs_in(vm)?;
     behind_the_lock(vm, alice)?;
     off_and_on(vm)?;
+    beyond_sessiond(vm, alice)?;
     let mut display = in_braille(vm, case, alice)?;
     beside_bob(vm, alice, &mut display)?;
     let log = vm.log();
@@ -184,6 +189,24 @@ fn off_and_on(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
+/// sessiond ends and starts again, as alice asks from her terminal: the
+/// prompt for her password is read, then the sign-in of the new sessiond,
+/// and her session once she is back in it.
+fn beyond_sessiond(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    vm.type_text("elevate service sessiond restart\n")?;
+    vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
+    said(vm, "Terminal wants to run a command as administrator")?;
+    vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
+    said(vm, "Choose who signs in")?;
+    vm.expect_anywhere(&format!("sessiond: took back session {alice} of alice, locked"))?;
+    vm.press(&["ret"])?;
+    said(vm, "Locked")?;
+    unlocks(vm, alice)?;
+    said(vm, " - Terminal, window")?;
+    vm.type_text("clear; echo again-$((6 * 7))\n")?;
+    said_alone(vm, "again-42")
+}
+
 /// A braille display, plugged in while alice's session is in front: her
 /// terminal's line, a routing key that moves the shell's cursor through
 /// sessiond, and the lock screen's field while that shows.
@@ -197,15 +220,20 @@ fn in_braille(vm: &mut Vm, case: &Case, alice: u64) -> Result<Display, String> {
     serve_for(&mut display, ROUTING)?;
     vm.type_text("x\n")?;
     vm.expect("alice: xdukovo-braille")?;
-    display.expect("% ")?;
+    vm.type_text("true felt")?;
+    display.expect("% true felt")?;
     locks(vm, alice)?;
     display.expect("assword")?;
     // As many characters as were typed, and none of them.
     vm.type_text(ALICE_PASSWORD)?;
-    display.expect(&format!("{} characters", ALICE_PASSWORD.len()))?;
+    let field = display.expect(&format!("{} characters", ALICE_PASSWORD.len()))?;
+    if field.contains(ALICE_PASSWORD) {
+        return Err(format!("the braille display shows the password: {field:?}"));
+    }
     vm.press(&["ret"])?;
     vm.expect(&format!("sessiond: session {alice} is in front"))?;
-    display.expect("% ")?;
+    display.expect("% true felt")?;
+    vm.press(&["ret"])?;
     Ok(display)
 }
 
@@ -215,6 +243,7 @@ fn beside_bob(vm: &mut Vm, alice: u64, display: &mut Display) -> Result<(), Stri
     vm.type_text("clear; while sleep 1; do echo hers-$((6 * 7)); done &\n")?;
     said(vm, "hers-42")?;
     locks(vm, alice)?;
+    said(vm, "Locked")?;
     let from = vm.log().len();
     // From the password field to the Unlock button and on to Switch user.
     vm.press(&["tab", "tab", "ret"])?;
@@ -227,6 +256,7 @@ fn beside_bob(vm: &mut Vm, alice: u64, display: &mut Display) -> Result<(), Stri
     has_a_terminal(vm, "bob")?;
     vm.type_text("echo his-$((6 * 7))\n")?;
     said_alone(vm, "his-42")?;
-    display.expect("% ")?;
+    vm.type_text("true his")?;
+    display.expect("% true his")?;
     never_said(vm, from, "hers-42")
 }

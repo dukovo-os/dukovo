@@ -300,6 +300,25 @@ impl Sessions {
         self.lent.filter(|_| self.asked_back.is_none() && !self.raised && self.stacked)
     }
 
+    /// The session whose windows are the person's to hear: the one in
+    /// front, and while the screens are off for idle, the one that shows
+    /// when they turn on again, since who listens needs no picture.
+    pub fn heard(&self) -> Option<Number> {
+        if self.dark && self.stacked && !self.raised { self.wanted() } else { self.front() }
+    }
+
+    /// The session that is to have the front: the person's, if it is up and
+    /// unlocked and no prompt shows in its place.
+    fn wanted(&self) -> Option<Number> {
+        self.chosen.filter(|&number| self.can_show(number) && self.prompting != Some(number))
+    }
+
+    /// Whether session `number` may show. One that signs out may still show
+    /// its sheet, which asks the person about work that is not saved.
+    fn can_show(&self, number: Number) -> bool {
+        self.sessions.get(&number).is_some_and(|s| s.phase == Phase::Up && !s.locked)
+    }
+
     /// The session the person works in.
     pub fn chosen(&self) -> Option<Number> {
         self.chosen
@@ -936,11 +955,6 @@ impl Sessions {
 
     /// The step that brings who is in front closer to who should be.
     fn settle(&mut self, now: u64) -> Vec<Do> {
-        // One that signs out may still show its sheet, which asks the
-        // person about work that is not saved.
-        let shows = |sessions: &Sessions, number: &Number| {
-            sessions.sessions.get(number).is_some_and(|s| s.phase == Phase::Up && !s.locked)
-        };
         let signing_out = |sessions: &Sessions, number: &Number| {
             sessions.sessions.get(number).is_some_and(|s| s.signing_out)
         };
@@ -949,7 +963,7 @@ impl Sessions {
         // wait again.
         if let Some(prompting) = self.prompting
             && (self.chosen != Some(prompting)
-                || !shows(self, &prompting)
+                || !self.can_show(prompting)
                 || signing_out(self, &prompting))
         {
             self.prompting = None;
@@ -957,9 +971,7 @@ impl Sessions {
         if !self.stacked || self.raised || self.dark {
             return Vec::new();
         }
-        let wanted =
-            self.chosen.filter(|number| shows(self, number) && self.prompting != Some(*number));
-        match (self.lent, wanted) {
+        match (self.lent, self.wanted()) {
             (Some(lent), wanted) if wanted != Some(lent) => {
                 let why = match self.sessions.get(&lent) {
                     Some(session) if session.locked => Why::Lock,
@@ -1518,6 +1530,31 @@ mod tests {
         // The lock time passed while they were off.
         sessions.lock(40, Locks::AtOnce, 13 * S);
         assert_eq!(sessions.set_dark(false, 14 * S), []);
+    }
+
+    #[test]
+    fn a_session_is_heard_on_while_the_screens_are_off_until_it_locks() {
+        let mut sessions = ana_in_front();
+        assert_eq!(sessions.heard(), Some(40));
+        sessions.set_dark(true, 10 * S);
+        assert_eq!(sessions.heard(), Some(40));
+        sessions.layer(Layer::Front, 10 * S);
+        assert_eq!((sessions.heard(), sessions.shows_own()), (Some(40), true));
+        sessions.lock(40, Locks::AtOnce, 11 * S);
+        assert_eq!(sessions.heard(), None);
+        sessions.set_dark(false, 12 * S);
+        assert_eq!((sessions.heard(), sessions.shows_own()), (None, true));
+    }
+
+    #[test]
+    fn a_session_under_the_secure_screen_or_behind_a_text_console_is_not_heard() {
+        let mut sessions = ana_in_front();
+        sessions.layer(Layer::Raised, 10 * S);
+        assert_eq!(sessions.heard(), None);
+        let mut sessions = ana_in_front();
+        sessions.layer(Layer::Recalled, 10 * S);
+        sessions.set_dark(true, 11 * S);
+        assert_eq!(sessions.heard(), None);
     }
 
     #[test]

@@ -48,14 +48,17 @@ lock screen, where nothing of it is shown.
   text console comes to the front, what was still being said ends at
   once. The text screen a session last wrote for a braille display is
   kept, and shown again when the session comes back, as its reader does
-  not write it a second time.
+  not write it a second time. While the screens are off for idle, the
+  session that shows when they turn on again is heard on, since who listens
+  needs no picture, until it locks.
 - **sessiond reads its own screens itself.** The sign-in, the lock screen
   and the secure screen are said and shown in braille by sessiond, the
   whole page as they come to the front. No session has a say while they
   show, so nothing behind a lock is heard or felt. A password field says
   how many characters it holds.
 - **A braille display's keys go where the keyboard's go**: to the session
-  in front, or to sessiond's own fields.
+  in front, or to sessiond's own fields. They count as the person's input,
+  and one that finds the screens off turns them on and does nothing else.
 - **One switch.** The reader is on when a person turned it on, at the
   sign-in, in Settings, with `session reader` or with Super+Ctrl+S, and
   when readerd runs for the whole computer. windowd has no switch of its

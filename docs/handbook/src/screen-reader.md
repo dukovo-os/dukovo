@@ -39,7 +39,8 @@ choose *Screen reader* from the menu at the bottom left
 ([Signing in](signing-in.md#accessibility-at-the-sign-in)). The same keys
 turn it on and off in the desktop, and so do Settings, on its Accessibility
 page, and `session reader on`. It stays as you left it, also after the
-computer starts again.
+computer starts again, unless `reader on` has the reader start with the
+system: then it is on again at each start.
 
 ## From power-on
 

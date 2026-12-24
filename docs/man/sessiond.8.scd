@@ -315,8 +315,10 @@ says, and its text screen for a braille display. What another session's
 reader says is dropped, so that a person hears nothing of a session behind
 theirs, and nobody at a locked screen hears what is behind the lock. What
 was still being said ends as another session or screen comes to the
-front. What a braille display types goes to the session in front, or into
-sessiond's own screens.
+front. A session that is not locked is read on while idle has the screens
+off. What a braille display types goes to the session in front, or into
+sessiond's own screens, and counts as input: it turns the screens on, as a
+key does.
 
 # IDLE
 
