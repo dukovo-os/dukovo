@@ -49,4 +49,4 @@ mod words;
 mod work_window;
 mod working;
 
-pub use app::launch;
+pub use app::{app, home, launch};

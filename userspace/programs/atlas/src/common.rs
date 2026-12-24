@@ -169,6 +169,13 @@ impl Common {
         }
     }
 
+    /// The same with `docd` for the work on files, not the one of the
+    /// person that runs this.
+    #[must_use]
+    pub fn served_by(self, docd: Docd) -> Common {
+        Common { docd, ..self }
+    }
+
     /// The same with other `drives` than the computer's.
     #[cfg(test)]
     pub(crate) fn with_drives(self, drives: Drives) -> Common {
