@@ -20,6 +20,7 @@ const OPTIONS: Options = Options {
     aids: false,
     leaves: false,
     starts: false,
+    beside: false,
 };
 
 /// The headers that show, from the left.
