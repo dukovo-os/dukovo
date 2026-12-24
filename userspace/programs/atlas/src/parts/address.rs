@@ -56,6 +56,7 @@ fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
         )
         .leaves_keyboard()
         .popover_edge(Token::Warn)
+        .own_focus_ring()
 }
 
 /// Why the path that was entered leads nowhere, with a link to the folder

@@ -30,9 +30,8 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let id = pane.list();
     let layout = columns::layout(pane.view(), pane.place(), &atlas.kept.get());
     let columns = columns::offered(pane.place()).iter().enumerate();
-    let columns = columns.map(|(at, &column)| {
-        described(id, column, at).width(columns::width(column, pane.place()))
-    });
+    let columns = columns
+        .map(|(at, &column)| described(id, column, at).width(columns::width(column, pane.place())));
     let table = table(move |atlas: &Atlas| atlas.keys(id), columns)
         .sort(pane.view().order.sorts(), move |sorts| says(id, OnList::Sorted(sorts)))
         .single_sort()
