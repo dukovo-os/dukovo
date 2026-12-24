@@ -39,7 +39,7 @@ pub(super) const DRAGS: u32 = 25;
 
 /// The word typed to the list, and the gap between its letters.
 const WORD: &str = "note 5";
-const BETWEEN_LETTERS: Duration = Duration::from_millis(100);
+const BETWEEN_LETTERS: Duration = Duration::from_millis(103);
 
 /// From one word to the next: long after the list has taken the word before
 /// as ended, and shown its match.
