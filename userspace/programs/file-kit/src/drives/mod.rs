@@ -8,8 +8,9 @@
 //! A program keeps one [`Drives`]. It is there at once, without the room,
 //! since asking a drive for that can take a while; [`Drives::news`] brings
 //! the room, and tells whenever a drive comes or goes. Nothing tells when a
-//! drive fills or empties: whoever hears of work on files, or shows another
-//! folder, has the room asked for again ([`Drives::ask_room`]).
+//! drive fills or empties: whoever hears of work on files, shows another
+//! folder or the drives, or sees the person come back from another program,
+//! has the room asked for again ([`Drives::ask_room`]).
 //! [`ask`] has one ejected, unlocked or renamed by authd(8).
 //!
 //! What is known of the drives is what volumed(8) wrote

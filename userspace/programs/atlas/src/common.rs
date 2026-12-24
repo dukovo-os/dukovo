@@ -103,6 +103,9 @@ pub enum CommonCommand {
     /// The drives changed, or the room on them.
     #[command(internal)]
     Drives(drives::News),
+    /// The system changed, or the person came back to Atlas.
+    #[command(internal)]
+    System(SystemEvent),
     /// This is asked of a drive.
     #[command(internal)]
     Drive(Asked),
@@ -502,6 +505,11 @@ impl Model for Common {
             CommonCommand::Drives(news) => {
                 self.drives.hear(news);
             }
+            // Another program may have filled a drive or emptied it.
+            CommonCommand::System(SystemEvent::Returned | SystemEvent::Wake) => {
+                self.drives.ask_room();
+            }
+            CommonCommand::System(_) => {}
             CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
             CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
             CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
@@ -534,6 +542,7 @@ impl Model for Common {
         let all = subscriptions![
             self.settings.news(CommonCommand::Settings),
             self.drives.news(CommonCommand::Drives),
+            system::events(CommonCommand::System),
             jobs.map(CommonCommand::Jobs),
             back.map(|back| CommonCommand::Back(Box::new(back))),
         ];

@@ -70,7 +70,11 @@ impl Listed {
                 Some(Folder::as_administrator(path, common.docd().clone(), setup))
             }
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
-            Where::Computer => None,
+            Where::Computer => {
+                // The free room is what is looked at here.
+                common.drives().ask_room();
+                None
+            }
         };
     }
 

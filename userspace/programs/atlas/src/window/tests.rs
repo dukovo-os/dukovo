@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
@@ -19,6 +19,7 @@ use file_kit::drives::{Drives, Room, Source};
 use file_kit::places::Where;
 
 use super::Atlas;
+use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
@@ -95,6 +96,39 @@ fn the_free_room_is_asked_for_again_whenever_a_file_comes_in_the_folder() {
         fs::write(format!("{letters}/{name}"), "Dear").unwrap();
         wait_for(&mut app, name, |_| SEEN.load(Ordering::Relaxed) == all);
     }
+}
+
+#[test]
+fn the_free_room_is_asked_for_again_whenever_somebody_looks_at_the_drives() {
+    /// What another program left free, and what Atlas was told last.
+    static FREE: AtomicU64 = AtomicU64::new(0);
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    let room = |_: &Path| {
+        let free = FREE.load(Ordering::Relaxed);
+        TOLD.store(free, Ordering::Relaxed);
+        Some(Room { free, total: 100 })
+    };
+    let home = home();
+    let list = home.path("drives.json").into();
+    let common = home.common().with_drives(Drives::from_source(Source { list, me: 0, room }));
+    let mut app = atlas_of(common, Where::Computer);
+    app.run(AtlasCommand::OpenTab(Where::Computer));
+    let mut told_after = |what, look: fn(&mut TestApp)| {
+        // What asked before can account for the first answer, and for no more.
+        for _ in 0..3 {
+            let free = FREE.fetch_add(1, Ordering::Relaxed) + 1;
+            look(&mut app);
+            wait_for(&mut app, what, |_| TOLD.load(Ordering::Relaxed) == free);
+        }
+    };
+    told_after("the drives in another tab", |app| app.press("ctrl+tab"));
+    told_after("the properties of a drive", |app| {
+        app.press("home");
+        app.press("alt+enter");
+        app.window(1);
+        app.press("escape");
+    });
+    told_after("the person came back", TestApp::go_and_come_back);
 }
 
 /// A home with a folder "many", in which files made later have later names.
