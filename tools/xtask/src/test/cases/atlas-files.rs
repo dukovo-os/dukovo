@@ -34,12 +34,12 @@ use super::session_prompts::{CARD_SHOWS, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, powers_off};
 
 /// Dukovo's root, as session-sign-in has it, and the stick.
-const DISKS: &[Disk] = &[
+pub(super) const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
     fat_disk(256 * 1024, 32, STICK, Table::None, Bus::Usb("2")),
 ];
 
-const STICK: &str = "HOLIDAY";
+pub(super) const STICK: &str = "HOLIDAY";
 
 /// The test.
 pub const CASE: Case = Case {
@@ -83,20 +83,26 @@ const TRASHED: Duration = Duration::from_secs(2);
 
 /// How long a view, a menu or a sheet may take to have the keyboard after the
 /// key that opens it.
-const SHOWS: Duration = Duration::from_secs(3);
+pub(super) const SHOWS: Duration = Duration::from_secs(3);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
+    writes_large(vm, "large")?;
+    powers_off(vm)
+}
+
+/// Has alice, at her console, write the large file `name`.bin, and the sum
+/// of it as `name`.sum.
+pub(super) fn writes_large(vm: &mut Vm, name: &str) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
         &format!(
-            "clear; dd if=/devices/urandom of=large.bin bs=1M count={LARGE}; \
-             cksum <large.bin >large.sum; echo \"written $?\""
+            "clear; dd if=/devices/urandom of={name}.bin bs=1M count={LARGE}; \
+             cksum <{name}.bin >{name}.sum; echo \"{name} written $?\""
         ),
     )?;
-    vm.expect_screen(&["written 0"])?;
-    powers_off(vm)
+    vm.expect_screen(&[&format!("{name} written 0")])
 }
 
 fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
@@ -108,9 +114,7 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         as_root(&format!("mkdir -p {ROOTS}"))
     ))?;
     vm.expect("alice: made 0")?;
-    vm.press(&["meta_l-e"])?;
-    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
-    window_shows(vm)?;
+    opens_atlas(vm, alice)?;
 
     small_work(vm)?;
     as_administrator(vm, alice)?;
@@ -119,9 +123,16 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     powers_off(vm)
 }
 
+/// Opens Atlas with Super+E.
+pub(super) fn opens_atlas(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    vm.press(&["meta_l-e"])?;
+    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
+    window_shows(vm)
+}
+
 /// Presses `keys` one after another in Atlas, each when what the one before
 /// opened may have the keyboard.
-fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
+pub(super) fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
     for key in keys {
         vm.press(&[key])?;
         std::thread::sleep(SHOWS);
@@ -140,7 +151,7 @@ fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
 /// Has the shell in the terminal wait until `test` is true and say `mark`,
 /// with what `answer` prints. The terminal is the window that was used
 /// before Atlas, and Atlas is in front again afterwards.
-fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
+pub(super) fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
     vm.type_text(&format!("until {test}; do sleep 1; done; logger \"{mark}: $({answer})\"\n"))?;
@@ -285,14 +296,9 @@ fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
 /// The power goes in the middle of a copy to the stick, and the copy goes on
 /// after the next sign-in.
 fn cut_off(vm: &mut Vm) -> Result<(), String> {
-    goes_to(vm, "~")?;
-    vm.type_text("large.bin")?;
-    keys(vm, &["ctrl-c"])?;
-    goes_to(vm, &format!("/volumes/{STICK}"))?;
-    vm.monitor(&format!("block_set_io_throttle disk0 {SLOW} 0 0 0 0 0"))?;
-    vm.press(&["ctrl-v"])?;
+    copies_slowly(vm, "large")?;
     std::thread::sleep(BEFORE_THE_CUT);
-    vm.monitor("block_set_io_throttle disk0 0 0 0 0 0 0")?;
+    at_full_speed(vm)?;
     vm.monitor("system_reset")?;
 
     let (alice, _) = alice_has_a_desktop(vm)?;
@@ -300,18 +306,43 @@ fn cut_off(vm: &mut Vm) -> Result<(), String> {
     let place = format!("/volumes/{STICK}/large.bin");
     vm.type_text(&format!("[ ! -e {place} ]; logger \"half a copy has no name: $?\"\n"))?;
     vm.expect("alice: half a copy has no name: 0")?;
+    goes_on(vm, "large")
+}
+
+/// Copies `name`.bin to the stick in Atlas, whose disk is made slow for it.
+pub(super) fn copies_slowly(vm: &mut Vm, name: &str) -> Result<(), String> {
+    goes_to(vm, "~")?;
+    vm.type_text(&format!("{name}.bin"))?;
+    keys(vm, &["ctrl-c"])?;
+    goes_to(vm, &format!("/volumes/{STICK}"))?;
+    vm.monitor(&format!("block_set_io_throttle disk0 {SLOW} 0 0 0 0 0"))?;
+    vm.press(&["ctrl-v"])
+}
+
+pub(super) fn at_full_speed(vm: &mut Vm) -> Result<(), String> {
+    vm.monitor("block_set_io_throttle disk0 0 0 0 0 0 0").map(drop)
+}
+
+/// Whether the copy of `name`.bin on the stick is whole, for the shell.
+pub(super) fn is_whole(name: &str) -> String {
+    format!("cksum </volumes/{STICK}/{name}.bin 2>/dev/null | cmp -s - {name}.sum")
+}
+
+/// From the terminal, once the desktop has said that the copy of `name`.bin
+/// was cut off, the window with the work is opened, and Space has it go on.
+pub(super) fn goes_on(vm: &mut Vm, name: &str) -> Result<(), String> {
     vm.type_text(&format!(
         "until notifications | grep -q 'A copy to {STICK} was cut off'; do sleep 1; done; \
          logger offered\n"
     ))?;
     vm.expect("alice: offered")?;
     vm.type_text(&format!(
-        "(until cksum <{place} 2>/dev/null | cmp -s - large.sum; do sleep 1; done; \
-         logger whole) &\n"
+        "(until {}; do sleep 1; done; logger {name} is whole) &\n",
+        is_whole(name)
     ))?;
     vm.type_text("atlas atlas://work\n")?;
     window_shows(vm)?;
     std::thread::sleep(SHOWS);
     vm.press(&["spc"])?;
-    vm.expect("alice: whole")
+    vm.expect(&format!("alice: {name} is whole"))
 }
