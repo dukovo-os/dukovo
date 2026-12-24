@@ -12,8 +12,8 @@
 //! interface, who connected to a local socket and who started it, the
 //! sockets of a network space the program holds, the
 //! descriptor numbers a shell keeps, jobs that borrow from the thread
-//! that waits for them, files and folders that change, and on Linux what
-//! the lab's Linux programs need. It is the one place in user space,
+//! that waits for them, files and folders that change, what an app says of
+//! itself in its trace, and on Linux what the lab's Linux programs need. It is the one place in user space,
 //! beside the runtime, where such a call is written, so it is where a
 //! review of how a program meets the system starts.
 //!
@@ -55,6 +55,8 @@ pub mod kernel;
 pub mod lineage;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod marks;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod memory;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
