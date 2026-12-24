@@ -12,6 +12,9 @@
 //! neither ([`News`] says which). A save during a build is built when that
 //! ends, files saved within 50 ms are one change, and files that are again
 //! what the running program was built from stop the build.
+//!
+//! What the built programs show is asked for here too: the previews
+//! ([`previews`]) and their golden pictures ([`pictures`]).
 #![forbid(unsafe_code)]
 
 mod files;
@@ -21,6 +24,7 @@ mod kept;
 mod kind;
 mod notices;
 mod once;
+pub mod pictures;
 pub mod previews;
 mod problem;
 mod steps;

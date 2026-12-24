@@ -12,7 +12,7 @@
 //! run again for the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -123,7 +123,7 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
         }
         true
     };
-    match program.run(report::LIST.as_ref(), cores(), stop, SILENT_MOST, heard)? {
+    match program.previews(report::LIST.into(), cores(), stop, SILENT_MOST, heard)? {
         End::Ended { good: true, .. } => {}
         End::Ended { good: false, said } => {
             return Err(io::Error::other(format!(
@@ -269,7 +269,7 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
         ask.write(&file)?;
         let mut begun = BTreeSet::new();
         let (program, stop, silent_most) = (self.program, self.stop, self.silent_most);
-        let end = program.run(file.as_ref(), threads, stop, silent_most, |line| {
+        let end = program.previews(file.into(), threads, stop, silent_most, |line| {
             let Some(told) = Told::read(line) else { return false };
             let (test, variant) = match &told {
                 Told::Begins { test, variant } => (test, variant),
@@ -345,7 +345,7 @@ fn tail(said: &str) -> String {
 
 /// How a run of a program ended.
 #[derive(Debug)]
-enum End {
+pub(crate) enum End {
     /// By itself.
     Ended {
         /// It says that all is well.
@@ -361,22 +361,48 @@ enum End {
 
 impl Program {
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
-    /// what they are to do, until the program ends or `heard` had no line of
-    /// its output for `silent_most` that it took for an answer.
-    fn run(
+    /// what they are to do, as [`Self::run_within`] does.
+    fn previews(
         &self,
-        mode: &OsStr,
+        mode: OsString,
         threads: usize,
         stop: &Stop,
         silent_most: Duration,
+        heard: impl FnMut(&str) -> bool,
+    ) -> io::Result<End> {
+        let words = [report::TEST, "--nocapture", "--test-threads", &threads.to_string()];
+        self.run_within(silent_most, &words, &[(report::MODE, mode)], stop, heard)
+    }
+
+    /// Runs the tests that `words` name with `variables` set, until the
+    /// program ends or is silent for too long.
+    pub(crate) fn run(
+        &self,
+        words: &[&str],
+        variables: &[(&str, OsString)],
+        stop: &Stop,
+        heard: impl FnMut(&str) -> bool,
+    ) -> io::Result<End> {
+        self.run_within(SILENT_MOST, words, variables, stop, heard)
+    }
+
+    /// Runs the tests that `words` name with `variables` set, until the
+    /// program ends or `heard` had no line of its output for `silent_most`
+    /// that it took for an answer.
+    fn run_within(
+        &self,
+        silent_most: Duration,
+        words: &[&str],
+        variables: &[(&str, OsString)],
+        stop: &Stop,
         mut heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
         let Some(own) = stop.next() else { return Ok(End::Stopped) };
         let mut cmd = Command::new(&self.path);
-        cmd.args([report::TEST, "--nocapture", "--test-threads", &threads.to_string()])
+        cmd.args(words)
             .current_dir(&self.project)
             .env(report::PROJECT, &self.project)
-            .env(report::MODE, mode);
+            .envs(variables.iter().map(|(name, value)| (name, value)));
         if let Some(resources) = &self.resources {
             cmd.env(report::RESOURCES, resources);
         }
