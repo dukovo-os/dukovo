@@ -6,7 +6,7 @@
 
 use dukui::menu;
 use dukui::prelude::*;
-use file_kit::menus::{Does, Line, Part};
+use file_kit::menus::{Around, Does, Line, Part};
 use file_kit::places::Where;
 
 use super::address::{choices, first_places};
@@ -24,7 +24,8 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, details_fit: bool) -> Element<A
     let common = atlas.common.get();
     let pane = atlas.used();
     let chosen = pane.chosen_items();
-    let around = atlas.around(&common, pane, &chosen, &[]);
+    let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
+    let around = Around { openers: &openers, ..atlas.around(&common, pane, &chosen, &[]) };
     let about = About::Chosen;
     let places = sidebar_is_away.then(|| places(atlas).icon("sidebar-pane").icon_only());
     let lines: Vec<_> = around.bar().iter().map(|part| entry(&in_words(part), &about)).collect();
@@ -65,7 +66,7 @@ fn views(around: &file_kit::menus::Around<'_>) -> menu::Entry<AtlasCommand> {
 }
 
 /// What the sidebar would show: the favorites, and where one can begin.
-fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
+pub(crate) fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
     let favorites = common.files().sidebar.favorites.iter().map(|one| {
@@ -76,7 +77,7 @@ fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
     menu::submenu_of(t!("atlas-places-menu"), |entries| {
         entries.push(choices(pane, favorites));
         entries.push(separator());
-        entries.push(choices(pane, first_places(&common)));
+        entries.push(choices(pane, first_places(atlas)));
     })
 }
 

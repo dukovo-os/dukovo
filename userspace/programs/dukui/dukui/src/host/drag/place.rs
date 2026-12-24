@@ -27,7 +27,7 @@ use crate::{Text, log};
 use super::super::keys::owner_at;
 use super::super::{Common, WindowHost};
 use super::pace::Rest;
-use super::{Carrier, State, dragging_at, effect, shape};
+use super::{Carrier, State, dragging_at, shape};
 
 /// A drop target under the pointer.
 pub(super) struct Over {
@@ -68,6 +68,8 @@ struct Offered {
     allowed: Vec<DropOperation>,
     modifiers: Modifiers,
     asks: bool,
+    /// Whether another program offers it.
+    brought: bool,
 }
 
 impl Offered {
@@ -85,12 +87,13 @@ impl Offered {
 
 /// The operation the platform's rules propose (section 16.4) for the
 /// modifiers held, among those both `source` and `target` allow: a move
-/// within the app, Ctrl a copy, Shift a move, Ctrl+Shift a link. A
-/// combination asked for that one side refuses proposes nothing; with no
-/// modifiers, the first both allow of move, copy and link.
+/// within the app and a copy of what another program `brought`, Ctrl a
+/// copy, Shift a move, Ctrl+Shift a link. A combination asked for that one
+/// side refuses proposes nothing; with no modifiers, the first both allow
+/// of move, copy and link, or of copy, move and link for another program's.
 pub(super) fn propose(
     modifiers: Modifiers,
-    source: &[DropOperation],
+    (source, brought): (&[DropOperation], bool),
     target: &[DropOperation],
 ) -> Option<DropOperation> {
     let both = |operation: &DropOperation| source.contains(operation) && target.contains(operation);
@@ -102,6 +105,7 @@ pub(super) fn propose(
     };
     match asked {
         Some(asked) => Some(asked).filter(both),
+        None if brought && both(&DropOperation::Copy) => Some(DropOperation::Copy),
         None => DropOperation::ALL.into_iter().find(both),
     }
 }
@@ -137,12 +141,13 @@ impl WindowHost {
             allowed: session.data.allowed().to_vec(),
             modifiers,
             asks: session.asks(),
+            brought: session.brought,
         };
         let chain = self.hit_at(at);
         let over = self.over_at(app, &view, (&chain, at), &offered);
         let operation = over.as_ref().and_then(|over| over.operation);
         if carrier == Carrier::Desktop {
-            app.platform.set_drop(operation.map(effect));
+            app.platform.set_drop(operation.map(DropOperation::effect));
         } else {
             self.set_cursor(app, shape(operation));
         }
@@ -279,7 +284,7 @@ impl WindowHost {
     /// own list, if they may go there and no key asks for a copy.
     fn reordered(&self, over: &Over, modifiers: Modifiers, keys: &dyn Any) -> Option<Over> {
         let moves = [DropOperation::Move];
-        let operation = Some(propose(modifiers, &moves, &moves)?);
+        let operation = Some(propose(modifiers, (&moves, false), &moves)?);
         let highlight = match self.tree.reorder_place(&over.path, over.point, keys)? {
             OwnDrop::At(line) => self.shown_of(&over.path, line),
             OwnDrop::Same => None,
@@ -306,7 +311,8 @@ impl WindowHost {
         offered: &Offered,
         place: &PlaceAny,
     ) -> Option<DropOperation> {
-        let proposed = propose(offered.modifiers, &offered.allowed, dragging.supports())?;
+        let proposed =
+            propose(offered.modifiers, (&offered.allowed, offered.brought), dragging.supports())?;
         let offer = offered.at(place, proposed);
         self.accepted(app, (view, path), (dragging, &offered.allowed), &offer)
     }

@@ -16,7 +16,6 @@ use crate::commands::{About, AtlasCommand, OnTab, Said};
 use crate::halves::Halves;
 use crate::history::Along;
 use crate::look::{Face, Inset, Sign, press, sign, sized};
-use crate::menu::context;
 use crate::pane::Pane;
 use crate::tabs::Tab;
 use crate::window::Atlas;
@@ -94,7 +93,7 @@ fn menu_of_tab(atlas: &Atlas, tab: &Tab<Halves>) -> ContextMenu<AtlasCommand> {
     let common = atlas.common.get();
     let around = atlas.around(&common, tab.holds.used(), &[], &[]);
     let around = file_kit::menus::Around { pinned: tab.pinned, ..around };
-    context(&common, around.tab(), &About::Tab(tab.id))
+    atlas.context(&common, around.tab(), &About::Tab(tab.id))
 }
 
 /// Back, Forward and the address. With two folders side by side each has
@@ -123,7 +122,7 @@ fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {
 }
 
 /// Back or Forward. Its menu lists the places it goes to.
-fn ball(atlas: &Atlas, pane: &Pane, along: Along) -> Element<AtlasCommand> {
+pub(crate) fn ball(atlas: &Atlas, pane: &Pane, along: Along) -> Element<AtlasCommand> {
     let (does, icon) = match along {
         Along::Back => (Does::Back, "arrow-previous"),
         Along::Forward => (Does::Forward, "arrow-next"),

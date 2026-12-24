@@ -202,11 +202,22 @@ atlas-ask-open-many = { $count ->
     [one] Open { $count } item?
    *[other] Open { $count } items at once?
 }
-atlas-ask-program = “{ $name }” is a program ({ $kind })
+atlas-ask-program = “{ $name }” is a program
+atlas-ask-program-may = { $says } A program can do everything you can do. Run it only if you know who made it.
+atlas-ask-run-marked = Run “{ $name }”?
+atlas-ask-run-marked-may = It did not come with this computer or from its apps. Once it runs, it can read, change and delete all of your files.
+atlas-runs-nowhere = “{ $name }” does not run here
+atlas-runs-elsewhere = { $says } It is made for another system.
+atlas-is-part = “{ $name }” is a part of a program
+atlas-is-part-of = { $says } Programs load it by themselves, and nothing opens it.
+atlas-ask-link = “{ $name }” is a link
+atlas-ask-link-to = It leads to { $to }, and { $app } opens it.
+atlas-ask-link-nowhere = It leads to { $to }. No app here opens it.
 atlas-link-broken = “{ $name }” leads to something that is gone
 atlas-link-broken-to = It pointed to { $to }.
 atlas-nothing-opens = Nothing here opens “{ $name }”
-atlas-nothing-opens-kind = Its kind is { $kind }. An app that opens this kind can be added later.
+atlas-nothing-opens-kind = Its kind is { $kind }, and no app here is made for it.
+atlas-nothing-opens-but = Its kind is { $kind }. { $app } can open it.
 atlas-favorite-gone = { $name } is gone
 atlas-favorite-gone-ask = Its folder was deleted or moved, or its drive is not here. Remove it from Favorites?
 atlas-ask-rename-place = Rename this folder?
@@ -233,6 +244,12 @@ atlas-reply-empty = Empty the Trash
 atlas-reply-open-all = Open them all
 atlas-reply-read = Look at it
 atlas-reply-run = Run in Terminal
+atlas-reply-run-asks = Run in Terminal…
+atlas-reply-run-marked = Run it
+atlas-reply-copy-address = Copy the address
+atlas-reply-follow = Open the link
+atlas-reply-open-with = Open in { $app }
+atlas-reply-other-app = Choose another app…
 atlas-reply-point-elsewhere = Point it elsewhere…
 atlas-reply-remove-favorite = Remove it
 atlas-reply-rename = Rename it
@@ -491,8 +508,6 @@ atlas-properties-copy = Copy
 atlas-properties-same = The same as the one you copied
 atlas-properties-unread = It could not be read: { $why }
 atlas-properties-from = Came from
-atlas-properties-from-host = { $host } on { $day }
-atlas-properties-from-network = The network on { $day }
 atlas-properties-forget-this = Forget this
 atlas-properties-not-forgot = Where it came from could not be forgotten: { $why }
 atlas-properties-not-done = Not changed: { $why }
@@ -625,3 +640,125 @@ atlas-trash-goes = { $days ->
 }
 atlas-trash-stays = Items stay here until you empty the Trash.
 atlas-trash-change = Change…
+
+## Files that are opened
+
+# Where a file came from and when.
+atlas-came-host = { $host } on { $day }
+atlas-came-app = the app { $app } on { $day }
+atlas-came-network = the network on { $day }
+# What a file is that does something itself.
+atlas-first-is = { $kind }, { $size }.
+atlas-first-came = { $is } It came from { $from }.
+atlas-not-read = “{ $name }” could not be read: { $why }.
+atlas-not-opened = { $count ->
+    [one] { $count } file was not opened. Open it by itself to see why.
+   *[other] { $count } files were not opened. Open one by itself to see why.
+}
+atlas-no-text-app = No app here shows text.
+atlas-address-copied = The address was copied
+
+# The sheet with every app.
+atlas-with-title = { $count ->
+    [one] Open “{ $name }” with
+   *[other] Open { $count } files with
+}
+atlas-with-find = Find an app
+atlas-with-apps = Apps
+atlas-with-none = No app has that name
+atlas-with-made = Made for this kind of file
+atlas-with-others = Other apps
+atlas-with-now = Opens these files now
+atlas-with-own-now = Comes with this computer. Opens these files now
+atlas-with-changes = Opens and changes these files
+atlas-with-shows = Shows these files
+atlas-with-may-not = May not understand this file
+atlas-with-always = Always open .{ $ending } files with it
+atlas-with-always-kind = Always open files of this kind with it
+atlas-with-not-made = Only an app that is made for these files can always open them.
+atlas-with-choose = Choose an app first.
+atlas-with-open = Open
+atlas-with-not-kept = The app does not open these files by itself yet: { $why }.
+
+# The sheet that installs an app from its file.
+atlas-install-looks = Looking at “{ $name }”…
+atlas-install-looks-still = It is still being looked at.
+atlas-install-name = { $name } { $version }
+atlas-install-from = { $from } · { $size }
+atlas-install-from-catalog = From { $publisher }, as the catalog { $catalog } says
+atlas-install-from-own = Made by you, with your own key
+atlas-install-from-known = From { $publisher }, whose key you know since { $day }
+atlas-install-from-known-key = From { $publisher }, whose key you know
+atlas-install-from-new = It says that it is from { $publisher }. Nobody here has seen its key before
+atlas-install-from-other = From { $publisher }, with another key than the last version’s
+atlas-install-update = Version { $now } is installed now, and this one takes its place.
+atlas-install-may = It may
+atlas-install-may-keep = Keep its own settings and data
+atlas-install-may-not-see = Not see your files, unless you hand it one
+atlas-install-whose = Who can use it
+install-for-me = For me
+install-for-everyone = For everyone on this computer
+atlas-install-everyone-alone = It runs services, so it is installed for everyone on this computer.
+atlas-install-trash = Move the file to the Trash after
+atlas-install-go = Install
+atlas-install-installs = Installing it…
+atlas-install-under-way = It is being installed.
+atlas-install-done = { $name } was installed
+atlas-install-refused = This app cannot be installed
+atlas-install-failed = { $name } was not installed
+atlas-install-throw = Move it to the Trash
+atlas-install-not-read = The file could not be read: { $why }.
+
+# The chooser, over the window of a program that asks for a file.
+atlas-chooser-one = Choose a file
+atlas-chooser-many = Choose files
+atlas-chooser-folder = Choose a folder
+atlas-chooser-save = Save as
+atlas-chooser-choose = Choose
+atlas-chooser-this-folder = Choose this folder
+atlas-chooser-save-here = Save
+atlas-chooser-show = Show
+atlas-chooser-name = Name
+atlas-chooser-kind = Kind
+atlas-chooser-together = All supported files
+atlas-chooser-all = All files
+atlas-chooser-kind-endings = { $name } ({ $endings })
+# { $when } is a day or an hour: “today, 8:02 AM”, “October 19”.
+atlas-chooser-replace = Replace { $name }? It is from { $when }, { $size }.
+atlas-chooser-replace-size = Replace { $name }? It has { $size }.
+atlas-chooser-replace-it = Replace
+atlas-chooser-keep-both = Keep both
+atlas-chooser-back = Back
+# What a program gets that sees nothing else.
+atlas-chooser-gets-choice = { $app } gets what you choose and nothing else.
+atlas-chooser-gets-one = { $class ->
+    [picture] { $app } gets this one picture and nothing else.
+    [song] { $app } gets this one song and nothing else.
+    [video] { $app } gets this one video and nothing else.
+   *[file] { $app } gets this one file and nothing else.
+}
+atlas-chooser-gets-many = { $count ->
+    [one] { $app } gets this one file and nothing else.
+   *[other] { $app } gets these { $count } files and nothing else.
+}
+atlas-chooser-gets-with = { $count ->
+    [one] { $app } gets this file, and “{ $name }”, which belongs to it.
+   *[other] { $app } gets these { $count } files, and “{ $name }”, which belongs to them.
+}
+atlas-chooser-gets-with-more = { $count ->
+    [one] { $app } gets this file, and { $more } more that belong to it.
+   *[other] { $app } gets these { $count } files, and { $more } more that belong to them.
+}
+atlas-chooser-gets-its-folder = { $count ->
+    [one] { $app } gets this file with everything in the folder “{ $folder }”.
+   *[other] { $app } gets these { $count } files with everything in the folder “{ $folder }”.
+}
+atlas-chooser-gets-folder = { $app } will be able to change everything inside “{ $folder }”.
+# Why the button that takes the choice does nothing.
+atlas-chooser-nothing = Nothing is chosen yet.
+atlas-chooser-files-alone = Choose files alone, without folders.
+atlas-chooser-no-folder = Go to a folder first.
+atlas-chooser-not-here = You may not save in “{ $folder }”.
+atlas-chooser-on-its-way = Your choice is on its way.
+atlas-chooser-link = “{ $name }” is a link that leads nowhere. Give the file another name.
+atlas-chooser-trouble = That could not be looked at: { $why }.

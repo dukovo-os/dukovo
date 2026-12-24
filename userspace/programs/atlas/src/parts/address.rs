@@ -16,7 +16,6 @@ use crate::address::field::{Astray, Field};
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
 use crate::common::Common;
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, sized, steps};
-use crate::menu::context;
 use crate::pane::Pane;
 use crate::window::Atlas;
 
@@ -43,7 +42,7 @@ fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
     text_field(&field.text, typed)
-        .selected()
+        .selected_to(if field.is_begun { 0 } else { usize::MAX })
         .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
         .on_submit(said(pane, OnAddress::Enter))
@@ -85,7 +84,7 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Where::Trash => vec![Step { to: Where::Trash, words: places::trash() }],
     };
     let (_, icon) = name_at(pane.place(), common.places());
-    let begin = choices(pane, first_places(&common));
+    let begin = choices(pane, first_places(atlas));
     let begin = menu::Menu::untitled(|entries| entries.push(begin));
     let lead =
         row![sized(icon::decorative(icon), ICON), arrow(pane, 0, t!("atlas-places"), begin, None),];
@@ -128,7 +127,7 @@ fn step(atlas: &Atlas, pane: &Pane, step: &Step) -> Element<AtlasCommand> {
     let around = file_kit::menus::Around { at: &step.to, ..around };
     let go = AtlasCommand::Pane(pane.id(), Said::Go(step.to.clone()));
     let middle = AtlasCommand::OpenTab(step.to.clone());
-    let step_menu = context(&common, around.step(), &about);
+    let step_menu = atlas.context(&common, around.step(), &about);
     let element = press(Face::Step, step.words.clone(), go)
         .middle(middle)
         .holds(Inset::of(1.0, 3.0).around(text(step.words.clone()).single_line()))
@@ -173,15 +172,18 @@ pub(super) fn choices(
     places.into_iter().map(line).collect()
 }
 
-/// Where one can begin: the home, the drives and the Trash.
-pub(super) fn first_places(common: &Common) -> Vec<(Text, &'static str, Where)> {
+/// Where one can begin: the home, the drives and, but in a chooser, the
+/// Trash.
+pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
+    let common = &*atlas.common.get();
     let home = Where::Folder(common.places().home().to_owned());
     let named = |to: Where| {
         let (words, icon) = name_at(&to, common.places());
         (words, icon, to)
     };
+    let trash = atlas.chooser.is_none().then(|| named(Where::Trash));
     let first = [named(home), named(Where::Computer)];
-    first.into_iter().chain(drives(common)).chain([named(Where::Trash)]).collect()
+    first.into_iter().chain(drives(common)).chain(trash).collect()
 }
 
 /// The drives that can be looked into.

@@ -18,7 +18,6 @@ use super::name_at;
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
 use crate::look::{Face, Inset, Sign, press, room, sign, sized};
-use crate::menu::context;
 use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of, row_of};
 use crate::window::Atlas;
 use crate::words;
@@ -74,9 +73,10 @@ fn unfolded(atlas: &Atlas) -> Keys<Row> {
     groups.chain(branches).collect()
 }
 
-/// The groups, and the Trash.
-fn side_rows(_: &Atlas) -> Keys<Row> {
-    [Row::Favorites, Row::Home, Row::Computer, Row::Trash].into_iter().collect()
+/// The groups and the Trash, in which nothing is chosen for a program.
+fn side_rows(atlas: &Atlas) -> Keys<Row> {
+    let trash = atlas.chooser.is_none().then_some(Row::Trash);
+    [Row::Favorites, Row::Home, Row::Computer].into_iter().chain(trash).collect()
 }
 
 impl Atlas {
@@ -217,14 +217,14 @@ impl Atlas {
             Row::Favorite(_) => around.favorite(),
             _ => around.sidebar_folder(),
         };
-        context(&common, menu, &About::Place(place))
+        self.context(&common, menu, &About::Place(place))
     }
 
     fn drive_menu(&self, device: &str) -> ContextMenu<AtlasCommand> {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
         let around = Around { drive: common.drive(device), ..around };
-        context(&common, around.drive(), &About::Drive(device.to_owned()))
+        self.context(&common, around.drive(), &About::Drive(device.to_owned()))
     }
 }
 

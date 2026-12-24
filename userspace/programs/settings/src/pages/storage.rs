@@ -22,7 +22,7 @@ use std::path::Path;
 use dukui::Attributes;
 use dukui::prelude::*;
 use file_kit::drives::{self, Drive, Drives};
-use file_kit::list::{self, Folder, Setup};
+use file_kit::list::{self, Folder, Only, Setup};
 use file_kit::order::Order;
 use file_kit::places::{self, Places};
 use file_kit::work::{Docd, Failure, Jobs, JobsNews, Step, words};
@@ -223,6 +223,7 @@ impl Storage {
         let setup = Setup {
             order: Order::default(),
             hidden: true,
+            only: Only::All,
             sizes: true,
             language: Language::of_person(),
             now: dukui::system::now(),

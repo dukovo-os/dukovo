@@ -69,7 +69,7 @@ impl Clipboard {
             );
             let offer = offer.ok()?;
             watcher.data_offer(&offer);
-            for kind in source.kinds() {
+            for kind in source.kinds_for(&program) {
                 offer.offer(kind);
             }
             Some(offer)

@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Claim, Modifiers, Platform, PlatformError, PointerEvent, PointerKind, Role, Source, Spots,
-    WindowId, WindowOptions,
+    Claim, DragEnd, Modifiers, Platform, PlatformError, PointerEvent, PointerKind, Role, Source,
+    Spots, WindowId, WindowOptions,
 };
 
 use super::plan::Planner;
@@ -145,9 +145,10 @@ impl<P: Platform> AppHost<P> {
         // What the render thread still says is of windows that are gone.
         self.app.reports = Arc::default();
         if self.app.drag.is_some() {
-            self.drag_ended();
+            self.drag_ended(DragEnd::Nowhere);
         }
         self.app.runtime.clipboard_changed(Vec::new());
+        self.app.runtime.names_are_gone();
         for window in self.windows.iter_mut().filter(|window| window.open) {
             window.enter();
             window.let_go(&mut self.app);

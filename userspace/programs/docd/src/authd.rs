@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What docd asks of authd(8), which started it: the socket to serve, and
-//! work as root ([`file_work::allow`]). Each request is a connection of its
-//! own.
+//! What docd asks of authd(8), which started it: the sockets to serve, a
+//! connection to bundled(8), and work as root ([`file_work::allow`]). Each
+//! request is a connection of its own.
 
 use std::fs::File;
 use std::io;
@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use accounts::request::{Answer, Request};
-use file_work::allow::{Asked, Refused, Told};
+use file_work::allow::{Asked, Refused, Socket, Told};
 use sysapi::net;
 
 use crate::jobs::Order;
@@ -21,6 +21,9 @@ use crate::records::write_order;
 
 /// The longest line of authd's.
 const LINE_MAX: usize = 64 << 10;
+
+/// The most descriptors that come with one answer.
+const GIVEN_MAX: usize = Socket::ALL.len();
 
 /// Where authd answers.
 #[derive(Clone, Debug)]
@@ -93,7 +96,7 @@ impl Line {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "a line without an end"));
             }
             let mut bytes = [0; 4096];
-            match net::receive_with_fds(&self.stream, &mut bytes, &mut self.given, 1) {
+            match net::receive_with_fds(&self.stream, &mut bytes, &mut self.given, GIVEN_MAX) {
                 Ok(0) => return Ok(None),
                 Ok(read) => self.read.extend_from_slice(&bytes[..read]),
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
@@ -110,16 +113,36 @@ impl Line {
         })
     }
 
-    /// Asks for the socket to serve.
+    /// Asks for the sockets to serve, which come with which each is.
+    ///
+    /// # Errors
+    ///
+    /// Why there are none.
+    pub fn serve(&mut self) -> io::Result<Vec<(Socket, UnixListener)>> {
+        self.ask(&Asked::Serve, &[])?;
+        self.done()?;
+        let given = std::mem::take(&mut self.given);
+        if given.len() != Socket::ALL.len() {
+            return Err(io::Error::other(format!("authd gave {} sockets", given.len())));
+        }
+        Ok(Socket::ALL.into_iter().zip(given.into_iter().map(UnixListener::from)).collect())
+    }
+
+    /// Asks for a connection to bundled that speaks for the person.
     ///
     /// # Errors
     ///
     /// Why there is none.
-    pub fn serve(&mut self) -> io::Result<UnixListener> {
-        self.ask(&Asked::Serve, &[])?;
-        self.answer()?.map_err(|why| io::Error::other(format!("authd: {}", why.write())))?;
-        let listener = self.given.pop().ok_or_else(|| io::Error::other("authd gave no socket"))?;
-        Ok(UnixListener::from(listener))
+    pub fn bundled(mut self) -> io::Result<UnixStream> {
+        self.ask(&Asked::Bundled, &[])?;
+        self.done()?;
+        let given = self.given.pop().ok_or_else(|| io::Error::other("authd gave no connection"))?;
+        Ok(UnixStream::from(given))
+    }
+
+    /// Waits for an `ok`.
+    fn done(&mut self) -> io::Result<()> {
+        self.answer()?.map_err(|why| io::Error::other(format!("authd: {}", why.write())))
     }
 
     /// What authd tells the docd that serves; none once it is gone. A line
@@ -140,7 +163,7 @@ impl Line {
     /// When it did not.
     pub fn say(mut self, asked: &Asked) -> io::Result<()> {
         self.ask(asked, &[])?;
-        self.answer()?.map_err(|why| io::Error::other(format!("authd: {}", why.write())))
+        self.done()
     }
 
     /// Has `order` done as root, once an administrator allows it to the

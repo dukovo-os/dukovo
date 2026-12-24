@@ -250,7 +250,7 @@ impl WindowHost {
             .filter(|(_, effect)| !matches!(effect, Effect::PrimarySelection(None)))
             .collect();
         self.carry_out(app, kept);
-        match clipboard::ask(&*port, &[DataKind::Text]) {
+        match clipboard::ask(&*port, &[DataKind::Text], None) {
             Ok(reading) => self.read_paste(app, serial, reading),
             Err(error) => log::debug(format_args!("the primary selection's paste: {error}")),
         }

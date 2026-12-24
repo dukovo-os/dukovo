@@ -18,10 +18,12 @@
 //! longer gives its job's number first, and [`Step::GoesOn`] once a window may
 //! show it. A window that goes away in between stops nothing. The list of all
 //! jobs ([`Docd::jobs`], [`Jobs`]) and what can be undone ([`Docd::back`]) are
-//! followed the same way, once for a program.
+//! followed the same way, once for a program. What docd knows of apps and the
+//! files in their hands ([`Docd::open`]) is asked for one at a time.
 //!
 //! When nothing that is asked is done, `log docd` says what docd made of it.
 
+mod apps;
 mod client;
 pub mod jobs;
 #[cfg(test)]
@@ -35,15 +37,19 @@ pub mod words;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Wake, Waker, ready};
+use std::thread::{Thread, current, park_timeout};
+use std::time::{Duration, Instant};
 
 use file_work::allow::Refused;
+use file_work::apps as hands;
 use file_work::ask::{Ask, Back, End, Items, Refusal, Say, Saying, Trashed, Work};
 use file_work::plan::{Act, Item};
 use file_work::said::{Clash, Entry, Left};
 use futures_core::Stream;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+pub use apps::Starts;
 pub(crate) use client::NoLook;
 use client::{Client, Dropped};
 pub use jobs::{Jobs, JobsNews};
@@ -56,6 +62,8 @@ pub enum Failure {
     NoService,
     /// It says why.
     Refused(Refusal),
+    /// It says why of files and apps.
+    App(hands::Refused),
 }
 
 impl Failure {
@@ -115,6 +123,54 @@ impl<T> Stream for Told<T> {
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<T>> {
         self.answers.poll_recv(context)
+    }
+}
+
+impl<T> Told<T> {
+    /// Waits `at_most` this long for the next answer, for what a window
+    /// cannot be made without.
+    pub fn wait(&mut self, at_most: Duration) -> Option<T> {
+        let until = Instant::now() + at_most;
+        let waker = Waker::from(Arc::new(Waits(current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(answer) = self.answers.poll_recv(&mut context) {
+                return answer;
+            }
+            let left = until.checked_duration_since(Instant::now())?;
+            park_timeout(left);
+        }
+    }
+
+    /// The same, with None at the end, once docd says no more.
+    pub fn with_end(self) -> WithEnd<T> {
+        WithEnd(Some(self))
+    }
+}
+
+/// A thread that waits for an answer.
+struct Waits(Thread);
+
+impl Wake for Waits {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// What docd says, and then that this was all ([`Told::with_end`]).
+#[derive(Debug)]
+pub struct WithEnd<T>(Option<Told<T>>);
+
+impl<T> Stream for WithEnd<T> {
+    type Item = Option<T>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Option<T>>> {
+        let Some(told) = &mut self.0 else { return Poll::Ready(None) };
+        let answer = ready!(told.answers.poll_recv(context));
+        if answer.is_none() {
+            self.0 = None;
+        }
+        Poll::Ready(Some(answer))
     }
 }
 

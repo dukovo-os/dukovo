@@ -3,14 +3,14 @@
 
 //! `entries.launchers` of a manifest (manifest.json(5), ADR 1203): how a
 //! bundle's apps show on the desktop. Version 2 has it, and it is a
-//! preview until 1.0.0. `entries.opens` and `entries.types` are reserved
-//! (ADR 0760).
+//! preview until 1.0.0. What the apps open is in [`opens`].
 //!
 //! [`Manifest::launchers`] gives a bundle's launchers with what each
 //! leaves out filled in, and makes one for a bundle that shows windows
 //! and names none. The launchers crate reads the system's own files with
 //! [`Launcher`], so both take the same keys and bounds.
 
+use super::opens::{Opens, OwnType};
 use super::*;
 use crate::unseen::{hides_characters, seen};
 
@@ -50,9 +50,6 @@ pub const ICON_PATH_MAX: usize = 255;
 
 /// The ID of the launcher made for a bundle that names none.
 pub const MADE_ID: &str = "main";
-
-/// The keys of `entries` that a later version brings (ADR 0760).
-const RESERVED_ENTRIES: &[&str] = &["opens", "types"];
 
 text!(
     /// The ID of a launcher or a task: one word.
@@ -125,48 +122,18 @@ fn check_argument(text: &str) -> Result<(), String> {
 }
 
 /// What a bundle adds to the desktop, its `entries`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+#[serde(deny_unknown_fields, default)]
 pub struct Entries {
     /// The apps it shows, at most [`LAUNCHERS_MAX`].
     pub launchers: Vec<Launcher>,
-}
-
-impl<'de> Deserialize<'de> for Entries {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Entries, D::Error> {
-        struct Fields;
-
-        impl<'de> Visitor<'de> for Fields {
-            type Value = Entries;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object, the entries")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
-                let mut launchers = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "launchers" if launchers.is_none() => launchers = Some(map.next_value()?),
-                        "launchers" => {
-                            return Err(de::Error::custom("launchers is written twice"));
-                        }
-                        reserved if RESERVED_ENTRIES.contains(&reserved) => {
-                            return Err(de::Error::custom(format!(
-                                "{reserved} comes in a later manifest version: version \
-                                 {VERSION} reserves its name"
-                            )));
-                        }
-                        other => return Err(de::Error::unknown_field(other, &["launchers"])),
-                    }
-                }
-                Ok(Entries { launchers: launchers.unwrap_or_default() })
-            }
-        }
-
-        d.deserialize_map(Fields)
-    }
+    /// The files and links they open, at most
+    /// [`OPENS_MAX`](opens::OPENS_MAX) items.
+    pub opens: Vec<Opens>,
+    /// The types of files it brings, at most
+    /// [`TYPES_MAX`](opens::TYPES_MAX).
+    pub types: Vec<OwnType>,
 }
 
 /// An app as the desktop's menus show it.

@@ -234,6 +234,7 @@ mod nic;
 mod notifyd;
 mod ntfs;
 mod nvme;
+mod open;
 mod optics;
 mod pidstat;
 mod ping;
@@ -464,6 +465,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("notifyd", notifyd::main),
     ("ntfsresize", ntfs::resize_ntfs),
     ("nvme", nvme::main),
+    ("open", open::main),
     ("passwd", account::passwd),
     ("pgrep", signals::pgrep),
     ("pidstat", pidstat::main),

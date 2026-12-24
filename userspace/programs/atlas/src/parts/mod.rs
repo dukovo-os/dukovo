@@ -22,7 +22,13 @@ use crate::commands::AtlasCommand;
 use crate::pane::Pane;
 use crate::window::Atlas;
 
+pub(crate) use address::address;
+pub(crate) use bar::places;
 pub(crate) use drops::{carried, drag_preview};
+pub(crate) use half::folder;
+pub(crate) use header::ball;
+pub(crate) use notices::troubles;
+pub(crate) use sidebar::sidebar;
 pub(crate) use trouble::{instead, nothing_here};
 
 /// The least the folders are high over the details, in points.

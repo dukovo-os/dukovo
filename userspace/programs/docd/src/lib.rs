@@ -9,13 +9,23 @@
 #![forbid(unsafe_code)]
 
 pub mod authd;
+pub mod bundled;
 pub mod desk;
+pub mod documents;
+pub mod handing;
+pub mod hands;
 pub mod history;
 pub mod jobs;
+pub mod kept;
+pub mod opening;
 pub mod outbox;
 pub mod outside;
 pub mod process;
+pub mod recent;
 pub mod records;
 pub mod report;
 pub mod service;
+pub mod tasks;
+pub mod tickets;
 pub mod trash;
+pub mod who;

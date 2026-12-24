@@ -23,11 +23,15 @@ use file_kit::work::words;
 
 use crate::app::came;
 use crate::asking::Asker;
+use crate::choosing::{self, Chooser, OnChoosing};
 use crate::commands::{About, AtlasCommand, Notice, OnList, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
 use crate::halves::Halves;
 use crate::kept::{Kept, KeptCommand};
 use crate::name_sheet::NameSheet;
+use crate::opening::OnOpening;
+use crate::opening::install::Installing;
+use crate::opening::with::OpenWith;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::questions::Question;
@@ -42,8 +46,8 @@ const SIZE: (f64, f64) = (980.0, 620.0);
 /// How small it can be made: every command can still be reached.
 const LEAST: (f64, f64) = (360.0, 240.0);
 
-/// A sheet of the window with something to type.
-#[derive(Clone, Debug, PartialEq)]
+/// A sheet of the window, with more in it than a question and its answers.
+#[derive(Clone, Debug)]
 pub enum Sheet {
     /// One name.
     Name(NameSheet),
@@ -51,6 +55,10 @@ pub enum Sheet {
     Rename(RenameMany),
     /// Whether an app is to be uninstalled.
     Uninstall(Uninstalling),
+    /// Which app is to open some files.
+    With(OpenWith),
+    /// Whether the app in a file is to be installed.
+    Install(Installing),
 }
 
 /// One window.
@@ -74,6 +82,8 @@ pub struct Atlas {
     /// The instant that dates are said beside: this day's.
     pub(crate) now: DateTime,
     pub(crate) full_screen: bool,
+    /// What it is to choose, if a program waits for that.
+    pub(crate) chooser: Option<Box<Chooser>>,
 }
 
 impl Atlas {
@@ -88,6 +98,16 @@ impl Atlas {
     /// A window on `common` and `kept` with a tab that holds `halves`.
     #[must_use]
     pub fn with(common: Shared<Common>, kept: Shared<Kept>, halves: Halves) -> Atlas {
+        Atlas::made(common, kept, halves, None)
+    }
+
+    /// The same, which is `chooser` if there is one.
+    pub(crate) fn made(
+        common: Shared<Common>,
+        kept: Shared<Kept>,
+        halves: Halves,
+        chooser: Option<Box<Chooser>>,
+    ) -> Atlas {
         let mut atlas = Atlas {
             common,
             kept,
@@ -101,6 +121,7 @@ impl Atlas {
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
+            chooser,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
@@ -153,9 +174,10 @@ impl Atlas {
     pub(crate) fn on_pane(&mut self, id: PaneId, act: impl FnOnce(&mut Pane, With<'_>)) {
         let (hidden, now) = (self.shows_hidden(), self.now);
         let common = self.common.get();
+        let chooser = self.chooser.as_deref();
         let halves = &mut self.tabs.shown_mut().holds;
         if let Some(pane) = halves.iter_mut().find(|pane| pane.id() == id) {
-            act(pane, With { common: &common, hidden, now });
+            act(pane, With { common: &common, hidden, now, chooser });
         }
     }
 
@@ -163,7 +185,7 @@ impl Atlas {
     pub(crate) fn with_sidebar(&mut self, act: impl FnOnce(&mut Sidebar, With<'_>)) {
         let (hidden, now) = (self.shows_hidden(), self.now);
         let common = self.common.get();
-        act(&mut self.sidebar, With { common: &common, hidden, now });
+        act(&mut self.sidebar, With { common: &common, hidden, now, chooser: None });
     }
 
     /// Wakes the panes on the screen, has the others rest, and puts the
@@ -176,12 +198,13 @@ impl Atlas {
     fn wake_panes(&mut self) {
         let (hidden, now) = (self.shows_hidden(), self.now);
         let common = self.common.get();
+        let chooser = self.chooser.as_deref();
         let shown = self.tabs.shown().id;
         for tab in self.tabs.iter_mut().filter(|tab| tab.id != shown) {
             tab.holds.rest();
         }
         for pane in self.tabs.shown_mut().holds.iter_mut() {
-            pane.wake(With { common: &common, hidden, now });
+            pane.wake(With { common: &common, hidden, now, chooser });
         }
     }
 
@@ -339,6 +362,8 @@ impl Atlas {
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
+            AtlasCommand::Opening(said) => self.opened(said, cx),
+            AtlasCommand::Choosing(said) => self.chooses(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
@@ -353,7 +378,10 @@ impl Component for Atlas {
     type Command = AtlasCommand;
 
     fn view(&self) -> Element<AtlasCommand> {
-        parts::window(self)
+        match &self.chooser {
+            Some(chooser) => choosing::window(self, chooser),
+            None => parts::window(self),
+        }
     }
 
     fn run(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
@@ -367,17 +395,24 @@ impl Component for Atlas {
 
     fn start(&self, cx: &mut Cx<Atlas>) {
         self.note_opened(self.halves(), cx);
+        self.follow_chooser(cx);
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
-        if let (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) =
-            (command, &self.sheet)
-        {
-            return sheet.state();
+        match (command, &self.sheet) {
+            (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) => return sheet.state(),
+            (AtlasCommand::Opening(OnOpening::With(said)), Some(Sheet::With(sheet))) => {
+                return sheet.state(said);
+            }
+            (AtlasCommand::Opening(OnOpening::Install(said)), Some(Sheet::Install(sheet))) => {
+                return sheet.state(said);
+            }
+            _ => {}
         }
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
+            AtlasCommand::Choosing(OnChoosing::Accept(_)) => self.cannot_accept(),
             AtlasCommand::Sheet(OnSheet::Done) if !self.sheet_is_ready() => {
                 Some(t!("atlas-sheet-not-ready"))
             }
@@ -400,6 +435,7 @@ impl Component for Atlas {
             subscription::at(names::next_day(self.now), AtlasCommand::Day),
             match &self.sheet {
                 Some(Sheet::Uninstall(sheet)) => sheet.looks(),
+                Some(Sheet::Install(sheet)) => sheet.looks(),
                 _ => None,
             },
         ];
@@ -415,10 +451,12 @@ impl Atlas {
         let question =
             self.question.as_ref().map(|question| question.dialog(&common, AtlasCommand::Reply));
         question.or_else(|| {
-            self.sheet.as_ref().map(|sheet| match sheet {
-                Sheet::Name(sheet) => sheet.dialog(),
-                Sheet::Rename(sheet) => sheet.dialog(),
-                Sheet::Uninstall(sheet) => sheet.dialog(),
+            self.sheet.as_ref().and_then(|sheet| match sheet {
+                Sheet::Name(sheet) => Some(sheet.dialog()),
+                Sheet::Rename(sheet) => Some(sheet.dialog()),
+                Sheet::Uninstall(sheet) => Some(sheet.dialog()),
+                Sheet::With(sheet) => Some(sheet.dialog()),
+                Sheet::Install(sheet) => sheet.dialog(&common),
             })
         })
     }

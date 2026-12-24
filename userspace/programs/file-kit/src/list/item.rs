@@ -47,8 +47,8 @@ pub struct Access {
     /// Whether an access list lets others at it whom its rights do not
     /// name.
     pub shared: bool,
-    /// Whether it came from the network and is a program or a script, which
-    /// nobody allowed to run yet.
+    /// Whether it came from elsewhere and is a program or a script, about
+    /// which somebody is asked before it first runs (ADR 1228).
     pub downloaded: bool,
 }
 
@@ -181,6 +181,13 @@ impl Item {
     pub fn runs(&self) -> bool {
         let may = self.facts.as_ref().is_some_and(|facts| facts.mode & kinds::RUNS != 0);
         self.what == What::File && may && self.kind.is_run()
+    }
+
+    /// Whether it is an app's package, whose press shows what would be
+    /// installed.
+    #[must_use]
+    pub fn installs(&self) -> bool {
+        self.what == What::File && self.kind.is_package()
     }
 
     /// Its path in `folder`.

@@ -118,8 +118,8 @@ pub(super) struct Account {
     search: String,
     password: Secret,
     pub(super) max_name: Option<usize>,
-    /// Whether the name opens with all of it selected.
-    pub(super) name_selected: bool,
+    /// How many bytes of the name are selected as it opens.
+    pub(super) name_selected: Option<usize>,
 }
 
 impl Component for Account {
@@ -138,8 +138,8 @@ impl Component for Account {
         if let Some(most) = self.max_name {
             name = name.max_length(most);
         }
-        if self.name_selected {
-            name = name.selected();
+        if let Some(bytes) = self.name_selected {
+            name = name.selected_to(bytes);
         }
         col![
             name,

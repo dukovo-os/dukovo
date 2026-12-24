@@ -12,12 +12,14 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use file_work::apps::{self, Choosing, Manage};
 use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
 use file_work::is_in;
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
+use super::apps::{Parts, Starts};
 use super::thread::Thread;
 use super::{Failure, JobsNews, Step, Told};
 use crate::bell::Bell;
@@ -32,6 +34,9 @@ pub(super) enum Sink {
     Look(Vec<Entry>, oneshot::Sender<Result<Vec<Entry>, NoLook>>),
     Jobs(Vec<Row>, UnboundedSender<JobsNews>),
     Back(UnboundedSender<Back>),
+    App(Parts, oneshot::Sender<Result<apps::Answer, Failure>>),
+    Choosing(UnboundedSender<Choosing>),
+    Starts(UnboundedSender<Starts>),
 }
 
 /// Who is told the steps of some work.
@@ -165,6 +170,25 @@ impl Client {
         Told { answers, dropped: Some(self.dropped(id)) }
     }
 
+    /// Asks something about apps and the files in their hands.
+    pub(super) async fn manage(&self, manage: Manage) -> Result<apps::Answer, Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.request(Ask::Manage(manage), Sink::App(Parts::default(), sender));
+        answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    pub(super) fn choosing(&self, chooser: u64) -> Told<Choosing> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Choosing { chooser }), Sink::Choosing(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
+    pub(super) fn starts(&self) -> Told<Starts> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Desktop), Sink::Starts(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
     /// Hands a request to the thread, which begins with the first one, and
     /// gives its number.
     fn request(&self, ask: Ask, sink: Sink) -> u32 {
@@ -263,7 +287,7 @@ impl Sink {
     /// Whether it is followed for as long as somebody listens, over the end
     /// of a connection.
     pub(super) fn is_followed(&self) -> bool {
-        matches!(self, Sink::Jobs(..) | Sink::Back(_))
+        matches!(self, Sink::Jobs(..) | Sink::Back(_) | Sink::Starts(_))
     }
 
     /// Tells who asked for work how its job goes on, if it is among those
@@ -293,7 +317,9 @@ impl Sink {
             Sink::Left((_, to)) => drop(to.send(Err(failure))),
             Sink::Trash((_, to)) => drop(to.send(Err(failure))),
             Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(failure)))),
-            Sink::Jobs(..) | Sink::Back(_) => {}
+            Sink::App(_, to) => drop(to.send(Err(failure))),
+            // What is followed says nothing more.
+            Sink::Jobs(..) | Sink::Back(_) | Sink::Choosing(_) | Sink::Starts(_) => {}
         }
     }
 
@@ -336,6 +362,27 @@ impl Sink {
             (Sink::Back(to), Answer::Back(back)) => {
                 let _ = to.send(*back);
                 return Some(Sink::Back(to));
+            }
+            (Sink::App(mut parts, to), Answer::App(answer)) => match parts.add(answer) {
+                None => return Some(Sink::App(parts, to)),
+                Some(apps::Answer::Refused(why)) => drop(to.send(Err(Failure::App(why)))),
+                Some(answer) => drop(to.send(Ok(answer))),
+            },
+            // Anything else than what to choose says that nobody waits.
+            (Sink::Choosing(to), Answer::App(apps::Answer::Choosing(choosing))) => {
+                let _ = to.send(*choosing);
+                return Some(Sink::Choosing(to));
+            }
+            (Sink::Choosing(_), Answer::App(_)) => {}
+            (Sink::Starts(to), Answer::App(answer)) => {
+                let starts = match answer {
+                    apps::Answer::Start(start) => Starts::App(start),
+                    apps::Answer::Chooser(chooser) => Starts::Chooser(chooser),
+                    // It is asked for again with the next docd.
+                    _ => return Some(Sink::Starts(to)),
+                };
+                let _ = to.send(starts);
+                return Some(Sink::Starts(to));
             }
             // An answer to something else, which docd has no reason to give.
             (sink, _) => return Some(sink),

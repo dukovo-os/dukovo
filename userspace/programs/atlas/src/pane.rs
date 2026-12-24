@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::layout::Edge;
 use dukui::{Cx, DateTime, Keys, Selection};
-use file_kit::list::{Folder, Item, News, Phase};
+use file_kit::list::{Folder, Item, News, Only, Phase};
 use file_kit::names::Name;
 use file_kit::order::{Column, Groups, Order};
 use file_kit::places::Where;
@@ -31,6 +31,7 @@ use self::gone::Gone;
 use self::looking::Looking;
 use crate::address::beneath::Beneath;
 use crate::address::field::Field;
+use crate::choosing::Chooser;
 use crate::common::Common;
 use crate::history::{Along, History};
 use crate::listed::{self, ListId, Listed};
@@ -86,6 +87,9 @@ pub struct With<'a> {
     pub hidden: bool,
     /// The instant that dates are said beside.
     pub now: DateTime,
+    /// The chooser that the window is, if it is one: it says which files
+    /// show, and how.
+    pub chooser: Option<&'a Chooser>,
 }
 
 /// Whether the person gives something that was made its name.
@@ -272,15 +276,18 @@ impl Pane {
     /// Reads the place it is at and follows it from now on, unless it does.
     pub fn wake(&mut self, with: With<'_>) {
         if self.rows().is_none() {
-            self.view = self.view_here(with.common);
+            self.view = self.view_here(with);
             self.own.read(&self.view, true, with);
             self.lay_columns(with);
         }
     }
 
     /// The view that it is to have of the place it is at.
-    fn view_here(&self, common: &Common) -> View {
-        let view = common.view(self.place());
+    fn view_here(&self, with: With<'_>) -> View {
+        let view = match with.chooser {
+            Some(chooser) => chooser.view().clone(),
+            None => with.common.view(self.place()),
+        };
         match self.visit {
             Visit::Own => view,
             Visit::BySize => largest_first(view),
@@ -346,7 +353,7 @@ impl Pane {
         self.gone = None;
         let along = self.turn_column();
         self.visit = if along { Visit::Along } else { Visit::Own };
-        self.view = self.view_here(with.common);
+        self.view = self.view_here(with);
         self.own.read(&self.view, true, with);
         // The rows of a column are there already.
         self.come(cx);
@@ -455,7 +462,7 @@ impl Pane {
 
     /// The settings or the views changed, here or in another window.
     pub fn follow(&mut self, with: With<'_>, cx: &mut Cx<Atlas>) {
-        let (view, visit) = (self.view_here(with.common), self.visit);
+        let (view, visit) = (self.view_here(with), self.visit);
         if visit != Visit::BySize && view != self.view {
             self.show_as(view, cx);
             self.visit = visit;
@@ -469,6 +476,11 @@ impl Pane {
     /// Shows hidden files, or does not.
     pub fn show_hidden(&mut self, show: bool, cx: &mut Cx<Atlas>) {
         self.lists_mut().for_each(|list| list.show_hidden(show, cx));
+    }
+
+    /// Shows `only` these files, and folders.
+    pub fn show_only(&mut self, only: &Only, cx: &mut Cx<Atlas>) {
+        self.lists_mut().for_each(|list| list.show_only(only.clone(), cx));
     }
 
     /// It is the day of `now`.

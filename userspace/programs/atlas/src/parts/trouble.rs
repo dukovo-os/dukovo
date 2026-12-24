@@ -34,9 +34,13 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
         Phase::Closed { owner } => {
             let path = pane.path().unwrap_or("/").to_owned();
             let look = AtlasCommand::Pane(pane.id(), Said::Go(Where::Administrator(path)));
-            status_page("dialog-blocked", t!("atlas-closed"))
-                .description(t!("atlas-closed-whose", owner = owner.as_str()))
-                .command(AtlasCommand::choice(t!("atlas-look-as-administrator"), "shield", look))
+            let page = status_page("dialog-blocked", t!("atlas-closed"))
+                .description(t!("atlas-closed-whose", owner = owner.as_str()));
+            // A program gets what the person may open, and no more.
+            if atlas.chooser.is_some() {
+                return Some(page.into_element());
+            }
+            page.command(AtlasCommand::choice(t!("atlas-look-as-administrator"), "shield", look))
         }
         Phase::Gone => gone(atlas, pane),
         Phase::NotAFolder => {

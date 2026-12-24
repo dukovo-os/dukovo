@@ -5,8 +5,9 @@
 //! in the folder that they use from then on: the list's pane is the one in
 //! use, and in Columns its folder is the place of that.
 
-use dukui::Cx;
+use dukui::{Cx, SelectionChange};
 use file_kit::list::News;
+use file_kit::names::Name;
 
 use crate::commands::{AtlasCommand, OnList, Said};
 use crate::listed::{ListId, Listed};
@@ -49,7 +50,7 @@ impl Atlas {
         match said {
             OnList::News(_) | OnList::Seen(_) | OnList::Dropped(_) | OnList::Turned => {}
             OnList::Across(onward) => self.across(id, onward, cx),
-            OnList::Select(change) => self.on_pane(id, |pane, _| pane.chosen_mut().apply(change)),
+            OnList::Select(change) => self.select(id, change, cx),
             OnList::Open(name) => self.open_row(id, &name, cx),
             OnList::OpenBehind(name) => self.open_behind(id, &name, cx),
             OnList::Sorted(sorts) => self.sorted(id, sorts, cx),
@@ -75,6 +76,23 @@ impl Atlas {
             let look = async move { docd.thrown(&path).await.map(|thrown| (path, thrown)) };
             cx.spawn(look, move |found| AtlasCommand::Pane(id, Said::Thrown(found)));
         }
+    }
+
+    /// Other rows are chosen in the pane `id`. Where one file is wanted, the
+    /// last that was pressed takes the place of the one before it.
+    fn select(&mut self, id: PaneId, change: SelectionChange<Name>, cx: &mut Cx<Atlas>) {
+        let is_one = self.chooser.as_ref().is_some_and(|chooser| chooser.takes_one());
+        self.on_pane(id, |pane, _| {
+            let chosen = pane.chosen_mut();
+            chosen.apply(change);
+            if is_one && chosen.len() > 1 {
+                let last = chosen.anchor().filter(|key| chosen.contains(key));
+                if let Some(last) = last.or(chosen.first()).cloned() {
+                    chosen.select(last);
+                }
+            }
+        });
+        self.chose_others(cx);
     }
 
     /// Has the folder of the column `list` as the place of the pane `id`,

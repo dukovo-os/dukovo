@@ -678,11 +678,13 @@ where
             help: None,
             preview: None,
             banners: &banners,
+            dragged: None,
             level: None,
             numbers: &numbers,
             acting: &[],
             mark: None,
             locator: None,
+            drag_edge: None,
             plates: None,
             picturing: None,
         };

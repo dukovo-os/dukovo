@@ -12,23 +12,28 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
+use std::sync::Arc;
 
-use dukui::Notification;
 use dukui::prelude::*;
+use dukui::{FileRef, Notification};
 use file_kit::Language;
 use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives};
 use file_kit::lately::{self, Lately};
-use file_kit::list::Setup;
+use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
+use file_kit::opening::Table;
 use file_kit::places::{Places, Where};
 use file_kit::settings::{self, Change, Settings};
 use file_kit::views::{self, View, Views};
 use file_kit::work::{Docd, Jobs, JobsNews, Step};
+use file_work::apps::With;
 use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
+use launchers::openers::Opener;
 use settings_file::files::{Files, Look, When};
 
 use crate::apps::{self, Apps};
@@ -44,6 +49,10 @@ pub struct Common {
     views: Views,
     lately: Lately,
     apps: Apps,
+    /// The apps that open files of each kind.
+    openers: Table,
+    /// Where bundled(8) is asked.
+    bundled: Arc<Path>,
     drives: Drives,
     /// What the drives are asked for.
     asking: Asking,
@@ -135,6 +144,9 @@ pub enum CommonCommand {
     /// The installed apps were read.
     #[command(internal)]
     Apps(apps::News),
+    /// What opens files of each kind was read, or could not be.
+    #[command(internal)]
+    Openers(Option<Table>),
     /// These paths were cut, or, for none, are no longer.
     #[command(internal)]
     Cut(Vec<String>),
@@ -156,6 +168,8 @@ impl Common {
             views: Views::read(&places),
             lately: Lately::read(&places),
             apps: Apps::new(places.home()),
+            openers: Table::default(),
+            bundled: Path::new(uninstall::SOCKET).into(),
             drives: Drives::new(uid),
             asking: Asking::default(),
             computer: sysapi::system::host_name().unwrap_or_default(),
@@ -186,6 +200,18 @@ impl Common {
         Common { drives, ..self }
     }
 
+    /// The same with a bundled that answers at `socket`.
+    #[cfg(test)]
+    pub(crate) fn with_bundled(self, socket: &Path) -> Common {
+        Common { bundled: socket.into(), ..self }
+    }
+
+    /// The same with what opens files as `openers` says.
+    #[cfg(test)]
+    pub(crate) fn with_openers(self, openers: Table) -> Common {
+        Common { openers, ..self }
+    }
+
     /// The names of folders.
     #[must_use]
     pub fn places(&self) -> &Places {
@@ -214,6 +240,29 @@ impl Common {
     #[must_use]
     pub fn apps(&self) -> &Apps {
         &self.apps
+    }
+
+    /// The apps that open files of each kind.
+    #[must_use]
+    pub fn openers(&self) -> &Table {
+        &self.openers
+    }
+
+    /// Where bundled(8) is asked.
+    #[must_use]
+    pub fn bundled(&self) -> &Arc<Path> {
+        &self.bundled
+    }
+
+    /// The icon of the app `app`, if it has one.
+    #[must_use]
+    pub fn icon_of(&self, app: &Opener) -> Option<FileRef> {
+        let With { app: id, launcher } = With::of(&app.launcher);
+        if launcher.is_some() {
+            return self.apps.by_id(&id)?.icon.clone();
+        }
+        let icon = &self.openers.own(app)?.icon;
+        icon.starts_with('/').then(|| FileRef::at(icon))
     }
 
     /// The drives of this computer.
@@ -363,6 +412,7 @@ impl Common {
         Setup {
             order: view.order,
             hidden,
+            only: Only::All,
             sizes: self.files().folder_sizes != When::Never,
             language: self.language.clone(),
             now,
@@ -514,6 +564,8 @@ impl Model for Common {
             // Another program may have filled a drive or emptied it.
             CommonCommand::System(SystemEvent::Returned | SystemEvent::Wake) => {
                 self.drives.ask_room();
+                // Settings or a terminal may have chosen another app.
+                Common::read_openers(cx);
             }
             CommonCommand::System(_) => {}
             CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
@@ -532,7 +584,14 @@ impl Model for Common {
             CommonCommand::Templates(own) => {
                 self.templates = Template::of_the_system().into_iter().chain(own).collect();
             }
-            CommonCommand::AppsChanged => self.read_apps(cx),
+            CommonCommand::AppsChanged => {
+                self.read_apps(cx);
+                Common::read_openers(cx);
+            }
+            // Those that were known open files as well as before.
+            CommonCommand::Openers(openers) => {
+                self.openers = openers.unwrap_or_else(|| std::mem::take(&mut self.openers));
+            }
             CommonCommand::Apps(news) => self.apps.hear(news),
             CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
             CommonCommand::Written(done) => self.written(done, cx),
@@ -561,6 +620,7 @@ impl Model for Common {
     fn start(&self, cx: &mut ModelCx<Common>) {
         self.read_templates(cx);
         self.read_apps(cx);
+        Common::read_openers(cx);
     }
 }
 
@@ -576,5 +636,10 @@ impl Common {
     /// Reads the installed apps again.
     fn read_apps(&self, cx: &mut ModelCx<Common>) {
         cx.spawn_blocking(self.apps.look(), CommonCommand::Apps).replacing("apps");
+    }
+
+    /// Reads again what opens files.
+    fn read_openers(cx: &mut ModelCx<Common>) {
+        cx.spawn_blocking(|| Table::read().ok(), CommonCommand::Openers).replacing("openers");
     }
 }

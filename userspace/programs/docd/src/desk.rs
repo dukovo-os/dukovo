@@ -10,6 +10,8 @@ use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
 use file_work::plan::{Act, Item, can_lead};
 use file_work::{is_plain, split};
 
+use crate::who::Who;
+
 /// The number of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Conn(pub u64);
@@ -32,15 +34,22 @@ pub enum Open {
     Jobs,
     /// What undo and redo would do.
     Back,
-    /// A folder is looked into, or the Trash is listed.
+    /// A folder is looked into, the Trash is listed, or something else that
+    /// a thread does.
     Looks,
+    /// It is the desktop, and waits for what to start.
+    Desktop,
+    /// The person chooses files for it in this chooser.
+    Chooser(u64),
+    /// It is the window of this chooser.
+    Choosing(u64),
 }
 
 /// One connection.
 #[derive(Debug)]
 pub struct Desk {
-    /// The number of the process at the other end.
-    pub program: u32,
+    /// Who is at the other end.
+    pub who: Who,
     /// Whether it said which words it speaks.
     pub greeted: bool,
     mistakes: u8,
@@ -48,9 +57,15 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// The desk of the process `program`.
-    pub fn new(program: u32) -> Desk {
-        Desk { program, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    /// The desk of `who`.
+    pub fn new(who: Who) -> Desk {
+        Desk { who, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    }
+
+    /// The process that a prompt opens for: none for an app, which has no
+    /// work that needs one.
+    pub fn program(&self) -> u32 {
+        self.who.program().unwrap_or_default()
     }
 
     /// Takes that a line made sense, or none. Whether the connection stays.
@@ -140,6 +155,7 @@ mod tests {
     use file_work::plan::{Act, Item, Rights};
 
     use super::{Desk, Open, check};
+    use crate::who::Who;
 
     fn work(act: Act, items: &[Item]) -> Work {
         Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
@@ -190,7 +206,7 @@ mod tests {
 
     #[test]
     fn a_program_has_so_many_requests_and_mistakes() {
-        let mut desk = Desk::new(1);
+        let mut desk = Desk::new(Who::Person(1));
         for id in 0..OPEN_MAX as u32 {
             assert_eq!(desk.open(id, Open::Jobs), Ok(()));
         }

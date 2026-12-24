@@ -129,6 +129,8 @@ enum Shows {
     Save,
     Marked,
     Danger,
+    /// One to be read before anything is done.
+    Read,
     Task,
     Picture,
     /// More than a small screen shows.
@@ -168,6 +170,12 @@ impl Editor {
             ),
             Shows::Danger => Some(
                 task_dialog(Text::verbatim("Wipe it?")).button(Doc::Wipe).on_cancel(Doc::KeepOpen),
+            ),
+            Shows::Read => Some(
+                task_dialog(Text::verbatim("It is a program"))
+                    .button(Doc::Copy)
+                    .on_cancel(Doc::KeepOpen)
+                    .cancel_by_default(),
             ),
             Shows::Picture => Some(
                 task_dialog(Text::verbatim("Wipe it for good?"))
@@ -396,6 +404,15 @@ fn without_a_field_the_focus_lands_on_the_default_button() {
     let mut app = editor(Shows::Nothing);
     app.click(Role::Button, "Danger");
     assert_eq!(focused(&mut app).as_deref(), Some("Cancel"), "the only choice is destructive");
+}
+
+#[test]
+fn a_dialog_can_have_cancel_as_the_button_that_enter_presses() {
+    let mut app = editor(Shows::Read);
+    app.show();
+    assert_eq!(focused(&mut app).as_deref(), Some("Cancel"));
+    app.press("Enter");
+    assert_eq!(ran(), ["doc.keep-open"]);
 }
 
 #[test]

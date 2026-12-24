@@ -27,7 +27,7 @@ use crate::kinds::Kind;
 use crate::language::Language;
 use crate::names::Name;
 use crate::order::{Column, Order};
-use crate::scratch::Scratch;
+use crate::scratch::{Scratch, said};
 use crate::work::played::Played;
 
 /// How long a test waits for what is to come, however busy the machine is.
@@ -144,7 +144,8 @@ fn a_small_folder_comes_in_one_piece_with_its_facts() {
     assert_eq!(window.pieces, [3]);
     assert_eq!(window.size("notes.txt"), Some(12));
     let notes = &window.rows["notes.txt"];
-    assert_eq!((notes.what, notes.kind, notes.hidden), (What::File, Kind::Text, false));
+    assert_eq!((notes.what, notes.hidden), (What::File, false));
+    assert_eq!(said(&notes.kind.words()), "Text document");
     assert!(notes.facts.as_ref().unwrap().seen.is_some());
     assert!(window.rows[".profile"].hidden);
     assert_eq!(window.rows["photos"].kind, Kind::Folder);
@@ -274,8 +275,12 @@ fn a_downloaded_script_is_marked_until_it_may_be_run() {
     let downloaded = |window: &Window, name: &str| window.rows[name].access().unwrap().downloaded;
     assert!(downloaded(&window, "get.sh"));
     assert!(!downloaded(&window, "page.html"));
+    // The right to run is not a yes: an archive or a copy brings it too.
     fs::set_permissions(folder.path("get.sh"), Permissions::from_mode(0o755)).unwrap();
-    window.until("the right to run", |window| !downloaded(window, "get.sh"));
+    window.until("the right to run", |window| window.rows["get.sh"].runs());
+    assert!(downloaded(&window, "get.sh"));
+    file_types::marks::trust(fs::File::open(folder.path("get.sh")).unwrap()).unwrap();
+    window.until("the yes", |window| !downloaded(window, "get.sh"));
 }
 
 #[test]

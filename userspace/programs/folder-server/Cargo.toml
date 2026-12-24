@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "folder-server"
+description = "Serves folders that are elsewhere, on another computer or a phone, through /devices/fuse: a tree of places, each with its own thread, for remote-files(8), smb(1) and nfs(1) (ADR 1231)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fuser = { version = "0.16.0", default-features = false, features = ["abi-7-31"] }
+libc = "0.2.191"
+
+[lints]
+workspace = true

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The small marks on a file's icon: that it is a link, that it cannot be
-//! opened or changed, that others may use it, that it is a program from the
-//! network which nobody allowed yet.
+//! opened or changed, that others may use it, that it is a program from
+//! elsewhere which nobody allowed yet.
 //!
 //! An icon has at most two of them ([`MOST`]), the ones that matter most for
 //! what somebody is about to do. Each has words, for its tip and for a
@@ -26,7 +26,7 @@ pub enum Mark {
     Broken,
     /// The person may not open it: a barred circle.
     Closed,
-    /// It is a program that came from the network, and nobody allowed it to
+    /// It is a program that came from elsewhere, and nobody allowed it to
     /// run yet: an arrow down.
     Downloaded,
     /// The person may not change it: a lock.

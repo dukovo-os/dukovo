@@ -32,7 +32,14 @@ impl Atlas {
                 cx.focus(pane.list());
             }
             pane.show_as(view.clone(), cx);
-            cx.send(&self.common, CommonCommand::Keep(place, view));
+            match &mut self.chooser {
+                // It has one view wherever the person looks, and Atlas's own
+                // stay as they are.
+                Some(chooser) => *chooser.view_mut() = view,
+                None => {
+                    cx.send(&self.common, CommonCommand::Keep(place, view));
+                }
+            }
         }
     }
 

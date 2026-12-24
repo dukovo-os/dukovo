@@ -23,11 +23,14 @@
 //! [`own`] reads and writes, and [`run`] is a command of theirs on its way
 //! to authd(8), which starts it.
 //!
+//! Which of them open a kind of files is in [`openers`].
+//!
 //! What goes wrong shows in the system log, which `log` shows: a reader
 //! names each file it passes over, and bundled each bundle.
 
 #![forbid(unsafe_code)]
 
+pub mod openers;
 pub mod own;
 pub mod run;
 mod system;
@@ -38,7 +41,9 @@ use manifest::bundle::launchers::{
     ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX, check_launcher_id,
 };
 
-pub use crate::system::{DIR, FILE_MAX, FILES_MAX, System, system, system_launcher};
+pub use crate::system::{
+    DIR, FILE_MAX, FILES_MAX, System, system, system_launcher, system_openers,
+};
 
 /// The most launchers a list holds: 32 bundles with every launcher a
 /// bundle may have, and far more than a menu is of use with.

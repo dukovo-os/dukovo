@@ -83,6 +83,7 @@ use crate::bundles::{
 };
 use crate::util::{self, Fail};
 use crate::{proc, signin, sys};
+use sysapi::lineage;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal;
 
@@ -140,6 +141,7 @@ macro_rules! audit {
 mod app_data;
 mod asks;
 mod menus;
+mod openers;
 mod runs;
 
 use self::app_data::{Store, Tree};
@@ -210,6 +212,8 @@ struct Shared {
     in_force: bool,
     /// Where people's apps' data is (ADR 1099).
     data: Store,
+    /// What people chose to open their files (ADR 0760).
+    openers: openers::Kept,
     /// The runs that wait for the person's answer before they reach it.
     asks: Asks,
 }
@@ -337,6 +341,8 @@ fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String
     let mut grants = shared.grants();
     let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
     save_grants(&grants, uid)?;
+    drop(grants);
+    shared.openers.forget_person(uid)?;
     audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
     Ok(format!("forgot the {forgotten} grants of user {uid}"))
 }
@@ -388,7 +394,12 @@ fn asker(stream: &UnixStream) -> Option<u32> {
 fn asked_at(stream: &UnixStream, uid: u32) -> Option<(String, u64)> {
     let slot = sys::slot_of(stream.as_raw_fd());
     let state = radix_abi::file::socket_state(&sys::SYS, slot).ok()?;
-    let process = proc::process(state.peer).ok()?;
+    asked_of_process(state.peer, uid)
+}
+
+/// Where the person of the process `process` is asked ([`asked_at`]).
+fn asked_of_process(process: u64, uid: u32) -> Option<(String, u64)> {
+    let process = proc::process(process).ok()?;
     if process.user != uid {
         return None;
     }
@@ -552,6 +563,19 @@ struct How<'a> {
     /// then its sheet and its facts are sent, with the first thing that
     /// would stop the install said beside them, and nothing is installed.
     sheet_only: bool,
+    /// Sends the facts too before it asks, as one document, for a program
+    /// that shows the sheet its own way. What would stop the install is said
+    /// in them, and ends it then.
+    facts: bool,
+    /// The SHA-256, in hex, of the only file that is installed.
+    only: Option<&'a str>,
+}
+
+impl How<'_> {
+    /// Whether what stops the install is said with the sheet.
+    fn says_what_stops(&self) -> bool {
+        self.sheet_only || self.facts
+    }
 }
 
 /// What an update that asks for more says, when nobody is there to ask.
@@ -720,6 +744,16 @@ fn rebind_grants(
         for uid in changed {
             save_grants(&grants, uid)?;
         }
+        let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
+        let kept = shared.openers.change(theirs, uid.is_none(), |choices| match trust {
+            Trust::Takes { .. } => choices.forget_key(id, &old.key),
+            _ => choices.move_key(id, &old.key, key),
+        });
+        // The app is installed, and opens what it opened once it is chosen
+        // again.
+        if let Err(why) = kept {
+            eprintln!("bundled: what {id} was chosen to open: {why}");
+        }
     }
     Ok(())
 }
@@ -767,10 +801,10 @@ fn owners(id: &str) -> Vec<String> {
 }
 
 /// What stops an install, `why`: it ends the install with an error, but
-/// for one that only reads the sheet, which keeps the first and goes on to
-/// say it with the sheet.
+/// for one that says it with the sheet, which keeps the first and goes on
+/// that far.
 fn stop(how: &How<'_>, refused: &mut Option<String>, why: String) -> Result<(), String> {
-    if !how.sheet_only {
+    if !how.says_what_stops() {
         return Err(why);
     }
     refused.get_or_insert(why);
@@ -823,6 +857,9 @@ fn install_in(
     // The bytes a catalog may vouch for: those of the archive, which
     // the unpacked folder came from and has been checked against.
     let (sha256, length) = archive_hash(archive)?;
+    if how.only.is_some_and(|only| only != sha256) {
+        return Err("the file is not the one that was looked at: it changed".into());
+    }
     let listed = listing(&id, &sha256, length, how.from);
     // The catalogs that vouch for the publisher of the ID (ADR 0592).
     let owners = owners(&id);
@@ -851,9 +888,12 @@ fn install_in(
         let registry = shared.lock();
         let trust = match registry.trust(place, asker, &claim) {
             // The sheet still says where the file is from.
-            Err(why) if how.sheet_only => {
+            Err(why) if how.says_what_stops() => {
                 refused.get_or_insert(why);
-                Trust::Catalog { name: how.from.unwrap_or_default().into(), since: None }
+                how.from.map_or(Trust::Unknown, |from| Trust::Catalog {
+                    name: from.into(),
+                    since: None,
+                })
             }
             trusted => trusted?,
         };
@@ -945,6 +985,13 @@ fn install_in(
         };
         return send_sheet(shared, talk, asker, &facts, &wanted, &file);
     }
+    if let Some(why) = refused {
+        let talk = talk.ok_or("a sheet is for somebody to read")?;
+        let file =
+            OfferedFile { catalog: "", sha256: &sha256, length, refusal: Some(why.as_str()) };
+        talk.send(&offered(shared, asker, &facts, &file)?).map_err(|e| format!("{e}"))?;
+        return Err(why);
+    }
     // A managed person installs what a manager allows (ADR 1113): a first
     // install, or an update that asks for more, is asked of authd, which
     // files an ask for their managers when their rule is to ask. An update
@@ -988,6 +1035,10 @@ fn install_in(
             let Some(talk) = talk else {
                 return Err("not installed: nobody was there to say yes".into());
             };
+            if how.facts {
+                let file = OfferedFile { catalog: "", sha256: &sha256, length, refusal: None };
+                talk.send(&offered(shared, asker, &facts, &file)?).map_err(|e| format!("{e}"))?;
+            }
             talk.send(&Answer::Question).map_err(|e| format!("{e}"))?;
             match talk.line(ANSWER_TIME).as_deref() {
                 Ok("yes") => {}
@@ -1185,6 +1236,17 @@ fn send_sheet(
         let _ = writeln!(text, "  It would not install: {why}");
     }
     talk.send(&Answer::Sheet(text)).map_err(|e| format!("{e}"))?;
+    talk.send(&offered(shared, asker, facts, file)?).map_err(|e| format!("{e}"))?;
+    Ok("its sheet".into())
+}
+
+/// The facts of a file that `asker` may install, as one JSON document.
+fn offered(
+    shared: &Shared,
+    asker: u32,
+    facts: &Facts<'_>,
+    file: &OfferedFile<'_>,
+) -> Result<Answer, String> {
     // The version the asker has, or else everyone has.
     let installed = {
         let registry = shared.lock();
@@ -1203,8 +1265,7 @@ fn send_sheet(
     };
     let document =
         crate::json::line(&sheet::offer(facts, &download)).map_err(|fail| fail.message)?;
-    talk.send(&Answer::Document(document)).map_err(|e| format!("{e}"))?;
-    Ok("its sheet".into())
+    Ok(Answer::Document(document))
 }
 
 /// What each socket of another bundle that `manifest` uses comes to
@@ -2442,7 +2503,7 @@ fn installed_manifest(
 /// What people call the app `id` that the account `uid` runs, its own
 /// before everyone's, for root's programs that read the registry.
 pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
-    let mut texts: [String; 10] = Default::default();
+    let mut texts: [String; 11] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).ok()?;
     }
@@ -2800,6 +2861,8 @@ fn remove(
         if grants.forget(uid, id) {
             save_grants(&grants, uid)?;
         }
+        drop(grants);
+        shared.openers.change(|who| who == uid, false, |choices| choices.forget(id))?;
     }
     audit!(
         "{} removed {id} {} for {}{data}",
@@ -3154,7 +3217,10 @@ fn move_grants(
             save_grants(&grants, uid)?;
         }
     }
-    Ok(())
+    drop(grants);
+    let everyone = place == Place::Everyone;
+    let moves = |uid| (everyone || place == Place::User(uid)) && !still_has(kept, uid);
+    shared.openers.change(moves, everyone, |choices| choices.move_app(old, new))
 }
 
 /// Moves the data and the version copies of the app `old` to those of its
@@ -5109,6 +5175,8 @@ fn install_tonight(shared: &Shared, want: &tonight::Want) {
         tonight: Some(want.by),
         dry: false,
         sheet_only: false,
+        facts: false,
+        only: None,
     };
     let result = File::open(&file)
         .map_err(|e| format!("{}: {e}", file.display()))
@@ -5219,6 +5287,8 @@ fn tonight_ask(
                 tonight: Some(by),
                 dry: true,
                 sheet_only: false,
+                facts: false,
+                only: None,
             };
             let result = File::open(file).map_err(|e| format!("{}: {e}", file.display())).and_then(
                 |archive| install(shared, Some(&mut *connection), 0, &archive, true, how),
@@ -5380,6 +5450,8 @@ fn forget(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<Strin
         save_grants(&grants, uid)?;
     }
     drop(grants);
+    let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
+    shared.openers.change(theirs, uid.is_none(), |choices| choices.forget_key(id, &key.key))?;
     let since = util::time_text(i64::try_from(key.since).unwrap_or(i64::MAX), "%Y-%m-%d", true);
     let from = catalog.map_or_else(String::new, |c| format!(" and catalog {}", c.catalog));
     audit!("{id} unbound for {} from key {}{from}", whom(place), key.key.encoded());
@@ -5753,9 +5825,9 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
     let request = request.and_then(|request| by_full_id(&shared.lock(), asker, request));
     let result = match request {
         Err(why) => Err(why),
-        Ok(Request::Install { everyone, yes }) => match fds.pop() {
+        Ok(Request::Install { everyone, yes, facts, sha256 }) => match fds.pop() {
             Some(fd) if fds.is_empty() => {
-                let how = How { yes, ..How::default() };
+                let how = How { yes, facts, only: sha256.as_deref(), ..How::default() };
                 install(shared, Some(&mut connection), asker, &File::from(fd), everyone, how)
             }
             _ => Err("an install request comes with its archive, and nothing else".into()),
@@ -5871,6 +5943,17 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
                 Err(why) => Err(why),
             }
         }
+        Ok(Request::Openers { of, at }) => match openers::list(shared, asker, of.as_ref(), at) {
+            Ok(lines) => {
+                let _ = connection.stream.write_all(&lines);
+                return None;
+            }
+            Err(why) => Err(why),
+        },
+        Ok(Request::Choose { kind, launcher, everyone }) => {
+            let what = (kind.as_str(), launcher.as_deref());
+            openers::choose(shared, &connection.stream, asker, what, everyone)
+        }
         Ok(Request::Home { uid }) if asker == 0 => {
             // authd waits for no answer.
             bring_home(shared, uid);
@@ -5888,6 +5971,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             | Request::RunOf { .. }
             | Request::Reach { .. }
             | Request::Apps
+            | Request::Wish { .. }
             | Request::Asked { .. }
             | Request::Allow { .. },
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
@@ -6113,7 +6197,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .mode(0o700)
         .create(registry::STATE)
         .map_err(|e| util::failed(&registry::STATE, e))?;
-    let mut texts: [String; 10] = Default::default();
+    let mut texts: [String; 11] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).map_err(|e| util::failed(&state(name), e))?;
     }
@@ -6132,6 +6216,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         move_to_names(&registry);
     }
     let grants = read_grants()?;
+    let openers = openers::Kept::read()?;
     if let Ok(dir) = Dir::open(EVERYONE) {
         tidy(&dir);
     }
@@ -6164,6 +6249,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         app_data::out_of_homes(Path::new(socket), || names::in_force(app_data::MARK));
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| util::failed(&socket, e))?;
+    // Who started each client, by which a choice of the person's own is
+    // told from a program's.
+    if let Err(e) = lineage::keep(&listener) {
+        eprintln!("bundled: every choice of an app is asked about: {}", util::strip_os_error(&e));
+    }
     // Anyone may ask: it tells who asks by the connection.
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&socket, e))?;
@@ -6196,6 +6286,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         in_force,
         data: Store::new(out_of_homes),
         asks: Asks::default(),
+        openers,
     });
     // Beside the answers: a home on a disk of its own may take long, and an
     // app that starts meanwhile has its own data moved first.
@@ -6868,6 +6959,7 @@ mod tests {
             in_force: true,
             data: Store::new(true),
             asks: Asks::default(),
+            openers: openers::Kept::default(),
         };
         // The runner's ends, kept open: a run whose end closed has ended.
         let mut runners = Vec::new();
@@ -6916,6 +7008,7 @@ mod tests {
             in_force: true,
             data: Store::new(true),
             asks: Asks::default(),
+            openers: openers::Kept::default(),
         };
         shared.grants().0.insert(59_001, Vec::new());
         let refused = forget_person(&shared, 59_001, 59_001);

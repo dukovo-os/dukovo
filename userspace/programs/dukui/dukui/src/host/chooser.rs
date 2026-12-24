@@ -6,10 +6,35 @@
 
 use dukui_platform::Platform;
 
+#[cfg(feature = "testing")]
 use super::AppHost;
+use super::{Common, WindowHost};
+#[cfg(feature = "testing")]
 use crate::chain::DialogKind;
+#[cfg(feature = "testing")]
 use crate::cx::dialog_kind;
 
+impl WindowHost {
+    /// Asks for the window's name for other programs, if the desktop's
+    /// chooser is to open over it.
+    pub(super) fn ask_for_chooser<P: Platform>(&self, app: &mut Common<P>) {
+        if app.runtime.chooser_wanted(self.root)
+            && let Err(error) = app.platform.export(self.id)
+        {
+            app.runtime.choose_here(self.root, &error);
+        }
+    }
+
+    /// The window server named the window: `handle`.
+    pub(super) fn exported<P: Platform>(&mut self, app: &mut Common<P>, handle: String) {
+        let env = self.tree.env();
+        app.runtime.choose_over(self.root, handle, &|text| env.text(text));
+        // DukUI's own chooser shows if the desktop's could not be asked for.
+        self.show_view(app);
+    }
+}
+
+#[cfg(feature = "testing")]
 impl<P: Platform> AppHost<P> {
     /// The kind of chooser open over the driven window.
     pub(super) fn open_chooser(&self) -> Option<DialogKind> {

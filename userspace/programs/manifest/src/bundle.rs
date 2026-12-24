@@ -11,19 +11,19 @@
 //! Version 2 adds `runtime`, which says that the bundle holds Linux
 //! programs (ADR 0625), `actions`, `short_name` and
 //! `arguments_reach_data`, what an app offers AI clients and what reaches
-//! its data (ADR 1044, [`actions`]), and `entries.launchers`, how its apps
-//! show on the desktop (ADR 1203, [`launchers`]); a version 1 manifest
-//! reads as a version 2 one without them. Each is a preview until 1.0.0, when it
-//! freezes, and then only grows: a later version adds fields and never
-//! changes what one means.
+//! its data (ADR 1044, [`actions`]), and `entries`, how its apps show on the
+//! desktop (ADR 1203, [`launchers`]) and what they open (ADR 0760,
+//! [`opens`]); a version 1 manifest reads as a version 2 one without them.
+//! Each is a preview until 1.0.0, when it freezes, and then only grows: a
+//! later version adds fields and never changes what one means.
 //!
 //! The reading is strict. An unknown field is an error, but for `x-`
 //! fields, which are a vendor's own and which Dukovo ignores, and
 //! `$schema`, which editors read. The names of what later versions bring
-//! (`display`, `plugins`, `entries.opens` and `entries.types`) are reserved,
-//! and so are the permissions later releases define. A manifest for a
-//! later version is refused with a message to update Dukovo. Each error
-//! says its line and what is wrong, in plain words.
+//! (`display` and `plugins`) are reserved, and so are the permissions later
+//! releases define. A manifest for a later version is refused with a
+//! message to update Dukovo. Each error says its line and what is wrong, in
+//! plain words.
 //!
 //! The same types make the JSON Schema (`bundle schema`), so the two
 //! cannot drift apart.
@@ -345,6 +345,7 @@ impl Manifest {
             actions.problems(self, &mut fail);
         }
         self.launcher_problems(&mut fail);
+        self.opens_problems(&mut fail);
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
                 &[Key("services")],
@@ -1697,6 +1698,7 @@ macro_rules! words {
 // After the two macros above, which it defines its fields' types with.
 pub mod actions;
 pub mod launchers;
+pub mod opens;
 pub mod skill;
 pub mod tested;
 

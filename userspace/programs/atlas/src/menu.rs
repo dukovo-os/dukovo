@@ -11,12 +11,27 @@ use file_kit::menus::{Line, Menu, Part, Ticked};
 
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
+use crate::window::Atlas;
 
 /// `menu` as the person has it, whose lines are about `about`.
 #[must_use]
 pub fn context(common: &Common, menu: Menu, about: &About) -> ContextMenu<AtlasCommand> {
     let menu = common.edited(menu);
     menu::Menu::untitled(|entries| fill(&menu, about, entries))
+}
+
+impl Atlas {
+    /// `menu` as the person has it, whose lines are about `about`, with what
+    /// can be done in this window.
+    pub(crate) fn context(
+        &self,
+        common: &Common,
+        menu: Menu,
+        about: &About,
+    ) -> ContextMenu<AtlasCommand> {
+        let menu = if self.chooser.is_some() { menu.for_chooser() } else { menu };
+        context(common, menu, about)
+    }
 }
 
 /// Puts the lines of `menu` into `entries`.

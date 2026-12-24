@@ -32,6 +32,9 @@ const READ: usize = 20_000;
 pub struct Field {
     /// What was typed.
     pub text: String,
+    /// Whether it was begun with a character of the path, which the next
+    /// ones follow.
+    pub is_begun: bool,
     /// What could be meant, as it would be typed.
     pub found: Vec<String>,
     /// Why what was entered leads nowhere.

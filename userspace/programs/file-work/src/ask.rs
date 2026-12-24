@@ -15,9 +15,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
-use crate::lines;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
+use crate::{apps, lines};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
@@ -121,6 +121,13 @@ pub enum Ask {
     },
     /// The request with this number is over: a job goes on without it.
     Close,
+    /// What a confined app may ask too, about files in its hands, answered
+    /// with [`Answer::App`]. docd takes nothing but this and
+    /// [`Ask::Close`] from one.
+    App(apps::Ask),
+    /// What the person's other programs ask about apps and the files they
+    /// hold, answered likewise.
+    Manage(apps::Manage),
 }
 
 /// Work on files.
@@ -244,6 +251,8 @@ pub enum Answer {
     Folder(Group<Entry>),
     /// Why a folder cannot be looked into, though the person may.
     NoFolder(Why),
+    /// What there is to say about files in the hands of apps.
+    App(apps::Answer),
 }
 
 /// What undo and redo would do now.

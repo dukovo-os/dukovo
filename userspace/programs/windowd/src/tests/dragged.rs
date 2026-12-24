@@ -4,12 +4,14 @@
 //! Drags between one program's windows (ADR 0844): a drag goes over the
 //! windows of the program that started it from a press, is dropped on
 //! the one that takes it, and ends with nothing dropped when let go
-//! elsewhere, at Escape or when its window goes. No other program hears
-//! of it.
+//! elsewhere, at Escape or when its window goes. One that is for the
+//! program's own windows is heard of by no other. Those that go from one
+//! program to another are in [`super::across`].
 
 use input::abi::{BTN_LEFT, KEY_ESC};
 use window_pointers::Shape;
-use window_test::{Client, Heard, Surface, Takes};
+use window_protocols::drag::OWN_KIND;
+use window_test::{Client, Heard, Picture, Surface, Takes};
 
 use super::clipboard::text;
 use super::{PATIENCE, Program, World, framed, middle};
@@ -33,7 +35,7 @@ fn dialog_middle() -> (u32, u32) {
 
 /// Whether `heard` is of a drag: the drag's coming, moving, leaving and
 /// being dropped on a surface, and what its source hears.
-fn of_drag(heard: &Heard) -> bool {
+pub(super) fn of_drag(heard: &Heard) -> bool {
     matches!(
         heard,
         Heard::DragEnter(..)
@@ -72,23 +74,42 @@ impl World {
         dialog: Option<usize>,
         text: &'static str,
     ) {
+        self.holds_button(program, (x, y));
+        self.ask(program, move |client| match dialog {
+            Some(dialog) => client.drag_from_dialog(dialog, text).unwrap(),
+            None => client.drag(text).unwrap(),
+        });
+    }
+
+    /// Presses the left button at (`x`, `y`), over a surface of
+    /// `program`'s, which hears of it.
+    fn holds_button(&mut self, program: &Program, (x, y): (u32, u32)) {
         self.point(x as i32, y as i32);
         self.button(BTN_LEFT, true);
         self.ask(program, move |client| {
             let press = |heard: &Heard| matches!(heard, Heard::Button { pressed: true, .. });
             client.wait(PATIENCE, |heard| press(heard).then_some(())).unwrap();
-            match dialog {
-                Some(dialog) => client.drag_from_dialog(dialog, text).unwrap(),
-                None => client.drag(text).unwrap(),
-            }
         });
+    }
+
+    /// As [`World::drags_from`], from the program's window and with data of
+    /// each of `kinds`, which is the text "carried", and with `picture`
+    /// under the pointer.
+    pub(super) fn drags_as(
+        &mut self,
+        program: &Program,
+        at: (u32, u32),
+        (kinds, picture): (&'static [&'static str], Option<Picture>),
+    ) {
+        self.holds_button(program, at);
+        self.ask(program, move |client| client.drag_as(kinds, "carried", picture).unwrap());
     }
 
     /// The next thing of a drag `program` hears, with its place in
     /// whole points, once the desktop has read what the program answered
     /// to it: a drop before it has the answer finds a window that takes
     /// nothing.
-    fn next_of_drag(&mut self, program: &Program) -> Heard {
+    pub(super) fn next_of_drag(&mut self, program: &Program) -> Heard {
         let heard = self.ask(program, |client| {
             let heard = client.wait(PATIENCE, |heard| of_drag(heard).then(|| heard.clone()));
             client.caught_up().unwrap();
@@ -128,20 +149,21 @@ fn a_drag_goes_over_the_program_s_own_windows_and_is_dropped_on_the_one_that_tak
     assert_eq!(world.next_of_drag(&program), Heard::DragLeave);
     assert_eq!(world.next_of_drag(&program), Heard::DropPerformed);
     assert_eq!(world.next_of_drag(&program), Heard::DragFinished);
-    assert_eq!(world.ask(&program, Client::keyboard_on).unwrap(), Some(Surface::Window));
+    // It goes to the one dropped on, for what that may ask.
+    assert_eq!(world.ask(&program, Client::keyboard_on).unwrap(), Some(Surface::Dialog(0)));
     // The clipboard holds nothing of it.
     assert_eq!(world.clipboard_told(&program), None);
 }
 
 #[test]
-fn another_program_s_window_under_a_drag_hears_nothing_of_it() {
+fn another_program_s_window_hears_nothing_of_a_drag_for_the_program_s_own() {
     let mut world = World::one_screen();
     let dragging = world.window_of(Kind::Own, 7);
     let other = world.window_of(Kind::Own, 8);
     // The other's window shows 32 points further right and down, over
     // the first; the first comes in front as it is pressed on.
     let (left, top) = middle(SIZE);
-    world.drags_from(&dragging, (left + 4, top + 100), None, "carried");
+    world.drags_as(&dragging, (left + 4, top + 100), (&[OWN_KIND], None));
     assert_eq!(world.next_of_drag(&dragging), Heard::DragEnter(4.0, 100.0));
     world.told(&other);
     world.point(left as i32 + 348, top as i32 + 228);

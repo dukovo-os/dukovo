@@ -10,6 +10,7 @@ use dukui::{Text, t};
 use file_work::ask::Doing;
 use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
 use file_work::plan::{Act, Item as Planned};
+use launchers::openers::Opener;
 
 use super::templates::Template;
 use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
@@ -47,6 +48,9 @@ pub struct Around<'a> {
     pub drive: Option<&'a Drive>,
     /// How many rows there are.
     pub rows: usize,
+    /// The apps that open what is chosen, the one that does so by itself
+    /// first.
+    pub openers: &'a [Opener],
     /// How many files the clipboard holds.
     pub pasting: usize,
     /// What Undo undoes and Redo does again, as docd tells it.
@@ -87,6 +91,7 @@ impl<'a> Around<'a> {
             chosen: &[],
             drive: None,
             rows: 0,
+            openers: &[],
             pasting: 0,
             undo: None,
             redo: None,
@@ -163,6 +168,7 @@ impl<'a> Around<'a> {
             Does::TwoSides => Ticked::Tick(self.two_sides),
             Does::Sidebar => Ticked::Tick(self.sidebar),
             Does::Details => Ticked::Tick(self.details),
+            Does::OpenWith(app) => Ticked::Dot(self.opener(app)?.step.is_some()),
             _ => return None,
         })
     }
@@ -207,7 +213,7 @@ impl<'a> Around<'a> {
             Does::Copy | Does::CopyTo | Does::CopyInto(_) | Does::CopyBeside => Act::Copy,
             Does::Duplicate | Does::MakeLink | Does::UseAsTemplate => Act::Copy,
             Does::PutBack | Does::PutBackTo => Act::PutBack,
-            Does::CopyPath | Does::Open => Act::Look,
+            Does::CopyPath | Does::Open | Does::OpenWith(_) | Does::OpenWithOther => Act::Look,
             _ => return None,
         };
         if self.chosen.is_empty() {
@@ -271,6 +277,9 @@ impl<'a> Around<'a> {
             Does::CopyPath => t!("file-kit-line-copy-path", count = count),
             Does::CopyInto(path) | Does::MoveInto(path) => self.goal(path),
             Does::Go(path) => self.places.words(path),
+            Does::OpenWith(app) => {
+                Text::data(self.opener(app).map_or(app.as_str(), |opener| &opener.name))
+            }
             Does::NewFrom(path) => self.template(path),
             Does::Look(look) => look_words(*look),
             Does::Sort(column) | Does::ShowColumn(column) => column.words(),
@@ -295,6 +304,10 @@ impl<'a> Around<'a> {
     fn goal(&self, path: &str) -> Text {
         let goal = self.goals.iter().find(|goal| goal.path == path);
         goal.map_or_else(|| self.places.words(path), |goal| goal.words.clone())
+    }
+
+    fn opener(&self, launcher: &str) -> Option<&Opener> {
+        self.openers.iter().find(|opener| opener.launcher == launcher)
     }
 
     fn template(&self, path: &str) -> Text {

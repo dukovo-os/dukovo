@@ -54,6 +54,8 @@ pub static EDITED: [Edited; 6] = [
             One(Does::Rename),
             One(Does::Trash),
             One(Does::Open),
+            One(Does::Install),
+            More("open-with"),
             Either(Does::ShowTarget, Does::PointElsewhere),
             One(Does::CopyPath),
             Either(Does::AddFavorite, Does::RemoveFavorite),
@@ -89,6 +91,7 @@ pub static EDITED: [Edited; 6] = [
             One(Does::Rename),
             One(Does::Trash),
             One(Does::Run),
+            More("open-with"),
             One(Does::OpenInTerminal),
             One(Does::CopyPath),
             Either(Does::AddFavorite, Does::RemoveFavorite),
@@ -103,6 +106,7 @@ pub static EDITED: [Edited; 6] = [
             One(Does::Copy),
             One(Does::Trash),
             One(Does::Open),
+            More("open-with"),
             One(Does::NewFolderWithThese),
             One(Does::Rename),
             One(Does::CopyPath),
@@ -170,6 +174,7 @@ impl Lines {
             More("sort") => (t!("file-kit-line-sort"), Some("view-sort")),
             More("group") => (t!("file-kit-line-group"), None),
             More("new") => (t!("file-kit-line-new"), Some("list-add")),
+            More("open-with") => (t!("file-kit-line-open-with"), None),
             More(_) => (t!("file-kit-line-more"), None),
         };
         Choice { ids: self.ids().collect(), words, icon }
