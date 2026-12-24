@@ -36,6 +36,8 @@ pub enum Face {
     },
     /// The cross of a tab, or the sign for a tab more.
     Sign,
+    /// The same with a thin line around it, beside words.
+    Framed,
     /// A step of the address, or the arrow between two.
     Step,
 }
@@ -218,7 +220,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let content = cx.layout_child(0, room.loosen());
         self.size = room.fit(content);
-        let centered = matches!(self.press.face, Face::Ball | Face::Sign);
+        let centered = matches!(self.press.face, Face::Ball | Face::Sign | Face::Framed);
         let left = if centered { (self.size.width - content.width) / 2.0 } else { 0.0 };
         cx.place_child(0, Point::new(left, (self.size.height - content.height) / 2.0));
         self.size
@@ -236,7 +238,10 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             Face::Ball if self.press.available() => ball(cx, painter, bounds, state),
             Face::Ball => painter.opacity(0.45, |painter| ball(cx, painter, bounds, state)),
             Face::Tab { shown } => tab(cx, painter, bounds, shown, lit),
-            Face::Sign | Face::Step if lit => plate(cx, painter, bounds, state.pressed),
+            Face::Sign | Face::Framed | Face::Step if lit => {
+                plate(cx, painter, bounds, state.pressed);
+            }
+            Face::Framed => edge(painter, bounds, STEP_CORNER, cx.color(Token::Border)),
             Face::Sign | Face::Step => {}
         }
         cx.paint_child(0, painter);
@@ -244,7 +249,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             let corner = match self.press.face {
                 Face::Ball => bounds.width() / 2.0,
                 Face::Tab { .. } => TAB_CORNER,
-                Face::Sign | Face::Step => STEP_CORNER,
+                Face::Sign | Face::Framed | Face::Step => STEP_CORNER,
             };
             cx.focus_ring(painter, &RoundedRect::new(bounds.inset(1.0), corner - 1.0));
         }

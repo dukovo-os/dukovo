@@ -12,6 +12,7 @@
 //! is that place; `./Trash` is the file.
 
 use file_kit::places::Where;
+use sysapi::mounts::Mount;
 
 /// What the typed text means.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +53,33 @@ pub struct Elsewhere {
     pub folder: String,
 }
 
+/// The folder of this computer at which `elsewhere` is attached, or the one
+/// it is in, among `mounts`.
+#[must_use]
+pub fn attached(elsewhere: &Elsewhere, mounts: &[Mount]) -> Option<String> {
+    let below = |mount: &Mount| {
+        let (computer, folder) = shared_folder(&mount.source)?;
+        let same = computer.eq_ignore_ascii_case(&elsewhere.computer);
+        let folder = folder.trim_end_matches('/');
+        let rest = elsewhere.folder.strip_prefix(folder).filter(|_| same)?;
+        let whole = rest.is_empty() || rest.starts_with('/');
+        let here = mount.path.to_str().filter(|_| whole)?.trim_end_matches('/');
+        Some((folder.len(), format!("{here}{rest}")))
+    };
+    mounts.iter().filter_map(below).max().map(|(_, path)| path)
+}
+
+/// The computer and the folder on it that `source`, of something attached,
+/// names: `//nas/media`, `nas:/media`, and either as an address.
+fn shared_folder(source: &str) -> Option<(&str, &str)> {
+    let bare = source.split_once("://").map_or(source, |(_, rest)| rest);
+    let bare = bare.trim_start_matches('/');
+    let (computer, folder) = bare.split_at(bare.find('/')?);
+    let computer = computer.rsplit_once('@').map_or(computer, |(_, computer)| computer);
+    let is_far = bare.len() < source.len() || computer.ends_with(':');
+    is_far.then_some((computer.trim_end_matches(':'), folder))
+}
+
 /// Where the person is, as far as what they type depends on it.
 #[derive(Clone, Copy, Debug)]
 pub struct Here<'a> {
@@ -90,7 +118,10 @@ pub fn read(typed: &str, here: Here<'_>, places: &[(&str, Where)]) -> Reading {
 
 /// `typed` without the quotes around it, if it has two of a kind.
 fn unquoted(typed: &str) -> &str {
-    ['"', '\''].iter().find_map(|&mark| typed.strip_prefix(mark)?.strip_suffix(mark)).unwrap_or(typed)
+    ['"', '\'']
+        .iter()
+        .find_map(|&mark| typed.strip_prefix(mark)?.strip_suffix(mark))
+        .unwrap_or(typed)
 }
 
 fn same_word(word: &str, typed: &str) -> bool {
@@ -103,8 +134,19 @@ fn path(typed: &str, here: Here<'_>) -> String {
     let whole = match typed.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", here.home),
         _ if typed.starts_with('/') => typed.to_owned(),
-        _ => format!("{}/{typed}", here.folder),
+        _ => return from(here.folder, typed),
     };
+    straight(&whole)
+}
+
+/// Where `path`, as a link holds it, leads from the folder `folder`.
+#[must_use]
+pub fn from(folder: &str, path: &str) -> String {
+    if path.starts_with('/') { straight(path) } else { straight(&format!("{folder}/{path}")) }
+}
+
+/// `whole` without a step that goes nowhere or back.
+fn straight(whole: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in whole.split('/') {
         match part {

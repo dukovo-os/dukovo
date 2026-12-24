@@ -25,8 +25,9 @@ use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
     Face, Shown, Touch, button_face, control_height, from_start, same_act, text_options,
 };
-use crate::element::{Act, Element, ElementKind, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::host::NoticeAnswer;
+use crate::layout::{Align, Arrangement, Length, Space, arrange};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Effect, Event, EventCx, Focus, Handled, LayoutCx,
@@ -407,4 +408,17 @@ impl Details {
     fn heading_height(&self) -> f64 {
         self.heading.as_ref().map_or(0.0, |laid| laid.size().height)
     }
+}
+
+/// How large a dialog's picture is, in logical pixels, and the room between
+/// it and the words.
+const ICON: f64 = 32.0;
+const BESIDE_ICON: f64 = 14.0;
+
+/// What a dialog `shown`s, beside the picture `icon`.
+pub(super) fn beside_icon<C>(icon: &'static str, shown: Vec<Element<C>>) -> Element<C> {
+    let picture = crate::icon::decorative(icon);
+    let picture = picture.width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
+    let words = arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fill);
+    arrange(Arrangement::Row, vec![picture, words]).spacing(BESIDE_ICON).align(Align::Start)
 }

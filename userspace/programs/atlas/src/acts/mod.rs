@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the lines of the menus, the buttons and the keys do, each kind of
+//! thing in a file of its own.
+
+mod drives;
+mod files;
+mod go;
+mod open;
+mod places;
+mod sidebar;
+mod tabs;
+mod view;
+mod work;
+
+use dukui::Cx;
+use file_kit::menus::Does;
+use file_work::plan::Act;
+
+pub use drives::TrashOn;
+pub use files::Paste;
+pub use go::FieldId;
+
+use crate::commands::About;
+use crate::history::Along;
+use crate::window::Atlas;
+
+impl Atlas {
+    /// Does `does`, about `about`.
+    pub(crate) fn act(&mut self, does: Does, about: &About, cx: &mut Cx<Atlas>) {
+        match does {
+            Does::NewWindow => self.new_window(cx),
+            Does::NewTab => self.new_tab(cx),
+            Does::CloseTab => self.close_tab(self.tab_of(about), cx),
+            Does::CloseOthers => self.close_others(self.tab_of(about), cx),
+            Does::Reopen => self.reopen(cx),
+            Does::NextTab => self.turn_tabs(1, cx),
+            Does::TabBefore => self.turn_tabs(-1, cx),
+            Does::PinTab => self.pin(self.tab_of(about)),
+            Does::DuplicateTab => self.duplicate_tab(self.tab_of(about), cx),
+            Does::TabToWindow => self.tab_to_window(self.tab_of(about), cx),
+            Does::TabBeside => self.tab_beside(self.tab_of(about), cx),
+            Does::SidesToTabs => self.sides_to_tabs(cx),
+            Does::TwoSides => self.two_sides(cx),
+            Does::OtherSide => self.other_side(cx),
+
+            Does::Back => self.walk(Along::Back, cx),
+            Does::Forward => self.walk(Along::Forward, cx),
+            Does::Up => self.up(cx),
+            Does::Home => self.home(cx),
+            Does::Go(path) => self.go_to(path, cx),
+            Does::EditPath => self.edit_path(about, cx),
+            Does::ReadAgain => self.read_again(),
+
+            Does::Open => self.open(about, cx),
+            Does::OpenInTab => self.open_in_tabs(about, cx),
+            Does::OpenInWindow => self.open_in_windows(about, cx),
+            Does::OpenBeside => self.open_beside(about, cx),
+            Does::OpenItsFolder => self.open_its_folder(cx),
+            Does::OpenInTerminal => self.open_in_terminal(cx),
+            Does::Run => self.ask_to_run(cx),
+            Does::LookInside => self.look_inside(cx),
+            Does::Uninstall => self.uninstall(cx),
+            Does::ShowTarget => self.show_target(cx),
+            Does::PointElsewhere => self.ask_where_link_leads(cx),
+
+            Does::Cut => self.copy(true, cx),
+            Does::Copy => self.copy(false, cx),
+            Does::Paste => self.paste(false, cx),
+            Does::PasteLink => self.paste(true, cx),
+            Does::PasteInto => self.paste_into_chosen(cx),
+            Does::CopyPath => self.copy_path(about, cx),
+            Does::CopyInto(folder) => self.send_to(Act::Copy, &folder, cx),
+            Does::MoveInto(folder) => self.send_to(Act::Move, &folder, cx),
+            Does::CopyTo => self.ask_where(Act::Copy, cx),
+            Does::MoveTo => self.ask_where(Act::Move, cx),
+            Does::PutBackTo => self.ask_where(Act::PutBack, cx),
+            Does::CopyBeside => self.send_beside(Act::Copy, cx),
+            Does::MoveBeside => self.send_beside(Act::Move, cx),
+            Does::Duplicate => self.duplicate(cx),
+            Does::MakeLink => self.make_links(cx),
+            Does::NewFolder => self.new_folder(cx),
+            Does::NewFolderWithThese => self.new_folder_with_these(cx),
+            Does::NewFrom(template) => self.new_from(&template, cx),
+            Does::UseAsTemplate => self.use_as_template(cx),
+            Does::OpenTemplates => self.open_templates(cx),
+            Does::Rename => self.rename(cx),
+            Does::Trash => self.trash(cx),
+            Does::DeleteForGood => self.ask_to_delete(cx),
+            Does::PutBack => self.put_back(cx),
+            Does::EmptyTrash => self.ask_to_empty(cx),
+            Does::Undo => self.undo(cx),
+            Does::Redo => self.redo(cx),
+            // A drag with the first button asks nothing at its end.
+            Does::DropCopy | Does::DropMove | Does::DropLink | Does::NeverMind => {}
+
+            Does::SelectAll => self.select_all(cx),
+            Does::SelectOthers => self.select_others(),
+            Does::SelectByName => self.ask_for_name(cx),
+
+            Does::Look(look) => self.look_as(look, cx),
+            Does::Sort(column) => self.sort_by(column, cx),
+            Does::Down(down) => self.sort_down(down, cx),
+            Does::Group(groups) => self.group_by(groups, cx),
+            Does::Larger => self.zoom(1, cx),
+            Does::Smaller => self.zoom(-1, cx),
+            Does::UsualSize => self.usual_size(cx),
+            Does::ShowHidden => self.toggle_hidden(cx),
+            Does::ViewForAll => self.view_for_all(cx),
+            Does::Sidebar => self.toggle_sidebar(cx),
+            Does::Details => self.toggle_details(cx),
+            Does::FullScreen => self.full_screen = !self.full_screen,
+            Does::ShowMenu => cx.show_menu(self.used().list()),
+            // The table has a menu of its own for its header, with these.
+            Does::ShowColumn(_) | Does::FitColumn | Does::FitColumns | Does::ColumnsBack => {}
+
+            Does::AddFavorite => self.add_favorites(about, cx),
+            Does::RemoveFavorite => self.remove_favorites(about, cx),
+            Does::RenameHere => self.rename_favorite(about, cx),
+            Does::HideFromSidebar => self.hide_from_sidebar(about, cx),
+            Does::Eject => self.eject(about, cx),
+            Does::Unlock => self.unlock(about, cx),
+            Does::RenameDrive => self.rename_drive(about, cx),
+            Does::WhatUsesSpace => self.what_uses_space(about, cx),
+
+            Does::Properties => self.properties(about, cx),
+            Does::FolderProperties => self.folder_properties(cx),
+            Does::EditMenu => self.edit_menu(cx),
+            Does::ShowWork => self.show_work(cx),
+            Does::Settings => self.settings(cx),
+            Does::EveryKey => self.every_key(cx),
+            Does::FindCommand => self.find_command(cx),
+            Does::Handbook => self.handbook(cx),
+        }
+    }
+}

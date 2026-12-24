@@ -61,6 +61,7 @@ enum Tone {
     Instruction,
     Category,
     Caption,
+    Link,
 }
 
 impl Tone {
@@ -70,6 +71,7 @@ impl Tone {
             Tone::Instruction => Token::Instruction,
             Tone::Category => Token::Category,
             Tone::Caption => Token::Muted,
+            Tone::Link => Token::Link,
         }
     }
 }
@@ -149,6 +151,14 @@ impl Words {
     #[must_use]
     pub fn caption(self) -> Words {
         self.role(TextStyle::caption(), Tone::Caption, None)
+    }
+
+    /// The color of a link, in the size it has: for words inside something
+    /// that is pressed as a whole.
+    #[must_use]
+    pub fn link(mut self) -> Words {
+        self.0.tone = Tone::Link;
+        self
     }
 
     /// Code and fixed-width text (12/18 in the mono family).

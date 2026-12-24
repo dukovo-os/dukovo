@@ -254,7 +254,7 @@ pub(crate) fn still_layer(
         corner,
         size: (side(size.width * scale), side(size.height * scale)),
         anchor: (0.0, 0.0),
-        lifts: [still(0.0), still(0.0), still(1.0), still(1.0), still(0.0)],
+        lifts: [still(corner.0), still(corner.1), still(1.0), still(1.0), still(0.0)],
     }
 }
 

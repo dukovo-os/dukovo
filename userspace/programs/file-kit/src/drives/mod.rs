@@ -213,7 +213,7 @@ impl Drive {
 static MADE: AtomicU64 = AtomicU64::new(0);
 
 /// What changed with the drives, for [`Drives::hear`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct News(Arc<[Drive]>);
 
 /// The drives, the main disk first.

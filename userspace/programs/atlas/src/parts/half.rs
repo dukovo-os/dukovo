@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! One folder of the window, or one of two side by side: its name with
+//! what is in it, and its files as the view shows them.
+
+use dukui::menu;
+use dukui::prelude::*;
+use dukui::style::Token;
+use file_kit::list::Count;
+use file_kit::menus::Part;
+use file_kit::names;
+use file_kit::places::Where;
+
+use super::{address, drops, name_of, trouble};
+use crate::commands::{About, AtlasCommand, MenuOf};
+use crate::look::{Face, Ground, Inset, Sign, ground, press, sign};
+use crate::menu::put;
+use crate::pane::Pane;
+use crate::places as special;
+use crate::views;
+use crate::window::Atlas;
+
+/// The folder of `pane`, which is one of `two`, or alone.
+pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
+    let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
+    let content = content(atlas, pane).height(Length::Fill);
+    let half = col![address, head(atlas, pane), waiting(pane), content].spacing(0.0);
+    let half = drops::onto(half.into_element(), pane.place());
+    if two {
+        let used = pane.id() == atlas.used().id();
+        ground(Ground::Half { used }, half)
+    } else {
+        half
+    }
+}
+
+fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    if *pane.place() == Where::Computer {
+        return special::computer(atlas, pane);
+    }
+    let Some(rows) = pane.rows() else { return Element::empty() };
+    trouble::instead(atlas, pane, rows).unwrap_or_else(|| views::shown(atlas, pane))
+}
+
+/// The thin bar while the order waits for what is not known yet.
+fn waiting(pane: &Pane) -> Option<Element<AtlasCommand>> {
+    let far = pane.rows()?.waits_for_facts()?;
+    Some(progress(f64::from(far)).height(Length::Fixed(3.0)))
+}
+
+/// The name of the folder, what is in it, and its order.
+fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let (name, _) = name_of(pane, common.places());
+    let name = text(name).group_header().single_line();
+    let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
+    let sorts = pane.rows().is_some().then(|| sorts(atlas, pane));
+    let below = row![line, sorts].spacing(Space::Related).align(Align::End);
+    let head = col![name.heading_level(1), below].spacing(Space::Tight);
+    ground(Ground::Head, Inset { top: 8.0, end: 14.0, bottom: 6.0, start: 14.0 }.around(head))
+}
+
+/// "Sort: Name", which opens the orders.
+fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let around = atlas.around(&common, pane, &[], &[]);
+    let orders = menu::Menu::untitled(|entries| {
+        if let Part::More { parts, .. } = around.sorts() {
+            put(&parts, &About::Chosen, entries);
+        }
+    });
+    let words = t!("atlas-sort", by = pane.view().order.by.words());
+    let id = MenuOf::Sort(pane.id());
+    press(Face::Step, words.clone(), AtlasCommand::Opens(id))
+        .opens(false)
+        .holds(
+            row![text(words).caption().link(), sign(Sign::Below, 8.0, Token::Link)]
+                .spacing(Space::Label)
+                .align(Align::Center),
+        )
+        .id(id)
+        .context_menu(orders)
+}
+
+/// "11 items · 2.1 GB · on Main disk", or what is chosen of them.
+fn line(atlas: &Atlas, pane: &Pane) -> Text {
+    let common = atlas.common.get();
+    let Some(rows) = pane.rows() else {
+        return t!("atlas-drives-line", count = common.drives().all().len());
+    };
+    let count = rows.count();
+    let units = common.units();
+    let chosen = pane.chosen.len();
+    if chosen > 0 {
+        let of = rows.count_of(pane.chosen.keys().iter());
+        let size = of.whole.then(|| names::size(of.bytes, units));
+        return match size {
+            Some(size) => {
+                t!("atlas-line-chosen-size", count = all(&count), chosen = chosen, size = size)
+            }
+            None => t!("atlas-line-chosen", count = all(&count), chosen = chosen),
+        };
+    }
+    let on = pane.path().map(|path| common.places().drive_words(path));
+    match (count.whole, on) {
+        (true, Some(on)) => {
+            let size = names::size(count.bytes, units);
+            t!("atlas-line-size-on", count = all(&count), size = size, drive = on)
+        }
+        (false, Some(on)) => t!("atlas-line-on", count = all(&count), drive = on),
+        (true, None) => {
+            t!("atlas-line-size", count = all(&count), size = names::size(count.bytes, units))
+        }
+        (false, None) => t!("atlas-line", count = all(&count)),
+    }
+}
+
+fn all(count: &Count) -> usize {
+    count.folders + count.files
+}

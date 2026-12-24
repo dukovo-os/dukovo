@@ -1,0 +1,188 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Atlas's windows say. The names of files, of kinds and of what the
+# menus do are file-kit's.
+
+# The parts of the window.
+atlas-sidebar = Places
+atlas-favorites = Favorites
+atlas-add-favorite = Add this folder to Favorites
+atlas-drop-favorite = Add to Favorites
+# A folder of the home that was not there before.
+atlas-new = new
+atlas-this-computer = This computer
+atlas-details = Details
+atlas-places-menu = Places
+atlas-views = Views
+atlas-help = Help
+atlas-title-two = { $left } | { $right }
+atlas-side-by-side = { $left } and { $right }, side by side
+atlas-close-tab = Close { $name }
+
+# The address.
+atlas-steps-above = The folders above
+atlas-folders-in = Folders in { $name }
+atlas-places = Places
+atlas-address-nothing = Type where to go, such as ~/documents
+atlas-address-no-folder = Atlas cannot open addresses that begin with “{ $kind }”
+atlas-address-not-connected = The folders of { $computer } are not attached here
+atlas-address-nothing-there = There is nothing at { $name }
+atlas-address-near = There is no “{ $name }” in { $folder }. Did you mean “{ $near }”?
+atlas-address-missing = There is no “{ $name }” in { $folder }
+
+# The line over a folder. Its parts stand beside each other.
+atlas-line = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+atlas-line-on = { atlas-line } · on { $drive }
+atlas-line-size = { atlas-line } · { $size }
+atlas-line-size-on = { atlas-line } · { $size } · on { $drive }
+atlas-line-chosen = { atlas-line } · { $chosen } chosen
+atlas-line-chosen-size = { atlas-line } · { $chosen } chosen, { $size }
+atlas-drives-line = { $count ->
+    [one] { $count } drive
+   *[other] { $count } drives
+}
+atlas-sort = Sort: { $by }
+
+# The details at the bottom.
+atlas-chosen = { $count } items chosen
+atlas-together = { $size } together
+atlas-at-least = At least { $size } together
+atlas-free-label = Free
+atlas-free = { $free } of { $all }
+
+# What a column says.
+atlas-dash = —
+atlas-size-so-far = { $size }…
+atlas-kind-link = Link to { $to }
+atlas-kind-link-gone = Link to { $to }, which is gone
+
+# A file that is being worked on, and work.
+atlas-deleting = Deleting
+atlas-stop = Stop
+atlas-take-back = Undo
+atlas-work-lost = The connection to the file service broke. The work may still be going on: “Show running work” in Organize says how far it is.
+atlas-ending-changed = The ending changed from { $from } to { $to }
+atlas-ending-gone = The ending { $ending } is gone
+atlas-path-copied = { $count ->
+    [one] The path is copied
+   *[other] { $count } paths are copied
+}
+atlas-nothing-to-paste = There are no files to paste
+atlas-not-written = A setting could not be written, so it is as it was before: { $why }
+
+# Choosing a folder or a file for something.
+atlas-choose-copy = Copy to
+atlas-choose-move = Move to
+atlas-choose-put-back = Put back into
+atlas-choose-target = What “{ $name }” is to lead to
+
+# Why something cannot be done now.
+atlas-cannot-back = There is no folder to go back to
+atlas-cannot-forward = There is no folder to go forward to
+atlas-cannot-up = There is nothing above this place
+atlas-cannot-cross = There is one folder here, with nothing beside it
+atlas-sheet-not-ready = Type a name first
+
+# The sheet with one name.
+atlas-sheet-done = OK
+atlas-name-favorite = Name in the sidebar
+atlas-name-favorite-here = The folder itself keeps its name. Leave this empty to show that.
+atlas-name-drive = Name of the drive
+atlas-choose-by-name = Choose by name
+atlas-choose-example = A word that the names hold, or a pattern such as *.jpg
+
+# What is wrong with a name for a file.
+atlas-name-empty = A file needs a name
+atlas-name-dots = “.” and “..” are the names of folders already
+atlas-name-long = This is { $has } bytes long, and a name can have { $most }
+atlas-name-control = There is a character in it that cannot be seen
+atlas-name-character = A name cannot hold “{ $character }”
+atlas-name-character-drive = This drive cannot write “{ $character }” in a name
+atlas-name-end = On this drive a name cannot end with a period or a space
+atlas-name-device = Windows keeps “{ $name }” for itself, so this drive cannot use it
+atlas-name-there = There is already a file with that name
+atlas-name-folder-there = There is already a folder with that name
+
+# The lines under the command bar.
+atlas-greeting = New here? Press a letter to jump to a name, F2 to rename, and Ctrl+? for every key
+atlas-administrator = You are looking as administrator. Here you can look, and copy out of it.
+atlas-read = Close
+
+# A folder with nothing to show.
+atlas-empty = This folder is empty
+atlas-only-hidden = Only hidden files here
+atlas-trash-empty = The Trash is empty
+atlas-closed = You may not look into this folder
+atlas-closed-whose = You may not look into this folder. It belongs to { $owner }
+atlas-look-as-administrator = Look as administrator
+atlas-gone = This folder was deleted or moved
+atlas-not-a-folder = This is a file, not a folder
+atlas-unreadable = This folder could not be read
+atlas-waiting = This folder does not answer yet
+atlas-waiting-why = Its drive or its computer may be asleep, or away.
+atlas-stop-waiting = Stop waiting
+atlas-stopped = Nothing was read, since you stopped waiting
+
+# Starting other programs.
+atlas-no-app = The app could not be started: { $why }
+atlas-no-settings = Settings could not be opened: { $why }
+atlas-no-terminal = Terminal could not be opened: { $why }
+atlas-not-allowed-to-run = The program could not get the right to be run: { $why }
+
+# Questions, and what cannot be done.
+atlas-ask-trash = { $count ->
+    [one] Move “{ $name }” to the Trash?
+   *[other] Move { $count } items to the Trash?
+}
+atlas-ask-no-undo = This cannot be undone.
+atlas-ask-empty = Empty the Trash?
+atlas-ask-empty-drive = Empty the Trash on { $drive }?
+atlas-ask-empty-count = { $count ->
+    [one] One item is deleted for good. This cannot be undone.
+   *[other] { $count } items are deleted for good. This cannot be undone.
+}
+atlas-ask-open-many = { $count ->
+    [one] Open { $count } item?
+   *[other] Open { $count } items at once?
+}
+atlas-ask-program = “{ $name }” is a program ({ $kind })
+atlas-link-broken = “{ $name }” leads to something that is gone
+atlas-link-broken-to = It pointed to { $to }.
+atlas-nothing-opens = Nothing here opens “{ $name }”
+atlas-nothing-opens-kind = Its kind is { $kind }. An app that opens this kind can be added later.
+atlas-favorite-gone = { $name } is gone
+atlas-favorite-gone-ask = Its folder was deleted or moved, or its drive is not here. Remove it from Favorites?
+atlas-ask-rename-place = Rename this folder?
+atlas-drive-in-use-ask = Close it there, or go to it now. What Atlas had open on the drive is closed already.
+atlas-drive-works = { $what } is not finished
+atlas-drive-works-ask = { $left }. The drive can be pulled out once all of it is written.
+atlas-drive-trash = The Trash of { $drive } holds { $size }
+atlas-drive-trash-ask = Those files take space on the drive until its Trash is emptied.
+
+# The answers.
+atlas-reply-cancel = Cancel
+atlas-reply-close = Close
+atlas-reply-keep = { $count ->
+    [one] Keep it
+   *[other] Keep them
+}
+atlas-reply-trash = Move to Trash
+atlas-reply-delete = Delete for good
+atlas-reply-empty = Empty the Trash
+atlas-reply-open-all = Open them all
+atlas-reply-read = Look at it
+atlas-reply-run = Run in Terminal
+atlas-reply-point-elsewhere = Point it elsewhere…
+atlas-reply-remove-favorite = Remove it
+atlas-reply-rename = Rename it
+atlas-reply-properties = Properties
+atlas-reply-show = Show { $program }
+atlas-reply-try-again = Try again
+atlas-reply-eject = Eject
+atlas-reply-eject-when-done = Eject when done
+atlas-reply-stop-and-eject = Stop and eject
+atlas-reply-empty-and-eject = Empty it and eject

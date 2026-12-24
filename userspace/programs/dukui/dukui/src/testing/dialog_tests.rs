@@ -129,6 +129,7 @@ enum Shows {
     Marked,
     Danger,
     Task,
+    Picture,
 }
 
 struct Editor {
@@ -160,6 +161,14 @@ impl Editor {
             ),
             Shows::Danger => Some(
                 task_dialog(Text::verbatim("Wipe it?")).button(Doc::Wipe).on_cancel(Doc::KeepOpen),
+            ),
+            Shows::Picture => Some(
+                task_dialog(Text::verbatim("Wipe it for good?"))
+                    .icon("user-trash")
+                    .content(Text::verbatim("It cannot be brought back."))
+                    .button(Doc::Wipe)
+                    .on_cancel(Doc::KeepOpen)
+                    .cancel_words(Text::verbatim("Keep it")),
             ),
             Shows::Task => Some(
                 task_dialog(Text::verbatim("Save changes?"))
@@ -581,6 +590,23 @@ fn golden_task_dialog() {
     let mut app = editor(Shows::Task);
     app.resize(440, 380);
     app.snapshot_in("dialog-task", Variants::ALL);
+}
+
+#[test]
+fn a_dialog_says_in_its_own_words_what_stays_as_it_is() {
+    let mut app = editor(Shows::Picture);
+    app.show();
+    assert_eq!(focused(&mut app).as_deref(), Some("Keep it"));
+    app.click(Role::Button, "Keep it");
+    assert_eq!(ran(), ["doc.keep-open"]);
+    app.expect_none(Role::Button, "Cancel");
+}
+
+#[test]
+fn golden_dialog_with_a_picture() {
+    let mut app = editor(Shows::Picture);
+    app.resize(440, 300);
+    app.snapshot_in("dialog-picture", Variants::ALL);
 }
 
 #[test]

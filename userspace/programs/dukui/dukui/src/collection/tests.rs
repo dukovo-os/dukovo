@@ -15,7 +15,7 @@ use crate::access::{Action, Role};
 use crate::controls::button;
 use crate::element::{Element, IntoElement};
 use crate::key::ElementKey;
-use crate::layout::Vector;
+use crate::layout::{Space, Vector};
 use crate::style::Scheme;
 use crate::testing::{Modifiers, TestApp, Variants};
 use crate::widget::{Direction, Length};
@@ -147,6 +147,8 @@ struct Options {
     /// The list has a context menu, asked for before its name and its ID,
     /// and is in a column with a name.
     menu: bool,
+    /// The rows keep clear of the list's edges.
+    inset: bool,
 }
 
 /// Notes numbered from 1, in a list; with sections, ten notes a section.
@@ -270,6 +272,9 @@ impl Component for Notes {
         };
         if options.single {
             notes = notes.single();
+        }
+        if options.inset {
+            notes = notes.inset(Space::Margin);
         }
         if options.named {
             notes = notes.row_name(|_: &Notes, id: &u32| note_name(*id));
@@ -1041,6 +1046,14 @@ fn the_rows_recorded_are_the_band_around_the_view_and_not_a_far_off_cursor_row()
     let view = u32::from(list.size.1);
     assert!(list.recorded.start > 3_000 - 2 * view, "{:?} from 3000", list.recorded);
     assert!(list.recorded.end < 3_000 + 4 * view, "{:?} from 3000", list.recorded);
+}
+
+#[test]
+fn the_room_around_the_rows_is_recorded_with_them() {
+    let mut app = showing(3, Options { inset: true, ..Options::default() });
+    let layers = app.scroll_layers();
+    // A view that begins in that room is drawn when it is recorded.
+    assert_eq!(layers[0].recorded, 0..layers[0].length);
 }
 
 #[test]

@@ -100,9 +100,7 @@ impl<C: Commands> Widget<C> for Laid {
 
 /// `room` with `less` of its width and of its height taken.
 fn inside(room: Constraints, less: f64) -> Constraints {
-    let less = |size: Size| {
-        Size::new((size.width - less).max(0.0), (size.height - less).max(0.0))
-    };
+    let less = |size: Size| Size::new((size.width - less).max(0.0), (size.height - less).max(0.0));
     Constraints { min: less(room.min), max: less(room.max) }
 }
 
@@ -137,14 +135,12 @@ fn field(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
     let shape = RoundedRect::new(rect, 2.0);
     let edge = RoundedRect::new(rect.inset(0.5), 1.5);
     let (fill, border) = match cx.scheme() {
-        Scheme::Dark => (
-            Color::rgb8(4, 12, 24).with_alpha(0.72),
-            Color::rgb8(150, 195, 255).with_alpha(0.38),
-        ),
-        Scheme::Light => (
-            Color::rgb8(255, 255, 255).with_alpha(0.88),
-            Color::rgb8(20, 40, 70).with_alpha(0.55),
-        ),
+        Scheme::Dark => {
+            (Color::rgb8(4, 12, 24).with_alpha(0.72), Color::rgb8(150, 195, 255).with_alpha(0.38))
+        }
+        Scheme::Light => {
+            (Color::rgb8(255, 255, 255).with_alpha(0.88), Color::rgb8(20, 40, 70).with_alpha(0.55))
+        }
         _ => (cx.color(Token::Background), cx.color(Token::Text)),
     };
     let fill = if cx.reduce_transparency() { cx.color(Token::Background) } else { fill };

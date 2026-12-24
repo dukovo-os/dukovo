@@ -31,7 +31,7 @@ use dukui::{Text, t};
 use settings_file::files::Look;
 
 pub use around::{Around, Goal};
-pub use templates::{Template, own_templates};
+pub use templates::{Template, folder as templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
 

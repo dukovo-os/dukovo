@@ -1,0 +1,393 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Everything that reaches a window of Atlas.
+//!
+//! What a person can do is a [`Does`] of file-kit, whichever way they ask for
+//! it, and has the same name in the log, the palette and the window of keys:
+//!
+//! - A key is an [`AtlasCommand::Key`], and is about the folder in use. The
+//!   window offers each of them ([`AtlasCommand::keyed`]); the table of keys
+//!   is file-kit's.
+//! - A line of a menu or a button of the command bar is an
+//!   [`AtlasCommand::Line`], with the words it had there and what it is
+//!   [`About`].
+//!
+//! The rest is what the parts of the window say when they are used: a row
+//! was opened, a field was typed into, a reader found something.
+
+use std::sync::LazyLock;
+
+use dukui::prelude::*;
+use dukui::{Attributes, ColumnLayout, Visible};
+use file_kit::list::News;
+use file_kit::menus::{Around, Does, Line};
+use file_kit::names::Name;
+use file_kit::order::Column;
+use file_kit::places::{Places, Where};
+use file_kit::views;
+use file_kit::work::{Failure, Step};
+use file_work::plan::Act;
+use settings_file::files::{Files, Look};
+
+use crate::acts::{Paste, TrashOn};
+use crate::address::beneath::Beneath;
+use crate::app::Asked;
+use crate::history::Along;
+use crate::pane::PaneId;
+use crate::questions::Reply;
+use crate::rename_many::OnNames;
+use crate::sidebar::OnSidebar;
+use crate::tabs::TabId;
+
+/// What reaches a window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AtlasCommand {
+    /// A key, for the folder in use.
+    Key(Does),
+    /// A line of a menu or a button, as it stood when it was drawn.
+    Line(Box<Line>, About),
+    /// A line that is made from what is there, such as a folder of a menu
+    /// of the address.
+    Choice(Box<Choice>),
+    /// Atlas was opened with this from outside.
+    Came(Opened),
+    /// That is this.
+    Show(Vec<Asked>),
+    /// Something in a folder, or about where it is.
+    Pane(PaneId, Said),
+    /// Something with a tab.
+    Tab(TabId, OnTab),
+    /// Something in the sidebar.
+    Sidebar(OnSidebar),
+    /// The place of a favorite that was pressed, and whether it is gone.
+    ToFavorite(Where, bool),
+    /// Files were dropped for this place.
+    Dropped(Where, DropData),
+    /// A tab is to open at this place, behind the one in front.
+    OpenTab(Where),
+    /// The work with this number in docd's list is to stop.
+    StopWork(u64),
+    /// docd took what was said to some work, or why it did not.
+    Told(Result<(), Failure>),
+    /// The menu of a part of the window is to open.
+    Opens(MenuOf),
+    /// Nothing: a row was let go of that stands for the place in use.
+    Nothing,
+    /// What docd says to the work with this number.
+    Work(u64, Step),
+    /// The files of the clipboard, or none, are to come into a folder.
+    Pasted(Option<Paste>),
+    /// What is chosen goes to this folder, if one was chosen for it.
+    SendTo(Act, Option<String>),
+    /// The link at the path is to lead to this one, if one was chosen.
+    PointLink(String, Option<String>),
+    /// An answer to the question in front, with the words on its button.
+    Reply(Reply, Text),
+    /// Something in the sheet with one field.
+    Sheet(OnSheet),
+    /// Something with the names of several files.
+    Names(OnNames),
+    /// What the Trash of a drive takes there that is to be ejected.
+    EjectWithTrash(TrashOn),
+    /// Undo in the bar at the bottom, for the act with this number.
+    TakeBack(u64),
+    /// Something that all windows share changed.
+    Shared,
+    /// It is the next day.
+    Day(DateTime),
+    /// The person has read a line that shows once.
+    Read(Notice),
+}
+
+/// A line of a menu that is made from what is there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// Its words.
+    pub words: Text,
+    /// Its icon.
+    pub icon: &'static str,
+    /// What it does.
+    pub then: AtlasCommand,
+}
+
+/// What a line of a menu is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum About {
+    /// What is chosen in the folder in use.
+    Chosen,
+    /// The place that the menu was opened on.
+    Place(Where),
+    /// The tab that the menu was opened on.
+    Tab(TabId),
+    /// The drive that the menu was opened on, by its device.
+    Drive(String),
+}
+
+/// A part of the window whose menu a press opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuOf {
+    /// The arrow behind the step with this number of a pane's address; the
+    /// arrow before the first step is 0.
+    Arrow(PaneId, usize),
+    /// The dots in place of the steps that a pane's address has no room for.
+    Dots(PaneId),
+    /// How a pane's folder is sorted.
+    Sort(PaneId),
+}
+
+/// What is said of a tab.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnTab {
+    /// It is to show.
+    Show,
+    /// It is to close.
+    Close,
+    /// It is to stand at this place in the row.
+    MoveTo(usize),
+    /// Files were dropped on it.
+    Dropped(DropData),
+}
+
+/// What is said in the sheet with one field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnSheet {
+    /// This was typed.
+    Typed(String),
+    /// Enter, or the first button.
+    Done,
+    /// Escape, or Cancel.
+    Leave,
+}
+
+/// A line above the folder that the person can close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// What the keys do, for somebody new here.
+    Greeting,
+    /// Something was not written.
+    Unwritten,
+    /// Something could not be done.
+    Trouble,
+}
+
+/// What is said in a folder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    /// Its reader found something.
+    News(News),
+    /// Other rows were chosen.
+    Select(SelectionChange<Name>),
+    /// A row was opened.
+    Open(Name),
+    /// A row was pressed with the middle button.
+    OpenBehind(Name),
+    /// These rows are on the screen.
+    Seen(Visible<Name>),
+    /// The order was changed with a header.
+    Sorted(Sorts<Column>),
+    /// The columns were moved, taken away or made wider.
+    Columns(ColumnLayout),
+    /// A row was given this name.
+    Renamed(Name, String),
+    /// The field for the name of a row closed with nothing done.
+    KeptName(Name),
+    /// Files were dropped on a row or beside them all.
+    Dropped(DropData),
+    /// The wheel was turned with Ctrl held, by so many steps.
+    Zoomed(i32),
+    /// The icons are to have this size, in points.
+    Sized(f64),
+    /// It is to go there.
+    Go(Where),
+    /// It is to go so many places along its history.
+    Walk(Along, usize),
+    /// The folder does not answer, and the person waits no longer.
+    Stop,
+    /// Its address is to be written, or was.
+    Address(OnAddress),
+}
+
+/// What is said in the field of the address.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnAddress {
+    /// The steps become a field.
+    Edit,
+    /// This was typed.
+    Typed(String),
+    /// The arrow behind the step with this number was pressed, to list the
+    /// folders in the one with this path.
+    Beneath(usize, String),
+    /// What it lists.
+    Listed(usize, Vec<Beneath>),
+    /// Enter: go there.
+    Enter,
+    /// Escape, or a press elsewhere: the steps come back.
+    Leave,
+    /// What the folders hold that the typed path is in, for this text.
+    Found(String, Vec<String>),
+    /// Where the typed path leads, or why nowhere.
+    Leads(Result<Arrived, Text>),
+}
+
+/// Where a path that was typed leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arrived {
+    /// The place.
+    pub at: Where,
+    /// The file in it that was named, to be chosen.
+    pub chosen: Option<Name>,
+}
+
+impl AtlasCommand {
+    /// A line of a menu with the words `words` that does `then`.
+    #[must_use]
+    pub fn choice(words: Text, icon: &'static str, then: AtlasCommand) -> AtlasCommand {
+        AtlasCommand::Choice(Box::new(Choice { words, icon, then }))
+    }
+
+    /// The line `line`, about `about`.
+    #[must_use]
+    pub fn line(line: &Line, about: &About) -> AtlasCommand {
+        AtlasCommand::Line(Box::new(line.clone()), about.clone())
+    }
+
+    /// Everything that has a key, for the window to offer.
+    pub fn keyed() -> impl Iterator<Item = AtlasCommand> {
+        let looks = Look::WORDS.map(|(_, look)| Does::Look(look));
+        let all = Does::PLAIN.iter().cloned().chain(looks);
+        all.filter(|does| !does.keys().is_empty()).map(AtlasCommand::Key)
+    }
+
+    /// What it does, if it is something a person can ask for by name.
+    fn does(&self) -> Option<&Does> {
+        match self {
+            AtlasCommand::Key(does) => Some(does),
+            AtlasCommand::Line(line, _) => Some(&line.does),
+            _ => None,
+        }
+    }
+}
+
+impl Commands for AtlasCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            AtlasCommand::Key(does) => does.command(),
+            AtlasCommand::Line(line, _) => line.does.command(),
+            AtlasCommand::Choice(_) => "atlas.choice",
+            AtlasCommand::Came(_) => "atlas.came",
+            AtlasCommand::Show(_) => "atlas.show",
+            AtlasCommand::Pasted(_) => "atlas.pasted",
+            AtlasCommand::SendTo(..) => "atlas.send-to",
+            AtlasCommand::PointLink(..) => "atlas.point-link",
+            AtlasCommand::Reply(..) => "atlas.reply",
+            AtlasCommand::Sheet(_) => "atlas.sheet",
+            AtlasCommand::Names(_) => "atlas.names",
+            AtlasCommand::Pane(..) => "atlas.pane",
+            AtlasCommand::Tab(..) => "atlas.tab",
+            AtlasCommand::Sidebar(_) => "atlas.sidebar",
+            AtlasCommand::ToFavorite(..) => "atlas.to-favorite",
+            AtlasCommand::Dropped(..) => "atlas.dropped",
+            AtlasCommand::OpenTab(_) => "atlas.open-tab",
+            AtlasCommand::StopWork(_) => "atlas.stop-work",
+            AtlasCommand::Told(_) => "atlas.told",
+            AtlasCommand::Opens(_) => "atlas.opens",
+            AtlasCommand::Nothing => "atlas.nothing",
+            AtlasCommand::EjectWithTrash(_) => "atlas.eject-with-trash",
+            AtlasCommand::Work(..) => "atlas.work",
+            AtlasCommand::TakeBack(_) => "atlas.take-back",
+            AtlasCommand::Shared => "atlas.shared",
+            AtlasCommand::Day(_) => "atlas.day",
+            AtlasCommand::Read(_) => "atlas.read",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        if let AtlasCommand::Choice(choice) = self {
+            return Attributes::new().icon(choice.icon).internal();
+        }
+        if let AtlasCommand::Reply(reply, _) = self
+            && reply.is_for_good()
+        {
+            return Attributes::new().internal().destructive();
+        }
+        let Some(does) = self.does() else { return Attributes::new().internal() };
+        let attributes = Attributes::new().shortcuts(does.keys());
+        match does.icon() {
+            Some(icon) => attributes.icon(icon),
+            None => attributes,
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        match self {
+            AtlasCommand::Key(does) => Some(words(does)),
+            AtlasCommand::Line(line, _) => Some(line.words.clone()),
+            AtlasCommand::Choice(choice) => Some(choice.words.clone()),
+            AtlasCommand::Reply(_, words) => Some(words.clone()),
+            AtlasCommand::Sheet(OnSheet::Done) => Some(t!("atlas-sheet-done")),
+            AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
+            AtlasCommand::Names(said) => said.words(),
+            AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
+            AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
+            AtlasCommand::Read(_) => Some(t!("atlas-read")),
+            _ => None,
+        }
+    }
+}
+
+/// The words of `does` where nothing is around, as the palette and the
+/// window of keys have them.
+fn words(does: &Does) -> Text {
+    static NOWHERE: LazyLock<(Places, Where, views::View)> = LazyLock::new(|| {
+        let places = Places::new("/");
+        let view = views::first(&Where::Computer, &Files::default(), &places);
+        (places, Where::Computer, view)
+    });
+    let (places, at, view) = &*NOWHERE;
+    Around::new(places, at, view).line(does.clone()).words
+}
+
+impl SetsValue<String> for AtlasCommand {
+    fn with_value(self, value: String) -> AtlasCommand {
+        match self {
+            AtlasCommand::Pane(pane, Said::Address(OnAddress::Typed(_))) => {
+                AtlasCommand::Pane(pane, Said::Address(OnAddress::Typed(value)))
+            }
+            AtlasCommand::Sheet(OnSheet::Typed(_)) => AtlasCommand::Sheet(OnSheet::Typed(value)),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<f64> for AtlasCommand {
+    fn with_value(self, value: f64) -> AtlasCommand {
+        match self {
+            AtlasCommand::Pane(pane, Said::Sized(_)) => {
+                AtlasCommand::Pane(pane, Said::Sized(value))
+            }
+            other => other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use dukui::Commands;
+
+    use super::AtlasCommand;
+
+    #[test]
+    fn no_two_commands_have_one_key() {
+        let mut keys = HashMap::new();
+        for command in AtlasCommand::keyed() {
+            for key in command.attributes().shortcuts {
+                let before = keys.insert(*key, command.id());
+                assert_eq!(before, None, "{key} has two meanings");
+            }
+        }
+        assert!(keys.len() > 45, "{} keys", keys.len());
+    }
+}

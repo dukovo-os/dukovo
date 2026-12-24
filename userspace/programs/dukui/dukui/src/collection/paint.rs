@@ -181,8 +181,13 @@ impl ListWidget {
             .or_else(|| runs().max_by_key(|run| run.len()));
         let (top, bottom) = match band {
             Some([first, .., last] | [first @ last]) => {
-                let last_top = self.entries.top(*last);
-                (self.entries.top(*first), last_top + self.entries.height(*last))
+                let bottom = self.entries.top(*last) + self.entries.height(*last);
+                // The room before the first entry and behind the last is
+                // drawn with them: a view of it would wait for its rows
+                // else.
+                let top = if *first == 0 { 0.0 } else { self.entries.top(*first) };
+                let is_last = *last + 1 == self.entries.len();
+                (top, if is_last { self.entries.total() } else { bottom })
             }
             _ => (self.offset, self.offset),
         };

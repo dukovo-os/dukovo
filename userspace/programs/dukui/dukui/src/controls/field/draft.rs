@@ -58,6 +58,7 @@ pub(crate) fn draft_field(draft: Draft) -> Rc<Node> {
         error: refusal,
         numbers: None,
         suggestions: None,
+        tab_completes: false,
     };
     // The box shows the focus by its line: a ring around it would lie over
     // the rows beside.

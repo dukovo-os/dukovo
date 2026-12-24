@@ -629,6 +629,12 @@ impl<P: Platform> AppHost<P> {
                     self.bring_forward(id, claim_of(&origin));
                 }
             }
+            WindowCall::Palette => {
+                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                    window.enter();
+                    window.open_palette(&mut self.app);
+                }
+            }
             WindowCall::Close(None) => {
                 if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
                     window.enter();

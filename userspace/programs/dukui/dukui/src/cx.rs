@@ -35,6 +35,7 @@ use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Proposal;
+use crate::i18n::pieces;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
@@ -452,6 +453,15 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn today(&self) -> Date {
                 self.core.now.date_in(time_settings().zone())
+            }
+
+            /// What `text` says in the person's language, for a name the app
+            /// writes down, such as that of a new folder. What a person
+            /// reads in a window stays a [`Text`], which follows the
+            /// language.
+            #[must_use]
+            pub fn words(&self, text: &Text) -> String {
+                pieces::without_isolates(&pieces::current().0.format(text))
             }
 
             /// A new random ID, from DukUI's generator.
@@ -887,6 +897,13 @@ impl<T: Component> Cx<T> {
     #[cfg(any(test, feature = "shell"))]
     pub fn show_menu<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
         self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
+    }
+
+    /// Opens the command palette over the window this component is in, as
+    /// Ctrl+Shift+P does, for a line of a menu that says so to people who do
+    /// not know the key.
+    pub fn show_palette(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Palette));
     }
 
     /// Closes the window this component is in, once the batch is done and
