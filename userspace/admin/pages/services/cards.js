@@ -13,11 +13,13 @@ import { serviceHref } from './needs.js';
  * A card with the heading `title`, whose body `draw(model)` makes. `set(model)`
  * draws it again only when `model` is not what it last drew, so that a card
  * that is read every few seconds does not lose a selection or a place; a
- * `model` of null hides the card. `id` is the card's address on the page.
+ * `model` of null hides the card. `id` is the card's address on the page, and
+ * `more` what stands at the right of its heading.
  */
-export function makeCard(id, title, draw) {
+export function makeCard(id, title, draw, more = null) {
   const body = h('div', { class: 'svc-body' });
-  const element = h('section', { class: 'card', id, 'aria-labelledby': `${id}-h` }, h('h2', { id: `${id}-h` }, title), body);
+  const element = h('section', { class: 'card', id, 'aria-labelledby': `${id}-h` },
+    h('h2', { id: `${id}-h` }, title, more && h('span', { class: 'more' }, more)), body);
   let last;
   return {
     element,

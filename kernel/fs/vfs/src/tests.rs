@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::string::String;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::vec::Vec;
 
 use proptest::prelude::*;
@@ -1596,7 +1596,7 @@ fn the_boot_archive_as_a_filesystem() {
     writer.directory("system/settings", 0o755, 1).unwrap();
     writer.file("system/settings/motd", 0o644, 3, b"hello\n").unwrap();
     let bytes: &'static [u8] = writer.finish().leak();
-    let fs = BootFs::new(bytes).unwrap();
+    let fs = BootFs::new(bytes, unpack).unwrap();
     let vfs = Vfs::new(fs, "bootfs").unwrap();
     let root = vfs.root();
     let spark = vfs.open(&K, &root, "system/bin/spark", OpenFlags::default()).unwrap();
@@ -1623,6 +1623,125 @@ fn the_boot_archive_as_a_filesystem() {
     assert_eq!(vfs.stat(&K, &root, "system/settings/motd").err(), Some(Error::NotFound));
 }
 
+/// What the tests pack a piece to in place of a zstd frame: how much is
+/// added to each byte's place in the piece to make the byte.
+fn unpack(frame: &[u8], out: &mut [u8]) -> crate::Result<()> {
+    let &[add] = frame else { return Err(Error::Corrupt) };
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = (i as u8).wrapping_add(add);
+    }
+    Ok(())
+}
+
+/// A boot archive with one packed file, `large`, of `pieces` whole pieces
+/// and 1,000 bytes, and its bytes. Every third piece is not packed.
+fn packed_archive(pieces: u8) -> (&'static [u8], Vec<u8>) {
+    use radix_bootfs::PIECE;
+    let mut packer = radix_bootfs::write::Packer::new();
+    let mut plain = Vec::new();
+    for add in 0..=pieces {
+        let mut piece = std::vec![0; if add < pieces { PIECE } else { 1000 }];
+        unpack(&[add], &mut piece).unwrap();
+        let frame = if add % 3 == 2 { &piece[..] } else { &[add] };
+        packer.add(&piece, frame).unwrap();
+        plain.extend_from_slice(&piece);
+    }
+    let mut writer = radix_bootfs::write::Writer::new();
+    writer.packed("large", 0o755, 2, &packer).unwrap();
+    (writer.finish().leak(), plain)
+}
+
+/// The node of the packed file of [`packed_archive`], whose filesystem
+/// lives as long as what is returned.
+fn packed_file(pieces: u8, unpack: crate::bootfs::Unpack) -> (KArc<BootFs>, NodeRef, Vec<u8>) {
+    let (bytes, plain) = packed_archive(pieces);
+    let fs = BootFs::new(bytes, unpack).unwrap();
+    let node = fs.root().lookup("large").unwrap();
+    (fs, node, plain)
+}
+
+#[test]
+fn a_packed_file_of_the_boot_archive_reads_as_the_file_it_was() {
+    const PIECE: usize = radix_bootfs::PIECE;
+    let (_fs, node, plain) = packed_file(4, unpack);
+    let stat = node.stat();
+    assert_eq!((stat.kind, stat.size), (Kind::File, plain.len() as u64));
+    let read = |offset: usize, len: usize| {
+        let mut out = std::vec![0u8; len];
+        let n = node.read(offset as u64, &mut SliceMut(&mut out[..])).unwrap();
+        out.truncate(n);
+        out
+    };
+    assert!(read(0, plain.len() + 10) == plain);
+    let end = plain.len();
+    for (offset, len) in [
+        (0, 0),
+        (5, 10),
+        (PIECE - 3, 7),
+        (PIECE, PIECE),
+        (PIECE + 1, 2 * PIECE),
+        (2 * PIECE - 1, 2),
+        (end - 1000, 5000),
+        (end - 1, 1),
+        (end, 1),
+        (end + PIECE, 1),
+    ] {
+        let want = &plain[offset.min(end)..(offset + len).min(end)];
+        assert!(read(offset, len) == want, "{len} bytes from {offset}");
+    }
+    let mut byte = [0u8; 1];
+    assert_eq!(node.read(u64::MAX, &mut SliceMut(&mut byte[..])), Ok(0));
+}
+
+#[test]
+fn a_piece_is_unpacked_once_while_it_is_wanted() {
+    static UNPACKED: AtomicUsize = AtomicUsize::new(0);
+    fn counted(frame: &[u8], out: &mut [u8]) -> crate::Result<()> {
+        UNPACKED.fetch_add(1, Ordering::Relaxed);
+        unpack(frame, out)
+    }
+    const PIECE: usize = radix_bootfs::PIECE;
+    let (_fs, node, plain) = packed_file(60, counted);
+    let page = |at: usize| {
+        let mut out = [0u8; 4096];
+        assert_eq!(node.read(at as u64, &mut SliceMut(&mut out[..])), Ok(4096));
+        assert!(out == plain[at..at + 4096], "the page at {at}");
+    };
+    // Page by page, as faults read a program, by many threads at once.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..2 * PIECE).step_by(4096).for_each(page));
+        }
+    });
+    assert_eq!(UNPACKED.load(Ordering::Relaxed), 2);
+    // The first piece, wanted again and again, stays while the others come
+    // and go; the second, the longest not wanted, goes.
+    for index in (3..60).filter(|index| index % 3 != 2) {
+        page(index * PIECE);
+        page(0);
+    }
+    let before = UNPACKED.load(Ordering::Relaxed);
+    assert_eq!(before, 2 + 38);
+    page(0);
+    assert_eq!(UNPACKED.load(Ordering::Relaxed), before);
+    page(PIECE);
+    assert_eq!(UNPACKED.load(Ordering::Relaxed), before + 1);
+}
+
+#[test]
+fn a_piece_that_does_not_unpack_fails_the_read_and_is_tried_again() {
+    static FAILS: AtomicBool = AtomicBool::new(true);
+    fn fails(frame: &[u8], out: &mut [u8]) -> crate::Result<()> {
+        if FAILS.load(Ordering::Relaxed) { Err(Error::Io) } else { unpack(frame, out) }
+    }
+    let (_fs, node, plain) = packed_file(1, fails);
+    let mut out = [0u8; 100];
+    assert_eq!(node.read(0, &mut SliceMut(&mut out[..])), Err(Error::Io));
+    FAILS.store(false, Ordering::Relaxed);
+    assert_eq!(node.read(0, &mut SliceMut(&mut out[..])), Ok(100));
+    assert_eq!(out, plain[..100]);
+}
+
 #[test]
 fn boot_archive_lookups_find_every_entry() {
     let mut writer = radix_bootfs::write::Writer::new();
@@ -1639,7 +1758,7 @@ fn boot_archive_lookups_find_every_entry() {
     writer.file("etc/a/b", 0o644, 1, b"b").unwrap();
     writer.file("etc/c", 0o644, 1, b"c").unwrap();
     let bytes: &'static [u8] = writer.finish().leak();
-    let vfs = Vfs::new(BootFs::new(bytes).unwrap(), "bootfs").unwrap();
+    let vfs = Vfs::new(BootFs::new(bytes, unpack).unwrap(), "bootfs").unwrap();
     let root = vfs.root();
     for name in &programs {
         let file = vfs.open(&K, &root, &format!("bin/{name}"), OpenFlags::default()).unwrap();

@@ -35,7 +35,7 @@ export function scoreDialog(assessed, time) {
   const bands = bandRanges().map((band) => `${band.words} is ${band.range}`);
   return openModal(dialog('How the score works', 'info', [
     h('p', {}, `The score starts at ${FULL}. Each thing the checks find takes off its weight, and a check that failed takes off twice its weight. It never goes below 0.`),
-    h('p', {}, `${bands.join('; ')}. The words say what the colour says.`),
+    h('p', {}, `${bands.join('; ')}. The words say what the color says.`),
     table,
     h('p', { class: 'small muted' }, `A check this table does not know takes off ${OTHER_WEIGHT}, and a service that gave up takes off at most ${SERVICE_CAP} in all.`),
     checked && h('p', { class: 'small' }, checked),

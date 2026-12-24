@@ -21,18 +21,20 @@ export const LOCAL_WORDS = 'Allowed only on this machine';
  * `firewall` is `firewall list --json`'s answer, or null when it could not be
  * read, and then nothing is claimed either way.
  */
-export function portLine(port, {
-  up, firewall, host, after = '',
-}) {
-  const words = portWords(port);
-  const line = [h('span', { class: 'ct-port' }, words), after];
-  if (!up || port.protocol !== 'tcp' || firewall === null) return h('span', { class: 'ct-portline' }, line);
+function portLine(port, facts) {
+  const opens = portOpens(port, facts);
+  return h('span', { class: 'ct-portline' }, h('span', { class: 'ct-port' }, portWords(port)), opens && [' ', opens]);
+}
+
+/** Whether a published port opens from here, as a link or as words, or null when nothing is claimed; `facts` as for `portLine`. */
+export function portOpens(port, { up, firewall, host }) {
+  if (!up || port.protocol !== 'tcp' || firewall === null) return null;
   const address = openAddress(port, firewall, host);
-  return h('span', { class: 'ct-portline' }, line, ' ', address === null
+  return address === null
     ? h('span', { class: 'muted small' }, LOCAL_WORDS)
     : h('a', {
-      href: address, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open port ${port.host} in a new tab`, 'data-focus': `open:${words}`,
-    }, 'Open'));
+      href: address, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open port ${port.host} in a new tab`, 'data-focus': `open:${portWords(port)}`,
+    }, 'Open');
 }
 
 function portsCell(row, facts) {

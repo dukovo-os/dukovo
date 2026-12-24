@@ -115,8 +115,9 @@ system-release: all 2312 files match the signed list (210 MiB)
 *--version* or the file _version_ names among several, and writes
 it as Rescue (*dukovo-rescue*(8), ADR 0460) into _boot/rescue_ of the
 EFI system partition mounted at _esp_: its startup folder, a boot archive
-of the rest of the release, and the repository's signed metadata and
-list. Every file is checked against the signed list as it is written,
+of the rest of the release with its files packed
+(*radix-processes*(7), ADR 0939), and the repository's signed metadata
+and list. Every file is checked against the signed list as it is written,
 and the copy is read back; it is written beside the one there, as
 _boot/rescue.new_, and switched in by two renames, so that a power cut
 leaves one whole copy. The installer does the same for each disk that

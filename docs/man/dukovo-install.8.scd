@@ -274,7 +274,7 @@ An install then runs these steps, each printed as it starts:
 . *Putting Rescue on the EFI system partition*: the release being
   installed, as *dukovo-rescue*(8) runs it, in _boot/rescue_ on each
   disk that starts the system, every file checked against the signed
-  list as it is written, and read back (ADR 0460). It takes about 230
+  list as it is written, and read back (ADR 0460). It takes about 180
   MiB, which the guided layout's 512 MiB partition holds; a smaller
   partition, as the manual layout can make, leaves the system without
   Rescue, and the install log says so.

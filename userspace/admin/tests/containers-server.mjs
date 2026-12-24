@@ -93,7 +93,8 @@ function detailOf(entry, now) {
       { type: 'bind', source: '/shared/www/blog', destination: '/usr/share/nginx/html', read_only: true },
       { type: 'volume', source: 'blog_cache', destination: '/var/cache/nginx', read_only: false },
     ] : [],
-    aliases: web ? ['web', 'blog-web-1'] : [],
+    network_details: entry.networks.map((name) => ({ name, addresses: ['10.89.1.4'], names: web ? ['web', 'blog-web-1'] : [entry.name] })),
+    health_check: entry.health ? { command: ['curl -fs http://localhost/'], every: 60 } : null,
     checkpointed: entry.name === 'scratch' || entry.name === 'importer',
   });
 }

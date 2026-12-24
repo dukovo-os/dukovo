@@ -14,6 +14,8 @@
 .hw-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .571rem 1rem; }
 .hw-body, .hw-action { display: flex; flex-direction: column; gap: .714rem; }
 .hw-body p { margin: 0; }
+/* One with nothing to say yet takes no gap, and is still there to be read out. */
+.hw-body > :is(p, div):empty { margin-top: -.714rem; }
 .hw-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .714rem; }
 .hw-check p { margin: 0 0 .143rem; overflow-wrap: anywhere; }
 .hw-earlier { padding-top: .714rem; border-top: 1px solid var(--border); }
@@ -39,7 +41,7 @@
 }
 @container (max-width: 51.4rem) {
   .hw .btn, .hw input[type="time"], .hw summary { min-height: 3.143rem; }
-  .hw summary { display: flex; align-items: center; }
+  .hw summary { padding: .9rem 0; }
   .hw-at > .btn { flex: 1 1 100%; }
 }
 .hw .tbl tr.hw-grp th { background: var(--page); color: var(--muted); font-weight: 600; }

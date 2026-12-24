@@ -7012,6 +7012,8 @@ dependencies = [
  "startup-image",
  "sysapi",
  "tuf",
+ "zstd",
+ "zstd-sys",
 ]
 
 [[package]]

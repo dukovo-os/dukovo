@@ -778,7 +778,7 @@ test('a locked administrator is offered the tests and sees them once the console
   assert.ok(!reader.calls.some((call) => call.includes('/health')));
   assert.equal(lineOf(reader, 'sda'), 'sda · WD Red Healthy | ');
   assert.equal(reader.card('disks').querySelectorAll('button').length, 0);
-  assert.match(text(reader.card('disks')), /Administrators see the disks' own tests$/);
+  assert.match(text(reader.card('disks')), /An administrator sees the disks' own tests\.$/);
 });
 
 test('a disk that does not report its health says so and may still be tested, and a log that cannot be read is said', async (context) => {
@@ -1027,7 +1027,7 @@ test('the screens are not read until the card is asked, and then come in a table
   ]);
   // Each cell names its column, for the rows that are cards on a phone; the card changes nothing, so it has no button left.
   const cells = world.card('screens').querySelectorAll('tbody tr')[1].querySelectorAll('td');
-  assert.deepEqual(cells.map((cell) => cell.getAttribute('data-label')), ['Screen', 'Monitor', 'Shows', 'Modes', 'Colour depth', 'HDR', 'Variable refresh']);
+  assert.deepEqual(cells.map((cell) => cell.getAttribute('data-label')), ['Screen', 'Monitor', 'Shows', 'Modes', 'Color depth', 'HDR', 'Variable refresh']);
   assert.equal(world.card('screens').querySelectorAll('.st.bad').length, 1);
   assert.equal(world.card('screens').querySelectorAll('td.muted').length, 1);
   assert.equal(world.document.activeElement, world.card('screens').querySelector('h2'));

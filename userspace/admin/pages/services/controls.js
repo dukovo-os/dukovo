@@ -10,7 +10,7 @@
 
 import { h, uniqueId } from '../../dom.js';
 import { copyBox } from './cards.js';
-import { BOOT_HINT, controlsOf, wordsFor } from './detail-model.js';
+import { BOOT_HINT, controlsOf, TIMER_HINT, wordsFor } from './detail-model.js';
 
 /**
  * The controls of the service `name`. `done()` is called after an action ran,
@@ -24,6 +24,7 @@ export function makeControls(view, name, done) {
   let last = null;
   let running = false;
   let waiting = null;
+  let timer = false;
 
   /** Runs `action` for the service, with the button `button` busy while it does. */
   async function press(action, button) {
@@ -31,7 +32,7 @@ export function makeControls(view, name, done) {
     view.slot.replaceChildren();
     let result = { ok: false };
     try {
-      result = await view.api.run(action, { name }, { words: wordsFor(action, name), button });
+      result = await view.api.run(action, { name }, { words: wordsFor(action, name, timer), button });
     } catch (error) {
       view.problem(error);
     } finally {
@@ -52,14 +53,14 @@ export function makeControls(view, name, done) {
     return h('div', { class: 'svc-action' }, button, view.api.inline(entry.action, { name }));
   };
 
-  /** The switch Starts at boot, and what turning it on or off also does. */
+  /** The switch Starts at boot, or Started by its timer, and what turning it on or off also does. */
   const switchOf = (boot, noteId) => {
     const button = h('button', {
       class: 'svc-boot', type: 'button', role: 'switch', 'aria-checked': String(boot.on), 'aria-describedby': boot.fixed ? noteId : null,
       'aria-disabled': boot.fixed ? 'true' : null, 'data-action': 'boot',
-    }, h('span', { class: `sw${boot.on ? ' on' : ''}`, 'aria-hidden': 'true' }), 'Starts at boot');
+    }, h('span', { class: `sw${boot.on ? ' on' : ''}`, 'aria-hidden': 'true' }), boot.timer ? 'Started by its timer' : 'Starts at boot');
     if (!boot.fixed) button.addEventListener('click', () => press(boot.action, button));
-    return h('div', { class: 'svc-action svc-switch' }, button, h('p', { class: 'hint' }, BOOT_HINT), !boot.fixed && view.api.inline(boot.action, { name }));
+    return h('div', { class: 'svc-action svc-switch' }, button, h('p', { class: 'hint' }, boot.timer ? TIMER_HINT : BOOT_HINT), !boot.fixed && view.api.inline(boot.action, { name }));
   };
 
   function set(service, admin) {
@@ -71,6 +72,7 @@ export function makeControls(view, name, done) {
     const key = JSON.stringify(controls);
     if (key === last) return;
     last = key;
+    timer = controls.boot?.timer === true;
     const held = element.contains(document.activeElement) ? document.activeElement.dataset.action : null;
     const noteId = uniqueId('svc-note');
     element.replaceChildren(

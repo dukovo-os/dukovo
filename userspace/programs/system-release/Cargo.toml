@@ -39,6 +39,11 @@ sysapi = { path = "../sysapi" }
 # The release list as a TUF target, signed and read back by Dukovo's own
 # TUF client (ADR 0380).
 tuf = { path = "../tuf" }
+# Rescue's files are packed with zstd (ADR 0939). `ob` and a running system
+# must pack them to the same bytes, so every Cargo.lock has the library,
+# which is in zstd-sys, at this one version.
+zstd = { version = "0.13.4", default-features = false }
+zstd-sys = { version = "=2.1.2", default-features = false }
 
 [lints]
 workspace = true

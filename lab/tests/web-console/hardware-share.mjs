@@ -68,7 +68,7 @@ export default async function check(t) {
   await dialog.getByRole("button", { name: "Send", exact: true }).click();
   const sent = await sending;
   ensure(sent.status() === 200, `the send was answered ${sent.status()}: ${await sent.text()}`);
-  await t.see(dialog.getByText("Thank you. Your profile was sent", { exact: false }));
+  await t.see(dialog.getByText("Thank you. Your profile was sent", { exact: false }).first());
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await t.gone(dialog);
 

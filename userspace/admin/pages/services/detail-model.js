@@ -45,7 +45,8 @@ const RESTART = { id: 'restart', action: 'service.restart', label: 'Restart' };
 /**
  * What the page offers for `service` to a person who is an administrator
  * (`admin`) or not. Gives `{buttons, boot, note}`: the buttons, each `{id,
- * action, label}`; the switch Starts at boot as `{on, action, fixed}`, where
+ * action, label}`; the switch Starts at boot as `{on, action, fixed, timer}`,
+ * where `timer` says that a timer starts the service in place of a boot, and
  * `fixed` says that the console would refuse turning it off (the actions
  * refuse `admind` and `authd`), or null for a reader, who has none; and the
  * words that stand for what is not offered, with the command to run at a
@@ -55,7 +56,7 @@ export function controlsOf(service, admin) {
   if (!admin) return { buttons: [], boot: null, note: { words: READER_LINE, command: null } };
   const own = isConsole(service.name);
   const on = service.enabled === true;
-  const boot = { on, action: on ? 'service.disable' : 'service.enable', fixed: own && on };
+  const boot = { on, action: on ? 'service.disable' : 'service.enable', fixed: own && on, timer: service.timer === true };
   let buttons = [START];
   if (isUp(service)) buttons = own ? [] : [STOP, RESTART];
   else if (service.state === 'stopping') buttons = [];
@@ -72,9 +73,10 @@ export function controlsOf(service, admin) {
  * lib/action.js takes them: what the unlock dialog says the person is about
  * to do, the notice while it runs and when it is done, the notice when it
  * changed nothing, and the busy button's. Enabling starts the service and
- * disabling stops it, as service(8) says, and the words say so.
+ * disabling stops it, as service(8) says, and the words say so. One with a
+ * timer (`timer`) only waits for its next time once it is on.
  */
-export function wordsFor(action, name) {
+export function wordsFor(action, name, timer = false) {
   switch (action) {
     case 'service.start':
       return { unlock: `start ${name}`, running: `Starting ${name}`, done: `${name} started.`, unchanged: `${name} was running already.`, busy: 'Starting…' };
@@ -83,12 +85,18 @@ export function wordsFor(action, name) {
     case 'service.restart':
       return { unlock: `restart ${name}`, running: `Restarting ${name}`, done: `${name} restarted.`, unchanged: `${name} restarted.`, busy: 'Restarting…' };
     case 'service.enable':
-      return {
+      return timer ? {
+        unlock: `turn on the timer of ${name}`, running: `Turning on ${name}`, done: `The timer of ${name} is on.`,
+        unchanged: `The timer of ${name} was on already.`, busy: 'Turning on…',
+      } : {
         unlock: `start ${name} now and at every boot`, running: `Turning on ${name}`, done: `${name} starts at boot, and runs now.`,
         unchanged: `${name} starts at boot already.`, busy: 'Turning on…',
       };
     case 'service.disable':
-      return {
+      return timer ? {
+        unlock: `stop ${name} and turn off its timer`, running: `Turning off ${name}`, done: `The timer of ${name} is off, and ${name} is stopped.`,
+        unchanged: `The timer of ${name} was off already.`, busy: 'Turning off…',
+      } : {
         unlock: `stop ${name} and turn off its start at boot`, running: `Turning off ${name}`, done: `${name} no longer starts at boot, and is stopped.`,
         unchanged: `${name} did not start at boot already.`, busy: 'Turning off…',
       };
@@ -99,6 +107,9 @@ export function wordsFor(action, name) {
 
 /** The line under the switch Starts at boot, which says what turning it on or off does besides. */
 export const BOOT_HINT = 'Turning it on also starts the service now, and turning it off also stops it.';
+
+/** The same line for a service that its timer starts, whose switch is Started by its timer. */
+export const TIMER_HINT = 'While it is on, the service runs at the times of its timer. Turning it off also stops it.';
 
 // ---- Why it is in its state ------------------------------------------------
 

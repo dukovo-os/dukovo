@@ -1291,6 +1291,10 @@ _/volumes/_*name*
 *Init:* _path_ *is not in the boot archive*
 	*init=* names a file the archive does not have.
 
+*Init:* _path_ *is packed in the boot archive, which the first program cannot be*
+	*init=* names a file of Rescue's archive that only the file system
+	can unpack (*radix-processes*(7)).
+
 *Init: the boot archive is damaged:* _reason_
 	The archive failed its check; nothing in it is used.
 

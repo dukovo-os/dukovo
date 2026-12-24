@@ -81,7 +81,8 @@
 .sto-disk-card h2 { flex-wrap: wrap; }
 .sto-disk-card h2 .st { margin-left: .143rem; }
 .sto-grid { grid-template-columns: minmax(0, 1fr); gap: .714rem; }
-.sto-rows { margin: 0; }
+/* A disk has two lists, one under the other: their second columns line up. */
+.sto-rows { margin: 0; grid-template-columns: minmax(8.286rem, max-content) 1fr; }
 .sto-rows dd { overflow-wrap: anywhere; }
 .sto-rows dd .ic { width: .929rem; height: .929rem; vertical-align: -.143rem; margin-right: .286rem; }
 .sto-rows dd.warn { color: var(--warn); font-weight: 600; }

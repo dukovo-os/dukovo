@@ -63,6 +63,8 @@ export const inspected = (entry, more = {}) => ({
     { type: 'volume', source: 'blog_cache', destination: '/var/cache/nginx', read_only: false },
   ],
   environment: [{ name: 'TZ', value: null, secret: false }, { name: 'API_TOKEN', value: null, secret: true }],
+  network_details: entry.networks.map((name) => ({ name, addresses: ['10.89.1.4'], names: ['web', entry.name] })),
+  health_check: entry.health ? { command: ['curl -fs http://localhost/'], every: 60 } : null,
   health_log: entry.health ? [{ start: '2026-11-14T10:11:00Z', end: '2026-11-14T10:11:00.012Z', exit_code: 0, output: '' }] : [],
   checkpointed: false,
   can_checkpoint: entry.network_mode !== 'host',

@@ -72,6 +72,27 @@ export const mountRows = (mounts) => (Array.isArray(mounts) ? mounts : []).map((
   destination: mount.destination, kind: mount.type, source: mount.source, readOnly: mount.read_only === true,
 }));
 
+/**
+ * The networks it is on as `[{name, words}]`, where the words are its
+ * addresses there and the names the others find it by; none while it is down.
+ */
+export function networkRows(container) {
+  const details = new Map((container.network_details ?? []).map((one) => [one.name, one]));
+  return (container.networks ?? []).map((name) => {
+    const { addresses = [], names = [] } = details.get(name) ?? {};
+    const called = names.length > 0 && `name${names.length === 1 ? '' : 's'} ${names.join(', ')}`;
+    return { name, words: addresses.length === 0 ? '' : [...addresses, called].filter(Boolean).join(' · ') };
+  });
+}
+
+/** What the health check runs and how often, `{command, every}` as words, or null when it is not known. */
+export function checkWords(check) {
+  if (!check?.command?.length) return null;
+  const { command, every } = check;
+  const often = every >= 120 && every % 60 === 0 ? `${every / 60} min` : `${every} s`;
+  return { command: command.length === 1 ? command[0] : commandWords(command), every: every ? `every ${often}` : 'only when asked' };
+}
+
 /** The results of the health check, the newest first: `{at, passed, words, output}`. */
 export function healthRows(log) {
   return (Array.isArray(log) ? log : []).map((run) => {

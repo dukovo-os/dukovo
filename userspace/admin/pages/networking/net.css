@@ -37,7 +37,9 @@
 .net-charts[hidden] { display: none; }
 .net-chart { display: flex; flex-direction: column; gap: .286rem; min-width: 0; }
 .net-chart h3 { font: 600 .929rem var(--font-ui); margin: 0; }
+.net-traffic h2 { flex-wrap: wrap; }
 .net-traffic h2 .more { display: inline-flex; }
+.net-traffic .seg button { white-space: nowrap; }
 .net-traffic .stat { display: flex; flex-direction: column; gap: .143rem; }
 .net-traffic .stat b { font: 600 1.571rem/1.2 var(--font-ui); }
 .net-traffic .stat span { color: var(--muted); font-size: .857rem; }
@@ -135,9 +137,11 @@
   .net-form .btns .btn, .net-confirm .btns .btn { width: 100%; }
   .net-address-row .btn { min-width: 0; }
   .net-window { max-width: none; width: 100%; }
+  /* A cell with nothing to say would leave its label alone. */
+  .net .tbl.stack td:empty { display: none; }
 }
 
-/* Forced colours: the chart is drawn in system colours, and the form's boxes keep their borders. */
+/* Forced colors: the chart is drawn in system colors, and the form's boxes keep their borders. */
 @media (forced-colors: active) {
   .dk .net-traffic .chart .line { stroke: CanvasText; forced-color-adjust: none; }
   .dk .net-traffic .chart .line.second { stroke: CanvasText; stroke-dasharray: 5 3; }
