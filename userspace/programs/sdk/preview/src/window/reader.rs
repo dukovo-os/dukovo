@@ -47,9 +47,13 @@ impl<S: Starts + 'static> Window<S> {
     fn line_name(&self, place: usize) -> Text {
         self.lines.get(place).map_or_else(
             || Text::data(""),
-            |line| match line.is_unnamed {
-                true => t!("reader-unnamed", kind = line.kind.as_str()),
-                false => t!("reader-line", kind = line.kind.as_str(), words = line.words.as_str()),
+            |line| {
+                let kind = line.kind.as_str();
+                if line.is_unnamed {
+                    t!("reader-unnamed", kind = kind)
+                } else {
+                    t!("reader-line", kind = kind, words = line.words.as_str())
+                }
             },
         )
     }

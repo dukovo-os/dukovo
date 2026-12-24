@@ -107,7 +107,7 @@ impl<S: Starts + 'static> Window<S> {
         };
         element
             .accessible_name(t!("preview-list-name"))
-            .context_menu(Self::preview_menu)
+            .context_menu(|_: &Self| Self::preview_menu())
             .id("previews")
     }
 
@@ -164,7 +164,7 @@ impl<S: Starts + 'static> Window<S> {
         text(words).caption().into_element()
     }
 
-    fn preview_menu(&self) -> ContextMenu<PreviewCommand> {
+    fn preview_menu() -> ContextMenu<PreviewCommand> {
         context_menu![
             menu::item(PreviewCommand::OpenInEditor),
             menu::item(PreviewCommand::CopyName),

@@ -246,6 +246,24 @@ fn a_modal_dialog_lies_under_the_title_bar_and_keeps_the_person_from_its_window(
 }
 
 #[test]
+fn a_later_window_opens_all_of_it_in_the_room() {
+    let mut rig = Rig::new(Dress::Dukovo, 1.0);
+    rig.open(Role::Toplevel, (1200, 300));
+    for asked in [(300, 200), (900, 600), (5000, 5000)] {
+        let window = rig.open(Role::Toplevel, asked);
+        let (corner, frame) = (rig.0.corner(window), rig.0.layout(window).frame);
+        let (room_width, room_height) = pair(rig.0.room);
+        assert!(corner.0 >= 0 && corner.0 + frame.w <= room_width, "{asked:?}: {corner:?}");
+        assert!(corner.1 >= 0 && corner.1 + frame.h <= room_height, "{asked:?}: {corner:?}");
+        let size = configured(&rig.told(), window).unwrap().0;
+        let as_asked = (size.width, size.height) == asked;
+        assert_eq!(as_asked, asked.0 < 1000, "{size:?}");
+        rig.0.resize(window, Size { width: 5000, height: 200 }).unwrap();
+        assert!(rig.0.corner(window).0 + rig.0.layout(window).frame.w <= room_width);
+    }
+}
+
+#[test]
 fn the_pointer_is_told_in_the_window_s_points_and_a_press_holds_it() {
     let mut rig = Rig::new(Dress::Dukovo, 2.0);
     let window = rig.window();

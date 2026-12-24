@@ -46,7 +46,7 @@ impl Alive {
     /// Hears them until the program `number` shows these words.
     fn until_words(&mut self, number: u64, words: &str) {
         self.until(|screen| {
-            let lines = screen.scene().map(Scene::lines).unwrap_or_default();
+            let lines = screen.scene().map_or_else(Vec::new, Scene::lines);
             screen.number() == Some(number) && lines.iter().any(|line| line.words.contains(words))
         });
     }

@@ -24,7 +24,7 @@ impl<S: Starts + 'static> Window<S> {
             _ => PreviewCommand::SavePicture,
         };
         let bar = command_bar![
-            submenu(t!("bar-file"), Self::file_menu),
+            submenu(t!("bar-file"), |_: &Self| Self::file_menu()),
             submenu(t!("bar-view"), Self::view_menu),
             separator(),
             radio_items_of(view, self.views(), ViewingCommand::View).keep_visible(),
@@ -49,7 +49,7 @@ impl<S: Starts + 'static> Window<S> {
         views.into_iter().chain(differs.then_some((View::Differences, differences))).collect()
     }
 
-    fn file_menu(&self) -> Menu<PreviewCommand> {
+    fn file_menu() -> Menu<PreviewCommand> {
         use PreviewCommand as Does;
         menu![
             t!("bar-file"),

@@ -159,11 +159,11 @@ fn what_is_pressed_in_the_picture_is_pressed_in_the_app_at_its_own_pixels() {
 fn the_keyboard_is_the_apps_once_the_person_is_in_it_and_escape_twice_leaves() {
     /// The keys that went down, by what they type, or none for the others.
     fn typed(inputs: &[Input]) -> Vec<Option<&str>> {
-        let of = |input| match input {
-            &Input::Key(ref key) if key.pressed => Some(key.text.as_deref()),
+        let keys = inputs.iter().filter_map(|input| match input {
+            Input::Key(key) if key.pressed => Some(key.text.as_deref()),
             _ => None,
-        };
-        inputs.iter().filter_map(of).collect()
+        });
+        keys.collect()
     }
     let mut rig = Rig::showing(View::One);
     rig.app.press("F9");

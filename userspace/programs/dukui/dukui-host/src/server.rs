@@ -364,7 +364,11 @@ impl Server {
         };
         let asked = self.sized.filter(|_| first).unwrap_or(options.size);
         let asked = options.limits.fit(asked);
-        let size = if bare { self.room } else { asked };
+        let size = match () {
+            () if bare => self.room,
+            () if first || popup => asked,
+            () => options.limits.fit(self.inside(shape, asked)),
+        };
         let window = Window {
             role: options.role,
             title: options.title.clone(),
@@ -461,7 +465,9 @@ impl Server {
         let window = self.framed_mut(id)?;
         let size = window.limits.fit(size);
         window.asked = size;
-        self.give(id, size)
+        let (shape, limits) = (window.shape, window.limits);
+        let is_main = self.main == Some(id);
+        self.give(id, if is_main { size } else { limits.fit(self.inside(shape, size)) })
     }
 
     /// Makes the window `size`, which its limits allow.
