@@ -127,7 +127,7 @@ fn trash(storage: &Storage) -> Element<StorageCommand> {
     let kept = &storage.kept;
     let units = units(storage);
     let job = storage.empties();
-    let empties = job.is_some() || storage.emptying.is_some();
+    let empties = job.is_some() || storage.emptying > 0;
     let line = match (job, storage.trash.phase()) {
         (Some(job), _) => t!("trash-emptying-how", how = words::state(job, &storage.places())),
         (None, _) if empties => t!("trash-emptying"),

@@ -336,6 +336,54 @@ fn a_drive_is_ejected_after_the_question_about_its_trash() {
 }
 
 #[test]
+fn each_of_two_drives_is_ejected_after_the_emptying_of_its_own_trash() {
+    let sticks = [
+        drive(None, "/", Kind::System, Is::Open),
+        drive(Some("SANDISK"), "/volumes/SANDISK", Kind::Usb, Is::Open),
+        Drive {
+            device: "sdc1".into(),
+            ..drive(Some("PHOTOS"), "/volumes/PHOTOS", Kind::Usb, Is::Open)
+        },
+    ];
+    let (mut stage, docd) = on_drives(sticks, "", |folder| {
+        let mut all = five(folder);
+        all[0].at = "/volumes/PHOTOS/files/a".into();
+        all
+    });
+    stage.until_trash("on 2 other drives");
+    let asked = authd(&stage, "ok\n");
+    let of = |drive: &str| Ask::Empty { drive: Some(format!("/volumes/{drive}")) };
+    for name in ["SANDISK", "PHOTOS"] {
+        stage.app.click(Role::Button, &format!("Eject {name}"));
+        stage.app.click(Role::Button, "Empty it and eject");
+        stage.while_it_waits(|_| docd.heard(|ask| *ask == of(name)));
+    }
+    docd.answer(|ask| *ask == Ask::Empty { drive: Some("/volumes/SANDISK".into()) }, ended(0));
+    stage.while_it_waits(|_| asked.is_finished());
+    assert_eq!(asked.join().unwrap(), "drives\0{\"eject\":{\"name\":\"SANDISK\"}}\0");
+}
+
+#[test]
+fn the_question_about_a_drive_that_was_pulled_out_does_not_come_back_with_it() {
+    let (mut stage, _docd) = on_storage("", five);
+    stage.until_trash("on SANDISK");
+    stage.app.click(Role::Button, "Eject SANDISK");
+    stage.app.settle();
+    stage.app.expect(Role::AlertDialog, "The Trash of SANDISK holds 1.2 GB");
+    let list = stage.folder.files().computer.drives.list;
+    let with_it = fs::read(&list).unwrap();
+    let main = List { drives: vec![drive(None, "/", Kind::System, Is::Open)] };
+    fs::write(&list, main.write()).unwrap();
+    // The window is read again once the question is gone.
+    let asks = |app: &mut TestApp| app.focused().is_some_and(|its| its.text() == "Eject");
+    assert!(asks(&mut stage.app));
+    stage.until(|app| !asks(app));
+    fs::write(&list, with_it).unwrap();
+    stage.until_trash("on SANDISK");
+    stage.app.expect_none(Role::AlertDialog, "The Trash of SANDISK holds 1.2 GB");
+}
+
+#[test]
 fn a_drive_that_is_in_use_stays_and_the_page_says_by_what() {
     let (mut stage, _docd) = on_storage("", |_| Vec::new());
     stage.until_trash("Nothing is in it");
