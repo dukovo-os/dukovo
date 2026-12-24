@@ -30,7 +30,7 @@ use crate::stroke::{self, StrokeStyle};
 /// device pixels.
 const STROKE_TOLERANCE: f64 = 0.25;
 
-/// What a shape is filled or stroked with.
+/// Says what a shape is filled or stroked with.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Paint {
@@ -61,8 +61,7 @@ impl From<Image> for Paint {
     }
 }
 
-/// The coverage a layer is cut to: what is drawn shows only where the mask
-/// does.
+/// Cuts a layer to a coverage: what is drawn shows only where the mask does.
 #[derive(Clone, Debug)]
 pub struct Mask {
     source: MaskSource,
@@ -95,7 +94,7 @@ impl Mask {
     }
 }
 
-/// A shadow as CSS `box-shadow` draws it.
+/// Describes a shadow as CSS `box-shadow` draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     offset: Vector,

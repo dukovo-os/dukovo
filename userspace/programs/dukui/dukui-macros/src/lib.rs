@@ -168,8 +168,8 @@ pub fn allow(attr: TokenStream, item: TokenStream) -> TokenStream {
     finish(allow::expand(attr.into(), item.into()))
 }
 
-/// `t!("message-id", name = value, ..)`: a translated message, checked
-/// against the app's English Fluent files (section 9.2).
+/// Makes a translated message, checked against the app's English Fluent
+/// files (section 9.2): `t!("message-id", name = value, ..)`.
 #[proc_macro]
 pub fn t(input: TokenStream) -> TokenStream {
     finish(text::t(input.into()))

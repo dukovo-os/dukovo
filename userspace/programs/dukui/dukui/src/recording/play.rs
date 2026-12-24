@@ -101,9 +101,9 @@ impl fmt::Display for Misfit {
     }
 }
 
-/// How far a [`Recording`](super::Recording) was played, and why not
-/// further. It says so in words, as `dukovo run --watch` shows them:
-/// "Kept up to step 214 of 230: `AddNote` takes one thing more".
+/// Says how far a [`Recording`](super::Recording) was played, and why not
+/// further, in words as `dukovo run --watch` shows them: "Kept up to step 214
+/// of 230: `AddNote` takes one thing more".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Played {
     pub(crate) steps: usize,

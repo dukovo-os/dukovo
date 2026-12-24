@@ -12,6 +12,12 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
 use dukui::prelude::*;
 
 mod reference;
@@ -20,4 +26,25 @@ mod reference;
 /// a picture.
 fn shown<C: Component>(component: fn() -> C, width: f64, height: f64) -> App {
     App::new("org.example.app").window(move || Window::new(component()).size(width, height))
+}
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs `future` on the test's thread until it ends.
+fn wait<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => thread::park(),
+        }
+    }
 }

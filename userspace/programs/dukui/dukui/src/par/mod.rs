@@ -90,7 +90,7 @@ pub mod prelude {
     };
 }
 
-/// How many CPU workers there are now: the CPUs the app may use.
+/// Gives how many CPU workers there are now: the CPUs the app may use.
 #[must_use]
 pub fn workers() -> usize {
     pool::workers()

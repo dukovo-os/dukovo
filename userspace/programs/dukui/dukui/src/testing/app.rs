@@ -1204,7 +1204,7 @@ impl Engine {
     }
 }
 
-/// One of a test app's windows.
+/// Reads and finds in one of a test app's windows.
 pub struct TestWindow<'a> {
     app: &'a mut TestApp,
 }

@@ -58,7 +58,7 @@ const COLOR_FILTERS: [(Kind, &str); 4] = [
 const DIRECTIONS: [(Direction, &str); 2] =
     [(Direction::LeftToRight, "ltr"), (Direction::RightToLeft, "rtl")];
 
-/// The looks a golden image is taken in: the three schemes crossed with
+/// Names the looks a golden image is taken in: the three schemes crossed with
 /// 100 and 200 percent text and both directions, and the window at each
 /// size class, and the window through each of the screen's color filters,
 /// in any subset.

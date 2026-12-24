@@ -33,7 +33,7 @@ use kurbo::{
     common::solve_quadratic,
 };
 
-/// How two segments of a stroke are connected.
+/// Says how two segments of a stroke are connected.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Join {
     /// The segments' edges are extended to their intersection, up to the
@@ -45,7 +45,7 @@ pub enum Join {
     Bevel,
 }
 
-/// The shape drawn at the ends of an open stroke.
+/// Says which shape is drawn at the ends of an open stroke.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Cap {
     /// A flat end at the endpoint.
@@ -56,7 +56,7 @@ pub enum Cap {
     Square,
 }
 
-/// The visual style of a stroke: width, dashes, caps and joins.
+/// Sets the style of a stroke: width, dashes, caps and joins.
 ///
 /// The defaults are those of kurbo's `Stroke::new`: round joins and caps, a
 /// miter limit of 4 and no dashes.

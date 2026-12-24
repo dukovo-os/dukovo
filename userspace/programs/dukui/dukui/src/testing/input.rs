@@ -25,7 +25,7 @@ use crate::host::LONG_PRESS;
 use crate::keymap;
 use crate::layout::Vector;
 
-/// Keys held down while the pointer acts: `Modifiers::CTRL | Modifiers::SHIFT`.
+/// Names the keys held down while the pointer acts: `Modifiers::CTRL | Modifiers::SHIFT`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers(u8);
 

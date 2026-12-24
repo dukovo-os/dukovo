@@ -1,0 +1,14 @@
+format = 1
+prefix = "inbox"
+
+[internal.open]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.found]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.connection]
+args = [{ name = "value", type = "native" }]
+value = "value"

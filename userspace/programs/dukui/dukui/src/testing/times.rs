@@ -23,20 +23,20 @@ use super::app::REFRESH;
 pub mod budget {
     use std::time::Duration;
 
-    /// Typing, from the key to the frame committed: the median.
+    /// Limits the median time from a key to the frame committed.
     pub const TYPING_MEDIAN: Duration = Duration::from_millis(4);
-    /// Typing, from the key to the frame committed: the 99th percentile.
+    /// Limits the 99th percentile of the time from a key to the frame committed.
     pub const TYPING_P99: Duration = Duration::from_millis(8);
-    /// Building or drawing a frame at 60 Hz: the 99th percentile.
+    /// Limits the 99th percentile of the time to build or draw a frame at 60 Hz.
     pub const FRAME_P99_60HZ: Duration = Duration::from_millis(12);
-    /// Building or drawing a frame at 120 Hz: the 99th percentile.
+    /// Limits the 99th percentile of the time to build or draw a frame at 120 Hz.
     pub const FRAME_P99_120HZ: Duration = Duration::from_millis(7);
-    /// Resizing a window, from each configure to its commit: the 99th
-    /// percentile.
+    /// Limits the 99th percentile of the time from a window's new size to the
+    /// frame committed.
     pub const RESIZE_P99: Duration = Duration::from_millis(16);
 }
 
-/// The frames a stretch of a test made, and how long each took.
+/// Holds the times of the frames that a stretch of a test made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameTimes {
     /// How long each frame took to build, in order.

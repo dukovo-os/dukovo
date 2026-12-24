@@ -91,7 +91,7 @@ const DOUBLE_TAP: Duration = Duration::from_millis(400);
 /// the first.
 const DOUBLE_TAP_REACH: f64 = 8.0;
 
-/// What a canvas's drawing function reads of the window it draws in.
+/// Gives a canvas's drawing function what it reads of the window it draws in.
 pub struct CanvasCx<'a, 'b> {
     cx: &'a PaintCx<'b>,
     size: Size,
@@ -192,7 +192,7 @@ impl CanvasCx<'_, '_> {
     }
 }
 
-/// One part of what a canvas draws that the screen reader finds: a bar of
+/// Describes one part of what a canvas draws to the screen reader: a bar of
 /// a chart, a square of a board (section 22.2). It is a node of its own,
 /// with its place, role, name, value and states, and the commands the
 /// reader's actions on it send; `C` is the command group of the view the
@@ -431,7 +431,7 @@ struct Redraw {
     same: fn(&dyn Any, &dyn Any) -> bool,
 }
 
-/// A gesture a canvas joins, as `.gesture(..)` takes it.
+/// Holds a gesture for a canvas to join with `.gesture(..)`.
 pub struct Gesture<C> {
     kind: GestureKind,
     _commands: std::marker::PhantomData<fn() -> C>,
@@ -443,8 +443,8 @@ enum GestureKind {
     Pen(Rc<dyn Fn(PenGesture) -> Option<Act>>),
 }
 
-/// A double tap or click, which sends the command `make` gives for the
-/// point it was at. The first press and the second are told apart from two
+/// Makes a double tap or click send the command `make` gives for the point it
+/// was at. The first press and the second are told apart from two
 /// separate presses by time and place.
 pub fn double_tap_at<C, G: Commands>(make: impl Fn(Point) -> G + 'static) -> Gesture<C>
 where
@@ -455,7 +455,7 @@ where
     Gesture { kind: GestureKind::DoubleTapAt(Rc::new(make)), _commands: std::marker::PhantomData }
 }
 
-/// A pen's own gesture, its double tap or its squeeze, where the pen
+/// Joins a pen's own gesture, its double tap or its squeeze, where the pen
 /// reports one: `make` answers the command to send, or none to leave the
 /// gesture to the pointer function (a drawing app switches to the eraser).
 pub fn pen_gesture<C, G: Commands>(make: impl Fn(PenGesture) -> Option<G> + 'static) -> Gesture<C>
@@ -489,7 +489,7 @@ struct Parts {
     redraw: Option<Redraw>,
 }
 
-/// A canvas that draws with `draw`, which gets the painter, with its
+/// Makes a canvas that draws with `draw`, which gets the painter, with its
 /// origin at the canvas's top-left corner, and what it reads of the
 /// window.
 #[track_caller]

@@ -8,7 +8,7 @@ use super::TestApp;
 use crate::notification::{LockScreen, NotificationKey, NotifyAt, Recurrence, Urgency};
 use crate::{Origin, Text};
 
-/// A notification the app posted, as it stands when asked for.
+/// Holds a notification the app posted, as it stands when asked for.
 #[derive(Clone, Debug)]
 pub struct PostedNotification {
     id: Option<NotificationKey>,

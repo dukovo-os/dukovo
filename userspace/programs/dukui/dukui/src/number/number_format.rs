@@ -11,7 +11,7 @@ use super::{Currency, Number};
 use crate::log;
 use crate::{Reason, Text};
 
-/// How a number is written for the person. The set grows, so a `match` on
+/// Says how a number is written for the person. The set grows, so a `match` on
 /// it has a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -52,7 +52,7 @@ pub struct NumberFormat<T> {
     step: Option<T>,
 }
 
-/// Why a number is not accepted. Each is one sentence for the person
+/// Says why a number is not accepted. Each is one sentence for the person
 /// (`Reason`), such as "Enter a number from 0 to 10,000."
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NumberError {

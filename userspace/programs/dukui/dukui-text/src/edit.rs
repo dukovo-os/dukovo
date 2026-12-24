@@ -442,8 +442,8 @@ impl Changes {
     }
 }
 
-/// Text an input method is composing, shown at the cursor and underlined,
-/// never in the source until committed.
+/// Holds the text an input method is composing, which is shown at the
+/// cursor, underlined, and is not in the source until committed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Composition {
     /// The text composed so far.

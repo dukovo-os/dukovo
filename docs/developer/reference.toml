@@ -39,6 +39,14 @@ unwritten = [
     "Feedback", "SpringMotion",
     # input: the events of a custom widget, whose API is unstable, and an iterator
     "Event", "Handled", "KeysIter", "ScrollDelta", "ScrollPhase",
+    # drawing
+    "Record",
+    # tasks
+    "Connects", "Owned",
+    # testing
+    "Preview",
+    # words
+    "Arg",
 ]
 
 words = """

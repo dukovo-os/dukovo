@@ -18,7 +18,7 @@ const WEEK: u64 = 7 * DAY;
 const MONTH: u64 = 30 * DAY;
 const YEAR: u64 = 365 * DAY;
 
-/// `when` as a distance from `now`: "3 minutes ago", "in 2 hours", or
+/// Writes `when` as a distance from `now`: "3 minutes ago", "in 2 hours", or
 /// "now" within the minute. The unit is the largest that fits whole, and
 /// the count is rounded down: 89 minutes is "1 hour ago".
 #[must_use]

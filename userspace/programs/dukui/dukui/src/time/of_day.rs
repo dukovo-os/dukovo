@@ -15,7 +15,7 @@ const SECONDS_IN_HOUR: u32 = 3600;
 const SECONDS_IN_DAY: u32 = 24 * SECONDS_IN_HOUR;
 const NANOSECONDS_IN_SECOND: i128 = 1_000_000_000;
 
-/// A time of day to the second, as a clock shows it: from 00:00 to 23:59:59,
+/// Holds a time of day to the second, as a clock shows it: from 00:00 to 23:59:59,
 /// with no day and no zone. It prints and reads as `09:00`, or `09:00:30`
 /// when it has seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

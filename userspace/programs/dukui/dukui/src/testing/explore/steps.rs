@@ -49,7 +49,7 @@ const KEYS: [&str; 10] = [
     "Ctrl+N",
 ];
 
-/// One thing a run does.
+/// Names one thing a random run does.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
