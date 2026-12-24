@@ -188,6 +188,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
         assert_eq!(
             shown,
             [
+                ("atlas", true),
                 ("disks", false),
                 ("help", true),
                 ("logs", false),

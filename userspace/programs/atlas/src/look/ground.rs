@@ -17,6 +17,8 @@ use super::{black, down};
 
 /// How wide the edge is of the half that the keyboard is in.
 const HALF_EDGE: f64 = 2.0;
+/// The corners of a card.
+const CARD_CORNER: f64 = 4.0;
 
 /// The ground of a part, which what is on it covers whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,12 @@ pub enum Ground {
     /// The field of the address, on the frame's glass. It cuts what is on
     /// it.
     Field,
+    /// A card that stands by itself among others, with an edge of its own
+    /// until it is chosen: then it lies on the ground of what is chosen.
+    Card {
+        /// Whether it is.
+        chosen: bool,
+    },
     /// One of two folders side by side, with a bright edge where the
     /// keyboard is.
     Half {
@@ -48,7 +56,7 @@ impl Laid {
     /// of.
     fn edge(&self) -> f64 {
         match self.0 {
-            Ground::Head | Ground::Foot => 0.0,
+            Ground::Head | Ground::Foot | Ground::Card { .. } => 0.0,
             Ground::Field => 1.0,
             Ground::Half { .. } => HALF_EDGE,
         }
@@ -86,6 +94,7 @@ impl<C: Commands> Widget<C> for Laid {
                 painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));
                 return;
             }
+            Ground::Card { chosen } => card(cx, painter, bounds, chosen),
             Ground::Half { used } => half(cx, painter, bounds, used),
         }
         cx.paint_child(0, painter);
@@ -149,6 +158,14 @@ fn field(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
         painter.fill(&line(&rect.inset(1.0), rect.top() + 1.0), black(0.35));
     }
     painter.stroke(&edge, border, &StrokeStyle::new(1.0));
+}
+
+fn card(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, chosen: bool) {
+    if !chosen {
+        painter.fill(&RoundedRect::new(rect, CARD_CORNER), cx.color(Token::Pane));
+        let edge = RoundedRect::new(rect.inset(0.5), CARD_CORNER - 0.5);
+        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+    }
 }
 
 fn half(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, used: bool) {

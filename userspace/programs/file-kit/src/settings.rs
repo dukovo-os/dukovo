@@ -357,9 +357,10 @@ impl Settings {
         self.write(Writing::PutBack(key))
     }
 
-    /// The change that [`Settings::change`] made last could not be written:
-    /// what the files hold counts again.
-    pub fn take_back(&mut self) {
+    /// What the files hold counts again, once the change that
+    /// [`Settings::change`] made last was written, or could not be. They
+    /// are read at once, as they are small.
+    pub fn read_again(&mut self) {
         let (files, _) = Files::read(&self.system, Some(&self.person));
         self.files = Arc::new(files);
     }
@@ -540,7 +541,7 @@ mod tests {
         assert!(settings.get().hidden);
         drop(settings.change(Change::Hidden(false)));
         assert!(!settings.get().hidden);
-        settings.take_back();
+        settings.read_again();
         assert!(settings.get().hidden, "nothing was written");
         scratch.write("person.json", "{ no");
         assert!(!next(&mut followed).wrong.is_empty());

@@ -18,6 +18,7 @@ use file_kit::names;
 use file_kit::places::Where;
 use file_kit::work::words;
 
+use crate::asking::Asker;
 use crate::commands::{About, AtlasCommand, Notice, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
 use crate::halves::Halves;
@@ -26,7 +27,7 @@ use crate::name_sheet::NameSheet;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::questions::Question;
-use crate::rename_many::RenameMany;
+use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
 use crate::working::Working;
@@ -55,6 +56,8 @@ pub struct Atlas {
     pub(crate) hidden: Option<bool>,
     /// The work that was asked for from here and goes on.
     pub(crate) working: Working,
+    /// By what the drives tell this window from the others.
+    pub(crate) asker: Asker,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
     /// The names that are being typed for files, a favorite or a drive.
@@ -64,8 +67,6 @@ pub struct Atlas {
     /// The instant that dates are said beside: this day's.
     pub(crate) now: DateTime,
     pub(crate) full_screen: bool,
-    /// Whether it was opened for something that is still to be told.
-    pub(crate) awaits: bool,
 }
 
 impl Atlas {
@@ -87,12 +88,12 @@ impl Atlas {
             sidebar: Sidebar::new(),
             hidden: None,
             working: Working::default(),
+            asker: Asker::default(),
             question: None,
             sheet: None,
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
-            awaits: false,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
@@ -228,6 +229,7 @@ impl Atlas {
             self.on_pane(id, |pane, with| pane.follow(with, cx));
         }
         self.follow_drives(cx);
+        self.open_for_work(cx);
     }
 
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
@@ -313,7 +315,12 @@ impl Component for Atlas {
             AtlasCommand::Pane(pane, said) => self.said(pane, said, cx),
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
-            AtlasCommand::EjectWithTrash(trash) => self.ask_about_trash(trash),
+            AtlasCommand::HasWindow(process, has) => {
+                if let Some(question) = self.question.as_mut().filter(|_| has) {
+                    question.can_show(process);
+                }
+            }
+            AtlasCommand::Ask(question) => self.question = Some(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
             AtlasCommand::Pasted(paste) => self.pasted(paste, cx),
             AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),
@@ -345,12 +352,19 @@ impl Component for Atlas {
         }
     }
 
+    fn start(&self, cx: &mut Cx<Atlas>) {
+        self.note_opened(self.halves(), cx);
+    }
+
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
             AtlasCommand::Sheet(OnSheet::Done) if !self.sheet_is_ready() => {
                 Some(t!("atlas-sheet-not-ready"))
+            }
+            AtlasCommand::Names(OnNames::Done(_)) if !self.sheet_is_ready() => {
+                Some(t!("atlas-names-not-ready"))
             }
             _ => None,
         };
@@ -375,7 +389,8 @@ impl Atlas {
     /// What stands in front of the window: a question, or a sheet.
     pub(crate) fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         let common = self.common.get();
-        let question = self.question.as_ref().map(|question| question.dialog(&common));
+        let question =
+            self.question.as_ref().map(|question| question.dialog(&common, AtlasCommand::Reply));
         question.or_else(|| {
             self.sheet.as_ref().map(|sheet| match sheet {
                 Sheet::Name(sheet) => sheet.dialog(),

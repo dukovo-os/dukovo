@@ -5,29 +5,38 @@
 //! `atlas` is started, and what it is started with.
 //!
 //! A folder on the command line opens there, and a file in its folder,
-//! chosen. What is no folder has a link: `atlas:computer`, `atlas:trash`,
-//! and `atlas:work` for the window with the work under way.
+//! chosen. What is no folder has a link, with a window of its own: Home, This
+//! computer, the Trash, the Trash with the question whether to empty it, and
+//! the work under way (`atlas://home`, `atlas://computer`, `atlas://trash`,
+//! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
+//! named beside it open with the largest first.
 
 use std::path::Path;
 
+use dukui::Url;
 use dukui::prelude::*;
 use file_kit::places::{Places, Where};
 use file_work::split;
 
 use crate::commands::AtlasCommand;
 use crate::common::Common;
+use crate::halves::Halves;
 use crate::kept::Kept;
-use crate::pane::Left;
+use crate::pane::{Left, Pane};
 use crate::paths;
+use crate::questions::Question;
 use crate::window::Atlas;
 use crate::work_window::WorkWindow;
 
 /// Atlas's name among the apps.
 const ID: &str = "org.dukovo.atlas";
-/// The scheme of the links to the places that are no folders.
+/// The scheme of Atlas's own links.
 const SCHEME: &str = "atlas";
+/// The link that has folders open with the largest first.
+const BY_SIZE: &str = "by-size";
 
-/// Runs Atlas until its last window is closed.
+/// Runs Atlas until its last window is closed, and longer while a drive is
+/// being ejected: what comes of that is still to be told.
 ///
 /// # Errors
 ///
@@ -37,8 +46,18 @@ pub fn launch() -> dukui::Result {
         .model_with(|| Common::new(Places::new(home()), sysapi::process::uid()))
         .stored::<Kept>()
         .window(|| Atlas::first().window())
+        .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
+        .opens_links(|link| {
+            (own(link)? == "work").then(|| WorkWindow::by_hand(Shared::<Common>::of_app()))
+        })
         .on_open(AtlasCommand::Came)
+        .stays_while(|common: &Common| common.asking().any_eject())
         .launch()
+}
+
+/// What `link` names, if it is one of Atlas's own.
+fn own(link: &Url) -> Option<&str> {
+    (link.scheme() == SCHEME).then(|| link.host())
 }
 
 /// The person's home, or the top of the main disk for somebody without one.
@@ -48,29 +67,25 @@ fn home() -> String {
         .unwrap_or_else(|| "/".into())
 }
 
-/// Something to open, as it was asked for from outside.
+/// What was asked for from outside.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Asked {
-    /// A place, which is to be as this says.
-    Place(Where, Left),
-    /// The window with the work under way.
-    Work,
+pub struct Asked {
+    /// The places to open, each to be as said beside it.
+    places: Vec<(Where, Left)>,
+    /// Whether they show with the largest first.
+    by_size: bool,
+    /// Whether the window that hears of it was opened for it.
+    is_new: bool,
 }
 
 /// What `opened` asks for. It looks at the disk.
 #[must_use]
-pub fn asked(opened: &Opened) -> Vec<Asked> {
-    let files = opened.files().iter().filter_map(paths::of).map(|path| {
-        let (place, coming) = to_show(path);
-        Asked::Place(place, coming)
-    });
-    let links = opened.links().iter().filter_map(|link| match link.as_str().split_once(':')? {
-        (SCHEME, "computer") => Some(Asked::Place(Where::Computer, Left::default())),
-        (SCHEME, "trash") => Some(Asked::Place(Where::Trash, Left::default())),
-        (SCHEME, "work") => Some(Asked::Work),
-        _ => None,
-    });
-    files.chain(links).collect()
+pub fn asked(opened: &Opened) -> Asked {
+    Asked {
+        places: opened.files().iter().filter_map(paths::of).map(to_show).collect(),
+        by_size: opened.links().iter().any(|link| own(link) == Some(BY_SIZE)),
+        is_new: opened.has_new_window(),
+    }
 }
 
 /// Where what is at `path` is shown: a folder opens, and anything else is
@@ -85,14 +100,27 @@ fn to_show(path: String) -> (Where, Left) {
 }
 
 impl Atlas {
-    /// The first window, or another one that was asked for by nothing but
-    /// Atlas's name.
+    /// The window that Atlas's name alone opens.
     fn first() -> Atlas {
-        let place = Shared::<Common>::of_app().get().first_place();
-        let mut atlas = Atlas::at(place, Left::default());
-        // What it was started with comes with the first request to open.
-        atlas.awaits = std::env::args_os().len() > 1;
-        atlas
+        Atlas::at(Shared::<Common>::of_app().get().first_place(), Left::default())
+    }
+
+    /// The window of the place that `link` names, if it names one.
+    fn of_link(link: &Url) -> Option<Atlas> {
+        let at = |place| Atlas::at(place, Left::default());
+        Some(match own(link)? {
+            "home" => {
+                let home = Shared::<Common>::of_app().get().places().home().to_owned();
+                at(Where::Folder(home))
+            }
+            "computer" => at(Where::Computer),
+            "trash" => at(Where::Trash),
+            "empty-trash" => {
+                let question = Some(Question::Empty { drive: None, count: None });
+                Atlas { question, ..at(Where::Trash) }
+            }
+            _ => return None,
+        })
     }
 
     /// Somebody asked from outside for `opened`: looks at what it is, apart
@@ -102,24 +130,18 @@ impl Atlas {
     }
 
     /// Opens what was asked for from outside.
-    pub(crate) fn show_asked(&mut self, all: Vec<Asked>, cx: &mut Cx<Atlas>) {
-        let mut places = Vec::new();
-        for asked in all {
-            match asked {
-                Asked::Place(place, coming) => places.push((place, coming)),
-                Asked::Work => {
-                    cx.open_window(WorkWindow::window(self.common.clone()));
-                }
-            }
+    pub(crate) fn show_asked(&mut self, asked: Asked, cx: &mut Cx<Atlas>) {
+        let common = self.common.clone();
+        let panes = asked.places.into_iter().map(|(place, coming)| {
+            let pane = Pane::at(place, coming, &common.get());
+            Halves::of(if asked.by_size { pane.by_size() } else { pane })
+        });
+        let mut panes = panes.peekable();
+        if let Some(first) = panes.next_if(|_| asked.is_new) {
+            // The window that was opened for it shows it, and nothing beside.
+            self.begin_with(first, cx);
         }
-        let mut places = places.into_iter();
-        if std::mem::take(&mut self.awaits)
-            && let Some((place, coming)) = places.next()
-        {
-            // The window that was made for it shows it, and nothing beside.
-            self.start_at(place, coming, cx);
-        }
-        self.open_places(places, cx);
+        self.open_as_set(panes, cx);
     }
 }
 

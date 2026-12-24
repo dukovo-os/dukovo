@@ -45,7 +45,7 @@ use crate::stored::{StoredFile, StoredStatus};
 use crate::task;
 use crate::window::{IntoWindow, WindowKind};
 use crate::window_tree::env::Shared;
-use crate::{Commands, DateTime, FileRef, Text};
+use crate::{Commands, DateTime, FileRef, Text, Url};
 
 /// The priority of the line an app that cannot start writes to the
 /// system's log (logd(8)): the user facility's error, `<11>`.
@@ -73,6 +73,8 @@ pub struct App {
     image_cache: usize,
     /// The components whose windows open again.
     restorers: Vec<Restorer>,
+    /// Whether the app is to go on now with no window open.
+    stays: Option<Box<dyn Fn() -> bool>>,
     /// The panels each screen has, in the desktop's app.
     pub(crate) panels: Vec<MakePanel>,
 }
@@ -195,6 +197,7 @@ impl App {
             opens: Opens::default(),
             image_cache: DEFAULT_BUDGET,
             restorers: Vec::new(),
+            stays: None,
             panels: Vec::new(),
         }
     }
@@ -302,8 +305,8 @@ impl App {
     /// its key, a file that is open already comes forward instead. An app
     /// started with files opens their windows and not its first.
     ///
-    /// An app that keeps several files in one window, or that opens links,
-    /// takes them with [`App::on_open`].
+    /// An app that keeps several files in one window takes them with
+    /// [`App::on_open`], and links have [`App::opens_links`].
     #[must_use]
     pub fn opens_files<C: Component, W: IntoWindow<C>>(
         mut self,
@@ -313,12 +316,32 @@ impl App {
         self
     }
 
+    /// Makes a window with `open` for a link the app is opened with, at its
+    /// start or while it runs, where `open` gives one, as for a page of the
+    /// app that has a window of its own. [`App::on_open`] has the other
+    /// links. An app started with such links alone opens their windows and
+    /// not its first. With
+    /// [`Window::unique`](crate::window::Window::unique), a window that is
+    /// open already comes forward instead.
+    ///
+    /// `open` runs on the UI thread and so decides by the link alone, not by
+    /// what a disk or the network says of it.
+    #[must_use]
+    pub fn opens_links<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(&Url) -> Option<W> + 'static,
+    ) -> App {
+        self.opens.links_with(move |link| open(link).map(IntoWindow::into_window));
+        self
+    }
+
     /// Makes a command with `make` of the files and links the app is
     /// opened with, one for each request, and sends it to the component of
     /// [`App::window`], in the window the person used last, or to a model
     /// of the app: `.on_open(NotesCommand::Opened)`. A command that starts
     /// the app comes once the window has started. In an app with
-    /// [`App::opens_files`] too, only the links come here.
+    /// [`App::opens_files`] too, only the links come here, and with
+    /// [`App::opens_links`] those that it gives no window.
     ///
     /// The command is `#[command(internal)]`: only the system sends it. It
     /// belongs to the person's chain, but for a link that was followed in
@@ -381,6 +404,26 @@ impl App {
     #[must_use]
     pub fn single_window(self) -> App {
         App { single_window: true, ..self }
+    }
+
+    /// Has the app go on with no window open while `stays` says so of its
+    /// model `M`, for something the person asked for that is theirs to hear
+    /// of when it ends: a transfer, or a disk that is to be let go once it is
+    /// done. A launch opens windows in it as ever, and a sign-out ends it.
+    /// Say what comes of it with a notification
+    /// ([`ModelCx::notify`](crate::ModelCx::notify)), as no window can.
+    ///
+    /// What only has to be written needs none of this: the app waits for a
+    /// task with [`.latest`](crate::Spawning::latest) and for its stored
+    /// files by itself.
+    ///
+    /// # Panics
+    ///
+    /// Once it runs, if the app has no model of the type `M`.
+    #[must_use]
+    pub fn stays_while<M: Model>(mut self, stays: impl Fn(&M) -> bool + 'static) -> App {
+        self.stays = Some(Box::new(move || stays(&crate::Shared::<M>::of_app().get())));
+        self
     }
 
     /// The languages the app's bundle has messages in, American English
@@ -533,6 +576,7 @@ impl App {
             about: OwnWindow::new(move || About::window(about.clone())),
             opens: std::mem::take(&mut self.opens),
             restorers: std::mem::take(&mut self.restorers),
+            stays: self.stays.take(),
         })
     }
 

@@ -18,9 +18,11 @@ use file_work::{join, split};
 
 use super::files::Paste;
 use crate::commands::AtlasCommand;
-use crate::pane::PaneId;
+use crate::pane::{Naming, PaneId};
 use crate::paths;
+use crate::questions::Question;
 use crate::window::Atlas;
+use crate::work_window::WorkWindow;
 use crate::working::{Asked, Then};
 
 impl Atlas {
@@ -34,11 +36,9 @@ impl Atlas {
     /// docd told something of the work with the number `number`.
     pub(crate) fn worked(&mut self, number: u64, step: Step, cx: &mut Cx<Atlas>) {
         if let Step::Job(job) = step {
-            let shows = self.working.began(number, job).is_some_and(Asked::shows_in_window);
+            self.working.began(number, job);
             self.working.mark(&mut self.tabs.shown_mut().holds);
-            if shows {
-                self.show_work(cx);
-            }
+            self.open_for_work(cx);
             return;
         }
         let Some(asked) = self.working.ended(number) else { return };
@@ -56,16 +56,34 @@ impl Atlas {
         }
     }
 
+    /// Opens the window with the work once some that was asked for here
+    /// takes a while.
+    pub(crate) fn open_for_work(&mut self, cx: &mut Cx<Atlas>) {
+        if self.working.opens_window(self.common.get().jobs()) {
+            cx.open_window(WorkWindow::window(self.common.clone()));
+        }
+    }
+
     fn ended(&mut self, asked: Asked, end: &End, cx: &mut Cx<Atlas>) {
         self.take_out(&asked, end, cx);
+        // Files may be on their way into a folder that was made for them.
+        let naming = match asked.then {
+            Then::Rest => Naming::No,
+            Then::Name => Naming::OrUndo(end.act),
+            Then::Fill(_) => Naming::OrLeave,
+        };
         let made: Vec<_> = end.made.iter().filter_map(|path| split(path)).collect();
         for pane in self.halves_mut().iter_mut() {
             let here = made.iter().filter(|(above, _)| Some(*above) == pane.path());
             let names: Vec<Name> = here.map(|(_, name)| Name::from(*name)).collect();
             if !names.is_empty() {
-                let named = asked.then != Then::Rest;
-                pane.expect(names, named.then_some(end.act).flatten(), cx);
+                pane.expect(names, naming, cx);
             }
+        }
+        if asked.needs_administrator(end) {
+            let end = end.clone();
+            cx.spawn_blocking(move || Question::administrator(asked, &end), AtlasCommand::Ask);
+            return;
         }
         match asked.then {
             Then::Rest => self.offer_undo(&asked.doing, end, cx),
@@ -103,7 +121,7 @@ impl Atlas {
     fn offer_undo(&self, doing: &Doing, end: &End, cx: &mut Cx<Atlas>) {
         let common = self.common.get();
         let said = match (&doing.act, &doing.to) {
-            (Act::Rename, Some(to)) => {
+            (Act::Rename, Some(to)) if doing.count == 1 => {
                 // A new name is seen in its row. Only one that makes the
                 // file another kind is worth a word.
                 let Some(changed) = changed_ending(&doing.first, to) else { return };
@@ -122,6 +140,21 @@ impl Atlas {
     pub(crate) fn stop_work(&self, job: u64, cx: &mut Cx<Atlas>) {
         let docd = self.common.get().docd().clone();
         cx.spawn(async move { docd.say(job, Saying::Stop).await }, AtlasCommand::Told);
+    }
+
+    /// Asks for `asked` once more, as an administrator, who is asked on the
+    /// trusted prompt.
+    pub(crate) fn ask_as_administrator(&mut self, asked: Asked, cx: &mut Cx<Atlas>) {
+        let Some(job) = asked.job else { return };
+        let told = self.common.get().docd().again(job, true);
+        self.follow_work(asked.as_administrator(), told, cx);
+    }
+
+    /// The person has read what the work with the number `job` left out:
+    /// docd's list needs it no more.
+    pub(crate) fn seen_work(&self, job: u64, cx: &mut Cx<Atlas>) {
+        let docd = self.common.get().docd().clone();
+        cx.spawn(async move { docd.say(job, Saying::Seen).await }, AtlasCommand::Told);
     }
 
     /// The row `key` keeps the name it has. If it was only just made, for

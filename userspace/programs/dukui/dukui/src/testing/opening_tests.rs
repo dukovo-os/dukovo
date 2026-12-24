@@ -5,6 +5,7 @@
 //! come forward (sections 7.1, 7.2 and 7.7).
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use dukui_platform::Claim;
 
@@ -13,10 +14,11 @@ use crate::element::{Element, IntoElement};
 use crate::host::WindowHost;
 use crate::ids::Address;
 use crate::launch::Request;
+use crate::subscription::every;
 use crate::window::Window;
 use crate::{
     App, Attributes, Commands, Component, Cx, FileRef, Model, ModelCommands, ModelCx, Opened,
-    Origin, Restore, Stored, Text, col, text,
+    Origin, Restore, Stored, Subscriptions, Text, col, subscriptions, text,
 };
 
 thread_local! {
@@ -28,13 +30,14 @@ fn told() -> Vec<String> {
     TOLD.with_borrow_mut(std::mem::take)
 }
 
-/// Notes who asked for `opened`, and what it holds.
+/// Notes who asked for `opened`, what it holds, and a window made for it.
 fn note(who: &str, by: &Origin, opened: &Opened) {
     let files = opened.files().iter().map(FileRef::name);
     let links = opened.links().iter().map(ToString::to_string);
     let what: Vec<String> = files.chain(links).collect();
     let by = if by.is_person() { "the person" } else { "the app" };
-    TOLD.with_borrow_mut(|told| told.push(format!("{who}: {} for {by}", what.join(", "))));
+    let anew = if opened.has_new_window() { ", anew" } else { "" };
+    TOLD.with_borrow_mut(|told| told.push(format!("{who}: {} for {by}{anew}", what.join(", "))));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +51,8 @@ enum Edit {
     Find(FileRef),
     /// Opens a window that opens again with the app.
     Read,
+    /// Closes the window.
+    Close,
 }
 
 impl Commands for Edit {
@@ -58,6 +63,7 @@ impl Commands for Edit {
             Edit::Apart => "edit.apart",
             Edit::Find(_) => "edit.find",
             Edit::Read => "edit.read",
+            Edit::Close => "edit.close",
         }
     }
 
@@ -102,6 +108,7 @@ impl Component for Editor {
             Edit::Read => {
                 cx.open_window(Window::new(Reader));
             }
+            Edit::Close => cx.close_window(),
         }
     }
 }
@@ -249,7 +256,7 @@ fn a_launch_with_a_token_brings_its_window_forward_by_it() {
         let request = Request { opened, token: Some("a1".into()), ..Request::default() };
         app.engine_mut().host.open_request(request);
     };
-    let opened = Opened { files: vec![FileRef::chosen(plans.path().into())], links: Vec::new() };
+    let opened = Opened { files: vec![FileRef::chosen(plans.path().into())], ..Opened::default() };
     again(opened);
     assert_eq!(claim(&mut app, 0), Some(Claim::Token("a1".into())));
     assert_eq!(app.windows(), 1);
@@ -260,10 +267,10 @@ fn a_first_launch_with_a_link_brings_its_window_before_those_that_open_again() {
     let mut app = TestApp::new(collector().restores::<Reader>());
     app.run(Edit::Read);
     let mut app = app.restarted(Ending::SignOut, collector().restores::<Reader>());
-    let opened = Opened { files: Vec::new(), links: vec!["notes://today/".parse().unwrap()] };
+    let opened = Opened { links: vec!["notes://today/".parse().unwrap()], ..Opened::default() };
     app.asked = Some(Request { opened, token: Some("a1".into()), ..Request::default() });
     assert_eq!(titles(&mut app), ["Reader", "Nothing"]);
-    assert_eq!(told(), ["Nothing: notes://today/ for the person"]);
+    assert_eq!(told(), ["Nothing: notes://today/ for the person, anew"]);
     assert_eq!(claim(&mut app, 0), Some(Claim::Nobody));
     assert_eq!(claim(&mut app, 1), Some(Claim::Token("a1".into())));
 }
@@ -273,7 +280,7 @@ fn files_and_links_reach_the_window_the_person_used_last_as_one_command() {
     let mut app = TestApp::new(collector());
     let [plans, notes] = files(&app.test_folder());
     app.open_files([&plans, &notes]);
-    assert_eq!(told(), ["Nothing: Plans.txt, Notes.txt for the person"]);
+    assert_eq!(told(), ["Nothing: Plans.txt, Notes.txt for the person, anew"]);
     assert_eq!(app.windows(), 1);
     app.open_link("notes://today/", Origin::Person);
     assert_eq!(told(), ["Nothing: notes://today/ for the person"]);
@@ -284,7 +291,7 @@ fn files_and_links_reach_the_window_the_person_used_last_as_one_command() {
 fn a_link_a_client_followed_comes_as_the_app_s_and_is_marked_and_comes_up_behind() {
     let mut app = TestApp::new(collector());
     app.open_link("notes://today/", Origin::client("Notetaker"));
-    assert_eq!(told(), ["Nothing: notes://today/ for the app"]);
+    assert_eq!(told(), ["Nothing: notes://today/ for the app, anew"]);
     let chains = app.chains();
     let chain = chains.last().unwrap();
     assert_eq!(chain.origin, Origin::App);
@@ -298,7 +305,7 @@ fn a_window_of_a_file_a_client_sent_begins_with_its_mark() {
     let [plans, notes] = files(&app.test_folder());
     let sent = |file: &TestFile| Opened {
         files: vec![FileRef::chosen(file.path().to_owned())],
-        links: Vec::new(),
+        ..Opened::default()
     };
     app.start();
     app.open(sent(&plans), Origin::Person);
@@ -322,6 +329,85 @@ fn an_app_with_both_has_windows_for_its_files_and_a_command_for_its_links() {
     app.open_link("notes://today/", Origin::Person);
     assert_eq!(titles(&mut app), ["Plans.txt"]);
     assert_eq!(told(), ["shelf: notes://today/ for the person"]);
+}
+
+/// An app whose links to a page have a window each.
+fn pages() -> App {
+    collector().opens_links(|link| {
+        let page = link.as_str().strip_prefix("page://")?.to_owned();
+        Some(Window::new(Editor(page.clone())).unique(page))
+    })
+}
+
+#[test]
+fn an_app_started_with_a_link_that_has_a_window_opens_that_and_not_its_first() {
+    let mut app = TestApp::new(pages());
+    app.open_link("page://one", Origin::Person);
+    assert_eq!(titles(&mut app), ["one"]);
+    app.open_link("page://two", Origin::Person);
+    app.open_link("page://one", Origin::Person);
+    assert_eq!(titles(&mut app), ["one", "two"]);
+    assert_eq!(claim(&mut app, 0), Some(Claim::Nobody), "it came forward");
+    assert_eq!(told(), Vec::<String>::new());
+}
+
+#[test]
+fn links_without_a_window_of_their_own_come_as_a_command() {
+    let mut app = TestApp::new(pages());
+    let links = ["page://one", "notes://today"].map(|link| link.parse().unwrap()).to_vec();
+    app.asked =
+        Some(Request { opened: Opened { links, ..Opened::default() }, ..Request::default() });
+    assert_eq!(titles(&mut app), ["one"]);
+    assert_eq!(told(), ["one: notes://today for the person"]);
+}
+
+/// How many seconds a transfer has left.
+struct Transfer(u32);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Second;
+
+impl ModelCommands for Second {
+    type Model = Transfer;
+}
+
+impl Commands for Second {
+    fn id(&self) -> &'static str {
+        "transfer.second"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().internal()
+    }
+}
+
+impl Model for Transfer {
+    type Command = Second;
+
+    fn run(&mut self, Second: Second, _cx: &mut ModelCx<Self>) {
+        self.0 -= 1;
+    }
+
+    fn subscriptions(&self) -> Subscriptions<Second> {
+        let second = every(Duration::from_secs(1), |_| Second).in_background();
+        subscriptions![(self.0 > 0).then_some(second)]
+    }
+}
+
+#[test]
+fn an_app_goes_on_without_a_window_while_its_model_has_it_stay() {
+    let app = App::new("org.example.transfer").window(Editor::first).model(Transfer(3));
+    // The first second is over at once.
+    let mut app = TestApp::new(app.stays_while(|transfer: &Transfer| transfer.0 > 0));
+    app.run(Edit::Close);
+    assert!(app.is_running());
+    app.launch_again();
+    assert_eq!(titles(&mut app), ["Nothing"], "a launch opens a window in it");
+    app.run(Edit::Close);
+    app.advance(Duration::from_secs(1));
+    assert!(app.is_running());
+    app.advance(Duration::from_secs(1));
+    assert!(!app.is_running());
 }
 
 #[test]

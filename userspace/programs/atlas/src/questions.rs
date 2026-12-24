@@ -6,19 +6,24 @@
 //! it, and a button for each answer. Enter gives the first answer, which is
 //! the one that loses nothing, and Escape takes none.
 
+use std::path::Path;
+
 use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::kinds::Kind;
 use file_kit::list::Item;
 use file_kit::names::{self, Name};
 use file_kit::work::words;
-use file_work::ask::Row;
-use file_work::drives::{Ask, Refused, User};
+use file_work::ask::{End, Row};
+use file_work::drives::{Refused, User};
+use file_work::said::Why;
+use file_work::split;
 
 use crate::acts::TrashOn;
-use crate::commands::{About, AtlasCommand};
+use crate::commands::About;
 use crate::common::Common;
 use crate::window::Atlas;
+use crate::working::Asked;
 
 /// What is asked or said.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +91,8 @@ pub enum Question {
         drive: String,
         /// The programs.
         users: Vec<User>,
+        /// The number of one that has a window to show, once it is known.
+        seen: Option<u32>,
     },
     /// Work goes on, on a drive that is to be ejected.
     DriveWorks {
@@ -96,6 +103,15 @@ pub enum Question {
     },
     /// The Trash of a drive that is to be ejected holds something.
     DriveTrash(TrashOn),
+    /// The person may not do something that an administrator may.
+    Administrator {
+        /// The folder that is closed to them, if it is that.
+        folder: Option<String>,
+        /// How far the work came without one, if some of it is done.
+        done: Option<Box<End>>,
+        /// The work.
+        asked: Box<Asked>,
+    },
     /// A folder that programs look for is to get another name.
     RenamePlace {
         /// What that means.
@@ -128,6 +144,8 @@ pub enum Reply {
     RemoveFavorite,
     /// Gives the folder another name all the same.
     Rename,
+    /// Has an administrator asked.
+    Continue,
     /// Shows what is known of the file.
     Properties,
     /// Brings the program with this number and name to the front.
@@ -165,6 +183,7 @@ impl Reply {
             Reply::PointElsewhere => t!("atlas-reply-point-elsewhere"),
             Reply::RemoveFavorite => t!("atlas-reply-remove-favorite"),
             Reply::Rename => t!("atlas-reply-rename"),
+            Reply::Continue => t!("atlas-reply-continue"),
             Reply::Properties => t!("atlas-reply-properties"),
             Reply::ShowProgram(_, name) => t!("atlas-reply-show", program = name.clone()),
             Reply::Eject => match question {
@@ -197,11 +216,34 @@ struct Said {
 }
 
 impl Question {
+    /// The program with the number `process`, which is in the way, has a
+    /// window: the person can be shown it.
+    pub fn can_show(&mut self, process: u32) {
+        if let Question::DriveInUse { seen, .. } = self {
+            seen.get_or_insert(process);
+        }
+    }
+
     /// About the program `item`, which is at `path`.
     #[must_use]
     pub fn program(item: &Item, path: String) -> Question {
         let reads = item.kind.class() == file_kit::kinds::Class::Text;
         Question::Program { path, name: item.name.clone(), kind: item.kind, reads }
+    }
+
+    /// Whether an administrator is to be asked for what `asked` left out, as
+    /// `end` says. It looks at the disk.
+    #[must_use]
+    pub fn administrator(asked: Asked, end: &End) -> Question {
+        let denied = end.left.iter().find(|left| left.why == Why::Denied);
+        let paths = denied.into_iter().flat_map(|left| left.to.iter().chain([&left.path]));
+        let mut folders = paths.filter_map(|path| split(path).map(|(above, _)| above));
+        let folder = folders.find(|folder| !sysapi::fs::may_access(Path::new(folder), libc::W_OK));
+        Question::Administrator {
+            folder: folder.map(str::to_owned),
+            done: (end.ended.done > 0).then(|| Box::new(end.clone())),
+            asked: Box::new(asked),
+        }
     }
 
     /// About the link `item`, which is at `path` and leads nowhere.
@@ -260,14 +302,28 @@ impl Question {
                 let below = Some(t!("atlas-favorite-gone-ask"));
                 say("folder", large, below, vec![Reply::RemoveFavorite])
             }
+            Question::Administrator { folder, done, asked } => {
+                let places = common.places();
+                let large = match folder {
+                    Some(folder) => {
+                        t!("atlas-needs-administrator-in", folder = places.words(folder))
+                    }
+                    None => t!("atlas-needs-administrator"),
+                };
+                let below = match done {
+                    Some(end) => words::ended(&asked.doing, end, places),
+                    None => t!("atlas-needs-administrator-ask"),
+                };
+                say("shield", large, Some(below), vec![Reply::Continue])
+            }
             Question::RenamePlace { warning, .. } => {
                 let large = t!("atlas-ask-rename-place");
                 say("folder", large, Some(warning.clone()), vec![Reply::Rename])
             }
-            Question::DriveInUse { drive, users } => {
+            Question::DriveInUse { drive, users, seen } => {
                 let refused = Refused::InUse(users.clone());
                 let large = file_kit::drives::refused(&refused, Text::data(drive));
-                let shows = users.iter().find(|user| user.window);
+                let shows = users.iter().find(|user| Some(user.process) == *seen);
                 let shows = shows.map(|user| Reply::ShowProgram(user.process, shown(&user.name)));
                 let replies = shows.into_iter().chain([Reply::Eject]).collect();
                 say(drive_icon(drive, common), large, Some(t!("atlas-drive-in-use-ask")), replies)
@@ -287,13 +343,18 @@ impl Question {
         }
     }
 
-    /// The window that asks it.
+    /// The window that asks it. Each button sends what `command` makes of
+    /// its answer and the words on it.
     #[must_use]
-    pub fn dialog(&self, common: &Common) -> Dialog<AtlasCommand> {
+    pub fn dialog<C: Commands>(
+        &self,
+        common: &Common,
+        command: impl Fn(Reply, Text) -> C,
+    ) -> Dialog<C> {
         let Said { icon, large, below, replies } = self.said(common);
         let command = |reply: Reply| {
             let words = reply.words(self);
-            AtlasCommand::Reply(reply, words)
+            command(reply, words)
         };
         let dialog = task_dialog(large).icon(icon);
         let dialog = match below {
@@ -315,7 +376,15 @@ impl Atlas {
     pub(crate) fn replied(&mut self, reply: &Reply, cx: &mut Cx<Atlas>) {
         let Some(question) = self.question.take() else { return };
         match (reply, question) {
+            (Reply::No, Question::Administrator { asked, .. }) => {
+                if let Some(job) = asked.job {
+                    self.seen_work(job, cx);
+                }
+            }
             (Reply::No, _) => {}
+            (Reply::Continue, Question::Administrator { asked, .. }) => {
+                self.ask_as_administrator(*asked, cx);
+            }
             (Reply::Trash, _) => self.trash_now(cx),
             (Reply::Delete, _) => self.delete_now(cx),
             (Reply::Empty, Question::Empty { drive, .. }) => self.empty_now(drive, cx),
@@ -330,9 +399,7 @@ impl Atlas {
                 cx.edit_row(self.used().list(), key);
             }
             (Reply::Properties, _) => self.properties(&About::Chosen, cx),
-            (Reply::ShowProgram(process, _), Question::DriveInUse { drive: name, .. }) => {
-                self.ask_drive(Ask::Show { name, process: *process }, cx);
-            }
+            (Reply::ShowProgram(process, _), _) => cx.show_window_of(u64::from(*process)),
             (Reply::Eject, Question::DriveInUse { drive, .. })
             | (Reply::Eject, Question::DriveTrash(TrashOn { drive, .. })) => {
                 self.eject_now(drive, cx);

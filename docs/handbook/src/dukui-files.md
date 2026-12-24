@@ -176,8 +176,10 @@ fn main() -> dukui::Result {
 - `.opens_files(open)` gives each file a window. With `.unique(file)`, as
   here, a file that is open already comes forward, also after the app
   saved it. A window that `Restore` brought back is still the file's.
-- `.on_open(make)` sends the rest, or everything without
-  `.opens_files`, as one command that holds an `Opened`: its `files()`
+- `.opens_links(open)` gives a window to each link that `open` returns one
+  for, as for a page of the app that has a window of its own.
+- `.on_open(make)` sends the rest, or everything without the other
+  two, as one command that holds an `Opened`: its `files()`
   and `links()`. It goes to the window the person used last whose
   component takes the command, or to a model.
 - Arguments that begin with `-` are the app's own, from

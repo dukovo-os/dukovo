@@ -15,7 +15,8 @@ use file_kit::places::{self, Where};
 
 use super::name_at;
 use crate::commands::{About, AtlasCommand};
-use crate::look::{Face, Inset, Sign, press, sign, sized};
+use crate::common::Common;
+use crate::look::{Face, Inset, Sign, press, room, sign, sized};
 use crate::menu::context;
 use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, of_home, place_of, row_of};
 use crate::window::Atlas;
@@ -138,7 +139,7 @@ impl Atlas {
             .align(Align::Center);
         let common = self.common.get();
         let room = match row {
-            Row::Drive(device) => common.drive(device).and_then(space_bar),
+            Row::Drive(device) => common.drive(device).and_then(|drive| below(drive, &common)),
             _ => None,
         };
         let whole = match room {
@@ -173,7 +174,9 @@ impl Atlas {
                 Some(Element::empty().badge_label(t!("atlas-new")))
             }
             Row::Drive(device) => {
-                let drive = common.drive(device).filter(|drive| drive.can_be_ejected())?;
+                let drive = common
+                    .drive(device)
+                    .filter(|drive| drive.can_be_ejected() && common.on_its_way(drive).is_none())?;
                 let about = About::Drive(device.to_string());
                 let around =
                     Around { drive: Some(drive), ..self.around(&common, self.used(), &[], &[]) };
@@ -217,10 +220,11 @@ impl Atlas {
     }
 }
 
-/// How full `drive` is, amber when it is nearly full.
-fn space_bar(drive: &Drive) -> Option<Element<AtlasCommand>> {
-    let room = drive.room?;
-    let bar = meter(f64::from(room.used()), 0.0..=1.0);
-    let bar = if drive.is_nearly_full() { bar.high(0.0) } else { bar };
-    Some(bar.height(Length::Fixed(BAR)))
+/// What stands under the name of `drive`: how full it is, or that it is on
+/// its way out.
+fn below(drive: &Drive, common: &Common) -> Option<Element<AtlasCommand>> {
+    if let Some(leaves) = common.on_its_way(drive) {
+        return Some(text(leaves).caption().into_element());
+    }
+    room(drive).map(|bar| bar.height(Length::Fixed(BAR)))
 }

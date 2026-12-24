@@ -19,8 +19,7 @@ use crate::common::CommonCommand;
 use crate::pane::Pane;
 use crate::paths;
 use crate::questions::{Question, Reply};
-use crate::rename_many::RenameMany;
-use crate::window::{Atlas, Sheet};
+use crate::window::Atlas;
 use crate::working::{Asked, Then};
 
 /// Files that were pasted, or dropped, into a folder.
@@ -49,7 +48,7 @@ impl Paste {
 
 impl Atlas {
     /// Asks docd for `act` with `items`, from the pane in use.
-    pub(super) fn ask(&mut self, act: Act, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
+    pub(crate) fn ask(&mut self, act: Act, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
         let asked = Asked::new(&act, &items, self.used().place().clone());
         self.ask_for(asked, items, cx);
     }
@@ -217,7 +216,7 @@ impl Atlas {
         let to = join(&folder, &cx.words(name));
         let items = vec![Planned { free: true, ..Planned::going(from, to) }];
         let asked = Asked::new(&act, &items, self.used().place().clone());
-        self.ask_for(Asked { then, ..asked }, items, cx);
+        self.ask_for(asked.followed_by(then), items, cx);
     }
 
     /// Puts a copy of the file among the person's templates.
@@ -269,7 +268,7 @@ impl Atlas {
                     cx.edit_row(self.used().list(), item.key.clone());
                 }
             }
-            _ => self.sheet = Some(Sheet::Rename(RenameMany::new(&chosen, self.now))),
+            _ => self.rename_several(&chosen, cx),
         }
     }
 
@@ -326,7 +325,7 @@ impl Atlas {
         let items = self.planned(|_| None);
         if !items.is_empty() {
             let asked = Asked::new(&act, &items, self.used().place().clone());
-            self.ask_for(Asked { rows, ..asked }, items, cx);
+            self.ask_for(asked.of_rows(rows), items, cx);
         }
     }
 

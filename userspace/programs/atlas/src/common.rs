@@ -13,6 +13,7 @@
 use std::cell::{Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
 
+use dukui::Notification;
 use dukui::prelude::*;
 use file_kit::Language;
 use file_kit::drag::Dragged;
@@ -65,8 +66,10 @@ enum Write {
     Settings(settings::Write),
     Views(file_kit::views::Write),
     Folder(lately::Write),
-    /// It is being written.
-    UnderWay,
+    /// It is being written, and is of the settings or not.
+    UnderWay {
+        of_settings: bool,
+    },
 }
 
 /// What changes for all windows.
@@ -207,6 +210,12 @@ impl Common {
         &self.asking
     }
 
+    /// What to know of `drive` while it is on its way out.
+    #[must_use]
+    pub fn on_its_way(&self, drive: &Drive) -> Option<Text> {
+        self.asking.on_its_way(drive.said.name.as_deref()?)
+    }
+
     /// The paths of the drives that are being ejected now.
     pub fn ejected(&self) -> impl Iterator<Item = &str> {
         let ejected = self.drives.all().iter().filter(|drive| {
@@ -315,17 +324,26 @@ impl Common {
 
     fn write_next(&mut self, cx: &mut ModelCx<Common>) {
         let Some(first) = self.writes.front_mut() else { return };
-        let write = std::mem::replace(first, Write::UnderWay);
-        cx.spawn_blocking(move || write.write(), CommonCommand::Written);
+        let under_way = Write::UnderWay { of_settings: first.is_of_settings() };
+        let write = std::mem::replace(first, under_way);
+        // Atlas ends only once it is written.
+        cx.spawn_blocking(move || write.write(), CommonCommand::Written).latest("files.json");
     }
 
     fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) {
-        self.writes.pop_front();
+        let written = self.writes.pop_front();
         if let Err(why) = done {
             self.unwritten = Some(t!("atlas-not-written", why = why));
-            self.settings.take_back();
+        }
+        // What others changed meanwhile was passed over.
+        if written.is_some_and(|write| write.is_of_settings()) && !self.has_settings_to_write() {
+            self.settings.read_again();
         }
         self.write_next(cx);
+    }
+
+    fn has_settings_to_write(&self) -> bool {
+        self.writes.iter().any(Write::is_of_settings)
     }
 }
 
@@ -348,10 +366,28 @@ impl Common {
         self.asking.note(asked);
     }
 
-    fn refused(&mut self, name: &str, why: Refused) {
-        if let Some(asked) = self.asking.of(name).cloned() {
+    /// The drive `name` did not do what it was asked for, which the window
+    /// says that asked.
+    fn refused(&mut self, name: &str, why: Refused, cx: &mut ModelCx<Common>) {
+        let Some(asked) = self.asking.of(name).cloned() else { return };
+        if asked.by.is_there() {
             self.asking.note(Asked { at: At::Refused(why), ..asked });
+            return;
         }
+        self.asking.let_go(name);
+        // The person is not to pull the drive out in good faith. Of anything
+        // else, what they see in the next window says enough.
+        if matches!(asked.ask, Ask::Eject { .. }) {
+            let title = t!("atlas-not-ejected", drive = self.drive_words(name));
+            let why = drives::refused(&why, self.drive_words(name));
+            cx.notify(Notification::new(title).body(why).id(("eject", name)));
+        }
+    }
+
+    /// What the drive that volumed calls `name` is called here.
+    #[must_use]
+    pub fn drive_words(&self, name: &str) -> Text {
+        self.drives.get(name).map_or_else(|| Text::data(name), Drive::words)
     }
 
     /// Ejects the drive `name` once its Trash is empty. Whatever is left
@@ -371,8 +407,12 @@ impl Write {
             Write::Settings(write) => write.write(),
             Write::Views(write) => write.write(),
             Write::Folder(write) => write.write(),
-            Write::UnderWay => Ok(()),
+            Write::UnderWay { .. } => Ok(()),
         }
+    }
+
+    fn is_of_settings(&self) -> bool {
+        matches!(self, Write::Settings(_) | Write::UnderWay { of_settings: true })
     }
 }
 
@@ -383,10 +423,10 @@ impl Model for Common {
         match command {
             // What was changed here since counts more than the file, which
             // does not have it yet.
-            CommonCommand::Settings(news) if self.writes.is_empty() => {
+            CommonCommand::Settings(_) if self.has_settings_to_write() => {}
+            CommonCommand::Settings(news) => {
                 self.settings.hear(news);
             }
-            CommonCommand::Settings(_) => {}
             CommonCommand::Change(change) => {
                 if let Some(write) = self.settings.change(change) {
                     self.write(Write::Settings(write), cx);
@@ -417,7 +457,7 @@ impl Model for Common {
             }
             CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
             CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
-            CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why),
+            CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
             CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
             CommonCommand::Emptied(name, step) => self.emptied(&name, step, cx),
             CommonCommand::Jobs(news) => {

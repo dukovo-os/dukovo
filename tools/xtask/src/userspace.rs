@@ -149,6 +149,7 @@ pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n")
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/actions", "actions"),
     ("system/commands/actionsd", "actionsd"),
+    ("system/commands/atlas", "atlas"),
     ("system/commands/consoled", "consoled"),
     ("system/commands/desktop-reader", "desktop-reader"),
     ("system/commands/desktopd", "desktopd"),
