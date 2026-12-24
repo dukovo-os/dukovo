@@ -13,24 +13,29 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use desktopd::taskbar;
 use dukui::measure::Frame;
+use dukui_speed::motion::ANOTHER_KEYS;
 use dukui_speed::window::RETITLE_KEYS;
-use dukui_speed::{COUNTER, COUNTERS, WINDOW};
+use dukui_speed::{COUNTER, COUNTERS, MOTION, WINDOW};
 use sysapi::time::monotonic_ns;
 
 use super::many::open_counter;
-use super::{Pace, Play, Row, Step, Way, count, list};
+use super::{Pace, Play, Row, Step, Way, count, list, rest};
 use crate::cost::{self, Reading};
 use crate::frames::{Spread, Times};
 use crate::machine;
 use crate::report::{Amount, Report};
-use crate::stage::{Program, Stage};
+use crate::stage::{Place, Program, Stage};
 
 /// The window that has the keyboard.
 const BELOW: Program = Program { file: "speed-window", app_id: WINDOW };
 
 /// The app whose window comes and goes.
 const COMES: Program = Program { file: "speed-counter", app_id: COUNTER };
+
+/// The app whose windows change all the time.
+const MOVES: Program = Program { file: "speed-motion", app_id: MOTION };
 
 /// What a row of steps is measured by: its frames too.
 const STEPS: &[Way] = &[Way::Counted, Way::Timed, Way::Frames];
@@ -64,6 +69,27 @@ const TITLES: u32 = 50;
 
 /// How often a window comes and goes.
 const WINDOWS: u32 = 5;
+
+/// The windows whose previews show, each of which changes all the time.
+const PREVIEWED: usize = 5;
+
+/// How long they are measured with the previews and without.
+const SPAN: Duration = Duration::from_secs(10);
+
+/// How long they are left before that, past the previews' opening and the
+/// buffers that are dropped 2 seconds after a window's last frame.
+const SETTLE: Duration = Duration::from_secs(3);
+
+/// What the windows cost in one [`SPAN`] and in another differs by less.
+const APART: Duration = Duration::from_millis(10);
+
+/// The least the desktop takes to draw a panel.
+const DRAWN: Duration = Duration::from_millis(1);
+
+/// When in a minute the row `previews` begins to measure. What the desktop
+/// does once a minute, by the clock or by its own start at [`STARTS_AT`], is
+/// then not in what is measured.
+const MEASURED_AT: Duration = Duration::from_secs(12);
 
 /// The keys of the row `search`: a word that begins the names of 20 apps,
 /// and what takes it back.
@@ -112,6 +138,11 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Own { ways: STEPS, measure: spread },
     },
     Row {
+        name: "previews",
+        about: "a second of the previews of an app's five windows, which all change all the time, over what the windows cost without them",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: previews },
+    },
+    Row {
         name: "desktop_title",
         about: "a window changes its title, which the desktop hears",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: titles },
@@ -128,11 +159,7 @@ pub(super) const ROWS: &[Row] = &[
 /// same steps.
 fn begin(stage: &mut Stage) -> Result<(), String> {
     if stage.way() == Way::Counted {
-        let minute = Duration::from_mins(1).as_nanos();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let left = (minute + STARTS_AT.as_nanos() - now % minute) % minute;
-        // It is less than a minute.
-        std::thread::sleep(Duration::from_nanos(left as u64));
+        wait_for_second(STARTS_AT);
     }
     stage.start_shell()
 }
@@ -276,6 +303,65 @@ fn alt_tab(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
     report.say_screen_frames(stage.screen_frames()?);
     report.say_spread("switched", Spread::of(switched));
     Ok(())
+}
+
+fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    wait_for_second(STARTS_AT);
+    stage.start_shell()?;
+    wait_at_rest(stage)?;
+    let mut window = stage.open(MOVES, &[])?;
+    for _ in 1..PREVIEWED {
+        let before = stage.windows(MOVES);
+        stage.press(ANOTHER_KEYS)?;
+        window = stage.new_window(MOVES, &before)?;
+        stage.bring_forward(window)?;
+    }
+    let button = second_button(stage, window)?;
+    stage.put_pointer_away()?;
+    std::thread::sleep(SETTLE);
+    wait_for_second(MEASURED_AT);
+    let without = rest(stage, SPAN)?;
+    stage.screen_frames()?;
+    // It rests there, and the desktop, which has nothing else to do, draws
+    // the previews.
+    stage.point(button)?;
+    let opening = rest(stage, SETTLE)?;
+    if opening.desktop.unwrap_or_default() < DRAWN {
+        return Err(format!("no previews opened for a pointer that rests at {button:?}"));
+    }
+    let with = rest(stage, SPAN)?;
+    let previews = with.beyond(&without);
+    if previews.window < APART {
+        let costs = [&with, &without].map(|cost| (cost.window, cost.desktop, cost.machine));
+        return Err(format!("the previews cost nothing: {costs:?} with them and without"));
+    }
+    report.say_cost(&previews, SPAN.as_secs() as u32);
+    if way == Way::Timed {
+        report.say_screen_frames(stage.screen_frames()?);
+    }
+    Ok(())
+}
+
+/// The middle of the second app's button on the taskbar, which begins where
+/// `window` ends while it is as large as it can be. The first is Terminal's,
+/// which is pinned: it is the one of the apps pinned at first that the person
+/// of the rows has.
+fn second_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
+    stage.press("Super+Up")?;
+    std::thread::sleep(SETTLE);
+    let area = stage.area(window)?;
+    stage.press("Super+Down")?;
+    let buttons = taskbar::Row { size: taskbar::SIZE, shown: vec![0, 1], more: Vec::new() };
+    let y = area.corner.y + area.height + taskbar::HEIGHT / 2.0;
+    Ok(Place { x: area.corner.x + buttons.center(1), y })
+}
+
+/// Waits until the clock is `second` into a minute.
+fn wait_for_second(second: Duration) {
+    let minute = Duration::from_mins(1).as_nanos();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % minute;
+    // It is less than a minute.
+    std::thread::sleep(Duration::from_nanos(((second.as_nanos() + minute - now) % minute) as u64));
 }
 
 fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
