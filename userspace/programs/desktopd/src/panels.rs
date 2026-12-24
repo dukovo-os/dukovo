@@ -102,11 +102,7 @@ fn app_icon<C: Commands>(desk: &Desk, id: Option<&str>, side: Side, size: f64) -
             icon::decorative(plain).width(square).height(square)
         }
     };
-    if id.is_some_and(launchers::is_developed) {
-        app_icon::developed(icon, size)
-    } else {
-        icon
-    }
+    if id.is_some_and(launchers::is_developed) { app_icon::developed(icon, size) } else { icon }
 }
 
 /// An app on its way to a place among the pins, from a button of the

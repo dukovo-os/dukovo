@@ -857,7 +857,8 @@ mod tests {
         assert_eq!(drawn(rect, |canvas| canvas.shape(&reversed, white)), pixels);
         // One that bulges inwards is open there: a box with a notch down
         // from its top.
-        let notched = [(0.0, 0.0), (2.0, 0.0), (4.0, 6.0), (6.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)];
+        let notched =
+            [(0.0, 0.0), (2.0, 0.0), (4.0, 6.0), (6.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)];
         let open = drawn(rect, |canvas| canvas.shape(&notched, white));
         assert_eq!((at(&open, rect, 4, 1), at(&open, rect, 0, 1)), ([0; 4], [255; 4]));
         assert_eq!((at(&open, rect, 7, 1), at(&open, rect, 4, 7)), ([255; 4], [255; 4]));

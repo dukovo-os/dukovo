@@ -627,7 +627,11 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
         return edited(MenuName::App, vec![close.into_iter().collect()], desktop);
     };
     if app.is_developed() {
-        return edited(MenuName::App, developed_button(app, button, close, desktop, rules), desktop);
+        return edited(
+            MenuName::App,
+            developed_button(app, button, close, desktop, rules),
+            desktop,
+        );
     }
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };

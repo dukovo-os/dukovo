@@ -263,13 +263,8 @@ fn menu_of(apps: &Apps, launcher: Option<&str>, count: u64) -> Vec<Entry> {
     let mut history = History::default();
     history.windows(&windows, std::time::Instant::now());
     let pins = launcher.map(str::to_owned).into_iter().collect::<Vec<_>>();
-    let inputs = Inputs {
-        pins: &pins,
-        apps,
-        windows: &windows,
-        history: &history,
-        administrator: true,
-    };
+    let inputs =
+        Inputs { pins: &pins, apps, windows: &windows, history: &history, administrator: true };
     let list = buttons(&inputs, &[(ScreenId(1), 0)]);
     button(&list[0], apps, &Desktop::default(), rules())
 }
