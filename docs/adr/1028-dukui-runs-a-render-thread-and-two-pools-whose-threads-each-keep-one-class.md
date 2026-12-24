@@ -63,7 +63,10 @@ tells a program that its CPU set or quota changed.
   thread claims from too, to at most the app's cores less two, the
   frame's thread counted, and only in the activated window (sections
   38.2 and 38.3). Two threads drew a frame in 1.96 ms that one drew in
-  3.84 ms, with the same results.
+  3.84 ms, with the same results. In the speed gate's sweep (ADR 1050) a
+  window drawn whole on four CPUs took 1.21 ms with one thread, 0.70 with
+  two and 0.51 with four. The two CPUs left are for the window server and
+  the app's own work.
 - **The pool reads the CPUs the app may use** from the thread's CPU mask
   (`sched_getaffinity`, 2.1 µs), never from `available_parallelism`, when
   it starts and every 100 ms while jobs run, since no notice comes. The
