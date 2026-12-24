@@ -290,24 +290,55 @@ million items opens and scrolls as a list of fifty does.
 - Letters typed together move to the first row whose name starts with
   them. A pause starts a new word.
 - In a list that lets the person reorder, _Alt+Up_ and _Alt+Down_ move
-  the selected rows. They stay within their section unless the app lets
-  rows cross sections.
+  the selected rows, as dragging them does, and _Alt+Left_ and
+  _Alt+Right_ move them along a grid's row. They stay within their
+  section unless the app lets rows cross sections.
 - In a table, a click on a column's title sorts by it and _Shift_ with
   the click adds it as the next key, and dragging a title's end edge
-  resizes the column.
+  resizes the column. Where the app keeps the columns' layout, dragging
+  a title moves its column, and the menu of a title chooses which columns
+  show. Columns that a narrow window has no room for leave it until there
+  is room again.
 - In a tree, _Right_ opens an item, _Left_ closes it, and the star
   key opens everything below it.
+- In a grid whose items fill each column down before the next, as the
+  List view of files, the wheel and _Page Up_ and _Page Down_ scroll
+  sideways, and the arrow keys go to the item on that side.
 - A row can show a count at its end, such as the unread messages of a
   folder. The screen reader says it after the row's name, as in "Inbox,
   3 unread". A count of 0 shows nothing.
+
+A view of files adds ways to choose with the pointer:
+
+- A drag that begins where there is no item draws a frame, and selects the
+  items it touches. _Ctrl_ held adds them to those selected or takes them
+  out, _Shift_ held adds them, and the view scrolls while the pointer is
+  held past its edge. _Escape_ puts the selection back as it was.
+- A press where there is no item clears the selection, as _Escape_ does. A
+  press of the secondary button there keeps it, and opens the menu of the
+  folder.
+- A press on a group's header selects the group.
+- Items have check boxes where the app shows them, and from the first
+  touch of a finger. A check box selects with no key held.
+- Where the app opens items with one press, resting the pointer on an item
+  selects it.
+- The wheel with _Ctrl_ held sizes the items.
+
+An item can be fainter than the rest, as one that was cut, or busy, with
+words over it that say what is being done, such as "Deleting", and a
+button that stops it. _Tab_ goes from the view to those buttons. A busy
+item can be selected, and neither opened, renamed nor dragged.
 
 In a list that lets the person rename its rows, _F2_, Rename in the
 command palette, or a click on the name of a selected row after a pause
 opens a field over the name, with all of it selected, and the screen
 reader says "Rename" and the name. _Enter_, a click outside the field or
 the focus leaving it renames the row, and _Escape_ keeps the name. While
-the app refuses the name given, the field stays open and says why. An app
-opens the field itself with *cx.edit_row*(name, key), as after New.
+the app refuses the name given, the field stays open and says why. In a
+view of files _Tab_ and _Shift+Tab_ rename the item and go on with the
+next or the one before, and the field opens with the name selected up to
+its ending, so that typing keeps what kind of file it is. An app opens
+the field itself with *cx.edit_row*(name, key), as after New.
 
 ## SECTIONS
 
