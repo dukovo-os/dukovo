@@ -5,18 +5,15 @@
 //! and asks the open drives for their room now and then.
 
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use file_work::drives::List;
-use settings_file::Watched;
-use sysapi::poll::{PollFd, poll};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedSender;
 
 use super::{Drive, News, Room, main_disk_alone, seen};
 use crate::bell::Bell;
+use crate::following::{Following, Watching, Woken};
 
 /// How often the drives are asked for their room. Nothing tells when it
 /// changes; the kernel answers from its memory, so a disk that sleeps goes
@@ -42,50 +39,15 @@ fn room(path: &str) -> Option<Room> {
     Room::at(Path::new(path))
 }
 
-/// What the thread told.
-pub(super) struct Followed {
-    news: UnboundedReceiver<News>,
-    bell: Option<Arc<Bell>>,
-}
-
-impl Followed {
-    /// Starts the thread. A kernel that gives none leaves the drives as they
-    /// were read at first.
-    pub(super) fn start(list: PathBuf, me: u32) -> Followed {
-        let (to, news) = unbounded_channel();
-        let started = Bell::new().map(Arc::new).and_then(|bell| {
-            let rung = Arc::clone(&bell);
-            let thread = std::thread::Builder::new().name("drives".to_owned());
-            thread.spawn(move || follow(&list, me, &rung, &to))?;
-            Ok(bell)
-        });
-        Followed { news, bell: started.ok() }
-    }
-}
-
-impl futures_core::Stream for Followed {
-    type Item = News;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<News>> {
-        self.news.poll_recv(cx)
-    }
-}
-
-impl Drop for Followed {
-    fn drop(&mut self) {
-        self.news.close();
-        if let Some(bell) = &self.bell {
-            bell.ring();
-        }
-    }
+/// Follows the list `list` for the account `me`.
+pub(super) fn start(list: PathBuf, me: u32) -> Following<News> {
+    Following::start("drives", move |bell, to| follow(&list, me, bell, to))
 }
 
 /// Tells the drives at first, and again when a person would see a
 /// difference, until nobody listens.
 fn follow(list: &Path, me: u32, bell: &Bell, to: &UnboundedSender<News>) {
-    let mut watched = Watched::new([list], []);
-    let began = Instant::now();
-    let now = || u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let mut watching = Watching::new([list]);
     let mut told: Option<Arc<[Drive]>> = None;
     loop {
         let drives: Arc<[Drive]> = look(list, me, room).into();
@@ -95,22 +57,8 @@ fn follow(list: &Path, me: u32, bell: &Bell, to: &UnboundedSender<News>) {
             }
             told = Some(drives);
         }
-        let ask_again = Instant::now() + ROOM_EVERY;
-        loop {
-            let left = ask_again.saturating_duration_since(Instant::now());
-            let due = watched.due().map(|due| Duration::from_nanos(due.saturating_sub(now())));
-            let mut fds = [
-                PollFd::new(bell.fd(), libc::POLLIN),
-                PollFd::optional(watched.waited_on(), libc::POLLIN),
-            ];
-            // A signal is no news: the list is asked all the same.
-            let _ = poll(&mut fds, Some(due.map_or(left, |due| due.min(left))));
-            if to.is_closed() {
-                return;
-            }
-            if !watched.changed(now()).is_empty() || Instant::now() >= ask_again {
-                break;
-            }
+        if watching.wait(bell, to, Some(Instant::now() + ROOM_EVERY)) == Woken::Alone {
+            return;
         }
     }
 }
@@ -155,7 +103,7 @@ mod tests {
             scratch.write("new", &all.write());
             scratch.rename("new", "drives.json");
         };
-        let mut followed = Followed::start(list.into(), 1000);
+        let mut followed = start(list.into(), 1000);
         let mut names = || {
             let News(all) = next(&mut followed);
             assert!(all[0].room.is_some_and(|room| room.total > 0));

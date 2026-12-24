@@ -246,7 +246,7 @@ impl Drives {
     pub fn news<C: Commands>(&self, make: impl Fn(News) -> C + 'static) -> Subscription<C> {
         let me = self.me;
         dukui::subscription::stream(("file-kit.drives", self.number), move || {
-            follow::Followed::start(file_work::drives::PATH.into(), me)
+            follow::start(file_work::drives::PATH.into(), me)
         })
         .map(make)
     }

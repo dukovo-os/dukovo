@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A thread that follows files and tells a window what they hold: started
+//! by the window's subscription ([`Following`]), it waits for a change
+//! ([`Watching`]) and ends when the subscription does.
+
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use settings_file::Watched;
+use sysapi::poll::{PollFd, poll};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::bell::Bell;
+
+/// What the thread tells, as a subscription reads it.
+pub(crate) struct Following<T> {
+    news: UnboundedReceiver<T>,
+    bell: Option<Arc<Bell>>,
+}
+
+impl<T: Send + 'static> Following<T> {
+    /// Starts the thread, called `name`, which does `follow` until nobody
+    /// listens. A kernel that gives no thread leaves what is followed as it
+    /// was read at first.
+    pub(crate) fn start(
+        name: &str,
+        follow: impl FnOnce(&Bell, &UnboundedSender<T>) + Send + 'static,
+    ) -> Following<T> {
+        let (to, news) = unbounded_channel();
+        let started = Bell::new().map(Arc::new).and_then(|bell| {
+            let rung = Arc::clone(&bell);
+            let thread = std::thread::Builder::new().name(name.to_owned());
+            thread.spawn(move || follow(&rung, &to))?;
+            Ok(bell)
+        });
+        Following { news, bell: started.ok() }
+    }
+}
+
+impl<T> futures_core::Stream for Following<T> {
+    type Item = T;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        self.news.poll_recv(cx)
+    }
+}
+
+impl<T> Drop for Following<T> {
+    fn drop(&mut self) {
+        self.news.close();
+        if let Some(bell) = &self.bell {
+            bell.ring();
+        }
+    }
+}
+
+/// Why a wait of [`Watching`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Woken {
+    /// A file changed.
+    Changed,
+    /// The time is over.
+    Late,
+    /// Nobody listens any longer.
+    Alone,
+}
+
+/// The files that the thread waits for.
+pub(crate) struct Watching {
+    watched: Watched,
+    began: Instant,
+}
+
+impl Watching {
+    /// Watches `files`, which need not be there.
+    pub(crate) fn new<'a>(files: impl IntoIterator<Item = &'a Path>) -> Watching {
+        Watching { watched: Watched::new(files, []), began: Instant::now() }
+    }
+
+    /// Waits until one of the files changed, until `end` if there is one, or
+    /// until `bell` was rung because nobody hears `to`.
+    pub(crate) fn wait<T>(
+        &mut self,
+        bell: &Bell,
+        to: &UnboundedSender<T>,
+        end: Option<Instant>,
+    ) -> Woken {
+        loop {
+            let now = self.now();
+            let due = self.watched.due().map(|due| Duration::from_nanos(due.saturating_sub(now)));
+            let left = end.map(|end| end.saturating_duration_since(Instant::now()));
+            let mut fds = [
+                PollFd::new(bell.fd(), libc::POLLIN),
+                PollFd::optional(self.watched.waited_on(), libc::POLLIN),
+            ];
+            // A signal is no news: the files are asked all the same.
+            let _ = poll(&mut fds, due.into_iter().chain(left).min());
+            if to.is_closed() {
+                return Woken::Alone;
+            }
+            if !self.watched.changed(self.now()).is_empty() {
+                return Woken::Changed;
+            }
+            if end.is_some_and(|end| Instant::now() >= end) {
+                return Woken::Late;
+            }
+        }
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+}

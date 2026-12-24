@@ -22,7 +22,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use dukui::{Commands, Subscription};
 use settings_file::desktop::{self, Desktop, Hidden};
@@ -30,11 +29,11 @@ pub use settings_file::files::{
     Favorite, Files, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
 };
 use settings_file::files::{PERSONAL, SYSTEM};
-use settings_file::{Watched, change, with, without};
-use sysapi::poll::{PollFd, poll};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use settings_file::{change, with, without};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bell::Bell;
+use crate::following::{Following, Watching, Woken};
 use crate::menus::Menu;
 use crate::places::Places;
 
@@ -290,7 +289,7 @@ impl Settings {
     pub fn news<C: Commands>(&self, make: impl Fn(News) -> C + 'static) -> Subscription<C> {
         let (system, person) = (self.system.clone(), self.person.clone());
         dukui::subscription::stream(("file-kit.settings", self.number), move || {
-            Followed::start(system.clone(), person.clone())
+            start(system.clone(), person.clone())
         })
         .map(make)
     }
@@ -365,77 +364,25 @@ fn hidden_in([system, person]: &[PathBuf; 2]) -> Hidden {
     Desktop::read(system, Some(person)).0.hidden_lines
 }
 
-/// What the thread that watches the files told.
-struct Followed {
-    news: UnboundedReceiver<News>,
-    bell: Option<Arc<Bell>>,
-}
-
-impl Followed {
-    /// Starts the thread. A kernel that gives none leaves the settings as
-    /// they were read.
-    fn start(system: PathBuf, person: PathBuf) -> Followed {
-        let (to, news) = unbounded_channel();
-        let started = Bell::new().map(Arc::new).and_then(|bell| {
-            let rung = Arc::clone(&bell);
-            let name = "files.json".to_owned();
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(move || follow(&system, &person, &rung, &to))?;
-            Ok(bell)
-        });
-        Followed { news, bell: started.ok() }
-    }
-}
-
-impl futures_core::Stream for Followed {
-    type Item = News;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<News>> {
-        self.news.poll_recv(cx)
-    }
-}
-
-impl Drop for Followed {
-    fn drop(&mut self) {
-        self.news.close();
-        if let Some(bell) = &self.bell {
-            bell.ring();
-        }
-    }
-}
-
 /// Reads the files at first and whenever one changed, until nobody listens.
 fn follow(system: &Path, person: &Path, bell: &Bell, to: &UnboundedSender<News>) {
     let desktop = beside([system, person]);
-    let mut watched = Watched::new([system, person, &desktop[0], &desktop[1]], []);
-    let began = Instant::now();
-    let now = || u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let mut watching = Watching::new([system, person, &desktop[0], &desktop[1]]);
     loop {
         let (files, wrong) = Files::read(system, Some(person));
         let hidden = Arc::new(hidden_in(&desktop));
         if to.send(News { files: Arc::new(files), hidden, wrong: wrong.into() }).is_err() {
             return;
         }
-        loop {
-            let due = watched.due().map(|due| Duration::from_nanos(due.saturating_sub(now())));
-            let mut fds = [
-                PollFd::new(bell.fd(), libc::POLLIN),
-                PollFd::optional(watched.waited_on(), libc::POLLIN),
-            ];
-            // A signal is no news: the files are asked all the same.
-            let _ = poll(&mut fds, due);
-            if to.is_closed() {
-                return;
-            }
-            if !watched.changed(now()).is_empty() {
-                break;
-            }
+        if watching.wait(bell, to, None) == Woken::Alone {
+            return;
         }
     }
+}
+
+/// Follows the files of the system and of the person.
+fn start(system: PathBuf, person: PathBuf) -> Following<News> {
+    Following::start("files.json", move |bell, to| follow(&system, &person, bell, to))
 }
 
 #[cfg(test)]
@@ -547,7 +494,7 @@ mod tests {
             settings.edited(menu).lines().map(|line| line.does.clone()).collect::<Vec<_>>()
         };
         assert_eq!(lines(&settings), [Does::Open, Does::Eject]);
-        let mut followed = Followed::start(settings.system.clone(), settings.person.clone());
+        let mut followed = start(settings.system.clone(), settings.person.clone());
         assert!(!settings.hear(next(&mut followed)));
         scratch.folder("person");
         scratch.write("person/desktop.json", r#"{"menus": {"hidden": {"drive": ["open"]}}}"#);
@@ -561,7 +508,7 @@ mod tests {
         let scratch = Scratch::new();
         let mut settings = settings(&scratch);
         let (system, person) = (settings.system.clone(), settings.person.clone());
-        let mut followed = Followed::start(system, person);
+        let mut followed = start(system, person);
         assert!(!settings.hear(next(&mut followed)), "it is as it was read");
         scratch.write("person.json", r#"{"hidden": true}"#);
         assert!(settings.hear(next(&mut followed)));
