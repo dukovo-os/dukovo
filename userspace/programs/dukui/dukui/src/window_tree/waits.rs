@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use super::{WindowTree, focus, mark_path};
+use super::{WindowTree, mark_path};
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::text::Text;
 use crate::widget::Dirty;
@@ -17,9 +17,8 @@ impl WindowTree {
     /// The suggestions that wait for the window, each with the path of the
     /// field that lists them, in tree order.
     pub(crate) fn suggestions_asks(&self) -> Vec<(Vec<usize>, SuggestionsAsk)> {
-        let Some(root) = self.root.as_ref() else { return Vec::new() };
         let mut asks = Vec::new();
-        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+        self.each_wanting(&mut |node, path| {
             if let Some(ask) = node.state.as_ref().and_then(|widget| widget.suggestions_ask()) {
                 asks.push((path.to_vec(), ask));
             }
@@ -50,9 +49,8 @@ impl WindowTree {
     /// When the first widget that waits for the clock is due, on the
     /// window's clock.
     pub(crate) fn widgets_due(&self) -> Option<Duration> {
-        let root = self.root.as_ref()?;
         let mut first: Option<Duration> = None;
-        focus::walk(root, &mut Vec::new(), &mut |node, _| {
+        self.each_wanting(&mut |node, _| {
             if let Some(due) = node.state.as_ref().and_then(|widget| widget.due()) {
                 first = Some(first.map_or(due, |first| first.min(due)));
             }
@@ -63,9 +61,8 @@ impl WindowTree {
     /// Tells each widget that was due by `now` that it is. Returns whether
     /// any changed what it shows.
     pub(crate) fn tick_widgets(&mut self, now: Duration) -> bool {
-        let Some(root) = self.root.as_ref() else { return false };
         let mut ready = Vec::new();
-        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+        self.each_wanting(&mut |node, path| {
             if node.state.as_ref().and_then(|widget| widget.due()).is_some_and(|due| due <= now) {
                 ready.push(path.to_vec());
             }

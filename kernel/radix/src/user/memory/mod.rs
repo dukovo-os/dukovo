@@ -65,6 +65,7 @@ pub mod checkpoint;
 pub mod futex;
 pub mod migrate;
 mod program;
+mod usage;
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;

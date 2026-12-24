@@ -457,8 +457,8 @@ impl ObjectData<Shell> for Manager {
             object: Some(object.clone()),
             version,
             #[cfg(feature = "test-input")]
-            // A test asks for the trees of windows.
-            tests: matches!(what, Described::Window(_)) && shell.test_input.bound(),
+            // A test that asks for the trees gets those of windows.
+            tests: matches!(what, Described::Window(_)) && shell.test_input.wants_trees(),
             ..Accessible::default()
         };
         // The program is answered at once, with what is wanted of a
