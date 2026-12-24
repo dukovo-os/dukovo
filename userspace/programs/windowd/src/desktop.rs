@@ -2912,7 +2912,7 @@ where
     /// do, or windows that it has elsewhere are to be in their places since
     /// it hangs, or something is due of what the hands drive, or the
     /// notifications and the mark are, on the monotonic clock, if any is due.
-    pub fn due(&self, now_ns: u64) -> Option<u64> {
+    pub fn due(&mut self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),

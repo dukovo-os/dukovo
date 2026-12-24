@@ -29,6 +29,9 @@ pub const COMPUTE: &str = "Compute";
 /// the window.
 pub const COMPUTE_KEYS: &str = "Ctrl+B";
 
+/// The keys that open another window like the first.
+pub const ANOTHER_KEYS: &str = "Ctrl+N";
+
 /// How long the computing takes.
 pub const COMPUTES: Duration = Duration::from_millis(300);
 
@@ -59,7 +62,12 @@ pub enum Place {
 
 /// The app, with the ID `id` and its mark at `place`.
 pub fn app(id: &str, place: Place) -> App {
-    App::new(id).window(move || Window::new(Moving::new(place)).size(SIZE.0, SIZE.1))
+    App::new(id).window(move || window(place))
+}
+
+/// A window with its mark at `place`.
+fn window(place: Place) -> Window<Moving> {
+    Window::new(Moving::new(place)).size(SIZE.0, SIZE.1)
 }
 
 /// The list, where the mark is and which end it goes to, and whether the
@@ -85,6 +93,9 @@ pub enum MotionCommand {
     /// Computes on the UI thread.
     #[command(shortcut = "Ctrl+B")]
     Compute,
+    /// Opens another window with a mark that moves.
+    #[command(shortcut = "Ctrl+N")]
+    Another,
 }
 
 impl Moving {
@@ -132,12 +143,15 @@ impl Component for Moving {
         subscriptions![every(TURN, |_| MotionCommand::Turn)]
     }
 
-    fn run(&mut self, command: MotionCommand, _cx: &mut Cx<Self>) {
+    fn run(&mut self, command: MotionCommand, cx: &mut Cx<Self>) {
         match command {
             MotionCommand::Turn => self.far = !self.far,
             MotionCommand::Show => self.open = true,
             MotionCommand::Done => self.open = false,
             MotionCommand::Compute => compute(COMPUTES),
+            MotionCommand::Another => {
+                cx.open_window(window(self.place));
+            }
         }
     }
 }
@@ -197,5 +211,13 @@ mod tests {
         let began = Instant::now();
         app.press(COMPUTE_KEYS);
         assert!(began.elapsed() >= COMPUTES);
+    }
+
+    #[test]
+    fn another_window_has_a_mark_of_its_own() {
+        let mut app = TestApp::new(app(ID, Place::Window));
+        app.press(ANOTHER_KEYS);
+        assert_eq!(app.windows(), 2);
+        app.expect(Role::Label, "Moving");
     }
 }

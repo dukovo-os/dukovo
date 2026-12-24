@@ -95,7 +95,7 @@ pub(super) fn point(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
 }
 
 /// The left button goes down, or up.
-fn hold(vm: &mut Vm, down: bool) -> Result<(), String> {
+pub(super) fn hold(vm: &mut Vm, down: bool) -> Result<(), String> {
     vm.input_events(CARD, &[button("left", down)])
 }
 

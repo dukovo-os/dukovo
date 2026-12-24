@@ -24,7 +24,7 @@ use super::{Pace, Play, Row, Step, Way, count, list, rest};
 use crate::frames::Spread;
 use crate::machine;
 use crate::report::{Amount, Report};
-use crate::stage::{Place, Program, Stage};
+use crate::stage::{Program, Stage};
 
 const PROGRAM: Program = Program { file: "speed-atlas", app_id: ATLAS };
 
@@ -47,7 +47,8 @@ const SCREEN: u64 = 700;
 
 /// How long a folder is left alone once it was opened, put in order or left:
 /// longer than the largest takes to be read, with the date of every file.
-const READ: Duration = Duration::from_secs(4);
+/// The steps come at every moment of a refresh, as [`Pace::slow`]'s do.
+const READ: Duration = Duration::from_millis(4_003);
 
 /// How often a folder is opened, or put in order, when that is counted, and
 /// when it is timed.
@@ -98,7 +99,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll_details",
         about: "two fingers scroll a folder of 10,000 files in Details",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * ONE_WAY)),
+            counted: Some(Pace::slow(2 * ONE_WAY)),
             timed: Some(SCROLL),
             wire: None,
             set: |stage| scroll(stage, "Ctrl+6", "row"),
@@ -108,7 +109,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll_icons",
         about: "the same folder with large icons",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * ONE_WAY)),
+            counted: Some(Pace::slow(2 * ONE_WAY)),
             timed: Some(SCROLL),
             wire: None,
             set: |stage| scroll(stage, "Ctrl+2", "grid-cell"),
@@ -225,22 +226,20 @@ fn told(stage: &Stage) -> Result<Vec<Frame>, String> {
 }
 
 /// Opens Atlas at the home folder, with `count` files in one of its folders,
-/// and chooses that. Returns the window and where the folder is in it.
-fn beside(stage: &mut Stage, count: u32) -> Result<(u32, Place), String> {
+/// and chooses that. Returns the window.
+fn beside(stage: &mut Stage, count: u32) -> Result<u32, String> {
     let files = serve(stage)?.option();
     let folder = stage.home().join(FOLDER);
     files::fill(&folder, count).map_err(|why| format!("{}: {why}", folder.display()))?;
     let window = stage.open(PROGRAM, &[&files])?;
     let place = stage.find(window, "row", FOLDER)?;
     stage.click(Button::Left, place)?;
-    Ok((window, place))
+    Ok(window)
 }
 
-/// Opens the folder `at` with two clicks, which need no keyboard in the list,
-/// and waits until it is read.
-fn open(stage: &mut Stage, at: Place) -> Result<(), String> {
-    stage.click(Button::Left, at)?;
-    stage.click(Button::Left, at)?;
+/// Opens the folder that is chosen, and waits until it is read.
+fn open(stage: &mut Stage) -> Result<(), String> {
+    stage.press("Enter")?;
     std::thread::sleep(READ);
     Ok(())
 }
@@ -261,8 +260,8 @@ fn folder(stage: &mut Stage, way: Way, report: &mut Report, count: u32) -> Resul
 /// opened before the next round, so that Atlas asks for the dates again.
 fn sort(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     let count = if way == Way::Timed { 100_000 } else { 10_000 };
-    let (window, at) = beside(stage, count)?;
-    open(stage, at)?;
+    let window = beside(stage, count)?;
+    open(stage)?;
     let date = stage.find(window, "column-header", "Changed")?;
     let name = stage.find(window, "column-header", "Name")?;
     let act = move |stage: &mut Stage| stage.click(Button::Left, date);
@@ -271,7 +270,7 @@ fn sort(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> 
         std::thread::sleep(READ);
         stage.press("Alt+Up")?;
         std::thread::sleep(READ);
-        open(stage, at)
+        open(stage)
     };
     if way != Way::Timed {
         return steps(stage, way, report, READ, in_turn(act, back));
@@ -340,8 +339,8 @@ fn screens(frames: &[Frame], mut before: u64) -> Vec<Frame> {
 /// The files in the view that the keys `view` choose, where each has the role
 /// `role`, with the pointer on the first.
 fn scroll(stage: &mut Stage, view: &str, role: &str) -> Result<Step, String> {
-    let (window, at) = beside(stage, 10_000)?;
-    open(stage, at)?;
+    let window = beside(stage, 10_000)?;
+    open(stage)?;
     stage.press(view)?;
     let first = stage.find(window, role, &files::name(1))?;
     stage.point(first)?;
@@ -367,7 +366,7 @@ fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
     Ok(())
 }
 
-#[cfg(all(test, feature = "atlas"))]
+#[cfg(test)]
 mod tests {
     use atlas::common::Common;
     use dukui::measure::{Counts, counts};
@@ -435,9 +434,8 @@ mod tests {
             wait_for(&mut app, "the folder above", |app| first(app).as_deref() == Some("Desktop"));
         }
 
-        app.click(Role::Row, FOLDER);
-        app.click(Role::Row, FOLDER);
-        wait_for(&mut app, "two clicks open it", |app| first(app).as_deref() == Some(&name));
+        app.press("enter");
+        wait_for(&mut app, "the folder opens", |app| first(app).as_deref() == Some(&name));
         for view in ["ctrl+2", "ctrl+6"] {
             app.press(view);
             app.settle();
@@ -453,7 +451,12 @@ mod tests {
         wait_for(&mut app, "the newest first", |app| first(app).as_deref() == Some(&newest));
         let sorted = counts().nodes - before;
         assert!(sorted >= SCREEN, "another order lays out {sorted} nodes");
-        app.expect(Role::ColumnHeader, "Name");
+        // The clicks on the headers leave the keyboard in the list.
+        app.click(Role::ColumnHeader, "Name");
+        app.press("alt+up");
+        wait_for(&mut app, "the home folder", |app| first(app).as_deref() == Some("Desktop"));
+        app.press("enter");
+        wait_for(&mut app, "the folder again", |app| first(app).as_deref() == Some(&name));
         std::fs::remove_dir_all(&home).unwrap();
     }
 

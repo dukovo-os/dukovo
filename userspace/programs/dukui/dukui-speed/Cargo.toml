@@ -13,36 +13,24 @@ publish.workspace = true
 [features]
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
-measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:wire-times"]
-# Atlas and the docd it works with. Atlas is built with the parts of DukUI
-# that the desktop's own programs have, so a build with it makes these two
-# programs alone, and the other apps stay what a person's would be.
-atlas = ["dep:accounts", "dep:atlas", "dep:docd", "dep:file-kit", "dep:file-work"]
+measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
 
 [[bin]]
 name = "dukui-speed"
 path = "src/main.rs"
 required-features = ["measure"]
 
-[[bin]]
-name = "speed-atlas"
-path = "src/bin/speed-atlas.rs"
-required-features = ["atlas"]
-
-[[bin]]
-name = "speed-docd"
-path = "src/bin/speed-docd.rs"
-required-features = ["atlas"]
-
 [dependencies]
 # What docd asks of authd, whose part `speed-docd` plays.
-accounts = { path = "../../accounts", optional = true }
+accounts = { path = "../../accounts" }
 # The file manager, which `speed-atlas` opens over files of the rows' own.
-atlas = { path = "../../atlas", optional = true }
+atlas = { path = "../../atlas" }
+# The system's desktop, which `speed-desktop` runs with the rows' apps.
+desktopd = { path = "../../desktopd" }
 # Where the console lends its screen to a window server.
 display = { path = "../../display", optional = true }
 # The service that works on Atlas's files, which `speed-docd` runs.
-docd = { path = "../../docd", optional = true }
+docd = { path = "../../docd" }
 dukui = { path = "../dukui" }
 # What an app and the service that AI clients use it through tell each other.
 dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
@@ -51,9 +39,15 @@ dukui-driver = { path = "../dukui-driver", optional = true }
 # The Notes app, which `speed-notes` opens over a million notes.
 dukui-notes = { path = "../dukui-notes" }
 # Where Atlas's places and its connection to docd are made.
-file-kit = { path = "../../file-kit", optional = true }
+file-kit = { path = "../../file-kit" }
 # The words between docd and authd.
-file-work = { path = "../../file-work", optional = true }
+file-work = { path = "../../file-work" }
+# The times of the notifications kept.
+jiff = { version = "0.2.43", default-features = false, features = ["std"], optional = true }
+# The list of the apps as bundled(8) tells it to the desktop.
+launchers = { path = "../../launchers", optional = true }
+# The notifications as notifyd(8) tells them to the desktop.
+notifications = { path = "../../notifications", optional = true }
 # The clock the frames' times are on.
 sysapi = { path = "../../sysapi" }
 # The signal that has the window server read its settings again.

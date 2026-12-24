@@ -726,3 +726,35 @@ fn rights_for_all_that_is_in_a_home_leave_its_apps_alone() {
     assert_ne!(mode("documents/letter"), 0o600);
     assert_eq!(mode("applications/game/run"), 0o600);
 }
+
+/// Two disks in the computer, neither of which can be taken out: a copy
+/// there has its name before it is written out.
+#[test]
+fn a_move_to_two_disks_loses_nothing_when_the_power_goes() {
+    const INNER: &str = "/volumes/INNER";
+    let mut at = 0;
+    loop {
+        at += 1;
+        let mut computer = computer(1);
+        computer.put(INNER, folder());
+        computer.attach(INNER, "sdd1", DiskKind::default());
+        let items: Vec<Item> = (0..6)
+            .map(|number| {
+                let into = if number % 2 == 0 { INNER } else { HOME };
+                Item::going(format!("{DISK}/{number}"), format!("{into}/{number}"))
+            })
+            .collect();
+        for item in &items {
+            computer.put(&item.path, file(&item.path));
+        }
+        computer.trouble = Some((at, Trouble::Cut));
+        let model = Model::new(computer);
+        run(&model, &plan(Act::Move), &items, Choice::LeaveOut);
+        let Some(cut) = model.cut.lock().unwrap().take() else { break };
+        for item in &items {
+            let whole = file(&item.path);
+            let is_at = |path: &str| cut.what(path) == Some(&whole);
+            assert!(is_at(&item.path) || item.to.as_deref().is_some_and(is_at), "{at}: {item:?}");
+        }
+    }
+}

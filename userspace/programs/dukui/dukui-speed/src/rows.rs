@@ -11,6 +11,7 @@
 
 mod atlas;
 mod counter;
+mod desktop;
 mod editor;
 mod hung;
 mod many;
@@ -74,15 +75,13 @@ impl Pace {
         Pace { steps, every }
     }
 
-    /// The pace of a counted row: slow enough that the frame of a step ends
-    /// before the next, so that two steps are never drawn as one.
-    const fn counted(steps: u32) -> Pace {
-        Pace::new(steps, Duration::from_millis(100))
-    }
-
-    /// The pace of a timed row. It is not a multiple of a display's refresh,
-    /// so that the steps come at every moment between two of them.
-    const fn timed(steps: u32) -> Pace {
+    /// The pace of most rows: slow enough that the frame of a step ends before
+    /// the next, so that two steps are never drawn as one, and no multiple of
+    /// a display's refresh, so that the steps come at every moment between two
+    /// of them. What a step costs depends on that moment: at 100 ms every step
+    /// of a boot came at the same one, and hovering cost one of two amounts,
+    /// 3 percent apart.
+    const fn slow(steps: u32) -> Pace {
         Pace::new(steps, Duration::from_millis(103))
     }
 }
@@ -126,8 +125,8 @@ pub struct Row {
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
     let first = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS, pictures::ROWS];
-    let rest = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS, atlas::ROWS];
-    first.into_iter().chain(rest).flatten()
+    let more = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
+    first.into_iter().chain(more).chain([desktop::ROWS, atlas::ROWS]).flatten()
 }
 
 impl Row {
@@ -176,7 +175,7 @@ fn count(stage: &mut Stage, pace: Pace, mut step: Step, report: &mut Report) -> 
     cost::pace(pace.steps, pace.every, |number| step(stage, number))?;
     let before = cost::settled(stage)?;
     cost::pace(pace.steps, pace.every, |number| step(stage, pace.steps + number))?;
-    let after = cost::settled(stage)?;
+    let after = cost::settled_since(stage, &before)?;
     report.say_cost(&after.since(&before), pace.steps);
     Ok(())
 }
@@ -185,8 +184,10 @@ fn count(stage: &mut Stage, pace: Pace, mut step: Step, report: &mut Report) -> 
 /// line comes once the window server says that it showed.
 const REST: Duration = Duration::from_secs(2);
 
-/// The steps before those that are timed.
-const FIRST: u32 = 10;
+/// The steps before those that are timed: an edge dragged out and back, so
+/// that a row that drags one leaves the window as large as it was. The window
+/// server opens the app's next window as large as its last one.
+const FIRST: u32 = 2 * notes::DRAGS;
 
 /// Times the frames of each step.
 fn time(stage: &mut Stage, pace: Pace, step: Step, report: &mut Report) -> Result<(), String> {

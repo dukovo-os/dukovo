@@ -11,5 +11,9 @@ description = "Fills the screen, or stops filling it."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[commands.retitle]
+description = "Gives the window another title."
+shortcut = ["F2"]
+
 [types.which]
 variants = ["first", "second"]

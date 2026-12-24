@@ -851,11 +851,13 @@ impl WindowHost {
         }
     }
 
-    /// Gives the focus to the widget at `path`; one behind a modal dialog
-    /// has it once the dialog, or what else took the focus from there,
-    /// closes.
+    /// Gives the focus to the widget at `path`, and not back to where a
+    /// surface that just closed took it from: a menu whose command asked
+    /// for this. One behind a modal dialog has it once the dialog, or what
+    /// else took the focus from there, closes.
     pub(super) fn ask_focus(&mut self, path: Vec<usize>) {
         if !self.surfaces.blocked(&path) {
+            self.focus_back = None;
             self.tree.set_focus(Some(path));
             return;
         }
