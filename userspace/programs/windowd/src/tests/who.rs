@@ -327,6 +327,8 @@ fn a_window_of_an_app_in_the_making_says_so_however_its_program_names_it() {
         titles
     };
     assert_eq!(titles(&mut world), ["Letter", "Letter (developing)"]);
+    // The word is the one behind the app's name in the menus and Settings.
+    assert_eq!(window_frame::developed::WORD, manifest::bundle::DEVELOPING);
     // A title with no room behind it for the word gives way to it.
     let long: &'static str = "w".repeat(4000).leak();
     world.ask(&program, move |client| client.title(long).unwrap());

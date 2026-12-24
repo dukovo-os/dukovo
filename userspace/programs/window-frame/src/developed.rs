@@ -11,10 +11,13 @@
 
 use std::borrow::Cow;
 
-use manifest::bundle::DEVELOPING;
-
 use crate::canvas::{Canvas, Colour, Rect, all_round};
 use crate::letters::{Face, Letters, fitted};
+
+/// What stands behind the title: the word that manifest's `DEVELOPING` puts
+/// behind the app's name everywhere else, which a test of windowd holds
+/// them to. The games link this crate, and have no use for that one.
+pub const WORD: &str = " (developing)";
 
 /// The side of the box the wrench is given in.
 const BOX: f32 = 16.0;
@@ -73,8 +76,8 @@ pub fn badge(canvas: &mut Canvas<'_>, at: Rect) {
 /// `title`: with the word behind it, in at most `most` bytes, of which the
 /// word is never cut.
 pub fn titled(title: &str, most: usize) -> String {
-    let own = &title[..title.floor_char_boundary(most.saturating_sub(DEVELOPING.len()))];
-    if own.is_empty() { DEVELOPING.trim_start().into() } else { format!("{own}{DEVELOPING}") }
+    let own = &title[..title.floor_char_boundary(most.saturating_sub(WORD.len()))];
+    if own.is_empty() { WORD.trim_start().into() } else { format!("{own}{WORD}") }
 }
 
 /// `title`, of a window of an app in the making, as it fits in `room`
@@ -87,12 +90,12 @@ pub fn fitted_title<'a>(
     title: &'a str,
 ) -> Option<Cow<'a, str>> {
     let whole = letters.width(face, title) <= room;
-    let Some(own) = title.strip_suffix(DEVELOPING).filter(|_| !whole) else {
+    let Some(own) = title.strip_suffix(WORD).filter(|_| !whole) else {
         return fitted(letters, face, room, title);
     };
-    match fitted(letters, face, room - letters.width(face, DEVELOPING), own) {
-        Some(own) => Some(format!("{own}{DEVELOPING}").into()),
-        None => fitted(letters, face, room, DEVELOPING.trim_start()),
+    match fitted(letters, face, room - letters.width(face, WORD), own) {
+        Some(own) => Some(format!("{own}{WORD}").into()),
+        None => fitted(letters, face, room, WORD.trim_start()),
     }
 }
 
@@ -118,7 +121,7 @@ mod tests {
     #[test]
     fn a_long_title_is_cut_before_the_word_at_a_whole_letter() {
         let long = titled(&"\u{e9}".repeat(40), 33);
-        assert_eq!(long, format!("{}{DEVELOPING}", "\u{e9}".repeat(10)));
+        assert_eq!(long, format!("{}{WORD}", "\u{e9}".repeat(10)));
         assert!(long.len() <= 33);
     }
 
@@ -127,7 +130,7 @@ mod tests {
         let title = titled("A long name of a board", 64);
         assert_eq!(fits(64, &title).unwrap(), title);
         let cut = fits(22, &title).unwrap();
-        assert!(cut.starts_with("A lo") && cut.ends_with(&format!("...{DEVELOPING}")), "{cut}");
+        assert!(cut.starts_with("A lo") && cut.ends_with(&format!("...{WORD}")), "{cut}");
         assert!(cut.chars().count() <= 22);
         // Without room for a letter before it, the word stands alone.
         assert_eq!(fits(14, &title).unwrap(), "(developing)");

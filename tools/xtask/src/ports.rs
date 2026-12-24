@@ -4893,6 +4893,55 @@ mod tests {
         assert!(checked.contains(&"meander".to_owned()), "only {checked:?} were checked");
     }
 
+    /// Adds to `found` the folder of each crate of this repository that the
+    /// crate in `folder` links, and of those that they link, by the `path`s
+    /// of their `Cargo.toml` files. What only a feature brings is left out:
+    /// `outside_tree` sees it once the port is built.
+    fn linked(folder: &Path, found: &mut BTreeSet<PathBuf>) {
+        let text = std::fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+        let manifest: toml::Table = toml::from_str(&text).unwrap();
+        let targets = manifest.get("target").and_then(toml::Value::as_table);
+        let targets = targets.into_iter().flat_map(toml::Table::values);
+        let tables = targets.filter_map(|target| target.get("dependencies"));
+        for table in tables.chain(manifest.get("dependencies")) {
+            for dependency in table.as_table().unwrap().values() {
+                let path = dependency.get("path").and_then(toml::Value::as_str);
+                let optional = dependency.get("optional").and_then(toml::Value::as_bool);
+                let (Some(path), None | Some(false)) = (path, optional) else { continue };
+                let linked_folder = folder.join(path).canonicalize().unwrap();
+                if found.insert(linked_folder.clone()) {
+                    linked(&linked_folder, found);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_recipe_names_each_crate_of_the_tree_that_its_program_links() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let mut checked = 0;
+        for port in std::fs::read_dir(root.join("ports")).unwrap() {
+            let Ok(text) = std::fs::read_to_string(port.unwrap().path().join("recipe.toml")) else {
+                continue;
+            };
+            let recipe: Recipe = toml::from_str(&text).unwrap();
+            let program = format!("userspace/programs/{}", recipe.name);
+            if !recipe.source.tree.contains(&program) {
+                continue;
+            }
+            let mut crates = BTreeSet::new();
+            linked(&root.join(&program), &mut crates);
+            let unnamed: Vec<_> = crates
+                .iter()
+                .map(|folder| folder.strip_prefix(&root).unwrap())
+                .filter(|folder| !recipe.source.tree.iter().any(|named| folder.starts_with(named)))
+                .collect();
+            assert!(unnamed.is_empty(), "the tree of {} does not name {unnamed:?}", recipe.name);
+            checked += 1;
+        }
+        assert!(checked >= 5, "only {checked} were checked");
+    }
+
     /// A recipe for curl 8.23.0, pinned by a release archive, with `rest`
     /// after its `[source]` table.
     fn curl_recipe(rest: &str) -> Recipe {
