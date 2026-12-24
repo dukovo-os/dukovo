@@ -52,12 +52,12 @@ pub enum OwnCommand {
     /// It was made, under this ID, or was not, and why.
     Added(Result<String, String>),
     /// A launcher was removed, or was not, and why.
-    Removed(Gone, Result<(), String>),
+    Removed(Box<Gone>, Result<(), String>),
     /// Put it back.
-    Back(Gone),
+    Back(Box<Gone>),
     /// It is back, under a file's name that was free and so this ID, or is
     /// not, and why.
-    IsBack(Gone, Result<String, String>),
+    IsBack(Box<Gone>, Result<String, String>),
 }
 
 impl Desk {
@@ -223,7 +223,7 @@ impl Desk {
         let icons = &self.icon_settings().items;
         let icon = icons.iter().position(|item| item.launcher == id);
         let icon = icon.map(|at| (at, icons[at].clone()));
-        let gone = Gone { places: LISTS.map(place), starts, icon, own };
+        let gone = Box::new(Gone { places: LISTS.map(place), starts, icon, own });
         let (folder, file) = (self.own_folder(), gone.own.file.clone());
         cx.spawn_blocking(
             move || own::remove(&folder, &file),

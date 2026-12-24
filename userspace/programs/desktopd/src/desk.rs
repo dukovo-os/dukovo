@@ -137,7 +137,7 @@ pub enum Said {
     /// What there is to know the first time.
     First(Notice),
     /// A launcher of theirs was removed, which can be undone for a moment.
-    Removed(Gone),
+    Removed(Box<Gone>),
     /// The session ended without a sign-out, or its window server did: whether
     /// these apps, which were open and have no window, are to be opened again.
     OpenAgain(Vec<String>),
