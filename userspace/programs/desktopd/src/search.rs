@@ -428,21 +428,8 @@ pub struct Index {
 
 impl Index {
     /// The listed apps of `apps`, their tasks and the session's actions.
-    /// The index is made again when the list of apps changes.
     #[must_use]
     pub fn new(apps: &Apps, language: &Language) -> Index {
-        let mut entries = Vec::new();
-        for app in apps.listed() {
-            let l = &app.launcher;
-            let keywords = || l.keywords.iter().map(String::as_str);
-            let target = Target::App(l.id.clone());
-            entries.push(Entry::new(target, &l.id, &l.name, keywords(), language));
-            for task in &l.tasks {
-                let target = Target::Task { app: l.id.clone(), task: task.id.clone() };
-                let more = [l.name.as_str()].into_iter().chain(keywords());
-                entries.push(Entry::new(target, &l.id, &task.name, more, language));
-            }
-        }
         let actions = Action::ALL
             .into_iter()
             .map(|a| {
@@ -450,13 +437,32 @@ impl Index {
                 Entry::new(Target::Action(a), a.id(), a.name(), keywords, language)
             })
             .collect();
-        Index { language: language.clone(), apps: entries, actions, pages: Vec::new() }
+        let language = language.clone();
+        let mut index = Index { language, apps: Vec::new(), actions, pages: Vec::new() };
+        index.set_apps(apps);
+        index
     }
 
-    /// The index with the pages of Settings in it. Each word of a page
-    /// stands alone, so that no run of them reads as initials.
-    #[must_use]
-    pub fn with_pages(mut self, pages: &[Page]) -> Index {
+    /// The apps are `apps`.
+    pub fn set_apps(&mut self, apps: &Apps) {
+        let language = &self.language;
+        self.apps.clear();
+        for app in apps.listed() {
+            let l = &app.launcher;
+            let keywords = || l.keywords.iter().map(String::as_str);
+            let target = Target::App(l.id.clone());
+            self.apps.push(Entry::new(target, &l.id, &l.name, keywords(), language));
+            for task in &l.tasks {
+                let target = Target::Task { app: l.id.clone(), task: task.id.clone() };
+                let more = [l.name.as_str()].into_iter().chain(keywords());
+                self.apps.push(Entry::new(target, &l.id, &task.name, more, language));
+            }
+        }
+    }
+
+    /// The pages of Settings are `pages`. Each word of a page stands alone,
+    /// so that no run of them reads as initials.
+    pub fn set_pages(&mut self, pages: &[Page]) {
         self.pages = pages
             .iter()
             .map(|page| {
@@ -466,7 +472,6 @@ impl Index {
                 Entry::new(target, &id, &page.title, words, &self.language)
             })
             .collect();
-        self
     }
 
     fn words(&self, query: &str) -> Vec<Vec<char>> {

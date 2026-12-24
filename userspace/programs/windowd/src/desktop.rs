@@ -800,11 +800,18 @@ where
         self.manager.screens_changed(&mut self.shell);
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         self.banners.on(&dress, screen);
+        self.set_every_screen();
         let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
-        let screens = windows.screens();
-        cards.set_every(screens.iter().map(|(_, at)| windows.on_at(at.loc.to_f64())).collect());
         cards.screens(&dress, |at| windows.on_at(at));
         Ok(())
+    }
+
+    /// Tells the cards of the screens there are, for one that shows on each.
+    fn set_every_screen(&mut self) {
+        let windows = &self.shell.windows;
+        let screens = windows.screens();
+        let every = screens.iter().map(|(_, at)| windows.on_at(at.loc.to_f64())).collect();
+        self.shell.cards.set_every(every);
     }
 
     /// Draws the pointer locator's rings as they are at `now_ns` about
@@ -1500,6 +1507,9 @@ where
     /// Shows the numbers that programs asked for, and takes away those
     /// whose time is over at `now_ns`.
     fn numbers_step(&mut self, now_ns: u64) {
+        if self.shell.numbers.due(now_ns).is_none_or(|due| due > now_ns) {
+            return;
+        }
         let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
         if self.shell.numbers.step(&self.shell.windows, mirrored, now_ns) {
             self.shell.changed.windows = true;
@@ -1538,11 +1548,13 @@ where
     /// whose menu has all that the line tells of, and takes it away when
     /// one of the two shows or the desktop locks.
     fn settle_help(&mut self) {
-        let terminal = self.shell.shortcuts.own.words("terminal", "Ctrl+Alt+T");
-        let words = tips::help(self.locks, terminal.as_deref());
         let bare = self.shell.windows.by_use().is_empty() && !self.has_a_taskbar();
-        let helps = !self.locked && bare && !words.is_empty();
-        let Some(screen) = self.screens.first().filter(|_| helps) else {
+        let line = (bare && !self.locked).then(|| {
+            let terminal = self.shell.shortcuts.own.words("terminal", "Ctrl+Alt+T");
+            tips::help(self.locks, terminal.as_deref())
+        });
+        let line = line.filter(|words| !words.is_empty()).zip(self.screens.first());
+        let Some((words, screen)) = line else {
             if self.help.take().is_some() {
                 self.shell.changed.windows = true;
             }
@@ -2325,13 +2337,14 @@ where
         let (locked, front) = (self.locked, self.screens.front());
         let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
         let now_ns = monotonic_ns();
-        let windows = &self.shell.windows;
-        let every =
-            windows.screens().iter().map(|(_, at)| windows.on_at(at.loc.to_f64())).collect();
         let trial = self.trial_card();
+        // The trial's card alone shows on every screen. The magnifier may
+        // have changed what they are drawn for since they were arranged.
+        if trial.is_some() {
+            self.set_every_screen();
+        }
         let mut tried = None;
         let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
-        cards.set_every(every);
         shortcuts.set_session(locked, front);
         cards.set_away(locked || !front || self.picturing.marks());
         let mut told = cards.take_told();

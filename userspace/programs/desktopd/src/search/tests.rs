@@ -357,10 +357,17 @@ fn pages(of: &[(&str, &str, &str)]) -> Vec<Page> {
     of.iter().map(page).collect()
 }
 
+/// The index of `apps` and `pages`.
+fn paged(apps: &[Launcher], pages: &[Page]) -> Index {
+    let mut index = index(apps);
+    index.set_pages(pages);
+    index
+}
+
 #[test]
 fn a_page_of_settings_is_found_by_its_title_and_its_words_in_its_own_group() {
     let listed = pages(&[("taskbar", "Taskbar", "size edge"), ("colors", "Colors", "theme")]);
-    let index = index(&[]).with_pages(&listed);
+    let index = paged(&[], &listed);
     let search = |query: &str| index.search(query, &[], &usage("pages"), NOW, '.');
     let target = |results: Results| results.best.map(|hit| hit.target);
     assert_eq!(target(search("task")), Some(Target::Setting("taskbar".into())));
@@ -372,7 +379,7 @@ fn a_page_of_settings_is_found_by_its_title_and_its_words_in_its_own_group() {
 #[test]
 fn a_page_ranks_below_an_app_that_matches_as_well() {
     let apps = [launcher(("a/x", "Zed colors", ""))];
-    let index = index(&apps).with_pages(&pages(&[("colors", "Colors", "")]));
+    let index = paged(&apps, &pages(&[("colors", "Colors", "")]));
     let mut used = usage("pages-rank");
     let results = index.search("colors", &[], &used, NOW, '.');
     assert_eq!(results.best.unwrap().target, Target::App("a/x".into()));
@@ -387,7 +394,7 @@ fn a_page_ranks_below_an_app_that_matches_as_well() {
 fn a_page_that_has_the_words_in_its_title_comes_before_one_that_has_them_on_it() {
     let listed =
         [("shortcuts", "Shortcuts", "To the taskbar's buttons"), ("taskbar", "Taskbar", "")];
-    let index = index(&[]).with_pages(&pages(&listed));
+    let index = paged(&[], &pages(&listed));
     let mut used = usage("pages-title");
     let best = |used: &Usage| index.search("taskbar", &[], used, NOW, '.').best.unwrap().target;
     assert_eq!(best(&used), Target::Setting("taskbar".into()));
@@ -401,8 +408,13 @@ fn a_page_that_has_the_words_in_its_title_comes_before_one_that_has_them_on_it()
 #[test]
 fn a_page_that_matches_better_than_every_app_is_the_best() {
     let apps = [launcher(("a/x", "Subdisplayer", ""))];
-    let index = index(&apps).with_pages(&pages(&[("display", "Display", "")]));
+    let mut index = paged(&apps, &pages(&[("display", "Display", "")]));
     let results = index.search("display", &[], &usage("pages-best"), NOW, '.');
     assert_eq!(results.best.unwrap().target, Target::Setting("display".into()));
     assert!(results.settings.is_empty());
+    // It stays found as the apps change.
+    index.set_apps(&Apps::default());
+    let results = index.search("display", &[], &usage("pages-stay"), NOW, '.');
+    assert_eq!(results.best.unwrap().target, Target::Setting("display".into()));
+    assert!(results.apps.is_empty());
 }
