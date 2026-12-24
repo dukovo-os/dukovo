@@ -26,7 +26,7 @@ use radix_virtio::blk::{self, Blk};
 use radix_virtio::{NO_VECTOR, Transport};
 
 use super::queue::{Controller, Disk, Op, Outcome, Request, Volume};
-use super::{Entry, Name, Size, partitions, register};
+use super::{Entry, Ident, Name, Size, padded, partitions, register};
 use crate::Arch;
 
 /// The most virtio disks.
@@ -153,13 +153,16 @@ pub fn bind(function: &Function, index: usize) -> Result<(), &'static str> {
     });
     let entry = if interrupt.is_some() { 0 } else { NO_VECTOR };
     let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(function.address(), pages, false);
-    let Ok(blk) = Blk::new(transport, entry, super::queue::SLOTS, &mut alloc) else {
+    let Ok(mut blk) = Blk::new(transport, entry, super::queue::SLOTS, &mut alloc) else {
         if let Some(vector) = interrupt {
             <Arch as Devices>::free_interrupt(vector);
         }
         return Err("the device refused to be set up");
     };
     let found = blk.info();
+    // Asked before the disk takes requests, and polled: the interrupt
+    // finds no disk to collect for yet.
+    let ident = blk.serial(&mut super::queue::delay).and_then(ident);
     // From here a failure drops the driver, which lets the device go.
     let controller = Virtio {
         blk,
@@ -212,8 +215,15 @@ pub fn bind(function: &Function, index: usize) -> Result<(), &'static str> {
         device: device.clone(),
         place: None,
         transport: Some("virtio"),
-        ident: None,
+        ident,
     });
     partitions(&name, &device);
     Ok(())
+}
+
+/// What a device with the serial number `serial` is, if its hypervisor
+/// gave it one: virtio has no word for its model or its firmware.
+fn ident(serial: [u8; blk::SERIAL]) -> Option<Ident> {
+    let ident = Ident { model: padded(b""), serial: padded(&serial), firmware: padded(b"") };
+    (!ident.serial().is_empty()).then_some(ident)
 }

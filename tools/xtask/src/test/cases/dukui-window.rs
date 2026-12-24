@@ -46,14 +46,8 @@ const COUNTER_FILE: &str = "org.example.counter-0.1.0.dkv";
 /// for one of its members.
 const COUNTER_FOLDER: &str = "target/dukui-boot";
 
-/// Where the disk's programs are built: not where the image's are, as the
-/// window server there has no test input.
-const TARGET: &str = "programs-test-input";
-
-/// The packages the disk holds, with the feature the window server is
-/// built with.
+/// The packages the disk holds.
 const PACKAGES: [&str; 3] = ["windowd", "dukui-driver", "dukui-test"];
-const FEATURE: &str = "windowd/test-input";
 
 /// The script the desktop runs. Each tool's output goes to the kernel's
 /// log, after a line that says which step it is. The first window of a
@@ -214,17 +208,8 @@ pub(super) fn make_disk_of(
     script: &str,
     extra: &[PathBuf],
 ) -> Result<(), String> {
-    let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
-    let target = ctx.target.join(TARGET);
-    userspace::forget_stale_programs_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
-    let mut cmd = userspace::std_cargo(ctx, "build", &toolchain).map_err(|err| err.to_string())?;
-    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", FEATURE]);
-    for package in packages {
-        cmd.args(["-p", package]);
-    }
-    process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;
-    let built = target.join(userspace::STD_TARGET_NAME).join("release");
-    let run = target.join("run.sh");
+    let built = userspace::with_test_input(ctx, packages).map_err(|err| err.to_string())?;
+    let run = built.join("run.sh");
     std::fs::write(&run, script).map_err(|err| format!("writing {}: {err}", run.display()))?;
 
     let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));

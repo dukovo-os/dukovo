@@ -21,6 +21,7 @@
 use std::fmt;
 
 use super::catalogs::Kind;
+use super::developed::{Developed, Developing};
 use super::minisign::PublicKey;
 use super::names;
 use super::rollover::{self, Link};
@@ -98,7 +99,7 @@ impl Place {
 }
 
 /// A number as the files write it: decimal, no sign, no leading zero.
-fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+pub(super) fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
     let plain = !text.is_empty()
         && text.bytes().all(|b| b.is_ascii_digit())
         && (text == "0" || !text.starts_with('0'));
@@ -273,10 +274,14 @@ pub struct Registry {
     pub defaults: Vec<LineDefault>,
     pub withdrawn: Vec<Withdrawn>,
     pub names: Vec<Named>,
+    /// The apps that run from folders, and the keys that may sign one (ADR
+    /// 1244): in files of their own, which [`Registry::read`] and
+    /// [`Registry::texts`] have no part of.
+    pub developing: Developing,
 }
 
 /// Splits `line` into exactly `N` tab-separated fields.
-fn fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
+pub(super) fn fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
     let parts: Vec<&str> = line.split('\t').collect();
     let parts: [&str; N] = parts
         .try_into()
@@ -289,7 +294,7 @@ fn fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
 
 /// Reads each line of `text`, a file's, with `read`; says which line is
 /// wrong.
-fn lines<T>(
+pub(super) fn lines<T>(
     name: &str,
     text: &str,
     read: impl Fn(&str) -> Result<T, String>,
@@ -308,12 +313,12 @@ fn checked_id(id: &str) -> Result<String, String> {
     Ok(id.into())
 }
 
-fn checked_full_id(id: &str) -> Result<String, String> {
+pub(super) fn checked_full_id(id: &str) -> Result<String, String> {
     manifest::bundle::check_full_id(id)?;
     Ok(id.into())
 }
 
-fn checked_hex(text: &str) -> Result<String, String> {
+pub(super) fn checked_hex(text: &str) -> Result<String, String> {
     let hex = text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     hex.then(|| text.into()).ok_or_else(|| format!("{text:?} is not a SHA-256"))
 }
@@ -438,6 +443,7 @@ impl Registry {
             defaults,
             withdrawn,
             names,
+            developing: Developing::default(),
         };
         registry.check()?;
         Ok(registry)
@@ -574,6 +580,20 @@ impl Registry {
     /// The bundle `id` installed in `place`.
     pub fn installed(&self, place: Place, id: &str) -> Option<&Installed> {
         self.installed.iter().find(|i| i.place == place && i.id == id)
+    }
+
+    /// The app `id` that `uid` runs from a folder.
+    pub fn developed(&self, uid: u32, id: &str) -> Option<&Developed> {
+        self.developing.app(uid, id)
+    }
+
+    /// The app `id` that `uid` runs: the one from their folder, then the one
+    /// installed for them, then everyone's.
+    pub fn runs(&self, uid: u32, id: &str) -> Option<&Installed> {
+        let developed = self.developed(uid, id).map(|developed| &developed.app);
+        developed
+            .or_else(|| self.installed(Place::User(uid), id))
+            .or_else(|| self.installed(Place::Everyone, id))
     }
 
     /// The key `id`, or the ID of its line, is bound to in `place`.
@@ -873,6 +893,17 @@ impl Registry {
         Ok(name)
     }
 
+    /// Lets go of the name of the ID `base_id` when nobody runs an app of it
+    /// from a folder any more. An installed app's name is its for good, as
+    /// others may know its folders by it; such an app is its developer's
+    /// alone, and each ID a person tries would take a name for good.
+    pub fn release_developed_name(&mut self, base_id: &str) {
+        let runs = |one: &Developed| self::base_id(&one.app.id) == base_id;
+        if dkv::develop::is_developed(base_id) && !self.developing.apps.iter().any(runs) {
+            self.names.retain(|named| named.id != base_id);
+        }
+    }
+
     /// Names each ID it knows of that has no name, from a release before
     /// names were: each ID installed or kept, or bound to a key or a
     /// catalog, the first to come first, so that the oldest install keeps
@@ -936,6 +967,11 @@ pub enum Trust {
     /// it removes the app of the old key, sets its data aside, and binds
     /// the ID to this key and to the catalog.
     Takes { catalog: String, old: PublicKey, since: u64 },
+    /// It is a key that the person added, from the computer `from`, for the
+    /// apps they run from folders (ADR 1252). It installs nothing, so
+    /// [`Registry::trust`] never says this: to an install such a key is
+    /// [`Trust::Unknown`].
+    Added { from: String, since: u64 },
 }
 
 impl Trust {
@@ -946,7 +982,7 @@ impl Trust {
             Trust::Catalog { name, .. } | Trust::Takes { catalog: name, .. } => Some(name),
             Trust::NewKey { catalog, .. } => catalog.as_deref(),
             Trust::Bound { .. } | Trust::BoundForEveryone { .. } => None,
-            Trust::Developer | Trust::Unknown => None,
+            Trust::Developer | Trust::Unknown | Trust::Added { .. } => None,
         }
     }
 }
@@ -1662,6 +1698,35 @@ mod tests {
             "com.example.notes\tnotes-2\t20\norg.example.notes\tnotes\t10\n\
              org.kernel.linux\tlinux-2\t40\n"
         );
+    }
+
+    #[test]
+    fn an_app_that_runs_from_a_folder_has_a_name_as_long_as_somebody_runs_it() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.name("org.example.notes", 1).unwrap(), "notes");
+        assert_eq!(registry.name("org.example.notes.dev", 1).unwrap(), "notes-dev");
+        let developed = |uid| Developed {
+            app: Installed {
+                place: Place::User(uid),
+                id: "org.example.notes.dev".into(),
+                version: "1".into(),
+                key: key(1),
+                list: "ab".repeat(32),
+                when: 1,
+            },
+            path: "/users/alex/notes".into(),
+        };
+        registry.developing.record(developed(1000)).unwrap();
+        registry.developing.record(developed(1001)).unwrap();
+        registry.developing.forget(1000, "org.example.notes.dev").unwrap();
+        registry.release_developed_name("org.example.notes.dev");
+        assert_eq!(registry.name_of("org.example.notes.dev"), Some("notes-dev"));
+        registry.developing.forget(1001, "org.example.notes.dev").unwrap();
+        registry.release_developed_name("org.example.notes.dev");
+        assert_eq!(registry.name_of("org.example.notes.dev"), None);
+        // A name of what may be installed is for good.
+        registry.release_developed_name("org.example.notes");
+        assert_eq!(registry.name_of("org.example.notes"), Some("notes"));
     }
 
     #[test]

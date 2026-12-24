@@ -1128,6 +1128,7 @@ mod tests {
             signature: "3fa2c4d19e0b7a61".into(),
             seen: 2,
             reported,
+            frames: Vec::new(),
         }
     }
 

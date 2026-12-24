@@ -185,6 +185,57 @@ that name of the asker's lines, their own before everyone's, and the
 add-ons' path; a link to one that went goes then. Removing a line
 with *--purge* removes its add-ons with its data.
 
+# APPS IN FOLDERS
+
+A person runs an app from the folder they build it in, without installing
+it, with *bundle develop* (ADR 1244). bundled is sent the folder, open,
+and its path, and goes on when the path leads there through no link. It
+holds the folder to what an install holds an archive to, and to this: the
+folder and all in it belong to the person, nobody else may change any of
+it, and its list is signed by their developer key or by a key they added.
+It keeps the folder's path, key, version and list, under the ID of the
+manifest with _.dev_ behind it. By that ID the app's data, its answers and
+its folder names are apart from those of the installed app; no bundle that
+installs has such an ID.
+
+At each start bundled makes these checks again, and the app's runner makes
+them once more against the key and the hash of the list that bundled
+found. The folder is not sealed: a program with the person's access can
+change a file of it after that, and so can an app that was given that
+folder. What runs in the sandbox has the rights of the _.dev_ app all the
+same; a command that runs with the person's access has theirs.
+
+Asked to run another build of an app, or to remove one, bundled first has
+what runs of it from the folder end, and waits five seconds at most. A
+build that it refuses ends nothing. It follows no command that runs with the
+person's access, which goes on.
+
+Such an app is listed, found by its ID and removed as the person's bundles
+are, and its folder stays when it is removed. No command is linked for it,
+and updates, holds and rollbacks pass it by. When its folder is gone it is
+listed as gone and not offered to start.
+
+A key that a person adds, of another computer of theirs (ADR 1252), signs
+apps in folders and nothing else: a bundle to install that is signed by it
+is signed by a key this computer does not know. bundled takes one only
+from a program of the person's outside every app's sandbox, tells them of
+it in a notification, and ends the running apps a key signed when it is
+removed.
+
+An app runs under the ID of its release, with the installed app's data, on
+a test machine alone, whose image has _/system/resources/test-machine_.
+
+# SETTINGS
+
+An administrator changes these in _/system/settings/bundled.toml_. bundled
+reads the file each time it needs it.
+
+*develop*
+	Whether people run apps from folders of theirs: *true* unless it is
+	*false*. With *false* no such app starts and no key is added, whoever
+	asks. A file that does not read counts as *false*, since it may be the
+	one that says so.
+
 # APPS' DATA
 
 What an app keeps for a person is in _/users/.app-data/NUMBER/NAME_, with
@@ -369,9 +420,10 @@ counted apart from those any program opens, so that none of these pushes out
 one of an app.
 
 Asked *forget-person* _UID_ by root, bundled forgets every grant of that
-account, in its memory and its file: *authd*(8) asks it as it erases the
-guest's last session (ADR 1126), so that the next guest, who has another
-number, is asked again.
+account, in its memory and its file, the apps it ran from folders and the
+keys it added for them: *authd*(8) asks it as it removes an account (ADR
+1252), and as it erases the guest's last session (ADR 1126), so that the
+next guest, who has another number, is asked again.
 
 # CATALOGS
 
@@ -829,6 +881,26 @@ _/system/state/bundled/feeds/PLACE/ID_
 _/system/state/bundled/developer-keys_
 	Each person's developer key, which *bundle new* and *bundle key*
 	tell bundled.
+
+_/system/state/bundled/developed_
+	The apps people run from folders: for each its person, ID, version,
+	key, the SHA-256 of its signed list, when it last ran, and the folder;
+	mode 0600. A person has at most 64. There is no such file before the
+	first. One bundled cannot read is set aside as _developed.bad_, and its
+	apps are run by their folders again.
+
+_/system/state/bundled/develop-keys_
+	The keys people added for apps in folders: for each its person, the
+	key, when it was added, and the computer it came from; mode 0600. A
+	person has at most 16. One bundled cannot read is set aside as
+	_develop-keys.bad_, and its keys are added again.
+
+_/system/settings/bundled.toml_
+	What an administrator sets (SETTINGS).
+
+_/system/resources/test-machine_
+	The mark of a test machine's image, where an app may run from a folder
+	under the ID of its release. No release has it.
 
 _/system/state/grants/UID_
 	Each person's grants, by their user number, mode 0600. One bundled
