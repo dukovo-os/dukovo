@@ -11,7 +11,8 @@
 # The 2D renderer's shared types. The patch has the cubic flattening's
 # subdivision count computed the same on every SIMD level, strips made
 # from coverage given ready-made, and a paint with a coverage for each
-# color component (text on striped LCD pixels).
+# color component (text on striped LCD pixels). It also mends a clip that
+# begins at the right edge of what is drawn.
 [[crate]]
 name = "vello_common"
 version = "0.5.0"
