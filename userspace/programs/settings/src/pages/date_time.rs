@@ -271,11 +271,16 @@ impl Clock {
         clock
     }
 
-    /// Reads which zone the computer is in, and whose country that is.
+    /// Reads which zone the computer is in, and whose country that is where
+    /// the zone is another: the zone costs one link, the country a table.
     fn look(&mut self) {
-        self.zone = region::zone_of(&self.computer.localtime);
+        let zone = region::zone_of(&self.computer.localtime);
+        if zone == self.zone {
+            return;
+        }
         let zoneinfo = &self.computer.zoneinfo;
-        self.country = self.zone.as_deref().and_then(|zone| region::country_of(zoneinfo, zone));
+        self.country = zone.as_deref().and_then(|zone| region::country_of(zoneinfo, zone));
+        self.zone = zone;
     }
 
     fn listen(&self, cx: &mut Cx<Clock>) {
@@ -434,7 +439,8 @@ impl Component for Clock {
                 self.look();
                 self.listen(cx);
             }
-            ClockCommand::Tick => {}
+            // Something else than this page may set the zone.
+            ClockCommand::Tick => self.look(),
             ClockCommand::Read(key, value) => self.choose(key, &value, cx),
         }
     }

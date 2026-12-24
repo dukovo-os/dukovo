@@ -7,7 +7,7 @@
 //! command that is there, and has rested for a moment or the field was
 //! left: a command half typed is often a program too. Until then the row
 //! says which is missing. `settings added-by-you new` opens the page with
-//! an empty row.
+//! an empty row, or the row of a launcher whose file a person named `new`.
 //!
 //! When a program added here does not start, "Try it" says why.
 
@@ -23,7 +23,7 @@ use dukui::layout::{Path as Line, Point};
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
 use dukui::style::Token;
-use launchers::own::{NAME_MAX, Own};
+use launchers::own::{NAME_MAX, NEW, Own};
 use launchers::run::Command;
 use serde_json::{Value, json};
 use settings_file::desktop::PINS_MOST;
@@ -52,10 +52,6 @@ const INDENT: f64 = 28.0;
 
 /// The most characters taken of a field.
 const TYPED_MOST: usize = 4096;
-
-/// The word that asks for an empty row where the file of a launcher would
-/// be named, and so no file of one made here.
-const NEW: &str = "new";
 
 /// What the row that was opened empty is told apart by while it is open,
 /// whatever its file is called once it has one: a new key would make its
@@ -439,9 +435,7 @@ impl List {
         let file = file.unwrap_or_else(|| {
             // The file is named by what the person called it.
             let called = Command { folder: String::new(), words: vec![draft.name.clone()] };
-            let mut taken = store.own().to_vec();
-            taken.push(Own { file: NEW.to_owned(), ..Own::default() });
-            Own::of(called, false, &taken).file
+            Own::of(called, false, store.own()).file
         });
         Own {
             file,
@@ -551,10 +545,7 @@ impl List {
     /// Opens the row that the store has to show, if it has one.
     fn look(&mut self, cx: &mut Cx<List>) {
         let Some(show) = self.store.get().show().map(str::to_owned) else { return };
-        if show == NEW {
-            self.add(cx);
-        } else {
-            let Some(own) = self.saved(&show) else { return };
+        if let Some(own) = self.saved(&show) {
             // A new launcher whose file's name was taken got another: the
             // row stays as it is typed.
             let renamed = self.open.as_ref().is_some_and(|open| {
@@ -564,6 +555,10 @@ impl List {
                 Some(open) if renamed => open.file = Some(own.file),
                 _ => self.open = Some(Draft::of(&own)),
             }
+        } else if show == NEW {
+            self.add(cx);
+        } else {
+            return;
         }
         cx.send(&self.store, StoreCommand::ShowOwn(None));
     }

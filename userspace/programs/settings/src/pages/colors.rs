@@ -11,6 +11,7 @@ use dukui::Attributes;
 use dukui::prelude::*;
 use serde_json::json;
 
+use super::display::half_hours;
 use super::{Group, Page};
 use crate::key::Key::{self, Windows};
 use crate::rows::{Row, choice, heading, named_swatches, own, slider};
@@ -146,18 +147,17 @@ impl Hours {
         Hours { store }
     }
 
-    /// A box of the half hours of a day for `key`, which has `built` where
-    /// no file says an hour.
-    fn hour(&self, key: Key, built: &str) -> Element<HourCommand> {
+    /// The hour of `key`, or `built` where no file says one.
+    fn time(&self, key: Key, built: &str) -> String {
         let value = self.store.get().value(key);
         let set = value.as_str().filter(|word| word.parse::<Time>().is_ok());
-        let now = set.unwrap_or(built).to_owned();
-        let mut of: Vec<String> =
-            (0..48).map(|at| format!("{:02}:{:02}", at / 2, at % 2 * 30)).collect();
-        if !of.contains(&now) {
-            of.push(now.clone());
-            of.sort_unstable();
-        }
+        set.unwrap_or(built).to_owned()
+    }
+
+    /// A box for `key`, which holds `now`, of the half hours of a day but
+    /// `other`: with one time in both boxes the theme is always dark.
+    fn hour(key: Key, now: String, other: &str) -> Element<HourCommand> {
+        let of = half_hours(&now, other);
         let name = HourCommand::Set(key, String::new()).message();
         let combo = dukui::choice(now, move |value: String| HourCommand::Set(key, value))
             .of(of)
@@ -176,7 +176,10 @@ impl Component for Hours {
     type Command = HourCommand;
 
     fn view(&self) -> Element<HourCommand> {
-        col![self.hour(LIGHT_FROM, MORNING), self.hour(DARK_FROM, EVENING)].spacing(10.0)
+        let light = self.time(LIGHT_FROM, MORNING);
+        let dark = self.time(DARK_FROM, EVENING);
+        col![Self::hour(LIGHT_FROM, light.clone(), &dark), Self::hour(DARK_FROM, dark, &light),]
+            .spacing(10.0)
     }
 
     fn command_state(&self, command: &HourCommand) -> CommandState {

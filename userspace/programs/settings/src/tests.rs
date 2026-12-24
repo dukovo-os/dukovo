@@ -797,6 +797,26 @@ fn settings_opens_an_empty_row_when_it_is_started_with_new() {
 }
 
 #[test]
+fn a_launcher_whose_file_is_new_opens_where_its_row_is_asked_for() {
+    let folder = Folder::with("", "");
+    own_programs(&folder);
+    let launchers = folder.files().launchers.0;
+    let command = Command { folder: String::new(), words: vec!["sh".into()] };
+    let new = Own { file: "new".into(), name: "New".into(), command, ..Own::default() };
+    launchers::own::write(&launchers, &new).unwrap();
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    let files = stage.app.test_folder();
+    let (page, new) = (files.file("added-by-you", ""), files.file("new", ""));
+    stage.app.open_files([&page, &new]);
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::TextField, "Name").value(), "New");
+    assert!(stage.app.find(Role::Button, "New").is_expanded());
+}
+
+#[test]
 fn each_mistake_of_a_program_stands_under_its_field_and_a_name_stops_at_its_most() {
     let mut stage = Stage::new();
     stage.go("Added by you");
@@ -1023,6 +1043,25 @@ fn a_screen_s_own_picture_is_a_file_or_a_color_too() {
     stage.app.check_accessibility();
     // The wallpaper of all screens stays.
     assert_eq!(stage.folder.has(Key::Desktop("wallpaper.picture")), None);
+}
+
+#[test]
+fn a_screen_that_is_plugged_in_or_pulled_out_has_its_own_picture_to_choose_or_none() {
+    let mut stage = Stage::on_machine("Wallpaper", "");
+    let hardware = stage.folder.files().computer.hardware;
+    let plug = |two| {
+        let document = screens_document(two);
+        program(&hardware, &format!("cat <<'END'\n{document}\nEND"));
+    };
+    plug(false);
+    stage.app.change_screens();
+    stage.app.settle();
+    stage.app.expect_none(Role::ComboBox, "Screen 2");
+    plug(true);
+    stage.app.change_screens();
+    stage.app.settle();
+    stage.app.expect(Role::CheckBox, "One picture across all screens");
+    stage.app.find_containing(Role::ComboBox, "Screen 2");
 }
 
 #[test]
@@ -1583,6 +1622,29 @@ fn how_the_person_reads_it_follows_the_country_of_a_zone_that_is_changed() {
 }
 
 #[test]
+fn a_zone_that_something_else_sets_shows_with_its_country_s_hours() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    let machine = folder.files().computer;
+    fs::write(machine.zoneinfo.join("iso3166.tab"), "US\tUnited States\nDE\tGermany\n").unwrap();
+    let zones = "US\t+3\tAmerica/Denver\nDE\t+5\tEurope/Berlin\n";
+    fs::write(machine.zoneinfo.join("zone.tab"), zones).unwrap();
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Date and time");
+    stage.app.find_containing(Role::Label, "Denver");
+    assert!(stage.app.find(Role::RadioButton, "12 hours, 9:41 PM").is_checked());
+    fs::remove_file(&machine.localtime).unwrap();
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Berlin", &machine.localtime).unwrap();
+    stage.app.advance(Duration::from_secs(10));
+    stage.app.settle();
+    stage.app.find_containing(Role::Label, "Berlin");
+    assert!(stage.app.find(Role::RadioButton, "24 hours, 21:41").is_checked());
+}
+
+#[test]
 fn the_clock_on_the_taskbar_shows_as_the_bar_has_it() {
     let line = |desktop: &str| {
         let folder = Folder::with(desktop, "");
@@ -1662,6 +1724,25 @@ fn a_theme_by_the_time_of_day_has_its_two_hours() {
     stage.app.press("Enter");
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Windows("look.dark_from")), Some(json!("20:00")));
+}
+
+#[test]
+fn an_hour_of_the_theme_is_not_offered_in_the_box_beside_it() {
+    let desktop = Folder::with("", "");
+    let hours = r#"{"look": {"theme": "by-time", "light_from": "05:00", "dark_from": "06:00"}}"#;
+    fs::write(&desktop.files().windows.1, hours).unwrap();
+    let mut stage = Stage::opened(desktop);
+    stage.go("Colors and theme");
+    stage.app.click(Role::ComboBox, "Dark from");
+    stage.app.expect(Role::ListItem, "05:30");
+    stage.app.expect_none(Role::ListItem, "05:00");
+    stage.app.press("Escape");
+    stage.app.click(Role::ComboBox, "Light from");
+    // The list opens with the chosen hour at its foot.
+    stage.app.press("Down");
+    stage.app.press("Down");
+    stage.app.expect(Role::ListItem, "05:30");
+    stage.app.expect_none(Role::ListItem, "06:00");
 }
 
 #[test]

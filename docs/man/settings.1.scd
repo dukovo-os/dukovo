@@ -185,7 +185,8 @@ with no row.
 	program has a name and a command that is there, and what keeps it from
 	being written stands under its field. With the ID of a program, the
 	name of its file without _.json_, its row is open. With *new*, an empty
-	row is open and the keyboard is in its first field.
+	row is open and the keyboard is in its first field, unless a program's
+	file is named so, whose row is open instead.
 
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which

@@ -34,6 +34,10 @@ pub const PERSONAL: &str = ".local/share/launchers";
 /// ID has a dot.
 pub const OWN: &str = "own";
 
+/// The word that asks the Settings program for an empty row where the file of
+/// a launcher would be named, and so no file of one made here.
+pub const NEW: &str = "new";
+
 /// The most of them: a menu with more is of no use, and a folder that
 /// something fills costs no more than this to read.
 pub const FILES_MAX: usize = 256;
@@ -350,7 +354,8 @@ pub fn name_of(program: &str) -> String {
 }
 
 /// The names that the file of a launcher called `name` can have, in the
-/// order that they are tried: its words, then those with a number.
+/// order that they are tried: its words, then those with a number, but never
+/// [`NEW`].
 fn names_of(name: &str) -> impl Iterator<Item = String> {
     /// The room for the number behind it.
     const NUMBER: usize = 5;
@@ -364,7 +369,7 @@ fn names_of(name: &str) -> impl Iterator<Item = String> {
     }
     let first = word.clone();
     let numbered = (2..).map(move |number: usize| format!("{word}-{number}"));
-    std::iter::once(first).chain(numbered)
+    std::iter::once(first).chain(numbered).filter(|file| file != NEW)
 }
 
 /// A name for the file of a launcher called `name` that none of `others`
@@ -523,6 +528,8 @@ mod tests {
         let second = own("./backup_photos", std::slice::from_ref(&first));
         assert_eq!(second.file, "backup-photos-2");
         assert_eq!(own("写真", &[first, second]).file, "program");
+        // The word asks Settings for an empty row, so no file takes it.
+        assert_eq!(own("new.sh", &[]).file, "new-2");
         for odd in ["a".repeat(90).as_str(), "--", "写真", "É-", "9 lives"] {
             assert_eq!(own(odd, &[]).check(), Ok(()), "{odd}");
         }

@@ -1085,8 +1085,20 @@ fn hour(word: &str) -> Text {
     word.parse::<Time>().map_or_else(|_| Text::data(word), dukui::format::time)
 }
 
-/// A box of the half hours of a day, with `now` among them and without
-/// `other`, the hour of the box beside it: with one time in both the light
+/// The half hours of a day without `other`, the hour of the box beside, and
+/// with `now`, the one that the box holds, if it holds one.
+pub(super) fn half_hours(now: &str, other: &str) -> Vec<String> {
+    let mut of: Vec<String> =
+        (0..48).map(|at| format!("{:02}:{:02}", at / 2, at % 2 * 30)).collect();
+    of.retain(|hour| hour != other);
+    if !now.is_empty() && !of.iter().any(|hour| hour == now) {
+        of.push(now.to_owned());
+        of.sort_unstable();
+    }
+    of
+}
+
+/// A box of the [`half_hours`] of a day: with one time in both boxes the light
 /// never shows. With `all_day` the word for that, which is empty, is first.
 fn hours(
     now: String,
@@ -1095,13 +1107,7 @@ fn hours(
     make: fn(String) -> NightCommand,
     name: Text,
 ) -> Element<NightCommand> {
-    let mut of: Vec<String> =
-        (0..48).map(|at| format!("{:02}:{:02}", at / 2, at % 2 * 30)).collect();
-    of.retain(|hour| hour != other);
-    if !now.is_empty() && !of.contains(&now) {
-        of.push(now.clone());
-        of.sort_unstable();
-    }
+    let mut of = half_hours(&now, other);
     if all_day || now.is_empty() {
         of.insert(0, String::new());
     }

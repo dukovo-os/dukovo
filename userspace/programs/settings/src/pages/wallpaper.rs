@@ -419,6 +419,7 @@ impl Component for Pictures {
 #[derive(Clone, Debug, PartialEq)]
 enum ScreensCommand {
     Found(Vec<Screen>),
+    Heard(SystemEvent),
     Span(bool),
     /// A screen's key, the box's words and the picture.
     Own(String, Text, String),
@@ -433,6 +434,7 @@ impl Commands for ScreensCommand {
     fn id(&self) -> &'static str {
         match self {
             ScreensCommand::Found(_) => "wallpaper.screens-found",
+            ScreensCommand::Heard(_) => "wallpaper.screens-heard",
             ScreensCommand::Span(_) => "wallpaper.span",
             ScreensCommand::Own(..) => "wallpaper.screen",
             ScreensCommand::Chosen(..) => "wallpaper.screen-chosen",
@@ -444,7 +446,9 @@ impl Commands for ScreensCommand {
 
     fn attributes(&self) -> Attributes {
         match self {
-            ScreensCommand::Found(_) | ScreensCommand::Chosen(..) => Attributes::new().internal(),
+            ScreensCommand::Found(_) | ScreensCommand::Heard(_) | ScreensCommand::Chosen(..) => {
+                Attributes::new().internal()
+            }
             _ => Attributes::new(),
         }
     }
@@ -588,6 +592,14 @@ impl Screens {
         col![row, row![under, colors].spacing(12.0)].spacing(10.0)
     }
 
+    /// Asks which screens there are.
+    fn ask(&self, cx: &mut Cx<Screens>) {
+        let computer = self.store.get().computer().clone();
+        let work = move || host::screens(&computer).unwrap_or_default();
+        // Of two answers the later one holds, whichever comes first.
+        cx.spawn_blocking(work, ScreensCommand::Found).latest("screens");
+    }
+
     /// Gives the screen `screen` the picture `word`, or none of its own.
     fn give(&self, screen: String, word: String, cx: &mut Cx<Screens>) {
         let edit = Edit::new(move |value| with_own(value, &screen, &word));
@@ -610,9 +622,11 @@ impl Component for Screens {
     }
 
     fn start(&self, cx: &mut Cx<Screens>) {
-        let computer = self.store.get().computer().clone();
-        let work = move || host::screens(&computer).unwrap_or_default();
-        cx.spawn_blocking(work, ScreensCommand::Found);
+        self.ask(cx);
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ScreensCommand> {
+        subscriptions![system::events(ScreensCommand::Heard)]
     }
 
     fn command_state(&self, command: &ScreensCommand) -> CommandState {
@@ -629,6 +643,10 @@ impl Component for Screens {
     fn run(&mut self, command: ScreensCommand, cx: &mut Cx<Screens>) {
         match command {
             ScreensCommand::Found(screens) => self.screens = screens,
+            ScreensCommand::Heard(SystemEvent::Returned | SystemEvent::ScreensChanged) => {
+                self.ask(cx);
+            }
+            ScreensCommand::Heard(_) => {}
             ScreensCommand::Span(span) => {
                 cx.send(&self.store, set(SPAN, json!(span)));
             }
