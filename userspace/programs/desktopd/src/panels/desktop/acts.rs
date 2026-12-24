@@ -15,7 +15,7 @@ use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::kinds::Kind;
 use file_kit::list::Item;
-use file_kit::menus::{Does, made_templates_folder};
+use file_kit::menus::{Does, Template, made_templates_folder};
 use file_kit::names::{self, Name};
 use file_kit::paste::{self, Came, Paste, on_clipboard};
 use file_kit::work::Then;
@@ -344,7 +344,7 @@ impl Desktop {
             Does::NewFrom(template) => {
                 let shared = self.files.get();
                 let found = shared.templates().iter().find(|own| own.path == template);
-                let Some(name) = found.map(|found| found.new_name()) else { return };
+                let Some(name) = found.map(Template::new_name) else { return };
                 drop(shared);
                 self.make(&Act::MakeFile, &template, &name, Then::Name, cx);
             }

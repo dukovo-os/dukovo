@@ -332,7 +332,7 @@ impl Desktop {
         {
             self.moved(moved, point, cx);
         } else if let Some(app) = app.filter(|_| moved.is_none()) {
-            self.app_dropped(app.launcher, point, cx);
+            self.app_dropped(&app.launcher, point, cx);
         } else {
             self.files_dropped(&paste, point, cx);
         }
@@ -385,17 +385,17 @@ impl Desktop {
     }
 
     /// The app `launcher` of a menu or the taskbar was dropped at `point`.
-    fn app_dropped(&self, launcher: String, point: Point, cx: &mut Cx<Desktop>) {
+    fn app_dropped(&self, launcher: &str, point: Point, cx: &mut Cx<Desktop>) {
         let desk = self.desk.get();
         let (grid, placed) = (self.grid(&desk), self.placed(&desk));
         let rules = Desktop::rules(&desk);
-        let there = placed.iter().find(|icon| icon.id.app() == Some(&launcher));
+        let there = placed.iter().find(|icon| icon.id.app() == Some(launcher));
         let change = if let Some(there) = there {
             let id = there.id.clone();
             let by = point - grid.rect(there.at).center();
             grid::dropped(&grid, rules, &placed, std::slice::from_ref(&id), (&id, by))
         } else {
-            Some(grid::added(&grid, rules, &placed, &launcher, point))
+            Some(grid::added(&grid, rules, &placed, launcher, point))
         };
         drop(desk);
         if let Some(change) = change {
