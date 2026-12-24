@@ -377,16 +377,28 @@ mod two_folders {
     }
 
     #[test]
-    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+    fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");
-        app.resize(440, 480);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Size");
-        app.expect_none(Role::ColumnHeader, "Kind");
-        app.resize(1280, 760);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Kind");
+        app.expect(Role::Row, "anna.txt");
+        for (width, shown) in [
+            // One of two folders side by side.
+            (480, &["Changed", "Size"][..]),
+            // The largest text on a small screen.
+            (360, &[]),
+            (1280, &["Changed", "Kind", "Size"]),
+        ] {
+            app.resize(width, 480);
+            app.settle();
+            app.expect(Role::ColumnHeader, "Name");
+            for column in ["Changed", "Kind", "Size"] {
+                if shown.contains(&column) {
+                    app.expect(Role::ColumnHeader, column);
+                } else {
+                    app.expect_none(Role::ColumnHeader, column);
+                }
+            }
+        }
     }
 }
 

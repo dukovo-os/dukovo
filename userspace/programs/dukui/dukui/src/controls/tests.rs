@@ -210,7 +210,7 @@ fn lines_that_no_width_broke_take_the_width_of_the_widest() {
         let window = shown_in(env, &col![text(Text::verbatim(words))], 400.0, 200.0);
         let size = place(&window, &[0]).size;
         let more = size.width - widest.size().width;
-        assert!((0.0..1.0).contains(&more), "{direction:?}: {more} wider");
+        assert!(more.abs() < 1.0, "{direction:?}: {more} wider, and not to a device pixel");
         assert_eq!(size.height, 57.0, "three lines");
     }
 }

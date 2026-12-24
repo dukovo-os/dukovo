@@ -28,6 +28,7 @@ use crate::commands::{About, AtlasCommand, OnList};
 use crate::listed::{ListId, Listed};
 use crate::menu::context;
 use crate::pane::{Pane, PaneId};
+use crate::parts;
 use crate::window::Atlas;
 
 /// The files of `pane`, as its view shows them.
@@ -40,7 +41,8 @@ pub fn shown(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Look::Tiles => tiles::tiles(atlas, pane),
         Look::Content => content::content(atlas, pane),
     };
-    named(atlas, pane, pane.own(), files)
+    let (name, _) = parts::name_of(pane, atlas.common.get().places());
+    named(atlas, pane, pane.own(), files.accessible_name(name))
 }
 
 /// `files`, which show `list` of `pane`, with their name and their menu.
@@ -174,3 +176,6 @@ macro_rules! grouped {
 }
 
 use {files, grouped, rows};
+
+#[cfg(test)]
+mod tests;

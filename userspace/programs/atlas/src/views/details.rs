@@ -43,13 +43,12 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 
 /// The column `column`, which leaves the table when it has no room for it:
 /// the kind first, as the icon says it too, then the others, the later one
-/// stands among all, `at`, the earlier, and the size last.
+/// stands among all, `at`, the earlier.
 fn described(id: ListId, column: Column, at: usize) -> dukui::TableColumn<Atlas, Name> {
     let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)
     });
     let described = described.id(column).sort_key(column).width(columns::width(column));
-    // The icon shows the kind too, so that leaves first.
     let turn = if column == Column::Kind { 1 } else { 20 - at as u32 };
     match column {
         Column::Name => described.required().least_width(NAME),
