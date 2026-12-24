@@ -145,9 +145,39 @@ fn why(error: ImageError) -> Nothing {
 /// What the file says of its picture, if there is room for it.
 fn header(file: &[u8]) -> Result<Header, Nothing> {
     let header = probe(file).map_err(why)?;
-    let pixels = u64::from(header.width()) * u64::from(header.height()) * 4;
-    let drawn = if header.format() == Format::Svg { 0 } else { pixels };
+    let pixels = u64::from(header.width()) * u64::from(header.height());
+    let drawn = pixels * bytes_a_pixel(file, header.format());
     if file.len() as u64 + drawn + BESIDE > MEMORY { Err(Nothing::TooLarge) } else { Ok(header) }
+}
+
+/// What a pixel takes while the picture is decoded, its 4 bytes of RGBA
+/// included, rounded up from what was measured at 60 megapixels. A
+/// progressive JPEG file is built from numbers of 2 bytes for each color of
+/// each pixel, and a WebP file has planes or a second picture beside the
+/// pixels.
+fn bytes_a_pixel(file: &[u8], format: Format) -> u64 {
+    match format {
+        // One that is drawn from lines is drawn at the size asked for.
+        Format::Svg => 0,
+        Format::Jpeg if is_progressive(file) => 10,
+        Format::WebP if file.windows(4).take(4096).any(|four| four == b"VP8L") => 8,
+        Format::WebP => 5,
+        _ => 4,
+    }
+}
+
+/// Whether the frame of the JPEG file `file` is progressive, as the mark
+/// that begins it says.
+fn is_progressive(file: &[u8]) -> bool {
+    let mut at = 2;
+    while let Some(&[0xff, mark, high, low]) = file.get(at..at + 4) {
+        match mark {
+            0xc2 | 0xc6 | 0xca | 0xce => return true,
+            0xc0 | 0xc1 | 0xc3 | 0xda => return false,
+            _ => at += 2 + usize::from(u16::from_be_bytes([high, low])),
+        }
+    }
+    false
 }
 
 fn within(side: u32) -> u16 {
@@ -298,7 +328,8 @@ pub(crate) mod tests {
     use file_inside::Pixels;
     use file_work::inside::{Fact, Nothing};
 
-    use super::{Format, Image, count, count_gif, picture, preview, turned};
+    use super::{Format, Image, bytes_a_pixel, count, count_gif, is_progressive};
+    use super::{picture, preview, turned};
     use crate::given::tests::given;
     use crate::photo::tests::block;
 
@@ -425,6 +456,18 @@ pub(crate) mod tests {
         let mut vast = png(1, 1, [0; 3]);
         vast[16..24].copy_from_slice(&[0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff]);
         assert_eq!(picture(given("a.png", &vast), 30), Err(Nothing::TooLarge));
+    }
+
+    #[test]
+    fn a_pixel_takes_more_of_some_files_than_of_others() {
+        let jpeg = |mark| [&[0xff, 0xd8, 0xff, 0xe0, 0, 3, 9, 0xff, mark, 0, 2][..]].concat();
+        assert_eq!(bytes_a_pixel(&jpeg(0xc0), Format::Jpeg), 4);
+        assert_eq!(bytes_a_pixel(&jpeg(0xc2), Format::Jpeg), 10);
+        assert_eq!(bytes_a_pixel(b"RIFF\0\0\0\0WEBPVP8L", Format::WebP), 8);
+        assert_eq!(bytes_a_pixel(b"RIFF\0\0\0\0WEBPVP8 ", Format::WebP), 5);
+        for cut in 0..11 {
+            assert!(!is_progressive(&jpeg(0xc2)[..cut]));
+        }
     }
 
     #[test]

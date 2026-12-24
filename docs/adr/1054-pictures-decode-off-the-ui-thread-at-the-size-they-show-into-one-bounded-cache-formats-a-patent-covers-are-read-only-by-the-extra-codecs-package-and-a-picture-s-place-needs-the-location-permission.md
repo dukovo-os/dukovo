@@ -70,7 +70,10 @@ lived for years, so each one is written in safe Rust or sandboxed.
   does, inside its walls, and only where its memory holds what a pixel was
   measured to take (6 bytes, 9 with alpha, 24 of an animation, whose
   frames it shows). A lossless picture of more than 32 million pixels is
-  refused too, as reading it takes longer than the program has. A picture keeps its color profile, an ICC
+  refused too, as reading it takes longer than the program has. The other
+  pictures are refused the same way, by what a pixel of their kind takes:
+  a progressive JPEG 10 bytes and a WebP 5 or 8, so that the largest of
+  those are said to be too large rather than end the program. A picture keeps its color profile, an ICC
   profile or CICP code points, and is converted when it is drawn. A
   profile the converter cannot read is drawn as sRGB. `zune-jpeg` has no
   scaled decoding, so a JPEG is decoded whole and scaled down on the CPU
