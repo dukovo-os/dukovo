@@ -1,0 +1,49 @@
+# The files of Dana, whom the 80 questions of questions.txt are asked for:
+# the path, the day it was changed, and what is inside, if that is text.
+# A | is the end of a line in it.
+documents/Tax 2026.ods | 2026-12-20
+documents/Tax 2025.ods | 2025-12-01
+documents/tax-return-2024.pdf | 2025-04-10
+documents/Syntax notes.md | 2026-11-02 | Verbs come first. || Nouns stand in capitals.
+documents/invoices/invoice-0042.pdf | 2026-12-22
+documents/invoices/invoice-0041.pdf | 2026-11-20
+documents/invoices/Invoice template.odt | 2026-01-10
+documents/letters/Letter to Müller.txt | 2026-10-05 | Dear Mr. Müller, | the taxes for the garden are due in April.
+documents/letters/letter to mueller (old).txt | 2024-10-05 | Dear Mr. Müller, thank you for the roses.
+documents/letters/Café menu.txt | 2026-09-09 | Coffee, tea, cake, crème brûlée
+documents/Résumé.docx | 2026-08-01
+documents/resume old.docx | 2024-02-02
+documents/budget.xlsx | 2026-12-01
+documents/Budget 2026 draft.xlsx | 2026-03-03
+documents/meeting notes.txt | 2026-12-21 | The budget of the garden project | is due on April 3.
+documents/garden plan.txt | 2026-12-22 | Roses, tulips and invoices of the nursery. Budget: 300.
+documents/Straße nach Köln.txt | 2026-07-07 | Bäume und Häuser
+documents/東京都の地図.pdf | 2026-06-06
+documents/報告書.txt | 2026-06-07 | 東京都の税金について
+documents/R&D plan.md | 2026-05-05 | C++ and Rust, side by side.
+documents/C++ primer.pdf | 2025-05-05
+documents/ЁЛКА.txt | 2026-12-10 | Ёлка и подарки
+documents/Λόγος.txt | 2026-02-10 | Ἐν ἀρχῇ
+desktop/to do.txt | 2026-12-23 | Call the bank about the tax.
+desktop/screenshot 2026-12-22 14-03-11.png | 2026-12-22
+downloads/dukovo-1.0.0.iso | 2026-12-15
+downloads/invoice.pdf | 2026-12-19
+downloads/setup.exe | 2025-01-01
+downloads/holiday-photos.zip | 2026-08-20
+downloads/readme.txt | 2025-01-02 | Unpack the archive, then read this.
+music/The Beach Boys/01 Good Vibrations.flac | 2020-01-01
+music/The Beach Boys/02 Barbara Ann.flac | 2020-01-01
+music/Holiday mix.m3u | 2023-07-01
+pictures/IMG_2026_0101.jpg | 2026-01-01
+pictures/IMG2026TaxReport.png | 2026-04-01
+pictures/holiday/beach.png | 2026-08-15
+pictures/holiday/beach house.jpg | 2026-08-16
+pictures/holiday/Beach (2).png | 2026-08-14
+pictures/logo.svg | 2024-04-04
+videos/Birthday beach party.mp4 | 2026-05-30
+videos/holiday.mkv | 2026-08-30
+development/site/README.md | 2026-11-11 | How to build the site: run make.
+development/site/index.html | 2026-11-12 | Welcome to the beach house
+development/site/src/main.rs | 2026-11-13 | fn main() { print_invoice(); }
+development/site/Makefile | 2026-11-10 | site: src/main.rs
+development/notes/getInvoiceTotal.js | 2026-10-10 | function getInvoiceTotal() {}

@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::fs;
+use std::ops::ControlFlow;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::{Inside, Step, walk};
+use crate::order::Why;
+use crate::question::Question;
+use crate::text;
+
+/// A folder that is gone with the test.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// With these files, each with its text.
+    fn new(name: &str, files: &[(&str, &str)]) -> Scratch {
+        let path = std::env::temp_dir().join(format!("finding-walk-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        let scratch = Scratch(path);
+        for (file, text) in files {
+            let path = scratch.0.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        scratch
+    }
+
+    /// What `typed` finds in `folder` of it, in the order it is found.
+    fn find(&self, folder: &str, typed: &str, inside: bool) -> Vec<(String, Why)> {
+        let top = self.0.join(folder);
+        let top = top.to_str().unwrap().trim_end_matches('/');
+        let mut rows = Vec::new();
+        let mut plain = Plain;
+        let near = walk(
+            top,
+            &Question::read(typed),
+            0,
+            if inside { Some(&mut plain) } else { None },
+            &mut |step: Step| {
+                rows.extend(step.rows);
+                ControlFlow::Continue(())
+            },
+        );
+        rows.extend(near.unwrap());
+        let name = |path: &str| path[top.len() + 1..].to_owned();
+        rows.iter().map(|row| (name(&row.path), row.why)).collect()
+    }
+
+    fn names(&self, folder: &str, typed: &str) -> Vec<String> {
+        let mut names: Vec<String> =
+            self.find(folder, typed, false).into_iter().map(|(name, _)| name).collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Plain;
+
+impl Inside for Plain {
+    fn text(&mut self, path: &Path, _: &str) -> Option<String> {
+        let file = fs::File::open(path).ok()?;
+        text::plain(&file, 1 << 20).ok()?.map(|(text, _)| text)
+    }
+}
+
+#[test]
+fn files_are_found_by_name_in_all_folders_the_nearest_first() {
+    let scratch = Scratch::new(
+        "names",
+        &[
+            ("a/b/Tax.ods", "x"),
+            ("a/tax-old/notes.txt", "x"),
+            ("a/other.txt", "tax"),
+            ("b/tax", "x"),
+        ],
+    );
+    let found = scratch.find("a", "tax", false);
+    let expected = [("tax-old".to_owned(), Why::Begins), ("b/Tax.ods".to_owned(), Why::Same)];
+    assert_eq!(found, expected);
+    assert_eq!(scratch.names("", "tax kind:document"), ["a/b/Tax.ods"]);
+    assert_eq!(scratch.names("", "tax -old"), ["a/b/Tax.ods", "b/tax"]);
+}
+
+#[test]
+fn words_may_be_in_the_name_and_the_rest_inside() {
+    let scratch = Scratch::new(
+        "inside",
+        &[
+            ("report.txt", "the taxes of May"),
+            ("may.png", "tax"),
+            ("tax.txt", "June"),
+            ("may.txt", "draft tax"),
+        ],
+    );
+    assert_eq!(scratch.find("", "tax may", false), []);
+    let mut found = scratch.find("", "tax may", true);
+    found.sort();
+    let inside = |name: &str| (name.to_owned(), Why::Inside);
+    assert_eq!(found, [inside("may.txt"), inside("report.txt")]);
+    assert_eq!(scratch.find("", "tax may -draft", true), [inside("report.txt")]);
+}
+
+#[test]
+fn what_is_hidden_is_found_only_when_it_is_meant() {
+    let scratch =
+        Scratch::new("hidden", &[(".config/notes", "x"), (".notes", "x"), ("notes", "x")]);
+    assert_eq!(scratch.names("", "notes"), ["notes"]);
+    assert_eq!(scratch.names("", ".notes"), [".notes"]);
+    assert_eq!(scratch.names("", ".config"), [".config"]);
+    assert_eq!(scratch.names(".config", "notes"), ["notes"]);
+}
+
+#[test]
+fn a_link_is_found_and_not_followed() {
+    let scratch = Scratch::new("links", &[("a/tax", "x")]);
+    symlink(scratch.0.join("a"), scratch.0.join("tax folder")).unwrap();
+    symlink("nowhere", scratch.0.join("tax gone")).unwrap();
+    assert_eq!(scratch.names("", "tax"), ["a/tax", "tax folder", "tax gone"]);
+    assert_eq!(scratch.names("", "tax kind:folder"), ["tax folder"]);
+}
+
+#[test]
+fn a_name_that_nearly_fits_is_offered_when_nothing_does() {
+    let scratch = Scratch::new("near", &[("a/invoice.pdf", "x"), ("b/list", "x")]);
+    assert_eq!(scratch.find("", "invioce", false), [("a/invoice.pdf".to_owned(), Why::Near)]);
+    let scratch = Scratch::new("not-near", &[("a/invoice.pdf", "x"), ("b/c/invioce", "x")]);
+    assert_eq!(scratch.find("", "invioce", false), [("b/c/invioce".to_owned(), Why::Same)]);
+}
+
+#[test]
+fn a_walk_ends_when_it_is_told_to() {
+    let scratch = Scratch::new("ends", &[("a/tax", "x"), ("b/tax", "x"), ("c/tax", "x")]);
+    let mut steps = 0;
+    let top = scratch.0.to_str().unwrap();
+    let near = walk(top, &Question::read("tax"), 0, None, &mut |step| {
+        steps += 1;
+        if step.rows.is_empty() { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+    });
+    assert_eq!((near.unwrap().len(), steps), (0, 2));
+    let nothing = |_: Step| ControlFlow::Continue(());
+    assert!(walk("/no/such", &Question::read("a"), 0, None, &mut { nothing }).is_err());
+}
