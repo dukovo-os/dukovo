@@ -7,12 +7,13 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::io::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Mutex, Once, PoisonError};
-use std::{io, thread};
+use std::thread;
 
-use dukui_host::report::{Answer, Ask, Finding, Level, Listed, Seen, Variant, stem};
+use dukui_host::report::{Ask, Finding, Level, Listed, Seen, Told, Variant, stem};
 use dukui_render::golden;
 
 use super::stay::Stay;
@@ -23,39 +24,47 @@ use crate::testing::TestApp;
 /// The stack of a variant's thread, as large as a program's first.
 const STACK: usize = 8 << 20;
 
-/// Shows the preview in every variant of `ask`, and writes what was seen.
+/// Shows the preview in the variants `ask` has for it, and tells of each as
+/// it begins and once it was seen.
 ///
 /// # Errors
 ///
-/// When the answer cannot be written. A variant that cannot be shown says
-/// why in its own answer.
+/// When a thread does not start. A variant that cannot be shown says why in
+/// what was seen of it.
 pub(super) fn answer(
     ask: &Ask,
-    preview: Listed,
+    preview: &Listed,
     make: &(dyn Fn() -> App + Sync),
 ) -> io::Result<()> {
-    let waiting = Mutex::new(ask.variants.iter().enumerate());
-    let seen = Mutex::new(Vec::with_capacity(ask.variants.len()));
+    let Some(places) = ask.previews.get(&preview.test) else { return Ok(()) };
+    let waiting = Mutex::new(places.iter().filter_map(|place| ask.variants.get(*place)));
     let work = || {
         loop {
             // The lock is not held while a variant is shown.
             let next = waiting.lock().unwrap_or_else(PoisonError::into_inner).next();
-            let Some((place, variant)) = next else { return };
-            let one = see(ask, &preview, variant, make);
-            seen.lock().unwrap_or_else(PoisonError::into_inner).push((place, one));
+            let Some(variant) = next else { return Ok(()) };
+            let test = || preview.test.clone();
+            tell(&Told::Begins { test: test(), variant: variant.name.clone() })?;
+            tell(&Told::Seen { test: test(), seen: see(ask, preview, variant, make) })?;
         }
     };
     thread::scope(|scope| {
-        for _ in 0..ask.at_once.clamp(1, ask.variants.len().max(1)) {
-            let named = thread::Builder::new().name(preview.name.clone()).stack_size(STACK);
-            named.spawn_scoped(scope, work)?;
-        }
-        Ok::<(), io::Error>(())
-    })?;
-    let mut seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
-    seen.sort_by_key(|(place, _)| *place);
-    let seen = seen.into_iter().map(|(_, seen)| seen).collect();
-    Answer { preview, seen }.write(&ask.out)
+        let threads: Vec<_> = (0..ask.at_once.clamp(1, places.len().max(1)))
+            .map(|_| {
+                let named = thread::Builder::new().name(preview.name.clone()).stack_size(STACK);
+                named.spawn_scoped(scope, work)
+            })
+            .collect::<io::Result<_>>()?;
+        threads.into_iter().try_for_each(|thread| match thread.join() {
+            Ok(told) => told,
+            Err(panicked) => panic::resume_unwind(panicked),
+        })
+    })
+}
+
+/// Writes the line of `told`, whole, whatever the app writes beside it.
+fn tell(told: &Told) -> io::Result<()> {
+    writeln!(io::stdout().lock(), "{}", told.line()?)
 }
 
 /// Shows the preview in `variant`.

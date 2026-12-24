@@ -280,6 +280,7 @@ name = "app-watch"
 version = "1.0.0-alpha.1"
 dependencies = [
  "app-build",
+ "dukui-host",
  "ignore",
  "libc",
  "notify",

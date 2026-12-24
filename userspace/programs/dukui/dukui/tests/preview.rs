@@ -78,11 +78,12 @@ fn broken() -> Counter {
 
 #[cfg(feature = "preview")]
 mod asked {
+    use std::collections::BTreeMap;
     use std::io::BufReader;
     use std::path::PathBuf;
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-    use dukui_host::report::{Answer, Ask, LIST, LIVE, Listed, MODE, Variant};
+    use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
     use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
     use dukui_host::wire::{Heard, Receiver, Say, Sender, Tell};
     use dukui_host::{Input, News, Room};
@@ -250,29 +251,48 @@ mod asked {
             variant("small", Shown { size: small, allowed: Allowed::Nothing, ..Shown::default() }),
         ];
         let names: Vec<String> = variants.iter().map(|variant| variant.name.clone()).collect();
-        let ask = Ask { out: out.clone(), variants, pictures: true, findings: true, at_once: 2 };
+        let previews = BTreeMap::from([
+            ("at_seven::dukui_preview".to_owned(), vec![0, 1, 2, 3]),
+            ("broken::dukui_preview".to_owned(), vec![2]),
+        ]);
+        let ask = Ask {
+            out: out.clone(),
+            variants,
+            previews,
+            pictures: true,
+            findings: true,
+            at_once: 2,
+        };
         let file = out.join("ask.json");
         ask.write(&file).unwrap();
         let ran = program(file.to_str().unwrap(), "dukui_preview").output().unwrap();
         assert!(ran.status.success(), "{ran:?}");
 
-        let answer = Answer::read(&out, "at_seven::dukui_preview").unwrap().unwrap();
-        assert_eq!(answer.preview.name, "At seven");
-        let seen: Vec<&str> = answer.seen.iter().map(|seen| seen.variant.as_str()).collect();
-        assert_eq!(seen, names);
-        for seen in &answer.seen {
+        // Each says that it begins before it was seen.
+        let mut begun = Vec::new();
+        let mut seen: BTreeMap<(String, String), Seen> = BTreeMap::new();
+        for told in String::from_utf8(ran.stdout).unwrap().lines().filter_map(Told::read) {
+            match told {
+                Told::Begins { test, variant } => begun.push((test, variant)),
+                Told::Seen { test, seen: one } => {
+                    let which = (test, one.variant.clone());
+                    assert!(begun.contains(&which), "{which:?}");
+                    assert_eq!(seen.insert(which, one), None);
+                }
+            }
+        }
+        assert_eq!((begun.len(), seen.len()), (5, 5), "what was not asked for is not shown");
+        for name in names {
+            let seen = &seen[&("at_seven::dukui_preview".to_owned(), name.clone())];
             assert_eq!(seen.failed, None);
-            assert_eq!(seen.findings, [], "{}", seen.variant);
+            assert_eq!(seen.findings, [], "{name}");
             assert!(out.join(seen.picture.as_ref().unwrap()).is_file());
         }
 
         // One that panics says so in its answer, and spoils no other.
-        let answer = Answer::read(&out, "broken::dukui_preview").unwrap().unwrap();
-        assert_eq!(answer.seen.len(), names.len());
-        for seen in answer.seen {
-            let failed = seen.failed.unwrap();
-            assert!(failed.contains("preview.rs:") && failed.ends_with("a count"), "{failed}");
-        }
+        let broken = &seen[&("broken::dukui_preview".to_owned(), "long-words".to_owned())];
+        let failed = broken.failed.as_ref().unwrap();
+        assert!(failed.contains("preview.rs:") && failed.ends_with("a count"), "{failed}");
         if std::env::var_os("DUKUI_KEEP").is_none() {
             std::fs::remove_dir_all(out).unwrap();
         }

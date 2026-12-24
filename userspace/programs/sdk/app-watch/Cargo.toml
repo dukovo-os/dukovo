@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dependencies]
 app-build = { path = "../app-build" }
+# What an app's test program is asked of its previews, and what it answers.
+dukui-host = { path = "../../dukui/dukui-host" }
 # What Git ignores of a project, by the rules of Git's own files (MIT OR
 # Unlicense).
 ignore = "0.4.34"
