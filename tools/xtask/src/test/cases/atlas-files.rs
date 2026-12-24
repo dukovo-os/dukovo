@@ -200,8 +200,30 @@ pub(super) fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
 /// become true, the case ends before the session locks, with Atlas on the
 /// screen for its last picture.
 pub(super) fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
-    vm.press(&["alt-tab"])?;
-    std::thread::sleep(SHOWS);
+    keys(vm, &["alt-tab"])?;
+    the_shell_waits(vm, mark, test, answer)
+}
+
+/// The same while work goes on, whose window comes up between the two: the
+/// keyboard goes to the terminal by its button in the taskbar. The window
+/// that was used last before is in front afterwards.
+pub(super) fn on_the_disk_beside_work(
+    vm: &mut Vm,
+    mark: &str,
+    test: &str,
+    answer: &str,
+) -> Result<(), String> {
+    to_the_terminal(vm)?;
+    the_shell_waits(vm, mark, test, answer)
+}
+
+/// Puts the one terminal in front, whichever window is there: its button is
+/// the second of the taskbar.
+pub(super) fn to_the_terminal(vm: &mut Vm) -> Result<(), String> {
+    keys(vm, &["meta_l-2"])
+}
+
+fn the_shell_waits(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
     vm.type_text(&format!(
         "n=0; until {test} || [ $n -ge {TRIES} ]; do n=$((n+1)); sleep 1; done; \
          if [ $n -lt {TRIES} ]; then logger \"{mark}: $({answer})\"; \
