@@ -802,6 +802,7 @@ pub const HOST_TESTED: &[&str] = &[
     "nfsd",
     "notifications",
     "nukesh",
+    "phone-files",
     "reading",
     "rubble",
     "screen-check",

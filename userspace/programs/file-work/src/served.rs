@@ -58,17 +58,20 @@ pub fn first_node(before: u64) -> u64 {
 pub enum Folder {
     /// The folders of other computers.
     Network,
+    /// The phones and cameras that are plugged in.
+    Phones,
 }
 
 impl Folder {
     /// All of them.
-    pub const ALL: [Folder; 1] = [Folder::Network];
+    pub const ALL: [Folder; 2] = [Folder::Network, Folder::Phones];
 
     /// Its name in the root of a person's view.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Folder::Network => "network",
+            Folder::Phones => "phones",
         }
     }
 
@@ -77,6 +80,7 @@ impl Folder {
     pub fn server(self) -> &'static str {
         match self {
             Folder::Network => "/system/commands/remote-files",
+            Folder::Phones => "/system/commands/phone-files",
         }
     }
 
@@ -101,6 +105,12 @@ pub enum Told {
     /// The person's last session ended. The server writes out what it holds
     /// and ends within [`END_SECONDS`].
     End,
+    /// The server of `/phones` has the phone or camera of this number, whose
+    /// device is the descriptor that comes with the line.
+    Phone(u32),
+    /// It is to let go of the phone of this number once nobody works on its
+    /// files: another person is at the screen.
+    LetGo(u32),
 }
 
 #[cfg(test)]
