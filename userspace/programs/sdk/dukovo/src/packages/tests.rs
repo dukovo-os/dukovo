@@ -459,7 +459,7 @@ fn install_brings_what_the_index_has_another_of() {
     // A `rust` package with no kit would stop at rustup, so it is left out.
     super::bring_with(&env, &outside, one(), &[Part::Dev], super::Fresh::Yes, None).unwrap();
     assert!(scene.sdk("1.0/dev/new").is_file() && !scene.sdk("1.0/dev/icons").exists());
-    let none = install_on(&env, &outside, Some("9.9".parse().unwrap())).unwrap_err();
+    let none = install_on(&env, &outside, Some("9.9".parse().unwrap()), false).unwrap_err();
     assert!(none.message.contains("there is no SDK 9.9"), "{none}");
 }
 

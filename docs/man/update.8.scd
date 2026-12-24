@@ -291,7 +291,10 @@ same exit status.
 	the newest its catalog lists. *state* is *update*, or *held*
 	when *bundle hold* holds it at its version. *catalog* is the
 	catalog it updates from, or *null* for its own feed. *held_reason*
-	is why it is held, as for the system, or *null*.
+	is why it is held, as for the system, or *null*. *rebuild_reason* is
+	why the same version was built again, and *news* what is new in the
+	newest, in one line of its publisher's words, each *null* when nobody
+	said.
 
 	Each with *state* *update* also has *later_until_ms*, when the
 	reminder of that update is put off until, in milliseconds since 1970,

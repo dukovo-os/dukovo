@@ -78,7 +78,7 @@ const BESIDE: [&str; 7] = [
 const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
 
 /// `./ob sdk [--machine | --index --keys DIR [--serial N] | --local FOLDER]
-/// [--channel CHANNEL]`.
+/// [--channel CHANNEL]`, or `./ob sdk --action FOLDER`.
 ///
 /// # Errors
 ///
@@ -88,12 +88,19 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let machine = args.flag("--machine");
     let signs = args.flag("--index");
     let local = args.value("--local")?;
+    let action = args.value("--action")?;
     let keys = args.value("--keys")?;
     let serial = args.value("--serial")?;
     let channel = index::channel(args.value("--channel")?.as_deref())?;
     args.finish()?;
     let usage = || Error::new("see `./ob help sdk`");
     let plain = keys.is_none() && serial.is_none() && channel.is_none();
+    if let Some(folder) = action {
+        if !plain || machine || signs || local.is_some() {
+            return Err(usage());
+        }
+        return index::action(ctx, Path::new(&folder));
+    }
     match (signs, local) {
         (false, None) if plain && machine => machine::package(ctx),
         (false, None) if plain => packages(ctx),

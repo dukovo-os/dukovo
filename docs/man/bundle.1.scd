@@ -352,7 +352,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	wave, why and how to take it now, and changes nothing. A row whose
 	installed and newest versions differ only in build ends with
 	*(rebuild)*, and, when the catalog gave a reason, *rebuilt:* and the
-	reason are printed under it (UPDATES).
+	reason are printed under it (UPDATES). So is what is new in the newest
+	version, after *new:*, when its publisher said: the first 300 characters
+	of it.
 
 *update* [_id_...] *--for-everyone* *--tonight* [*--yes*]
 	Asks, through *elevate*(8), that the update of each _id_ given, or of

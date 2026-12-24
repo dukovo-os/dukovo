@@ -191,6 +191,7 @@ patches."
        ./ob sdk --machine
        ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
        ./ob sdk --local <folder> [--channel stable|beta]
+       ./ob sdk --action <folder>
 
 Makes the SDK's packages, which `dukovo` builds apps with where there is no
 source tree, in out/sdk/<number>, and packs each into a .tar.zst file beside
@@ -207,7 +208,10 @@ out/sdk/programs, into out/sdk/repository, with the keys in the folder:
 root.json, signed by a person, and ROLE.key for each role whose secret is a
 file; --serial adds a YubiKey's release key. --local makes a repository in
 the folder signed with keys made for it, for trying things, and prints the
-variables that have dukovo use it."
+variables that have dukovo use it.
+
+--action lays out the GitHub Action setup-dukovo in the folder, with the
+SHA-256 of each dukovo in out/sdk/programs, which a job then brings."
         }
         "app" => {
             "Usage: ./ob app <folder> [--no-open] [--released]

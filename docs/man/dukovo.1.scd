@@ -351,8 +351,9 @@ app's name, version and SDK.
 *sdk list*
 	Lists the SDKs here and those there are to fetch.
 
-*sdk install* [_number_]
-	Fetches an SDK.
+*sdk install* [_number_] [*--machine*]
+	Fetches an SDK. Its test machine comes with the first command that
+	needs one, or now with *--machine*.
 
 *sdk use* _number_|*beta*
 	Sets the SDK of the app at hand, or of the apps *new* writes.

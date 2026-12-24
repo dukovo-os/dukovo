@@ -25,7 +25,7 @@ const ZONES: &str = "tzdata";
 const LINKED: [&str; 3] = ["libxkbcommon", "llvm-runtimes", "mlibc"];
 
 /// The project's own licenses, which go with all that it wrote.
-const OURS: [&str; 2] = ["LICENSE-APACHE", "LICENSE-MIT"];
+pub(super) const OURS: [&str; 2] = ["LICENSE-APACHE", "LICENSE-MIT"];
 
 /// The folder of a package that holds its license files.
 const FOLDER: &str = "licenses";

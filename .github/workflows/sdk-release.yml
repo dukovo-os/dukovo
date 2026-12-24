@@ -1,0 +1,350 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# All of a release of the SDK, made in one run and tried as people will use
+# it (ADR 1255): the packages with the test machine, `dukovo` and the
+# programs of its windows for each system, the GitHub Action, and the
+# container for other CI systems.
+#
+# It publishes nothing. What people get is signed by a person: the release
+# tool takes the artifact `sdk-release` of this run, signs the index of it
+# (`ob sdk --index`) and uploads it to dukovo-os/sdk, sends the Action's
+# folder to dukovo-os/setup-dukovo, and pushes the container.
+#
+# Run it by hand on the commit of a release. It also runs for a pull request
+# that changes it or the container, so that neither breaks unseen.
+name: SDK release
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/sdk-release.yml
+      - userspace/programs/sdk/container/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with ci.yml's.
+  NODE_VERSION: 22.23.4
+
+jobs:
+  ports:
+    uses: ./.github/workflows/ports.yml
+
+  packages:
+    name: Packages and the test machine
+    needs: ports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      number: ${{ steps.pack.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            qemu-system-x86 qemu-utils ovmf gcc flex gawk musl-tools
+            xorriso mtools dosfstools exfatprogs gdisk fdisk btrfs-progs e2fsprogs scdoc mandoc
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      # For the ports' fallback, as in ci.yml.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Restore the built ports
+        id: ports
+        uses: ./.github/actions/restore-ports
+        with:
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      - name: ./ob setup
+        run: ./ob setup
+
+      - name: Pack
+        id: pack
+        run: |
+          ./ob sdk
+          ./ob sdk --machine
+          mkdir -p "$RUNNER_TEMP/packages"
+          for folder in out/sdk/[0-9]*; do
+            number=${folder##*/}
+            mkdir "$RUNNER_TEMP/packages/$number"
+            cp "$folder"/*.tar.zst "$RUNNER_TEMP/packages/$number/"
+          done
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-packages
+          path: ${{ runner.temp }}/packages/
+          compression-level: 0
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-patched-crates
+          path: userspace/programs/patched/
+          retention-days: 1
+
+  # The Linux ones are built on the oldest C library of a system that is
+  # still in wide use, that of RHEL 9, and so run on every newer one.
+  programs:
+    name: dukovo for ${{ matrix.system }}
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux-x86_64
+            os: ubuntu-24.04
+            container: docker.io/library/almalinux:9
+          - system: linux-aarch64
+            os: ubuntu-24.04-arm
+            container: docker.io/library/almalinux:9
+          - system: macos-aarch64
+            os: macos-15
+          - system: macos-x86_64
+            os: macos-15-intel
+          - system: windows-x86_64
+            os: windows-2025
+          - system: windows-aarch64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The oldest macOS that Rust's own programs run on and Apple still
+      # mends.
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - name: Install what the container lacks
+        if: matrix.container
+        run: |
+          dnf install -y -q dnf-plugins-core
+          dnf config-manager --set-enabled crb
+          dnf install -y -q gcc git tar gzip xz binutils libxkbcommon-devel
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-patched-crates
+          path: userspace/programs/patched
+
+      - name: Build
+        run: |
+          rustup toolchain install
+          lock="$PWD/userspace/programs/host/Cargo.lock"
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then
+            lock=$(cygpath -m "$lock")
+            exe=.exe
+          fi
+          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml \
+            -p dukovo -p dukovo-preview --config "resolver.lockfile-path='$lock'" \
+            --target-dir built
+          mkdir programs
+          for name in dukovo dukovo-preview; do
+            cp "built/release/$name$exe" "programs/$name-${{ matrix.system }}$exe"
+          done
+          programs/dukovo-${{ matrix.system }}"$exe" --version
+
+      - name: Look at the C library they ask for
+        if: matrix.container
+        run: |
+          for program in programs/*; do
+            newest=$(objdump -T "$program" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+            echo "$program: $newest"
+            [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -1)" = GLIBC_2.34 ]
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.system }}
+          path: programs/
+          retention-days: 1
+
+  # What the release tool signs, and the same signed with keys made here,
+  # which the jobs below take in place of the real one.
+  release:
+    name: Gather the release
+    needs: [packages, programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-packages
+          path: out/sdk
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: program-*
+          merge-multiple: true
+          path: out/sdk/programs
+
+      - name: Lay out the release
+        run: |
+          ./ob sdk --action out/sdk/setup-dukovo
+          ./ob sdk --local out/sdk-mirror
+          rm out/sdk-mirror/keys/*.key
+          cd out/sdk
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          cat SHA256SUMS setup-dukovo/programs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-release
+          path: out/sdk/
+          compression-level: 0
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-mirror
+          path: out/sdk-mirror/
+          compression-level: 0
+          retention-days: 3
+
+  # A person's new app and a job of it, on a computer that has never seen
+  # Dukovo. The Linux one starts a Dukovo for the counter's test.
+  try:
+    name: A new app on ${{ matrix.system }}
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux-x86_64
+            os: ubuntu-24.04
+          - system: linux-aarch64
+            os: ubuntu-24.04-arm
+          - system: macos-aarch64
+            os: macos-15
+          - system: windows-x86_64
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-mirror
+          path: ${{ runner.temp }}/mirror
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-release
+          path: ${{ runner.temp }}/release
+
+      - name: Write an app with this release's dukovo
+        id: app
+        run: |
+          mv "$RUNNER_TEMP/release/setup-dukovo" setup-dukovo
+          program=$(ls "$RUNNER_TEMP/release/programs/dukovo-${{ matrix.system }}"*)
+          chmod +x "$program"
+          {
+            echo "DUKOVO_SDK_MIRROR=$RUNNER_TEMP/mirror"
+            echo "DUKOVO_SDK_ROOT=$RUNNER_TEMP/mirror/keys/root.json"
+          } >> "$GITHUB_ENV"
+          echo "program=$program" >> "$GITHUB_OUTPUT"
+          DUKOVO_SDK_MIRROR=$RUNNER_TEMP/mirror DUKOVO_SDK_ROOT=$RUNNER_TEMP/mirror/keys/root.json \
+            "$program" --yes new counter --from counter
+
+      - name: Install the library that DukUI's tests link
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev
+
+      - uses: ./setup-dukovo
+        with:
+          folder: counter
+          dukovo: ${{ steps.app.outputs.program }}
+          cache: false
+
+      # Without the processor's virtualization, which GitHub's ARM runners
+      # do not have, and off Linux the tests on a Dukovo are left out.
+      - name: Check, test and pack
+        working-directory: counter
+        run: |
+          skip=()
+          if [ "${{ matrix.system }}" != linux-x86_64 ]; then skip=(-- --skip on_a_dukovo); fi
+          dukovo --yes check
+          dukovo --yes test ${skip[@]+"${skip[@]}"}
+          dukovo --yes pack
+
+      - uses: ./setup-dukovo/report
+        if: ${{ !cancelled() }}
+        with:
+          folder: counter
+
+  container:
+    name: Container
+    needs: [packages, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAGE: ghcr.io/dukovo-os/sdk:${{ needs.packages.outputs.number }}
+      SDK: ${{ needs.packages.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-mirror
+          path: ${{ runner.temp }}/mirror
+
+      - name: Build it
+        run: |
+          version=$(basename "$RUNNER_TEMP"/mirror/dukovo-*)
+          docker build --build-context "sdk=$RUNNER_TEMP/mirror" --build-arg "SDK=$SDK" \
+            --build-arg "VERSION=${version#dukovo-}" --tag "$IMAGE" userspace/programs/sdk/container
+          docker image ls "$IMAGE"
+
+      # It has all it needs: nothing comes from the SDK's releases, which are
+      # not there yet.
+      - name: Check, test and pack an app in it
+        run: |
+          sudo chmod 666 /dev/kvm
+          docker run --rm --device /dev/kvm "$IMAGE" bash -euc '
+            dukovo --yes new counter --from counter
+            cd counter
+            dukovo --yes check
+            dukovo --yes test
+            dukovo --yes pack'
+
+      - name: Keep it for the release tool
+        run: docker save "$IMAGE" | zstd -T0 -q -o "$RUNNER_TEMP/container.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-container
+          path: ${{ runner.temp }}/container.tar.zst
+          compression-level: 0
+          retention-days: 14
