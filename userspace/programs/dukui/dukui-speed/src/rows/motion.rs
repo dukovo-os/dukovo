@@ -36,26 +36,29 @@ const DROPPED: Duration = Duration::from_secs(35);
 /// 60 a second.
 const MOVING: usize = 300;
 
+/// The ways of a row in which a mark moves by itself.
+const MOVES: &[Way] = &[Way::Counted, Way::Timed, Way::Frames];
+
 pub(super) const ROWS: &[Row] = &[
     Row {
         name: "motion",
         about: "a mark in a window moves for ten seconds",
-        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_window },
+        play: Play::Own { ways: MOVES, measure: in_window },
     },
     Row {
         name: "motion_row",
         about: "a mark in a list's row moves for ten seconds",
-        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_row },
+        play: Play::Own { ways: MOVES, measure: in_row },
     },
     Row {
         name: "motion_dialog",
         about: "a mark in a dialog moves for ten seconds",
-        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_dialog },
+        play: Play::Own { ways: MOVES, measure: in_dialog },
     },
     Row {
         name: "motion_busy",
         about: "a mark moves while the app computes on its UI thread for 300 ms each second",
-        play: Play::Own { ways: &[Way::Timed], measure: while_computing },
+        play: Play::Own { ways: &[Way::Timed, Way::Frames], measure: while_computing },
     },
     Row {
         name: "hidden",
@@ -91,7 +94,8 @@ fn in_dialog(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Str
     moving(stage, way, report)
 }
 
-/// The cost of a second of the motion that runs, or its frames.
+/// The cost of a second of the motion that runs, or its frames' times, or
+/// its frames.
 fn moving(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     std::thread::sleep(SETTLE);
     if way == Way::Counted {
@@ -99,26 +103,27 @@ fn moving(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
         report.say_cost(&rest(stage, SPAN)?, seconds);
         return Ok(());
     }
-    time(stage, report, |_| {
+    time(stage, way, report, |_| {
         std::thread::sleep(SPAN);
         Ok(())
     })
 }
 
-fn while_computing(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+fn while_computing(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     let window = open(stage, &[])?;
     stage.wait_active(window)?;
     std::thread::sleep(SETTLE);
     let seconds = u32::try_from(SPAN.as_secs()).map_err(|why| why.to_string())?;
-    time(stage, report, |stage| {
+    time(stage, way, report, |stage| {
         cost::pace(seconds, Duration::from_secs(1), |_| stage.press(COMPUTE_KEYS))
     })
 }
 
 /// The times of the frames drawn while `meanwhile` runs, which takes
-/// [`SPAN`].
+/// [`SPAN`], or each of them for [`Way::Frames`].
 fn time(
     stage: &mut Stage,
+    way: Way,
     report: &mut Report,
     meanwhile: impl FnOnce(&mut Stage) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -128,7 +133,11 @@ fn time(
     if frames.len() < MOVING {
         return Err(format!("the mark does not move: {} frames in {SPAN:?}", frames.len()));
     }
-    report.say_times(&Times::of(&frames));
+    if way == Way::Frames {
+        frames.iter().for_each(|frame| report.say_frame(frame));
+    } else {
+        report.say_times(&Times::of(&frames));
+    }
     Ok(())
 }
 
