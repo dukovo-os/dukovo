@@ -5,8 +5,11 @@
 //! The size of bars and words, contrast, transparency and motion have their
 //! home on Colors and are here too, as this is where people look for them.
 
+use std::time::Duration;
+
 use dukui::Attributes;
 use dukui::prelude::*;
+use dukui::subscription::every;
 use serde_json::{Value, json};
 
 use super::colors::in_contrast;
@@ -301,10 +304,15 @@ impl Component for MouseKeys {
     }
 }
 
+/// How often the page asks whether the screen reader is on, while it shows.
+const LOOKS: Duration = Duration::from_secs(3);
+
 /// What is done with the screen reader.
 #[derive(Clone, Debug, PartialEq)]
 enum ReaderCommand {
     Read(Option<bool>, Voice),
+    Look,
+    Seen(Option<bool>),
     Turn(bool),
     Mark(bool),
     Turned(Option<bool>, Result<(), Text>),
@@ -318,6 +326,8 @@ impl Commands for ReaderCommand {
     fn id(&self) -> &'static str {
         match self {
             ReaderCommand::Read(..) => "reader.read",
+            ReaderCommand::Look => "reader.look",
+            ReaderCommand::Seen(_) => "reader.seen",
             ReaderCommand::Turn(_) => "reader.turn",
             ReaderCommand::Mark(_) => "reader.mark",
             ReaderCommand::Turned(..) => "reader.turned",
@@ -330,9 +340,11 @@ impl Commands for ReaderCommand {
 
     fn attributes(&self) -> Attributes {
         match self {
-            ReaderCommand::Read(..) | ReaderCommand::Turned(..) | ReaderCommand::Saved(..) => {
-                Attributes::new().internal()
-            }
+            ReaderCommand::Read(..)
+            | ReaderCommand::Look
+            | ReaderCommand::Seen(_)
+            | ReaderCommand::Turned(..)
+            | ReaderCommand::Saved(..) => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -382,6 +394,9 @@ impl SetsValue<u32> for ReaderCommand {
 struct Reader {
     store: Shared<Store>,
     on: Option<bool>,
+    /// Whether an answer to a turn of the switch is waited for, which an
+    /// answer to a look from before it must not hide.
+    turning: bool,
     /// What the file has, and what the controls show.
     saved: Option<Voice>,
     shown: Voice,
@@ -413,7 +428,7 @@ impl Reader {
 
     fn new(store: Shared<Store>) -> Reader {
         let shown = Voice { name: "en".into(), rate: 175 };
-        Reader { store, on: None, saved: None, shown, saving: false, trouble: None }
+        Reader { store, on: None, turning: false, saved: None, shown, saving: false, trouble: None }
     }
 
     fn voice_rows(&self) -> Element<ReaderCommand> {
@@ -478,6 +493,12 @@ impl Component for Reader {
         col![ticks, voice, trouble].spacing(10.0)
     }
 
+    /// The desktop's keys turn the reader on and off as well, and nothing
+    /// tells a program of it.
+    fn subscriptions(&self) -> Subscriptions<ReaderCommand> {
+        subscriptions![Some(every(LOOKS, |_| ReaderCommand::Look))]
+    }
+
     fn start(&self, cx: &mut Cx<Reader>) {
         let computer = self.store.get().computer().clone();
         cx.spawn_blocking(
@@ -503,7 +524,19 @@ impl Component for Reader {
             ReaderCommand::Read(on, voice) => {
                 (self.on, self.shown, self.saved) = (on, voice.clone(), Some(voice));
             }
+            ReaderCommand::Look => {
+                let computer = self.store.get().computer().clone();
+                cx.spawn_blocking(move || host::reader_on(&computer), ReaderCommand::Seen);
+            }
+            // Without an answer, as while sessiond starts again, the switch
+            // stays as it was.
+            ReaderCommand::Seen(on) => {
+                if !self.turning {
+                    self.on = on.or(self.on);
+                }
+            }
             ReaderCommand::Turn(on) => {
+                self.turning = true;
                 let computer = self.store.get().computer().clone();
                 cx.spawn_blocking(
                     move || {
@@ -518,7 +551,7 @@ impl Component for Reader {
                 cx.send(&self.store, StoreCommand::Edit(MARK, edit));
             }
             ReaderCommand::Turned(on, done) => {
-                (self.on, self.trouble) = (on, None);
+                (self.on, self.turning, self.trouble) = (on, false, None);
                 if let Err(why) = done {
                     self.refused(why, cx);
                 }
