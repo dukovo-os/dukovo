@@ -1,0 +1,524 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What each app has in its hands (ADR 1225): files and folders that the
+//! person chose for it, dropped on it, or opened with it, each with a number
+//! that is the app's alone. It finds number 7 at `/documents/7/NAME`.
+//!
+//! A number is no secret and gives nobody anything: who asks is known before
+//! ([`crate::who`]), and only the list of that app is looked at. It is never
+//! given to another file, so that an app that wrote one down finds that file
+//! or none. An app that comes back finds its files again; the person takes
+//! them back in Settings, and what serves `/documents` looks here at each
+//! step, so a file that was taken back is out of its hands at once.
+//!
+//! What counts is the place. A program that saves puts a new file where the
+//! old one was, and that is the same document to the person; one that they
+//! moved elsewhere is no longer where the app was let in.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use file_work::apps::{self, DOCUMENTS};
+use file_work::plan::Moment;
+use file_work::{is_plain, join, split};
+use serde::{Deserialize, Serialize};
+
+use crate::kept::Changed;
+use crate::who::{App, AppKey};
+
+/// How many files an app that does not run keeps: those it used last.
+const KEPT_MAX: usize = 1_000;
+
+/// How many one app has at the most.
+const HANDS_MAX: usize = 50_000;
+
+/// A file or folder in an app's hands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Its real path, with no link on the way.
+    pub place: String,
+    /// Whether it is a folder, with all that is in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+    /// Whether the app may change it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub change: bool,
+    /// The names of the files in the same folder that go along with it, to
+    /// be read, as subtitles do with a film.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub along: Vec<String>,
+    /// When it was handed to the app or used again last.
+    pub used: Moment,
+    /// Whether it is a copy that docd made for the app, which goes when the
+    /// app ends.
+    #[serde(skip)]
+    pub copy: bool,
+}
+
+impl Entry {
+    /// What it is called.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        split(&self.place).map_or("", |(_, name)| name)
+    }
+
+    /// What the app finds as `name` beside its number: this one, or a file
+    /// that goes along with it.
+    #[must_use]
+    pub fn of(&self, name: &str) -> Option<Entry> {
+        let (folder, own) = split(&self.place)?;
+        if name == own {
+            return Some(self.clone());
+        }
+        self.along.iter().any(|along| along == name).then(|| Entry {
+            place: join(folder, name),
+            folder: false,
+            change: false,
+            along: Vec::new(),
+            used: self.used,
+            copy: self.copy,
+        })
+    }
+
+    /// Where the app finds it as number `number`.
+    #[must_use]
+    pub fn path(&self, number: u64) -> String {
+        format!("{DOCUMENTS}/{number}/{}", self.name())
+    }
+}
+
+/// What an app has, and what is written down of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Has {
+    /// The number given last.
+    last: u64,
+    /// The folder its last chooser was left in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chose_in: Option<String>,
+    files: BTreeMap<u64, Entry>,
+}
+
+/// An app that runs.
+#[derive(Debug)]
+struct Run {
+    key: AppKey,
+    /// The numbers it saw since it started, which its `/documents` lists.
+    seen: BTreeSet<u64>,
+    /// Those it was given a descriptor of.
+    open: BTreeSet<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Table {
+    apps: BTreeMap<AppKey, Has>,
+    runs: BTreeMap<u64, Run>,
+}
+
+/// A file an app names by a path of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The number.
+    pub number: u64,
+    /// What has it.
+    pub entry: Entry,
+    /// The path within the entry, which is a folder then; empty for the entry
+    /// itself.
+    pub beneath: String,
+}
+
+impl Found {
+    /// Its real path.
+    #[must_use]
+    pub fn place(&self) -> String {
+        match self.beneath.as_str() {
+            "" => self.entry.place.clone(),
+            beneath => join(&self.entry.place, beneath),
+        }
+    }
+}
+
+/// What all apps have. Every thread of docd that needs it has it; nobody
+/// holds it while a file is waited for.
+#[derive(Clone, Debug)]
+pub struct Hands {
+    table: Arc<Mutex<Table>>,
+    /// Told of each app whose list is to be written down.
+    changed: Sender<Changed>,
+}
+
+impl Hands {
+    /// The lists that were written `down`. `changed` hears of each that is to
+    /// be written down again.
+    #[must_use]
+    pub fn new(down: BTreeMap<AppKey, Has>, changed: Sender<Changed>) -> Hands {
+        let table = Table { apps: down, runs: BTreeMap::new() };
+        Hands { table: Arc::new(Mutex::new(table)), changed }
+    }
+
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn changed(&self, key: &AppKey) {
+        // Nobody writes any more once docd ends.
+        let _ = self.changed.send(Changed::Hands(key.clone()));
+    }
+
+    /// What is to be written down of an app; none if it has no list.
+    #[must_use]
+    pub fn to_write(&self, key: &AppKey) -> Option<Has> {
+        let mut has = self.table().apps.get(key)?.clone();
+        has.files.retain(|_, entry| !entry.copy);
+        Some(has)
+    }
+
+    // Handing.
+
+    /// Puts `entries` into the hands of the app with this key, and gives
+    /// their numbers in the same order: for what it was handed before with
+    /// the same right, the one it has. `run` is the run that asked for them,
+    /// if one did. None, and nothing is handed, if the app would have too
+    /// much.
+    #[must_use]
+    pub fn hand(&self, key: &AppKey, run: Option<u64>, entries: Vec<Entry>) -> Option<Vec<u64>> {
+        fn which(entry: &Entry) -> (String, bool, bool) {
+            (entry.place.clone(), entry.change, entry.copy)
+        }
+        let mut table = self.table();
+        let has = table.apps.entry(key.clone()).or_default();
+        if has.files.len() + entries.len() > HANDS_MAX {
+            return None;
+        }
+        let known = has.files.iter().map(|(number, entry)| (which(entry), *number));
+        let mut known: HashMap<_, u64> = known.collect();
+        let numbers: Vec<u64> = entries
+            .into_iter()
+            .map(|entry| {
+                let number = *known.entry(which(&entry)).or_insert_with(|| {
+                    has.last += 1;
+                    has.last
+                });
+                has.files.insert(number, entry);
+                number
+            })
+            .collect();
+        if let Some(run) = run.and_then(|run| table.runs.get_mut(&run)) {
+            run.seen.extend(&numbers);
+        }
+        drop(table);
+        self.changed(key);
+        Some(numbers)
+    }
+
+    /// Takes that `app` uses the file with this number again, and gives it.
+    #[must_use]
+    pub fn use_again(&self, app: &App, number: u64, now: Moment) -> Option<Entry> {
+        let mut table = self.table();
+        let entry = table.apps.get_mut(&app.key)?.files.get_mut(&number)?;
+        entry.used = now;
+        let entry = entry.clone();
+        if let Some(run) = table.runs.get_mut(&app.run) {
+            run.seen.insert(number);
+        }
+        drop(table);
+        self.changed(&app.key);
+        Some(entry)
+    }
+
+    /// Takes that `app` has a descriptor of the file with this number.
+    pub fn is_open(&self, app: &App, number: u64) {
+        if let Some(run) = self.table().runs.get_mut(&app.run) {
+            run.open.insert(number);
+        }
+    }
+
+    /// Takes an app's file out of its hands, and gives it.
+    pub fn let_go(&self, key: &AppKey, number: u64) -> Option<Entry> {
+        let gone = self.table().apps.get_mut(key).and_then(|has| has.files.remove(&number))?;
+        self.changed(key);
+        Some(gone)
+    }
+
+    /// Takes the files at `places` back from the app with this ID, whoever
+    /// published it; all it has if there are none.
+    pub fn take_back(&self, app: &str, places: &[String]) {
+        let mut changed = Vec::new();
+        for (key, has) in self.table().apps.iter_mut().filter(|(key, _)| key.id == app) {
+            let before = has.files.len();
+            has.files.retain(|_, entry| !places.is_empty() && !places.contains(&entry.place));
+            if has.files.len() != before {
+                changed.push(key.clone());
+            }
+        }
+        changed.iter().for_each(|key| self.changed(key));
+    }
+
+    // Looking.
+
+    /// The file an app has by this number.
+    #[must_use]
+    pub fn entry(&self, key: &AppKey, number: u64) -> Option<Entry> {
+        self.table().apps.get(key)?.files.get(&number).cloned()
+    }
+
+    /// The file an app names by the path at which it finds it.
+    #[must_use]
+    pub fn find(&self, key: &AppKey, path: &str) -> Option<Found> {
+        if !is_plain(path) {
+            return None;
+        }
+        let mut parts = path.strip_prefix(DOCUMENTS)?.strip_prefix('/')?.splitn(3, '/');
+        let number = number(parts.next()?)?;
+        let entry = self.entry(key, number)?;
+        let entry = entry.of(parts.next()?)?;
+        let beneath = parts.next().unwrap_or_default();
+        let is_it = beneath.is_empty() || entry.folder;
+        is_it.then(|| Found { number, entry, beneath: beneath.to_owned() })
+    }
+
+    /// What the app with this key has, or every app, the last used first.
+    /// Copies are not in it: they are the app's own business.
+    #[must_use]
+    pub fn held(&self, of: impl Fn(&AppKey) -> bool) -> Vec<apps::Held> {
+        let table = self.table();
+        let is_open = |key: &AppKey, number: &u64| {
+            table.runs.values().any(|run| run.key == *key && run.open.contains(number))
+        };
+        let of = table.apps.iter().filter(|(key, _)| of(key));
+        let mut held: Vec<apps::Held> = of
+            .flat_map(|(key, has)| {
+                has.files.iter().map(move |(number, entry)| (key, number, entry))
+            })
+            .filter(|(.., entry)| !entry.copy)
+            .map(|(key, number, entry)| apps::Held {
+                app: key.id.clone(),
+                path: entry.path(*number),
+                place: entry.place.clone(),
+                folder: entry.folder,
+                change: entry.change,
+                used: entry.used,
+                open: is_open(key, number),
+            })
+            .collect();
+        held.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.place.cmp(&b.place)));
+        held
+    }
+
+    /// The folder that an app's last chooser was left in.
+    #[must_use]
+    pub fn chose_in(&self, key: &AppKey) -> Option<String> {
+        self.table().apps.get(key)?.chose_in.clone()
+    }
+
+    /// Takes that an app's chooser was left in `folder`.
+    pub fn set_chose_in(&self, key: &AppKey, folder: &str) {
+        self.table().apps.entry(key.clone()).or_default().chose_in = Some(folder.to_owned());
+        self.changed(key);
+    }
+
+    // Runs.
+
+    /// Takes that `app` runs from now on.
+    pub fn begins(&self, app: &App) {
+        let run = Run { key: app.key.clone(), seen: BTreeSet::new(), open: BTreeSet::new() };
+        self.table().runs.insert(app.run, run);
+    }
+
+    /// Takes that it ended: its copies are out of its hands, which it gives
+    /// the places of, and so is what it did not use for the longest time if
+    /// it has more than an app keeps.
+    pub fn ended(&self, run: u64) -> Vec<String> {
+        let mut table = self.table();
+        let Some(Run { key, .. }) = table.runs.remove(&run) else { return Vec::new() };
+        if table.runs.values().any(|other| other.key == key) {
+            return Vec::new();
+        }
+        let Some(has) = table.apps.get_mut(&key) else { return Vec::new() };
+        let copies = has.files.extract_if(.., |_, entry| entry.copy);
+        let copies: Vec<String> = copies.map(|(_, entry)| entry.place).collect();
+        let too_many = has.files.len().saturating_sub(KEPT_MAX);
+        let mut by_use: Vec<(Moment, u64)> =
+            has.files.iter().map(|(number, entry)| (entry.used, *number)).collect();
+        by_use.sort_unstable();
+        for (_, number) in &by_use[..too_many] {
+            has.files.remove(number);
+        }
+        drop(table);
+        if too_many > 0 {
+            self.changed(&key);
+        }
+        copies
+    }
+
+    /// The numbers that a run saw and its app still has.
+    #[must_use]
+    pub fn seen(&self, run: u64) -> Vec<u64> {
+        let table = self.table();
+        let Some(run) = table.runs.get(&run) else { return Vec::new() };
+        let Some(has) = table.apps.get(&run.key) else { return Vec::new() };
+        run.seen.iter().copied().filter(|number| has.files.contains_key(number)).collect()
+    }
+
+    /// Takes that a run looked for this number: it is in its list from now
+    /// on if its app has it.
+    pub fn sees(&self, run: u64, number: u64) -> Option<Entry> {
+        let mut table = self.table();
+        let Table { apps, runs } = &mut *table;
+        let run = runs.get_mut(&run)?;
+        let entry = apps.get(&run.key)?.files.get(&number)?;
+        run.seen.insert(number);
+        Some(entry.clone())
+    }
+}
+
+/// The number `text` is, written the one way that docd writes it.
+#[must_use]
+pub fn number(text: &str) -> Option<u64> {
+    let number: u64 = text.parse().ok()?;
+    (number > 0 && number.to_string() == text).then_some(number)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::mpsc::{Receiver, channel};
+
+    use file_work::plan::Moment;
+
+    use super::{Entry, Hands, KEPT_MAX, number};
+    use crate::kept::Changed;
+    use crate::who::{App, AppKey};
+
+    fn app(id: &str, run: u64) -> App {
+        App { key: AppKey { id: id.into(), key: "k".into() }, run, network: false }
+    }
+
+    fn file(place: &str, change: bool, used: i64) -> Entry {
+        let place = place.to_owned();
+        Entry {
+            place,
+            folder: false,
+            change,
+            along: Vec::new(),
+            used: Moment(used, 0),
+            copy: false,
+        }
+    }
+
+    /// Hands one file, and gives its number.
+    fn hand(hands: &Hands, app: &App, entry: Entry) -> u64 {
+        hands.hand(&app.key, Some(app.run), vec![entry]).expect("room")[0]
+    }
+
+    fn hands() -> (Hands, Receiver<Changed>) {
+        let (changed, hears) = channel();
+        (Hands::new(BTreeMap::new(), changed), hears)
+    }
+
+    #[test]
+    fn a_number_is_one_apps_alone_and_never_another_files() {
+        let (hands, _hears) = hands();
+        let (one, two) = (app("org.one", 1), app("org.two", 2));
+        assert_eq!(hand(&hands, &one, file("/home/a.txt", true, 1)), 1);
+        assert_eq!(hand(&hands, &one, file("/home/b.txt", true, 1)), 2);
+        // The same file is the same number; to read it alone is another right.
+        assert_eq!(hand(&hands, &one, file("/home/a.txt", true, 5)), 1);
+        assert_eq!(hand(&hands, &one, file("/home/a.txt", false, 5)), 3);
+        assert_eq!(hands.entry(&two.key, 1), None);
+        assert_eq!(hand(&hands, &two, file("/home/c.txt", true, 1)), 1);
+        // The same ID by another publisher is another app.
+        let other = AppKey { key: "other".into(), ..one.key.clone() };
+        assert_eq!(hands.entry(&other, 1), None);
+        hands.let_go(&one.key, 3);
+        assert_eq!(hand(&hands, &one, file("/home/d.txt", true, 6)), 4);
+    }
+
+    #[test]
+    fn an_app_names_a_file_only_as_it_finds_it() {
+        let (hands, _hears) = hands();
+        let one = app("org.one", 1);
+        let folder = Entry { folder: true, ..file("/home/photos", true, 1) };
+        assert_eq!(hand(&hands, &one, file("/home/a.txt", true, 1)), 1);
+        assert_eq!(hand(&hands, &one, folder), 2);
+        let place = |path: &str| hands.find(&one.key, path).map(|found| found.place());
+        assert_eq!(place("/documents/1/a.txt").as_deref(), Some("/home/a.txt"));
+        assert_eq!(place("/documents/2/photos").as_deref(), Some("/home/photos"));
+        assert_eq!(place("/documents/2/photos/x/1.png").as_deref(), Some("/home/photos/x/1.png"));
+        for path in [
+            "/home/a.txt",
+            "/documents",
+            "/documents/1",
+            "/documents/1/b.txt",
+            "/documents/1/a.txt/x",
+            "/documents/01/a.txt",
+            "/documents/+1/a.txt",
+            "/documents/3/a.txt",
+            "/documents/2/photos/../../a.txt",
+            "/documents/2/photos//x",
+            "/documents/2/photos/",
+            "/documents2/a.txt",
+            "documents/1/a.txt",
+        ] {
+            assert_eq!(place(path), None, "{path}");
+        }
+        assert_eq!((number("0"), number("18446744073709551616")), (None, None));
+    }
+
+    #[test]
+    fn what_is_taken_back_is_gone_at_once() {
+        let (hands, hears) = hands();
+        let one = app("org.one", 1);
+        hands.begins(&one);
+        for (place, change) in [("/home/a.txt", true), ("/home/a.txt", false), ("/home/b", true)] {
+            hand(&hands, &one, file(place, change, 1));
+        }
+        assert_eq!(hands.seen(1), [1, 2, 3]);
+        hands.is_open(&one, 3);
+        let held = hands.held(|key| key.id == "org.one");
+        assert_eq!(held.iter().map(|held| held.open).collect::<Vec<_>>(), [false, false, true]);
+        let _ = hears.try_iter().count();
+        // Both rights to the one file go.
+        hands.take_back("org.one", &["/home/a.txt".into()]);
+        assert_eq!((hands.seen(1), hears.try_iter().count()), (vec![3], 1));
+        assert_eq!(hands.find(&one.key, "/documents/1/a.txt"), None);
+        hands.take_back("org.one", &[]);
+        assert_eq!((hands.seen(1), hands.held(|_| true)), (vec![], vec![]));
+    }
+
+    #[test]
+    fn an_app_that_comes_back_sees_what_it_asks_for() {
+        let (hands, _hears) = hands();
+        let one = app("org.one", 1);
+        hands.begins(&one);
+        hand(&hands, &one, file("/home/a.txt", true, 1));
+        assert!(hands.ended(1).is_empty());
+        let again = app("org.one", 2);
+        hands.begins(&again);
+        assert!(hands.seen(2).is_empty());
+        assert_eq!(hands.sees(2, 1).unwrap().place, "/home/a.txt");
+        assert_eq!((hands.seen(2), hands.sees(2, 2)), (vec![1], None));
+        assert_eq!(hands.use_again(&again, 1, Moment(9, 0)).unwrap().used, Moment(9, 0));
+        assert_eq!(hands.sees(7, 1), None, "a run nobody began");
+    }
+
+    #[test]
+    fn copies_go_with_the_last_run_and_no_list_grows_for_ever() {
+        let (hands, _hears) = hands();
+        let one = app("org.one", 1);
+        hands.begins(&one);
+        hands.begins(&app("org.one", 2));
+        hand(&hands, &one, Entry { copy: true, ..file("/store/x", true, 1) });
+        for number in 0..KEPT_MAX as i64 + 5 {
+            hand(&hands, &one, file(&format!("/home/{number}"), true, number));
+        }
+        assert!(hands.held(|_| true).iter().all(|held| held.place != "/store/x"));
+        assert!(hands.to_write(&one.key).unwrap().files.values().all(|entry| !entry.copy));
+        assert!(hands.ended(1).is_empty(), "another run has the copy");
+        assert_eq!(hands.ended(2), ["/store/x"]);
+        let held = hands.held(|_| true);
+        assert_eq!((held.len(), held[0].place.as_str()), (KEPT_MAX, "/home/1004"));
+        assert!(held.iter().all(|held| held.place != "/home/4"));
+    }
+}

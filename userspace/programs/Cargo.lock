@@ -1752,8 +1752,12 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "file-job",
+ "file-types",
  "file-work",
+ "folder-server",
+ "launchers",
  "libc",
+ "manifest",
  "serde",
  "serde_json",
  "settings-file",
@@ -2313,6 +2317,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
+ "sysapi",
 ]
 
 [[package]]
@@ -2457,6 +2462,14 @@ name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
+name = "folder-server"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "fuser",
+ "libc",
+]
 
 [[package]]
 name = "foldhash"

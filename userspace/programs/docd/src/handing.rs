@@ -1,0 +1,294 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Files on their way into the hands of a program (ADR 1225): what may be
+//! handed over at all, where the program finds it, and the descriptor that
+//! comes with it.
+//!
+//! All of it looks at files, so it is done on a thread of its own
+//! ([`tasks`](crate::tasks)). Which files a program may name at all is
+//! settled before, by the [`service`](crate::service).
+
+use std::fs::{self, DirBuilder, File};
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::DirBuilderExt;
+use std::sync::Arc;
+
+use file_job::files::{Files, Held, Kind, reach};
+use file_job::system::System;
+use file_job::why::why;
+use file_work::apps::{Answer, Handed, Refused};
+use file_work::lines::grouped;
+use file_work::said::{Group, Why};
+use file_work::wire::BESIDE_MAX;
+use file_work::{is_in, join, split};
+use sysapi::dir::{Dir, c_name};
+
+use crate::bundled::Bundled;
+use crate::documents::{COPIES, COPY, Common, copy, is_new, open_file};
+use crate::hands::Entry;
+use crate::tickets;
+use crate::who::{App, AppKey, Who};
+
+/// The most bytes the files have together that a program makes for one
+/// ticket: what it shows and lets the person drag out of it, and no disk.
+pub const MADE_MAX: u64 = 4 << 30;
+
+/// What hands files over.
+#[derive(Clone)]
+pub struct Handing {
+    /// What the apps have, and what they never get.
+    pub common: Common,
+    /// Who knows the apps.
+    pub bundled: Arc<Bundled>,
+}
+
+/// What a program is to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    /// Files and folders.
+    Any,
+    /// Files.
+    Files,
+    /// A folder.
+    Folder,
+    /// Where to save a file, which need not be there.
+    Place,
+}
+
+/// A file or folder that a program was handed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    /// The number an app has it by; none for a program outside a sandbox.
+    pub number: Option<u64>,
+    /// What was handed over.
+    pub entry: Entry,
+    /// Which file in it is meant, if it is a folder; else empty.
+    pub beneath: String,
+    /// Whether the app gets a descriptor of it.
+    pub opens: bool,
+}
+
+impl Given {
+    /// Its real path.
+    fn place(&self) -> String {
+        beneath(self.entry.place.clone(), &self.beneath)
+    }
+
+    /// Where the program finds it.
+    #[must_use]
+    pub fn path(&self) -> String {
+        match self.number {
+            Some(number) => beneath(self.entry.path(number), &self.beneath),
+            None => self.place(),
+        }
+    }
+
+    fn row(&self) -> Handed {
+        Handed {
+            path: self.path(),
+            // Where docd keeps a copy is nobody's business.
+            place: (self.number.is_some() && !self.entry.copy).then(|| self.place()),
+            folder: self.entry.folder && self.beneath.is_empty(),
+            change: self.entry.change,
+            copy: self.entry.copy,
+            descriptor: false,
+        }
+    }
+
+    /// A descriptor to read it by.
+    fn read(&self) -> Option<OwnedFd> {
+        let place = self.place();
+        let (folder, name) = split(&place)?;
+        // A folder, or a file that the person may not read, has none: the
+        // app finds out at its path why.
+        let file = reach(&System, folder).and_then(|folder| open_file(&folder, name, false));
+        file.ok().map(OwnedFd::from)
+    }
+}
+
+fn beneath(path: String, beneath: &str) -> String {
+    if beneath.is_empty() { path } else { join(&path, beneath) }
+}
+
+fn failed(error: &io::Error) -> Refused {
+    Refused::Failed(why(error))
+}
+
+impl Handing {
+    /// What `file` is, for a program that [`Wants`] such a thing.
+    ///
+    /// # Errors
+    ///
+    /// Why no program is handed it.
+    pub fn entry(&self, file: tickets::File, wants: Wants) -> Result<Entry, Refused> {
+        let tickets::File { place, change, copy } = file;
+        let denied = || Refused::Failed(Why::Denied);
+        let (folder, name) = split(&place).ok_or_else(denied)?;
+        if !copy && is_in(&place, &self.common.state) {
+            return Err(denied());
+        }
+        let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
+        let folder = match (facts.map_err(|e| failed(&e))?.map(|facts| facts.kind), wants) {
+            (Some(Kind::File), Wants::Any | Wants::Files | Wants::Place) | (None, Wants::Place) => {
+                false
+            }
+            (Some(Kind::Folder), Wants::Any | Wants::Folder) => true,
+            (Some(Kind::Special), _) => return Err(Refused::Failed(Why::Special)),
+            // A link leads to nothing: what it would lead to was looked up
+            // before.
+            _ => return Err(Refused::Failed(Why::Missing)),
+        };
+        let used = (self.common.now)();
+        Ok(Entry { place, folder, change, along: Vec::new(), used, copy })
+    }
+
+    /// Puts `files` into the hands of the program `to`.
+    ///
+    /// # Errors
+    ///
+    /// Why it gets none of them.
+    pub fn give(
+        &self,
+        to: &Who,
+        files: Vec<tickets::File>,
+        wants: Wants,
+    ) -> Result<Vec<Given>, Refused> {
+        let entries: Result<Vec<Entry>, Refused> =
+            files.into_iter().map(|file| self.entry(file, wants)).collect();
+        let entries = entries?.into_iter().map(|entry| (entry, String::new())).collect();
+        match to {
+            Who::App(app) => {
+                self.hand(&app.key, Some(app.run), entries, !matches!(wants, Wants::Place))
+            }
+            Who::Person(_) => Ok(theirs(entries)),
+            Who::Unknown => Err(Refused::Unknown),
+        }
+    }
+
+    /// Puts `entries`, each with which file in it is meant, into the hands
+    /// of the app with this key. `run` is the run that asked for them, if
+    /// one did.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::TooMany`].
+    pub fn hand(
+        &self,
+        key: &AppKey,
+        run: Option<u64>,
+        entries: Vec<(Entry, String)>,
+        opens: bool,
+    ) -> Result<Vec<Given>, Refused> {
+        let handed = entries.iter().map(|(entry, _)| entry.clone()).collect();
+        let numbers = self.common.hands.hand(key, run, handed).ok_or(Refused::TooMany)?;
+        let given = numbers.into_iter().zip(entries).map(|(number, (entry, beneath))| Given {
+            number: Some(number),
+            entry,
+            beneath,
+            opens,
+        });
+        Ok(given.collect())
+    }
+
+    /// Takes that `app`, or a program outside a sandbox, opened `given`.
+    pub fn are_used(&self, given: &[Given], app: Option<&str>) {
+        let files = given.iter().filter(|given| !given.row().folder && !given.entry.copy);
+        let places: Vec<String> = files.map(Given::place).collect();
+        self.common.recents.used(&places, app, (self.common.now)());
+    }
+
+    /// Answers with `given`, each file's descriptor beside its row if `app`
+    /// asked. `put` sends an answer, and says whether anybody still waits.
+    pub fn tell(
+        &self,
+        app: Option<&App>,
+        given: &[Given],
+        mut put: impl FnMut(Answer, Vec<OwnedFd>) -> bool,
+    ) {
+        let size = |given: &&Given| given.path().len() + given.place().len();
+        let groups = grouped(given.iter().collect(), size).into_iter();
+        let groups = groups
+            .flat_map(|group| group.chunks(BESIDE_MAX).map(<[&Given]>::to_vec).collect::<Vec<_>>());
+        let mut groups = groups.peekable();
+        loop {
+            let group = groups.next().unwrap_or_default();
+            let mut beside = Vec::new();
+            let rows = group.into_iter().map(|given| {
+                let mut row = given.row();
+                let (Some(app), Some(number)) = (app, given.number) else { return row };
+                if given.opens
+                    && let Some(descriptor) = given.read()
+                {
+                    beside.push(descriptor);
+                    row.descriptor = true;
+                    self.common.hands.is_open(app, number);
+                }
+                row
+            });
+            let rows = rows.collect();
+            let more = groups.peek().is_some();
+            if !put(Answer::Handed(Group { rows, more }), beside) || !more {
+                break;
+            }
+        }
+    }
+
+    // Copies.
+
+    /// Copies `from`, a file that a program made, for whoever brings the
+    /// ticket it is for: a file called `name`. `app` is the one that made
+    /// it, if one did, and `left` how many bytes such files may still have.
+    ///
+    /// # Errors
+    ///
+    /// Why there is no copy.
+    pub fn copy(
+        &self,
+        name: &str,
+        from: &File,
+        app: Option<&App>,
+        left: &mut u64,
+    ) -> Result<tickets::File, Refused> {
+        let is_name =
+            !name.contains('/') && c_name(name).is_ok() && !matches!(name, "" | "." | "..");
+        if !is_name || name.chars().any(char::is_control) {
+            return Err(Refused::Failed(Why::Name));
+        }
+        let facts = System.facts_of(Held::File(from)).map_err(|e| failed(&e))?;
+        if facts.kind != Kind::File {
+            return Err(Refused::Failed(Why::Special));
+        }
+        let size = facts.seen.size;
+        *left = left.checked_sub(size).ok_or(Refused::Failed(Why::TooLarge))?;
+        let folder = format!("{}/{COPIES}/{COPY}{:08x}", self.common.state, System.random());
+        let copied = make_folder(&folder)
+            .and_then(|()| Dir::open(&folder))
+            .and_then(|folder| System.create(&folder, name, 0o600))
+            .and_then(|to| {
+                copy(from, &to, size)?;
+                app.inspect(|app| is_new(app, &to));
+                Ok(())
+            });
+        if let Err(why) = copied {
+            let _ = fs::remove_dir_all(&folder);
+            return Err(failed(&why));
+        }
+        Ok(tickets::File { place: join(&folder, name), change: true, copy: true })
+    }
+}
+
+fn make_folder(folder: &str) -> io::Result<()> {
+    if let Some((above, _)) = split(folder) {
+        DirBuilder::new().recursive(true).mode(0o700).create(above)?;
+    }
+    DirBuilder::new().mode(0o700).create(folder)
+}
+
+/// `entries` as a program outside a sandbox has them: where they are.
+#[must_use]
+pub fn theirs(entries: Vec<(Entry, String)>) -> Vec<Given> {
+    let given = |(entry, beneath)| Given { number: None, entry, beneath, opens: false };
+    entries.into_iter().map(given).collect()
+}

@@ -3,6 +3,7 @@
 
 //! The service with jobs that are played: no process and no file is there.
 
+mod apps;
 mod chance;
 
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use super::{Does, Heard, Now, Service};
 use crate::desk::Conn;
 use crate::jobs::Order;
 use crate::records::{Loaded, Note, Record};
+use crate::who::Who;
 
 /// The service, with what it wants done taken note of.
 struct World {
@@ -44,11 +46,11 @@ impl World {
     fn with(records: BTreeMap<u64, (Record, Arc<Order>, Vec<Note>)>) -> World {
         let person = Person { uid: 1000, home: "/users/dana".into() };
         let known = records.iter().map(|(job, (record, ..))| (*job, record.clone())).collect();
-        let service = Service::new(person, known, 7, Now::default());
+        let service = Service::new(person, known, apps::common(), 7, Now::default());
         let (tick, answers, does) = (Duration::ZERO, BTreeMap::new(), Vec::new());
         let mut world = World { service, tick, answers, does, records };
         for conn in [ONE, TWO] {
-            world.hears(Heard::Connected { conn, program: 10 + conn.0 as u32 });
+            world.hears(Heard::Connected { conn, who: Who::Person(10 + conn.0 as u32) });
             world.hears(Heard::Greeted { conn, hello: Hello { version: VERSION } });
         }
         world.does.clear();
@@ -620,7 +622,7 @@ fn whoever_makes_no_sense_is_refused() {
 
     // Nobody starts without a greeting.
     let three = Conn(3);
-    world.hears(Heard::Connected { conn: three, program: 1 });
+    world.hears(Heard::Connected { conn: three, who: Who::Person(1) });
     world.asks(three, 1, Ask::Back);
     assert_eq!(world.answers(three, 1), [Answer::Refused(Refusal::Words)]);
     world.hears(Heard::Greeted { conn: three, hello: Hello { version: 2 } });

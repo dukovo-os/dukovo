@@ -3,13 +3,13 @@
 
 //! What docd(8) and authd(8) say to each other (ADR 1222).
 //!
-//! authd starts a person's docd, gives it the socket their programs reach
+//! authd starts a person's docd, gives it the sockets their programs reach
 //! it by, and ends it with their last session. docd asks authd for what it
 //! cannot do as the person: a piece of work as root, which authd does after
 //! the person's yes on the trusted prompt.
 //!
 //! authd starts `/system/commands/docd` as the person at the first
-//! connection to [`socket`], and again at the next one after docd ended. It
+//! connection to a [`Socket`], and again at the next one after docd ended. It
 //! has no arguments, the null device for its standard streams, the person's
 //! home to work in, and `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`
 //! and `XDG_RUNTIME_DIR`. It belongs to no session, so that the end of one
@@ -52,11 +52,50 @@ pub fn folder(uid: u32) -> String {
     format!("/system/live/authd/files/{uid}")
 }
 
-/// The socket of docd for the programs of the account `uid` that are in no
-/// sandbox. authd starts docd at the first connection to it.
+/// A socket by which programs of a person reach their docd. authd makes them
+/// all, starts docd at the first connection to any, and gives them all to
+/// docd when it asks to [`Asked::Serve`]. Which one a program came by says
+/// what it may ask, so no message has to (ADR 1221).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Socket {
+    /// For the person's programs that are in no sandbox. No sandbox holds
+    /// it.
+    Files,
+    /// For confined apps, the only one in their view. It is in a folder of
+    /// its own, which the runner attaches there.
+    Apps,
+}
+
+impl Socket {
+    /// Every socket, in the order in which docd gets them.
+    pub const ALL: [Socket; 2] = [Socket::Files, Socket::Apps];
+
+    /// Its path for the account `uid`.
+    #[must_use]
+    pub fn path(self, uid: u32) -> String {
+        let folder = folder(uid);
+        match self {
+            Socket::Files => crate::join(&folder, "files"),
+            Socket::Apps => crate::join(&apps_folder(uid), "files"),
+        }
+    }
+}
+
+/// The folder that holds [`Socket::Apps`] and nothing else.
+#[must_use]
+pub fn apps_folder(uid: u32) -> String {
+    crate::join(&folder(uid), "apps")
+}
+
+/// Where a confined app finds [`Socket::Apps`]: the runner attaches
+/// [`apps_folder`] at this folder, below the root of the app's view.
+pub const APPS_AT: &str = "system/live/docd";
+
+/// The socket of docd for a program of the account `uid` that is in no
+/// sandbox.
 #[must_use]
 pub fn socket(uid: u32) -> String {
-    crate::join(&folder(uid), "files")
+    Socket::Files.path(uid)
 }
 
 /// What docd asks of authd.
@@ -65,9 +104,10 @@ pub fn socket(uid: u32) -> String {
 pub enum Asked {
     /// It is there, and serves the files of its person: the first thing it
     /// asks, and again when the connection ends without [`Told::End`], as
-    /// it does when authd was started again. With the `ok` comes the socket
-    /// to listen on, which takes the place of the one it had. The connection
-    /// stays open, and each further line on it is a [`Told`].
+    /// it does when authd was started again. With the `ok` come the sockets
+    /// to listen on, those of [`Socket::ALL`], which take the place of the
+    /// ones it had. The connection stays open, and each further line on it
+    /// is a [`Told`].
     Serve,
     /// What it is doing, so that a sign-out can wait for it; none once
     /// nothing runs. It says so again when the words change, but not more
@@ -79,6 +119,10 @@ pub enum Asked {
         /// the screen it was started from.
         program: u32,
     },
+    /// A connection to bundled(8) that speaks for the person's account,
+    /// which comes with the `ok`: by it docd learns which app a process is,
+    /// and which apps open a kind of file.
+    Bundled,
 }
 
 /// Work that a sign-out waits for. It has no sentence in it: the words are
@@ -194,7 +238,8 @@ impl Refused {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, Doing, Refused, Running, Told, socket};
+    use super::{APPS_AT, Asked, Doing, Refused, Running, Socket, Told, apps_folder, socket};
+    use crate::is_in;
     use crate::places::Keeper;
 
     fn copying() -> Running {
@@ -212,7 +257,17 @@ mod tests {
         );
         assert_eq!(line(&Asked::Allow { program: 412 }), r#"{"allow":{"program":412}}"#);
         assert_eq!(serde_json::to_string(&Told::End).unwrap(), r#""end""#);
+        assert_eq!(line(&Asked::Bundled), r#""bundled""#);
+    }
+
+    #[test]
+    fn the_socket_for_apps_is_alone_in_its_folder() {
         assert_eq!(socket(1000), "/system/live/authd/files/1000/files");
+        let apps = Socket::Apps.path(1000);
+        assert_eq!(apps, "/system/live/authd/files/1000/apps/files");
+        let others = Socket::ALL.into_iter().filter(|socket| *socket != Socket::Apps);
+        assert!(others.map(|one| one.path(1000)).all(|path| !is_in(&path, &apps_folder(1000))));
+        assert!(!APPS_AT.starts_with('/'), "it is joined to the root of a view");
     }
 
     #[test]
