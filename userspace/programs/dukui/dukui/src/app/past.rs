@@ -27,7 +27,7 @@
 //! writes its commands down, so the recording of an app that people have
 //! holds none of them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +46,9 @@ use crate::stored::store::OWN;
 /// DukUI's own folder of its data.
 const LEFT: &str = "recording.jsonl";
 
+/// What has the app leave its recording for its next version.
+const RECORD: &str = "DUKUI_RECORD";
+
 /// What has the app stand still at the end of what it plays.
 pub(super) const PAST: &str = "DUKUI_PAST";
 
@@ -54,6 +57,31 @@ pub(super) const PAST: &str = "DUKUI_PAST";
 /// `error`, when nothing was played. As the app ends, `unkept` says why its
 /// next version will find nothing to play.
 pub(super) const SAYS: &str = "dukovo-played: ";
+
+/// Which version of an app that `dukovo` follows this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Version {
+    /// It begins afresh.
+    First,
+    /// It goes on where the last one stood.
+    Next,
+}
+
+impl Version {
+    /// What the value of [`RECORD`] says.
+    fn from(value: Option<&OsStr>) -> Option<Version> {
+        match value?.to_str()? {
+            "1" => Some(Version::First),
+            "next" => Some(Version::Next),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `dukovo` follows this app, and reads what it says.
+pub(super) fn is_followed() -> bool {
+    Version::from(std::env::var_os(RECORD).as_deref()).is_some()
+}
 
 /// What a developer asks of the app's past.
 pub(crate) struct Asked {
@@ -87,10 +115,8 @@ impl Asked {
         inspected: bool,
         given: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Asked> {
-        let asked = given("DUKUI_RECORD");
-        let is_next = asked.as_ref().is_some_and(|value| value == "next");
-        let is_told = is_next || asked.as_ref().is_some_and(|value| value == "1");
-        let records = is_told || (asked.is_none() && inspected);
+        let for_next = Version::from(given(RECORD).as_deref());
+        let records = given(RECORD).map_or(inspected, |_| for_next.is_some());
         let plain = Asked { plays: None, records, leaves: None, stands: false };
         if let Some(file) = given("DUKUI_REPLAY") {
             let to = given("DUKUI_REPLAY_TO").map(|to| to.to_str().and_then(|to| to.parse().ok()));
@@ -106,20 +132,22 @@ impl Asked {
             let stands = given(PAST).is_some_and(|value| value == "1");
             return Ok(Asked { plays: Some((recording, to.flatten())), stands, ..plain });
         }
-        if !is_told {
-            return Ok(plain);
-        }
+        let Some(version) = for_next else { return Ok(plain) };
         let left = data.join(OWN).join(LEFT);
-        let recording = if !is_next {
-            let _ = fs::remove_file(&left);
-            None
-        } else if left.exists() {
-            let read = Recording::of_app(id, &left);
-            read.inspect_err(|why| eprintln!("{SAYS}{}", json!({ "error": why }))).ok()
-        } else {
-            let why = "the last version left nothing to go on with";
-            eprintln!("{SAYS}{}", json!({ "error": why }));
-            None
+        let recording = match version {
+            Version::First => {
+                let _ = fs::remove_file(&left);
+                None
+            }
+            Version::Next if left.exists() => {
+                let read = Recording::of_app(id, &left);
+                read.inspect_err(|why| eprintln!("{SAYS}{}", json!({ "error": why }))).ok()
+            }
+            Version::Next => {
+                let why = "the last version left nothing to go on with";
+                eprintln!("{SAYS}{}", json!({ "error": why }));
+                None
+            }
         };
         let plays = recording.map(|recording| (recording, None));
         Ok(Asked { plays, leaves: Some(left), ..plain })
@@ -184,7 +212,7 @@ impl Asked {
     }
 
     /// Removes what the last version left, once the app can leave its own.
-    pub(super) fn forget_last(&self) {
+    pub(super) fn forget_left(&self) {
         if let Some(left) = &self.leaves {
             let _ = fs::remove_file(left);
         }
@@ -300,7 +328,7 @@ mod tests {
         assert!(ended_too_soon.plays.is_some());
         let asked = data.asks(&next).unwrap();
         assert!(asked.plays.is_some() && asked.records && asked.leaves());
-        asked.forget_last();
+        asked.forget_left();
         assert!(data.asks(&next).unwrap().plays.is_none());
         // One that does not read does not stand in the way of the app.
         fs::write(data.left(), "{}").unwrap();

@@ -4,11 +4,14 @@
 //! An app on Dukovo's desktop: one process, its connection to the window
 //! server, and its start again after an update.
 
+#[cfg(any(test, feature = "shell"))]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dukui_platform::{Platform, PlatformError, Wayland, WindowOptions};
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::Platform as _;
+use dukui_platform::{PlatformError, Wayland, WindowOptions};
 
 use super::beside::{self, Copies};
 use super::past::Asked;
@@ -172,7 +175,7 @@ fn run_developed(
 ) -> std::result::Result<(), PlatformError> {
     match Told::hear(host.waker()) {
         Ok(()) => {
-            past.forget_last();
+            past.forget_left();
             eprintln!("{HEARS}");
         }
         Err(error) => {

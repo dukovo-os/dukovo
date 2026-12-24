@@ -25,7 +25,7 @@ use std::{fs, thread};
 use dukui_platform::{Platform, PlatformError, Waker};
 use serde_json::{Value as Json, json};
 
-use super::past::{PAST, SAYS, line};
+use super::past::{PAST, SAYS, is_followed, line};
 use crate::host::AppHost;
 use crate::host::beside::{Beside, News, PlayedFile, message, test_text};
 use crate::recording::Recording;
@@ -91,9 +91,8 @@ impl Copies {
     /// `waker` wakes. Where the app's folders are made for the run, `home`
     /// is the variable of the environment that names them, and their folder.
     pub(crate) fn of_this_program(data: &Path, waker: Waker, home: Option<Home>) -> Copies {
-        let for_dukovo = std::env::var_os("DUKUI_RECORD").is_some_and(|value| value != "0");
         let start = move |file: &Path, step| start_again_at(file, step, home.as_ref());
-        Copies::new(data, waker, for_dukovo, start)
+        Copies::new(data, waker, is_followed(), start)
     }
 
     fn new(
