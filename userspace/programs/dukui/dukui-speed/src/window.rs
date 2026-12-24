@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The window the rows of a window are played on. It has two tabs, each with
-//! a list of 1,000 rows, and can fill the screen. With `--masonry` it shows
+//! a list of 1,000 rows, can fill the screen, and has a new title at each
+//! press of [`RETITLE_KEYS`]. With `--masonry` it shows
 //! 200 pictures instead, in a layout of its own that places each in the
 //! shortest column and is laid out again for every width.
 
@@ -28,6 +29,9 @@ const COLUMN: f64 = 120.0;
 /// The room between the pictures.
 const GAP: f64 = 8.0;
 
+/// The key that gives the window another title.
+pub const RETITLE_KEYS: &str = "F2";
+
 /// The app, with the ID `id`, showing the masonry if `masonry`.
 pub fn app(id: &str, masonry: bool) -> App {
     App::new(id).window(move || Window::new(Shown::new(masonry)).size(SIZE.0, SIZE.1))
@@ -37,6 +41,8 @@ pub fn app(id: &str, masonry: bool) -> App {
 pub struct Shown {
     tab: Which,
     full_screen: bool,
+    /// How many titles the window has had; none is the app's name.
+    titles: u32,
     rows: Vec<u32>,
     /// Empty unless the window shows the masonry.
     pictures: Vec<Image>,
@@ -58,6 +64,9 @@ pub enum ShownCommand {
     Tab(Which),
     /// Fills the screen, or stops filling it.
     FullScreen(bool),
+    /// Gives the window another title.
+    #[command(shortcut = "F2")]
+    Retitle,
 }
 
 impl Shown {
@@ -65,6 +74,7 @@ impl Shown {
         Shown {
             tab: Which::First,
             full_screen: false,
+            titles: 0,
             rows: (1..=ROWS).collect(),
             pictures: if masonry { (0..PICTURES).map(picture).collect() } else { Vec::new() },
         }
@@ -114,13 +124,17 @@ impl Component for Shown {
 
     fn view(&self) -> Element<ShownCommand> {
         let shown = if self.pictures.is_empty() { self.tabs() } else { self.masonry() };
-        col![shown.height(Length::Fill)].full_screen(self.full_screen, ShownCommand::FullScreen)
+        let title = (self.titles > 0).then(|| t!("shown-title", number = self.titles));
+        col![shown.height(Length::Fill)]
+            .full_screen(self.full_screen, ShownCommand::FullScreen)
+            .window_title(title)
     }
 
     fn run(&mut self, command: ShownCommand, _cx: &mut Cx<Self>) {
         match command {
             ShownCommand::Tab(tab) => self.tab = tab,
             ShownCommand::FullScreen(full) => self.full_screen = full,
+            ShownCommand::Retitle => self.titles = self.titles.saturating_add(1),
         }
     }
 }
@@ -255,6 +269,16 @@ mod tests {
         assert!(app.window(0).is_full_screen());
         app.press("F11");
         assert!(!app.window(0).is_full_screen());
+    }
+
+    #[test]
+    fn f2_gives_the_window_another_title_each_time() {
+        let mut app = TestApp::new(app("org.dukovo.speed.window", false));
+        for number in 1..=3 {
+            app.press(RETITLE_KEYS);
+            // The number is set apart from the words around it.
+            assert_eq!(app.window(0).title(), format!("Document \u{2068}{number}\u{2069}"));
+        }
     }
 
     #[test]

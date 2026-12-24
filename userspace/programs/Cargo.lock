@@ -1943,6 +1943,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "atlas",
+ "desktopd",
  "display",
  "docd",
  "dukui",
@@ -1951,7 +1952,10 @@ dependencies = [
  "dukui-notes",
  "file-kit",
  "file-work",
+ "jiff",
+ "launchers",
  "libc",
+ "notifications",
  "serde_json",
  "sysapi",
  "window-protocols",
