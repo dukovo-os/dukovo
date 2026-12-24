@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod allow;
 mod arg;
 mod commands;
 mod common;
@@ -144,6 +145,27 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn preview(attr: TokenStream, item: TokenStream) -> TokenStream {
     finish(preview::expand(attr.into(), item.into()))
+}
+
+/// `#[dukui::allow(contrast, reason = "..")]` on a function lets the
+/// elements that are made in it break one rule of `dukovo check`'s, and
+/// says why. dukovo-check(7) lists the rules.
+///
+/// ```ignore
+/// /// The app's name as its logo has it.
+/// #[dukui::allow(contrast, reason = "the name is in the title of the window too")]
+/// fn logo() -> Label {
+///     label(Text::data("notes")).color(BRAND)
+/// }
+/// ```
+///
+/// On a function with `#[dukui::preview]` it is also for what is wrong with
+/// the whole window: `refused` and `restless`. It changes nothing in the
+/// app, and several rules take a line each. `dukovo check` says when a line
+/// lets nothing through any more.
+#[proc_macro_attribute]
+pub fn allow(attr: TokenStream, item: TokenStream) -> TokenStream {
+    finish(allow::expand(attr.into(), item.into()))
 }
 
 /// `t!("message-id", name = value, ..)`: a translated message, checked
