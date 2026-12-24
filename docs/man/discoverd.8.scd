@@ -106,7 +106,7 @@ client keeps it open:
 	again every minute while discoverd does not offer it, as after
 	discoverd started anew.
 
-Thirty-two connections are answered at once; past that, a connection is
+Thirty-two connections of each user are answered at once; past that, one is
 closed without an answer.
 
 Its service holds port 5353, which other machines' questions come to,

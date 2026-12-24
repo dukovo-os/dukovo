@@ -31,8 +31,8 @@
 //! - `offer TYPE PORT`, from root: offers that service while the
 //!   connection is open.
 //!
-//! Each connection has a thread of its own, CLIENTS_MAX at once; the
-//! daemon's own thread answers the network. `discover -r` shows what it
+//! Each connection has a thread of its own, CLIENTS_MAX at once for each
+//! user; the daemon's own thread answers the network. `discover -r` shows what it
 //! finds, the network-discovery boot test covers it, and its log is
 //! `service discoverd log`.
 
@@ -40,15 +40,15 @@ mod browse;
 mod devices;
 mod offer;
 
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -77,7 +77,8 @@ const WORKSTATION: &str = "_workstation._tcp.local.";
 const BROWSE_MAX: Duration = Duration::from_secs(30);
 const RESOLVE_MAX: Duration = Duration::from_secs(5);
 
-/// The most connections it answers at once.
+/// The most connections of one user it answers at once, so that nobody
+/// keeps the others, or the servers that have it offer them, from it.
 const CLIENTS_MAX: usize = 32;
 
 /// How long a client may leave what it is told unread before it is ended.
@@ -104,7 +105,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let _withdraw = offer::announce(&daemon, &name, WORKSTATION.trim_end_matches(".local."), 9)
         .map_err(fail)?;
     let listener = listen().map_err(|e| util::failed(&SOCKET, e))?;
-    let clients = Arc::new(AtomicUsize::new(0));
+    let clients = Arc::new(Clients::default());
     let discoverd = Arc::new(Discoverd {
         hub: Hub::new(daemon.clone()),
         daemon,
@@ -114,22 +115,53 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     });
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if clients.fetch_add(1, Ordering::AcqRel) >= CLIENTS_MAX {
-            clients.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let (discoverd, count) = (Arc::clone(&discoverd), Arc::clone(&clients));
-        let spawned = thread::Builder::new().name("client".into()).spawn(move || {
+        let Ok(user) = net::peer_user(&stream) else { continue };
+        let Some(client) = Clients::admit(&clients, user) else { continue };
+        let discoverd = Arc::clone(&discoverd);
+        // Without a thread the connection ends.
+        let _ = thread::Builder::new().name("client".into()).spawn(move || {
             // A client that ended or does not read is no failure of
             // discoverd's.
-            let _ = discoverd.serve(&stream);
-            count.fetch_sub(1, Ordering::AcqRel);
+            let _ = discoverd.serve(&stream, client.0);
         });
-        if spawned.is_err() {
-            clients.fetch_sub(1, Ordering::AcqRel);
-        }
     }
     Ok(0)
+}
+
+/// How many connections each user has.
+#[derive(Default)]
+struct Clients(Mutex<HashMap<u32, usize>>);
+
+/// One of a user's connections, which ends when it is dropped.
+struct Client(u32, Arc<Clients>);
+
+impl Clients {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One more connection of `user`, unless they have CLIENTS_MAX.
+    fn admit(this: &Arc<Clients>, user: u32) -> Option<Client> {
+        let mut clients = this.lock();
+        let count = clients.entry(user).or_default();
+        if *count >= CLIENTS_MAX {
+            return None;
+        }
+        *count += 1;
+        Some(Client(user, Arc::clone(this)))
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let mut clients = self.1.lock();
+        if let Entry::Occupied(mut count) = clients.entry(self.0) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
+    }
 }
 
 /// What the clients' threads share.
@@ -231,8 +263,8 @@ fn lines(
 }
 
 impl Discoverd {
-    /// Answers the request on `stream`.
-    fn serve(&self, stream: &UnixStream) -> io::Result<()> {
+    /// Answers `user`'s request on `stream`.
+    fn serve(&self, stream: &UnixStream, user: u32) -> io::Result<()> {
         let mut line = String::new();
         lines(stream, REQUEST_WAIT, Some(LINE_MAX), |first| {
             line = first.to_string();
@@ -242,7 +274,6 @@ impl Discoverd {
         let request = words.next();
         if request == Some("offer") {
             let words: Vec<&str> = words.collect();
-            let user = net::peer_user(stream)?;
             return offer::hold(&self.offered, user, &words, stream, |kind, port| {
                 offer::announce(&self.daemon, &self.name, kind, port)
             });
@@ -431,6 +462,19 @@ mod tests {
     fn types_are_given_their_domain() {
         assert_eq!(service_type("_http._tcp"), "_http._tcp.local.");
         assert_eq!(service_type("_ipp._tcp.local."), "_ipp._tcp.local.");
+    }
+
+    #[test]
+    fn a_user_with_many_connections_takes_none_from_another() {
+        let clients = Arc::new(Clients::default());
+        let mut held: Vec<Client> =
+            (0..CLIENTS_MAX).map(|_| Clients::admit(&clients, 1000).unwrap()).collect();
+        assert!(Clients::admit(&clients, 1000).is_none());
+        assert!(Clients::admit(&clients, 0).is_some());
+        held.pop();
+        assert!(Clients::admit(&clients, 1000).is_some());
+        drop(held);
+        assert!(clients.lock().is_empty());
     }
 
     #[test]
