@@ -407,6 +407,11 @@ pub(crate) trait ListSource {
         false
     }
 
+    /// Whether a drop may land between two rows (not `.unordered_drops`).
+    fn drops_in_order(&self) -> bool {
+        true
+    }
+
     /// Whether the rows are dragged (`.drag`).
     fn drags(&self) -> bool {
         false
@@ -1298,6 +1303,10 @@ where
 
     fn drops_on_rows(&self) -> bool {
         self.drag.asks() || self.springs.is_some()
+    }
+
+    fn drops_in_order(&self) -> bool {
+        self.drag.drops_in_order()
     }
 
     fn drags(&self) -> bool {

@@ -15,8 +15,8 @@
 //! ```
 //!
 //! What is done within half a second gives one [`Step::Ended`]; what takes
-//! longer gives its job's number first. A window that goes away in between stops
-//! nothing. The list of all jobs ([`Docd::jobs`], [`Jobs`]) and what can be
+//! longer gives its job's number first, and [`Step::GoesOn`] once a window may
+//! show it. A window that goes away in between stops nothing. The list of all jobs ([`Docd::jobs`], [`Jobs`]) and what can be
 //! undone ([`Docd::back`]) are followed the same way, once for a program.
 //!
 //! When nothing that is asked is done, `log docd` says what docd made of it.
@@ -72,6 +72,12 @@ pub enum Step {
     /// It is in the list of jobs under this number: it was not done within
     /// half a second, it waits for an answer, or it left something out.
     Job(u64),
+    /// The job is under way and asks no administrator, or was allowed: a
+    /// window can show it now. Comes at most once, after its number, and
+    /// only in a program that follows the jobs ([`Docd::jobs`]). It is told
+    /// here as well as in the list so that what opens for it opens for the
+    /// person who asked, in front of what they see.
+    GoesOn,
     /// It ended, and this is how. Nothing follows.
     Ended(Box<End>),
     /// It was not done. Nothing follows.

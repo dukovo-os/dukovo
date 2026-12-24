@@ -10,8 +10,7 @@
 
 use file_kit::names::Name;
 use file_kit::places::Where;
-use file_kit::work::Jobs;
-use file_work::ask::{Doing, End, State};
+use file_work::ask::{Doing, End};
 use file_work::plan::{Act, Item as Planned};
 use file_work::said::Why;
 use file_work::split;
@@ -34,8 +33,6 @@ pub struct Asked {
     /// Whether an administrator is asked for it: no more can be done for
     /// what is refused then.
     pub administrator: bool,
-    /// Whether the window with the work opened for it.
-    shown: bool,
 }
 
 /// What follows work that is done.
@@ -68,15 +65,7 @@ impl Asked {
             from: first.and_then(|item| above(&item.path)),
             to: to.and_then(|to| if *act == Act::Rename { Some(to.to_owned()) } else { above(to) }),
         };
-        Asked {
-            doing,
-            place,
-            rows: Vec::new(),
-            then: Then::Rest,
-            job: None,
-            administrator: false,
-            shown: false,
-        }
+        Asked { doing, place, rows: Vec::new(), then: Then::Rest, job: None, administrator: false }
     }
 
     /// The same, which is about these rows of the place.
@@ -101,12 +90,6 @@ impl Asked {
     #[must_use]
     pub fn again(doing: Doing, place: Where) -> Asked {
         Asked { doing, ..Asked::undoing(place) }
-    }
-
-    /// Whether the window with the work opens for it when it takes a while.
-    /// Files that go say so in their rows, and there is nothing to choose.
-    fn shows_in_window(&self) -> bool {
-        !matches!(self.doing.act, Act::Delete | Act::Empty | Act::Trash)
     }
 
     /// The same once more, as an administrator.
@@ -153,17 +136,13 @@ impl Working {
         }
     }
 
-    /// Whether the window with the work is to open, as `jobs` stand: it does
-    /// once for each that takes a while, and not over the trusted prompt or
-    /// for one that ended in this moment.
-    pub fn opens_window(&mut self, jobs: &Jobs) -> bool {
-        let goes_on = |asked: &Asked| {
-            let row = asked.job.and_then(|job| jobs.get(job));
-            row.is_some_and(|row| !matches!(row.state, State::Asking | State::Ended(_)))
-        };
-        let due = |asked: &&mut Asked| !asked.shown && asked.shows_in_window() && goes_on(asked);
-        let due = self.all.iter_mut().map(|(_, asked)| asked).filter(due);
-        due.map(|asked| asked.shown = true).count() > 0
+    /// Whether the window with the work opens for the work with the number
+    /// `number`, now that it takes a while: for files that go, their rows
+    /// say so, and there is nothing to choose.
+    pub fn shows_in_window(&self, number: u64) -> bool {
+        let asked = self.all.iter().find(|(other, _)| *other == number).map(|(_, asked)| asked);
+        let goes = |act: &Act| matches!(act, Act::Delete | Act::Empty | Act::Trash);
+        asked.is_some_and(|asked| !goes(&asked.doing.act))
     }
 
     /// The work with the number `number` ended, whichever way.
@@ -197,31 +176,14 @@ impl Asked {
 #[cfg(test)]
 mod tests {
     use file_kit::places::Where;
-    use file_kit::work::{Jobs, JobsNews};
-    use file_work::ask::{Doing, End, Row, State};
-    use file_work::plan::{Act, Moment};
+    use file_work::ask::End;
+    use file_work::plan::Act;
     use file_work::said::{Checked, Ended, How, Left, Why};
 
     use super::{Asked, Working};
 
     fn asked(act: &Act) -> Asked {
         Asked::new(act, &[], Where::Folder("/users/dana".into()))
-    }
-
-    fn jobs(act: Act, state: State) -> Jobs {
-        let doing = Doing { id: 7, act, count: 1, first: "a".into(), from: None, to: None };
-        let mut jobs = Jobs::default();
-        jobs.hear(JobsNews::All(vec![Row {
-            doing,
-            back: false,
-            administrator: false,
-            check: false,
-            began: Moment::default(),
-            state,
-            progress: None,
-            left: 0,
-        }]));
-        jobs
     }
 
     /// The end of a job that left one file out because of `why`.
@@ -241,24 +203,16 @@ mod tests {
     }
 
     #[test]
-    fn the_window_with_the_work_opens_once_for_a_copy_that_takes_a_while() {
+    fn a_copy_has_a_window_and_files_that_go_say_so_in_their_rows() {
         let mut working = Working::default();
-        let number = working.add(asked(&Act::Copy));
-        let runs = jobs(Act::Copy, State::Running);
-        assert!(!working.opens_window(&runs), "it is no job yet");
-        working.began(number, 7);
-        assert!(!working.opens_window(&jobs(Act::Copy, State::Asking)), "the prompt is open");
-        assert!(!working.opens_window(&jobs(Act::Copy, State::Ended(Box::new(end(Why::Denied))))));
-        assert!(working.opens_window(&runs));
-        assert!(!working.opens_window(&runs), "the person may have closed it");
-    }
-
-    #[test]
-    fn files_that_go_say_so_in_their_rows_and_open_no_window() {
-        let mut working = Working::default();
-        let number = working.add(asked(&Act::Delete));
-        working.began(number, 7);
-        assert!(!working.opens_window(&jobs(Act::Delete, State::Running)));
+        let copy = working.add(asked(&Act::Copy));
+        assert!(working.shows_in_window(copy));
+        for act in [Act::Trash, Act::Delete, Act::Empty] {
+            let number = working.add(asked(&act));
+            assert!(!working.shows_in_window(number), "{act:?}");
+        }
+        assert!(working.ended(copy).is_some());
+        assert!(!working.shows_in_window(copy), "it ended in this moment");
     }
 
     #[test]

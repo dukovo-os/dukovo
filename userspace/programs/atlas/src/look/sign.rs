@@ -24,6 +24,8 @@ pub enum Sign {
     Beneath,
     /// A menu opens under it.
     Below,
+    /// Let a drive go, so that it can be taken out.
+    Eject,
 }
 
 /// `sign`, `points` wide and high, in the color `color`.
@@ -52,11 +54,15 @@ pub fn sign<V: Commands>(sign: Sign, points: f64, color: Token) -> Element<V> {
             }
             Sign::Beneath => line(&[at(0.2, 0.0), at(0.9, 0.5), at(0.2, 1.0)]),
             Sign::Below => line(&[at(0.0, 0.2), at(1.0, 0.2), at(0.5, 0.9)]),
+            Sign::Eject => {
+                line(&[at(0.5, 0.05), at(1.0, 0.6), at(0.0, 0.6)]);
+                line(&[at(0.0, 0.75), at(1.0, 0.75), at(1.0, 0.95), at(0.0, 0.95)]);
+            }
         }
         let color = cx.color(color);
         match sign {
             Sign::Cross | Sign::Plus => painter.stroke(&path, color, &StrokeStyle::new(1.4)),
-            Sign::Beneath | Sign::Below => painter.fill(&path, color),
+            Sign::Beneath | Sign::Below | Sign::Eject => painter.fill(&path, color),
         }
     });
     sized(drawn, points)

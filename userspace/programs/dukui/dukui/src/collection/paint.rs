@@ -27,6 +27,7 @@ use crate::widget::PaintCx;
 use crate::window_tree::paint::Scrolls;
 
 use super::entries::Entry;
+use super::selecting::Selecting;
 use super::widget::ListWidget;
 
 /// What the number of the ring's layer differs by from that of the list's
@@ -172,7 +173,8 @@ impl ListWidget {
     /// its rows does, inside its edges, where rows and the edges of a
     /// window are close to it. Else the window draws it around the list.
     fn paint_own_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        if !self.source.selecting().frame || !cx.ringed() || self.keyboard_entry().is_some() {
+        let Selecting { frame, marked, .. } = self.source.selecting();
+        if !frame || marked || !cx.ringed() || self.keyboard_entry().is_some() {
             return;
         }
         let bounds = cx.bounds();

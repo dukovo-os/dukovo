@@ -433,7 +433,7 @@ impl Common {
     /// there takes room and does no other harm.
     fn emptied(&mut self, name: &str, step: &Step, cx: &mut ModelCx<Common>) {
         if let Some(asked) = self.asking.of(name).cloned()
-            && !matches!(step, Step::Job(_))
+            && !matches!(step, Step::Job(_) | Step::GoesOn)
         {
             self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
         }

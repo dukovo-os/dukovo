@@ -13,9 +13,10 @@ use file_kit::names::{self, Name, Units};
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
-use crate::look::{Face, Ground, Inset, ground, press, room, sized, toned};
+use crate::look::{Face, Ground, Inset, Sign, ground, press, room, sign, sized, toned};
 use crate::menu::context;
 use crate::pane::{Pane, PaneId};
+use crate::views::cells::heading;
 use crate::window::Atlas;
 use crate::words;
 
@@ -42,7 +43,12 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .row_name(|atlas: &Atlas, key: &Name| {
             atlas.common.get().drive(key).map_or_else(words::none, Drive::words)
         })
-        .inset(12.0);
+        .inset(12.0)
+        .sections(
+            |atlas: &Atlas| vec![((), atlas.drives().len())],
+            |_: &Atlas, ()| heading(t!("atlas-drives")),
+        )
+        .collapsible();
     let cards = cards.id(list).context_menu(Atlas::computer_menu);
     if id == atlas.used().id() { cards.initial_focus() } else { cards }
 }
@@ -73,7 +79,7 @@ fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let does = |does| AtlasCommand::line(&around.line(does), &About::Drive(key.to_string()));
     let leaves = common.on_its_way(drive);
     let eject = (drive.can_be_ejected() && leaves.is_none()).then(|| {
-        let picture = Inset::of(2.0, 2.0).around(sized(icon::decorative("media-eject"), 12.0));
+        let picture = Inset::of(2.0, 2.0).around(sign(Sign::Eject, 11.0, Token::Muted));
         pressed(Face::Sign, does(Does::Eject)).holds(picture)
     });
     let name = text(drive.words()).style(TextStyle::body().weight(Weight::Semibold));
