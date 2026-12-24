@@ -48,6 +48,10 @@ and the size of the window, and whether its permissions are granted.
 - **Differences** shows each golden picture that is no longer the same:
   before, now, and where. Take the new one or leave it.
 
+The app's [inspector](dukui-inspector.md) opens with Ctrl+Shift+I. Go back
+to a step there, and the app as it was shows in a window of its own beside
+this one. **Make a Test of This** writes a test that begins at that step.
+
 When the code does not build, the last picture stays, and the compiler's
 message stands below it. A press on it opens your editor at the line.
 

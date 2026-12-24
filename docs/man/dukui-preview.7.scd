@@ -50,6 +50,34 @@ one rule of *dukovo-check*(7).
 A preview is compiled as a test is, and is in no app that is packed. An app
 that declares none is previewed as its own program starts.
 
+# THE WINDOW
+
+The app in the middle is alive. The previews are listed at its left, what it
+is shown with is at its right, and the line below says when it was shown, how
+long after the last change, and what did not work.
+
+[[ *Key*
+:[ *What it does*
+|  Ctrl+1 to Ctrl+4
+:  the preview alone, in every variant at once, as the screen reader reads
+   it, and the golden pictures that differ
+|  F9, Shift+F9
+:  the list, and what it is shown with
+|  Ctrl+L
+:  the app's words made longer, as those of another language would be
+|  Ctrl+E
+:  the preview's code in your editor
+|  Ctrl+S, Ctrl+Shift+S
+:  writes the chosen picture, or all of them
+|  F5
+:  the preview from its beginning
+|  Escape twice
+:  leaves the app, whose keys are its own
+
+The inspector of the app, *dukui-inspector*(7), opens with Ctrl+Shift+I. The
+app as it was after a step shows in a window of its own, and *Make a Test of
+This* writes a test into your project, which begins at that step.
+
 # WHAT IT CANNOT REACH
 
 A previewed app runs outside a sandbox, as any program you build does, and
