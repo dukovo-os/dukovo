@@ -66,7 +66,7 @@ pub const RUN: Command = Command {
     name: "run",
     group: Some(Group::Write),
     operands: "[FILE.dkv]",
-    brief: "run it on a Dukovo",
+    brief: "run it on a Dukovo (--watch follows the code)",
     help: "Builds the app, runs it from its folder on the test machine and shows what it\n\
            writes. What follows -- is given to the app. Ctrl+C stops it. With FILE.dkv,\n\
            runs that package instead, signed with your key.",
