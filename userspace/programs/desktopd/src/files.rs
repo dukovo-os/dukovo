@@ -8,6 +8,9 @@ use std::path::PathBuf;
 /// Atlas's launcher.
 pub const ATLAS: &str = "atlas";
 
+/// The task that opens the drives and phones of this computer.
+pub const COMPUTER: &str = "computer";
+
 /// The task that opens the folder it is started in.
 const HERE: &str = "here";
 

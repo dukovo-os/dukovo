@@ -16,6 +16,7 @@
 //! hides nothing.
 
 use std::iter;
+use std::path::PathBuf;
 
 use desktop_keys::Table;
 use dukui::{Text, t};
@@ -23,7 +24,7 @@ use settings_file::desktop::Desktop;
 use window_protocols::shell::How;
 
 use crate::apps::{App, Apps};
-use crate::files::Opens;
+use crate::files::{COMPUTER, Opens};
 use crate::preferences::{Bar, Part, Pins};
 use crate::session::Ask;
 use crate::startup::APPS_MOST;
@@ -33,6 +34,9 @@ use crate::uninstall::bundle_of;
 
 /// The icon of a line for which an administrator is asked.
 const SHIELD: &str = "shield";
+
+/// The terminal's launcher.
+pub const TERMINAL: &str = "terminal";
 
 /// The most tasks of an app that a menu has.
 const TASKS_MOST: usize = 8;
@@ -186,6 +190,8 @@ pub enum Action {
     Session(Ask),
     /// Open Atlas.
     Files(Opens),
+    /// Open the terminal in this folder.
+    Terminal(PathBuf),
 }
 
 impl From<Opens> for Action {
@@ -221,6 +227,7 @@ impl Action {
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
             Action::Files(opens) => opens.icon(),
+            Action::Terminal(_) => "utilities-terminal",
             // A task has its app's icon.
             Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
             Action::Raise(_)
@@ -488,21 +495,38 @@ pub fn recent(id: &str, apps: &Apps, desktop: &Desktop) -> Vec<Entry> {
 
 /// The menu of a place of the Super menu.
 #[must_use]
-pub fn place(place: Place, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
-    let action = match place.launcher() {
-        Some(id) => apps.get(id).map(|app| start(app, How::Person)),
-        None => Some(Action::Run),
+pub fn place(place: &Place, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+    let app = place.launcher().and_then(|id| apps.get(id));
+    let action = match place {
+        Place::Folder { path, .. } => app.map(|_| Opens::Folder(path.into()).into()),
+        Place::Computer => app.map(|app| Action::Start {
+            app: app.launcher.id.clone(),
+            task: Some(COMPUTER.into()),
+            how: How::Person,
+        }),
+        Place::Settings | Place::Help => app.map(|app| start(app, How::Person)),
+        Place::Run => Some(Action::Run),
     };
     let open = action.map(|action| Line {
         icon: Some(Icon::Set("folder-open")),
         ..line("open", t!("open"), action)
     });
+    let terminal = match place {
+        Place::Folder { path, .. } => apps.get(TERMINAL).map(|_| {
+            line("open-in-terminal", t!("open-in-terminal"), Action::Terminal(path.into()))
+        }),
+        _ => None,
+    };
     let remove = Action::RemovePlace(place.word().to_owned());
     let remove = (!desktop.is_fixed("super_menu.places"))
         .then(|| line("remove-place", t!("remove-from-menu"), remove));
     let choose = page("choose-places", t!("choose-places"), "super-menu", rules)
         .map(|line| Line { icon: None, ..line });
-    joined([open, remove, choose].map(|line| line.into_iter().collect()))
+    joined([
+        [open, terminal].into_iter().flatten().collect(),
+        remove.into_iter().collect(),
+        choose.into_iter().collect(),
+    ])
 }
 
 /// The menu of the window `id` among the search's results.
@@ -572,7 +596,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         opens("network", t!("network"), "network-workgroup"),
         opens("disks", t!("disks"), "drive-harddisk"),
     ];
-    let elevated = apps.get("terminal").and_then(|app| administrator_line(app, rules));
+    let elevated = apps.get(TERMINAL).and_then(|app| administrator_line(app, rules));
     let elevated = elevated.map(|run| Line {
         id: "terminal-administrator".into(),
         words: t!("terminal-as-administrator"),
@@ -594,7 +618,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let groups = vec![
         vec![line("apps", t!("all-apps"), Action::AllApps)],
         system.into_iter().flatten().collect(),
-        [opens("terminal", t!("terminal"), "utilities-terminal"), elevated]
+        [opens(TERMINAL, t!("terminal"), "utilities-terminal"), elevated]
             .into_iter()
             .flatten()
             .collect(),

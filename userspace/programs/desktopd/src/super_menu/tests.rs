@@ -53,6 +53,7 @@ fn made(apps: &Apps, usage: &Usage, settings: &Settings, language: &str) -> Mode
         usage,
         settings,
         person: &person,
+        folders: &Places::new("/users/ana"),
         language: &language,
         administrator: true,
         now: NOW,
@@ -393,7 +394,7 @@ fn systems() -> Apps {
         task_arguments: std::collections::BTreeMap::new(),
         pages: Vec::new(),
     };
-    Apps::join(&[], &["settings", "help"].map(system), &[], &Language::new("en"))
+    Apps::join(&[], &["atlas", "settings", "help"].map(system), &[], &Language::new("en"))
 }
 
 /// The settings of a person whose desktop.json has `super_menu`.
@@ -405,30 +406,73 @@ fn of(super_menu: &str) -> Settings {
     desktop.super_menu
 }
 
+/// The words of the places that `model` has.
+fn words(model: &Model) -> String {
+    let words: Vec<&str> = model.places.iter().map(Place::word).collect();
+    words.join(" ")
+}
+
 #[test]
-fn the_places_are_as_the_person_has_them_and_a_folder_is_not_one_yet() {
-    let places = |settings: &str| made(&systems(), &usage(), &of(settings), "en").places;
-    assert_eq!(places("{}"), [Place::Settings, Place::Help]);
+fn the_places_are_as_the_person_has_them() {
+    let places = |settings: &str| words(&made(&systems(), &usage(), &of(settings), "en"));
+    assert_eq!(places("{}"), "home documents pictures music downloads computer settings help");
     let changed = r#"{"places": {"order": ["run", "/data", "help"], "added": ["run", "/data"]}}"#;
-    assert_eq!(places(changed), [Place::Settings, Place::Run, Place::Help]);
-    assert_eq!(places(r#"{"places": {"hidden": ["settings"]}}"#), [Place::Help]);
+    assert_eq!(
+        places(changed),
+        "home documents pictures music downloads computer settings run /data help"
+    );
+    let hidden = r#"{"places": {"hidden": ["settings", "home", "music", "computer"]}}"#;
+    assert_eq!(places(hidden), "documents pictures downloads help");
     // What nothing is there to open has no line.
     let bare = made(&Apps::default(), &usage(), &of(r#"{"places": {"added": ["run"]}}"#), "en");
     assert_eq!(bare.places, [Place::Run]);
 }
 
 #[test]
-fn the_run_place_opens_the_run_box_and_settings_opens_settings() {
-    let settings = of(r#"{"places": {"added": ["run"]}}"#);
-    let mut shown = Menu::open(made(&systems(), &usage(), &settings, "en"), size(1920, 1040));
-    assert_eq!(shown.press(&Item::Place(Place::Run), Key::Enter), Outcome::Run);
-    let opened = shown.press(&Item::Place(Place::Settings), Key::Enter);
-    assert_eq!(opened, open_of("settings", How::Person));
+fn a_place_opens_what_it_is_called() {
+    let settings = of(r#"{"places": {"added": ["run", "/data/plans"]}}"#);
+    let model = made(&systems(), &usage(), &settings, "en");
+    let folders = Places::new("/users/ana");
+    let mut shown = Menu::open(model.clone(), size(1920, 1040));
+    let folder = |path: &str| Outcome::Files(Opens::Folder(path.into()));
+    let computer = |how| Outcome::Open { app: ATLAS.into(), task: Some("computer".into()), how };
+    let opens = [
+        ("Home", folder("/users/ana")),
+        ("Documents", folder("/users/ana/documents")),
+        ("Pictures", folder("/users/ana/pictures")),
+        ("Music", folder("/users/ana/music")),
+        ("Downloads", folder("/users/ana/downloads")),
+        ("plans", folder("/data/plans")),
+        ("Computer", computer(How::Person)),
+        ("Settings", open_of("settings", How::Person)),
+        ("Help", open_of("help", How::Person)),
+        ("Run", Outcome::Run),
+    ];
+    assert_eq!(model.places.len(), opens.len());
+    for (place, (name, opens)) in model.places.iter().zip(opens) {
+        assert_eq!(crate::text::english(&place.name(&folders)), name);
+        let item = Item::Place(place.clone());
+        assert_eq!(shown.press(&item, Key::Enter), opens, "{name}");
+        // Atlas never runs as the administrator.
+        if place.launcher() == Some(ATLAS) {
+            assert_eq!(shown.press(&item, Key::CtrlShiftEnter), opens, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_gap_parts_the_folders_the_computer_and_the_rest() {
+    let model = made(&systems(), &usage(), &of(r#"{"places": {"added": ["/data"]}}"#), "en");
+    let gaps = model.places.windows(2).filter(|two| !two[0].is_akin(&two[1]));
+    let after: Vec<&str> = gaps.map(|two| two[0].word()).collect();
+    assert_eq!(after, ["/data", "computer"]);
 }
 
 #[test]
 fn without_the_person_the_column_starts_with_the_places() {
-    let model = made(&systems(), &usage(), &of(r#"{"show_person": false}"#), "en");
+    let only = r#"{"show_person": false, "places": {"hidden":
+        ["home", "documents", "pictures", "music", "downloads", "computer"]}}"#;
+    let model = made(&systems(), &usage(), &of(only), "en");
     assert_eq!(model.person, None);
     for (width, first) in [
         (1920, vec![vec![Item::Place(Place::Settings)], vec![Item::Place(Place::Help)]]),

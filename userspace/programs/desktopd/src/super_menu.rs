@@ -13,10 +13,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use dukui::{Text, t};
+use file_kit::places::Places;
 use settings_file::desktop::{SYSTEM_PLACES, SuperMenu as Settings};
 use window_protocols::shell::How;
 
 use crate::apps::Apps;
+use crate::files::{ATLAS, COMPUTER, Opens};
 use crate::search::{Action, Hit, Results, Target};
 use crate::session::Ask;
 use crate::text::Language;
@@ -106,10 +108,19 @@ pub struct Person {
     pub picture: Option<PathBuf>,
 }
 
-/// A place of the left column. A folder is not one yet, as nothing opens
-/// it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A place of the left column.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
+    /// A folder, which Atlas shows.
+    Folder {
+        /// The word for it in `super_menu.places`: one of the system's, or
+        /// its path.
+        word: String,
+        /// Its whole path.
+        path: String,
+    },
+    /// The drives and phones of this computer, which Atlas shows.
+    Computer,
     /// Settings.
     Settings,
     /// The manual.
@@ -119,25 +130,40 @@ pub enum Place {
 }
 
 impl Place {
-    /// The place that `super_menu.places` names `word`.
-    fn of(word: &str) -> Option<Place> {
-        [Place::Settings, Place::Help, Place::Run].into_iter().find(|place| place.word() == word)
+    /// The place that `super_menu.places` names `word`, of the person whose
+    /// folders are `folders`.
+    fn of(word: &str, folders: &Places) -> Option<Place> {
+        Some(match word {
+            "computer" => Place::Computer,
+            "settings" => Place::Settings,
+            "help" => Place::Help,
+            "run" => Place::Run,
+            _ => {
+                let path =
+                    if word.starts_with('/') { word.to_owned() } else { folders.of_word(word)? };
+                Place::Folder { word: word.to_owned(), path }
+            }
+        })
     }
 
     /// The word for it in `super_menu.places`.
     #[must_use]
-    pub fn word(self) -> &'static str {
+    pub fn word(&self) -> &str {
         match self {
+            Place::Folder { word, .. } => word,
+            Place::Computer => "computer",
             Place::Settings => "settings",
             Place::Help => "help",
             Place::Run => "run",
         }
     }
 
-    /// What it is called.
+    /// What it is called, to the person whose folders are `folders`.
     #[must_use]
-    pub fn name(self) -> Text {
+    pub fn name(&self, folders: &Places) -> Text {
         match self {
+            Place::Folder { path, .. } => folders.words_in_list(path),
+            Place::Computer => file_kit::places::computer(),
             Place::Settings => t!("settings"),
             Place::Help => t!("help"),
             Place::Run => t!("run"),
@@ -146,11 +172,36 @@ impl Place {
 
     /// The launcher that opens it, for one that a launcher opens.
     #[must_use]
-    pub fn launcher(self) -> Option<&'static str> {
+    pub fn launcher(&self) -> Option<&'static str> {
         match self {
+            Place::Folder { .. } | Place::Computer => Some(ATLAS),
             Place::Settings => Some("settings"),
             Place::Help => Some("help"),
             Place::Run => None,
+        }
+    }
+
+    /// Whether it is of one kind with `other`: a folder, this computer, or
+    /// a part of the desktop. The column has a gap between two kinds.
+    #[must_use]
+    pub fn is_akin(&self, other: &Place) -> bool {
+        let kind = |place: &Place| match place {
+            Place::Folder { .. } => 0,
+            Place::Computer => 1,
+            Place::Settings | Place::Help | Place::Run => 2,
+        };
+        kind(self) == kind(other)
+    }
+
+    /// What Enter with `key` on it does. Atlas never runs as the
+    /// administrator, whatever is held.
+    fn outcome(&self, key: Key) -> Outcome {
+        match self {
+            Place::Folder { path, .. } => Outcome::Files(Opens::Folder(path.into())),
+            Place::Computer => open(ATLAS, Some(COMPUTER), Key::Enter),
+            Place::Settings | Place::Help | Place::Run => {
+                self.launcher().map_or(Outcome::Run, |app| open(app, None, key))
+            }
         }
     }
 }
@@ -222,6 +273,8 @@ pub struct Inputs<'a> {
     pub settings: &'a Settings,
     /// The person.
     pub person: &'a Person,
+    /// Their folders.
+    pub folders: &'a Places,
     /// Their language.
     pub language: &'a Language,
     /// Whether they can run a program as the administrator.
@@ -233,7 +286,7 @@ pub struct Inputs<'a> {
 /// What the menu shows.
 #[must_use]
 pub fn model(inputs: &Inputs<'_>) -> Model {
-    let Inputs { apps, usage, settings, person, language, administrator, now } = *inputs;
+    let Inputs { apps, usage, settings, person, folders, language, administrator, now } = *inputs;
     let tile = |id: &str| {
         apps.get(id).map(|app| Tile {
             app: id.to_owned(),
@@ -261,7 +314,7 @@ pub fn model(inputs: &Inputs<'_>) -> Model {
             .places
             .shown(&SYSTEM_PLACES)
             .iter()
-            .filter_map(|word| Place::of(word))
+            .filter_map(|word| Place::of(word, folders))
             .filter(|place| place.launcher().is_none_or(|id| apps.get(id).is_some()))
             .collect(),
         pinned: settings.show_pinned.then_some(pinned),
@@ -505,6 +558,8 @@ pub enum Outcome {
         /// As whom.
         how: How,
     },
+    /// Have Atlas open this.
+    Files(Opens),
     /// Show a window.
     Show(u64),
     /// Do what is number so many of what [`Menu::set_actions`] counted.
@@ -677,7 +732,7 @@ impl Menu {
     }
 
     fn places(&self) -> Vec<Vec<Item>> {
-        let places = self.model.places.iter().map(|&place| Item::Place(place));
+        let places = self.model.places.iter().cloned().map(Item::Place);
         let power = self.model.power.map(|_| [Item::Power, Item::PowerMenu]);
         let leave = [Item::Lock].into_iter().chain(power.into_iter().flatten()).collect();
         let name = self.model.person.as_ref().map(|_| Item::Name);
@@ -829,9 +884,7 @@ impl Menu {
             Item::Name => return Outcome::AccountMenu,
             Item::Act(at) => return Outcome::Act(*at),
             Item::Group(group) => self.show_only(*group),
-            Item::Place(place) => {
-                return place.launcher().map_or(Outcome::Run, |app| open(app, None, key));
-            }
+            Item::Place(place) => return place.outcome(key),
             Item::Lock => return Outcome::Session(Ask::Lock),
             Item::Power => return self.model.power.map_or(Outcome::Moved, Outcome::Session),
             Item::PowerMenu => return Outcome::PowerMenu,
