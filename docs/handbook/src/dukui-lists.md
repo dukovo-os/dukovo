@@ -107,7 +107,9 @@ that a person works with files in:
 
 - `.selecting(Selecting::new().by_frame().by_header())` selects with a
   frame drawn from where no item is, and all of a section by its header.
-  `Selecting` also has check boxes, and opening with one press.
+  `Selecting` also has check boxes, and opening with one press. With
+  `.by_check_boxes()` a press anywhere on an item puts it in or takes it
+  out, for things that are all taken but a few, as photos to copy are.
 - `.edit_row_with(row_edit(name_of, make))` renames in place. `.selects`
   says how much of the name typing replaces, `.check` what is wrong with
   it, and `.tab_goes_on()` has Tab go on to the next name.

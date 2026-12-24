@@ -297,9 +297,17 @@ impl ListWidget {
 
     /// Sends the selection's change `gesture` asks for, if it changes it.
     pub(super) fn select(&mut self, cx: &mut EventCx<'_>, gesture: Gesture) {
-        let Some(snapshot) = &self.snapshot else { return };
-        if let Some(act) = self.source.select(snapshot, gesture) {
+        if let Some(act) = self.selected_by(gesture) {
             cx.send(act);
+        }
+    }
+
+    fn selected_by(&self, gesture: Gesture) -> Option<Act> {
+        let snapshot = self.snapshot.as_ref()?;
+        if self.checks_alone() {
+            self.by_checks(snapshot, gesture)
+        } else {
+            self.source.select(snapshot, gesture)
         }
     }
 
@@ -451,6 +459,10 @@ impl ListWidget {
                 cx.relayout();
                 Handled::Yes
             }
+            (Action::Default, Some(Entry::Item(row))) if self.checks_alone() => {
+                self.select(cx, Gesture::Toggle(self.item_at(row)));
+                Handled::Yes
+            }
             (Action::Default, Some(Entry::Item(row))) => self.activate(cx, self.item_at(row)),
             (Action::Expand | Action::Collapse, Some(Entry::Item(row))) => {
                 self.expand_item(cx, self.item_at(row), matches!(action, Action::Expand))
@@ -496,11 +508,11 @@ impl ListWidget {
     }
 
     /// Puts the keyboard on the item `index` the search found, and gives
-    /// the change that selects it alone, as an arrow would.
+    /// the change that an arrow would make: it selects it alone.
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
         let entry = self.put_cursor(index)?;
         self.bring_into_sight(entry);
-        self.source.select(self.snapshot.as_ref()?, Gesture::Only(index))
+        self.selected_by(Gesture::Only(index))
     }
 }
 

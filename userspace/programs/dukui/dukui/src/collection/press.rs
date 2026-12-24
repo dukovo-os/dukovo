@@ -115,9 +115,11 @@ impl ListWidget {
         if self.press_arrow(cx, pointer, index) == Handled::Yes {
             return Handled::Yes;
         }
-        if self.on_check(pointer.position(), row) {
+        if self.checks_alone() || self.on_check(pointer.position(), row) {
             self.frame = None;
-            self.select(cx, Gesture::Toggle(index));
+            let extends = self.checks_alone() && pointer.modifiers().shift;
+            let gesture = if extends { Gesture::Extend(index) } else { Gesture::Toggle(index) };
+            self.select(cx, gesture);
             return Handled::Yes;
         }
         let Some(snapshot) = &self.snapshot else { return Handled::No };
@@ -247,6 +249,13 @@ impl ListWidget {
             return;
         }
         let Some(items) = self.items_of_section(section) else { return };
+        if self.checks_alone() {
+            let snapshot = self.snapshot.as_ref();
+            if let Some(act) = snapshot.and_then(|held| self.check_section(held, &items)) {
+                cx.send(act);
+            }
+            return;
+        }
         let held = pointer.modifiers();
         let beside = if held.control || held.shift { self.source.selection() } else { None };
         let choice = Choice {

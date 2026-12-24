@@ -38,6 +38,8 @@ pub(super) enum CheckBoxes {
     /// Once a finger has touched the collection.
     ForFingers,
     Shown,
+    /// On every item, and a press on one is a press on its check box.
+    Alone,
 }
 
 impl Selecting {
@@ -64,6 +66,11 @@ impl Selecting {
     pub fn by_frame(mut self) -> Selecting {
         self.frame = true;
         self
+    }
+
+    /// Whether the ground of an item says that it is selected.
+    pub(super) fn grounds(self) -> bool {
+        self.check_boxes != CheckBoxes::Alone
     }
 
     /// Whether frames choose items, which the rows' names are then found for.
@@ -105,6 +112,24 @@ impl Selecting {
     #[must_use]
     pub fn check_boxes_for_fingers(mut self) -> Selecting {
         self.check_boxes = CheckBoxes::ForFingers;
+        self
+    }
+
+    /// Has a check box on every item, and what is selected changes by them
+    /// alone, in a collection that selects many: for things that are all
+    /// taken but a few, as photos to copy are, where a press that selected
+    /// one in place of the rest would undo the person's work.
+    ///
+    /// A press anywhere on an item, or Space, puts it in the selection or
+    /// takes it out. With Shift, a press does to all items from the last one
+    /// on what was done to that one. A press on a section's header does it to
+    /// the section where [`Selecting::by_header`] is on: it takes the
+    /// section's items out when all are in. The arrows move the keyboard and
+    /// select nothing, and a frame ([`Selecting::by_frame`]) adds. The check
+    /// box says that an item is selected; its ground does not.
+    #[must_use]
+    pub fn by_check_boxes(mut self) -> Selecting {
+        self.check_boxes = CheckBoxes::Alone;
         self
     }
 

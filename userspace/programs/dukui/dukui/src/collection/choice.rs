@@ -16,6 +16,8 @@ pub(crate) enum Join {
     /// Those selected before are not, and the others are, as with Ctrl
     /// held.
     Toggle,
+    /// They are taken out of it.
+    Without,
 }
 
 /// Items to select at once.
@@ -31,7 +33,8 @@ pub(crate) struct Choice<'a> {
 }
 
 /// The indices of `before` and those of `items` together, or, for
-/// [`Join::Toggle`], those in one of the two alone. All are in order.
+/// [`Join::Toggle`], those in one of the two alone, or, for
+/// [`Join::Without`], those of `before` alone. All are in order.
 pub(super) fn joined(before: &[usize], items: &[Range<usize>], join: Join) -> Vec<usize> {
     let mut joined = Vec::with_capacity(before.len());
     let mut before = before.iter().copied().peekable();
@@ -40,7 +43,12 @@ pub(super) fn joined(before: &[usize], items: &[Range<usize>], join: Join) -> Ve
             joined.push(earlier);
         }
         let both = before.next_if_eq(&item).is_some();
-        if !both || join == Join::Add {
+        let stays = match join {
+            Join::Add => true,
+            Join::Toggle => !both,
+            Join::Without => false,
+        };
+        if stays {
             joined.push(item);
         }
     }
@@ -57,6 +65,7 @@ mod tests {
         let before = [1, 4, 5, 9];
         assert_eq!(joined(&before, &[0..2, 4..7], Join::Add), [0, 1, 4, 5, 6, 9]);
         assert_eq!(joined(&before, &[0..2, 4..7], Join::Toggle), [0, 6, 9]);
+        assert_eq!(joined(&before, &[0..2, 4..7], Join::Without), [9]);
         assert_eq!(joined(&before, &[], Join::Toggle), before);
         assert_eq!(joined(&[], std::slice::from_ref(&(2..4)), Join::Toggle), [2, 3]);
     }

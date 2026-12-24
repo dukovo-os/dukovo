@@ -137,6 +137,8 @@ pub(super) struct CellKind {
     pub(super) position: usize,
     pub(super) count: usize,
     pub(super) selected: bool,
+    /// Whether its ground shows that it is selected.
+    pub(super) grounds: bool,
     pub(super) apart: Apart,
     /// Where the first words of what it holds are, from the cell down,
     /// which a chip leaves clear.
@@ -237,11 +239,12 @@ impl AnyWidget for CellWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let state = LookState { selected: self.kind.selected, ..LookState::default() };
+        let selected = self.kind.selected && self.kind.grounds;
+        let state = LookState { selected, ..LookState::default() };
         cx.item(painter, state, cx.bounds());
         if cx.len() > 0 {
             painter.opacity(self.kind.apart.opacity(), |painter| {
-                cx.repeat_child_of_item(0, self.kind.selected, painter);
+                cx.repeat_child_of_item(0, selected, painter);
             });
         }
         if cx.len() > 1 {
