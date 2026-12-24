@@ -14,10 +14,13 @@ use window_frame::picker::{self, Menu, Numbers};
 use window_frame::{Canvas, Rect, Theme};
 use window_test::Heard;
 
+use super::moving::Shot;
+use super::screens::set;
 use super::snap::{arrow, draws_on, fills, parts, picker_placed, picker_under, shows_picker};
 use super::{Program, World, framed};
 use crate::screens::BACKGROUND;
 use crate::settings::{Looks, Settings};
+use crate::windows::desks::Desk;
 use crate::windows::layouts::Layout;
 use crate::windows::work::Reserved;
 use crate::windows::zones::{Fills, Level, Place, Side, Zone};
@@ -145,6 +148,34 @@ fn the_snap_bar_slides_down_on_a_desktop_that_moves() {
     assert_eq!(world.colour(BAR.0 as u32 + 12, 52), BACKGROUND);
     wait(&mut world, 200);
     world.settle();
+    shows_bar(&mut world, None);
+    world.button(BTN_LEFT, false);
+}
+
+#[test]
+fn the_snap_bar_slides_down_on_its_own_screen_and_not_at_the_foot_of_the_one_above() {
+    let mut world = World::new(&[Some((1024, 768)), Some((1024, 768))], false);
+    let text = r#"{"look": {"motion": "full"},
+        "layouts": [{"screens": {"virtio0/0": [0, 768], "virtio0/1": [0, 0]}}]}"#;
+    set(&mut world, text);
+    // The window opens on the lower screen, where the pointer is.
+    world.point(500, 400);
+    let program = world.program();
+    world.show(&program, SIZE, 5);
+    world.settle();
+    drag(&mut world, (30, 30));
+    wait(&mut world, 60);
+    let above = Shot::of(&mut world, 1);
+    let mut frames = 0;
+    for _ in 0..200 {
+        let before = world.showed();
+        world.turn();
+        if world.showed() > before {
+            assert_eq!(above, Shot::of(&mut world, 1));
+            frames += usize::from(!no_bar(&mut world));
+        }
+    }
+    assert!(frames > 2, "{frames} frames of the bar");
     shows_bar(&mut world, None);
     world.button(BTN_LEFT, false);
 }
@@ -292,7 +323,10 @@ const RIGHT: Fills = Fills::Zone(Zone::Half(Side::Right));
 
 /// Snaps `window` to `fills`, as the person does.
 fn snap(world: &mut World, window: &Window, fills: Fills) {
-    world.desktop.shell_mut().windows.fill(window, fills);
+    let shell = world.desktop.shell_mut();
+    shell.windows.fill(window, fills);
+    // Whatever has the person move windows says so.
+    shell.changed.windows = true;
     world.settle();
 }
 
@@ -331,7 +365,9 @@ fn a_window_that_is_taken_to_another_desktop_or_screen_leaves_its_group() {
     snap(&mut world, &one, LEFT);
     snap(&mut world, &two, RIGHT);
     assert_ne!(group_of(&mut world, &one), 0);
-    world.desktop.shell_mut().windows.next_screen(&two, false);
+    let shell = world.desktop.shell_mut();
+    shell.windows.next_screen(&two, false);
+    shell.changed.windows = true;
     world.settle();
     assert_eq!([group_of(&mut world, &one), group_of(&mut world, &two)], [0; 2]);
 }
@@ -399,6 +435,31 @@ fn one_window_has_the_first_zone_and_a_change_ends_the_arrangement() {
     assert!(world.desktop.shell_mut().windows.arranged(&output.name()));
     let _other = shown_one(&mut world);
     assert!(!world.desktop.shell_mut().windows.arranged(&output.name()));
+}
+
+#[test]
+fn an_arrangement_stays_with_its_desktop_as_the_desktops_move_and_close() {
+    let mut world = World::one_screen();
+    let (_programs, [one, two]) = shown::<2>(&mut world);
+    let output = world.desktop.shell_mut().windows.space.outputs().next().unwrap().clone();
+    let name = output.name();
+    let before = [&one, &two].map(|window| frame_of(&mut world, window).loc);
+    world.desktop.shell_mut().arrange(&output, Some(Layout::Halves));
+    let windows = &mut world.desktop.shell_mut().windows;
+    // Another desktop comes before it, and is not the arranged one.
+    for (change, holds) in [
+        (Desk::Append, true),
+        (Desk::Carry(0, 1), true),
+        (Desk::Show(0), false),
+        (Desk::Show(1), true),
+        (Desk::CloseAt(0), true),
+    ] {
+        assert!(windows.desk(&name, change, None).is_some());
+        assert_eq!(windows.arranged(&name), holds, "{change:?}");
+    }
+    world.desktop.shell_mut().arrange(&output, None);
+    world.settle();
+    assert_eq!([&one, &two].map(|window| frame_of(&mut world, window).loc), before);
 }
 
 /// One more window.

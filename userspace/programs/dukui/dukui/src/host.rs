@@ -664,6 +664,9 @@ impl WindowHost {
             self.focus_moved(app);
             self.plan_frame(app, now);
         }
+        // Laying out may have closed the menu that held the pointer.
+        self.hover_again(app);
+        self.plan_frame(app, now);
         self.plan_animation(app, now);
         if self.due.is_none() {
             // Input that changed nothing is answered by no frame.

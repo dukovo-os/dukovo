@@ -198,15 +198,18 @@ fn a_change_of_the_windows_moves_the_screens_that_it_touches() {
     let mut windows = windows();
     let mut spread = open(&windows, false);
     windows[2].used = 99;
-    assert!(spread.refresh(&read(&windows)).is_empty(), "nothing that shows changed");
+    assert!(
+        spread.refresh(&read(&windows), HashSet::new()).is_empty(),
+        "nothing that shows changed"
+    );
     windows[1].title = "other".into();
-    assert_eq!(spread.refresh(&read(&windows)).len(), 1);
+    assert_eq!(spread.refresh(&read(&windows), HashSet::new()).len(), 1);
     windows.remove(3);
-    let requests = spread.refresh(&read(&windows));
+    let requests = spread.refresh(&read(&windows), HashSet::new());
     assert_eq!(asked(&requests), ["scene 2 350 200 []"]);
     spread.close();
     windows.clear();
-    assert!(spread.refresh(&read(&windows)).is_empty());
+    assert!(spread.refresh(&read(&windows), HashSet::new()).is_empty());
 }
 
 #[test]

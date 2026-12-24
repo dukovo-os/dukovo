@@ -38,6 +38,7 @@ mod locked;
 mod managed;
 mod moving;
 mod notices;
+mod offers;
 mod outlines;
 mod paced;
 mod pads;

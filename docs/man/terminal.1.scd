@@ -188,6 +188,12 @@ for busy, with how far not known, and 4 for paused. _percent_ is from 0
 to 100; a failure or a pause without one is of what was done. The button
 shows what the tab in front says, or else what another tab says.
 
+What a program said is cleared when the shell marks the end of a command
+or its prompt (_ESC ] 133 ;_ *D* or *A*), as *nukesh*(1) does unless its
+marks are turned off, so that an interrupted program leaves nothing on
+the button. With a shell that marks neither, it stays until a program
+says 0, the terminal is reset or the tab closes.
+
 A bell in any tab, while the window has not the keyboard, has the button
 ask for the person until the window has it.
 

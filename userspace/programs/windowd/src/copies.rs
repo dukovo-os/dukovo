@@ -20,7 +20,9 @@
 //! is left until the next, the copies are drawn again of what changed
 //! ([`Copies::freshen`]): they show with the next frame, and none is late
 //! for them. A copy that nobody asked for with the last frame of its screen
-//! is let go of.
+//! is let go of, and so is one that is to show something else at once: the
+//! copy of a desktop stays with that when its place in the row changes, and
+//! ends as one of its windows turns private ([`Subject`]).
 //!
 //! **What it costs.** With each frame a few milliseconds of copies are
 //! drawn at the most: the others come with the next frames, those that have
@@ -28,7 +30,7 @@
 //! of [`BYTES_MOST`] bytes together. A desktop at rest draws none and wakes
 //! for none.
 //!
-//! A window whose program keeps it to itself has no copy
+//! A private window has no copy
 //! ([`Windows::private`](crate::windows::Windows::private)).
 
 use smithay::backend::renderer::Frame;
@@ -45,7 +47,7 @@ use crate::scene::Piece;
 use crate::screens::Failed;
 use plan::Plan;
 use rhythm::Rhythm;
-use sources::{Sources, Told};
+use sources::{Sources, Subject, Told};
 
 mod plan;
 mod rhythm;
@@ -108,6 +110,7 @@ impl Asked {
 #[derive(Debug)]
 struct Small {
     asked: Asked,
+    subject: Subject,
     /// How it is drawn next.
     plan: Plan,
     /// What the renderer knows it by, and how often it was drawn.
@@ -126,9 +129,10 @@ struct Small {
 }
 
 impl Small {
-    fn new(asked: Asked, plan: Plan) -> Small {
+    fn new(asked: Asked, subject: Subject, plan: Plan) -> Small {
         Small {
             asked,
+            subject,
             plan,
             id: Id::new(),
             commit: CommitCounter::default(),
@@ -138,6 +142,14 @@ impl Small {
             rhythm: Rhythm::default(),
             wakes_ns: None,
         }
+    }
+
+    /// Whether it is the copy of `subject` that has the room and the screen
+    /// of what is `asked` for.
+    fn is(&self, subject: &Subject, asked: &Asked) -> bool {
+        self.subject == *subject
+            && self.asked.screen == asked.screen
+            && self.asked.room == asked.room
     }
 
     /// How many bytes it has, now or once it is drawn next.
@@ -280,11 +292,10 @@ impl Copies {
             if self.kept.iter().any(|small| small.asked == asked) {
                 continue;
             }
-            let Some(plan) = sources.plan(&asked) else { continue };
-            let had = before.iter().position(|small| small.asked == asked);
-            let small = match had {
-                Some(at) => Small { plan, ..before.swap_remove(at) },
-                None => Small::new(asked, plan),
+            let Some((subject, plan)) = sources.plan(&asked) else { continue };
+            let small = match before.iter().position(|small| small.is(&subject, &asked)) {
+                Some(at) => Small { asked, plan, ..before.swap_remove(at) },
+                None => Small::new(asked, subject, plan),
             };
             if bytes + small.bytes() <= BYTES_MOST {
                 bytes += small.bytes();

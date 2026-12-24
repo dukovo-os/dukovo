@@ -9,7 +9,7 @@
 //! keeps; the views that follow fingers are in `panels/swiped.rs`. The
 //! touchpad's own rules are the `touchpad` library's, tested there.
 
-use input::abi::{KEY_D, KEY_LEFT, KEY_LEFTCTRL, KEY_LEFTMETA};
+use input::abi::{KEY_D, KEY_ENTER, KEY_LEFT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_RIGHT, KEY_Z};
 use smithay::backend::input::AxisSource;
 use touchpad::{
     Act, Axis, Contact, Engine, FLICK, Frame, Phase, SWIPE_BEGINS_AT, Settings, Surface, Toward,
@@ -164,6 +164,23 @@ fn three_fingers_down_show_the_desktop_and_up_bring_the_windows_back() {
     world.heard(&second, |heard| *heard == Heard::Active(true));
 }
 
+#[test]
+fn three_fingers_up_bring_no_window_back_that_was_minimized_on_another_desktop() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    shown(&mut world, &program, 5);
+    swipe(&mut world, Toward::Down, &[Phase::Done]);
+    press(&mut world, &SUPER_CTRL, KEY_D);
+    world.settle();
+    swipe(&mut world, Toward::Up, &[Phase::Done]);
+    assert!(!active(&mut world, &program));
+    press(&mut world, &SUPER_CTRL, KEY_LEFT);
+    world.settle();
+    let (x, y) = MIDDLE;
+    assert_eq!(world.colour(x, y), crate::screens::BACKGROUND);
+    assert!(!active(&mut world, &program));
+}
+
 /// `fingers` fingers go from the start of a swipe `toward` a side to `at` of
 /// its way, and lift there at `speed`; none is said if they do not lift.
 fn swipes(world: &mut World, (fingers, toward): (usize, Toward), at: f64, speed: Option<f64>) {
@@ -271,6 +288,46 @@ fn with_desktopd_the_desktops_follow_four_fingers_and_the_nearer_one_shows_as_th
         frames(&mut world);
         assert_eq!(*shows, shot(&mut world), "{toward:?} {at} {speed:?}");
         is_at_rest(&mut world);
+    }
+}
+
+#[test]
+fn a_swipe_that_moves_the_windows_puts_the_windows_offered_after_a_snap_away() {
+    for (fingers, toward) in [(4, Toward::Left), (3, Toward::Down)] {
+        let (mut world, _desktopd, [first, _second], _) = two_desks(true);
+        let _other = window_at(&mut world, (300, 200), 9);
+        press(&mut world, &[KEY_LEFTMETA], KEY_RIGHT);
+        world.settle();
+        assert_eq!(world.desktop.picture_places().len(), 1);
+        let now = world.now();
+        world.desktop.swipe_moved(now, fingers, toward, SWIPE_BEGINS_AT);
+        world.desktop.swipe_moved(now, fingers, toward, 1.2);
+        if fingers == 3 {
+            world.desktop.swipe_ended(now, 1.2, SLOW);
+        }
+        assert!(world.desktop.picture_places().is_empty(), "{fingers} {toward:?}");
+        world.desktop.swipe_ended(now, 1.2, SLOW);
+        is_at_rest(&mut world);
+        // Enter chooses nothing of what was offered.
+        world.tap(KEY_ENTER);
+        world.settle();
+        assert!(!active(&mut world, &first), "{fingers} {toward:?}");
+    }
+}
+
+#[test]
+fn what_is_offered_or_picked_for_a_window_goes_with_its_desktop() {
+    for opens in [KEY_RIGHT, KEY_Z] {
+        let (mut world, _desktopd, _programs, _) = two_desks(false);
+        let _other = window_at(&mut world, (300, 200), 9);
+        press(&mut world, &[KEY_LEFTMETA], opens);
+        world.settle();
+        assert!(world.desktop.shows_a_panel());
+        let windows = &mut world.desktop.shell_mut().windows;
+        let screen = windows.screens()[0].0.clone();
+        windows.show_desk(&screen, 1);
+        world.settle();
+        assert!(!world.desktop.shows_a_panel(), "{opens}");
     }
 }
 

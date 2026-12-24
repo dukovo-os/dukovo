@@ -48,7 +48,9 @@ struct Before {
 /// An arrangement of a screen's desktop.
 #[derive(Debug)]
 pub struct Arranged {
-    desk: usize,
+    /// The desktop's number, which stays its own as others move and close
+    /// ([`super::desks::Row::numbers`]).
+    desk: u32,
     splits: Splits,
     before: Vec<Before>,
     put: Vec<Lies>,
@@ -60,8 +62,9 @@ impl Windows {
     /// closed or moved since.
     pub fn arranged(&self, screen: &str) -> bool {
         let Some(arranged) = self.arranged.get(screen) else { return false };
-        let now = self.lying(screen, arranged.desk);
-        self.row(screen).shown() == arranged.desk
+        let row = self.row(screen);
+        let now = self.lying(screen, row.shown());
+        row.numbers().get(row.shown()) == Some(&arranged.desk)
             && now.len() == arranged.put.len()
             && now.iter().all(|lies| arranged.put.contains(lies))
     }
@@ -103,7 +106,8 @@ impl Windows {
         if windows.is_empty() {
             return;
         }
-        let desk = self.row(screen).shown();
+        let row = self.row(screen);
+        let desk = row.shown();
         let splits = self.splits_of(screen, desk);
         let before = windows.iter().filter_map(|window| {
             let framed = self.framed(window)?;
@@ -119,15 +123,18 @@ impl Windows {
             self.raise_family(window);
         }
         let put = self.lying(screen, desk);
+        let desk = row.numbers()[desk];
         self.arranged.insert(screen.to_owned(), Arranged { desk, splits, before, put });
     }
 
     /// Puts the windows that were arranged on the screen named `screen`,
-    /// and still lie so, back where they were.
+    /// and still lie so, back where they were. Where their desktop closed,
+    /// they are among those of another one, and stay.
     fn put_back_arranged(&mut self, screen: &str) {
         let Some(arranged) = self.arranged.remove(screen) else { return };
-        self.desks.splits.insert((screen.to_owned(), arranged.desk), arranged.splits);
-        let now = self.lying(screen, arranged.desk);
+        let Some(desk) = self.row(screen).place_of(arranged.desk) else { return };
+        self.desks.splits.insert((screen.to_owned(), desk), arranged.splits);
+        let now = self.lying(screen, desk);
         let stays = |before: &&Before| {
             let of = |lies: &&Lies| lies.window == before.window;
             now.iter().find(of).is_some_and(|lies| arranged.put.contains(lies))
@@ -135,7 +142,7 @@ impl Windows {
         for before in arranged.before.iter().filter(stays) {
             self.put_back_one(screen, before);
         }
-        self.follow_splits(screen, arranged.desk, None);
+        self.follow_splits(screen, desk, None);
     }
 
     fn put_back_one(&mut self, screen: &str, before: &Before) {

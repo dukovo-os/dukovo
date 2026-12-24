@@ -6,13 +6,16 @@
 
 pub(super) mod parts;
 
+use dukui::Commands;
 use dukui::layout::Size;
 use dukui::prelude::*;
 use dukui::shell::{ScreenId, ShellKey, ShellKeyKind, ShellKeyPhase};
 
+use self::parts::{Lie, at};
 use super::{app_icon, overview as overview_panel, spread as spread_panel, switcher};
 use crate::desk::{Desk, DeskCommand, SpreadInput, ViewCommand};
 use crate::icons::Side;
+use crate::look::{Words, words};
 use crate::overview::Input;
 use crate::views::{Entry, View};
 
@@ -119,7 +122,47 @@ pub(super) fn title(entry: &Entry) -> Text {
 pub(super) fn spoken(entry: &Entry) -> Text {
     let name = t!("window-name", title = Text::data(&entry.title), app = app_name(entry));
     let name = if entry.minimized { t!("window-minimized", name = name) } else { name };
+    let name = if entry.private { t!("window-private", name = name) } else { name };
     if entry.stuck { t!("window-stuck", name = name) } else { name }
+}
+
+/// How large the icon is that stands in place of a picture.
+const LARGE_ICON: f64 = 40.0;
+
+/// The narrowest picture that says that its window's contents are hidden.
+const HIDDEN_LEAST: f64 = 100.0;
+
+/// The icon of `entry`'s app over `why` it shows no picture.
+pub(super) fn instead<C: Commands>(desk: &Desk, entry: &Entry, why: Words) -> Element<C> {
+    let why = why.style(TextStyle::caption()).centered().into_element();
+    let icon = icon(desk, entry, LARGE_ICON);
+    col![icon, why].spacing(4.0).align(Align::Center).into_element()
+}
+
+/// What stands in place of the picture of a window whose contents are not
+/// shown: only its icon where `width` does not hold the words.
+pub(super) fn hidden<C: Commands>(
+    desk: &Desk,
+    entry: &Entry,
+    width: f64,
+    why: Words,
+) -> Element<C> {
+    if width < HIDDEN_LEAST {
+        return icon(desk, entry, LARGE_ICON);
+    }
+    instead(desk, entry, why)
+}
+
+/// What lies on the plate that the window server draws where a private window
+/// stands, `size` large: the same as in place of its preview, with a halo, as
+/// the plate has the colors of the window's frame.
+pub(super) fn on_plate<C: Commands>(desk: &Desk, entry: &Entry, size: Size) -> Element<C> {
+    if !entry.private {
+        return spacer().width(Length::Fill).height(Length::Fill);
+    }
+    let shown = hidden(desk, entry, size.width, words(t!("contents-hidden")).halo());
+    let whole = Rect::new(Point::new(0.0, 0.0), size);
+    at(size, false, vec![(whole, Lie::Middle, shown)])
 }
 
 /// The icon of `entry`'s app, `size` across.

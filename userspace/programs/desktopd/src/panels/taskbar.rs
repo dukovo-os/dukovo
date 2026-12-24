@@ -527,7 +527,10 @@ impl Taskbar {
             (desk.previews_opened(), here, escapes, back)
         };
         if here && opened != self.seen.0 {
-            cx.open_window(previews::on(self.screen, self.shape.clone(), &self.desk).unique(()));
+            let panel = previews::on(self.screen, self.shape.clone(), &self.desk);
+            // One of each screen, or the panel of the screen that the pointer
+            // left would stand for this one while it closes.
+            cx.open_window(panel.unique(self.screen.0));
         }
         if let Some(at) = back.filter(|_| escapes != self.seen.1) {
             cx.take_keyboard();

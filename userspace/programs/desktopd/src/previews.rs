@@ -107,8 +107,25 @@ impl Previews {
         if (open.screen, &open.key) == (screen, &key) {
             return Vec::new();
         }
+        if open.screen != screen {
+            // The panel of the other screen's taskbar closes, and this one's
+            // has to open its own, which the pointer is not on yet.
+            self.openings += 1;
+            (open.keyboard, open.on_panel) = (false, false);
+        }
         (open.screen, open.key, open.chosen, open.peek) = (screen, key, None, None);
         open.peeking.take().map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
+    }
+
+    /// The button whose previews open once the pointer has rested on it.
+    #[must_use]
+    pub fn resting(&self) -> Option<(ScreenId, &Key)> {
+        self.resting.as_ref().map(|(screen, key, _)| (*screen, key))
+    }
+
+    /// The button that the pointer rests on has no window left.
+    pub fn stop_resting(&mut self) {
+        self.resting = None;
     }
 
     /// The pointer left the button it was on.
@@ -296,10 +313,18 @@ pub struct Arrangement {
     pub places: Vec<(usize, Rect)>,
 }
 
-/// Arranges `count` cards on a screen with `room` above its taskbar. A list
-/// longer than the screen shows the rows around `chosen`.
+/// The first row of a list that shows `shown` rows from `first`, moved as
+/// little as it takes for the row `chosen` to be among them.
 #[must_use]
-pub fn arrange(count: usize, chosen: Option<usize>, room: Size) -> Arrangement {
+pub fn scrolled_to(first: usize, chosen: usize, shown: usize) -> usize {
+    first.min(chosen).max((chosen + 1).saturating_sub(shown))
+}
+
+/// Arranges `count` cards on a screen with `room` above its taskbar. A list
+/// longer than the screen shows its rows from `first`, or as near it as
+/// there are rows to fill the list.
+#[must_use]
+pub fn arrange(count: usize, first: usize, room: Size) -> Arrangement {
     let across = count as f64;
     let width = 2.0 * PADDING + across * CARD.width + (across - 1.0).max(0.0) * BETWEEN;
     if count <= CARDS_MOST && width <= room.width {
@@ -312,7 +337,7 @@ pub fn arrange(count: usize, chosen: Option<usize>, room: Size) -> Arrangement {
     }
     let fits = ((room.height - 2.0 * LIST_PADDING) / ROW).max(1.0) as usize;
     let shown = count.min(fits);
-    let first = chosen.unwrap_or(0).saturating_sub(shown - 1).min(count - shown);
+    let first = first.min(count - shown);
     let place = |row: usize| {
         let corner = Point::new(LIST_PADDING, LIST_PADDING + row as f64 * ROW);
         (first + row, Rect::new(corner, Size::new(LIST_WIDE - 2.0 * LIST_PADDING, ROW)))

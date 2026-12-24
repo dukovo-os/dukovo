@@ -201,7 +201,8 @@ impl Shell {
     }
 
     /// Brings back the windows that clearing the desk took off it, over one
-    /// another as they were, and the keyboard with them.
+    /// another as they were, and the keyboard with them if they show: one of
+    /// another desktop is back there.
     pub fn uncover_desk(&mut self) {
         let off: Vec<Window> = self.windows.views.cleared.windows().cloned().collect();
         if off.is_empty() {
@@ -209,7 +210,9 @@ impl Shell {
         }
         self.windows.put_back(&off);
         let had = self.windows.views.cleared.take_active();
-        let had = had.filter(|window| self.windows.framed(window).is_some());
+        // One on a desktop that does not show is seen there once that does,
+        // and has no key until then.
+        let had = had.filter(|window| self.windows.showing(window));
         self.focus(had.or_else(|| self.windows.next_for_keys()).as_ref());
         // The window with the keyboard came to the front for it.
         self.windows.put_back(&off);

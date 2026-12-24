@@ -25,6 +25,9 @@ edges-turn = false
 lightness = 40
 # The desktop where no window is.
 ground = "#12161E"
+# The plate of a window whose contents are hidden, in the light scheme too:
+# the words on it are white.
+hidden = "#0F1622"
 
 border = 5
 bar = 36
@@ -837,6 +840,7 @@ close-mark = "#1B2A3D8C"
 [high-contrast]
 turns = false
 ground = "#000000"
+hidden = "#000000"
 content-ring = "#000000"
 content-line = "#FFFFFF"
 button-line = "#FFFFFF"

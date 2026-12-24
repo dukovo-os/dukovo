@@ -24,7 +24,7 @@
 //! Every window also has what its program says of it from version 3
 //! (ADR 1055): its [`Hints`], its aspect ratio and whether it stays
 //! above the others, each the window's from its next commit. The
-//! person's choice of Keep Above is kept here too, so a window with no
+//! person's choice of Keep on top is kept here too, so a window with no
 //! object has it as well.
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with

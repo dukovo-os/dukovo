@@ -350,3 +350,41 @@ fn a_second_connection_is_not_taken_for_a_lost_one() {
     app.settle();
     assert_eq!(app.platform_window(), window, "a connection the app did not ask for");
 }
+
+/// A window that shows its progress on the taskbar button and counts there.
+#[derive(Default)]
+struct Loading {
+    count: u32,
+}
+
+impl Component for Loading {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        col![button(Cmd::Count)].taskbar_progress(Some(0.25))
+    }
+
+    fn run(&mut self, _: Cmd, cx: &mut Cx<Loading>) {
+        self.count += 1;
+        cx.set_badge(Some(self.count));
+    }
+}
+
+#[test]
+fn a_new_window_server_is_told_the_taskbar_button_s_count_and_progress() {
+    let mut app = TestApp::new(App::new("org.example.loading").window(Loading::default));
+    app.send_as(Cmd::Count, crate::Origin::App);
+    app.settle();
+
+    app.end_server();
+    app.start_server();
+    let window = app.platform_window();
+    let platform = app.engine().host.platform();
+    assert_eq!((platform.badge(), platform.on_taskbar(window).0), (1, Some(0.25)));
+
+    // Counted while there is no window server to tell.
+    app.end_server();
+    app.send_as(Cmd::Count, crate::Origin::App);
+    app.start_server();
+    assert_eq!(app.engine().host.platform().badge(), 2);
+}

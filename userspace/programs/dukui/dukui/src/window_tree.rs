@@ -283,6 +283,8 @@ impl WindowTree {
     /// `Rc<Translations>`: the widgets are given the view they show once
     /// more, so each formats its words in the person's languages.
     pub(crate) fn set_env(&mut self, env: Env) {
+        #[cfg(any(test, feature = "shell"))]
+        let env = env.counting_with(&self.env);
         let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
         self.motion.reduce = env.reduce_motion;
         // Another text size, scale or direction moves every element: the

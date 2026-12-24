@@ -23,6 +23,9 @@ use crate::theme::Theme;
 /// The share of a screen's width or height that is the whole of it.
 pub const WHOLE: i32 = 1 << 16;
 
+/// The room of a digit's plate at each side of the digit, in points.
+const DIGIT_MARGIN: i32 = 3;
+
 /// A place of a screen, each side a share of [`WHOLE`] from the screen's
 /// left or top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,15 +152,16 @@ fn number(theme: &Theme, letters: &dyn Letters, rect: Rect, digit: usize, canvas
     let (panel, face) = (&theme.panel, theme.text.tip_face());
     let text = digit.to_string();
     let (width, rows) = (letters.width(face, &text), letters.rows(face));
-    let badge =
-        Rect::new(rect.x + (rect.w - width) / 2 - 3, rect.y + (rect.h - rows) / 2, width + 6, rows);
+    let (left, top) = (rect.x + (rect.w - width) / 2, rect.y + (rect.h - rows) / 2);
+    let margin = theme.points(DIGIT_MARGIN);
+    let badge = Rect::new(left - margin, top, width + 2 * margin, rows);
     let radius = panel.row_radius.min(rows / 2);
     canvas.round(badge.grown(theme.hairline), all_round(radius + theme.hairline), |_| {
         panel.chosen_line
     });
     canvas.round(badge, all_round(radius), |_| panel.chosen);
     let row = middle(letters, face, badge.y, badge.h);
-    words(canvas, letters, (badge.x + 3, row), width, face, &text, panel.chosen_words, None);
+    words(canvas, letters, (left, row), width, face, &text, panel.chosen_words, None);
 }
 
 /// Writes the digits `numbers` asks for on the pictures of `placed`.
@@ -224,6 +228,7 @@ mod tests {
     use crate::canvas::Colour;
     use crate::draw::tests::at;
     use crate::letters::Fixed;
+    use crate::zoom::Zoom;
 
     /// The rows the name takes in the consoles' letters, 16 high, with
     /// the 5 under it.
@@ -368,6 +373,20 @@ mod tests {
         let differ = differ(rect, &plain, &hot);
         assert!(!differ.is_empty());
         assert!(differ.into_iter().all(|(x, y)| lit.contains(x, y)));
+    }
+
+    #[test]
+    fn a_number_has_as_much_room_beside_it_on_a_screen_of_any_zoom() {
+        for (times, reaches) in [(1.0, 1 + 3), (2.0, 2 * (1 + 3))] {
+            let theme = Theme::basic().zoomed(Zoom::of(times).unwrap());
+            let rect = Rect::new(0, 0, 100, 60);
+            let mut pixels = vec![0; Canvas::bytes_of(&rect)];
+            number(&theme, &Fixed::new(), rect, 4, &mut Canvas::over(rect, &mut pixels));
+            let drawn = |x: &i32| at(&pixels, rect, *x, rect.h / 2) != [0; 4];
+            let (first, last) = ((0..100).find(drawn).unwrap(), (0..100).rev().find(drawn));
+            // The consoles' letters are 8 wide at every zoom.
+            assert_eq!((first, last), (46 - reaches, Some(53 + reaches)), "{times}");
+        }
     }
 
     #[test]

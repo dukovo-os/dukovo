@@ -143,23 +143,43 @@ fn the_windows_are_looked_through_after_500_ms_on_the_strip() {
 
 #[test]
 fn three_cards_stand_side_by_side_as_in_the_drawing() {
-    let cards = arrange(3, None, Size::new(1280.0, 760.0));
+    let cards = arrange(3, 0, Size::new(1280.0, 760.0));
     assert_eq!((cards.list, cards.size), (false, Size::new(562.0, 161.0)));
     assert_eq!(cards.places[1].1.left(), 9.0 + 184.0);
 }
 
 #[test]
 fn cards_that_do_not_fit_or_are_more_than_12_are_a_list() {
-    assert!(arrange(4, None, Size::new(700.0, 760.0)).list);
-    assert!(!arrange(12, None, Size::new(4000.0, 760.0)).list);
-    assert!(arrange(13, None, Size::new(4000.0, 760.0)).list);
+    assert!(arrange(4, 0, Size::new(700.0, 760.0)).list);
+    assert!(!arrange(12, 0, Size::new(4000.0, 760.0)).list);
+    assert!(arrange(13, 0, Size::new(4000.0, 760.0)).list);
 }
 
 #[test]
-fn a_list_longer_than_the_screen_shows_the_chosen_row() {
-    let list = arrange(40, Some(30), Size::new(800.0, 10.0 * ROW + 10.0));
-    assert_eq!(list.places.len(), 10);
-    assert!(list.places.iter().any(|(at, _)| *at == 30));
+fn a_list_longer_than_the_screen_shows_the_rows_from_where_it_is_scrolled_to() {
+    let room = Size::new(800.0, 10.0 * ROW + 10.0);
+    let first = |from| arrange(40, from, room).places.first().map(|&(at, _)| at);
+    assert_eq!(arrange(40, 5, room).places.len(), 10);
+    assert_eq!([first(0), first(5), first(39)], [Some(0), Some(5), Some(30)]);
+}
+
+#[test]
+fn a_list_moves_only_as_far_as_the_chosen_row_needs() {
+    assert_eq!(scrolled_to(5, 8, 10), 5, "it shows");
+    assert_eq!(scrolled_to(5, 14, 10), 5, "the last that shows");
+    assert_eq!(scrolled_to(5, 15, 10), 6);
+    assert_eq!(scrolled_to(5, 3, 10), 3);
+}
+
+#[test]
+fn the_pointer_on_another_screen_s_button_opens_the_previews_there() {
+    let start = Instant::now();
+    let mut previews = rested(start);
+    previews.enter_button(ScreenId(2), key("a"), ms(start, 500));
+    assert_eq!(previews.open().map(|open| open.screen), Some(ScreenId(2)));
+    assert_eq!(previews.openings(), 2, "that screen's taskbar opens its own panel");
+    previews.enter_button(ScreenId(2), key("b"), ms(start, 600));
+    assert_eq!(previews.openings(), 2);
 }
 
 #[test]

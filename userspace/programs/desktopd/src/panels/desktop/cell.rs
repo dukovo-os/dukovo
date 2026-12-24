@@ -9,13 +9,13 @@ use dukui::layout::{Point, Rect, RoundedRect, Size};
 use dukui::render::{Painter, StrokeStyle};
 use dukui::style::{Color, Gradient, Scheme, Token};
 use dukui::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyEvent, KeyPhase, LayoutCx, PaintCx,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyEvent, LayoutCx, PaintCx,
     PointerButton, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Element, IntoElement, Text};
 
 use super::DesktopCommand;
-use super::surface::{key_of, typed};
+use super::surface::{key_of, sends, typed};
 use crate::desktop_icons::grid::{ABOVE, LINE};
 use crate::panels::views::parts::ember;
 
@@ -169,7 +169,7 @@ impl Widget<DesktopCommand> for Shown {
             Event::Key(key) => {
                 let right_to_left = cx.direction() == dukui::widget::Direction::RightToLeft;
                 let Some((taken, shift)) = key_of(key, right_to_left) else { return Handled::No };
-                if matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat) {
+                if sends(&taken, key.phase()) {
                     cx.send(DesktopCommand::Key(taken, shift));
                 }
                 Handled::Yes

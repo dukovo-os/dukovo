@@ -35,6 +35,7 @@ use lines::{DESKTOPS, Item, Lines, Opens, SCREENS, desktops, lines, screens};
 pub use lines::{Does, LAYOUTS};
 
 use crate::look::Dress;
+use crate::manager::Showing;
 use crate::panel::{self, Panel, Row};
 use crate::picker::{Picker, Pressed as InPicker};
 use crate::picture::{On, Picture};
@@ -177,12 +178,17 @@ impl WindowMenu {
         })
     }
 
-    /// The menu the keys are in, and what the screen reader calls it. The
-    /// picker of layouts is read as the line that opened it.
-    pub fn reads(&self) -> (&Panel, &'static str) {
+    /// The menu the keys are in, as the screen reader is told of it.
+    pub fn reads(&self) -> Showing<'_> {
         match &self.beside {
-            Some((_, Beside::Lines(name, level))) if self.in_beside => (&level.panel, name),
-            _ => (&self.main.panel, "Window menu"),
+            Some((_, Beside::Lines(name, level))) if self.in_beside => {
+                Showing::Menu(&level.panel, name, None)
+            }
+            Some((_, Beside::Layouts(picker))) if self.in_beside => Showing::Picker(picker),
+            beside => {
+                let open = beside.as_ref().map(|(row, _)| *row);
+                Showing::Menu(&self.main.panel, "Window menu", open)
+            }
         }
     }
 

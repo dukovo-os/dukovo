@@ -160,9 +160,9 @@ In a graphical session, with the taskbar at the foot of the screen:
 | Get at the desktop | Press Super+D, or move three fingers down. The windows slide out past the edges of the screen, and the same again brings them back. Hold Super+Space to look through the windows without moving them. |
 
 A window whose program has it so, as one that shows a password does, has
-no picture in any of these: they show its icon and a lock. **Hide contents
-in previews** in the window's menu does the same for an app of your
-choice.
+no picture in any of these: they show its icon and the words "Contents
+hidden". **Hide contents in previews** in the window's menu does the same
+for an app of your choice.
 
 ## Icons on the desktop
 
@@ -172,6 +172,17 @@ the desktop** in its menu, and can be dragged there. A double click opens
 an icon, F2 renames it, Delete takes it off the desktop, which removes no
 app, and icons are dragged to where you want them. **View** and **Sort by**
 in the desktop's menu choose their size and their order.
+
+With the keyboard, after Super+D:
+
+| Keys | What they do |
+| --- | --- |
+| Arrows, Home, End, letters | Go to an icon and choose it. With Shift, choose all up to it. |
+| Ctrl with an arrow, Ctrl+Space | Go on without changing what is chosen, and choose or let go one more. |
+| Ctrl+A | Chooses every icon. |
+| Alt with an arrow | Moves the icon, with the other chosen ones if it is chosen. |
+| Enter, F2, Alt+Enter | Open, rename, and show App details. |
+| Delete, Ctrl+Z | Takes the chosen icons off the desktop, and within 10 seconds brings them back. |
 
 ## Several desktops
 

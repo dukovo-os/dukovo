@@ -197,6 +197,20 @@ impl Overview {
         self.contents.windows.iter().zip(self.places.iter().copied())
     }
 
+    /// Where the window `id` lies, whose place is `place`: a dragged one
+    /// follows the pointer at half its size.
+    #[must_use]
+    pub fn lies(&self, id: u64, place: Rect) -> Rect {
+        match self.pointer.dragged_window() {
+            Some((dragged, at)) if dragged == id => {
+                let half = Size::new(place.width() / 2.0, place.height() / 2.0);
+                let corner = Point::new(at.x - half.width / 2.0, at.y - half.height / 2.0);
+                Rect::new(corner, half)
+            }
+            _ => place,
+        }
+    }
+
     /// The row of desktops.
     #[must_use]
     pub fn row(&self) -> &Row {
@@ -285,19 +299,11 @@ impl Overview {
         self.lay_row();
     }
 
-    /// The step that moves the windows to their places; a dragged one
-    /// follows the pointer at half its size.
+    /// The step that moves the windows to where they lie.
     fn step(&self) -> SceneStep {
         let dragged = self.pointer.dragged_window();
         let targets = self.windows().map(|(entry, place)| {
-            let place = match dragged {
-                Some((id, at)) if id == entry.id => {
-                    let half = Size::new(place.width() / 2.0, place.height() / 2.0);
-                    let corner = Point::new(at.x - half.width / 2.0, at.y - half.height / 2.0);
-                    Rect::new(corner, half)
-                }
-                _ => place,
-            };
+            let place = self.lies(entry.id, place);
             let points = |length: f64| (length * self.text).round();
             SceneTarget {
                 window: entry.id,
@@ -528,6 +534,18 @@ impl Overview {
             Choice::Desktop(at) => self.close_desktop(at),
             Choice::New => Vec::new(),
         }
+    }
+
+    /// The screen is now `screen`: one of another size has everything laid
+    /// out again.
+    pub fn resize(&mut self, screen: &Screen) -> Vec<ShellRequest> {
+        let size = Size::new(f64::from(screen.size.width), f64::from(screen.size.height));
+        if size == self.size {
+            return Vec::new();
+        }
+        self.size = size;
+        self.lay();
+        if self.closing { Vec::new() } else { self.commit() }
     }
 
     /// The window server told of the screen's scene.
