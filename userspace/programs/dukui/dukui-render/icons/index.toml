@@ -818,6 +818,12 @@ keywords = ["apps", "install", "software"]
 size = 48
 
 [[icon]]
+name = "starred"
+shows = "A star"
+keywords = ["favorite", "star", "starred"]
+size = 48
+
+[[icon]]
 name = "system-software-update"
 shows = "A green ball with a circular arrow"
 keywords = ["update", "refresh", "upgrade"]

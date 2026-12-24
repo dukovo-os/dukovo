@@ -26,6 +26,7 @@ take each glyph's advance from the face and are not kerned.
 
 The icons are the sprite's drawings as they are; a change to the sprite
 is a new version of the specification, and this script runs again on it.
+What the sprite does not have is in MORE, written as the sprite writes it.
 It needs Python 3 and fontTools (`pip install fonttools`).
 """
 
@@ -239,8 +240,17 @@ ICONS = [
     ('a-terminal', 'terminal', 'A terminal prompt', 'console shell command line'),
     ('a-lock', 'lock', 'A padlock', 'lock secure private'),
     ('nbx', 'nebix', 'The Nebix mark, an ember spark in a blue orbit', 'nebix spark orbit ask'),
-
+    ('x-star', 'starred', 'A star', 'favorite star starred'),
 ]
+
+# The drawings that the sprite does not have.
+MORE = """
+<linearGradient id="xs1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE08A"/>\
+<stop offset="1" stop-color="#F2A81D"/></linearGradient>
+<symbol id="x-star" viewBox="0 0 48 48"><path d="M24 5.25l5.85 12.3 13.5 1.8-9.9 9.3 2.55 \
+13.35L24 35.4 12 42l2.55-13.35-9.9-9.3 13.5-1.8z" fill="url(#xs1)" stroke="#8A5A08" \
+stroke-width="1.95" stroke-linejoin="round"/></symbol>
+"""
 
 # The icons that point, which mirror in a right-to-left window.
 MIRRORS = {
@@ -358,7 +368,7 @@ def quoted(text):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    spec = open(sys.argv[1], encoding="utf-8").read()
+    spec = open(sys.argv[1], encoding="utf-8").read() + MORE
     letters = Letters(sys.argv[2])
     symbols = read_symbols(spec)
     gradients = read_gradients(spec)
