@@ -135,10 +135,10 @@ app's name, version and SDK.
 	no Fluent file holds, and for what would keep the app from being packed
 	or installed. Then it shows every preview in each theme, size and
 	language, and says what a person could not read, reach or make out.
-	*dukovo-check*(7) has every rule. *--fix* corrects what has one right answer, and says each
-	change before it makes it. *--sarif* writes the findings as SARIF, with
-	the paths that the files have in the Git repository, and code hosts show
-	them beside the code.
+	*dukovo-check*(7) has every rule. *--fix* corrects what has one right
+	answer, and says each change before it makes it. *--sarif* writes the
+	findings as SARIF, with the paths that the files have in the Git
+	repository, and code hosts show them beside the code.
 
 *replay* _file_ [*--to* _step_] [*--on* _machine_] [*--machine*]
 	Builds the app and starts it as it stood at the end of the recording

@@ -24,6 +24,11 @@
 // until the rest of DukUI does.
 #![cfg_attr(not(test), expect(dead_code, reason = "a feature or the tests alone call it"))]
 
+#[cfg(all(feature = "preview", target_os = "radix"))]
+compile_error!(
+    "the feature `preview` is for the developer's own computer: no program for Dukovo has it"
+);
+
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.
 extern crate self as dukui;

@@ -12,6 +12,7 @@ use std::rc::Rc;
 #[cfg(any(test, feature = "shell"))]
 use dukui_platform::Platform as _;
 use dukui_platform::{PlatformError, Wayland, WindowOptions};
+use serde_json::json;
 
 use super::beside::{self, Copies};
 use super::past::Asked;
@@ -19,6 +20,7 @@ use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
 use crate::error::{Error, Result};
+use crate::host::first::FirstFrame;
 use crate::host::{AppHost, OwnWindows};
 use crate::i18n::{Catalog, Translations};
 use crate::image::Pictures;
@@ -30,9 +32,18 @@ use crate::rng::Rng;
 use crate::window_tree::env::Shared;
 use crate::{DateTime, Text};
 
+/// Has the app say when its first window shows, as `dukovo run` asks.
+const TELL: &str = "DUKUI_TELL";
+
+/// The start of the line on the standard error that says it. JSON follows:
+/// `after_ms`, `width` and `height`. `dukovo` reads it
+/// (`sdk/dukovo/src/run/log.rs`).
+const SHOWN: &str = "dukovo-shown: ";
+
 /// Runs the app on the desktop that this process belongs to, as
 /// [`App::launch`] says.
 pub(super) fn run(mut app: App) -> Result {
+    let started = sysapi::time::monotonic_ns();
     let bundle = match std::env::current_exe() {
         Ok(program) => checked_bundle(&app.id, &program)?,
         Err(_) => None,
@@ -74,6 +85,12 @@ pub(super) fn run(mut app: App) -> Result {
     past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
     host.serve(serving);
+    if std::env::var_os(TELL).is_some_and(|tell| tell == "1") {
+        host.tell_first_frame(started, |FirstFrame { after_ms, size }| {
+            let shown = json!({ "after_ms": after_ms, "width": size.width, "height": size.height });
+            eprintln!("{SHOWN}{shown}");
+        });
+    }
     let ran =
         if past.leaves() { run_developed(&mut host, &past, bundle.as_deref()) } else { host.run() };
     let again = host.starts_again();

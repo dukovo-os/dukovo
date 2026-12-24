@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::io::Write as _;
 
 use dkv::develop::{LINE_MOST, News};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::advice::Refusal;
@@ -31,6 +32,9 @@ const KEPT: usize = 200;
 /// The line in which an app says that it reads its words and pictures anew
 /// when it is sent SIGUSR1 (`dukui`'s `app::told`), which ends any other.
 const HEARS: &str = "dukovo-hears: SIGUSR1";
+/// The start of the line in which an app says that its first window shows
+/// (`dukui`'s `app::desktop`). JSON follows.
+const SHOWN: &str = "dukovo-shown: ";
 /// The message of a panic is a few lines at most.
 const WHY_MOST: usize = 2000;
 
@@ -77,6 +81,22 @@ pub struct Shown {
     /// Whether it was asked for its recording, or to begin with one: only
     /// then does what it says of that count.
     pub asked: bool,
+}
+
+/// An app's first window, as the app says it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct FirstFrame {
+    /// How long after its start the app drew it.
+    after_ms: u32,
+    width: u32,
+    height: u32,
+}
+
+impl FirstFrame {
+    /// What `line` of an app's standard error says of it, if it does.
+    fn read(line: &str) -> Option<FirstFrame> {
+        serde_json::from_str(line.strip_prefix(SHOWN)?).ok()
+    }
 }
 
 /// Shows a run's news as it comes.
@@ -197,10 +217,9 @@ impl Log {
             News::Started { id, process, .. } => {
                 self.process = process;
                 // One that was started again by itself has yet to say so.
-                (self.hears, self.played) = (false, None);
+                (self.shown, self.hears, self.played) = (false, false, None);
                 self.on_started(&id);
             }
-            News::Shown { after_ms, width, height } => self.on_shown(after_ms, width, height),
             News::Out { text } => self.text(Stream::Out, &text),
             News::Err { text } => self.text(Stream::Err, &text),
             News::Refused(_) => {}
@@ -229,7 +248,7 @@ impl Log {
         );
     }
 
-    fn on_shown(&mut self, after_ms: u32, width: u32, height: u32) {
+    fn on_shown(&mut self, FirstFrame { after_ms, width, height }: FirstFrame) {
         self.shown = true;
         let text = format!("window open, {width} by {height}, first frame after {after_ms} ms");
         let clock = times::clock(times::now());
@@ -283,6 +302,15 @@ impl Log {
     /// Shows a line the app wrote.
     fn show(&mut self, stream: Stream, line: &str) {
         let line = plain_but_tabs(line);
+        // Once: a second one is the app's own words.
+        if stream == Stream::Err
+            && !self.app.command
+            && !self.shown
+            && let Some(first) = FirstFrame::read(&line)
+        {
+            self.on_shown(first);
+            return;
+        }
         let of_the_past = self.app.asked && stream == Stream::Err;
         if of_the_past && line == HEARS {
             self.hears = true;
@@ -290,7 +318,6 @@ impl Log {
         }
         let clock = times::clock(times::now());
         self.keep(format!("{clock}  {line}"));
-        // Once: a second one is the app's own words.
         if of_the_past
             && self.played.is_none()
             && let Some(played) = Played::read(&line)
@@ -361,6 +388,9 @@ mod tests {
     use crate::advice::{Advice, Place};
     use crate::say::{Form, hold};
 
+    /// What an app writes when its window opens.
+    const SHOWS: &str = "dukovo-shown: {\"after_ms\":41,\"width\":760,\"height\":480}\n";
+
     fn app() -> Shown {
         Shown { machine: "the test machine".into(), command: false, told: false, asked: false }
     }
@@ -408,7 +438,7 @@ mod tests {
     fn a_run_says_that_it_runs_when_its_window_opens_and_what_the_app_writes() {
         let news = [
             started(),
-            News::Shown { after_ms: 41, width: 760, height: 480 },
+            News::Err { text: SHOWS.into() },
             News::Out { text: "one\ntw".into() },
             News::Out { text: "o\u{1b}[2J\tx".into() },
         ];
@@ -420,6 +450,25 @@ mod tests {
         assert_eq!(said[2].find("  "), Some(8), "a time such as 21:41:07: {}", said[2]);
         assert!(outcome.started && outcome.end.is_none());
         assert_eq!(outcome.log.len(), 3);
+    }
+
+    #[test]
+    fn the_window_is_said_once_for_each_start_and_never_of_a_command() {
+        let shows = || News::Err { text: SHOWS.into() };
+        let words = |app, news: &[News]| {
+            let said = heard(app, news).1;
+            said.iter().map(|line| after_time(line).to_owned()).collect::<Vec<_>>()
+        };
+        let window = "window open, 760 by 480, first frame after 41 ms";
+        let said = words(app(), &[shows(), shows(), started(), shows()]);
+        let runs = "org.example.notes on the test machine. Ctrl+C stops it";
+        assert_eq!(said, [window, SHOWS.trim_end(), runs, window]);
+        assert_eq!(words(app(), &[News::Out { text: SHOWS.into() }]), [SHOWS.trim_end()]);
+        let no_json = "dukovo-shown: soon";
+        assert_eq!(words(app(), &[News::Err { text: format!("{no_json}\n") }]), [no_json]);
+        let command = Shown { command: true, ..app() };
+        assert!(FirstFrame::read(SHOWS.trim_end()).is_some());
+        assert_eq!(words(command, &[News::Out { text: SHOWS.into() }]), [SHOWS.trim_end()]);
     }
 
     #[test]

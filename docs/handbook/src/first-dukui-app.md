@@ -153,11 +153,8 @@ $ cd counter
 $ dukovo test
 ```
 
-On Linux the test links libxkbcommon, from your system's development
-package (`libxkbcommon-dev` on Debian and Ubuntu). A test of an app with
-a window builds on Linux alone for now: DukUI does not yet draw on macOS
-or Windows. A test marked `#[dukui::test(machine)]` needs a real Dukovo
-and runs on the test machine.
+A test marked `#[dukui::test(machine)]` needs a real Dukovo and runs on
+the test machine.
 
 `commands/counter.toml` records what the app's commands are, and a bundle
 built without it offers no command to scripts or AI clients. Keep it in
@@ -165,6 +162,16 @@ the source tree: a test fails when the commands and their file differ,
 and shows the difference. `DUKUI_BLESS=1 dukovo test` writes the file
 again from the code, and with the `CI` variable set a missing file fails
 like a difference.
+
+## See it as you write it
+
+```
+$ dukovo preview
+```
+
+opens a window with the counter, alive, and shows each change a moment after
+you save it, with the count where it was.
+[Previews of DukUI apps](dukui-previews.md) has more.
 
 ## Run it
 
@@ -237,8 +244,8 @@ drives window `n` from then on.
 by [Layout and text](dukui-layout.md),
 [Lists](dukui-lists.md), [Forms](dukui-forms.md),
 [Windows](dukui-windows.md),
-[Subscriptions](dukui-subscriptions.md), [Testing](dukui-testing.md), the
-[inspector](dukui-inspector.md) and
+[Subscriptions](dukui-subscriptions.md), [Testing](dukui-testing.md),
+[Previews](dukui-previews.md), the [inspector](dukui-inspector.md) and
 [Accessibility](dukui-accessibility.md). dukui-gallery(1) shows DukUI's
 widgets.
 

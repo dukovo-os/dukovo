@@ -172,6 +172,43 @@ the time evenly, and one that fails is not run again. A run that does not
 end long after the others did is a failure too. The line `explored` says
 how many runs there were and with which seeds.
 
+## Recordings
+
+A recording is what entered an app: what the person did, what its tasks
+brought, and the times and random numbers that `cx` gave. Played, the same
+app comes to the same state, with nothing done outside of it.
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/clock.rs:recording}}
+```
+
+`Recording::save` writes one into a file and `Recording::read` reads it, so a
+person's way to a fault can be a test. The [inspector](dukui-inspector.md)
+writes such a test for the step you stand at.
+
+`is_whole()` is false when the recording no longer fits the app, and `played`
+says why. Three things keep a recording from fitting:
+
+- a command that carries a type which cannot be written down. DukUI's own
+  types can, and so can a type of yours with `#[derive(CommandArg)]` or with
+  serde's derives, as below. A `Secret` is written as an empty one;
+- an app that asks the clock or chance by itself and not through `cx`;
+- a command that was removed or takes something else since.
+
+```rust
+/// What the task brings once it has read the folder.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(crate = "dukui::serde")]
+struct Library {
+    notes: Vec<Note>,
+}
+```
+
+That a type is missing the derives is said when a recording is played, not
+when the app is compiled. So a test like the one above is worth having in each
+app whose tasks bring values of its own: `dukovo preview` and `dukovo run
+--watch` keep the app's place by the same recording.
+
 ## Troubleshooting
 
 - A result is not there yet: call `settle()` before the check.

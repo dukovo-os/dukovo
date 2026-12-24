@@ -608,16 +608,16 @@ _.dev_ app has; a command that runs with your access has yours.
 	that it runs has in _process_ which process to send it to.
 
 Of your environment an app in a sandbox has what an installed one has, and
-four settings of a developer's, which no sandbox of an installed app is
+five settings of a developer's, which no sandbox of an installed app is
 given. An app made with DukUI reads them:
 
 *DUKUI_RECORD*=1
 	What enters the app is kept as a recording, which it leaves in its data
 	when it is asked to end by *SIGTERM*, as the next build of it asks.
 	With *next* in place of 1, the app plays what the last one left and
-	goes on from there; with 1 it removes that. With either it reads its words and pictures again
-	at *SIGUSR1*, once it wrote *dukovo-hears: SIGUSR1* to its standard
-	error; before that, the signal ends it.
+	goes on from there; with 1 it removes that. With either it reads its
+	words and pictures again at *SIGUSR1*, once it wrote *dukovo-hears:
+	SIGUSR1* to its standard error; before that, the signal ends it.
 
 *DUKUI_REPLAY*=_file_
 	The app begins with the recording _file_, which it has to see: a _file_
@@ -628,6 +628,11 @@ given. An app made with DukUI reads them:
 
 *DUKUI_INSPECT*=1
 	It opens its inspector.
+
+*DUKUI_TELL*=1
+	Once its first window shows, it writes *dukovo-shown:* and a line of
+	JSON to its standard error: _after\_ms_, the milliseconds since it
+	started, and the window's _width_ and _height_.
 
 An app that shows windows shows them on the desktop you start it on.
 Started over SSH, it shows them on the screen you are signed in at, on

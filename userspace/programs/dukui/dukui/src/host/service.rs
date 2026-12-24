@@ -80,10 +80,10 @@ struct Quiet {
     met: bool,
 }
 
-/// How far a window's frames are, for the calls that wait for one.
+/// How far a window's frames are, for what waits for one.
 #[derive(Debug, Default)]
 pub(super) struct Shown {
-    /// Whether the calls follow the frames: the render thread then says of
+    /// Whether something waits for them: the render thread then says of
     /// each that it is on its way to the screen.
     follows: bool,
     /// The last frame handed over that it says so of, by its serial.
@@ -276,10 +276,10 @@ impl<P: Platform> AppHost<P> {
         showing
     }
 
-    /// Has the windows' frames followed while a call may wait for one,
-    /// before they are handed over.
+    /// Has the windows' frames followed while a call may wait for one, or
+    /// the app's first is waited for, before they are handed over.
     pub(super) fn follow_frames(&mut self) {
-        let follows = self.service.calls.follow_frames();
+        let follows = self.service.calls.follow_frames() || self.first.is_some();
         for window in &mut self.windows {
             window.shown.follows = follows;
         }

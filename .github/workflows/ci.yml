@@ -1713,12 +1713,6 @@ jobs:
           path: ${{ runner.temp }}/dukovo-target
           key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
 
-      - name: Install the library that DukUI links
-        if: runner.os == 'Linux'
-        uses: ./tree/.github/actions/apt-install
-        with:
-          packages: libxkbcommon-dev
-
       - name: Build dukovo, and the preview window's program, which it starts
         working-directory: tree
         run: |
@@ -1733,6 +1727,17 @@ jobs:
           mkdir "$RUNNER_TEMP/bin"
           cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview}"$exe" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Files that change are heard of in another way on each host, and so
+      # are a window's keys, clipboard and screen reader.
+      - name: Test what follows a project's files, and the window of a preview
+        working-directory: tree
+        run: |
+          lock="$PWD/userspace/programs/host/Cargo.lock"
+          if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
+          cargo test --release --locked --manifest-path userspace/programs/Cargo.toml \
+            -p app-watch -p dukui-host --features dukui-host/window \
+            --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
       - name: Remove the source tree
         run: rm -rf tree
@@ -1777,12 +1782,10 @@ jobs:
               cd "$app"
               dukovo build
               dukovo pack
-              # An app with a window names DukUI, and its tests draw. The
-              # mirror has no test machine, so its tests are left out: the
-              # macro of #[dukui::test(machine)] names each on_a_dukovo.
-              if [ "$RUNNER_OS" = Linux ] || ! grep -q '^dukui' Cargo.toml; then
-                dukovo test -- --skip on_a_dukovo
-              fi
+              # The mirror has no test machine, so the tests that want one
+              # are left out: the macro of #[dukui::test(machine)] names each
+              # on_a_dukovo.
+              dukovo test -- --skip on_a_dukovo
             )
             echo "::endgroup::"
           done

@@ -67,7 +67,8 @@ where words of its size need 4.5: #72767e is the nearest color that is enough
 ```
 
 A preview is a function that gives the app in a state worth seeing, with
-`#[dukui::preview]` on it. dukovo-check(7) has every rule, why it matters
+`#[dukui::preview]` on it, and `dukovo preview` shows it as you write it
+([Previews of DukUI apps](dukui-previews.md)). dukovo-check(7) has every rule, why it matters
 and how to put it right, and how one place is let through with a reason.
 `dukovo pack` looks for the same, and does not pack an app with an error.
 

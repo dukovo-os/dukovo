@@ -183,6 +183,7 @@ impl<P: Platform> AppHost<P> {
             leaving: None,
             serving: None,
             service: Service::default(),
+            first: None,
             inspecting: None,
             beside: None,
             past_played: None,
@@ -471,6 +472,7 @@ impl<P: Platform> AppHost<P> {
         }
         self.turn_inspector(now);
         self.answer_service(now);
+        self.turn_first_frame(now);
         self.turn_closing();
         self.turn_quiet(now);
         self.turn_leaving(now);

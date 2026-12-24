@@ -46,6 +46,7 @@ mod dock;
 mod drag;
 mod effects;
 mod emoji;
+pub(crate) mod first;
 mod guard;
 #[cfg(test)]
 mod guard_list_tests;
@@ -255,6 +256,8 @@ pub(crate) struct AppHost<P: Platform> {
     serving: Option<Serving>,
     /// The service AI clients use the app through.
     service: service::Service,
+    /// Who is told of the app's first frame, until it is drawn.
+    first: Option<first::First>,
     /// The inspector, while it is open.
     inspecting: Option<inspecting::Inspecting>,
     /// Who shows the app as it was, for the inspector's line of time.

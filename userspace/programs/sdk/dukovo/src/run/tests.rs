@@ -89,8 +89,9 @@ impl Bench {
     }
 }
 
+/// What runs an app with a window.
 fn plain_command() -> String {
-    format!("bundle develop {THERE_OF_APP} --news")
+    format!("env DUKUI_TELL=1 bundle develop {THERE_OF_APP} --news")
 }
 
 fn script(news: &[News], code: u32) -> Script {
@@ -133,7 +134,7 @@ fn an_app_is_sent_run_and_followed_to_its_advice() {
     });
     let news = [
         started(),
-        News::Shown { after_ms: 41, width: 760, height: 480 },
+        News::Err { text: "dukovo-shown: {\"after_ms\":41,\"width\":760,\"height\":480}\n".into() },
         News::Out { text: "Count: 0\n".into() },
         refusal,
         ended(0, None),
@@ -226,7 +227,8 @@ fn a_service_that_fails_is_a_bad_end_and_a_command_that_finds_nothing_is_not() {
         (Kind::Command, Some(3), 0, "8080 is taken"),
     ] {
         let bench = Bench::new("run-kinds");
-        let ran = bench.run(kind, &Options::default(), &plain_command(), script(&news, 3));
+        let command = format!("bundle develop {THERE_OF_APP} --news");
+        let ran = bench.run(kind, &Options::default(), &command, script(&news, 3));
         assert_eq!(ran.0.unwrap(), code, "{kind:?}");
         assert_eq!(bench.reports().len(), reports, "{kind:?}");
         assert_eq!(without_times(&ran.1)[0], first);
@@ -256,8 +258,8 @@ fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
     let options =
         Options { fresh: true, release_id: true, open: vec![notes], ..Options::default() };
     let command = format!(
-        "bundle develop {THERE_OF_APP} --news --fresh --open '{THERE_OF_APP}-open/a note.txt' \
-         --release-id"
+        "env DUKUI_TELL=1 bundle develop {THERE_OF_APP} --news --fresh --open \
+         '{THERE_OF_APP}-open/a note.txt' --release-id"
     );
     let (code, _) = bench.run(Kind::App, &options, &command, script(&[started()], 0));
     assert_eq!(code.unwrap(), None);
@@ -276,10 +278,10 @@ fn an_app_is_asked_for_a_recording_when_its_next_version_follows() {
     let asks = |line: &str, kind, goes_on| {
         Options::of(&bench.env, &given(line)).unwrap().asks(kind, goes_on)
     };
-    assert_eq!(asks("run --watch", Kind::App, false), ["DUKUI_RECORD=1"]);
-    assert_eq!(asks("run --watch", Kind::App, true), ["DUKUI_RECORD=next"]);
+    assert_eq!(asks("run --watch", Kind::App, false), ["DUKUI_RECORD=1", "DUKUI_TELL=1"]);
+    assert_eq!(asks("run --watch", Kind::App, true), ["DUKUI_RECORD=next", "DUKUI_TELL=1"]);
     assert_eq!(asks("run --watch", Kind::Command, false), [""; 0]);
-    assert_eq!(asks("run", Kind::App, false), [""; 0]);
+    assert_eq!(asks("run", Kind::App, false), ["DUKUI_TELL=1"]);
 }
 
 #[test]
@@ -288,8 +290,8 @@ fn an_app_begins_with_the_recording_in_its_folder_or_says_why_not() {
     let begins = Begins { recording: "a.recording".into(), to: Some(12) };
     let options = Options { begins: Some(&begins), ..Options::default() };
     let command = format!(
-        "env DUKUI_REPLAY=dukovo-replay.jsonl DUKUI_REPLAY_TO=12 bundle develop {THERE_OF_APP} \
-         --news"
+        "env DUKUI_REPLAY=dukovo-replay.jsonl DUKUI_REPLAY_TO=12 DUKUI_TELL=1 bundle develop \
+         {THERE_OF_APP} --news"
     );
     let run = |played: &str, code, why| {
         let text = format!("{played}\n");
