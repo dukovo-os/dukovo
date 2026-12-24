@@ -31,8 +31,9 @@ use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
-    Global, NotSent, SceneTold, Shell, ShellArea, ShellAreaTold, ShellKeys, ShellPressed, ShellRun,
-    ShellScene, ShellSurface, ShellTold, ShellWindows, SurfaceTold, Wallpaper,
+    Global, IconWanted, NotSent, SceneTold, Shell, ShellArea, ShellAreaTold, ShellKeys,
+    ShellPressed, ShellRun, ShellScene, ShellSurface, ShellTold, ShellWindows, SurfaceTold,
+    Wallpaper,
 };
 use window_protocols::shell::How;
 
@@ -528,6 +529,10 @@ impl Told {
                 };
                 shell.set_wallpaper(&output(screen)?, *desktop, wallpaper, *fade_ms)
             }
+            ShellRequest::Icon { app, picture: Some(picture) } => {
+                windows.set_icon(app, picture.size.width, picture.file.as_fd())
+            }
+            ShellRequest::Icon { app, picture: None } => windows.no_icon(app),
             // `ask_scene` and `ask_copies` sent them.
             ShellRequest::Scene(..)
             | ShellRequest::LeaveScene(..)
@@ -579,6 +584,9 @@ impl Told {
         if std::mem::replace(&mut desk.listed, batches) != batches {
             let list = desk.windows.list();
             self.events.push_back(Event::Shell(ShellEvent::Windows(list)));
+        }
+        for IconWanted { app, side } in desk.windows.icons_wanted() {
+            self.events.push_back(Event::Shell(ShellEvent::IconWanted { app, side }));
         }
         let scenes = desk.scenes_told();
         let scenes = scenes.into_iter().map(|(screen, told)| ShellEvent::Scene(screen, told));

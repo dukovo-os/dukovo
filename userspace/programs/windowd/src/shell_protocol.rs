@@ -158,9 +158,9 @@ pub struct Desktopd {
     /// What windows are told apart by, and whether it changed since the
     /// title bars were looked over for it.
     pub owners: belongs::Owners,
+    owners_new: bool,
     /// What it is told of the copies.
     pub copies: copies::Copies,
-    owners_new: bool,
     /// Its views, which have windows elsewhere than in their places.
     scenes: scenes::Made,
 }

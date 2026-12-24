@@ -1008,6 +1008,7 @@ impl Desk {
                 self.view_key(key, cx);
                 self.key(key, cx);
             }
+            ShellEvent::IconWanted { app, side } => self.title_icon(&app, side, cx),
             ShellEvent::Scene(screen, told) => self.view_scene(screen, told),
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
             ShellEvent::Pasted(how) => self.copy_pasted(how),
@@ -1316,6 +1317,16 @@ impl Desk {
         self.draw_desktop(cx);
     }
 
+    /// Has the icon of `app` drawn for the title bars of its windows, `side`
+    /// pixels wide and high.
+    fn title_icon(&mut self, app: &str, side: u32, cx: &mut ModelCx<Desk>) {
+        let side = u16::try_from(side).unwrap_or(u16::MAX);
+        let work = self.icons.title(&self.apps, app, side, &self.places.bundled);
+        if let Some(work) = work {
+            cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
+        }
+    }
+
     /// Has the pictures behind the windows made that the screens do not
     /// have.
     fn hang(&mut self, cx: &mut ModelCx<Desk>) {
@@ -1598,6 +1609,9 @@ impl Model for Desk {
             DeskCommand::Pages(Err(why)) => log::say(&why),
             DeskCommand::Icons(made) => {
                 self.icons.made(&made);
+                for (app, picture) in self.icons.titles(&made) {
+                    cx.ask_shell(ShellRequest::Icon { app, picture });
+                }
                 log_all(made.failed);
             }
             DeskCommand::Portrait(Ok(portrait)) => self.portrait = Some(portrait),

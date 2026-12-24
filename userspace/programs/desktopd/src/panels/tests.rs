@@ -42,6 +42,7 @@ mod startup;
 mod states;
 mod super_menu;
 mod taskbar;
+mod titles;
 mod views;
 
 /// The looks of the pictures that are taken in more than one.
