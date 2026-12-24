@@ -351,3 +351,38 @@ mod gone {
         app.find_containing(Role::Heading, "NOT THERE");
     }
 }
+
+mod two_folders {
+    use super::*;
+
+    #[test]
+    fn f6_goes_across_and_what_is_done_then_is_done_there() {
+        let home = home();
+        let mut app = atlas(&home, "documents/letters");
+        app.press("Ctrl+\\");
+        app.settle();
+        assert_eq!(title(&mut app), "letters | letters");
+        app.press("Alt+Up");
+        app.settle();
+        assert_eq!(title(&mut app), "letters | Documents");
+        app.press("F6");
+        app.press("Alt+Up");
+        app.press("Alt+Up");
+        app.settle();
+        assert!(title(&mut app).ends_with("| Documents"), "the other side stays");
+        assert!(!title(&mut app).starts_with("letters"));
+    }
+
+    #[test]
+    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+        let home = home();
+        let mut app = atlas(&home, "documents/letters");
+        app.resize(640, 480);
+        app.settle();
+        app.expect(Role::ColumnHeader, "Size");
+        app.expect_none(Role::ColumnHeader, "Kind");
+        app.resize(1280, 760);
+        app.settle();
+        app.expect(Role::ColumnHeader, "Kind");
+    }
+}
