@@ -389,7 +389,7 @@ impl Sink for All {
 /// Every thing of an archive.
 fn all(name: &str, bytes: &[u8], password: Option<&str>) -> Result<Vec<Unpacked>, Failed> {
     let mut all = All::default();
-    open(given(name, bytes), password)?.unpack(&mut all)?;
+    open(given(name, bytes), password)?.reader.unpack(&mut all)?;
     Ok(all.things)
 }
 
@@ -430,7 +430,7 @@ fn a_tar_file_s_long_names_links_and_records_are_taken() {
     assert_eq!(things[2].0.what, What::Link(b"a/b.txt".to_vec()));
     assert_eq!(things[3].0.what, What::Same(b"a/b.txt".to_vec()));
     assert_eq!(things[1].0.changed, Some(0o14_000_000_000));
-    assert!(things[1].0.runs);
+    assert!(things[1].0.mode.is_some_and(|mode| mode & 0o111 != 0));
 }
 
 #[test]

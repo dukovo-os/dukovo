@@ -440,6 +440,14 @@ file-kit-doing-rights = { $count ->
     [1] Changing who may use { $name }
    *[other] Changing who may use { $count } items
 }
+file-kit-doing-pack = { $count ->
+    [1] Compressing { $name } into { $to }
+   *[other] Compressing { $count } items into { $to }
+}
+file-kit-doing-unpack = { $count ->
+    [1] Extracting { $name } to { $to }
+   *[other] Extracting { $count } archives to { $to }
+}
 file-kit-doing-empty = Emptying the Trash
 file-kit-doing-undo = Undoing
 file-kit-doing-look = Looking into { $name }
@@ -483,6 +491,14 @@ file-kit-act-make-file = the new file { $name }
 file-kit-act-rights = { $count ->
     [1] changing who may use { $name }
    *[other] changing who may use { $count } items
+}
+file-kit-act-pack = { $count ->
+    [1] compressing { $name }
+   *[other] compressing { $count } items
+}
+file-kit-act-unpack = { $count ->
+    [1] extracting { $name }
+   *[other] extracting { $count } archives
 }
 file-kit-act-last = the last change
 file-kit-undo = Undo { $what }
@@ -530,6 +546,14 @@ file-kit-done-rights = { $count ->
     [1] Who may use { $name } was changed
    *[other] Who may use { $count } items was changed
 }
+file-kit-done-pack = { $count ->
+    [1] { $name } compressed into { $to }
+   *[other] { $count } items compressed into { $to }
+}
+file-kit-done-unpack = { $count ->
+    [1] { $name } extracted to { $to }
+   *[other] { $count } archives extracted to { $to }
+}
 file-kit-done-empty = The Trash is empty
 file-kit-done-undo = Undone
 
@@ -557,6 +581,8 @@ file-kit-state-clashes = { $count ->
     [1] A name is in use there already
    *[other] { $count } names are in use there already
 }
+file-kit-state-locked = Needs a password
+file-kit-state-locked-wrong = That password is not right. Try another one
 file-kit-state-asking = Waits for an administrator
 file-kit-held-full = { $drive } is full. Make room on it, then try again
 file-kit-held-drive-gone = { $drive } was taken out. Plug it in again to go on
@@ -564,6 +590,7 @@ file-kit-held-server-again = { $drive } does not answer. It is tried again by it
 file-kit-held-server-gone = { $drive } does not answer
 file-kit-held-denied = You may not do this without an administrator
 file-kit-held-read-only = { $drive } can only be read
+file-kit-held-swells = There is far more in this archive than one of its size should have. Go on only if you know where it is from
 file-kit-held-other = It cannot go on: { $why }
 
 ## How work ended. $left is a sentence of its own
@@ -583,6 +610,14 @@ file-kit-ended-some-moved = { $done ->
 file-kit-ended-some-deleted = { $done ->
     [0] Nothing was deleted. { $left }
    *[other] { $done } of { $of } deleted. { $left }
+}
+file-kit-ended-some-packed = { $done ->
+    [0] Nothing was compressed. { $left }
+   *[other] { $done } of { $of } compressed. { $left }
+}
+file-kit-ended-some-unpacked = { $done ->
+    [0] Nothing was extracted. { $left }
+   *[other] { $done } of { $of } extracted. { $left }
 }
 file-kit-ended-some-done = { $done ->
     [0] Nothing was done. { $left }
@@ -644,6 +679,11 @@ file-kit-why-too-deep = Its path is too long
 file-kit-why-differs = What was written is not what was read. The drive may be failing
 file-kit-why-drive-gone = The drive was taken out
 file-kit-why-server-gone = The other computer does not answer
+file-kit-archive-damaged = It is damaged
+file-kit-archive-locked = It needs another password
+file-kit-archive-method = It was packed in a way that cannot be read
+file-kit-archive-outside = It would have gone outside the folder
+file-kit-archive-swells = There is far more in it than an archive of its size should have
 file-kit-why-other = { $words }
 
 ## Why something cannot be moved, renamed or deleted by hand

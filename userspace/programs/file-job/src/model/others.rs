@@ -21,6 +21,8 @@ pub struct Others {
     pub wrote: BTreeSet<Vec<u8>>,
     /// What the files held that they wrote over or took away.
     pub took: BTreeSet<Vec<u8>>,
+    /// Whether they also change what is half done.
+    pub parts: bool,
     /// What they did, for whoever looks into a failure.
     pub did: Vec<String>,
 }
@@ -31,7 +33,8 @@ impl Computer {
         let mut rng = Rng::new(seed);
         let in_ = self.others.in_.clone();
         let inside = |path: &str| in_.iter().any(|top| file_work::is_in(path, top) && path != top);
-        let is_part = |path: &str| path.split('/').any(file_work::names::is_part);
+        let parts = self.others.parts;
+        let is_part = |path: &str| !parts && path.split('/').any(file_work::names::is_part);
         let tree = self.everything().into_iter();
         let there: Vec<_> = tree.filter(|(path, _)| inside(path) && !is_part(path)).collect();
         if there.is_empty() {

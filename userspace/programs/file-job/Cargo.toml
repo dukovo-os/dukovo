@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 # How an access list is written in a file's attribute.
 acl = { path = "../acl" }
+# Has a worker read an archive that is unpacked.
+file-inside = { path = "../file-inside" }
 file-work = { path = "../file-work" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070): the numbers of errors and of kinds of files.

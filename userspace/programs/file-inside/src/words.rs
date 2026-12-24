@@ -8,6 +8,7 @@
 //! worker says ends with the last [`Said`] that the question's kind has.
 //! Then it waits to be ended.
 
+use file_work::archive::Unpack;
 use file_work::inside;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,9 @@ pub enum Ask {
         /// How many bytes of them at the most.
         most: usize,
     },
+    /// All that is in it, answered with [`Out`](crate::unpack::Out) lines.
+    /// Only a worker that was started to unpack answers it.
+    Unpack(Unpack),
 }
 
 /// A line from a worker.

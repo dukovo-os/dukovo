@@ -12,6 +12,8 @@
 use std::collections::BTreeSet;
 use std::io;
 
+use file_inside::unpack::Unpacking;
+use file_work::archive::Unpack;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
@@ -278,6 +280,9 @@ pub trait Files: Sync {
         id: (u64, u64),
         rights: &NewRights,
     ) -> io::Result<()>;
+
+    /// Has a worker unpack the archive `file`, whose name is `name`.
+    fn unpack(&self, file: &Self::File, name: &str, how: Unpack) -> io::Result<Unpacking>;
 
     /// The day and time on the wall, as a Trash writes it:
     /// `2026-12-23T17:04:09`.

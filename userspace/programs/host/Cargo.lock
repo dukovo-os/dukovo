@@ -2343,6 +2343,7 @@ name = "file-job"
 version = "1.0.0-alpha.1"
 dependencies = [
  "acl",
+ "file-inside",
  "file-work",
  "libc",
  "serde_json",

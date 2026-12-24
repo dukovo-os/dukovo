@@ -11,6 +11,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
 
 use acl::{ACCESS, DEFAULT};
+use file_inside::unpack::Unpacking;
+use file_work::archive::Unpack;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
@@ -265,6 +267,10 @@ impl Files for System {
             }
         }
         Ok(())
+    }
+
+    fn unpack(&self, file: &File, name: &str, how: Unpack) -> io::Result<Unpacking> {
+        Unpacking::start(file, name, how)
     }
 
     fn wall_clock(&self) -> String {

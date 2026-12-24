@@ -136,7 +136,12 @@ impl Service {
             State::CutOff => {
                 return Err(fail("the work was cut off: Atlas can go on with it".into()));
             }
-            State::Waiting | State::Running | State::Stopping | State::Ended(_) => {}
+            // It works on no archive.
+            State::Waiting
+            | State::Running
+            | State::Stopping
+            | State::Locked { .. }
+            | State::Ended(_) => {}
         }
         Ok(())
     }
@@ -248,6 +253,7 @@ pub(super) fn why(why: &Why) -> &str {
         Why::DriveGone => "the drive was taken out",
         Why::ServerGone => "the other computer does not answer",
         Why::Kept(_) => "the system looks after this",
+        Why::Archive(_) => "it is an archive that cannot be unpacked",
         Why::Other(words) => words,
     }
 }

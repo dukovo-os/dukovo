@@ -16,7 +16,8 @@ use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::{KeyInit, Mac};
 
 use super::{
-    Failed, Section, Stream, Thing, WINDOW_MOST, What, bytes_at, fill, little, packed, target,
+    Failed, Section, Source, Stream, Thing, WINDOW_MOST, What, bytes_at, fill, little, packed,
+    target,
 };
 
 /// The most members of a file that is read.
@@ -66,7 +67,7 @@ pub struct Entry {
 /// A ZIP file and its table.
 #[derive(Debug)]
 pub struct Zip {
-    file: Rc<File>,
+    file: Rc<Source>,
     entries: Vec<Entry>,
 }
 
@@ -167,6 +168,10 @@ impl Entry {
             path,
         };
         entry.extras(extra_bytes)?;
+        // Some programs for Windows write their own separators.
+        if !is_unix && !entry.path.contains(&b'/') {
+            entry.path.iter_mut().filter(|byte| **byte == b'\\').for_each(|byte| *byte = b'/');
+        }
         Ok((entry, extra_at + extra + comment))
     }
 
@@ -223,7 +228,7 @@ impl Zip {
     /// # Errors
     ///
     /// Why it cannot be read.
-    pub fn open(file: Rc<File>, length: u64) -> Result<Zip, Failed> {
+    pub(crate) fn open(file: Rc<Source>, length: u64) -> Result<Zip, Failed> {
         let (start, size, count, before) = table(&file, length)?;
         let size = usize::try_from(size).map_err(|_| Failed::TooLarge)?;
         let bytes = bytes_at(&file, start, size)?;
@@ -257,7 +262,7 @@ impl Zip {
     ///
     /// As [`Zip::open`].
     pub fn of(file: File, length: u64) -> Result<Zip, Failed> {
-        Zip::open(Rc::new(file), length)
+        Zip::open(Rc::new(Source::from(file)), length)
     }
 
     /// Its members, in the table's order.
@@ -556,7 +561,7 @@ impl Stream for Members {
         Ok(Some(Thing {
             path: entry.path.clone(),
             unicode: entry.unicode,
-            runs: what == What::File && entry.mode & 0o111 != 0,
+            mode: (entry.mode != 0).then_some(entry.mode),
             what,
             size: Some(entry.size),
             changed: entry.changed,

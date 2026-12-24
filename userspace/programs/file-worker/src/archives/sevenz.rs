@@ -77,7 +77,7 @@ fn thing(entry: &ArchiveEntry, block: Option<&Block>) -> Thing {
         // Some programs for Windows write their own separators.
         path: entry.name.replace('\\', "/").into_bytes(),
         unicode: true,
-        runs: what == What::File && mode.is_some_and(|mode| mode & 0o111 != 0),
+        mode,
         what,
         size: Some(entry.size),
         changed,

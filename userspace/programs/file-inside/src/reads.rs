@@ -21,7 +21,7 @@ use crate::worker::Worker;
 mod tests;
 
 /// The program.
-const FILE_WORKER: &str = "/system/commands/file-worker";
+pub(crate) const FILE_WORKER: &str = "/system/commands/file-worker";
 
 /// How long an answer may take, however busy the machine and slow the drive
 /// is. The worker's own limit is the processor's time.
@@ -94,7 +94,7 @@ impl Workers {
     /// The system's file-worker(8). None is started before one is needed.
     #[must_use]
     pub fn new() -> Workers {
-        Workers::with(Box::new(|| Worker::start(Path::new(FILE_WORKER))))
+        Workers::with(Box::new(|| Worker::start(Path::new(FILE_WORKER), &[])))
     }
 
     /// Workers that `start` starts.

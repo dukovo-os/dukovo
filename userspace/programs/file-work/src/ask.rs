@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
+use crate::archive::Password;
 use crate::inside;
 use crate::lines;
 use crate::plan::{Act, Item, Moment};
@@ -206,6 +207,8 @@ pub enum Saying {
     /// Its row is no longer needed: it ended and the person saw how, or it
     /// was cut off and they leave it so, and what is half copied goes.
     Seen,
+    /// The password it waits for.
+    Password(Password),
 }
 
 /// A line from docd.
@@ -399,6 +402,13 @@ pub enum State {
     /// A crash or a power cut ended it, in this session or the last one:
     /// [`Saying::Go`] goes on with it, and [`Saying::Seen`] leaves it.
     CutOff,
+    /// It waits for the password of an archive.
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether the last one was wrong.
+        wrong: bool,
+    },
 }
 
 /// Something in the Trash.

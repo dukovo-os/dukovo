@@ -248,9 +248,8 @@ impl Tar {
         self.sparse = is_sparse.then(|| Sparse::new(said, &mut self.stream, &mut self.left));
         let changed = ahead.changed.or(self.changed);
         let changed = changed.or_else(|| i64::try_from(octal(field(136, 148))?).ok());
-        let runs =
-            what == What::File && octal(field(100, 108)).is_some_and(|mode| mode & 0o111 != 0);
+        let mode = octal(field(100, 108)).and_then(|mode| u32::try_from(mode).ok());
         let unicode = str::from_utf8(&path).is_ok();
-        Ok(Thing { path, unicode, what, size: Some(size), changed, runs, locked: false })
+        Ok(Thing { path, unicode, what, size: Some(size), changed, mode, locked: false })
     }
 }

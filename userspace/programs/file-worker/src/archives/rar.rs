@@ -45,13 +45,16 @@ fn thing(entry: &Entry) -> Thing {
         EntryKind::Hardlink { target, .. } => What::Same(target.clone()),
         _ => What::Special,
     };
+    // The attributes are a mode where they have a mode's kind.
+    let kind = match what {
+        What::File => Some(0o100_000),
+        What::Folder => Some(0o040_000),
+        _ => None,
+    };
     Thing {
         path: entry.name.clone().into_bytes(),
         unicode: matches!(entry.name_encoding, NameEncoding::Utf8 | NameEncoding::Utf16),
-        // The attributes are a mode where they have a mode's kind.
-        runs: what == What::File
-            && entry.attributes & 0o170_000 == 0o100_000
-            && entry.attributes & 0o111 != 0,
+        mode: (Some(entry.attributes & 0o170_000) == kind).then_some(entry.attributes),
         what,
         size: Some(entry.size),
         changed: entry.modified.map(|time| time.unix_seconds()),

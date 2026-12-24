@@ -14,7 +14,7 @@ use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
 
 use super::zip::dos;
-use super::{Failed, Stream, Thing, bytes_at, little};
+use super::{Failed, Source, Stream, Thing, bytes_at, little};
 
 /// The fixed part of the header, a folder's entry and a member's.
 const HEADER: u64 = 36;
@@ -74,7 +74,7 @@ struct Open {
 
 /// A cabinet file.
 pub struct Cabinet {
-    file: Rc<File>,
+    file: Rc<Source>,
     folders: Vec<Folder>,
     members: std::vec::IntoIter<Member>,
     /// How many bytes stand ahead of each block that are not its own.
@@ -166,7 +166,7 @@ impl Open {
 
 impl Cabinet {
     /// Reads the tables of the cabinet in `file`, which has `length` bytes.
-    pub fn open(file: &Rc<File>, length: u64) -> Result<Cabinet, Failed> {
+    pub fn open(file: &Rc<Source>, length: u64) -> Result<Cabinet, Failed> {
         let start = bytes_at(file, 0, length.min(HEADER + 4) as usize)?;
         let members_at = little::<4>(&start, 16)?;
         let (folders, members, flags) =
@@ -258,7 +258,7 @@ fn member(bytes: &[u8], folders: usize) -> Result<(Member, usize), Failed> {
         unicode: attributes & UNICODE != 0,
         size: Some(size),
         changed: dos(little::<2>(bytes, 10)?, little::<2>(bytes, 12)?),
-        runs: attributes & RUNS != 0,
+        mode: (attributes & RUNS != 0).then_some(0o755),
         ..Thing::default()
     };
     let member = Member { thing, folder: folder.unwrap_or(usize::MAX), from, size };

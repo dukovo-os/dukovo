@@ -9,6 +9,7 @@
 
 use dukui::{Text, t};
 use file_work::allow::Refused;
+use file_work::archive::Trouble;
 use file_work::ask::{Doing, End, Refusal, Row, State};
 use file_work::places::Keeper;
 use file_work::plan::Act;
@@ -63,6 +64,8 @@ pub fn doing(row: &Row, places: &Places) -> Text {
         (Act::MakeFolder, _) => t!("file-kit-doing-make-folder", count = count, name = name),
         (Act::MakeFile, _) => t!("file-kit-doing-make-file", count = count, name = name),
         (Act::Rights(_), _) => t!("file-kit-doing-rights", count = count, name = name),
+        (Act::Pack(_), _) => t!("file-kit-doing-pack", count = count, name = name, to = to),
+        (Act::Unpack(_), _) => t!("file-kit-doing-unpack", count = count, name = name, to = to),
         (Act::Empty, _) => t!("file-kit-doing-empty"),
         (Act::Undo, _) => t!("file-kit-doing-undo"),
         (Act::Look, _) => t!("file-kit-doing-look", name = name),
@@ -84,6 +87,8 @@ fn undone(doing: &Doing) -> Text {
         Act::MakeFolder => t!("file-kit-act-make-folder", name = name),
         Act::MakeFile => t!("file-kit-act-make-file", name = name),
         Act::Rights(_) => t!("file-kit-act-rights", count = count, name = name),
+        Act::Pack(_) => t!("file-kit-act-pack", count = count, name = name),
+        Act::Unpack(_) => t!("file-kit-act-unpack", count = count, name = name),
         Act::Empty | Act::Undo | Act::Look => t!("file-kit-act-last"),
     }
 }
@@ -117,6 +122,8 @@ pub fn done(doing: &Doing, places: &Places) -> Text {
         Act::Delete => t!("file-kit-done-delete", count = count, name = name),
         Act::MakeFolder | Act::MakeFile => t!("file-kit-done-make", count = count, name = name),
         Act::Rights(_) => t!("file-kit-done-rights", count = count, name = name),
+        Act::Pack(_) => t!("file-kit-done-pack", count = count, name = name, to = to),
+        Act::Unpack(_) => t!("file-kit-done-unpack", count = count, name = name, to = to),
         Act::Empty => t!("file-kit-done-empty"),
         Act::Undo | Act::Look => t!("file-kit-done-undo"),
     }
@@ -149,6 +156,8 @@ pub fn state(row: &Row, places: &Places) -> Text {
         State::Before(_) => t!("file-kit-state-before"),
         State::Clashes(count) => t!("file-kit-state-clashes", count = *count),
         State::Held { why, path, by_itself } => held(why, path, *by_itself, places),
+        State::Locked { wrong: false, .. } => t!("file-kit-state-locked"),
+        State::Locked { wrong: true, .. } => t!("file-kit-state-locked-wrong"),
         State::Asking => t!("file-kit-state-asking"),
         State::Ended(end) => row_ended(row, end, places),
         State::CutOff => cut_off(row, places),
@@ -165,6 +174,7 @@ fn held(why: &Why, path: &str, by_itself: bool, places: &Places) -> Text {
         Why::ServerGone => t!("file-kit-held-server-gone", drive = drive),
         Why::Denied => t!("file-kit-held-denied"),
         Why::ReadOnly => t!("file-kit-held-read-only", drive = drive),
+        Why::Archive(Trouble::Swells) => t!("file-kit-held-swells"),
         why => t!("file-kit-held-other", why = self::why(why)),
     }
 }
@@ -216,6 +226,8 @@ pub fn ended(doing: &Doing, end: &End, places: &Places) -> Text {
         Act::Trash | Act::Delete | Act::Empty => {
             t!("file-kit-ended-some-deleted", done = done, of = of, left = left)
         }
+        Act::Pack(_) => t!("file-kit-ended-some-packed", done = done, of = of, left = left),
+        Act::Unpack(_) => t!("file-kit-ended-some-unpacked", done = done, of = of, left = left),
         _ => t!("file-kit-ended-some-done", done = done, of = of, left = left),
     }
 }
@@ -282,7 +294,19 @@ pub fn why(why: &Why) -> Text {
         Why::DriveGone => t!("file-kit-why-drive-gone"),
         Why::ServerGone => t!("file-kit-why-server-gone"),
         Why::Kept(keeper) => kept(*keeper),
+        Why::Archive(trouble) => archive(*trouble),
         Why::Other(words) => t!("file-kit-why-other", words = words.clone()),
+    }
+}
+
+/// What is wrong with an archive, or with what is in it.
+fn archive(trouble: Trouble) -> Text {
+    match trouble {
+        Trouble::Damaged => t!("file-kit-archive-damaged"),
+        Trouble::Locked => t!("file-kit-archive-locked"),
+        Trouble::Method => t!("file-kit-archive-method"),
+        Trouble::Outside => t!("file-kit-archive-outside"),
+        Trouble::Swells => t!("file-kit-archive-swells"),
     }
 }
 

@@ -43,6 +43,17 @@ impl Given {
         Ok(Given { file, length, start, name })
     }
 
+    /// The same once more, for what is read twice.
+    ///
+    /// # Errors
+    ///
+    /// [`Nothing::Busy`] when no more files can be open.
+    pub fn again(&self) -> Result<Given, Nothing> {
+        let file = self.file.try_clone().map_err(|_| Nothing::Busy)?;
+        let (length, start, name) = (self.length, self.start.clone(), self.name.clone());
+        Ok(Given { file, length, start, name })
+    }
+
     /// The file, to be read from its first byte.
     ///
     /// # Errors

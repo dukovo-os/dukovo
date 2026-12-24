@@ -25,3 +25,4 @@ mod photo;
 pub mod pictures;
 pub mod songs;
 pub mod text;
+pub mod unpack;

@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::Read;
 use std::rc::Rc;
 
-use super::{Failed, NAME_MOST, Section, Stream, Thing, What, bytes_at, little};
+use super::{Failed, NAME_MOST, Section, Source, Stream, Thing, What, bytes_at, little};
 
 const SECTOR: u64 = 2048;
 /// The first of the descriptors of the volume.
@@ -63,7 +63,7 @@ struct Listed {
 
 /// An image and what is on it.
 pub struct Iso {
-    file: Rc<File>,
+    file: Rc<Source>,
     listed: VecDeque<Listed>,
     /// What is left of the thing given last.
     open: VecDeque<(u64, u64)>,
@@ -239,7 +239,7 @@ fn root(file: &File) -> Result<(Names, Record), Failed> {
 
 impl Iso {
     /// Reads all folders of the image in `file`, which has `length` bytes.
-    pub fn open(file: Rc<File>, length: u64) -> Result<Iso, Failed> {
+    pub fn open(file: Rc<Source>, length: u64) -> Result<Iso, Failed> {
         let (names, root) = root(&file)?;
         let is_inside = |at: u64, size: u64| at.checked_add(size).is_some_and(|end| end <= length);
         let mut listed = VecDeque::new();
@@ -308,12 +308,12 @@ impl Iso {
                     inner.push((at, size, path.clone(), depth + 1));
                 }
                 let size = extents.iter().fold(0u64, |sum, extent| sum.saturating_add(extent.1));
-                let runs = what == What::File && ridge.mode.is_some_and(|mode| mode & 0o111 != 0);
+                let mode = ridge.mode.and_then(|mode| u32::try_from(mode).ok());
                 let extents = if what == What::File { extents } else { Vec::new() };
                 let size = (what != What::Folder).then_some(size);
                 let unicode = str::from_utf8(&path).is_ok();
                 let changed = record.changed;
-                let thing = Thing { path, unicode, what, size, changed, runs, locked: false };
+                let thing = Thing { path, unicode, what, size, changed, mode, locked: false };
                 listed.push_back(Listed { thing, extents });
             }
             folders.extend(inner.into_iter().rev());

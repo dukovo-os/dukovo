@@ -27,16 +27,16 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts the program at `path`, with a socket for its standard input
-    /// and nothing else that is open or known here.
+    /// Starts the program at `path` with `arguments`, a socket for its
+    /// standard input, and nothing else that is open or known here.
     ///
     /// # Errors
     ///
     /// What starting it fails with.
-    pub fn start(path: &Path) -> io::Result<Worker> {
+    pub fn start(path: &Path, arguments: &[&str]) -> io::Result<Worker> {
         let (stream, its) = UnixStream::pair()?;
         let mut command = Command::new(path);
-        command.env_clear().current_dir("/").stdin(OwnedFd::from(its));
+        command.args(arguments).env_clear().current_dir("/").stdin(OwnedFd::from(its));
         // What a file makes a reader say is nothing for the system's log.
         let process = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         Ok(Worker { stream, process: Some(process) })
@@ -64,6 +64,10 @@ impl Worker {
             return wire::send(&self.stream, &line, &[to_read.as_fd()]);
         }
         wire::send(&self.stream, &line, &[file.as_fd()])
+    }
+
+    pub(crate) fn stream(&self) -> &UnixStream {
+        &self.stream
     }
 
     /// What the worker says from now on, for as long as `patience`.

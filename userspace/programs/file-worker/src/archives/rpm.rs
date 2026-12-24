@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Read;
 use std::rc::Rc;
 
-use super::{Failed, Section, bytes_at, little, packed};
+use super::{Failed, Section, Source, bytes_at, little, packed};
 
 const LEAD: u64 = 96;
 
@@ -25,7 +25,7 @@ fn header_end(file: &File, at: u64) -> Result<u64, Failed> {
 }
 
 /// The CPIO stream of the package.
-pub fn payload(file: &Rc<File>, length: u64) -> Result<Box<dyn Read>, Failed> {
+pub fn payload(file: &Rc<Source>, length: u64) -> Result<Box<dyn Read>, Failed> {
     // The first header, of signatures, is rounded up to eight bytes.
     let second = header_end(file, LEAD)?.checked_next_multiple_of(8).ok_or(Failed::Damaged)?;
     let at = header_end(file, second)?;

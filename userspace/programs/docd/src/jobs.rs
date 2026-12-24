@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use file_work::archive::Password;
 use file_work::ask::{AT_ONCE, Doing, End, Row, State};
 use file_work::plan::{Act, Item, Moment, Plan, Step, Word};
 use file_work::said::{Clash, Left, Limits, Progress, Why};
@@ -81,6 +82,13 @@ pub enum Halted {
         /// Whether it tries again by itself.
         by_itself: bool,
     },
+    /// The password of an archive.
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether it got one that is not right.
+        wrong: bool,
+    },
 }
 
 /// Whose turn it is with a disk that several jobs want.
@@ -139,6 +147,8 @@ pub struct Job {
     /// The items that got another name than was asked for, until there is a
     /// record.
     pub named: Vec<(String, String)>,
+    /// The password for its archives, which is written down nowhere.
+    pub password: Option<Password>,
     /// How far on its way it is.
     pub stage: Stage,
     /// The disks it is on, once it said so.
@@ -193,6 +203,7 @@ impl Job {
             noted: None,
             goes_on: false,
             named: Vec::new(),
+            password: None,
             stage: Stage::New,
             disks: None,
             turn: Turn::Trial(now.1 + TRIAL),
@@ -282,6 +293,9 @@ impl Job {
             (_, Some(Halted::Held { why, path, by_itself })) => {
                 State::Held { why: why.clone(), path: path.clone(), by_itself: *by_itself }
             }
+            (_, Some(Halted::Locked { path, wrong })) => {
+                State::Locked { path: path.clone(), wrong: *wrong }
+            }
             _ if self.paused => State::Paused,
             _ if self.stage == Stage::New || self.turn == Turn::Waits => State::Waiting,
             _ => State::Running,
@@ -317,14 +331,18 @@ pub fn doing(id: u64, order: &Order) -> Doing {
         let first = folder(of(items.first()?))?;
         items.iter().all(|item| folder(of(item)).as_ref() == Some(&first)).then_some(first)
     };
-    let renamed = order.plan.act == Act::Rename && items.len() == 1;
+    let named = match order.plan.act {
+        Act::Rename => items.len() == 1,
+        Act::Pack(_) => !items.is_empty(),
+        _ => false,
+    };
     Doing {
         id,
         act: order.plan.act.clone(),
         count: items.len() as u64,
         first: items.first().and_then(path).unwrap_or_default(),
         from: common(&path),
-        to: if renamed { items[0].to.clone() } else { common(&|item| item.to.clone()) },
+        to: if named { items[0].to.clone() } else { common(&|item| item.to.clone()) },
     }
 }
 

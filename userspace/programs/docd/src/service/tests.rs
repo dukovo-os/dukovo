@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use file_work::allow::Refused;
+use file_work::archive::{Password, Trouble, Unpack};
 use file_work::ask::{
     Answer, Ask, Asked, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
     VERSION, Work,
@@ -372,6 +373,51 @@ fn a_person_pauses_and_answers_a_job() {
     assert_eq!(world.says_to(1, Saying::Pause), Answer::Refused(Refusal::NoJob));
     world.says(1, Report::Ended(stopped()));
     assert_eq!(world.rows(), []);
+}
+
+#[test]
+fn a_password_goes_to_the_job_and_nowhere_else() {
+    let secret = || Password("open".into());
+    for (known, asked) in [(None, false), (Some(secret()), false), (Some(secret()), true)] {
+        let mut world = World::new();
+        let act = Act::Unpack(Unpack { names: None, password: known.clone() });
+        world.does_work(1, act, vec![Item::going("/a.zip", "/a"), Item::going("/b.zip", "/b")]);
+        let does = world.does();
+        let Some(Does::Start { order, .. }) = does.last() else { panic!("{does:?}") };
+        assert_eq!(order.plan.act, Act::Unpack(Unpack::default()));
+        assert_eq!(world.says_to(1, Saying::Password(secret())), Answer::Refused(Refusal::NoJob));
+        world.says(1, Report::Locked { path: "/a.zip".into(), wrong: asked });
+        if known.is_none() || asked {
+            let state = State::Locked { path: "/a.zip".into(), wrong: asked };
+            assert_eq!((world.told(), world.state(1)), (vec![], Some(state)));
+            assert_eq!(world.says_to(1, Saying::Go), Answer::Refused(Refusal::NoJob));
+            assert_eq!(world.says_to(1, Saying::Password(secret())), Answer::Ok);
+        }
+        assert_eq!(world.told(), [(1, Word::Password(secret()))]);
+        world.says(1, Report::Going);
+        // It is tried with the next one too.
+        world.says(1, Report::Locked { path: "/b.zip".into(), wrong: false });
+        assert_eq!(world.told(), [(1, Word::Password(secret()))]);
+        assert!(!format!("{:?}", world.records).contains("open"));
+    }
+}
+
+#[test]
+fn an_archive_that_was_left_out_is_tried_again_but_not_what_was_in_it() {
+    let mut world = World::new();
+    let act = || Act::Unpack(Unpack::default());
+    world.does_work(1, act(), vec![Item { free: true, ..Item::going("/a.zip", "/b/a") }]);
+    let inner = Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside) };
+    let whole = Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied };
+    world.says(1, Report::Left(vec![inner, whole]));
+    world.says(1, Report::Ended(ended(2)));
+    world.does();
+    let again = |administrator| Saying::Again { administrator };
+    assert_eq!(world.says_to(1, again(true)), Answer::Refused(Refusal::NoJob));
+    world.asks(ONE, 2, Ask::Say(Say { job: 1, say: again(false) }));
+    let does = world.does();
+    let Some(Does::Start { order, .. }) = does.last() else { panic!("{does:?}") };
+    assert_eq!(order.items, [Item { free: true, ..Item::going("/a.zip", "/b/a") }]);
 }
 
 #[test]

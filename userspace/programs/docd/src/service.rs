@@ -494,7 +494,9 @@ impl Service {
         let longest = jobs.iter().copied().max_by_key(left)?;
         let progress = longest.progress.clone().unwrap_or_default();
         let (done, of) = match longest.doing.act {
-            Act::Copy | Act::Move if progress.bytes_of > 0 => (progress.bytes, progress.bytes_of),
+            Act::Copy | Act::Move | Act::Pack(_) | Act::Unpack(_) if progress.bytes_of > 0 => {
+                (progress.bytes, progress.bytes_of)
+            }
             _ => (progress.done, progress.of),
         };
         let percent = (u128::from(done) * 100).checked_div(u128::from(of));

@@ -37,6 +37,7 @@ mod rights;
 mod tests;
 mod trash;
 mod undo;
+mod unpack;
 
 use clashes::{Met, PutAway};
 use copy::{Batch, To};
@@ -330,6 +331,8 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         // Nothing is counted before a delete, which would take as long again.
         if matches!(act, Act::Copy | Act::Move) {
             self.look_over(items)?;
+        } else if matches!(act, Act::Unpack(_)) {
+            self.look_at_archives(items);
         } else {
             self.pace.of = items.len() as u64;
         }
@@ -382,6 +385,8 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::MakeFolder => self.make_folder_item(item),
             Act::MakeFile => self.make_file_item(item),
             Act::Rights(change) => self.rights_item(item, change),
+            Act::Pack(_) => Ok(()),
+            Act::Unpack(how) => self.unpack_item(item, how),
             // They have no items.
             Act::Undo | Act::Look => Ok(()),
         }
@@ -567,7 +572,8 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             | Word::Items(_)
             | Word::Steps(_)
             | Word::Answer(_)
-            | Word::Look(_) => {}
+            | Word::Look(_)
+            | Word::Password(_) => {}
         }
         Ok(())
     }

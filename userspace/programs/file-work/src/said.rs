@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::archive::Trouble;
 use crate::lines::ROWS_BYTES;
 use crate::places::Keeper;
 use crate::plan::{Moment, Step};
@@ -56,6 +57,8 @@ pub enum Why {
     Kept(Keeper),
     /// None of these: the system's own words.
     Other(String),
+    /// It was to come out of an archive, or go into one.
+    Archive(Trouble),
 }
 
 /// Something that was left out.
@@ -370,6 +373,15 @@ pub enum Report {
     },
     /// It ended.
     Ended(Ended),
+    /// It holds still until somebody says a
+    /// [`Password`](crate::plan::Word::Password) or
+    /// [`Stop`](crate::plan::Word::Stop).
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether the last one was wrong.
+        wrong: bool,
+    },
 }
 
 #[cfg(test)]

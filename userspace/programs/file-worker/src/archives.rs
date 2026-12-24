@@ -10,8 +10,10 @@
 //! without unpacking anything. The others are read through, a preview only
 //! for [`READING`].
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
+use std::ops::Deref;
 use std::os::unix::fs::FileExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,11 +24,13 @@ use file_work::inside::{Holds, Kind, NAMES_MAX, Name, Nothing, Preview};
 use file_work::said::Group;
 
 use crate::given::Given;
+use names::Names;
 
 mod ar;
 mod cabinet;
 mod cpio;
 mod iso;
+pub mod names;
 mod packed;
 mod rar;
 mod rpm;
@@ -62,8 +66,8 @@ pub struct Thing {
     pub size: Option<u64>,
     /// When it was changed, in seconds since 1970.
     pub changed: Option<i64>,
-    /// Whether it is a file with a bit that says it may be run.
-    pub runs: bool,
+    /// Its rights as Unix has them, where the archive says so.
+    pub mode: Option<u32>,
     /// Whether it needs a password.
     pub locked: bool,
 }
@@ -242,16 +246,38 @@ fn target(from: &mut dyn Read) -> Result<Vec<u8>, Failed> {
     if target.len() as u64 > NAME_MOST { Err(Failed::Damaged) } else { Ok(target) }
 }
 
+/// The archive's file, and how much of it was read by its sections.
+#[derive(Debug)]
+pub(crate) struct Source {
+    file: File,
+    /// How many bytes that is.
+    pub taken: Cell<u64>,
+}
+
+impl From<File> for Source {
+    fn from(file: File) -> Source {
+        Source { file, taken: Cell::new(0) }
+    }
+}
+
+impl Deref for Source {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
 /// A stretch of the file, read where it is.
 #[derive(Debug)]
 struct Section {
-    file: Rc<File>,
+    file: Rc<Source>,
     at: u64,
     left: u64,
 }
 
 impl Section {
-    fn new(file: &Rc<File>, at: u64, length: u64) -> Section {
+    fn new(file: &Rc<Source>, at: u64, length: u64) -> Section {
         Section { file: Rc::clone(file), at, left: length }
     }
 }
@@ -262,6 +288,7 @@ impl Read for Section {
         let Some(into) = into.get_mut(..most) else { return Ok(0) };
         let count = self.file.read_at(into, self.at)?;
         self.at = self.at.saturating_add(count as u64);
+        self.file.taken.set(self.file.taken.get().saturating_add(count as u64));
         self.left = self.left.saturating_sub(count as u64);
         Ok(count)
     }
@@ -317,7 +344,7 @@ impl<R: Read> Read for Until<R> {
 
 /// The formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     Zip,
     /// A tar file, or one packed stream that may hold one.
     Tar(Option<packed::Method>),
@@ -328,6 +355,14 @@ enum Format {
     SevenZ,
     Rar,
     Cab,
+}
+
+impl Format {
+    /// Whether a table in it says what it has.
+    #[must_use]
+    pub fn has_table(self) -> bool {
+        matches!(self, Format::Zip | Format::Iso | Format::SevenZ | Format::Rar | Format::Cab)
+    }
 }
 
 /// The format of `given`, by its first bytes; none for what is no archive.
@@ -358,7 +393,7 @@ fn format(given: &mut Given) -> Option<Format> {
     if given.ending() == "lzma" && start.first().is_some_and(|&byte| byte < 225) {
         return Some(Format::Tar(Some(packed::Method::Lzma)));
     }
-    let file = Rc::new(given.from_the_start().ok()?.try_clone().ok()?);
+    let file = Rc::new(Source::from(given.from_the_start().ok()?.try_clone().ok()?));
     if iso::is_one(&file) {
         return Some(Format::Iso);
     }
@@ -379,9 +414,19 @@ pub fn is_one(given: &mut Given) -> bool {
 /// # Errors
 ///
 /// Why it cannot be read.
-pub fn open(mut given: Given, password: Option<&str>) -> Result<Box<dyn Reader>, Failed> {
+pub(crate) fn open(mut given: Given, password: Option<&str>) -> Result<Opened, Failed> {
     let format = format(&mut given).ok_or(Failed::Unknown)?;
     reader(given, format, password, None)
+}
+
+/// An archive that is open.
+pub(crate) struct Opened {
+    /// The reader of its things.
+    pub reader: Box<dyn Reader>,
+    /// The file it is read from.
+    pub source: Rc<Source>,
+    /// Its format.
+    pub format: Format,
 }
 
 /// As [`open`]; a stream that is read through ends at `end`.
@@ -390,9 +435,10 @@ fn reader(
     format: Format,
     password: Option<&str>,
     end: Option<Instant>,
-) -> Result<Box<dyn Reader>, Failed> {
+) -> Result<Opened, Failed> {
     let file = given.from_the_start().ok().and_then(|file| file.try_clone().ok());
-    let file = Rc::new(file.ok_or(Failed::Unread)?);
+    let file = Rc::new(Source::from(file.ok_or(Failed::Unread)?));
+    let source = Rc::clone(&file);
     let length = given.length;
     let whole = Section::new(&file, 0, length);
     let limited = move |stream: Box<dyn Read>| -> Box<dyn Read> {
@@ -401,7 +447,7 @@ fn reader(
             None => stream,
         }
     };
-    Ok(match format {
+    let reader: Box<dyn Reader> = match format {
         Format::Zip => Box::new(zip::Members::new(zip::Zip::open(file, length)?, password)),
         Format::Tar(None) => Box::new(tar::Tar::new(limited(Box::new(whole)))),
         Format::Tar(Some(method)) => {
@@ -424,26 +470,13 @@ fn reader(
         Format::SevenZ => Box::new(sevenz::SevenZ::open(whole, password)?),
         Format::Rar => Box::new(rar::Rar::open(whole, password)?),
         Format::Cab => Box::new(cabinet::Cabinet::open(&file, length)?),
-    })
+    };
+    Ok(Opened { reader, source, format })
 }
 
-/// Code page 437, from 0x80, in which ZIP files of old have their names.
-const CODE_PAGE: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
-     └┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
-
 /// A thing as a preview lists it; none for one whose name cannot be shown.
-fn name(thing: Thing, format: Format) -> Option<Name> {
-    let mut path = match String::from_utf8(thing.path) {
-        Ok(path) => path,
-        Err(error) if format == Format::Zip && !thing.unicode => {
-            let letter = |&byte: &u8| match byte.checked_sub(0x80) {
-                None => Some(char::from(byte)),
-                Some(high) => CODE_PAGE.chars().nth(high.into()),
-            };
-            error.as_bytes().iter().filter_map(letter).collect()
-        }
-        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-    };
+fn name(thing: Thing, names: Names) -> Option<Name> {
+    let mut path = names.read(thing.path, thing.unicode);
     while path.len() > 1 && path.ends_with('/') {
         path.pop();
     }
@@ -471,7 +504,8 @@ pub fn preview(given: Given) -> Result<Look, Nothing> {
 fn preview_within(mut given: Given, reading: Duration) -> Result<Look, Nothing> {
     let format = format(&mut given).ok_or(Nothing::Unknown)?;
     let end = Instant::now() + reading;
-    let mut reader = reader(given, format, None, Some(end))?;
+    let mut reader = reader(given, format, None, Some(end))?.reader;
+    let in_names = Names::of(None, format == Format::Zip);
     let mut holds = Holds::default();
     let mut names = Vec::new();
     loop {
@@ -489,7 +523,7 @@ fn preview_within(mut given: Given, reading: Duration) -> Result<Look, Nothing> 
         holds.bytes = holds.bytes.saturating_add(thing.size.unwrap_or(0));
         holds.locked |= thing.locked;
         if names.len() < NAMES_MAX {
-            names.extend(name(thing, format));
+            names.extend(name(thing, in_names));
         }
     }
     let preview = Preview { holds: Some(holds), ..Preview::default() };

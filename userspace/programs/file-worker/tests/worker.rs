@@ -8,13 +8,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use file_inside::unpack::{ARGUMENT, Failed, Piece, Unpacking};
 use file_inside::{Worker, Workers};
+use file_work::archive::{Password, Unpack};
 use file_work::inside::{Fact, Nothing};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_file-worker");
 
 fn workers() -> Workers {
-    Workers::with(Box::new(|| Worker::start(Path::new(PROGRAM))))
+    Workers::with(Box::new(|| Worker::start(Path::new(PROGRAM), &[])))
 }
 
 fn open(name: &str) -> File {
@@ -35,6 +37,43 @@ fn a_picture_comes_out_of_its_file() {
     assert_eq!(look.preview.facts, [Fact::Size { width: 96, height: 48 }]);
     let nothing = workers.words(&open("green.jpg"), "green.jpg", 1000);
     assert_eq!(nothing, Err(Nothing::Unknown));
+}
+
+/// The names in an archive with the bytes of its files, and how it ended.
+fn unpacked(name: &str, password: Option<&str>) -> (Vec<(String, usize)>, Option<Failed>) {
+    let worker = Worker::start(Path::new(PROGRAM), &[ARGUMENT]).unwrap();
+    let password = password.map(|password| Password(password.into()));
+    let how = Unpack { names: None, password };
+    let mut unpacking = Unpacking::by(worker, &open(name), name, how).unwrap();
+    let mut things: Vec<(String, usize)> = Vec::new();
+    let over = loop {
+        match unpacking.hear().unwrap() {
+            Piece::Thing(thing) => things.push((thing.path, 0)),
+            Piece::Bytes(bytes) => things.last_mut().unwrap().1 += bytes.len(),
+            Piece::Holds(_) | Piece::End(_) | Piece::Waits => {}
+            Piece::Over(over) => break over,
+        }
+    };
+    if over.is_none() {
+        let length = open(name).metadata().unwrap().len();
+        assert!((1..=length).contains(&unpacking.taken()));
+    }
+    (things, over)
+}
+
+#[test]
+fn an_archive_comes_out_thing_by_thing() {
+    let (large, small) = (("a/large.txt".into(), 3_000_000), ("a/small.txt".into(), 6));
+    let things = vec![("a/".into(), 0), large, small];
+    for name in ["things.zip", "things.tar.gz"] {
+        assert_eq!(unpacked(name, None), (things.clone(), None), "{name}");
+    }
+    assert_eq!(unpacked("locked.7z", None), (vec![], Some(Failed::Locked)));
+    assert_eq!(unpacked("locked.7z", Some("wrong")).1, Some(Failed::WrongPassword));
+    let things = vec![("small.txt".into(), 6)];
+    assert_eq!(unpacked("locked.7z", Some("right")), (things, None));
+    let broken = unpacked("green.jpg", None);
+    assert_eq!(broken, (vec![], Some(Failed::Method)));
 }
 
 #[test]

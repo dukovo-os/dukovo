@@ -59,6 +59,8 @@ impl Whole {
 #[must_use]
 pub fn answer(ask: &Ask, given: Given) -> Whole {
     let whole = match *ask {
+        // It has no whole answer: `unpack` gives it thing by thing.
+        Ask::Unpack(_) => Err(Nothing::Unknown),
         Ask::Picture { side } => kinds::picture(given, side)
             .map(|Pixels { picture, bytes }| Whole::of(Answer::Picture(picture), bytes)),
         Ask::Preview { side } => {

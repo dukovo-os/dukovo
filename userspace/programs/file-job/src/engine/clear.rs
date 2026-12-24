@@ -25,7 +25,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // there has a name.
         let bins = bins::all(self.files, &self.plan.person);
         let mut into: BTreeSet<&str> = bins.iter().map(|bin| &*bin.path).collect();
-        let copies = matches!(self.plan.act, Act::Copy | Act::Move | Act::PutBack | Act::MakeFile);
+        let copies = matches!(
+            self.plan.act,
+            Act::Copy | Act::Move | Act::PutBack | Act::MakeFile | Act::Pack(_) | Act::Unpack(_)
+        );
         let there = items.iter().filter(|_| copies).filter_map(|item| {
             let to = item.to.as_deref()?;
             Some((&*item.path, to))
@@ -80,7 +83,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(())
     }
 
-    fn clear_in(&mut self, at: &At<F>) -> Done<()> {
+    pub(super) fn clear_in(&mut self, at: &At<F>) -> Done<()> {
         self.listen()?;
         for name in self.files.names(&at.folder).unwrap_or_default() {
             if is_part_of(&name, self.plan.mark) {

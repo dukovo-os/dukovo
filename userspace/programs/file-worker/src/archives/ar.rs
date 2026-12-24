@@ -4,13 +4,12 @@
 //! AR files, the form of static libraries, with GNU's and BSD's long names.
 //! A DEB package is one too, and shows what its `data.tar` holds.
 
-use std::fs::File;
 use std::io::{Cursor, Read};
 use std::rc::Rc;
 use std::time::Instant;
 
 use super::{
-    Failed, NAME_MOST, Reader, Section, Stream, Thing, Until, bytes_at, fill, packed, tar,
+    Failed, NAME_MOST, Reader, Section, Source, Stream, Thing, Until, bytes_at, fill, packed, tar,
 };
 
 const MAGIC: u64 = 8;
@@ -18,7 +17,7 @@ const HEADER: u64 = 60;
 
 /// An AR file, member after member.
 pub struct Ar {
-    file: Rc<File>,
+    file: Rc<Source>,
     length: u64,
     at: u64,
     /// GNU's table of long names.
@@ -31,7 +30,7 @@ fn decimal(field: &[u8]) -> Option<u64> {
 }
 
 impl Ar {
-    fn new(file: &Rc<File>, length: u64) -> Ar {
+    fn new(file: &Rc<Source>, length: u64) -> Ar {
         let open = Section::new(file, 0, 0);
         Ar { file: Rc::clone(file), length, at: MAGIC, names: Vec::new(), open }
     }
@@ -85,7 +84,7 @@ impl Stream for Ar {
                 path,
                 size: Some(size),
                 changed: decimal(field(16, 28)).and_then(|time| i64::try_from(time).ok()),
-                runs: mode.is_some_and(|mode| mode & 0o111 != 0),
+                mode,
                 ..Thing::default()
             }));
         }
@@ -102,7 +101,11 @@ impl Stream for Ar {
 }
 
 /// The reader of an AR file: of a DEB package, the one of its files.
-pub fn open(file: &Rc<File>, length: u64, end: Option<Instant>) -> Result<Box<dyn Reader>, Failed> {
+pub fn open(
+    file: &Rc<Source>,
+    length: u64,
+    end: Option<Instant>,
+) -> Result<Box<dyn Reader>, Failed> {
     let mut ar = Ar::new(file, length);
     let first = Stream::next(&mut ar)?;
     if first.is_none_or(|first| first.path != b"debian-binary") {

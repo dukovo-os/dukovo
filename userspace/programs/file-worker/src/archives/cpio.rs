@@ -162,7 +162,7 @@ impl Cpio {
         let thing = Thing {
             unicode: str::from_utf8(&path).is_ok(),
             path,
-            runs: what == What::File && mode & 0o111 != 0,
+            mode: u32::try_from(mode).ok(),
             what,
             size: Some(size),
             changed: i64::try_from(changed).ok(),

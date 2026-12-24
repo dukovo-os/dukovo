@@ -81,7 +81,7 @@ fn rock_ridge_gives_names_modes_links_and_moved_folders() {
     let parts = [(19, root), (21, deep), (22, b"hello".to_vec()), (23, hidden), (24, rest)];
     let things = all("a.iso", &image(25, false, &parts), None).unwrap();
     assert_eq!(paths(&things), ["run", "link", "name-goes-on", "deep", "moved", "deep/in"]);
-    assert!(things[0].0.runs);
+    assert!(things[0].0.mode.is_some_and(|mode| mode & 0o111 != 0));
     assert_eq!(things[1].0.what, What::Link(b"../etc".to_vec()));
     assert_eq!(things[3].0.what, What::Folder);
     assert_eq!(things[5].1.as_deref(), Ok(&b"hello"[..]));

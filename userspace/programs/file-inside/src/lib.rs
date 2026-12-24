@@ -22,12 +22,16 @@
 //! }
 //! ```
 //!
+//! An archive that is unpacked comes out of a worker likewise, thing by
+//! thing ([`unpack`]).
+//!
 //! This crate has none of the readers: who links it links no decoder.
 
 #![forbid(unsafe_code)]
 
 pub mod check;
 mod reads;
+pub mod unpack;
 pub mod words;
 mod worker;
 
