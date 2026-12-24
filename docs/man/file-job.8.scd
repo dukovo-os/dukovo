@@ -46,6 +46,11 @@ room or the drive is back. It looks every second for the one that was taken out
 and knows it by its number (_/system/live/disk/drives.json_), so another drive
 of the same name gets nothing unless it is told to go on.
 
+A job can be told to write down what came to its place, as "Bring in photos"
+is: a line for each file in a ledger, once the file is written out and, if
+copies are checked, was read back. A move takes the old file away after that.
+A job as root writes none down.
+
 A stop keeps what is whole and takes away what is not. After a power cut, what
 is half copied stays with its _.part-_ name until docd has the job go on or be
 cleared.

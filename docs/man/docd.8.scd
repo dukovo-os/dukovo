@@ -61,6 +61,11 @@ _~/.local/state/files/jobs/_
 _~/.local/state/files/trash.json_
 	Since when each file has been in the Trash.
 
+_~/.local/state/files/ledgers/photos_
+	The photos that were brought in from phones and cameras, a line for each,
+	so that none is offered as new again, also after it was renamed, deleted
+	or taken back. Without the file every photo is new.
+
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the

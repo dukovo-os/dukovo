@@ -1453,9 +1453,8 @@ pub fn signal_login(number: u64, signal: u32) -> Result<u32, Status> {
 /// descriptors, each with the number it has in the program, more of its
 /// environment, more folders of the root for its view, each with its name
 /// there, the process it starts beside, and the folder it starts in rather
-/// than its program's, if its person may enter that. A program with `narrow`
-/// has the view of a server ([`served::build_view`]), with the folder of its
-/// own that `narrow` names in the person's home, a part after the other.
+/// than its program's, if its person may enter that. A program with `serves`
+/// has the view of that folder's server ([`served::build_view`]).
 #[derive(Default)]
 struct Late {
     descriptors: Vec<(OwnedFd, u32)>,
@@ -1463,7 +1462,7 @@ struct Late {
     places: Vec<(String, &'static str)>,
     beside: Option<u64>,
     folder: Option<String>,
-    narrow: Option<[String; 3]>,
+    serves: Option<file_work::served::Folder>,
 }
 
 /// A program to start as a person.
@@ -1558,7 +1557,7 @@ fn launch_then(
     }
     let mut env = program.env.clone();
     env.extend(late.env);
-    if program.shares.is_none() && late.narrow.is_none() {
+    if program.shares.is_none() && late.serves.is_none() {
         let run = runtime_folder(user)
             .map_err(|err| format!("cannot start {what}: its runtime folder: {err}"))?;
         env.push(format!("XDG_RUNTIME_DIR={run}"));
@@ -1570,8 +1569,8 @@ fn launch_then(
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given
-    } else if let Some(own) = &late.narrow {
-        served::build_view([root, stamped, view, scratch], program.path, &user.home, own)
+    } else if let Some(folder) = late.serves {
+        served::build_view([root, stamped, view, scratch], folder, &user.home)
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given

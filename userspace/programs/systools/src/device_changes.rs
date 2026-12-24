@@ -77,6 +77,13 @@ impl DeviceChanges {
         DeviceChanges { file, without }
     }
 
+    /// What can be read once the devices changed after the last
+    /// [`note`](DeviceChanges::note), for a service that waits on more. None
+    /// on a kernel without the file.
+    pub fn changes(&self) -> Option<BorrowedFd<'_>> {
+        self.file.as_ref().map(AsFd::as_fd)
+    }
+
     /// Takes note of the count as it is: the waits that follow end for
     /// changes made from here on. Called before each look at the devices.
     pub fn note(&mut self) {

@@ -36,6 +36,7 @@ use crate::sys::SYS;
 use crate::{signin, util};
 
 mod connection;
+mod phones;
 
 /// A server that ended sooner than this after its start did nothing.
 const SOON: Duration = Duration::from_secs(10);
@@ -48,6 +49,7 @@ const REST_MAX: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct ServedFolders {
     of: BTreeMap<(u32, Folder), Served>,
+    pub(super) phones: phones::Phones,
 }
 
 /// One folder of one person's.
@@ -313,6 +315,9 @@ impl Authd {
         if let Err(err) = served.ended(ran, in_peace, now) {
             self.give_up_served(which, &err);
         }
+        if which.1 == Folder::Phones {
+            self.served.phones.server_gone(which.0, now);
+        }
         true
     }
 
@@ -366,7 +371,7 @@ impl Authd {
             true
         });
         self.served.of = all;
-        next
+        next.into_iter().chain(self.keep_phones(now)).min()
     }
 }
 

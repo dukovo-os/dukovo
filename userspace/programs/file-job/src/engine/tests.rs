@@ -17,6 +17,7 @@ use crate::talk::Talk;
 
 mod acts;
 mod chance;
+mod ledger;
 mod root;
 
 const HOME: &str = "/users/dana";

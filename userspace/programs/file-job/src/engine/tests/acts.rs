@@ -99,7 +99,8 @@ fn what_cannot_be_deleted_stays_with_the_folders_it_is_in() {
         list(&model, HOME),
         ["/users/dana/old/", "/users/dana/old/theirs/", "/users/dana/old/theirs/x = x"]
     );
-    let row = Left { path: "/users/dana/old/theirs/x".into(), to: None, why: Why::Denied };
+    let row =
+        Left { path: "/users/dana/old/theirs/x".into(), to: None, why: Why::Denied, entry: None };
     assert_eq!(came.left, [row]);
 }
 
@@ -177,7 +178,12 @@ fn a_link_leads_to_the_very_path_and_fat_has_none() {
         ["/users/dana/link", "/volumes/STICK/link"].map(|to| Item::going(format!("{HOME}/a"), to));
     let came = run(&model, &plan(Act::Link), &items, Choice::LeaveOut);
     assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> /users/dana/a"]);
-    let row = Left { path: items[1].path.clone(), to: items[1].to.clone(), why: Why::NoLinks };
+    let row = Left {
+        path: items[1].path.clone(),
+        to: items[1].to.clone(),
+        why: Why::NoLinks,
+        entry: None,
+    };
     assert_eq!(came.left, [row]);
     undo(&model, came.steps);
     assert_eq!(list(&model, HOME), ["/users/dana/a = one"]);
@@ -193,7 +199,10 @@ fn a_link_is_pointed_elsewhere_and_back_and_nothing_else_is() {
     let items = ["link", "a"].map(|name| Item::new(format!("{HOME}/{name}")));
     let came = run(&model, &plan(Act::Point("../b".into())), &items, Choice::LeaveOut);
     assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> ../b"]);
-    assert_eq!(came.left, [Left { path: items[1].path.clone(), to: None, why: Why::Changed }]);
+    assert_eq!(
+        came.left,
+        [Left { path: items[1].path.clone(), to: None, why: Why::Changed, entry: None }]
+    );
     assert!(matches!(&came.steps[..], [Step::Pointed { to, .. }] if to == "a"));
     let back = undo(&model, came.steps);
     assert_eq!(model.now().tree(), before);
@@ -322,7 +331,7 @@ fn what_is_put_back_goes_where_it_was_also_into_a_folder_that_is_gone() {
     assert_eq!(home, back);
     assert_eq!(list(&model, SHARED), ["/shared/c = c"]);
     assert!(model.now().look("/volumes/DISK/e").is_some());
-    assert_eq!(came.left, [Left { path: d.clone(), to: None, why: Why::Missing }]);
+    assert_eq!(came.left, [Left { path: d.clone(), to: None, why: Why::Missing, entry: None }]);
     // Nothing is left that says where what is back was; an undo throws it
     // away again, and takes the folders away that were made for it.
     let infos = |model: &Model| {
@@ -666,7 +675,7 @@ fn nothing_takes_the_place_of_what_a_program_looks_after() {
             let before = list(&model, "/shared");
             let items = [Item::going(&*from, &*to)];
             let came = run(&model, &plan(act.clone()), &items, Choice::Replace);
-            let row = Left { path: from, to: Some(to), why: Why::Kept(keeper) };
+            let row = Left { path: from, to: Some(to), why: Why::Kept(keeper), entry: None };
             assert_eq!(came.left, [row], "{act:?}");
             assert_eq!(list(&model, HOME), kept, "{act:?} {name}");
             assert_eq!(list(&model, "/shared"), before, "{act:?} {name}");
@@ -693,8 +702,43 @@ fn rights_for_all_that_is_in_a_home_leave_its_apps_alone() {
     let change = Rights { mode: Some(0o755), inside: true, ..Rights::default() };
     let came = run(&model, &plan(Act::Rights(change)), &[Item::new(HOME)], Choice::LeaveOut);
     let apps = format!("{HOME}/applications");
-    assert_eq!(came.left, [Left { path: apps, to: None, why: Why::Kept(Keeper::App) }]);
+    assert_eq!(
+        came.left,
+        [Left { path: apps, to: None, why: Why::Kept(Keeper::App), entry: None }]
+    );
     let mode = |path: &str| model.now().facts_of(&format!("{HOME}/{path}")).unwrap().mode & 0o777;
     assert_ne!(mode("documents/letter"), 0o600);
     assert_eq!(mode("applications/game/run"), 0o600);
+}
+
+/// Two disks in the computer, neither of which can be taken out: a copy
+/// there has its name before it is written out.
+#[test]
+fn a_move_to_two_disks_loses_nothing_when_the_power_goes() {
+    const INNER: &str = "/volumes/INNER";
+    let mut at = 0;
+    loop {
+        at += 1;
+        let mut computer = computer(1);
+        computer.put(INNER, folder());
+        computer.attach(INNER, "sdd1", DiskKind::default());
+        let items: Vec<Item> = (0..6)
+            .map(|number| {
+                let into = if number % 2 == 0 { INNER } else { HOME };
+                Item::going(format!("{DISK}/{number}"), format!("{into}/{number}"))
+            })
+            .collect();
+        for item in &items {
+            computer.put(&item.path, file(&item.path));
+        }
+        computer.trouble = Some((at, Trouble::Cut));
+        let model = Model::new(computer);
+        run(&model, &plan(Act::Move), &items, Choice::LeaveOut);
+        let Some(cut) = model.cut.lock().unwrap().take() else { break };
+        for item in &items {
+            let whole = file(&item.path);
+            let is_at = |path: &str| cut.what(path) == Some(&whole);
+            assert!(is_at(&item.path) || item.to.as_deref().is_some_and(is_at), "{at}: {item:?}");
+        }
+    }
 }

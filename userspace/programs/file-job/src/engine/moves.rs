@@ -5,7 +5,7 @@
 //! is copied, all of it is written out, and only then does the old one go,
 //! if nobody changed it since: `tla/FileMove.tla` is the model of that.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use file_work::plan::{Item, Seen, Step};
@@ -131,6 +131,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Notes that what was at `from` is `name` in `into` now.
     fn moved(&mut self, from: String, seen: Seen, into: &At<F>, name: &str) {
         let to = into.path_of(name);
+        self.came(&from, seen.size, into);
         self.gone.insert(self.hash(&from));
         self.given.insert(self.hash(&to), self.hash(&from));
         self.touched.insert((seen.dev, seen.ino));
@@ -234,8 +235,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.carried.insert(self.hash(from), Carried { seen, name: name.into(), how });
     }
 
-    /// Finishes everything that waits: the batch, and then the old files of
-    /// what was moved to another drive, once that is written out.
+    /// Finishes everything that waits: the batch, what the ledger is to say
+    /// of it, and then the old files of what was moved to another drive, once
+    /// that is written out.
     pub(super) fn settle(&mut self) -> Done<()> {
         self.settle_copies()?;
         self.waiting_bytes = 0;
@@ -259,15 +261,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     fn take_old(&mut self, items: Vec<Away>) -> Done<()> {
-        let Some(last) = items.last() else { return Ok(()) };
-        let Some(into) = self.opened(&last.into, &last.from, None)? else {
-            self.leave_these(&items);
-            return Ok(());
-        };
-        let written = self.tried(&last.from, None, |files| files.write_out(&into.folder));
-        match written {
-            Ok(Some(())) => {}
-            Ok(None) => {
+        let written = self.write_out_copies(&items);
+        let entered = written.and_then(|done| if done { self.enter_due() } else { Ok(false) });
+        match entered {
+            Ok(true) => {}
+            Ok(false) => {
                 self.leave_these(&items);
                 return Ok(());
             }
@@ -288,6 +286,27 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.carried.clear();
         }
         Ok(())
+    }
+
+    /// Has every drive that the `items` went to written out. False when one
+    /// cannot be, which is said among what was left out.
+    fn write_out_copies(&mut self, items: &[Away]) -> Done<bool> {
+        let mut written = HashSet::new();
+        for (at, item) in items.iter().enumerate() {
+            if at > 0 && items[at - 1].into == item.into {
+                continue;
+            }
+            let Some(into) = self.opened(&item.into, &item.from, None)? else { return Ok(false) };
+            if !written.insert(into.id.0) {
+                continue;
+            }
+            let out = self.tried(&item.from, None, |files| files.write_out(&into.folder))?;
+            if out.is_none() {
+                return Ok(false);
+            }
+            self.ledger.is_out(into.id.0);
+        }
+        Ok(true)
     }
 
     /// Notes what was made of moves whose old files stay, since the job ends

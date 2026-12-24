@@ -86,7 +86,10 @@ pub struct Loaded {
 /// What writing to `to` fails with.
 pub fn write_order(to: &mut impl Write, order: &Order) -> io::Result<()> {
     lines::write(to, &order.plan)?;
-    let size = |item: &Item| 200 + item.path.len() + item.to.as_ref().map_or(0, String::len);
+    let size = |item: &Item| {
+        let more = [&item.to, &item.entry].into_iter().flatten().map(String::len);
+        200 + item.path.len() + more.sum::<usize>()
+    };
     for items in grouped(order.items.clone(), size) {
         lines::write(to, &Word::Items(items))?;
     }

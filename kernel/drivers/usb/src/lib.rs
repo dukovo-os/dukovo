@@ -27,6 +27,8 @@
 //! - [`host`]: what the kernel asks of the USB 2 and USB 1.1 host
 //!   controllers (EHCI, OHCI and UHCI), whose devices it addresses itself
 //!   (Phase 11g, ADR 0243).
+//! - [`image`]: the interfaces of phones and cameras, which carry PTP and
+//!   MTP (Phase 26, ADR 1232).
 //! - [`net`]: Ethernet adapters, of CDC's Ethernet and Network Control
 //!   Models (Phase 12, ADR 0199).
 //! - [`serial`]: serial ports, of the Abstract Control Model of CDC and
@@ -47,6 +49,7 @@ pub mod audio;
 pub mod hid;
 pub mod host;
 pub mod hub;
+pub mod image;
 pub mod net;
 pub mod serial;
 pub mod storage;

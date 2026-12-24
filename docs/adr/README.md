@@ -232,3 +232,4 @@ their pull requests conflicted.
 | [1216](1216-windows-snapped-side-by-side-are-a-group-in-six-layouts.md) | Windows snapped side by side are a group, in six layouts | Accepted |
 | [1217](1217-a-window-that-does-not-answer-is-ended-by-authd-after-it-checks-whose-it-is.md) | A window that does not answer is ended by authd, after it checks whose it is | Accepted |
 | [1218](1218-a-program-shows-progress-a-count-and-attention-on-its-taskbar-button.md) | A program shows its progress, a count and that it wants attention on its taskbar button by `dukovo_taskbar_v1` | Accepted |
+| [1232](1232-phones-and-cameras-are-reached-through-a-driver-that-only-passes-packets.md) | Phones and cameras are reached through a driver that only passes packets | Accepted |

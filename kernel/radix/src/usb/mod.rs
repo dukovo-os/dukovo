@@ -22,7 +22,9 @@
 //! own threads ([`storage`], ADR 0161), carries the bytes of the
 //! serial ports among them for their terminals ([`serial`], ADR 0246),
 //! and plays the sound of the speakers and headsets among them for their
-//! outputs' workers ([`audio`], ADR 0323). A device that nothing uses can
+//! outputs' workers ([`audio`], ADR 0323). The packets of phones and
+//! cameras it passes to and from the programs that speak their protocol
+//! ([`image`], ADR 1232). A device that nothing uses can
 //! be suspended ([`unused`], ADR 1184). With the
 //! `dbc` flag, the first controller with a Debug Capability carries the
 //! console to a second computer ([`dbc`], ADR 0160). Bus numbers
@@ -54,6 +56,7 @@ mod controller;
 pub mod dbc;
 mod hid;
 mod hub;
+pub mod image;
 mod legacy;
 mod net;
 mod serial;

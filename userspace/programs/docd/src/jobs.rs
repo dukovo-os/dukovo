@@ -122,6 +122,8 @@ pub struct Job {
     pub check: bool,
     /// Whether what it makes takes the next free name.
     pub free: bool,
+    /// The path of its ledger, if it has one.
+    pub ledger: Option<String>,
     /// Who asked for it, and under which number.
     pub asker: Option<(Conn, u32)>,
     /// The process that did.
@@ -185,6 +187,7 @@ impl Job {
             is_for,
             check: order.plan.check,
             free,
+            ledger: order.plan.ledger.clone(),
             asker: None,
             program: 0,
             instead_of: None,

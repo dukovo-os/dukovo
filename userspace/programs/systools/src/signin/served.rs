@@ -93,22 +93,34 @@ fn attach_one(
 }
 
 /// The places of the tree in a server's view, and whether it writes there:
-/// what a program needs to run and to find other computers by name, and
-/// nothing of anybody's.
+/// what a program needs to run, and nothing of anybody's.
 const HELD: &[(&str, bool)] = &[
     ("/system/libraries", false),
     ("/system/resources", false),
     ("/system/settings", false),
-    ("/system/live/resolved", false),
-    ("/system/live/netd", false),
     ("/devices/null", true),
     ("/devices/zero", false),
     ("/devices/random", false),
     ("/devices/urandom", false),
 ];
 
+/// And what the server of `folder` needs beside them: to find other
+/// computers by name, or memory that it can hand to another program.
+fn held(folder: Folder) -> &'static [(&'static str, bool)] {
+    match folder {
+        Folder::Network => &[("/system/live/resolved", false), ("/system/live/netd", false)],
+        Folder::Phones => &[("/devices/memory", true)],
+    }
+}
+
 /// Where a server's own folder is in its view.
 const OWN: &str = "/state";
+
+/// The name of the server of `folder`.
+fn name(folder: Folder) -> &'static str {
+    let path = folder.server();
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
 
 /// The rights to a place that a server only reads.
 const READ_ONLY: Rights =
@@ -133,9 +145,10 @@ pub struct Start<'a> {
 
 /// Starts the server of a folder as its person, in a view that holds
 /// [`HELD`], its program and a folder of its own in the person's home,
-/// `~/.local/state/NAME`. It has the network of a session, belongs to no
-/// login session, and says what it must in the system's log. Returns the
-/// number of its process, a child of authd's.
+/// `~/.local/state/NAME`. It has the network of a session if other computers
+/// are what it serves, belongs to no login session, and says what it must
+/// in the system's log. Returns the number of its process, a child of
+/// authd's.
 ///
 /// # Errors
 ///
@@ -143,13 +156,12 @@ pub struct Start<'a> {
 pub fn start(start: &Start<'_>) -> Result<u64, String> {
     let null = File::open("/devices/null").map_err(|err| format!("/devices/null: {err}"))?;
     let null = null.as_fd();
-    let path = start.folder.server();
-    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    let name = name(start.folder);
     let before = start.before.to_string();
     let user = start.user;
     let program = Program {
         what: name,
-        path,
+        path: start.folder.server(),
         args: &[name.as_bytes(), b"--serve", before.as_bytes()],
         folder: b"/",
         env: vec![
@@ -167,30 +179,28 @@ pub fn start(start: &Start<'_>) -> Result<u64, String> {
             (start.listener, LISTENER.unsigned_abs()),
             (start.link, LINK.unsigned_abs()),
         ],
-        network: true,
+        network: start.folder == Folder::Network,
         jit: false,
         shares: None,
         domain: start.domain,
         divides: false,
         login: Login::Join(0),
     };
-    let own = [".local", "state", name].map(str::to_owned);
     launch_then(start.names, user, start.groups, &program, |_| {
-        Ok(Late { narrow: Some(own), ..Late::default() })
+        Ok(Late { serves: Some(start.folder), ..Late::default() })
     })
 }
 
 /// Builds a server's view in `view`, acting for `root`'s name without the
-/// bypass right. `program` is the path of its program, and `own` the folder
-/// in `home` that is its own. The places of the system are opened through
-/// `stamped`, with the bypass right, into `scratch`, and given without it.
-/// What is in the home is opened, and made, with the person's rights alone,
-/// as they could make its folders lead elsewhere.
+/// bypass right: the server of `served`, whose person's home is `home`. The
+/// places of the system are opened through `stamped`, with the bypass right,
+/// into `scratch`, and given without it. What is in the home is opened, and
+/// made, with the person's rights alone, as they could make its folders lead
+/// elsewhere.
 pub(super) fn build_view(
     [root, stamped, view, scratch]: [u32; 4],
-    program: &str,
+    served: Folder,
     home: &str,
-    own: &[String],
 ) -> Result<(), String> {
     let failed =
         |what: String| move |status: Status| format!("{what}: {}", sys::status_name(status.0));
@@ -203,7 +213,7 @@ pub(super) fn build_view(
         let _ = capability::delete(&SYS, scratch);
         attached
     };
-    for &(path, write) in HELD.iter().chain([&(program, false)]) {
+    for &(path, write) in HELD.iter().chain(held(served)).chain([&(served.server(), false)]) {
         let is_folder = match fs::metadata(path) {
             Ok(meta) => meta.is_dir(),
             // Not there while the service whose folder it is does not run.
@@ -217,7 +227,7 @@ pub(super) fn build_view(
         copy_links(view, folder);
     }
     let mut folder = home.trim_end_matches('/').to_owned();
-    for part in own {
+    for part in [".local", "state", name(served)] {
         folder = format!("{folder}/{part}");
         let path = folder.trim_start_matches('/').as_bytes();
         match directory::make_directory(&SYS, root, path, 0o700) {

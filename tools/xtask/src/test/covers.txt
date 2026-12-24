@@ -67,6 +67,11 @@ atlas-files userspace/programs/systools/src/authd/file_service/
 atlas-files userspace/programs/desktopd/src/files.rs userspace/programs/desktopd/src/files/
 atlas-files userspace/launchers/atlas.toml userspace/templates/
 atlas-files userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
+atlas-phone userspace/programs/phone-files/ userspace/programs/folder-server/
+atlas-phone userspace/programs/systools/src/authd/served.rs userspace/programs/systools/src/authd/served/
+atlas-phone userspace/programs/systools/src/signin/served.rs userspace/programs/systools/src/at_screen.rs
+atlas-phone kernel/drivers/usb/src/image.rs kernel/drivers/usb/src/image/ kernel/radix/src/usb/image.rs
+atlas-phone kernel/radix/src/fs/still_image.rs
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/

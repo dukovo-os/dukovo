@@ -128,13 +128,17 @@ pub struct Item {
     /// The number of the filesystem and the folder `to` is in, likewise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub into: Option<(u64, u64)>,
+    /// What the plan's [`ledger`](Plan::ledger) says once the item, a file
+    /// or a link, is at `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 impl Item {
     /// An item that is only a path.
     #[must_use]
     pub fn new(path: impl Into<String>) -> Item {
-        Item { path: path.into(), to: None, free: false, seen: None, into: None }
+        Item { path: path.into(), to: None, free: false, seen: None, into: None, entry: None }
     }
 
     /// An item that goes to `to`.
@@ -239,6 +243,10 @@ pub struct Plan {
     /// later is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_of: Option<Moment>,
+    /// The path of the [`ledger`](crate::ledger) that the items' entries are
+    /// added to. A plan done as root has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<String>,
 }
 
 impl Plan {
@@ -254,6 +262,7 @@ impl Plan {
             check: false,
             mark: 0,
             as_of: None,
+            ledger: None,
         }
     }
 }

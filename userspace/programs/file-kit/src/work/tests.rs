@@ -51,7 +51,7 @@ fn row(id: u64, state: State) -> Row {
 }
 
 fn left(path: &str, why: Why) -> Left {
-    Left { path: path.into(), to: None, why }
+    Left { path: path.into(), to: None, why, entry: None }
 }
 
 fn copies(count: usize, path: &str) -> Vec<Item> {

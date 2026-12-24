@@ -115,6 +115,12 @@ expect = "no file-job"
 [[step]]
 run = "rm -rf /users/lab/lab-atlas"
 
+# /phones, whose server starts when somebody first looks there. No phone is
+# plugged in: what one shows is the boot test's, atlas-phone.
+[[step]]
+run = "sh -c 'echo \"$(ls /phones | wc -l) phones\"; ps -C phone-files -o user=,comm='"
+expect = ["0 phones", "lab", "phone-files"]
+
 # Off again: the next start is the text console's.
 [[step]]
 run = "sh /users/lab/graphical-sign-in.sh off"

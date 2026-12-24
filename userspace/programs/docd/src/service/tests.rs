@@ -111,7 +111,7 @@ impl World {
 
     fn does_work(&mut self, id: u32, act: Act, items: Vec<Item>) {
         let items = Items { items, more: false };
-        self.asks(ONE, id, Ask::Do(Work { act, items, check: false }));
+        self.asks(ONE, id, Ask::Do(Work { act, items, check: false, ledger: None }));
     }
 
     /// Copies `/a` to `/b`.
@@ -262,10 +262,40 @@ fn work_that_takes_longer_shows_and_goes_when_it_is_done() {
 }
 
 #[test]
+fn a_ledger_is_in_the_home_and_what_is_tried_again_goes_into_it() {
+    let mut world = World::new();
+    let item = Item { entry: Some("x".into()), ..Item::going("/a/x", "/b/x") };
+    let items = Items { items: vec![item.clone()], more: false };
+    let work = Work { act: Act::Move, items, check: true, ledger: Some("photos".into()) };
+    world.asks(ONE, 1, Ask::Do(work));
+    let ledger = Some(file_work::ledger::path(&world.service.person.home, "photos"));
+    let does = world.does();
+    let [Does::Start { job: 1, order }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!((&order.plan.ledger, &order.items), (&ledger, &vec![item.clone()]));
+    let (path, to, entry) = (item.path.clone(), item.to.clone(), item.entry.clone());
+    world.says(1, Report::Left(vec![Left { path, to, why: Why::Denied, entry }]));
+    world.says(1, Report::Ended(ended(1)));
+    for (id, administrator) in [(2, true), (3, false)] {
+        world.does();
+        world.asks(ONE, id, Ask::Say(Say { job: 1, say: Saying::Again { administrator } }));
+        match &world.does()[..] {
+            [Does::Allow { job, order, .. }] if administrator => {
+                assert_eq!(order.plan.ledger, None);
+                world.hears(Heard::Allowed { job: *job, allowed: Err(Refused::Canceled) });
+            }
+            [Does::Start { order, .. }] if !administrator => {
+                assert_eq!((&order.plan.ledger, &order.items), (&ledger, &vec![item.clone()]));
+            }
+            does => panic!("{does:?}"),
+        }
+    }
+}
+
+#[test]
 fn what_is_left_out_stays_until_it_was_seen() {
     let mut world = World::new();
     world.copies(1);
-    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied };
+    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied, entry: None };
     world.says(1, Report::Left(vec![left.clone()]));
     world.says(1, Report::Ended(ended(1)));
     let answers = world.answers(ONE, 1);
@@ -637,7 +667,7 @@ fn whoever_makes_no_sense_is_refused() {
 fn items_come_in_lines_of_their_own() {
     let mut world = World::new();
     let items = |path: &str, more| Items { items: vec![Item::new(path)], more };
-    let work = Work { act: Act::Trash, items: items("/a", true), check: false };
+    let work = Work { act: Act::Trash, items: items("/a", true), check: false, ledger: None };
     world.asks(ONE, 1, Ask::Do(work.clone()));
     world.asks(ONE, 1, Ask::Items(items("/b", true)));
     assert_eq!(world.does(), []);

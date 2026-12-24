@@ -53,7 +53,7 @@ fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {
 
 fn throws(path: &str) -> Ask {
     let items = Items { items: vec![Item::new(path)], more: false };
-    Ask::Do(Work { act: Act::Trash, items, check: false })
+    Ask::Do(Work { act: Act::Trash, items, check: false, ledger: None })
 }
 
 fn row(id: u64, state: State) -> Answer {
@@ -96,7 +96,7 @@ fn work_that_is_done_at_once_is_one_request() {
 
 #[test]
 fn what_was_left_out_is_an_error_and_its_row_goes_off_the_list() {
-    let left = Left { path: "/a".into(), to: None, why: Why::NoTrash };
+    let left = Left { path: "/a".into(), to: None, entry: None, why: Why::NoTrash };
     let (mut service, plays) = played(vec![
         (throws("/a"), vec![Answer::Job(7)]),
         (Ask::Jobs, vec![end(0, 0, vec![left])]),

@@ -842,6 +842,28 @@ impl Files for Model {
         })
     }
 
+    fn append(&self, folder: &Handle, name: &str, lines: &[u8]) -> io::Result<()> {
+        self.changing(folder.dev, |computer| {
+            computer.may_add(*folder)?;
+            let at = match computer.find(*folder, name)? {
+                Some(at) => at,
+                None => computer.make(*folder, name, What::File(Vec::new()), 0o600)?,
+            };
+            let (now, calls) = (computer.tick(), computer.calls);
+            computer.change(at, |node| {
+                if let What::File(content) = &mut node.what {
+                    if content.last().is_some_and(|last| *last != b'\n') {
+                        content.push(b'\n');
+                    }
+                    content.extend(lines);
+                }
+                (node.modified, node.written) = (now, calls);
+            })
+        })?;
+        // The power can go in between.
+        self.call()?.save(folder.dev)
+    }
+
     fn read(&self, file: &Handle, at: u64, to: &mut [u8]) -> io::Result<usize> {
         let computer = self.call()?;
         let What::File(content) = &computer.get(*file)?.what else {

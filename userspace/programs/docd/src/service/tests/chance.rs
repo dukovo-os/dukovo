@@ -184,7 +184,7 @@ impl Play {
             let how = if played.stops { How::Stopped } else { How::Done };
             let left = self.chance.of(4) / 3;
             if left > 0 {
-                let left = Left { path: path(), to: None, why: Why::Denied };
+                let left = Left { path: path(), to: None, why: Why::Denied, entry: None };
                 self.world.says(job, Report::Left(vec![left]));
             }
             if played.is_undo && (left > 0 || played.stops) {
@@ -290,7 +290,7 @@ impl Play {
 
 fn work(act: Act) -> Ask {
     let items = file_work::ask::Items { items: vec![Item::new("/a")], more: false };
-    Ask::Do(file_work::ask::Work { act, items, check: false })
+    Ask::Do(file_work::ask::Work { act, items, check: false, ledger: None })
 }
 
 #[test]

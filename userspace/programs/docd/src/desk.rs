@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
 use file_work::plan::{Act, Item, can_lead};
-use file_work::{is_plain, split};
+use file_work::{is_plain, ledger, split};
 
 /// The number of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,8 +107,17 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
         Act::Point(to) => can_lead(to),
         _ => true,
     };
+    let has_ledger = work.ledger.is_some();
     let sound = is_act
         && items.iter().all(|item| is_sound(&work.act, item))
+        && items.iter().filter_map(|item| item.entry.as_ref()).all(|entry| {
+            // One that nobody would write down is a mistake.
+            has_ledger && ledger::is_entry(entry)
+        })
+        && work
+            .ledger
+            .as_ref()
+            .is_none_or(|name| matches!(work.act, Act::Copy | Act::Move) && ledger::is_name(name))
         && (!items.is_empty() || work.items.more);
     if sound { Ok(()) } else { Err(Refusal::Words) }
 }
@@ -137,12 +146,36 @@ fn is_sound(act: &Act, item: &Item) -> bool {
 #[cfg(test)]
 mod tests {
     use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
+    use file_work::ledger;
     use file_work::plan::{Act, Item, Rights};
 
     use super::{Desk, Open, check};
 
     fn work(act: Act, items: &[Item]) -> Work {
-        Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
+        let items = Items { items: items.to_vec(), more: false };
+        Work { act, items, check: false, ledger: None }
+    }
+
+    #[test]
+    fn only_a_copy_or_a_move_has_a_ledger_and_lines_for_it() {
+        let item = |entry: &str| Item { entry: Some(entry.into()), ..Item::going("/a/b", "/c/d") };
+        let work = |act: Act, name: Option<&str>, item: Item| {
+            let ledger = name.map(str::to_owned);
+            check(&Work { ledger, ..work(act, &[item]) })
+        };
+        let photos = Some("photos");
+        assert_eq!(work(Act::Copy, photos, item("one")), Ok(()));
+        assert_eq!(work(Act::Move, photos, Item::going("/a/b", "/c/d")), Ok(()));
+        for refused in [
+            work(Act::Link, photos, item("one")),
+            work(Act::Copy, None, item("one")),
+            work(Act::Copy, Some("../photos"), item("one")),
+            work(Act::Copy, Some(".profile"), item("one")),
+            work(Act::Copy, photos, item("one\ntwo")),
+            work(Act::Copy, photos, item(&"a".repeat(ledger::ENTRY_MAX + 1))),
+        ] {
+            assert_eq!(refused, Err(Refusal::Words));
+        }
     }
 
     #[test]

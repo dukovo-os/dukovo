@@ -6,10 +6,11 @@
 # (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), of
 # Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
 # 0692), of what actionsd(8) reads from apps and clients and writes for
-# the window server (ADRs 1048 and 1098), and of the desktop's settings
-# file (ADR 1207) and launchers (ADR 1203), and of what an SFTP server sends
-# and what answers discoverd(8)'s WS-Discovery (ADR 1231), run by
-# `./ob test fuzz` with cargo-fuzz on the pinned
+# the window server (ADRs 1048 and 1098), of the desktop's settings
+# file (ADR 1207) and launchers (ADR 1203), of what an SFTP server sends
+# and what answers discoverd(8)'s WS-Discovery (ADR 1231), and of what
+# phones and cameras send (ADR 1232), run by `./ob test fuzz` with
+# cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
 # their own, apart from the programs' for Radix and from their host builds.
 
@@ -46,6 +47,7 @@ mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
 netproto = { path = "../netproto" }
 notifications = { path = "../notifications" }
+phone-files = { path = "../phone-files", features = ["fake"] }
 png = "0.18.1"
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
@@ -279,8 +281,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sftp-replies"
+path = "fuzz_targets/sftp-replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ws-discovery"
 path = "fuzz_targets/ws-discovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phone-device"
+path = "fuzz_targets/phone-device.rs"
 test = false
 doc = false
 bench = false
@@ -311,10 +327,3 @@ debug = 1
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
 version = "1.0.0-alpha.1"
-
-[[bin]]
-name = "sftp-replies"
-path = "fuzz_targets/sftp-replies.rs"
-test = false
-doc = false
-bench = false

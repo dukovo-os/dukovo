@@ -906,6 +906,21 @@ it the next time without a question. *keyring remove* takes it out again. One
 that does not open the drive stays, unless the person has the new one kept: the
 number can be copied to another drive.
 
+# PHONES AND CAMERAS
+
+A phone or a camera that is plugged in is the device _/devices/image0_ or the
+next, root's alone (*radix-image*(4)). authd opens it for the person at the
+screen and hands it to that person's *phone-files*(8), which it starts as them,
+with that device and nothing else, and which shows its files in their _/phones_
+(ADR 1232). Nobody else has a way to it, an administrator included, and authd
+reads nothing that the phone says.
+
+When somebody else signs in at the screen, or takes their session there up
+again, authd asks for the phone back and gives it to them. It goes once nothing
+on it is in use, so a copy that is under way ends first. While the screens show
+the sign-in it stays whose it was, and one that is plugged in then waits for who
+signs in.
+
 # WRONG PASSWORDS
 
 A wrong password is answered only after a wait: 2 seconds for each of
@@ -2316,6 +2331,6 @@ exits with 1 if it cannot start.
 # SEE ALSO
 
 *login*(1), *sshd*(8), *help-session*(1), *dukovo-rescue*(8), *elevate*(8), *sudo*(8), *user*(8), *group*(8), *passwd*(1), *keyring*(1), *id*(1), *last*(1),
-*lastlog*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
+*lastlog*(8), *phone-files*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
 *timerd*(8), *crontab*(1), *service.toml*(5), *blocking.toml*(5), *firewall*(8), *spark*(8),
 *logd*(8), *radix-names*(2), *radix-firewall*(2), *radix-posix*(7), *systools*(1)

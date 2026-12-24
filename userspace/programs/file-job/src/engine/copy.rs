@@ -494,7 +494,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
             let itself = there.id() == facts.id() && from.id == into.id;
             if itself && !to.free {
-                self.stays(&path, facts, to, false);
+                self.stays(&path, facts, to, None);
                 return Ok(Way::Shut);
             }
             let folders = (facts.kind, there.kind) == (Kind::Folder, Kind::Folder);
@@ -506,7 +506,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 && to.over == Over::Nothing
                 && self.holds_same((from, name, facts), (into, &to.name, &there))?
             {
-                self.stays(&path, facts, to, true);
+                self.stays(&path, facts, to, Some(into));
                 return Ok(Way::Shut);
             }
             if self.plan.going_on
@@ -514,7 +514,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 && let Some(twin) = self.numbered_twin((from, name, facts), into, &to.name)?
             {
                 to.name = twin;
-                self.stays(&path, facts, to, true);
+                self.stays(&path, facts, to, Some(into));
                 return Ok(Way::Shut);
             }
             if to.free {
@@ -580,14 +580,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         !self.undoing() && (self.given.contains_key(&path) || self.joined.contains(&path))
     }
 
-    /// Takes that a file is where it goes to already. `found` is whether
-    /// that is another file with the same in it, so that a move takes the
-    /// old one away.
-    fn stays(&mut self, path: &str, facts: &Facts, to: &To, found: bool) {
+    /// Takes that a file is where it goes to already. With `found`, that is
+    /// another file with the same in it, in this folder, so that a move takes
+    /// the old one away.
+    fn stays(&mut self, path: &str, facts: &Facts, to: &To, found: Option<&At<F>>) {
         self.open.stayed += 1;
         self.pace.done += 1;
         self.pace.bytes += if facts.kind == Kind::File { facts.seen.size } else { 0 };
-        if found && self.carrying {
+        let Some(into) = found else { return };
+        self.came(path, facts.seen.size, into);
+        if self.carrying {
             self.note_carried(path, facts.seen, &to.name, How::There);
         }
     }
@@ -657,6 +659,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Takes that the copy of the file `name` has its name and is whole.
     fn has_name(&mut self, (from, name, seen): (&At<F>, &str, Seen), into: &At<F>, to: &To) {
         let (old, path) = (from.path_of(name), into.path_of(&to.name));
+        self.came(&old, seen.size, into);
         let new = self.hash(&path);
         let first = self.given.insert(new, self.hash(&old)).is_none() | self.unnoted.remove(&new);
         if let Some(twin) = self.twins.get_mut(&(seen.dev, seen.ino))
