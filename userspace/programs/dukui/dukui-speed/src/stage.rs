@@ -24,9 +24,12 @@ use wire_times::{Relay, Watch, server_socket};
 use crate::frames::Listener;
 use crate::machine;
 use crate::rows::Way;
+use crate::shell::{Person, Shell};
 
-/// The folder of the apps of the measuring build, beside that of the apps as
-/// they ship.
+/// The folder of the apps as they ship.
+pub const SHIPPED: &str = "shipped";
+
+/// The folder of the apps of the measuring build, beside it.
 pub const MEASURED: &str = "measured";
 
 /// The window server's program, whose file the machine's processes are
@@ -127,6 +130,9 @@ pub struct Stage {
     /// Whether two fingers are on the touchpad.
     scrolling: bool,
     apps: Vec<App>,
+    /// The person whose desktop the rows have that have one.
+    person: Person,
+    shell: Option<Shell>,
 }
 
 impl Drop for Stage {
@@ -166,6 +172,8 @@ impl Stage {
             held: Vec::new(),
             scrolling: false,
             apps,
+            person: Person::default(),
+            shell: None,
         };
         stage.send(|input| input.want_trees(false))?;
         Ok(stage)
@@ -254,9 +262,39 @@ impl Stage {
         self.apps.iter().map(|app| app.child.id()).collect()
     }
 
-    /// Where the open apps tell their frames, if they do.
+    /// Where the open apps tell their frames, if they do, and after them
+    /// the desktop.
     pub fn frames(&self) -> impl Iterator<Item = &Listener> {
-        self.apps.iter().filter_map(|app| app.frames.as_ref())
+        let apps = self.apps.iter().filter_map(|app| app.frames.as_ref());
+        apps.chain(self.shell().and_then(|shell| shell.frames.as_ref()))
+    }
+
+    /// Starts the desktop, until the row ends: the taskbar, the Super menu
+    /// and the other panels, of a person with 500 apps. Its process is there
+    /// when this returns.
+    ///
+    /// # Errors
+    ///
+    /// When it does not start.
+    pub fn start_shell(&mut self) -> Result<(), String> {
+        self.end_shell()?;
+        let shell = self.person.show_desktop(self.server()?, self.timed)?;
+        self.shell = Some(shell);
+        Ok(())
+    }
+
+    /// Ends the desktop before the row does.
+    ///
+    /// # Errors
+    ///
+    /// When it does not end.
+    pub fn end_shell(&mut self) -> Result<(), String> {
+        self.shell.take().map_or(Ok(()), Shell::end)
+    }
+
+    /// The desktop, if the row has started one.
+    pub fn shell(&self) -> Option<&Shell> {
+        self.shell.as_ref()
     }
 
     /// The file of `program`.
@@ -304,9 +342,11 @@ impl Stage {
         command.args(args).env("HOME", &self.home).envs(env.iter().copied());
         command.stdin(Stdio::null());
         let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
-        if let Some(frames) = &frames {
-            command.env("DUKUI_MEASURE", frames.path());
-        }
+        match &frames {
+            Some(frames) => command.env("DUKUI_MEASURE", frames.path()),
+            // It is set for the desktop.
+            None => command.env_remove("DUKUI_MEASURE"),
+        };
         if self.called {
             command.env(CALLED_BY_OWN, "1");
         }
@@ -338,6 +378,24 @@ impl Stage {
         }
         let ids: Vec<&str> = self.apps.iter().map(|app| app.program.app_id).collect();
         self.apps.clear();
+        self.end_shell()?;
+        self.wait_until_gone(&ids)
+    }
+
+    /// Ends the app that was opened last, and waits for its windows to go.
+    ///
+    /// # Errors
+    ///
+    /// When none is open, or the window server is gone.
+    pub fn close_last(&mut self) -> Result<(), String> {
+        let app = self.apps.pop().ok_or("no app is open")?;
+        let id = app.program.app_id;
+        drop(app);
+        self.wait_until_gone(&[id])
+    }
+
+    /// Waits until no window is one of the apps `ids`.
+    fn wait_until_gone(&mut self, ids: &[&str]) -> Result<(), String> {
         let gone = self
             .driver
             .wait_for(PATIENCE, |said| {
@@ -390,6 +448,20 @@ impl Stage {
             self.press("Alt+Tab")?;
         }
         self.wait_active(window)
+    }
+
+    /// Waits until no window has the keyboard, as when a panel of the desktop
+    /// took it.
+    ///
+    /// # Errors
+    ///
+    /// When a window keeps it.
+    pub fn wait_for_panel(&mut self) -> Result<(), String> {
+        let none = |said: &WindowsSaid| (said.active == 0).then_some(());
+        self.driver
+            .wait_for(PATIENCE, none)
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| format!("no panel took the keyboard: {}", self.standing()))
     }
 
     /// Waits for `window` to have the keyboard, which a window that opens
@@ -454,7 +526,7 @@ impl Stage {
     /// # Errors
     ///
     /// When it has ended.
-    pub fn desktop(&self) -> Result<u32, String> {
+    pub fn server(&self) -> Result<u32, String> {
         for &process in &self.window_server {
             let parent = machine::status(process)?.parent;
             if parent.is_none_or(|parent| !self.window_server.contains(&parent)) {

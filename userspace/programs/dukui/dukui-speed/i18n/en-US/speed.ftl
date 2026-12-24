@@ -22,6 +22,8 @@ shown-row = Row { $row } of { $tab }
 shown-picture = Picture { $number }
 shown-tab = Tab
 shown-full-screen = Full Screen
+shown-title = Document { $number }
+shown-retitle = Change Title
 
 motion-row = Row { $number }
 motion-mark = Moving
