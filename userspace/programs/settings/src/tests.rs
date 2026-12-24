@@ -418,6 +418,9 @@ fn a_number_is_typed_as_well_as_dragged_to() {
     assert_eq!(stage.app.find(Role::Slider, "Transparency").value(), "70%");
 }
 
+/// The places as they are listed when nothing was changed.
+const PLACES: &str = "Home Documents Pictures Music Downloads Computer Settings Help Run";
+
 /// The places that open Atlas, in the system's order.
 const ATLAS_PLACES: [&str; 6] = ["home", "documents", "pictures", "music", "downloads", "computer"];
 
@@ -450,8 +453,7 @@ fn a_folder_is_added_to_the_places_and_taken_out_again() {
     let places = Key::Desktop("super_menu.places");
     stage.go("Super menu");
     let listed = |stage: &mut Stage| stage.app.find(Role::List, "Places").items().join(" ");
-    let built = "Home Documents Pictures Music Downloads Computer Settings Help Run";
-    assert_eq!(listed(&mut stage), built);
+    assert_eq!(listed(&mut stage), PLACES);
     let add = |stage: &mut Stage, folder: &str| {
         stage.app.click(Role::Button, "Add a folder...");
         stage.app.answer_file_chooser([folder]);
@@ -480,7 +482,7 @@ fn a_folder_is_added_to_the_places_and_taken_out_again() {
     stage.app.right_click(Role::ListItem, "Projects");
     stage.app.click(Role::MenuItem, "Take out of the list");
     stage.app.settle();
-    assert_eq!(listed(&mut stage), built);
+    assert_eq!(listed(&mut stage), PLACES);
 }
 
 #[test]
@@ -532,7 +534,7 @@ fn the_reader_has_the_rows_of_a_page_in_their_order() {
     };
     let stops = ["Pages", "Pinned", "My name and picture", "Power button", "Put this page back"];
     assert!(stops.map(at).is_sorted(), "{order:#?}");
-    assert_eq!(stage.app.find(Role::List, "Places").items(), ["Settings", "Help", "Run"]);
+    assert_eq!(stage.app.find(Role::List, "Places").items().join(" "), PLACES);
 }
 
 #[test]
