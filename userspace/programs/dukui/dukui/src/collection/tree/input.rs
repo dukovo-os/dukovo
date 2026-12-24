@@ -10,13 +10,12 @@
 //! and every branch below it, a press on an item's arrow toggles it, and
 //! the screen reader's Expand and Collapse do as Right and Left do.
 
-use dukui_platform::{Key, Named};
+use dukui_platform::{Key, Modifiers, Named};
 
 use crate::widget::{EventCx, Handled, KeyEvent, PointerEvent};
 use crate::window_tree::env::Direction;
 
 use super::super::entries::Entry;
-use super::super::source::Gesture;
 use super::super::widget::ListWidget;
 use super::branches::Expansion;
 
@@ -110,12 +109,7 @@ impl ListWidget {
     /// Moves the keyboard to the item `index` and selects it alone, as an
     /// arrow key does.
     fn go_to(&mut self, cx: &mut EventCx<'_>, index: usize) -> Handled {
-        let entry = Entry::Item(index);
-        self.cursor = Some(entry);
-        self.reveal(entry);
-        self.select(cx, Gesture::Only(index));
-        cx.relayout();
-        Handled::Yes
+        self.go_to_item(cx, index, Modifiers::default())
     }
 
     /// Sends what an expansion asks, and has the list read its items again

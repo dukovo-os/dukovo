@@ -26,9 +26,12 @@ use super::super::state::Apart;
 use super::Shape;
 
 /// A row of a grid list, whose children are its cells.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct RowKind {
     pub(super) shape: Shape,
+    /// Whether the row is a column of a grid that scrolls sideways, with
+    /// its cells one under the other.
+    pub(super) down: bool,
 }
 
 impl RowKind {
@@ -54,29 +57,52 @@ impl ElementKind for RowKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RowWidget { shape: self.shape })
+        Box::new(RowWidget { kind: *self })
     }
 }
 
 struct RowWidget {
-    shape: Shape,
+    kind: RowKind,
+}
+
+impl RowWidget {
+    /// Lays the cells one under the other, each as tall as the tallest, or
+    /// taller where `room` says how tall they are at the least together, as
+    /// the grid does to have the cells of every column line up.
+    fn lay_down(&self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let width = room.max.width;
+        let gap = self.kind.shape.gap.px(cx.inherited.tokens);
+        let tallest = (0..cx.len())
+            .map(|cell| cx.measure(cell, Constraints::width(width)).height)
+            .fold(0.0, f64::max);
+        let cells = cx.len().max(1) as f64;
+        let step = (tallest + gap).max(room.min.height / cells);
+        for cell in 0..cx.len() {
+            let size = Size::new(width, step - gap);
+            cx.place(cell, Point::new(0.0, step * cell as f64), size);
+        }
+        Size::new(width, step * cells)
+    }
 }
 
 impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<RowKind>()
-            && kind.shape != self.shape
+            && *kind != self.kind
         {
-            self.shape = kind.shape;
+            self.kind = *kind;
             cx.relayout();
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        if self.kind.down {
+            return self.lay_down(cx, room);
+        }
         let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
         let tokens = cx.inherited.tokens;
-        let across = self.shape.across(width, tokens);
+        let across = self.kind.shape.across(width, tokens);
         let sizes: Vec<Size> =
             (0..cx.len()).map(|cell| cx.measure(cell, Constraints::width(across.width))).collect();
         let tallest = sizes.iter().map(|size| size.height).fold(0.0, f64::max);
@@ -87,7 +113,7 @@ impl AnyWidget for RowWidget {
         }
         // The room between two rows is the upper one's, so a row's height
         // says where the next starts.
-        room.fit(Size::new(width, tallest + self.shape.gap.px(tokens)))
+        room.fit(Size::new(width, tallest + self.kind.shape.gap.px(tokens)))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -102,8 +128,8 @@ impl AnyWidget for RowWidget {
 }
 
 /// One cell of a grid list's row: what the app described for the item, set
-/// in the middle of its column, with the chip of an item that is busy over
-/// it.
+/// in the middle of its column or over all of it, with the chip of an item
+/// that is busy over it.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct CellKind {
     /// The item's place among the items, from 1, of `count`.
@@ -114,6 +140,8 @@ pub(super) struct CellKind {
     /// Where the first words of what it holds are, from the cell down,
     /// which a chip leaves clear.
     pub(super) name: Option<Vec<usize>>,
+    /// Whether what it holds is as wide as the cell.
+    pub(super) fills: bool,
 }
 
 impl CellKind {
@@ -171,7 +199,7 @@ impl AnyWidget for CellWidget {
         if let Some(kind) = element.downcast_ref::<CellKind>()
             && *kind != self.kind
         {
-            if kind.name != self.kind.name {
+            if kind.name != self.kind.name || kind.fills != self.kind.fills {
                 cx.relayout();
             }
             self.kind = kind.clone();
@@ -185,9 +213,10 @@ impl AnyWidget for CellWidget {
         if cx.len() == 0 {
             return room.fit(Size::new(width, 0.0));
         }
+        let least = if self.kind.fills { width } else { 0.0 };
         let content = cx.measure(
             0,
-            Constraints { min: Size::new(0.0, 0.0), max: Size::new(width, f64::INFINITY) },
+            Constraints { min: Size::new(least, 0.0), max: Size::new(width, f64::INFINITY) },
         );
         cx.place(0, Point::new(((width - content.width) / 2.0).max(0.0), 0.0), content);
         let size = room.fit(Size::new(width, content.height));

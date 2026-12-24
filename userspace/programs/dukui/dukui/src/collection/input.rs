@@ -78,6 +78,9 @@ impl ListWidget {
             self.touchpad = scroll.precise();
             cx.relayout();
         }
+        if self.sideways.on {
+            return self.scrolled_sideways(cx, scroll);
+        }
         let (snap, entries, page) = (self.scrolling.snap, &self.entries, cx.size().height);
         let from = self.offset;
         let snapped = |stop: f64| snapped(snap, entries, from, page, stop);
@@ -98,10 +101,11 @@ impl ListWidget {
     fn keyed(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
         let held = key.modifiers();
         self.slow_click = None;
-        if let Some(handled) = self.move_cell(cx, key) {
+        if let Some(handled) = self.grid_key(cx, key) {
             return handled;
         }
-        let page = (cx.size().height / self.entries.estimate().max(1.0)).floor().max(1.0) as usize;
+        let page = self.viewport.height / self.entries.estimate().max(1.0);
+        let page = page.floor().max(1.0) as usize;
         let step = match key.key() {
             Key::Named(Named::Up) => Some(Step::Back(1)),
             Key::Named(Named::Down) => Some(Step::On(1)),
@@ -113,7 +117,7 @@ impl ListWidget {
         };
         if let Some(step) = step {
             if held.alt && matches!(step, Step::Back(1) | Step::On(1)) {
-                return self.reorder(cx, matches!(step, Step::Back(_)));
+                return self.reorder(cx, matches!(step, Step::Back(_)), 1);
             }
             return self.step(cx, step, held);
         }
@@ -193,15 +197,26 @@ impl ListWidget {
 
     /// Moves the keyboard's row by `step`: selecting it alone, extending
     /// the selection to it with Shift, or neither with Ctrl.
-    fn step(&mut self, cx: &mut EventCx<'_>, step: Step, held: Modifiers) -> Handled {
-        let count = self.entries.len();
-        if count == 0 {
-            return Handled::No;
-        }
+    pub(super) fn step(&mut self, cx: &mut EventCx<'_>, step: Step, held: Modifiers) -> Handled {
         let from = self
             .cursor
             .or_else(|| self.selection_start())
             .and_then(|entry| self.entries.index_of(self.folded_into(entry)));
+        self.step_from(cx, from, step, held)
+    }
+
+    /// [`ListWidget::step`] from the entry at the index `from`.
+    pub(super) fn step_from(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        from: Option<usize>,
+        step: Step,
+        held: Modifiers,
+    ) -> Handled {
+        let count = self.entries.len();
+        if count == 0 {
+            return Handled::No;
+        }
         let headers_stop = !matches!(self.source.folds(), Folds::Never);
         let stops = |at: usize| headers_stop || matches!(self.entries.entry(at), Entry::Item(_));
         let target = match (step, from) {
@@ -226,10 +241,13 @@ impl ListWidget {
             }
         };
         let Some(target) = target else { return Handled::No };
-        let entry = self.entries.entry(target);
-        if Some(entry) == self.cursor && !matches!(step, Step::First | Step::Last) {
+        if self.cursor.is_some()
+            && Some(target) == from
+            && !matches!(step, Step::First | Step::Last)
+        {
             return Handled::Yes;
         }
+        let entry = self.step_lands(self.entries.entry(target), step);
         self.cursor = Some(entry);
         self.reveal(entry);
         if let Entry::Item(row) = entry
@@ -259,7 +277,7 @@ impl ListWidget {
     /// The row the arrows start from while none has the keyboard: the one
     /// of the selection's anchor, or else of its first item, as after the
     /// app restored or set the selection.
-    fn selection_start(&mut self) -> Option<Entry> {
+    pub(super) fn selection_start(&mut self) -> Option<Entry> {
         let snapshot = self.snapshot.as_ref()?;
         let item = self
             .source
@@ -294,23 +312,23 @@ impl ListWidget {
         }
     }
 
-    /// Moves the selected rows one place up or down, as `.reorder` lets
-    /// Alt+Up and Alt+Down.
-    fn reorder(&mut self, cx: &mut EventCx<'_>, up: bool) -> Handled {
+    /// Moves the selected items `by` places back or on, as `.reorder` lets
+    /// Alt and the arrows.
+    pub(super) fn reorder(&mut self, cx: &mut EventCx<'_>, back: bool, by: usize) -> Handled {
         let (Some(snapshot), Some(across)) = (&self.snapshot, self.source.reorders()) else {
             return Handled::No;
         };
         let mut moved = self.source.selected_indices(snapshot);
         if moved.is_empty()
-            && let Some(Entry::Item(index)) = self.keyboard_entry()
+            && let Some(Entry::Item(row)) = self.keyboard_entry()
         {
-            moved.push(index);
+            moved.push(self.item_at(row));
         }
-        let entries = &self.entries;
-        let section_of = |item: usize| entries.section_of(item);
-        let section = |at: usize| entries.section_items(at);
-        let Some(step) = moves::step(&moved, snapshot.len, up, across, &section_of, &section)
-        else {
+        let count = self.source.items(snapshot);
+        let section_of = |item: usize| self.section_of_item(item);
+        let section = |at: usize| self.items_of_section(at).unwrap_or(count..count);
+        let way = moves::Way { back, by, across };
+        let Some(step) = moves::step(&moved, count, way, &section_of, &section) else {
             return Handled::Yes;
         };
         if let Some(act) = self.source.reorder(snapshot, &moved, step) {
@@ -481,7 +499,7 @@ impl ListWidget {
 
 /// Where a key moves the keyboard's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Back(usize),
     On(usize),
     First,

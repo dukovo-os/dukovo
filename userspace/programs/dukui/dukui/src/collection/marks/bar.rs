@@ -26,6 +26,7 @@ use crate::key::ElementKey;
 use crate::layout::{Bar, Point, Rect, RoundedRect, Size};
 use crate::render::{Follower, Follows, Painter};
 use crate::widget::{EventCx, Handled, PaintCx, PointerButton, PointerEvent, PointerPhase};
+use crate::window_tree::env::Direction;
 
 use super::super::entries::Entry;
 use super::super::widget::ListWidget;
@@ -132,15 +133,16 @@ impl ListWidget {
         rows.filter_map(|(at, mark)| Some((at, self.mark_span(&mark.place)?.0))).collect()
     }
 
-    /// The bar and its track, in `bounds`, when marks show on it: a
-    /// mouse's bar has a track to mark, a touchpad's slim thumb has not.
-    fn marked_bar(
-        &self,
-        bounds: Rect,
-        cx_direction: crate::window_tree::env::Direction,
-    ) -> Option<(Bar, Rect)> {
+    /// The bar and its track, in `bounds`, when the pointer finds it: a
+    /// mouse's bar has a track to press, a touchpad's slim thumb has not.
+    fn mouse_bar(&self, bounds: Rect, direction: Direction) -> Option<(Bar, Rect)> {
         let bar = self.bar().filter(|bar| !bar.touchpad)?;
-        Some((bar, bar.track(bounds, cx_direction)))
+        Some((bar, bar.track(bounds, direction)))
+    }
+
+    /// The same when marks show on it: on a bar that runs down.
+    fn marked_bar(&self, bounds: Rect, direction: Direction) -> Option<(Bar, Rect)> {
+        self.mouse_bar(bounds, direction).filter(|(bar, _)| bar.down)
     }
 
     /// The ticks on a track `length` long.
@@ -211,7 +213,7 @@ impl ListWidget {
     ) -> Option<Handled> {
         let at = pointer.position();
         match pointer.phase() {
-            PointerPhase::Move if self.marks.grab.is_some() => Some(self.drag_thumb(cx, at.y)),
+            PointerPhase::Move if self.marks.grab.is_some() => Some(self.drag_thumb(cx, at)),
             PointerPhase::Up | PointerPhase::Cancel if self.marks.grab.take().is_some() => {
                 self.marks.label = None;
                 self.restate = true;
@@ -227,26 +229,33 @@ impl ListWidget {
 
     /// The bar's track and thumb in the list's own place.
     fn bar_places(&self, cx: &EventCx<'_>) -> Option<(Bar, Rect)> {
-        let bounds = Rect::new(Point::new(0.0, 0.0), self.viewport);
-        self.marked_bar(bounds, cx.direction())
+        let bounds = Rect::new(Point::new(0.0, 0.0), self.outer());
+        self.mouse_bar(bounds, cx.direction())
+    }
+
+    /// How far along `track` the point `at` is, from the end of it where
+    /// the thumb of content that is not scrolled is.
+    fn along_track(&self, track: &Rect, at: Point) -> f64 {
+        let start = self.area_from_start(*track).top();
+        self.read_from_start(at).y - start
     }
 
     /// A press at `at`, which is on the bar or is not.
     fn press_bar(&mut self, cx: &mut EventCx<'_>, at: Point) -> Option<Handled> {
         let (bar, track) = self.bar_places(cx).filter(|(_, track)| track.contains(at))?;
-        let (length, along) = bar.thumb();
-        let thumb_top = track.top() + along;
-        if at.y >= thumb_top && at.y < thumb_top + length {
-            self.marks.grab = Some(at.y - thumb_top);
+        let (length, thumb) = bar.thumb();
+        let along = self.along_track(&track, at);
+        if (thumb..thumb + length).contains(&along) {
+            self.marks.grab = Some(along - thumb);
             return Some(Handled::Yes);
         }
-        if let Some(tick) = self.tick_at(&track, at.y) {
+        if let Some(tick) = self.tick_at(&track, at.y).filter(|_| bar.down) {
             self.scroll_to_mark(tick.first);
             if let Some(act) = self.marks.given[tick.first].act.clone() {
                 cx.send(act);
             }
         } else {
-            let page = if at.y < thumb_top { -self.viewport.height } else { self.viewport.height };
+            let page = if along < thumb { -self.viewport.height } else { self.viewport.height };
             self.coasting.rested();
             self.offset = (self.offset + page).clamp(0.0, self.limit);
         }
@@ -269,15 +278,15 @@ impl ListWidget {
         ((center(&nearest) - y).abs() <= TICK_PLACE / 2.0 + 1.0).then_some(nearest)
     }
 
-    /// Moves the dragged thumb to the pointer at height `y`, and the
-    /// content with it.
-    fn drag_thumb(&mut self, cx: &mut EventCx<'_>, y: f64) -> Handled {
+    /// Moves the dragged thumb to the pointer at `at`, and the content with
+    /// it.
+    fn drag_thumb(&mut self, cx: &mut EventCx<'_>, at: Point) -> Handled {
         let (Some(grab), Some((bar, track))) = (self.marks.grab, self.bar_places(cx)) else {
             return Handled::Yes;
         };
         let (length, _) = bar.thumb();
-        let travel = (track.height() - length).max(0.0);
-        let along = (y - grab - track.top()).clamp(0.0, travel);
+        let travel = (bar.length - length).max(0.0);
+        let along = (self.along_track(&track, at) - grab).clamp(0.0, travel);
         self.coasting.rested();
         self.offset = if travel > 0.0 { along / travel * self.limit } else { 0.0 };
         let label = self.label_at(self.offset);

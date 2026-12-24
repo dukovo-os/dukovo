@@ -34,7 +34,7 @@ pub(crate) fn rows(length: f64) -> u32 {
 pub(crate) fn thumb_layer(cx: &PaintCx<'_>, bar: &Bar) -> Follower {
     let scale = cx.scale();
     let track = bar.track(cx.bounds(), cx.direction());
-    let thumb = bar.thumb_rect(track);
+    let thumb = bar.thumb_rect(track, cx.direction());
     let mut scene = Scene::new(scale);
     {
         let size = thumb.size;

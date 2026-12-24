@@ -153,6 +153,11 @@ impl Entries {
         self.items.estimate()
     }
 
+    /// Whether every item is as tall as the estimate.
+    pub(crate) fn uniform(&self) -> bool {
+        self.items.uniform()
+    }
+
     /// Every item not measured yet is taken to be `estimate` tall, as the
     /// first one measured was; and each header `header`, if given.
     pub(crate) fn set_estimates(&mut self, estimate: f64, header: Option<f64>) {

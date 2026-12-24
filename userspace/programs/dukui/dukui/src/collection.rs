@@ -40,6 +40,7 @@ mod row_edit;
 mod selecting;
 mod selection;
 mod source;
+mod space;
 mod state;
 mod table;
 mod tree;

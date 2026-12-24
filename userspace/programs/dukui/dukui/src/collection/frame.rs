@@ -82,14 +82,6 @@ fn join_of(held: Modifiers) -> Option<Join> {
 }
 
 impl ListWidget {
-    /// `point` with its distance from the side that reading starts at.
-    pub(super) fn read_from_start(&self, point: Point) -> Point {
-        match self.direction {
-            Direction::LeftToRight => point,
-            Direction::RightToLeft => Point::new(self.viewport.width - point.x, point.y),
-        }
-    }
-
     /// Where the name of the row that a press is on is, from the list down:
     /// the place a frame's press is compared with.
     pub(super) fn pressed_name(&self, event: &Event) -> Option<Vec<usize>> {
@@ -301,7 +293,8 @@ impl ListWidget {
     /// the cells of the grid's row `row`, in the room before the next one.
     pub(super) fn in_gap_under(&self, row: usize, top: f64) -> bool {
         self.entries.index_of(Entry::Item(row)).is_some_and(|at| {
-            top >= self.entries.top(at) + self.entries.height(at) - self.across.gap
+            let after = if self.sideways.on { self.sideways.after } else { self.across.gap };
+            top >= self.entries.top(at) + self.entries.height(at) - after
         })
     }
 
@@ -362,10 +355,7 @@ impl ListWidget {
         let Some(frame) = self.frame.as_ref().filter(|frame| frame.drawn) else { return };
         let bounds = cx.bounds();
         let from = Point::new(frame.from.x, frame.from.y - self.offset);
-        let mut area = around(from, frame.to);
-        if self.direction == Direction::RightToLeft {
-            area.origin.x = self.viewport.width - area.right();
-        }
+        let mut area = self.placed(around(from, frame.to));
         area.origin.x += bounds.left();
         area.origin.y += bounds.top();
         let Some(shown) = area.intersect(&bounds) else { return };

@@ -37,11 +37,15 @@ use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::super::state::{Apart, RowLook};
 use super::cells::{CellKind, RowKind};
 use super::rows::Rows;
-use super::{Across, Grid, GridColumns, Shape};
+use super::{Across, Grid, GridColumns, GridFlow, Shape};
 
 /// How wide a grid is taken to be before its first layout, for the cells
 /// the first fill describes.
 const FIRST_ROOM: f64 = 800.0;
+
+/// How many cells a column of a grid that scrolls sideways is taken to hold
+/// before then.
+const FIRST_CELLS: usize = 24;
 
 /// What a grid keeps in the snapshot it gives the list.
 struct Held {
@@ -66,11 +70,25 @@ impl Cells {
         snapshot.held.downcast_ref::<Held>()
     }
 
-    /// How many cells a row of a new snapshot holds: as many as the grid's
-    /// last layout had room for, which `last` was split by, unless the view
-    /// says how many.
-    fn cells_since(&self, last: Option<&Held>) -> usize {
+    /// Whether `items` stand in columns side by side: they run down, and no
+    /// section needs a place of its own below another.
+    fn runs_sideways(&self, items: &Snapshot) -> bool {
+        self.shape.flow == GridFlow::Down && items.sections.is_none()
+    }
+
+    /// The rows of `items`, `cells` in each. Where the rows are columns
+    /// side by side the items run through each of them.
+    fn rows(&self, items: &Snapshot, cells: usize) -> Rows {
+        let flow = if self.runs_sideways(items) { GridFlow::Across } else { self.shape.flow };
+        Rows::new(cells, flow, items.len, items.sections.as_deref())
+    }
+
+    /// How many cells a row of a new snapshot of `items` holds: as many as
+    /// the grid's last layout had room for, which `last` was split by,
+    /// unless the view says how many.
+    fn cells_since(&self, items: &Snapshot, last: Option<&Held>) -> usize {
         match (self.shape.columns, last) {
+            _ if self.runs_sideways(items) => last.map_or(FIRST_CELLS, |last| last.rows.cells()),
             (GridColumns::Spread(_) | GridColumns::Fill(_), Some(last)) => last.rows.cells(),
             (columns, _) => Across::of(columns, 0.0, FIRST_ROOM).count,
         }
@@ -96,9 +114,12 @@ impl Grid for Cells {
 
     fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot> {
         let held = Self::grid_of(snapshot).filter(|held| held.rows.cells() != cells)?;
-        let items = held.items.clone();
-        let rows = Rows::new(cells, self.shape.flow, items.len, items.sections.as_deref());
-        Some(Self::snapshot(items, Rc::new(rows), true))
+        let rows = self.rows(&held.items, cells);
+        Some(Self::snapshot(held.items.clone(), Rc::new(rows), true))
+    }
+
+    fn sideways(&self, snapshot: &Snapshot) -> bool {
+        Self::grid_of(snapshot).is_some_and(|held| self.runs_sideways(&held.items))
     }
 
     fn held(&self, snapshot: &Snapshot, row: usize) -> usize {
@@ -122,19 +143,10 @@ impl ListSource for Cells {
     fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
         let last = last.and_then(Self::grid_of);
         let items = self.list.read(owner, last.map(|last| &last.items))?;
-        let cells = self.cells_since(last);
-        let alike = |last: &&Held| {
-            (last.rows.cells(), last.rows.flow()) == (cells, self.shape.flow)
-                && last.items.len == items.len
-                && last.items.sections == items.sections
-        };
-        let (rows, changed) = match last.filter(alike) {
+        let rows = self.rows(&items, self.cells_since(&items, last));
+        let (rows, changed) = match last.filter(|last| *last.rows == rows) {
             Some(last) => (Rc::clone(&last.rows), items.changed),
-            None => {
-                let sections = items.sections.as_deref();
-                let rows = Rows::new(cells, self.shape.flow, items.len, sections);
-                (Rc::new(rows), last.is_some() || items.changed)
-            }
+            None => (Rc::new(rows), last.is_some() || items.changed),
         };
         Some(Self::snapshot(items, rows, changed))
     }
@@ -156,12 +168,13 @@ impl ListSource for Cells {
                     selected,
                     apart: look.as_ref().map_or(Apart::No, RowLook::apart),
                     name: None,
+                    fills: self.shape.cells_fill(),
                 };
                 let name = self.list.row_name(owner, &held.items, item);
                 Some(kind.node(content, name, look.and_then(|look| look.chip())))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(RowKind { shape: self.shape }.node(cells))
+        Some(RowKind { shape: self.shape, down: self.runs_sideways(&held.items) }.node(cells))
     }
 
     fn row_name(&self, _owner: &dyn Any, _snapshot: &Snapshot, _index: usize) -> Option<Text> {

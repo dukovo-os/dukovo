@@ -152,7 +152,7 @@ impl ListWidget {
     /// mirrors the places of a right-to-left window, so the parts are
     /// placed as in a left-to-right one.
     pub(crate) fn place_parts(&mut self, cx: &mut LayoutCx<'_>) {
-        let bounds = Rect::new(Point::new(0.0, 0.0), self.viewport);
+        let bounds = Rect::new(Point::new(0.0, 0.0), self.outer());
         for child in self.shown.len()..cx.len() {
             let Some(part) = cx.data(child).and_then(|data| data.downcast_ref::<Part>()).copied()
             else {
@@ -197,16 +197,21 @@ impl ListWidget {
     }
 
     /// Where the thumb's label of `size` is, as in a left-to-right window:
-    /// beside the thumb, toward the rows, kept in the view.
+    /// beside the thumb, or over one that runs across, toward the rows, kept in the view.
     fn label_origin(&self, bounds: Rect, size: Size) -> Point {
         let Some(bar) = self.bar() else { return bounds.origin };
         let track = bar.track(bounds, Direction::LeftToRight);
-        let thumb = bar.thumb_rect(track);
-        let center = thumb.top() + thumb.height() / 2.0;
+        let thumb = bar.thumb_rect(track, Direction::LeftToRight);
+        let center = thumb.center();
+        if !bar.down {
+            let last = (bounds.width() - size.width).max(0.0);
+            let start = (center.x - size.width / 2.0).clamp(0.0, last);
+            return Point::new(start, track.top() - LABEL_GAP - size.height);
+        }
         let last = (bounds.height() - size.height).max(0.0);
         Point::new(
             track.left() - LABEL_GAP - size.width,
-            (center - size.height / 2.0).clamp(0.0, last),
+            (center.y - size.height / 2.0).clamp(0.0, last),
         )
     }
 
