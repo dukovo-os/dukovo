@@ -22,10 +22,10 @@ ARG SDK
 ARG VERSION
 
 # An app's build scripts, macros and tests run here, and take a C compiler to
-# be linked; DukUI's tests take libxkbcommon. QEMU runs the test machine.
+# be linked. QEMU runs the test machine, and publishing to GitHub takes gh.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates git gcc libc6-dev pkg-config libxkbcommon-dev rustup \
+        ca-certificates gh git gcc libc6-dev rustup \
         qemu-system-x86 qemu-utils ovmf \
     && rm -rf /var/lib/apt/lists/*
 

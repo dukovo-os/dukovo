@@ -8,8 +8,9 @@
 //! A job that has the developer's key runs nothing of the app's own: no
 //! build script, no test and no crate's code. It gets the package from a
 //! job that did, and takes from it only what the project itself says is in
-//! it. The program is the one part that no checkout can vouch for, and an
-//! install shuts it into the permissions of the manifest, which one can.
+//! it. A checkout can vouch for all but the program, an icon of the system's
+//! set, the licenses and the list of what it is made of. An install shuts the
+//! program into the permissions of the manifest, which one can vouch for.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

@@ -148,7 +148,7 @@ pub fn get(env: &Env) -> Result<Key> {
 pub fn of_app(env: &Env, project: &Project) -> Result<Key> {
     let Some(publish) = &project.bundle.publish else { return get(env) };
     let wanted = PublicKey::decode(&publish.key).map_err(Error::new)?;
-    if let Some(key) = found(env, |public| *public == wanted)? {
+    if let Some(key) = kept(env, |public| *public == wanted)? {
         return Ok(key);
     }
     let key = get(env)?;
@@ -203,10 +203,15 @@ pub fn to_publish(env: &Env, given: Option<&str>, wanted: &PublicKey) -> Result<
 ///
 /// If the folder of keys cannot be read.
 pub fn find(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<SecretKey>> {
-    Ok(found(env, is_wanted)?.map(Key::into_secret))
+    Ok(kept(env, is_wanted)?.map(Key::into_secret))
 }
 
-fn found(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<Key>> {
+/// The same with where it is and what is known of it.
+///
+/// # Errors
+///
+/// As for [`find`].
+pub fn kept(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<Key>> {
     Key::find(&folder(env), is_wanted).map_err(Error::new)
 }
 

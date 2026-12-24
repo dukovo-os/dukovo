@@ -42,6 +42,15 @@ chance to read it.
 - **An old feed is never signed again as the newest.** Each computer notes
   how new the feed was when it last signed it, and refuses to go on from
   an older one. It also compares the folder with what the address serves.
+  For `gh-pages` it asks GitHub for the pushes since the feed was signed
+  and reads the feed of each commit that was there: one that is newer, and
+  that the app's key signed, was taken away. A job of CI, which has no
+  notes, knows it from this alone.
+- **Only a person begins an app's feed.** An address that has none may be
+  that of a new app, or one whose feed was lost with its withdrawals. So
+  the first version comes from the developer's computer and never from a
+  job. Where the address cannot be reached to see, `publish` asks, which
+  `--yes` does not answer and `--first` does.
 - **A version is final.** `publish` wants everything committed and a
   higher version than the last one, says what the version asks people for
   that the last one did not, and asks before anything is public. A version
@@ -56,13 +65,15 @@ chance to read it.
   makes and throws away. The second has the key and runs nothing of the
   app's. It takes the package apart, holds everything in it that the
   commit can vouch for to the commit, signs it and puts it out. `publish`
-  refuses to build where it was given a key by the environment. The
-  program is the one part no commit can vouch for, and an install shuts it
-  into the permissions of the manifest, which one can.
+  refuses to build where it was given a key by the environment. What no
+  commit can vouch for is the building job's word: the program, an icon
+  that comes from Dukovo's own set, the licenses and the list of the crates
+  it is made of, and the pictures on the page. An install shuts the program
+  into the permissions of the manifest, which the commit does vouch for.
 - **The key of the job is a secret of the environment `release`,** which
   GitHub gives to jobs of version tags and of the main branch alone.
-  `dukovo key github` sets it up. It says first that whoever may push those
-  can publish.
+  `dukovo key github` sets it up, and refuses where the environment is open
+  to other branches. It says first that whoever may push those can publish.
 - **A job without the key fails only when something is left to do.** Who
   publishes from their own computer keeps the same workflow and gets no
   mail about it.
@@ -116,6 +127,9 @@ is new and the day of each version, signed with the rest.
   first publish it offers to write a copy to be kept elsewhere.
 - GitHub stops scheduled jobs of a repository in which nothing happened
   for 60 days. The renewing job enables itself again at each run.
+- Whoever may push to the repository can hold updates back by putting
+  `gh-pages` back or removing it, though not have an old feed signed. A
+  ruleset for `gh-pages`, the tags `v*` and the main branch says who may.
 - GitHub's Pages take up to 1 GB. Only the newest three versions stay in
   the branch; the others are in their releases.
 - The commit a publish makes on `gh-pages` replaces the one before, so

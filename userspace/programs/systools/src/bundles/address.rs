@@ -20,6 +20,10 @@ use tuf::Url;
 use super::EXTENSION;
 use crate::util::{self, Fail, fail};
 
+/// The longest file that is fetched, so that an address which never ends
+/// does not fill the disk: twice what the folder of an app may have.
+const FILE_MOST: u64 = 16 << 30;
+
 /// Whether `install`'s operand `what` is an address, not a file or a word.
 pub fn is_one(what: &str) -> bool {
     what.contains("://")
@@ -36,7 +40,7 @@ pub fn fetch(address: &str) -> Result<File, Fail> {
     let url = checked(address).map_err(|why| fail(format!("{address}: {why}")))?;
     let mut body = tuf::http::get_https(&url).map_err(|why| fail(format!("{address}: {why}")))?;
     println!("fetching {address}");
-    keep(&mut body, folder()).map_err(|why| util::failed(&address, why))
+    keep(&mut body, folder(), FILE_MOST).map_err(|why| util::failed(&address, why))
 }
 
 /// `address`, if a bundle may be installed from it.
@@ -61,14 +65,18 @@ fn folder() -> PathBuf {
     std::env::home_dir().filter(|home| home.is_dir()).unwrap_or_else(std::env::temp_dir)
 }
 
-/// All of `body` in a file in `folder` whose name is gone at once.
-fn keep(body: &mut dyn Read, folder: PathBuf) -> io::Result<File> {
+/// All of `body`, at most `most` bytes, in a file in `folder` whose name is
+/// gone at once.
+fn keep(body: &mut dyn Read, folder: PathBuf, most: u64) -> io::Result<File> {
     let path =
         folder.join(format!(".bundle-{}-{}.{EXTENSION}", std::process::id(), util::now_ns()));
     let mut file =
         OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
     fs::remove_file(&path)?;
-    io::copy(body, &mut file)?;
+    if io::copy(&mut body.take(most + 1), &mut file)? > most {
+        let error = format!("it is longer than the {most} bytes that a bundle may have");
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, error));
+    }
     file.seek(SeekFrom::Start(0))?;
     Ok(file)
 }
@@ -98,8 +106,10 @@ mod tests {
     fn what_was_fetched_has_no_name() {
         let folder = std::env::temp_dir().join(format!("bundle-address-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        let mut file = keep(&mut &b"a bundle"[..], folder.clone()).unwrap();
+        let mut file = keep(&mut &b"a bundle"[..], folder.clone(), 8).unwrap();
         assert_eq!(io::read_to_string(&mut file).unwrap(), "a bundle");
+        let longer = keep(&mut &b"a bundle"[..], folder.clone(), 7).unwrap_err();
+        assert!(longer.to_string().contains("longer than the 7 bytes"), "{longer}");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir(&folder).unwrap();
     }

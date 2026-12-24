@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 `dukovo publish` puts a version of your app where people get it. It needs a
 folder that a web server serves, or a repository on GitHub, and no account
-with anybody else. People open the app's page, press **Install** and have it.
+with anybody else. People open the app's page, press **Get it for Dukovo** and have it.
 From then on their computers find each new version by themselves.
 
 ```
@@ -96,7 +96,8 @@ run says what was found, with the package there to try:
 $ dukovo run notes-1.3.0-pr12.dkv
 ```
 
-To publish from there as well, give the repository the key once:
+Publish the first version from your computer, since only you know that there
+was none before. Then the repository can do it as well. Give it the key once:
 
 ```
 $ dukovo key github
@@ -112,8 +113,13 @@ Two jobs share the work, for the sake of the key. Each crate your app is
 built from runs code while it is built and tested, and could read what the
 job holds. So one job builds and has no key. Another has the key, runs
 nothing of the app's, holds the package it was given to the commit that is
-tagged, and signs it. Whoever may push to the main branch or push a tag can
-publish, so say in the repository's settings who that is.
+tagged, and signs it.
+
+Whoever may push to the main branch or push a tag can publish, and whoever may
+push to `gh-pages` can keep an update from people. Say who that is with
+[rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
+in the repository's settings: one for the branches `main` and `gh-pages`, and
+one for the tags `v*`.
 
 ## In another CI system
 
@@ -164,6 +170,16 @@ way to do this, and the app has to begin again with a new ID.
   folder or the branch was put back to an earlier state. Bring the newest
   one back. Signing the old one again would hide the versions after it from
   everybody.
+- **"gh-pages … had a newer feed than it has now".** Somebody put an older
+  commit on the branch. The commands below the error bring the newest back.
+- **"… whether … serves one could not be seen".** The folder has no feed, and
+  the app's address did not answer. If no version was ever published there, say
+  so with `dukovo publish --first`. If one was, bring its files into the folder
+  first: a feed that begins anew says nothing of the versions and withdrawals
+  before it.
+- **"… has a page that `dukovo` did not write".** `index.html` there is yours.
+  `page = false` in `[publish]` keeps it. Or give the app a folder of its own
+  at the end of `address`.
 - **The page is there and people get no update.** Computers look once a day.
   `bundle update --check` on one of them says what it finds and why it takes
   nothing.

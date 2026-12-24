@@ -42,6 +42,8 @@ pub const MOST: u64 = 32 << 20;
 /// The file of the project with the words of its page.
 const WORDS: &str = "page.md";
 const README: &str = "README.md";
+/// The line by which a page is known as one that `dukovo` wrote.
+const GENERATOR: &str = "<meta name=\"generator\" content=\"dukovo publish\">";
 /// The most of either that is read.
 const WORDS_MOST: u64 = 256 << 10;
 /// The biggest icon a bundle has.
@@ -129,6 +131,13 @@ pub fn held(kind: &str, bytes: &[u8]) -> String {
     format!("data:{kind};base64,{}", base64::encode(bytes))
 }
 
+/// Whether `dukovo` wrote the page `html`, and may write the next one in its
+/// place.
+#[must_use]
+pub fn is_ours(html: &str) -> bool {
+    html.lines().any(|line| line == GENERATOR)
+}
+
 impl Page<'_> {
     /// The page's HTML. `pictures` is the folder of its pictures; without it
     /// they are taken from `old`, the page there is, with its words.
@@ -162,6 +171,7 @@ impl Page<'_> {
         let (name_text, summary_text) = (escaped(name), escaped(summary));
         // Writing to a string does not fail.
         let _ = writeln!(out, "<meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\">");
+        let _ = writeln!(out, "{GENERATOR}");
         out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
         let _ = writeln!(out, "<title>{name_text} for Dukovo</title>");
         let _ = writeln!(out, "<meta name=\"description\" content=\"{summary_text}\">");

@@ -248,6 +248,82 @@ fn a_bundle_is_published_to_a_folder_updated_and_withdrawn() {
 }
 
 #[test]
+fn a_version_is_withdrawn_though_the_file_of_the_one_before_is_another() {
+    let desk = Desk::new();
+    let site = desk.at("site");
+    let port = serve(move |path| fs::read(site.join(path)).ok());
+    let address = format!("http://127.0.0.1:{port}/");
+    for version in ["1.0.0", "1.1.0"] {
+        desk.version(version, "../site", &address);
+        desk.dukovo(&["publish"]);
+    }
+    let listed = versions(&address);
+    let before = desk.at("site").join(Feed::file_of(&listed[1]));
+    fs::write(before, vec![b'x'; usize::try_from(listed[1].length).unwrap()]).unwrap();
+
+    let withdrawn = desk.dukovo(&["publish", "--withdraw", "1.1.0", "--because", "Too dark."]);
+    assert!(withdrawn.contains("There is no other version to get."), "{withdrawn}");
+    assert_eq!(versions(&address)[0].withdrawn.as_deref(), Some("Too dark."));
+    assert!(!desk.at("site/dunes.dkv").exists());
+    assert!(!desk.read("site/index.html").contains("dunes.dkv"));
+    desk.version("1.2.0", "../site", &address);
+    desk.dukovo(&["publish"]);
+    assert!(desk.at("site/dunes.dkv").exists());
+}
+
+#[test]
+fn a_feed_begins_where_nothing_was_only_when_that_is_known() {
+    let desk = Desk::new();
+    // Nothing answers there.
+    desk.version("1.0.0", "../site", "http://127.0.0.1:1/");
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("whether http://127.0.0.1:1/ serves one could not be seen"), "{why}");
+    assert!(why.contains("dukovo publish --first"), "{why}");
+    desk.dukovo(&["publish", "--first"]);
+    assert!(desk.at("site/dunes.dkv").exists());
+}
+
+#[test]
+fn a_page_that_the_developer_wrote_stays() {
+    let desk = Desk::new();
+    let site = desk.at("site");
+    let port = serve(move |path| fs::read(site.join(path)).ok());
+    let address = format!("http://127.0.0.1:{port}/");
+    let theirs = "<h1>Alex</h1>\n";
+    fs::create_dir_all(desk.at("site")).unwrap();
+    desk.write("site/index.html", theirs);
+    desk.version("1.0.0", "../site", &address);
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("a page that `dukovo` did not write"), "{why}");
+    let without = desk.read("app/bundle.toml").replace("[publish]\n", "[publish]\npage = false\n");
+    desk.write("app/bundle.toml", &without);
+    desk.commit("No page");
+    desk.dukovo(&["publish"]);
+    assert_eq!(desk.read("site/index.html"), theirs);
+    assert_eq!(names(&versions(&address)), ["1.0.0"]);
+}
+
+#[test]
+fn what_a_version_is_made_of_is_all_in_its_commit() {
+    let desk = Desk::new();
+    let site = desk.at("site");
+    let port = serve(move |path| fs::read(site.join(path)).ok());
+    desk.write("app/.gitignore", "/target/\n*.secret\n");
+    desk.version("1.0.0", "../site", &format!("http://127.0.0.1:{port}/"));
+    // Whatever the developer has Git show.
+    desk.git(&["config", "status.showUntrackedFiles", "no"]);
+    desk.write("app/share/new.txt", "sand\n");
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("not committed: share/new.txt"), "{why}");
+    fs::remove_file(desk.at("app/share/new.txt")).unwrap();
+    desk.write("app/share/my.secret", "sand\n");
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("Git ignores share/my.secret"), "{why}");
+    fs::remove_file(desk.at("app/share/my.secret")).unwrap();
+    desk.dukovo(&["publish"]);
+}
+
+#[test]
 fn a_test_version_is_beside_the_app_and_counts_on() {
     let desk = Desk::new();
     let site = desk.at("site");
@@ -287,6 +363,12 @@ fn an_app_whose_key_moved_goes_on_with_both_and_then_with_the_new_one() {
     assert!(moved.contains("commit bundle.toml and rollover"), "{moved}");
     let new = desk.read("app/bundle.toml");
     assert_ne!(old, new);
+    // One that ended before it wrote bundle.toml goes on to the same key.
+    let links = desk.read("app/rollover");
+    desk.write("app/bundle.toml", &old);
+    desk.dukovo(&["key", "move"]);
+    assert_eq!(desk.read("app/bundle.toml"), new);
+    assert_eq!(desk.read("app/rollover"), links);
     let after = Feed::read(&Address::new(&address).unwrap()).unwrap().unwrap();
     assert!(after.version() > before.version(), "the feed was signed again at once");
 
@@ -312,6 +394,8 @@ impl Desk {
     fn on_github(&self) -> String {
         let bare = self.at("dunes.git");
         self.git(&["init", "--quiet", "--bare", &bare.display().to_string()]);
+        // GitHub knows each push.
+        self.there(&["config", "core.logAllRefUpdates", "always"]);
         let port = serve(move |path| {
             let path = if path.is_empty() { "index.html" } else { path };
             let mut git = Command::new("git");
@@ -334,6 +418,16 @@ impl Desk {
     fn there(&self, arguments: &[&str]) -> String {
         let mut git = self.command("git");
         said(&git.arg("--git-dir").arg(self.at("dunes.git")).args(arguments).output().unwrap())
+    }
+
+    /// Makes the project a clone that was made a moment ago, as a job of CI
+    /// has it.
+    fn clone_anew(&self) {
+        fs::remove_dir_all(self.at("app/.git")).unwrap();
+        self.git(&["init", "--quiet"]);
+        self.git(&["remote", "add", "origin", REMOTE]);
+        self.git(&["fetch", "--quiet", "origin", "main"]);
+        self.git(&["reset", "--quiet", "FETCH_HEAD"]);
     }
 
     /// A job of CI that has the developer's key.
@@ -397,11 +491,55 @@ fn a_bundle_is_published_to_the_pages_and_releases_of_its_repository() {
     assert!(!desk.at("app/index.html").exists());
     assert_eq!(desk.git(&["status", "--porcelain"]), "");
 
-    // The line broke before the release was made: once more makes it alone.
+    // The line broke before the release was made: once more makes it alone,
+    // of the commit that the version is made of.
     fs::remove_dir_all(desk.at("github/releases/v1.1.0")).unwrap();
+    let made_of = desk.git(&["rev-parse", "HEAD"]);
+    desk.dukovo(&["publish", "--renew"]);
+    desk.write("app/README.md", "# Dunes\n\nMore of them.\n");
+    desk.commit("More words");
     let again = desk.dukovo(&["publish"]);
     assert!(again.contains("1.1.0 is out, and has its release now"), "{again}");
     assert!(desk.at("github/releases/v1.1.0/files/dunes-1.1.0.dkv").exists());
+    assert_eq!(desk.read("github/releases/v1.1.0/about"), format!("{made_of}Dunes 1.1.0\n"));
+}
+
+#[test]
+fn an_old_feed_that_somebody_put_back_is_not_signed_as_the_newest() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    fs::write(desk.at("github/pages"), "").unwrap();
+    for version in ["1.0.0", "1.1.0"] {
+        desk.version(version, "github", &address);
+        desk.dukovo(&["publish"]);
+    }
+    let old = desk.there(&["rev-parse", "gh-pages"]);
+    desk.dukovo(&["publish", "--withdraw", "1.1.0", "--because", "It loses pictures."]);
+    let newest = desk.there(&["rev-parse", "gh-pages"]);
+    desk.git(&["push", "--quiet", "origin", "main"]);
+
+    // A job remembers nothing, and asks GitHub, whether or not its clone has
+    // the commit that is the newest.
+    desk.there(&["update-ref", "refs/heads/gh-pages", old.trim()]);
+    for is_anew in [false, true] {
+        if is_anew {
+            desk.clone_anew();
+        }
+        let refused = desk.job(&["publish", "--renew"]);
+        let why = all(&refused);
+        assert!(!refused.status.success(), "{why}");
+        assert!(why.contains("gh-pages of alex/dunes had a newer feed than it has now"), "{why}");
+        assert!(why.contains(&format!("{}:refs/heads/gh-pages", newest.trim())), "{why}");
+    }
+    desk.there(&["update-ref", "refs/heads/gh-pages", newest.trim()]);
+    said(&desk.job(&["publish", "--renew"]));
+    assert_eq!(versions(&address)[0].withdrawn.as_deref(), Some("It loses pictures."));
+
+    // Nor is an app without its feed one that is new.
+    desk.there(&["update-ref", "-d", "refs/heads/gh-pages"]);
+    let refused = desk.job(&["publish", "--renew"]);
+    let why = all(&refused);
+    assert!(!refused.status.success() && why.contains("the app was published"), "{why}");
 }
 
 #[test]
@@ -428,6 +566,10 @@ fn an_old_version_that_people_get_again_comes_from_its_release() {
         .unwrap();
     let released = fs::read(desk.at("github/releases/v1.1.0/files/dunes-1.1.0.dkv")).unwrap();
     assert!(button.stdout == released, "the button gives 1.1.0");
+    // And whoever has the app finds the file where the feed says it is.
+    let listed = versions(&address).into_iter().find(|listed| listed.version == "1.1.0").unwrap();
+    let files = desk.there(&["ls-tree", "-r", "--name-only", "gh-pages"]);
+    assert!(files.lines().any(|file| file == Feed::file_of(&listed)), "{files}");
 }
 
 #[test]
@@ -446,6 +588,13 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
     desk.version("1.0.0", "github", &address);
     let left = said(&desk.job(&["publish", "--renew"]));
     assert!(left.contains("nothing is published at"), "{left}");
+    // Nor does a job begin the feed: it could not tell that one is gone.
+    desk.git(&["tag", "v1.0.0"]);
+    let refused = desk.job(&["publish", "--built", "nowhere"]);
+    let why = all(&refused);
+    assert!(!refused.status.success() && why.contains("1.0.0 has no feed at"), "{why}");
+    desk.dukovo(&["publish"]);
+    desk.version("1.1.0", "github", &address);
 
     let report = |arguments: &[&str]| {
         let mut dukovo = desk.command(PROGRAM);
@@ -454,42 +603,42 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
     report(&["check"]);
     report(&["pack", "--yes"]);
     let gathered = report(&["report", "--gather", "../gathered", "--mark", "pr12"]);
-    let package = desk.at("app/../gathered/dunes-1.0.0-pr12.dkv");
+    let package = desk.at("app/../gathered/dunes-1.1.0-pr12.dkv");
     let built = desk.at("app/../gathered/built").display().to_string();
     assert_eq!(gathered, format!("package={}\nbuilt={built}\n", package.display()));
     let text = report(&["report", "--package-at", "https://example.org/1", "--mark", "pr12"]);
-    assert!(text.contains("<b>dunes-1.0.0-pr12.dkv</b>"), "{text}");
+    assert!(text.contains("<b>dunes-1.1.0-pr12.dkv</b>"), "{text}");
     assert!(text.contains("Nothing to look at."), "{text}");
     desk.git(&["push", "--quiet", "origin", "main"]);
 
     let refused = desk.job(&["publish", "--built", &built]);
     let why = all(&refused);
     assert!(
-        !refused.status.success() && why.contains("the tag v1.0.0 is not at this commit"),
+        !refused.status.success() && why.contains("the tag v1.1.0 is not at this commit"),
         "{why}"
     );
-    desk.git(&["tag", "v1.0.0"]);
+    desk.git(&["tag", "v1.1.0"]);
     let refused = desk.job(&["publish"]);
     let why = all(&refused);
     assert!(!refused.status.success() && why.contains("DUKOVO_KEY is set"), "{why}");
 
     let done = said(&desk.job(&["publish", "--built", &built]));
     assert!(done.contains("the package is of this commit"), "{done}");
-    assert_eq!(names(&versions(&address)), ["1.0.0"]);
+    assert_eq!(names(&versions(&address)), ["1.1.0", "1.0.0"]);
     let calls = desk.read("github/calls");
     assert!(calls.contains("--method POST repos/alex/dunes/pages/builds"), "{calls}");
     // The job that runs again, as for a tag pushed twice, finds nothing to do.
     let again = said(&desk.job(&["publish", "--built", &built]));
-    assert!(again.contains("1.0.0 is out already"), "{again}");
+    assert!(again.contains("1.1.0 is out already"), "{again}");
 
     // A package of something else is not signed.
-    desk.version("1.1.0", "github", &address);
-    desk.git(&["tag", "v1.1.0"]);
+    desk.version("1.2.0", "github", &address);
+    desk.git(&["tag", "v1.2.0"]);
     desk.git(&["push", "--quiet", "origin", "main"]);
     let refused = desk.job(&["publish", "--built", &built]);
     let why = all(&refused);
     assert!(!refused.status.success() && why.contains("has another manifest"), "{why}");
-    assert_eq!(names(&versions(&address)), ["1.0.0"]);
+    assert_eq!(names(&versions(&address)), ["1.1.0", "1.0.0"]);
 }
 
 #[test]
@@ -508,4 +657,22 @@ fn the_key_becomes_a_secret_that_only_a_release_gets() {
     // Once more changes nothing but the secret.
     desk.dukovo(&["key", "github"]);
     assert_eq!(desk.read("github/policies"), "tag v*\nbranch main\n");
+}
+
+#[test]
+fn the_key_is_not_given_where_other_branches_would_get_it() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    desk.version("1.0.0", "github", &address);
+    let settings = "https://github.com/alex/dunes/settings/environments";
+    // Rules that somebody made are not changed without a word.
+    desk.write("github/environment", "{}\n");
+    desk.write("github/rules", "required_reviewers\n");
+    let why = desk.refused(&["key", "github"]);
+    assert!(why.contains("has rules of its own") && why.contains(settings), "{why}");
+    fs::remove_file(desk.at("github/rules")).unwrap();
+    desk.write("github/policies", "branch main\nbranch dev\n");
+    let why = desk.refused(&["key", "github"]);
+    assert!(why.contains("version tags and main: branch dev") && why.contains(settings), "{why}");
+    assert!(!desk.at("github/secret").exists());
 }

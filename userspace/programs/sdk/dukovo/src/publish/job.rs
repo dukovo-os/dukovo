@@ -67,6 +67,13 @@ fn without_key(publish: &Publish, version: Option<&str>) -> Result<String> {
     let feed = Address::new(&publish.address)
         .and_then(|address| Feed::read(&address))
         .map_err(|why| Error::new(format!("the feed at {}: {why}", publish.address)))?;
+    let key = PublicKey::decode(&publish.key).map_err(Error::new)?;
+    if feed.as_ref().is_some_and(|feed| !feed.was_signed_by(&key)) {
+        return Err(Error::new(format!(
+            "the feed at {} is signed with another key than the one bundle.toml names",
+            publish.address
+        )));
+    }
     let Some(version) = version else {
         let Some(feed) = feed else {
             return Ok(format!("nothing is published at {} yet", publish.address));

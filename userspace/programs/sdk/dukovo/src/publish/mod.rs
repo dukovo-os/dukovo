@@ -31,7 +31,7 @@ mod site;
 
 use std::path::{Path, PathBuf};
 
-use app_build::bundle::{Kind, Publish};
+use app_build::bundle::{FILE, Kind, Publish};
 use app_build::cargo::Profile;
 use app_build::project::Project;
 use app_build::stage;
@@ -49,12 +49,14 @@ use crate::{check, key, test, times, work};
 use git::Git;
 use job::is_a_job;
 use place::Place;
-use site::Site;
+use site::{New, Site};
 
 /// The folder of the test versions, below the app's address.
 const TEST: &str = "test/";
 /// How an address begins that `bundle install` takes a file from.
 const INSTALLED_FROM: &str = "https://";
+/// The option that says the app has no feed yet.
+const FIRST: &str = "first";
 /// The options of which a line has one at most: each is a way of its own.
 const WAYS: [&str; 4] = ["withdraw", "renew", "test", "built"];
 
@@ -86,6 +88,11 @@ pub const PUBLISH: Command = Command {
             "built",
             Some("FOLDER"),
             "publish the package another job of CI built, tested and packed",
+        ),
+        flag(
+            FIRST,
+            None,
+            "it is the app's first version, where its address cannot be reached to see",
         ),
         flag("key", Some("FILE"), "sign with the key in this file"),
     ],
@@ -162,7 +169,7 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
             ));
     }
 
-    let mut site = Site::open(env, given.value("key"), project, publish, Some(&git), "")?;
+    let mut site = Site::open(env, Some(given), project, publish, Some(&git), "")?;
     match site.listed(&version) {
         Some(_) if is_test => {
             return Err(Error::new(format!("{version} is out already"))
@@ -174,7 +181,17 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     if is_test {
         site = site.of_tests(env)?;
         site.take_next_test()?;
+    } else if is_a_job() && site.feed.is_none() {
+        // A job cannot tell an app that is new from one whose feed somebody
+        // removed, with its versions and withdrawals.
+        return Err(Error::new(format!("{} has no feed at {} yet", version, site.address()))
+            .hint(
+                "The first version comes from the computer with the key: `dukovo publish`. If \
+                 there was a feed, it is gone, and the last one has to be put back.",
+            ));
     }
+    site.check_begins(env)?;
+    site.check_page()?;
     let last = site.highest();
     if let Some(last) = &last
         && compare_versions(site.version()?, &last.version).is_le()
@@ -203,7 +220,7 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
         pages.push()?;
     }
 
-    let before = site.newest_manifest()?;
+    let before = site.newest_manifest(env)?;
     // The folder of the package that is made, and that of its pictures.
     let (bundle, work, pictures) = match &built {
         Some(built) => {
@@ -264,7 +281,9 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     let program = site.project.program().to_string();
     let add = vec![Parcel { bytes, notes: notes.clone(), rebuild: None }];
     let changes = Changes { add, withdraw: Vec::new() };
-    site.put(env, changes, Some(&pictures), &format!("Publish {program} {version}"))?;
+    let made_of = (!is_test).then(|| (tag_of(&version), commit.clone()));
+    let new = New { pictures: &pictures, made_of };
+    site.put(env, changes, Some(new), &format!("Publish {program} {version}"))?;
     if !is_test {
         site.release(&version, &commit, notes.as_deref(), &file)?;
     }
@@ -316,8 +335,9 @@ fn indented(text: &str) -> String {
     text.lines().map(|line| format!("  {}", printable(line, 1000))).collect::<Vec<_>>().join("\n")
 }
 
-/// The commit the project is at, which has all of it. What publishing itself
-/// writes, and the package of another job, are no part of it.
+/// The commit the project is at, which has all of it: each file that the
+/// bundle takes from the project too. What publishing itself writes, and the
+/// package of another job, are no part of it.
 fn commit_of(
     git: &Git,
     project: &Project,
@@ -333,6 +353,22 @@ fn commit_of(
         return Err(Error::new(format!("not committed: {}", git::named(&changed))).hint(
             "A version that is out is made of a commit, so that it can be found again.\n\
              Commit them, or put them aside with `git stash --include-untracked`.",
+        ));
+    }
+    let files = stage::own_files(project).map_err(|wrong| wrong.error(&project.folder))?;
+    let mut files: Vec<String> = files
+        .values()
+        .map(|file| file.components().map(|part| part.as_os_str().to_string_lossy()))
+        .map(|parts| parts.collect::<Vec<_>>().join("/"))
+        .collect();
+    let of_the_build = [FILE, "Cargo.toml", "Cargo.lock"];
+    let of_the_build = of_the_build.into_iter().filter(|name| project.folder.join(name).exists());
+    files.extend(of_the_build.map(str::to_string));
+    let unknown = git.unknown(&project.folder, &files)?;
+    if !unknown.is_empty() {
+        return Err(Error::new(format!("Git ignores {}", git::named(&unknown))).hint(
+            "The version is made of them, and could not be made again from its commit.\n\
+             Take them out of .gitignore, or add them with `git add --force`.",
         ));
     }
     git.head()?.ok_or_else(|| {
@@ -353,12 +389,18 @@ fn is_out(
         return Err(Error::new(format!("{version} was withdrawn: {}", printable(why, 300)))
             .hint("Give the app a higher version."));
     }
-    let repaired = site.repair(version, commit)?;
-    if !repaired && !is_a_job() {
-        return Err(Error::new(format!("{version} is out already, and a version never changes"))
-            .hint("Give the app a higher version."));
-    }
-    let text = if repaired { "is out, and has its release now" } else { "is out already" };
+    let is_released = site.repair(version, commit)?;
+    let was_served = site.is_served();
+    let is_served = was_served || site.serve(env)?;
+    let text = match (is_released, is_served && !was_served) {
+        (true, _) => "is out, and has its release now",
+        (false, true) => "is out, and served now",
+        (false, false) if is_a_job() => "is out already",
+        (false, false) => {
+            let error = format!("{version} is out already, and a version never changes");
+            return Err(Error::new(error).hint("Give the app a higher version."));
+        }
+    };
     env.say.news(Tone::Notice, "out", &format!("{version} {text}"), &[("version", json!(version))]);
     Ok(())
 }
@@ -442,7 +484,7 @@ fn withdraw(env: &Env, given: &Given, folder: &Path, version: &str) -> Result<()
     })?;
     let (project, publish) = published(folder)?;
     let git = Git::of(folder)?;
-    let mut site = Site::open(env, given.value("key"), project, publish, git.as_ref(), "")?;
+    let mut site = Site::open(env, Some(given), project, publish, git.as_ref(), "")?;
     if site.listed(version).is_none() && version.contains("test.") {
         site = site.of_tests(env)?;
     }
@@ -467,9 +509,8 @@ fn withdraw(env: &Env, given: &Given, folder: &Path, version: &str) -> Result<()
     };
     let changes = Changes { add: Vec::new(), withdraw: vec![withdrawal] };
     let why = format!("Withdraw {} {version}", site.project.program());
-    site.put(env, changes, None, &why)?;
+    let next = site.put(env, changes, None, &why)?;
     site.serve(env)?;
-    let next = site.newest().map(|newest| newest.version);
     let text = match &next {
         Some(next) if compare_versions(next, version).is_gt() => {
             format!("Who has it is told why, and gets {next}.")
@@ -490,11 +531,18 @@ fn withdraw(env: &Env, given: &Given, folder: &Path, version: &str) -> Result<()
 fn renew(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     let git = Git::of(folder)?;
     let (project, publish) = published(folder)?;
-    let site = Site::open(env, given.value("key"), project, publish, git.as_ref(), "")?;
+    let site = Site::open(env, Some(given), project, publish, git.as_ref(), "")?;
     if site.feed.is_none() {
         let text = format!("nothing is published at {} yet", site.address());
         if !is_a_job() {
             return Err(Error::new(text));
+        }
+        if site.was_released()? {
+            let text = format!("the app was published, and its feed at {} is gone", site.address());
+            return Err(Error::new(text).hint(
+                "Its updates end with it. Put the last commit of the pages back, or publish from \
+                 the computer that did last.",
+            ));
         }
         env.say.news(Tone::Notice, "left", &text, &[]);
         return Ok(());

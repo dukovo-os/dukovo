@@ -7,10 +7,11 @@
 //! one, never opens a window. So such a program is fetched when it is first
 //! wanted. The two speak a language that changes with each release, so it is
 //! the one of the same version; those of other versions are taken away then.
-//! One that lies beside `dukovo`, as in a build of the tree or a package of
-//! a system, is taken as it is.
+//! One of that version that lies beside `dukovo`, as in a build of the tree
+//! or a package of a system, is taken as it is.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use app_build::{Context, Error, Result};
 
@@ -21,6 +22,14 @@ use crate::say::Tone;
 
 /// Their folder in the data folder.
 pub(super) const WINDOWS: &str = "windows";
+
+/// What `program --version` says after the program's name. A person who
+/// downloaded a new `dukovo` may have left the window of the old beside it.
+fn version_of(program: &Path) -> Option<String> {
+    let said = Command::new(program).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let said = String::from_utf8(said.stdout).ok()?;
+    said.trim_end().rsplit_once(' ').map(|(_, version)| version.to_string())
+}
 
 /// The file of the program `name` that draws a window for this `dukovo`.
 ///
@@ -35,7 +44,7 @@ pub fn of_window(env: &Env, name: &str) -> Result<PathBuf> {
 pub(super) fn of_window_on(env: &Env, outside: &Outside, name: &str) -> Result<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let beside = outside.program.with_file_name(&file);
-    if beside.is_file() {
+    if beside.is_file() && version_of(&beside).as_deref() == Some(outside.version) {
         return Ok(beside);
     }
     let windows = env.home.data().join(WINDOWS);

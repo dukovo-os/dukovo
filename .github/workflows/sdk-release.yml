@@ -46,7 +46,7 @@ jobs:
     outputs:
       number: ${{ steps.pack.outputs.number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install host packages
         uses: ./.github/actions/apt-install
@@ -85,14 +85,14 @@ jobs:
           done
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-packages
           path: ${{ runner.temp }}/packages/
           compression-level: 0
           retention-days: 3
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-patched-crates
           path: userspace/programs/patched/
@@ -109,10 +109,10 @@ jobs:
         include:
           - system: linux-x86_64
             os: ubuntu-24.04
-            container: docker.io/library/almalinux:9
+            container: public.ecr.aws/docker/library/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
           - system: linux-aarch64
             os: ubuntu-24.04-arm
-            container: docker.io/library/almalinux:9
+            container: public.ecr.aws/docker/library/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
           - system: macos-aarch64
             os: macos-15
           - system: macos-x86_64
@@ -135,18 +135,24 @@ jobs:
       - name: Install what the container lacks
         if: matrix.container
         run: |
-          dnf install -y -q dnf-plugins-core
-          dnf config-manager --set-enabled crb
-          dnf install -y -q gcc git tar gzip xz binutils libxkbcommon-devel
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain none
+          dnf install -y -q gcc git tar gzip xz binutils
+          case $(uname -m) in
+          x86_64) sha256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+          aarch64) sha256=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+          esac
+          curl --proto '=https' --tlsv1.2 -sSf -o rustup-init \
+            "https://static.rust-lang.org/rustup/archive/1.29.4/$(uname -m)-unknown-linux-gnu/rustup-init"
+          echo "$sha256  rustup-init" | sha256sum --check
+          chmod +x rustup-init
+          ./rustup-init -y --profile minimal --default-toolchain none
+          rm rustup-init
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-patched-crates
           path: userspace/programs/patched
@@ -179,7 +185,7 @@ jobs:
             [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -1)" = GLIBC_2.34 ]
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: program-${{ matrix.system }}
           path: programs/
@@ -193,14 +199,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-packages
           path: out/sdk
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: program-*
           merge-multiple: true
@@ -216,14 +222,14 @@ jobs:
           mv "$RUNNER_TEMP/SHA256SUMS" .
           cat SHA256SUMS setup-dukovo/programs
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-release
           path: out/sdk/
           compression-level: 0
           retention-days: 14
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-mirror
           path: out/sdk-mirror/
@@ -253,12 +259,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-mirror
           path: ${{ runner.temp }}/mirror
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-release
           path: ${{ runner.temp }}/release
@@ -276,10 +282,6 @@ jobs:
           echo "program=$program" >> "$GITHUB_OUTPUT"
           DUKOVO_SDK_MIRROR=$RUNNER_TEMP/mirror DUKOVO_SDK_ROOT=$RUNNER_TEMP/mirror/keys/root.json \
             "$program" --yes new counter --from counter
-
-      - name: Install the library that DukUI's tests link
-        if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev
 
       - uses: ./setup-dukovo
         with:
@@ -312,11 +314,11 @@ jobs:
       IMAGE: ghcr.io/dukovo-os/sdk:${{ needs.packages.outputs.number }}
       SDK: ${{ needs.packages.outputs.number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-mirror
           path: ${{ runner.temp }}/mirror
@@ -341,10 +343,23 @@ jobs:
             dukovo --yes test
             dukovo --yes pack'
 
+      # Some systems run each job as another user, who has no home and no
+      # name.
+      - name: Test and pack an app in it as another user
+        run: |
+          mkdir "$RUNNER_TEMP/job"
+          sudo chown 12345:12345 "$RUNNER_TEMP/job"
+          docker run --rm --user 12345:12345 --volume "$RUNNER_TEMP/job:/app" "$IMAGE" bash -euc '
+            dukovo --yes new counter --from counter
+            cd counter
+            dukovo --yes test -- --skip on_a_dukovo
+            dukovo --yes pack
+            gh --version'
+
       - name: Keep it for the release tool
         run: docker save "$IMAGE" | zstd -T0 -q -o "$RUNNER_TEMP/container.tar.zst"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-container
           path: ${{ runner.temp }}/container.tar.zst

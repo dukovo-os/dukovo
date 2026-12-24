@@ -39,7 +39,9 @@ pub fn move_key(env: &Env, _: &Given) -> Result<()> {
     let links = outside::read_if_there(&path, rollover::FILE_MAX)?.unwrap_or_default();
     let read = if links.is_empty() { Ok(Vec::new()) } else { rollover::read(&links) };
     let read = read.map_err(|why| Error::new(format!("{}: {why}", path.display())))?;
-    if read.len() == rollover::LINKS_MAX {
+    // A move that ended before `bundle.toml` was written goes on.
+    let begun = read.last().filter(|last| last.from == old).map(|last| last.to);
+    if begun.is_none() && read.len() == rollover::LINKS_MAX {
         return Err(Error::new(format!(
             "the app moved {} times already, which is the most a computer follows",
             read.len()
@@ -47,7 +49,17 @@ pub fn move_key(env: &Env, _: &Given) -> Result<()> {
     }
 
     let name = &project.bundle.name;
-    let new = key::on_this_computer(env)?.filter(|key| key.public != old);
+    let new = match begun {
+        Some(to) => Some(key::kept(env, |public| *public == to)?.ok_or_else(|| {
+            Error::new(format!(
+                "{} moves the app to the key {}, which is not on this computer",
+                path.display(),
+                to.encoded()
+            ))
+            .hint("`dukovo key use FILE` takes it from a copy.")
+        })?),
+        None => key::on_this_computer(env)?.filter(|key| key.public != old),
+    };
     let question = match &new {
         Some(new) => {
             format!("Move {name} from the key {} to {}?", key::short(&old), key::short(&new.public))
@@ -72,7 +84,11 @@ pub fn move_key(env: &Env, _: &Given) -> Result<()> {
     let now = i64::try_from(times::now()).unwrap_or(i64::MAX);
     let since = read.last().map_or(now, |last| now.max(last.since + 1));
     let link = rollover::link(&secret, &project.bundle.id, &new.public, since);
-    let text = if links.is_empty() { link } else { format!("{links}\n{link}") };
+    let text = match (begun, links.is_empty()) {
+        (Some(_), _) => links,
+        (None, true) => link,
+        (None, false) => format!("{links}\n{link}"),
+    };
     let first = read.first().map_or(old, |first| first.from);
     let all = rollover::read(&text).map_err(Error::new)?;
     rollover::chain(&all, &project.bundle.id, &first, &new.public, None)

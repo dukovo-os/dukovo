@@ -96,11 +96,9 @@ if [ "$os" != linux ]; then
     exit
 fi
 
+# For this account alone, and until the runner starts again.
 if [ -e /dev/kvm ] && ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
-    echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-        sudo tee /etc/udev/rules.d/99-kvm-for-dukovo.rules >/dev/null
-    sudo udevadm control --reload-rules
-    sudo udevadm trigger --name-match=kvm --settle
+    sudo chown "$(id -u)" /dev/kvm
 fi
 if command -v qemu-system-x86_64 >/dev/null && [ -d /usr/share/OVMF ]; then exit; fi
 command -v apt-get >/dev/null || fail "QEMU 8 or later and OVMF have to be on this runner"

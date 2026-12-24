@@ -44,8 +44,9 @@ app's name, version and SDK.
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
 	*preferences*, *clock*, *pictures*, *wordcount* or *hello-http*.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
-	*--github* the files with which GitHub tests and packs it. The app's ID
-	is _org.example.name_ unless *--id* gives one. *--sdk* picks another SDK
+	*--github* the files with which GitHub tests, packs and publishes it,
+	for an app at the top of its repository. The app's ID is
+	_org.example.name_ unless *--id* gives one. *--sdk* picks another SDK
 	than the one *sdk use* chose, or than the one of this release of
 	*dukovo*.
 
@@ -231,7 +232,7 @@ app's name, version and SDK.
 	published with a page, the pictures of its previews marked
 	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
 
-*publish* [*--notes* _file_] [*--test*] [*--built* _folder_] [*--key* _file_]
+*publish* [*--notes* _file_] [*--test*] [*--first*] [*--built* _folder_] [*--key* _file_]
 	Puts out the version _Cargo.toml_ names, where *[publish]* in
 	_bundle.toml_ says (*bundle.toml*(5)): in a folder that a web server
 	serves, or on the pages of the repository on GitHub, with a release for
@@ -239,8 +240,9 @@ app's name, version and SDK.
 	newest version as one file to install, its page, and its update feed,
 	where computers that have it look once a day.
 
-	It wants everything committed and a version higher than the last one,
-	then it checks, tests and packs the app. It says what the version asks
+	It wants everything committed, the files that Git ignores and the bundle
+	holds too, and a version higher than the last one. Then it checks, tests
+	and packs the app. It says what the version asks
 	people for that the last one did not, and asks before anything is
 	public: a version can be withdrawn, and never replaced. GitHub is
 	reached with *git*(1) and GitHub's own command *gh*, as the account that
@@ -259,7 +261,13 @@ app's name, version and SDK.
 	nothing, since the code of each crate could read it. *--built* takes the
 	package that *pack* left in _folder_ in a job without the key, checks
 	that it is of the commit that is checked out, signs it and puts it out.
-	In such a job the version's tag has to be at that commit.
+	In such a job the version's tag has to be at that commit, and the app
+	has to have a version that was published before, from a computer.
+
+	A feed that begins anew says nothing of the versions and withdrawals
+	before it. Where the folder has none and the address cannot be reached
+	to see whether it serves one, *publish* therefore asks. *--yes* does not
+	answer that. *--first* says that no version was ever published there.
 
 *publish* *--withdraw* _version_ *--because* _words_ [*--harmful*] [*--key* _file_]
 	Takes a version back. People who have it are told why, in _words_, and
@@ -312,7 +320,9 @@ app's name, version and SDK.
 	Gives the key the app is published with to its repository on GitHub, as
 	the secret _DUKOVO_KEY_ of the environment _release_, which only the jobs
 	of tags such as _v1.3.0_ and of the main branch get. Whoever may push
-	those can publish then.
+	those can publish then. An environment of that name that is open to
+	other branches, or has rules of its own, is for its owner to change
+	first.
 
 *machine list*
 	Lists the test machines and the Dukovo computers kept by name.

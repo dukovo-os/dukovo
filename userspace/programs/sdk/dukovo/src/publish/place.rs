@@ -35,6 +35,8 @@ pub struct Change<'a> {
     pub beside: Beside,
     /// What was done, in a line.
     pub why: String,
+    /// The tag of a new version, and the commit it is made of.
+    pub made_of: Option<(String, String)>,
 }
 
 /// What of the files beside a feed changes.
@@ -62,8 +64,9 @@ impl Place {
         GitHub::open(git, "gh".as_ref(), &publish.address).map(Place::GitHub)
     }
 
-    /// Puts the files of `change` there, so that whoever reads meanwhile
-    /// finds all as it was or all as it is.
+    /// Puts the files of `change` there. In a folder the feed comes last, so
+    /// that a version it lists is out with all that belongs to it, however
+    /// this ends.
     ///
     /// # Errors
     ///
@@ -74,7 +77,6 @@ impl Place {
             Place::Folder(folder) => folder.join(change.below),
         };
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
-        Folder(&folder).take(change.made).map_err(Error::new)?;
         for (path, bytes) in &change.beside.files {
             outside::replace(&folder.join(path), bytes)?;
         }
@@ -84,7 +86,7 @@ impl Place {
                 std::fs::remove_file(&file).context(|| format!("removing {}", file.display()))?;
             }
         }
-        Ok(())
+        Folder(&folder).take(change.made).map_err(Error::new)
     }
 
     /// The file at `path` there, of at most `most` bytes.

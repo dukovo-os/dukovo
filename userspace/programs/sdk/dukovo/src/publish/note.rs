@@ -10,10 +10,12 @@
 //! the newest and signed again. `dukovo doctor` reads from it which feeds
 //! end soon.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use app_build::{Context, Error, Result};
 use bundle_feed::{Address, Feed};
+use dkv::minisign::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use crate::home::Home;
@@ -67,6 +69,22 @@ impl Note {
             .map_err(|why| Error::new(format!("{}: {why}", path.display())))
     }
 
+    /// Waits until no other `dukovo` of this computer signs the feed at
+    /// `address` of the app `id`. None does then until what this gives is
+    /// dropped.
+    ///
+    /// # Errors
+    ///
+    /// If the file that says whose turn it is cannot be made or locked.
+    pub fn turn(home: &Home, id: &str, address: &str) -> Result<File> {
+        let path = Note::path(home, id, address).with_extension("lock");
+        let folder = home.config().join(FOLDER);
+        std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
+        let turn = File::create(&path).context(|| format!("making {}", path.display()))?;
+        turn.lock().context(|| format!("locking {}", path.display()))?;
+        Ok(turn)
+    }
+
     /// Keeps the note, in place of the last one of the same feed.
     ///
     /// # Errors
@@ -92,8 +110,9 @@ impl Note {
                 return false;
             }
             let served = Address::new(&note.address).and_then(|address| Feed::read(&address));
-            if let Ok(Some(feed)) = served
+            if let (Ok(Some(feed)), Ok(key)) = (served, PublicKey::decode(&note.key))
                 && feed.version() > note.version
+                && feed.was_signed_by(&key)
             {
                 note.expires = feed.expires();
             }

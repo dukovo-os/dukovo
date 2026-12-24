@@ -239,6 +239,14 @@ impl Say {
         self.yes_or_no(question, false)
     }
 
+    /// Whether the person agrees to `question`, which neither Return nor
+    /// `--yes` does, since it asks for what only a person can know. None
+    /// where nobody is there to answer.
+    #[must_use]
+    pub fn insist(self, question: &str) -> Option<bool> {
+        Say { agreed: false, ..self }.yes_or_no(question, false).ok()
+    }
+
     /// The answer to `question`, which Return alone answers with `usual`.
     fn yes_or_no(self, question: &str, usual: bool) -> Result<bool, Error> {
         if self.agreed {

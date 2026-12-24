@@ -77,10 +77,10 @@ fn the_report_is_the_drawing_s() {
             "<h2>Notes 1.3.0 on Dukovo SDK 1.1</h2>\n\n\
              One thing to look at. 1 min 52 s, on a machine with KVM.\n\n<table>\n{}</table>\n\
              \n<h3>Pictures that differ</h3>\n\n<ul>\n<li>notes-dark-100-ltr</li>\n</ul>\n\n\
-             <a href=\"https://example.org/artifacts/2\"><b>See them beside those before</b></a><br>\
-             If it is meant to be so: <code>dukovo test --accept notes-dark-100-ltr</code> and push.\n\
-             \n📦 <a href=\"https://example.org/artifacts/1\"><b>notes-1.3.0-pr12.dkv</b></a>, \
-             6.1 MB<br>To try it: <code>dukovo run notes-1.3.0-pr12.dkv</code>\n",
+             <p><a href=\"https://example.org/artifacts/2\"><b>See them beside those before</b></a><br>\
+             If it is meant to be so: <code>dukovo test --accept notes-dark-100-ltr</code> and push.</p>\n\
+             \n<p>📦 <a href=\"https://example.org/artifacts/1\"><b>notes-1.3.0-pr12.dkv</b></a>, \
+             6.1 MB<br>To try it: <code>dukovo run notes-1.3.0-pr12.dkv</code></p>\n",
             table.concat()
         )
     );
@@ -125,8 +125,50 @@ fn what_a_stranger_named_leads_nowhere() {
     // Markdown is read again after an empty line, and never in an element's
     // first line.
     for line in text.lines().filter(|line| line.contains("[a](")) {
-        assert!(line.starts_with(['<', 'I']), "{line}");
+        assert!(line.starts_with('<'), "{line}");
     }
+}
+
+#[test]
+fn github_takes_the_whole_report_however_much_a_job_left() {
+    let mut job = job(Path::new(""));
+    // The letter that is longest as HTML.
+    let long = "\"".repeat(100_000);
+    let many = |count: usize| vec![long.clone(); count];
+    job.app.name.clone_from(&long);
+    job.check.found = Some(Checked { errors: many(99), advice: many(99), ..Checked::default() });
+    let tested = job.test.found.as_mut().unwrap();
+    let output = format!("the first line{long}the last line\n");
+    tested.failed = vec![FailedTest { name: long.clone(), output }; 99];
+    tested.differing = vec![Picture { name: long.clone(), ..tested.differing[0].clone() }; 99];
+    job.pack.found.as_mut().unwrap().asks = vec![(long.clone(), long.clone()); 99];
+    let text = summary::markdown(&job, &LINKS);
+    assert!(text.len() < 1 << 20, "{}", text.len());
+    // Of what a test wrote, its end says what went wrong.
+    assert!(text.contains("the last line\n</pre>") && !text.contains("the first line"));
+    assert!(text.contains("; and 59 more, in the log"), "of the permissions");
+}
+
+#[test]
+fn an_app_whose_files_are_wrong_is_reported_as_far_as_they_say() {
+    let scratch = Scratch::new("report-wrong");
+    let folder = scratch.0.join("notes");
+    let read = || App::read(&folder);
+    let app = |name: &str, version: &str, sdk: &str| App {
+        name: name.into(),
+        version: version.into(),
+        sdk: sdk.into(),
+    };
+    scratch.write("notes/bundle.toml", "name = \"Notes\"\nsdk = \"1.1\"\nicon = 7\n");
+    scratch.write("notes/Cargo.toml", "[package]\nname = \"a-notes\"\nversion = \"1.3.0\"\n");
+    assert_eq!(read(), app("Notes", "1.3.0", "1.1"));
+    scratch.write("notes/bundle.toml", "name = ");
+    assert_eq!(read(), app("a-notes", "1.3.0", ""));
+    scratch.write("notes/Cargo.toml", "[package");
+    assert_eq!(read(), app("notes", "", ""));
+    let job = Job { app: read(), ..job(Path::new("")) };
+    let text = summary::markdown(&job, &LINKS);
+    assert!(text.starts_with("<h2>notes</h2>\n"), "{text}");
 }
 
 #[test]

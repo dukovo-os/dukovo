@@ -180,6 +180,7 @@ pub fn sign(ctx: &Ctx, keys: &Path, serial: Option<&str>, channel: Option<Channe
 const ACTION: &str = "userspace/programs/sdk/setup-dukovo";
 /// Its list of the builds of `dukovo` it brings.
 const ACTION_LIST: &str = "programs";
+const README: &str = "README.md";
 
 /// `ob sdk --action FOLDER`: lays the repository of the GitHub Action out in
 /// `folder`, with the builds of `dukovo` in `out/sdk/programs` in its list.
@@ -205,8 +206,16 @@ pub fn action(ctx: &Ctx, folder: &Path) -> Result<()> {
         return Err(Error::new("out/sdk/programs has no build of dukovo, which the Action brings"));
     }
     image::copy_tree(&source, folder)?;
-    let path = folder.join(ACTION_LIST);
-    std::fs::write(&path, list).context(|| format!("writing {}", path.display()))?;
+    let write = |name: &str, text: String| {
+        let path = folder.join(name);
+        std::fs::write(&path, text).context(|| format!("writing {}", path.display()))
+    };
+    write(ACTION_LIST, list)?;
+    // It says which release of the Action to name, which is this one.
+    let readme = source.join(README);
+    let words =
+        std::fs::read_to_string(&readme).context(|| format!("reading {}", readme.display()))?;
+    write(README, words.replace("{release}", VERSION))?;
     for license in dev::OURS {
         process::copy(&ctx.root.join(license), &folder.join(license))?;
     }
@@ -299,6 +308,9 @@ mod tests {
         for file in ["action.yml", "setup.sh", "report/action.yml", "README.md", "LICENSE-MIT"] {
             assert!(folder.join(file).is_file(), "{file}");
         }
+        let words = std::fs::read_to_string(folder.join(README)).unwrap();
+        assert!(words.contains(&format!("dukovo-os/setup-dukovo@v{VERSION}\n")), "{words}");
+        assert!(!words.contains("{release}"), "{words}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

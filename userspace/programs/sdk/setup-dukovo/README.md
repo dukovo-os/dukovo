@@ -10,13 +10,15 @@ Tests, checks, packs and publishes an app for [Dukovo](https://dukovo.org) on Gi
 ```yaml
 steps:
   - uses: actions/checkout@v7
-  - uses: dukovo-os/setup-dukovo@v1
+  - uses: dukovo-os/setup-dukovo@v{release}
   - run: dukovo check && dukovo test && dukovo pack
-  - uses: dukovo-os/setup-dukovo/report@v1
+  - uses: dukovo-os/setup-dukovo/report@v{release}
     if: ${{ !cancelled() }}
 ```
 
 `dukovo new --github` writes this for a new app, with the job that publishes a version when you push its tag and the one that renews the update feed each week. For an app you have already, `dukovo init --github` adds it.
+
+Name a whole release, as above. The tag of one never moves, so your jobs run what they were tested with, and Dependabot offers the next one as a pull request.
 
 ## What it does
 

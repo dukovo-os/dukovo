@@ -641,6 +641,7 @@ These come from finished work; the releases themselves are in the
 | Pairing a developer's computer with a Dukovo by a code, in place of SSH (ADR 1240) | SSH, which the person has, serves with nothing new to guard | Phase 27, with Settings' page for signing in from afar |
 | `ghcr.io/dukovo-os/sdk` for ARM64 computers (ADR 1255) | The test machine is x86-64 and would run there without the processor's help, which takes minutes for each start. `dukovo` itself has a program for ARM64 Linux | Dukovo on ARM64 |
 | Tests marked `#[dukui::test(machine)]` in this repository's own CI, on a runner that starts the SDK's test machine as an app's workflow does (ADR 1255) | `sdk-release.yml` tries it with each release; at each change, the boot tests `sdk-machine` and `sdk-develop` cover the machine and the way into it | A change to the machine that only a runner of GitHub's shows |
+| Immutable releases of `dukovo-os/setup-dukovo`, so that nobody can move the tag of one that an app's workflow names (ADR 1255) | It is a setting of that repository, which its owner turns on | Before the Action's first release |
 | CPU samples in `dukovo trace` | The kernel has no sampler; what an app asked of the system is all there without one | Phase 36, with the profiler |
 | Apps written in Swift, C#, TypeScript and Zig with DukUI (DukUI design, section 45.2) | Each needs a compiler or a runtime on Dukovo first | Phase 36 and after |
 

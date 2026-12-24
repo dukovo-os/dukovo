@@ -7,7 +7,7 @@
 //! A branch is written without a work tree and without the developer's
 //! index ([`Git::write_tree`]), so nothing of the app's folder changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -84,13 +84,19 @@ impl Git {
     ///
     /// # Errors
     ///
-    /// If Git is not installed.
+    /// If Git is not installed, or does not say, as of a repository that
+    /// belongs to another account.
     pub fn of(folder: &Path) -> Result<Option<Git>> {
         let mut git = command("git");
-        git.current_dir(folder).args(["rev-parse", "--show-toplevel"]);
+        // What is looked for in its words is English.
+        git.current_dir(folder).env("LC_ALL", "C").args(["rev-parse", "--show-toplevel"]);
         let said = output("git", &mut git, None)?;
         if !said.status.success() {
-            return Ok(None);
+            let why = why(&said);
+            if why.contains("not a git repository") {
+                return Ok(None);
+            }
+            return Err(Error::new(format!("Git does not read {}: {why}", folder.display())));
         }
         let top = String::from_utf8_lossy(&said.stdout);
         Ok(Some(Git { top: PathBuf::from(top.trim_end_matches(['\r', '\n'])) }))
@@ -134,8 +140,10 @@ impl Git {
     ///
     /// If Git fails.
     pub fn changed(&self, besides: &[PathBuf]) -> Result<Vec<String>> {
-        let mut arguments: Vec<String> =
-            ["status", "--porcelain=v1", "-z", "--", ":(top)"].map(String::from).to_vec();
+        // Whatever the developer's settings leave out of what it shows.
+        let words =
+            ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", ":(top)"];
+        let mut arguments: Vec<String> = words.map(String::from).to_vec();
         for folder in besides {
             // Git's own name of the folder is without links on the way.
             let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
@@ -157,6 +165,29 @@ impl Git {
             }
         }
         Ok(files)
+    }
+
+    /// Those of `files`, which are below `folder`, that Git does not know: a
+    /// file that `.gitignore` names is among them, and not in [`Self::changed`].
+    ///
+    /// # Errors
+    ///
+    /// If Git fails.
+    pub fn unknown(&self, folder: &Path, files: &[String]) -> Result<Vec<String>> {
+        let mut git = self.git(["ls-files", "-z"]);
+        let known = Git::ended(git.current_dir(folder), None)?;
+        let known: BTreeSet<&str> = known.split('\0').collect();
+        Ok(files.iter().filter(|file| !known.contains(file.as_str())).cloned().collect())
+    }
+
+    /// Whether this clone has `commit` with all its files.
+    ///
+    /// # Errors
+    ///
+    /// If Git cannot be started.
+    pub fn has(&self, commit: &str) -> Result<bool> {
+        let said = self.try_run(["cat-file", "-e", &format!("{commit}^{{tree}}")])?;
+        Ok(said.is_some())
     }
 
     /// The commit the work tree is at, if there is one yet.

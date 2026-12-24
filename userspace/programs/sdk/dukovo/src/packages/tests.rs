@@ -172,18 +172,24 @@ esac
             folder.display()
         );
         let path = folder.join("rustup");
-        // Written by a process of its own: a test beside this one that
-        // starts a program must not inherit it open for writing.
-        let mut writing = std::process::Command::new("sh")
-            .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
-            .arg(&path)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        writing.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        assert!(writing.wait().unwrap().success());
+        put_program(&path, &script);
         path
     }
+}
+
+/// Writes a program for the shell, by a process of its own: a test beside
+/// this one that starts a program must not inherit it open for writing.
+#[cfg(unix)]
+fn put_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writing = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writing.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    assert!(writing.wait().unwrap().success());
 }
 
 fn one() -> Number {
@@ -565,9 +571,15 @@ fn the_program_of_a_window_is_the_one_of_the_same_version_and_fetched_once() {
     // No index is read for one that is here.
     let alone = Outside { mirror: None, root_file: None, ..scene.outside() };
     assert_eq!(of_window_on(&env, &alone, "dukovo-preview").unwrap(), program);
-    let beside = outside.program.with_file_name(program.file_name().unwrap());
-    put(&beside, b"of the tree");
-    assert_eq!(of_window_on(&env, &outside, "dukovo-preview").unwrap(), beside);
+    // One beside `dukovo` is taken if it says that it is of this release.
+    #[cfg(unix)]
+    {
+        let beside = outside.program.with_file_name(program.file_name().unwrap());
+        for (version, wanted) in [("0.9.0", &program), ("1.0.0", &beside)] {
+            put_program(&beside, &format!("#!/bin/sh\necho dukovo-preview {version}\n"));
+            assert_eq!(&of_window_on(&env, &outside, "dukovo-preview").unwrap(), wanted);
+        }
+    }
 }
 
 #[test]

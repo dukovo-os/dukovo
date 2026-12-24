@@ -9,6 +9,11 @@ inputs:
   folder:
     description: The app's folder, with its bundle.toml
     default: .
+  cache:
+    description: >-
+      Whether what the main branch packed is kept, for pull requests to be
+      compared with
+    default: "true"
 
 runs:
   using: composite
@@ -48,10 +53,13 @@ runs:
       with:
         name: dukovo-package
         path: ${{ steps.gather.outputs.built }}
-        retention-days: 1
+        # A person may have to say yes before the job that takes it runs.
+        retention-days: 7
         overwrite: true
 
+    # Also of a package or pictures that could not be handed out.
     - name: Report
+      if: ${{ !cancelled() }}
       shell: bash
       env:
         APP: ${{ inputs.folder }}
@@ -63,7 +71,7 @@ runs:
 
     - name: Keep what the main branch has
       if: >-
-        steps.gather.outputs.package != ''
+        inputs.cache == 'true' && steps.gather.outputs.package != ''
         && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

@@ -426,7 +426,7 @@ pub fn github(kind: Kind) -> [(String, String); 2] {
         })
         .collect();
     [
-        (".github/workflows/dukovo.yml".to_string(), fill(WORKFLOW, &[("run", run)])),
+        (".github/workflows/dukovo.yml".to_string(), fill(WORKFLOW, &[("run", run), ("release", RELEASE)])),
         (
             ".github/dependabot.yml".to_string(),
             fill(DEPENDABOT, &[("updates", &updates.join("\n"))]),
@@ -665,7 +665,12 @@ mod tests {
         assert!(before.contains("permissions:\n  contents: read\n"), "{before}");
         let (test, others) = jobs.split_once("\n  publish:\n").unwrap();
         let (publish, renew) = others.split_once("\n  renew:\n").unwrap();
-        assert!(test.contains("uses: dukovo-os/setup-dukovo@v1"), "{test}");
+        // The Action of this release, whose tag nobody can move, and which
+        // brings this very `dukovo`.
+        assert_eq!(run.matches(&format!("dukovo-os/setup-dukovo@v{RELEASE}\n")).count(), 3);
+        assert_eq!(run.matches(&format!("setup-dukovo/report@v{RELEASE}\n")).count(), 1);
+        // What another job left is in no package that is published.
+        assert!(test.contains("cache: ${{ github.ref_type != 'tag' }}\n"), "{test}");
         assert!(test.contains("run: dukovo check && dukovo test && dukovo pack\n"), "{test}");
         // The job that runs the app's code gets no secret, and those that
         // have the key run none of it.

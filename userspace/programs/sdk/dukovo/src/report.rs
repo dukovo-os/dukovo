@@ -14,11 +14,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use app_build::bundle::{self, Bundle};
 use app_build::project::Project;
 use app_build::{Context, Error, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use toml_edit::{DocumentMut, Item, Table};
 
 use crate::cli::{Command, Given, flag};
 use crate::publish::page;
@@ -148,12 +150,46 @@ struct Step<T> {
     found: Option<T>,
 }
 
-/// The app the report is of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The app the report is of. What its files do not say is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct App {
     name: String,
     version: String,
     sdk: String,
+}
+
+impl App {
+    /// The app in `folder`. A job whose check found that its files are wrong
+    /// has that to report, so then it is what they say all the same.
+    fn read(folder: &Path) -> App {
+        if let Ok(project) = Project::read(folder)
+            && let Ok(version) = project.version()
+        {
+            let Bundle { name, sdk, .. } = &project.bundle;
+            return App { name: name.clone(), version: version.to_string(), sdk: sdk.clone() };
+        }
+        let table = |file: &str| -> DocumentMut {
+            let text = outside::read(&folder.join(file), outside::CARGO_TOML_MOST);
+            text.ok().and_then(|text| text.parse().ok()).unwrap_or_default()
+        };
+        let word = |table: &Table, key: &str| table.get(key)?.as_str().map(str::to_string);
+        let (app, cargo) = (table(bundle::FILE), table("Cargo.toml"));
+        let package = cargo.get("package").and_then(Item::as_table).cloned().unwrap_or_default();
+        let of_folder = || folder.file_name().map(|name| name.to_string_lossy().into_owned());
+        let name = word(&app, "name").or_else(|| word(&package, "name")).or_else(of_folder);
+        App {
+            name: name.unwrap_or_default(),
+            version: word(&app, "version")
+                .or_else(|| word(&package, "version"))
+                .unwrap_or_default(),
+            sdk: word(&app, "sdk").unwrap_or_default(),
+        }
+    }
+
+    /// `Notes 1.3.0`.
+    fn title(&self) -> String {
+        format!("{} {}", self.name, self.version).trim().to_string()
+    }
 }
 
 /// What a job found.
@@ -231,18 +267,14 @@ fn left_in<T: DeserializeOwned>(folder: &Path, name: &str) -> Result<Option<T>> 
 }
 
 impl Job {
-    /// What the commands left in `folder` of `project`.
-    fn read(folder: &Path, project: &Project) -> Result<Job> {
+    /// What the commands left in `folder` of `app`.
+    fn read(folder: &Path, app: App) -> Result<Job> {
         fn step<T: DeserializeOwned>(folder: &Path, name: &str) -> Result<Step<T>> {
             let ended = left_in(folder, &format!("{name}.ended"))?;
             Ok(Step { ended, found: left_in(folder, name)? })
         }
         Ok(Job {
-            app: App {
-                name: project.bundle.name.clone(),
-                version: project.version()?.to_string(),
-                sdk: project.bundle.sdk.clone(),
-            },
+            app,
             check: step(folder, STEPS[0])?,
             test: step(folder, STEPS[1])?,
             pack: step(folder, STEPS[2])?,
@@ -256,7 +288,7 @@ fn report(env: &Env, given: &Given) -> Result<()> {
             "It names the folder in which `dukovo check`, `test` and `pack` leave what they find.",
         )
     })?;
-    let job = Job::read(&left, &Project::read(&work::app_folder(env)?)?)?;
+    let job = Job::read(&left, App::read(&work::app_folder(env)?))?;
     if let Some(to) = given.value("gather") {
         return gather(env, &job, &env.here.join(to), given.value("mark"));
     }

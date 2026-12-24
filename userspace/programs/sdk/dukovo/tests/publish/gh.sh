@@ -31,8 +31,26 @@ case "$*" in
 "api --silent --method POST repos/alex/dunes/pages/builds")
     test -e "$GITHUB_HERE/pages" || not_there
     ;;
+"api --paginate repos/alex/dunes/activity?ref=refs/heads/gh-pages&per_page=100&time_period=week --jq "*)
+    # All that the branch ever was, as if it had been pushed a moment ago.
+    awk '{ print "9999-01-01T00:00:00Z", $1, $2 }' "$REPOSITORY_HERE/logs/refs/heads/gh-pages"
+    ;;
+"api --header Accept: application/vnd.github.raw+json repos/alex/dunes/contents/"*"?ref="*)
+    path=${last#repos/alex/dunes/contents/}
+    git --git-dir "$REPOSITORY_HERE" cat-file blob "${path##*=}:${path%%[?]*}" 2>/dev/null || not_there
+    ;;
+"api repos/alex/dunes/releases?per_page=100 --jq "*)
+    for file in "$releases"/*/files/*; do
+        test ! -e "$file" || echo "${file##*/}"
+    done
+    ;;
 "api repos/alex/dunes --jq .default_branch")
     echo main
+    ;;
+"api repos/alex/dunes/environments/release --jq "*)
+    test -e "$GITHUB_HERE/environment" || not_there
+    test ! -e "$GITHUB_HERE/rules" || cat "$GITHUB_HERE/rules"
+    ! grep -q '"custom_branch_policies":true' "$GITHUB_HERE/environment" || echo shut
     ;;
 "api --silent --method PUT repos/alex/dunes/environments/release --input -")
     cat >"$GITHUB_HERE/environment"

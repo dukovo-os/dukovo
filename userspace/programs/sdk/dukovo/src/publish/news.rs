@@ -54,7 +54,7 @@ pub fn of_version(
         return checked(&words, "the tag's words");
     }
     match git {
-        Some(git) if !is_first && !env.say.is_agreed() && !env.say.is_json() => typed(git, version),
+        Some(git) if !is_first && !env.say.is_agreed() && !env.say.is_json() => typed(git, folder, version),
         _ => Ok(None),
     }
 }
@@ -109,13 +109,15 @@ fn checked(text: &str, named: &str) -> Result<Option<String>> {
 }
 
 /// What the developer types in their editor.
-fn typed(git: &Git, version: &str) -> Result<Option<String>> {
+fn typed(git: &Git, folder: &Path, version: &str) -> Result<Option<String>> {
     if !std::io::stdin().is_terminal() {
         return Ok(None);
     }
     let editor = git.editor()?;
-    let file =
-        std::env::temp_dir().join(format!("dukovo-new-in-{version}-{}.md", std::process::id()));
+    // Beside the build, where nobody else may put anything in its way.
+    let folder = folder.join("target").join("dukovo");
+    std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
+    let file = folder.join(format!("new-in-{version}.md"));
     let text = format!(
         "\n\n{BELOW}\n# What is new in {version}, for the people who have the app: a line or two\n\
          # above this one, for its page and beside the update. None is fine too.\n"

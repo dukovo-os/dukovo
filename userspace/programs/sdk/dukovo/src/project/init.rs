@@ -16,6 +16,7 @@ use app_build::{Error, Result, bundle};
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
+use super::new::git;
 use super::templates::{self, Words};
 use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, below, id_of, sdk_number};
 use crate::Env;
@@ -131,7 +132,9 @@ fn plan(here: &Path, given: &Given, chosen: &str) -> Result<Plan> {
     {
         plan.changes.push(change);
     }
-    for (path, text) in Extras::given(given)?.files(plan.kind) {
+    let extras = Extras::given(given)?;
+    extras.check_github(is_below_top(&folder))?;
+    for (path, text) in extras.files(plan.kind) {
         if below(&folder, &path).exists() {
             plan.kept.push(path);
         } else {
@@ -139,6 +142,12 @@ fn plan(here: &Path, given: &Given, chosen: &str) -> Result<Plan> {
         }
     }
     Ok(plan)
+}
+
+/// Whether `folder` is in a Git repository that begins above it.
+fn is_below_top(folder: &Path) -> bool {
+    let said = git(folder).args(["rev-parse", "--show-prefix"]).output();
+    said.is_ok_and(|said| said.status.success() && !said.stdout.trim_ascii().is_empty())
 }
 
 fn package_name(path: &Path, cargo: &DocumentMut) -> Result<String> {
@@ -454,6 +463,23 @@ mod tests {
         assert!(bundle.contains("name = \"Loan App\""), "{bundle}");
         assert!(bundle.contains("kind = \"command\""), "{bundle}");
         assert!(toolchain.contains("channel = \"dukovo-1.0\""), "{toolchain}");
+    }
+
+    #[test]
+    fn the_workflow_is_for_an_app_at_the_top_of_its_repository() {
+        let files = [("notes/Cargo.toml", LOAN), ("notes/src/main.rs", MAIN)];
+        let top = package("github-below", &files);
+        let folder = top.join("notes");
+        let planned = |text: &str| plan(&folder, &line(text), &own());
+        let begins = |at: &Path| git(at).args(["init", "--quiet"]).status().unwrap().success();
+        assert!(begins(&top));
+        let why = planned("init --github").map(drop).unwrap_err();
+        assert!(why.message.contains("at the top of its repository"), "{why}");
+        planned("init").unwrap();
+        assert!(begins(&folder));
+        let plan = planned("init --github").unwrap();
+        let _ = fs::remove_dir_all(&top);
+        assert!(plan.new.iter().any(|(path, _)| path == ".github/workflows/dukovo.yml"));
     }
 
     #[test]

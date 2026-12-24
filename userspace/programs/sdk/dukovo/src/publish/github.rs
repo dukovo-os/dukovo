@@ -13,17 +13,24 @@
 //! their releases, do not pile up in every clone of the repository. What
 //! others put in the branch, such as `CNAME`, stays, and so do their
 //! commits.
+//!
+//! Whoever may push can also put an old commit back. GitHub's own list of
+//! the repository's pushes tells ([`GitHub::check_is_newest`]).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
 use app_build::{Error, Result};
-use bundle_feed::{Served, is_a_feeds};
+use bundle_feed::{Feed, Served, TIMESTAMP, is_a_feeds};
+
+use serde_json::Value;
 
 use super::git::{self, Blob, Git};
 use super::place::Change;
+use crate::times;
 
 /// The branch the pages are in.
 pub const BRANCH: &str = "gh-pages";
@@ -31,6 +38,21 @@ pub const BRANCH: &str = "gh-pages";
 const HERE: &str = "refs/dukovo/pages";
 /// The line of a commit that the next one takes the place of.
 const REPLACED: &str = "The next `dukovo publish` takes the place of this commit.";
+/// What stands between a version's tag and its commit in a line of the
+/// branch's last commit. A release that has yet to be made needs it.
+const MADE_OF: &str = " is made of ";
+/// The commit in a push that made or removed a branch.
+const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
+/// How far the clocks of those who sign and GitHub's may be apart, in
+/// seconds.
+const APART: u64 = 24 * 60 * 60;
+/// The times GitHub gives its pushes for, each with the days it surely has.
+const PERIODS: [(u64, &str); 4] = [(6, "week"), (27, "month"), (88, "quarter"), (360, "year")];
+/// The longest file that a timestamp of a feed is taken for.
+const FORMER_FILE_MOST: u64 = 1 << 20;
+/// How many commits of the pages that this clone does not have are looked at
+/// for a newer feed.
+const FORMER_MOST: usize = 200;
 /// The biggest file that GitHub takes in a branch.
 const FILE_MOST: u64 = 100 << 20;
 /// The file that names the domain of the pages, and the one that has GitHub
@@ -40,6 +62,11 @@ const AS_IT_IS: &str = ".nojekyll";
 
 /// The environment of the repository whose jobs get the key.
 pub const ENVIRONMENT: &str = "release";
+/// What GitHub is asked to say of it: a line for each rule but that on
+/// branches, and [`SHUT`] when it is for chosen branches alone.
+const ENVIRONMENT_IN_WORDS: &str = "(.protection_rules[].type | select(. != \"branch_policy\")), \
+     (select(.deployment_branch_policy.custom_branch_policies == true) | \"shut\")";
+const SHUT: &str = "shut";
 /// The tags of versions, whose jobs publish.
 const TAGS: &str = "v*";
 
@@ -73,6 +100,65 @@ pub struct Release<'a> {
     pub notes: &'a str,
     /// The version's file.
     pub file: &'a Path,
+}
+
+/// A commit that the pages were at.
+struct Former<'a> {
+    pages: &'a GitHub,
+    commit: &'a str,
+    /// The folder of the pages that is read.
+    below: String,
+    /// Its files, where this clone has them. GitHub has the others for long
+    /// after nothing leads to them any more.
+    here: Option<BTreeMap<String, Blob>>,
+    /// Why GitHub did not give a file that it may well have.
+    failed: RefCell<Option<Error>>,
+}
+
+impl Former<'_> {
+    /// The version of the feed that is there, if there is one.
+    fn version(&self) -> Result<Option<u64>> {
+        let stamp = self.read(TIMESTAMP, FORMER_FILE_MOST);
+        if let Some(error) = self.failed.take() {
+            return Err(error);
+        }
+        // What does not read is no feed of anybody's.
+        let stamp = stamp.ok().flatten();
+        let stamp = stamp.and_then(|stamp| serde_json::from_slice::<Value>(&stamp).ok());
+        Ok(stamp.and_then(|stamp| stamp["signed"]["version"].as_u64()))
+    }
+
+    /// The feed that is there, if all of it is right.
+    fn feed(&self) -> Result<Option<Feed>> {
+        let feed = Feed::read(self);
+        match self.failed.take() {
+            Some(error) => Err(error),
+            None => Ok(feed.ok().flatten()),
+        }
+    }
+}
+
+impl Served for Former<'_> {
+    fn read(&self, path: &str, most: u64) -> std::result::Result<Option<Vec<u8>>, String> {
+        let path = format!("{}{path}", self.below);
+        let too_long = || format!("{path}: longer than the {most} bytes it may be");
+        if let Some(files) = &self.here {
+            let Some(blob) = files.get(&path) else { return Ok(None) };
+            if blob.length > most {
+                return Err(too_long());
+            }
+            return self.pages.git.read(&blob.object).map(Some).map_err(|error| error.message);
+        }
+        let read = self.pages.file_at(self.commit, &path).map_err(|error| {
+            let why = error.message.clone();
+            self.failed.replace(Some(error));
+            why
+        })?;
+        match read {
+            Some(bytes) if bytes.len() as u64 > most => Err(too_long()),
+            read => Ok(read),
+        }
+    }
 }
 
 /// The repository on GitHub that `address`, a remote's, is of.
@@ -182,17 +268,54 @@ pub fn give_key(git: &Git, gh: &OsStr, repository: &str, key: &[u8]) -> Result<(
     // First the environment is shut to every other branch, then it gets the
     // key.
     let environment = format!("repos/{repository}/environments/{ENVIRONMENT}");
-    let policy = r#"{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}"#;
-    let mut put = gh(&["api", "--silent", "--method", "PUT", &environment, "--input", "-"]);
-    GitHub::done(&mut put, Some(policy.as_bytes()), failed)?;
-    let policies = format!("{environment}/deployment-branch-policies");
+    let settings = format!("https://github.com/{repository}/settings/environments");
     let said = git::output(
         "gh",
-        &mut gh(&["api", &policies, "--jq", ".branch_policies[] | .type + \" \" + .name"]),
+        &mut gh(&["api", &environment, "--jq", ENVIRONMENT_IN_WORDS]),
         None,
     )?;
+    let there = said.status.success().then(|| String::from_utf8_lossy(&said.stdout).into_owned());
+    let is_shut = there.as_deref().is_some_and(|there| there.lines().any(|line| line == SHUT));
+    if !is_shut {
+        // What GitHub is told of an environment takes the place of all of its
+        // rules, so one that has some is for its owner to change.
+        if there.is_some_and(|there| !there.trim().is_empty()) {
+            return Err(Error::new(format!(
+                "the environment `{ENVIRONMENT}` of {repository} has rules of its own, and none on \
+                 which branches and tags it is for"
+            ))
+            .hint(format!(
+                "Set its \"Deployment branches and tags\" to \"Selected branches and tags\" at\n\
+                 {settings}, and run this again."
+            )));
+        }
+        let policy = r#"{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}"#;
+        let mut put = gh(&["api", "--silent", "--method", "PUT", &environment, "--input", "-"]);
+        GitHub::done(&mut put, Some(policy.as_bytes()), failed)?;
+    }
+    let policies = format!("{environment}/deployment-branch-policies");
+    let line = ".branch_policies[] | .type + \" \" + .name";
+    let said = git::output("gh", &mut gh(&["api", &policies, "--jq", line]), None)?;
+    if !said.status.success() {
+        return Err(Error::new(format!("{failed}: {}", git::why(&said))));
+    }
     let there = String::from_utf8_lossy(&said.stdout).into_owned();
-    for (kind, name) in [("tag", TAGS), ("branch", main.as_str())] {
+    let wanted = [("tag", TAGS), ("branch", main.as_str())];
+    let is_wanted = |line: &str| wanted.iter().any(|(kind, name)| line == format!("{kind} {name}"));
+    let others: Vec<String> =
+        there.lines().filter(|line| !is_wanted(line)).map(str::to_string).collect();
+    if !others.is_empty() {
+        return Err(Error::new(format!(
+            "the environment `{ENVIRONMENT}` of {repository} is open to more than version tags and \
+             {main}: {}",
+            git::named(&others)
+        ))
+        .hint(format!(
+            "Whoever may push there could publish with your key. Remove these rules at\n\
+             {settings}, and run this again."
+        )));
+    }
+    for (kind, name) in wanted {
         if there.lines().any(|line| line == format!("{kind} {name}")) {
             continue;
         }
@@ -272,14 +395,20 @@ impl GitHub {
             files.insert(AS_IT_IS.to_string(), self.git.keep(b"")?);
         }
         let tree = self.git.write_tree(&files)?;
-        let parents = match &self.tip {
-            None => Vec::new(),
+        let (parents, last) = match &self.tip {
+            None => (Vec::new(), String::new()),
             Some(tip) => match self.git.about(tip)? {
-                (parents, message) if message.lines().any(|line| line == REPLACED) => parents,
-                _ => vec![tip.clone()],
+                (parents, last) if last.lines().any(|line| line == REPLACED) => (parents, last),
+                _ => (vec![tip.clone()], String::new()),
             },
         };
-        let message = format!("{}\n\n{REPLACED}\n", change.why);
+        // The line stays until the next version, whatever is done before.
+        let made_of = match &change.made_of {
+            Some((tag, commit)) => Some(format!("{tag}{MADE_OF}{commit}")),
+            None => last.lines().find(|line| line.contains(MADE_OF)).map(str::to_string),
+        };
+        let made_of = made_of.map_or_default(|line| format!("{line}\n\n"));
+        let message = format!("{}\n\n{made_of}{REPLACED}\n", change.why);
         let commit = self.git.commit_tree(&tree, &parents, &message)?;
         self.git.replace(&self.remote, BRANCH, self.tip.as_deref(), &commit).map_err(|error| {
             error.hint(
@@ -289,6 +418,145 @@ impl GitHub {
         self.tip = Some(commit);
         self.files = files;
         Ok(())
+    }
+
+    /// The commit that the version of the tag `tag` is made of, as the last
+    /// commit of the pages says; none when that is of another version.
+    ///
+    /// # Errors
+    ///
+    /// If Git fails.
+    pub fn commit_of(&self, tag: &str) -> Result<Option<String>> {
+        let Some(tip) = &self.tip else { return Ok(None) };
+        let (_, message) = self.git.about(tip)?;
+        let commit = message.lines().find_map(|line| line.strip_prefix(tag)?.strip_prefix(MADE_OF));
+        Ok(commit.map(str::to_string))
+    }
+
+    /// Checks that the pages never had a newer feed below `below` than
+    /// `feed`, the one they have now, among those that `is_ours` knows as
+    /// the app's. What a feed made from an old one lacks, such as a
+    /// withdrawal, would be lost.
+    ///
+    /// # Errors
+    ///
+    /// If they had one, or GitHub does not tell.
+    pub fn check_is_newest(
+        &self,
+        below: &str,
+        feed: &Feed,
+        is_ours: impl Fn(&Feed) -> bool,
+    ) -> Result<()> {
+        // A feed's version is the time it was signed, and it is pushed then.
+        let since = feed.version().min(times::now()).saturating_sub(APART);
+        let mut asked = 0;
+        for commit in self.pushed_since(since)? {
+            let here = if self.git.has(&commit)? { Some(self.git.files(&commit)?) } else { None };
+            asked += usize::from(here.is_none());
+            if asked > FORMER_MOST {
+                return Err(Error::new(format!(
+                    "{BRANCH} of {} was pushed too often to look for a newer feed in all of it",
+                    self.repository
+                ))
+                .hint("Sign it on the computer that published last, which knows how new it is."));
+            }
+            let below = format!("{}{below}", self.below);
+            let former =
+                Former { pages: self, commit: &commit, below, here, failed: RefCell::new(None) };
+            if former.version()?.is_none_or(|version| version <= feed.version()) {
+                continue;
+            }
+            // Anybody who may push can write a number: only the app's own key
+            // says that there was such a feed.
+            if former.feed()?.is_some_and(|former| is_ours(&former)) {
+                return Err(Error::new(format!(
+                    "{BRANCH} of {} had a newer feed than it has now",
+                    self.repository
+                ))
+                .hint(format!(
+                    "An old commit was put back. This puts back the newest, if nothing else came \
+                     since:\n  git fetch {remote} {commit}\n  \
+                     git push --force {remote} {commit}:refs/heads/{BRANCH}",
+                    remote = self.remote
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The commits that the pages were at since `since`, a time in seconds
+    /// since 1970, the newest first, without the one they are at.
+    fn pushed_since(&self, since: u64) -> Result<Vec<String>> {
+        let days = times::now().saturating_sub(since) / (24 * 60 * 60);
+        let period = PERIODS.iter().find(|(surely, _)| days < *surely);
+        let period = period.map_or_default(|(_, name)| format!("&time_period={name}"));
+        let path = format!(
+            "repos/{}/activity?ref=refs/heads/{BRANCH}&per_page=100{period}",
+            self.repository
+        );
+        let line = ".[] | [.timestamp, .before, .after] | join(\" \")";
+        let mut gh = self.gh(["api", "--paginate", path.as_str(), "--jq", line]);
+        let said = git::output("gh", &mut gh, None)?;
+        if !said.status.success() {
+            return Err(GitHub::said(&git::why(&said)));
+        }
+        let since = times::rfc3339(since);
+        let mut seen = BTreeSet::from([NO_COMMIT]);
+        seen.extend(self.tip.as_deref());
+        let said = String::from_utf8_lossy(&said.stdout);
+        let mut commits = Vec::new();
+        for line in said.lines() {
+            // Times of one form are in order as text.
+            let mut words = line.split(' ');
+            if words.next().is_none_or(|time| time < since.as_str()) {
+                continue;
+            }
+            // What came after, and then what was there before it.
+            for commit in words.rev() {
+                if seen.insert(commit) {
+                    commits.push(commit.to_string());
+                }
+            }
+        }
+        Ok(commits)
+    }
+
+    /// The file `path` of `commit`, as GitHub has it.
+    fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let path = format!("repos/{}/contents/{path}?ref={commit}", self.repository);
+        let raw = "Accept: application/vnd.github.raw+json";
+        let said = git::output("gh", &mut self.gh(["api", "--header", raw, &path]), None)?;
+        if said.status.success() {
+            return Ok(Some(said.stdout));
+        }
+        let why = git::why(&said);
+        // It says 404 too of a commit that it no longer has.
+        if why.contains("HTTP 404") && !why.contains("No commit found") {
+            return Ok(None);
+        }
+        Err(GitHub::said(&why))
+    }
+
+    /// Whether a release of the repository has a package of `program`.
+    ///
+    /// # Errors
+    ///
+    /// If GitHub cannot be asked.
+    pub fn has_released(&self, program: &str) -> Result<bool> {
+        let path = format!("repos/{}/releases?per_page=100", self.repository);
+        let mut gh = self.gh(["api", path.as_str(), "--jq", ".[].assets[].name"]);
+        let said = git::output("gh", &mut gh, None)?;
+        if !said.status.success() {
+            return Err(GitHub::said(&git::why(&said)));
+        }
+        let is_a_version = |name: &str| {
+            let version = name.strip_prefix(program).and_then(|rest| rest.strip_prefix('-'));
+            version.is_some_and(|version| {
+                version.starts_with(|first: char| first.is_ascii_digit())
+                    && version.ends_with(&format!(".{}", dkv::EXTENSION))
+            })
+        };
+        Ok(String::from_utf8_lossy(&said.stdout).lines().any(is_a_version))
     }
 
     fn gh<S: AsRef<OsStr>>(&self, arguments: impl IntoIterator<Item = S>) -> Command {
@@ -309,8 +577,13 @@ impl GitHub {
         if ["HTTP 404", "HTTP 422"].iter().any(|word| why.contains(word)) {
             return Ok(false);
         }
-        Err(Error::new(format!("GitHub said: {why}"))
-            .hint("`gh auth status` says whether you are signed in."))
+        Err(GitHub::said(&why))
+    }
+
+    /// The error of a call that GitHub answered with `why`.
+    fn said(why: &str) -> Error {
+        Error::new(format!("GitHub said: {why}"))
+            .hint("`gh auth status` says whether you are signed in.")
     }
 
     /// Runs `gh`, and gives an error that begins with `failed` if it does.
@@ -400,8 +673,7 @@ impl GitHub {
         if why.contains("release not found") {
             return Ok(None);
         }
-        Err(Error::new(format!("GitHub said: {why}"))
-            .hint("`gh auth status` says whether you are signed in."))
+        Err(GitHub::said(&why))
     }
 
     /// Whether the release `tag` is there with the file `name`.

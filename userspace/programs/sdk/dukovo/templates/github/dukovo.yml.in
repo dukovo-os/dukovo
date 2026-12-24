@@ -26,11 +26,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dukovo-os/setup-dukovo@v1
+      # A tag's build takes nothing that another job left.
+      - uses: dukovo-os/setup-dukovo@v{release}
+        with:
+          cache: ${{ github.ref_type != 'tag' }}
       - run: {run}
       # What they found, the package to try and the pictures that differ, on
       # the page of the run.
-      - uses: dukovo-os/setup-dukovo/report@v1
+      - uses: dukovo-os/setup-dukovo/report@v{release}
         if: ${{ !cancelled() }}
 
   # Has the app's key, and so runs none of the app's code: it signs the
@@ -40,13 +43,15 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     environment: release
-    concurrency: dukovo-publish
+    concurrency:
+      group: dukovo-publish
+      queue: max # each waits for its turn, and none takes another's place
     permissions:
       contents: write # the release, and the branch gh-pages
       pages: write # asks GitHub to serve what is on it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dukovo-os/setup-dukovo@v1
+      - uses: dukovo-os/setup-dukovo@v{release}
         with:
           cache: false
           machine: false
@@ -66,14 +71,16 @@ jobs:
     environment:
       name: release
       deployment: false
-    concurrency: dukovo-publish
+    concurrency:
+      group: dukovo-publish
+      queue: max # each waits for its turn, and none takes another's place
     permissions:
       actions: write # keeps this schedule on
       contents: write
       pages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dukovo-os/setup-dukovo@v1
+      - uses: dukovo-os/setup-dukovo@v{release}
         with:
           cache: false
           machine: false

@@ -296,6 +296,15 @@ impl Feed {
         rooted_in(&self.root.signed, &tuf_key(key))
     }
 
+    /// Whether `key` alone signed it at some time: one of its roots is `key`'s,
+    /// and each later one is from whom that key, or the next, gave it to.
+    #[must_use]
+    pub fn was_signed_by(&self, key: &PublicKey) -> bool {
+        let key = tuf_key(key);
+        let mut roots = self.roots.iter().filter_map(|root| Signed::<Root>::parse(root).ok());
+        roots.any(|root| rooted_in(&root.signed, &key))
+    }
+
     /// The versions it lists of every bundle, the newest first.
     #[must_use]
     pub fn versions(&self) -> Vec<Version> {

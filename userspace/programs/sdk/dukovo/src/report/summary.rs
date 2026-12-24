@@ -18,13 +18,15 @@ use crate::outside;
 use crate::publish::page::{escaped, held};
 use crate::say::{printable, size_in_words};
 
-/// How many findings, failed tests and pictures are shown, and how much of
-/// what a test wrote: GitHub takes a megabyte from a step.
+/// How many findings, failed tests, pictures and permissions are shown, and
+/// how many bytes of HTML of what a test wrote. GitHub shows nothing of a
+/// step whose report is over a megabyte, which these keep it below.
 const FINDINGS_MOST: usize = 50;
 const FAILED_MOST: usize = 30;
 const PICTURES_MOST: usize = 60;
+const ASKS_MOST: usize = 40;
 const OUTPUT_MOST: usize = 16 << 10;
-/// The longest line that is taken as it is.
+/// The longest line, in bytes of HTML.
 const LINE_MOST: usize = 500;
 /// The biggest picture that is shown.
 const PICTURE_MOST: u64 = 8 << 20;
@@ -102,7 +104,19 @@ fn without(name: &'static str, ended: Option<&Ended>) -> Row {
 
 /// A line of somebody else's words as HTML.
 fn line(text: &str) -> String {
-    escaped(&printable(text, LINE_MOST))
+    let text = printable(text, LINE_MOST);
+    escaped(&text[..fitting(text.chars(), LINE_MOST)])
+}
+
+/// How many bytes the first of `letters` have that take no more than `most`
+/// as HTML.
+fn fitting(letters: impl Iterator<Item = char>, most: usize) -> usize {
+    let mut taken = 0;
+    let fits = letters.take_while(|letter| {
+        taken += escaped(letter.encode_utf8(&mut [0; 4])).len();
+        taken <= most
+    });
+    fits.map(char::len_utf8).sum()
 }
 
 fn checked(step: &Step<Checked>) -> Row {
@@ -149,20 +163,20 @@ fn packed(step: &Step<Packed>, than: Option<&str>) -> Vec<Row> {
     let Some(found) = &step.found else {
         return vec![without("Package", step.ended.as_ref())];
     };
-    let asks: Vec<String> = found
-        .asks
-        .iter()
-        .map(|(name, why)| {
-            let why = if why.is_empty() { String::new() } else { format!(", \"{}\"", line(why)) };
-            format!("<b>{}</b>{why}", line(name))
-        })
-        .collect();
-    let text = match (found.is_compared, asks.len()) {
+    let asks = found.asks.iter().take(ASKS_MOST).map(|(name, why)| {
+        let why = if why.is_empty() { String::new() } else { format!(", \"{}\"", line(why)) };
+        format!("<b>{}</b>{why}", line(name))
+    });
+    let mut asks = asks.collect::<Vec<_>>().join("; ");
+    if let Some(more @ 1..) = found.asks.len().checked_sub(ASKS_MOST) {
+        let _ = write!(asks, "; and {more} more, in the log");
+    }
+    let text = match (found.is_compared, found.asks.len()) {
         (true, 0) => "Asks for nothing more".to_string(),
-        (true, 1) => format!("Asks for one thing more: {}", asks[0]),
-        (true, some) => format!("Asks for {some} things more: {}", asks.join("; ")),
+        (true, 1) => format!("Asks for one thing more: {asks}"),
+        (true, some) => format!("Asks for {some} things more: {asks}"),
         (false, 0) => "Asks for nothing".to_string(),
-        (false, _) => format!("Asks for {}", asks.join("; ")),
+        (false, _) => format!("Asks for {asks}"),
     };
     let size = size_in_words(found.bytes);
     let than = than.map_or_else(|| "the one before".to_string(), line);
@@ -205,9 +219,11 @@ pub fn markdown(job: &Job, links: &Links<'_>) -> String {
     rows.insert(1, checked(&job.check));
     rows.extend(packed(&job.pack, links.than));
 
-    let App { name, version, sdk } = &job.app;
-    let mut out =
-        format!("<h2>{} {} on Dukovo SDK {}</h2>\n\n", line(name), line(version), line(sdk));
+    let mut out = format!("<h2>{}", line(&job.app.title()));
+    if !job.app.sdk.is_empty() {
+        let _ = write!(out, " on Dukovo SDK {}", line(&job.app.sdk));
+    }
+    out.push_str("</h2>\n\n");
     // Writing to a string does not fail.
     let _ = writeln!(out, "{}\n\n<table>", heading(job, &rows));
     for Row { stands, name, text, seconds } in &rows {
@@ -231,8 +247,8 @@ pub fn markdown(job: &Job, links: &Links<'_>) -> String {
         let file = line(&package_name(found, links.mark));
         let _ = writeln!(
             out,
-            "\n📦 <a href=\"{}\"><b>{file}</b></a>, {}<br>To try it: \
-             <code>dukovo run {file}</code>",
+            "\n<p>📦 <a href=\"{}\"><b>{file}</b></a>, {}<br>To try it: \
+             <code>dukovo run {file}</code></p>",
             escaped(at),
             size_in_words(found.bytes)
         );
@@ -260,14 +276,15 @@ fn failed(out: &mut String, found: &Tested) {
     }
     out.push_str("\n<h3>What failed</h3>\n");
     for test in found.failed.iter().take(FAILED_MOST) {
-        let end = test.output.ceil_char_boundary(test.output.len().saturating_sub(OUTPUT_MOST));
+        let output = test.output.trim_end();
+        let from = output.len() - fitting(output.chars().rev(), OUTPUT_MOST);
         // An element of its own, after an empty line: what is in it is text
         // up to its end, with the empty lines a test wrote.
         let _ = write!(
             out,
             "\n<details><summary><code>{}</code></summary>\n\n<pre>\n{}\n</pre>\n\n</details>\n",
             line(&test.name),
-            escaped(test.output[end..].trim_end())
+            escaped(&output[from..])
         );
     }
     if let Some(more @ 1..) = found.failed.len().checked_sub(FAILED_MOST) {
@@ -282,12 +299,13 @@ fn differing(out: &mut String, found: &Tested, at: Option<&str>) {
         let new = if picture.before.is_none() { ", which is new" } else { "" };
         let _ = writeln!(out, "<li>{}{new}</li>", line(&picture.name));
     }
-    out.push_str("</ul>\n\n");
+    // An element, so that a name in it is no Markdown.
+    out.push_str("</ul>\n\n<p>");
     if let Some(at) = at {
         let _ =
             write!(out, "<a href=\"{}\"><b>See them beside those before</b></a><br>", escaped(at));
     }
-    let _ = writeln!(out, "{}", accept(found.differing.len(), &first.name));
+    let _ = writeln!(out, "{}</p>", accept(found.differing.len(), &first.name));
 }
 
 /// How to take the pictures if they are right.
@@ -303,7 +321,7 @@ fn accept(count: usize, first: &str) -> String {
 ///
 /// If one cannot be read.
 pub fn pictures(app: &App, differing: &[Picture]) -> Result<String> {
-    let title = format!("{} {}: pictures that differ", line(&app.name), line(&app.version));
+    let title = format!("{}: pictures that differ", line(&app.title()));
     let mut out = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \

@@ -200,10 +200,11 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     desk.write("app/.gitignore", "/target/\n")?;
     desk.run(Path::new("git"), &["init", "--quiet"])?;
     desk.dukovo(&["key", "use", "../key"])?;
-    desk.publishes(ctx, ["1.0.0"; 2], &[], "first")?;
+    // Nothing on this computer can say what the address serves.
+    desk.publishes(ctx, ["1.0.0"; 2], &["--first"], "first")?;
     desk.dukovo(&["key", "move"])?;
     desk.publishes(ctx, ["1.0.0", "1.1.0"], &[], "second")?;
-    desk.publishes(ctx, ["1.1.0", "1.2.0"], &["--test"], "third")?;
+    desk.publishes(ctx, ["1.1.0", "1.2.0"], &["--test", "--first"], "third")?;
     desk.publishes(ctx, ["1.2.0"; 2], &["--test"], "fourth")?;
 
     desk.write("serve", FEED_SERVER)?;
