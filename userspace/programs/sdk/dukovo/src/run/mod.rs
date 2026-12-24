@@ -19,6 +19,7 @@ mod advice;
 mod frames;
 mod log;
 mod package;
+mod recorded;
 mod report;
 mod reread;
 mod watch;

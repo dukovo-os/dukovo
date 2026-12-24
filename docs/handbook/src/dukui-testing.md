@@ -183,8 +183,11 @@ app comes to the same state, with nothing done outside of it.
 ```
 
 `Recording::save` writes one into a file and `Recording::read` reads it, so a
-person's way to a fault can be a test. The [inspector](dukui-inspector.md)
-writes such a test for the step you stand at.
+person's way to a fault can be a test. **Make a Test of This** in the
+[inspector](dukui-inspector.md) writes such a test for the step you stand at,
+and its recording, into the project of an app that `dukovo` runs. The test
+goes into the module `tests` beside the function that makes the app, one like
+`fn notes() -> App`, and fails until you write its last line.
 
 `is_whole()` is false when the recording no longer fits the app, and `played`
 says why. Three things keep a recording from fitting:
