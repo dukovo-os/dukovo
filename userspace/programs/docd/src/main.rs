@@ -7,12 +7,14 @@
 #![forbid(unsafe_code)]
 
 use std::io;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use docd::authd::Authd;
-use docd::outside::{Given, Outside};
+use docd::bundled::Bundled;
+use docd::outside::{Apps, Given, Outside};
 use docd::process::file_job;
 use docd::report::{report, report_faults};
 use docd::trash::Trash;
@@ -42,16 +44,24 @@ fn given() -> io::Result<Given> {
         clock: CLOCK.into(),
         turn: Arc::default(),
     };
+    let authd = Authd::at(Path::new(accounts::SOCKET));
+    let bundled = Bundled::of(authd.clone());
+    let name = move |stream: &UnixStream| {
+        let lineage = lineage::of(stream)?;
+        let numbers: Vec<u64> = lineage.processes.iter().map(|process| process.number).collect();
+        bundled.app_of(&numbers)
+    };
     Ok(Given {
         person,
         state,
         trash,
-        authd: Authd::at(Path::new(accounts::SOCKET)),
+        authd,
         start: Box::new(file_job),
         peer: |stream| {
             let process = u32::try_from(lineage::peer(stream)?).unwrap_or_default();
             Ok((process, net::peer_user(stream)?))
         },
+        apps: Apps { keep: lineage::keep, name: Box::new(name) },
     })
 }
 

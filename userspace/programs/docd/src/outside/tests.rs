@@ -26,7 +26,7 @@ use file_work::said::{Group, How};
 use file_work::{join, lines};
 use sysapi::net;
 
-use super::{CONNS_MAX, Given, Outside};
+use super::{Apps, CONNS_MAX, Given, Outside};
 use crate::authd::Authd;
 use crate::process::Process;
 use crate::trash::Trash;
@@ -82,6 +82,7 @@ impl Computer {
             authd: Authd::at(&self.folder.join("authd")),
             start: Box::new(job_on_a_thread),
             peer: |stream| Ok((7, net::peer_user(stream)?)),
+            apps: Apps { keep: |_| Ok(()), name: Box::new(|_| Ok(None)) },
         };
         self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
     }
@@ -167,12 +168,16 @@ fn play_authd(
         let Ok(Request::Files { ref asked, .. }) = Request::decode(&bytes[..len]) else { panic!() };
         match serde_json::from_str(asked).unwrap() {
             AskedOfAuthd::Serve => {
-                let _ = fs::remove_file(folder.join("files"));
-                let listener = UnixListener::bind(folder.join("files")).unwrap();
-                net::send_with_fds(&stream, b"ok\n", &[listener.as_fd()]).unwrap();
+                let listeners = ["files", "apps"].map(|name| {
+                    let _ = fs::remove_file(folder.join(name));
+                    UnixListener::bind(folder.join(name)).unwrap()
+                });
+                net::send_with_fds(&stream, b"ok\n", &listeners.each_ref().map(AsFd::as_fd))
+                    .unwrap();
                 serves = Some(stream);
             }
             AskedOfAuthd::Running(_) => stream.write_all(b"ok\n").unwrap(),
+            AskedOfAuthd::Bundled => panic!("no app is asked about here"),
             AskedOfAuthd::Allow { program } => {
                 assert_eq!(program, 7);
                 let [plan, reports, words]: [OwnedFd; 3] = given.try_into().unwrap();

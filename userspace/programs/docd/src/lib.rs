@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authd;
+pub mod bundled;
 pub mod desk;
 pub mod history;
 pub mod jobs;
@@ -19,3 +20,4 @@ pub mod records;
 pub mod report;
 pub mod service;
 pub mod trash;
+pub mod who;

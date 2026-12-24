@@ -29,6 +29,7 @@ use crate::desk::{Conn, Desk, Open};
 use crate::history::{Done, History};
 use crate::jobs::{For, Job, Jobs, Order, Stage, doing};
 use crate::records::{Loaded, Note, Record, Way};
+use crate::who::Who;
 
 /// How long a job runs before what it does is written down, so that it can
 /// go on after a crash.
@@ -57,12 +58,12 @@ pub struct Now {
 /// What the service hears.
 #[derive(Debug)]
 pub enum Heard {
-    /// The process `program` connected.
+    /// Somebody connected.
     Connected {
         /// The number the connection has from now on.
         conn: Conn,
-        /// The process.
-        program: u32,
+        /// Who it is.
+        who: Who,
     },
     /// Its first line.
     Greeted {
@@ -328,8 +329,8 @@ impl Service {
     pub fn hears(&mut self, heard: Heard, now: Now) -> Vec<Does> {
         self.now = now;
         match heard {
-            Heard::Connected { conn, program } => {
-                self.desks.insert(conn, Desk::new(program));
+            Heard::Connected { conn, who } => {
+                self.desks.insert(conn, Desk::new(who));
             }
             Heard::Greeted { conn, hello } => self.greeted(conn, hello),
             Heard::Said { conn, asked } => self.said(conn, asked),
@@ -545,7 +546,7 @@ impl Service {
         };
         let mut job = Job::new(doing, is_for, order, (self.now.wall, self.now.tick));
         let desk = asker.and_then(|(conn, _)| self.desks.get(&conn));
-        job.program = desk.map_or(0, |desk| desk.program);
+        job.program = desk.map_or(0, Desk::program);
         job.asker = asker;
         self.jobs.add(job);
         number

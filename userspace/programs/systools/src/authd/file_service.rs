@@ -4,11 +4,11 @@
 //! The file services of the people, docd(8), one for each who is signed in
 //! (ADR 1220), and what it asks of authd (`file_work::allow`).
 //!
-//! authd makes the socket that a person's programs reach their docd by, in
+//! authd makes the sockets that a person's programs reach their docd by, in
 //! a folder of root's, so that none of them takes docd's place there. It
-//! waits on the socket itself while no docd runs, starts one at the first
-//! connection, and hands it the socket. docd ends with the person's last
-//! session, however long a program of theirs is left behind.
+//! waits on them itself while no docd runs, starts one at the first
+//! connection, and hands it all of them ([`Socket::ALL`]). docd ends with the
+//! person's last session, however long a program of theirs is left behind.
 //!
 //! authd may be started again while docd works. The number of each docd's
 //! process stands in the same folder: the next authd finds the ones that
@@ -28,11 +28,11 @@ use std::{fs, mem};
 use accounts::request::Answer;
 use accounts::screens::ScreenEvent;
 use accounts::{User, rescue};
-use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Told};
+use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Socket, Told};
 use file_work::lines;
 use radix_abi::process::LoginKind;
 
-use super::{Authd, Files, Peer, guest, screens};
+use super::{Authd, Files, Peer, guest, runs, screens};
 use crate::proc::{self, Process};
 use crate::{signin, util};
 
@@ -78,8 +78,9 @@ pub(super) struct FileServices {
 /// The file service of one person.
 struct Service {
     name: String,
-    /// Its socket. None while a docd that an earlier authd started has it.
-    listener: Option<UnixListener>,
+    /// Its sockets, in the order of [`Socket::ALL`]. None while a docd that
+    /// an earlier authd started has them.
+    listeners: Option<Vec<UnixListener>>,
     docd: Option<Docd>,
     /// How many ended soon after their start, in a row, and until when none
     /// is started.
@@ -141,10 +142,10 @@ impl Docd {
 }
 
 impl Service {
-    fn new(name: &str, listener: Option<UnixListener>) -> Service {
+    fn new(name: &str, listeners: Option<Vec<UnixListener>>) -> Service {
         Service {
             name: name.to_owned(),
-            listener,
+            listeners,
             docd: None,
             short: 0,
             rest: None,
@@ -170,10 +171,10 @@ impl Service {
         let rest = Duration::from_secs(1 << self.short.min(5)).min(REST_MAX);
         (self.short, self.rest) = (self.short + 1, Some(now + rest));
         // Whoever waits hears that nobody comes: their connections go with
-        // the socket, and the next docd gets another. None is taken from
-        // this one, since docd had it too: a program of the person's that
-        // got hold of it could have authd wait there for good.
-        self.listener = None;
+        // the sockets, and the next docd gets others. None is taken from
+        // these, since docd had them too: a program of the person's that
+        // got hold of one could have authd wait there for good.
+        self.listeners = None;
     }
 
     /// What sessiond is to be told for the person's screen session `screen`,
@@ -209,10 +210,13 @@ enum Telling {
 }
 
 impl FileServices {
-    /// The people whose sockets authd waits on, in order.
+    /// The sockets authd waits on, with the people whose they are.
     pub(super) fn waiting(&self, now: Instant) -> Vec<(u32, &UnixListener)> {
         let waits = self.of.iter().filter(|(_, service)| service.waits(now));
-        waits.filter_map(|(&uid, service)| Some((uid, service.listener.as_ref()?))).collect()
+        let sockets = waits.flat_map(|(&uid, service)| {
+            service.listeners.iter().flatten().map(move |listener| (uid, listener))
+        });
+        sockets.collect()
     }
 
     /// Has sessiond, which connected again, told of all work once more.
@@ -262,22 +266,35 @@ fn sessions_among(processes: &[Process]) -> Vec<(u32, u64)> {
     processes.iter().filter(is_first).map(|process| (process.user, process.number)).collect()
 }
 
-/// Makes the socket of `user`'s docd, in place of one that is there.
-fn bind(user: &User) -> io::Result<UnixListener> {
-    let folder = allow::folder(user.uid);
-    match fs::DirBuilder::new().mode(0o755).create(&folder) {
-        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
-        _ => {}
+/// Makes the sockets of `user`'s docd, in place of those that are there.
+fn bind(user: &User) -> io::Result<Vec<UnixListener>> {
+    for folder in [allow::folder(user.uid), allow::apps_folder(user.uid)] {
+        match fs::DirBuilder::new().mode(0o755).create(&folder) {
+            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+            _ => {}
+        }
     }
-    let path = allow::socket(user.uid);
-    match fs::remove_file(&path) {
+    let bound = |socket: Socket| {
+        let listener = bind_at(&socket.path(user.uid), user)?;
+        if socket == Socket::Apps {
+            // The first app connects before there is a docd to ask for it.
+            sysapi::lineage::keep(&listener)?;
+        }
+        Ok(listener)
+    };
+    Socket::ALL.into_iter().map(bound).collect()
+}
+
+/// Makes the socket of `user`'s at `path`.
+fn bind_at(path: &str, user: &User) -> io::Result<UnixListener> {
+    match fs::remove_file(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
-    let listener = UnixListener::bind(&path)?;
+    let listener = UnixListener::bind(path)?;
     // Root's alone until here, as nobody else may write to it.
-    std::os::unix::fs::lchown(&path, Some(user.uid), Some(user.gid))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    std::os::unix::fs::lchown(path, Some(user.uid), Some(user.gid))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
 }
@@ -324,7 +341,7 @@ impl Authd {
         }
     }
 
-    /// Makes the socket of `user`'s file service, if there is none, before
+    /// Makes the sockets of `user`'s file service, if there are none, before
     /// the first program of a session of theirs runs.
     pub(super) fn open_file_service(&mut self, user: &User) {
         if !user.is_person() || rescue::is_rescue() || self.file_services.of.contains_key(&user.uid)
@@ -332,22 +349,25 @@ impl Authd {
             return;
         }
         match bind(user) {
-            Ok(listener) => {
-                let service = Service::new(&user.name, Some(listener));
+            Ok(listeners) => {
+                let service = Service::new(&user.name, Some(listeners));
                 self.file_services.of.insert(user.uid, service);
             }
             // They sign in all the same.
             Err(err) => eprintln!(
-                "authd: the socket {} cannot be made: {}",
-                allow::socket(user.uid),
+                "authd: the sockets in {} cannot be made: {}",
+                allow::folder(user.uid),
                 util::strip_os_error(&err)
             ),
         }
     }
 
     /// Starts the file service of the person `uid`, to whom a program of
-    /// theirs has connected.
+    /// theirs has connected, by one socket or by several at once.
     pub(super) fn start_file_service(&mut self, uid: u32, now: Instant) {
+        if self.file_services.of.get(&uid).is_none_or(|service| !service.waits(now)) {
+            return;
+        }
         let started = self.started_file_service(uid);
         let Some(service) = self.file_services.of.get_mut(&uid) else { return };
         match started {
@@ -427,10 +447,10 @@ impl Authd {
                 docd.ends.filter(|&by| by > now).into_iter().for_each(&mut later);
                 return true;
             }
-            if service.listener.is_none() && service.waits(now) {
-                // The one that had the socket ended.
+            if service.listeners.is_none() && service.waits(now) {
+                // The one that had the sockets ended.
                 match bind_for(uid) {
-                    Ok(listener) => service.listener = Some(listener),
+                    Ok(listeners) => service.listeners = Some(listeners),
                     Err(why) => {
                         eprintln!("authd: {why}");
                         service.rest = Some(now + REST_MAX);
@@ -487,8 +507,8 @@ impl Authd {
             Ok(Asked::Serve) => {
                 let stream = &self.clients[i].stream;
                 match service.serve(stream, peer.user, now) {
-                    Ok(socket) => {
-                        self.clients[i].answer_fds.push(socket);
+                    Ok(sockets) => {
+                        self.clients[i].answer_fds = sockets;
                         Some((Answer::Done(String::new()), now))
                     }
                     Err(why) => refused(Refused::Failed(why)),
@@ -504,40 +524,54 @@ impl Authd {
             Ok(Asked::Allow { program }) => {
                 self.allow(i, files, (asked, program), password, peer, now)
             }
+            Ok(Asked::Bundled) => match runs::to_bundled_for(peer.user) {
+                Ok(connection) => {
+                    self.clients[i].answer_fds = vec![connection];
+                    Some((Answer::Done(String::new()), now))
+                }
+                Err(why) => refused(Refused::Failed(why)),
+            },
             Err(err) => refused(Refused::Unclear(err.to_string())),
         }
     }
 }
 
 impl Service {
-    /// Gives docd, at the other end of `stream`, its socket, and keeps the
+    /// Gives docd, at the other end of `stream`, its sockets, and keeps the
     /// connection to tell it when to end.
-    fn serve(&mut self, stream: &UnixStream, uid: u32, now: Instant) -> Result<OwnedFd, String> {
-        if self.listener.is_none() {
-            // The one it had is out of authd's reach.
-            self.listener = Some(bind_for(uid)?);
-        }
-        let failed = |err: io::Error| format!("its socket: {}", util::strip_os_error(&err));
-        let socket = match &self.listener {
-            Some(listener) => listener.as_fd().try_clone_to_owned().map_err(failed)?,
-            None => return Err("its socket is gone".into()),
+    fn serve(
+        &mut self,
+        stream: &UnixStream,
+        uid: u32,
+        now: Instant,
+    ) -> Result<Vec<OwnedFd>, String> {
+        let listeners = match self.listeners.take() {
+            Some(listeners) => listeners,
+            // The ones it had are out of authd's reach.
+            None => bind_for(uid)?,
         };
+        let failed = |err: io::Error| format!("its sockets: {}", util::strip_os_error(&err));
+        let given: io::Result<Vec<OwnedFd>> =
+            listeners.iter().map(|one| one.as_fd().try_clone_to_owned()).collect();
+        self.listeners = Some(listeners);
+        let sockets = given.map_err(failed)?;
         let link = stream.try_clone().map_err(failed)?;
         if let Some(docd) = &mut self.docd {
             // One that is to end is told so again, by this connection.
             (docd.link, docd.ends, docd.look) = (Some(link), None, now);
         }
-        Ok(socket)
+        Ok(sockets)
     }
 }
 
 /// [`bind`], for the account `uid`.
-fn bind_for(uid: u32) -> Result<UnixListener, String> {
+fn bind_for(uid: u32) -> Result<Vec<UnixListener>, String> {
     let files = Files::read()?;
     let user = files.users.entries().find(|user| user.uid == uid);
     let user = user.ok_or_else(|| format!("user {uid} has no account"))?;
     bind(user).map_err(|err| {
-        format!("the socket {} cannot be made: {}", allow::socket(uid), util::strip_os_error(&err))
+        let folder = allow::folder(uid);
+        format!("the sockets in {folder} cannot be made: {}", util::strip_os_error(&err))
     })
 }
 
