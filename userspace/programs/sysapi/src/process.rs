@@ -346,7 +346,8 @@ pub fn thread() -> u64 {
     {
         use radix_abi::{process, startup};
         // It fails for no thread.
-        process::thread_id(&crate::kernel::SYS, startup::SLOT_PROCESS).unwrap_or(0)
+        process::thread_id(&crate::kernel::SYS, startup::SLOT_PROCESS)
+            .map_or(0, |answer| answer.thread)
     }
     #[cfg(not(target_os = "radix"))]
     {

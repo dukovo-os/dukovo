@@ -38,7 +38,17 @@ pub struct Loader {
 ///
 /// When it cannot be read, or is no trace. A file that ends in the middle
 /// of a part, as after a copy that was broken off, is read up to there.
-pub fn read(mut file: impl io::Read) -> io::Result<Trace> {
+pub fn read(file: impl io::Read) -> io::Result<Trace> {
+    Ok(begin(file)?.finish())
+}
+
+/// Reads what is in `file` as [`read`] does, for a trace that more is to
+/// come of.
+///
+/// # Errors
+///
+/// As for [`read`].
+pub fn begin(mut file: impl io::Read) -> io::Result<Loader> {
     let no_trace = |why: Malformed| io::Error::new(io::ErrorKind::InvalidData, why);
     let mut head = [0; HEAD.len()];
     let head_read = file.read_exact(&mut head);
@@ -53,7 +63,7 @@ pub fn read(mut file: impl io::Read) -> io::Result<Trace> {
     let mut buffer = vec![0; READ];
     loop {
         match file.read(&mut buffer) {
-            Ok(0) => return Ok(loader.finish()),
+            Ok(0) => return Ok(loader),
             Ok(length) => loader.push(&buffer[..length]).map_err(no_trace)?,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err),
@@ -88,9 +98,9 @@ impl Loader {
         Ok(())
     }
 
-    /// How many texts there are: the next has the number after.
+    /// The number of the last text so far.
     #[must_use]
-    pub fn texts(&self) -> u32 {
+    pub fn last_text(&self) -> u32 {
         self.trace.texts.len() as u32
     }
 
@@ -154,7 +164,8 @@ impl Loader {
                 keep(&mut trace.stacks, NAMED_MOST, frames.as_slice().into());
             }
             Part::Place(place) => {
-                if trace.places.len() < NAMED_MOST {
+                let has_file = (1..=trace.texts.len()).contains(&(place.file as usize));
+                if has_file && trace.places.len() < NAMED_MOST {
                     let lines = trace.places.entry(place.address).or_default();
                     // As many as a stack has addresses.
                     keep(lines, dkv::trace::STACK_MOST, (place.file, place.line));

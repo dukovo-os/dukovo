@@ -41,6 +41,7 @@ mod run;
 mod say;
 mod test;
 mod times;
+mod trace;
 mod words;
 mod work;
 

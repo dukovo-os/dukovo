@@ -7,12 +7,13 @@
 //! and a command's output is written as the command wrote it, since a
 //! script may read it. When a line of the app is missing from the terminal,
 //! it is in the news that is no [`News`] of this version, which is passed
-//! over.
+//! over. The pieces of a trace come between the lines, and are kept as they
+//! are.
 
 use std::collections::VecDeque;
 use std::io::Write as _;
 
-use dkv::develop::{LINE_MOST, News};
+use dkv::develop::{News, Said, Told};
 use serde_json::json;
 
 use crate::advice::Refusal;
@@ -22,6 +23,7 @@ use crate::played::{self, Played};
 use crate::run::advice;
 use crate::say::{Say, Tone, printable};
 use crate::times;
+use crate::trace::Kept;
 
 /// A line of the app's text is cut after this many bytes: wider than any
 /// terminal, and small enough to keep a few hundred.
@@ -62,6 +64,8 @@ pub struct Outcome {
     pub unkept: Option<String>,
     /// Whether the app said that it hears what `dukovo` tells it.
     pub heard: bool,
+    /// The trace of the run, for one that asked for it.
+    pub trace: Option<Kept>,
 }
 
 /// The app that is run, as far as showing its news goes.
@@ -84,8 +88,11 @@ pub struct Shown {
 pub struct Log {
     say: Say,
     app: Shown,
-    /// The lines of `bundle develop`'s own outputs.
-    news: Lines,
+    /// The news and what comes between.
+    news: Told,
+    /// What takes the pieces of a trace.
+    trace: Option<Kept>,
+    /// The lines of `bundle develop`'s own errors.
     errors: Lines,
     /// The app's text, which the news hands on in pieces.
     out: Lines,
@@ -110,7 +117,8 @@ impl Log {
         Log {
             say,
             app,
-            news: Lines::new(LINE_MOST),
+            news: Told::default(),
+            trace: None,
             errors: Lines::new(TEXT_MOST),
             out: Lines::new(TEXT_MOST),
             err: Lines::new(TEXT_MOST),
@@ -124,6 +132,12 @@ impl Log {
             hears: false,
             kept: VecDeque::new(),
         }
+    }
+
+    /// Has `trace` take the pieces of the run's trace.
+    #[must_use]
+    pub fn tracing(self, trace: Option<Kept>) -> Log {
+        Log { trace, ..self }
     }
 
     /// Whether the app has started.
@@ -154,15 +168,30 @@ impl Log {
 
     /// Takes in what `bundle develop` wrote on `stream`.
     pub fn hear(&mut self, stream: Stream, bytes: &[u8]) {
-        let mut lines = Vec::new();
         match stream {
-            Stream::Out => self.news.push(bytes, |line| lines.push(line.to_string())),
-            Stream::Err => self.errors.push(bytes, |line| lines.push(line.to_string())),
-        }
-        for line in lines {
-            match stream {
-                Stream::Out => self.line_of_news(&line),
-                Stream::Err => self.said_by_bundle(&line),
+            Stream::Out => {
+                let mut news = Vec::new();
+                let trace = &mut self.trace;
+                self.news.take(bytes, |said| match said {
+                    Said::Line(line) => {
+                        news.extend(std::str::from_utf8(line).ok().and_then(News::read));
+                    }
+                    Said::Trace(piece) => {
+                        if let Some(trace) = trace {
+                            trace.put(piece);
+                        }
+                    }
+                });
+                for news in news {
+                    self.on_news(news);
+                }
+            }
+            Stream::Err => {
+                let mut lines = Vec::new();
+                self.errors.push(bytes, |line| lines.push(line.to_string()));
+                for line in lines {
+                    self.said_by_bundle(&line);
+                }
             }
         }
     }
@@ -185,11 +214,11 @@ impl Log {
             played: self.played,
             unkept: self.unkept,
             heard: self.hears,
+            trace: self.trace,
         }
     }
 
-    fn line_of_news(&mut self, line: &str) {
-        let Some(news) = News::read(line) else { return };
+    fn on_news(&mut self, news: News) {
         if let Some(refusal) = self.seen.hear(&news).cloned() {
             self.on_refused(&refusal);
         }

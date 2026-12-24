@@ -22,6 +22,7 @@
 //! - [`costs`]: which calls of the whole trace took the most.
 //! - [`advice`]: what of it a developer can do better.
 //! - [`chrome`]: the same trace for Perfetto.
+//! - [`window`]: what `dukovo` and the window say to each other.
 
 pub mod advice;
 pub mod chosen;
@@ -35,13 +36,14 @@ pub mod rows;
 pub mod sample;
 #[cfg(test)]
 mod tests;
+pub mod window;
 
 use std::collections::HashMap;
 use std::ops::Range;
 
 pub use dkv::trace::{About, Began, Doing, Ended, Lost, Malformed, To};
 
-pub use self::load::{Loader, read};
+pub use self::load::{Loader, begin, read};
 
 /// The most calls that are kept: an hour of an app that makes two thousand a
 /// second. They take half a gigabyte.
@@ -267,6 +269,13 @@ impl Trace {
     pub fn text(&self, number: u32) -> &str {
         let at = (number as usize).checked_sub(1);
         at.and_then(|at| self.texts.get(at)).map_or("", |text| text)
+    }
+
+    /// How long the app ran, from the first moment of the trace: to its end,
+    /// or to the last thing in a trace that lacks it.
+    #[must_use]
+    pub fn ran_ns(&self) -> u64 {
+        self.ended.map_or(self.end_ns, |ended| ended.time_ns)
     }
 
     /// Whether nothing was traced: the app ended before it did anything

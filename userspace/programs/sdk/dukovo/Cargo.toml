@@ -66,6 +66,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "io-
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
 # Changes a developer's files with their comments and order kept.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
+# What a trace of an app says (`trace`).
+trace-model = { path = "../trace-model" }
 tuf = { path = "../../tuf" }
 # BCP 47 language tags, as DukUI names the folders of translations.
 unic-langid = "0.9"
@@ -87,6 +89,8 @@ socket2 = "0.6.5"
 futures-core = "0.3"
 # Repositories to fetch from, made and signed as `ob sdk` makes them.
 sdk-index = { path = "../sdk-index", features = ["make"] }
+# A trace to sum up.
+trace-model = { path = "../trace-model", features = ["sample"] }
 
 [lints]
 workspace = true
