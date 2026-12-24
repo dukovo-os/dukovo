@@ -12,8 +12,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed, Work};
-use file_work::lines;
+use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -215,23 +214,16 @@ fn ring(queue: &Queue) {
     }
 }
 
-/// `ask` with as many items as a line holds, and the rest in groups of
-/// their own.
+/// `ask` as a line holds it, and the rest of its items for lines of their
+/// own.
 fn in_lines(ask: Ask) -> (Ask, VecDeque<Items>) {
-    let Ask::Do(Work { act, items, check }) = ask else { return (ask, VecDeque::new()) };
-    let size = |item: &file_work::plan::Item| {
-        // What is around the paths: their names, and the numbers of `seen`.
-        300 + item.path.len() + item.to.as_ref().map_or(0, String::len)
-    };
-    let groups = lines::grouped(items.items, size);
-    let last = groups.len().saturating_sub(1);
-    let mut items: VecDeque<Items> = groups
-        .into_iter()
-        .enumerate()
-        .map(|(at, items)| Items { items, more: at < last })
-        .collect();
-    let first = items.pop_front().unwrap_or_default();
-    (Ask::Do(Work { act, items: first, check }), items)
+    match ask {
+        Ask::Do(work) => {
+            let (work, rest) = work.in_lines();
+            (Ask::Do(work), rest)
+        }
+        ask => (ask, VecDeque::new()),
+    }
 }
 
 impl Sink {

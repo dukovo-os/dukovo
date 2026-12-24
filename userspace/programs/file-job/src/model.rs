@@ -85,6 +85,8 @@ pub struct Disk {
     pub path: String,
     source: &'static str,
     kind: DiskKind,
+    /// Its own number.
+    pub number: String,
     /// Whether it is there.
     present: bool,
     nodes: Nodes,
@@ -176,6 +178,7 @@ impl Computer {
             path: path.to_owned(),
             source,
             kind,
+            number: format!("number-{dev}"),
             present: true,
             nodes,
             next: 3,
@@ -676,6 +679,7 @@ impl Files for Model {
             spins: !quick,
             names: if fat { Names::Windows } else { Names::Any },
             file_max: fat.then_some(1000),
+            number: removable.then(|| disk.number.clone()),
         }
     }
 

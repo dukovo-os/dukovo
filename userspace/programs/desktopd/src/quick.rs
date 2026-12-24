@@ -417,8 +417,7 @@ impl Sources {
                 let list = drives::List::read(&text);
                 list.map_err(|why| log::say(&format!("{}: {why}", drives::PATH))).ok()
             })
-            .map(|list| list.carried().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|list| list.carried().cloned().collect());
         let settings: Vec<Value> = [&self.personal, &self.system]
             .into_iter()
             .filter_map(|path| serde_json::from_str(&text(path)?).ok())

@@ -50,13 +50,13 @@ fn told(vm: &mut Vm, tag: &str, title: &str) -> Result<(), String> {
 }
 
 /// Pulls the stick `id` out, which is mounted.
-fn pulled(vm: &mut Vm, id: &str) -> Result<(), String> {
+pub(super) fn pulled(vm: &mut Vm, id: &str) -> Result<(), String> {
     vm.monitor(&format!("device_del {id}"))?;
     vm.expect(" is gone; unmounted /volumes/")
 }
 
 /// Plugs the stick in as `id`.
-fn plugged(vm: &mut Vm, case: &Case, id: &str) -> Result<(), String> {
+pub(super) fn plugged(vm: &mut Vm, case: &Case, id: &str) -> Result<(), String> {
     let file = vm.dir().join(format!("{}-disk1.img", case.name));
     vm.add_disk_file(id, &file)?;
     vm.monitor(&format!("device_add usb-storage,drive={id},bus=xhci.0,port=2,id={id}"))?;

@@ -91,6 +91,10 @@ asking. That cannot be taken back.
 to the Trash. **Ctrl+Y** does it again. After most things a line at the
 bottom of the window offers **Undo** for a few seconds too.
 
+In a terminal, `trash notes.txt` moves a file to the same Trash,
+`trash --list` shows what is there, and `trash --put-back notes.txt`
+brings it back. `rm` deletes for good at once.
+
 ## Drives
 
 A stick or a card that you plug in shows in the sidebar under **This
@@ -98,8 +102,11 @@ computer**, by its name, with a bar that shows how full it is. Copy to it
 as to any folder.
 
 Before you pull it out, press the **Eject** button beside its name. Atlas
-says when it can be taken out, and what still uses it if it cannot. A
-drive that is locked has **Unlock** in its menu, which asks for its
+says when it can be taken out, and what still uses it if it cannot. If one
+is pulled out in the middle of a copy, the copy waits: plug the drive in
+again, and it goes on.
+
+A drive that is locked has **Unlock** in its menu, which asks for its
 password or recovery key.
 
 ## Who may use it

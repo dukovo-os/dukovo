@@ -10,8 +10,9 @@
 //! Atlas she makes a folder, gives a file another name, copies a folder's
 //! files into another one, undoes that and does it again, and throws them
 //! away and undoes that. After each the shell in the terminal says what is
-//! on the disk. A copy to a folder of root's opens the trusted prompt, and
-//! what comes after her password is root's.
+//! on the disk. What trash(1) throws away there she undoes in Atlas too. A
+//! copy to a folder of root's opens the trusted prompt, and what comes after
+//! her password is root's.
 //!
 //! Then the same for 2,000 files in 100 folders, against the clock: a copy,
 //! a way into the Trash and a delete for good may take [`SLOWER`] times as
@@ -33,17 +34,17 @@ use super::session_prompts::{CARD_SHOWS, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, powers_off};
 
 /// Dukovo's root, as session-sign-in has it, and the stick.
-const DISKS: &[Disk] = &[
+pub(super) const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
     fat_disk(256 * 1024, 32, STICK, Table::None, Bus::Usb("2")),
 ];
 
-const STICK: &str = "HOLIDAY";
+pub(super) const STICK: &str = "HOLIDAY";
 
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-files",
-    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
+    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says, and trash(1) shares both; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -82,20 +83,26 @@ const TRASHED: Duration = Duration::from_secs(2);
 
 /// How long a view, a menu or a sheet may take to have the keyboard after the
 /// key that opens it.
-const SHOWS: Duration = Duration::from_secs(3);
+pub(super) const SHOWS: Duration = Duration::from_secs(3);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
+    writes_large(vm, "large")?;
+    powers_off(vm)
+}
+
+/// Has alice, at her console, write the large file `name`.bin, and the sum
+/// of it as `name`.sum.
+pub(super) fn writes_large(vm: &mut Vm, name: &str) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
         &format!(
-            "clear; dd if=/devices/urandom of=large.bin bs=1M count={LARGE}; \
-             cksum <large.bin >large.sum; echo \"written $?\""
+            "clear; dd if=/devices/urandom of={name}.bin bs=1M count={LARGE}; \
+             cksum <{name}.bin >{name}.sum; echo \"{name} written $?\""
         ),
     )?;
-    vm.expect_screen(&["written 0"])?;
-    powers_off(vm)
+    vm.expect_screen(&[&format!("{name} written 0")])
 }
 
 fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
@@ -107,9 +114,7 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         as_root(&format!("mkdir -p {ROOTS}"))
     ))?;
     vm.expect("alice: made 0")?;
-    vm.press(&["meta_l-e"])?;
-    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
-    window_shows(vm)?;
+    opens_atlas(vm, alice)?;
 
     small_work(vm)?;
     as_administrator(vm, alice)?;
@@ -118,9 +123,16 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     powers_off(vm)
 }
 
+/// Opens Atlas with Super+E.
+pub(super) fn opens_atlas(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    vm.press(&["meta_l-e"])?;
+    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
+    window_shows(vm)
+}
+
 /// Presses `keys` one after another in Atlas, each when what the one before
 /// opened may have the keyboard.
-fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
+pub(super) fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
     for key in keys {
         vm.press(&[key])?;
         std::thread::sleep(SHOWS);
@@ -129,7 +141,7 @@ fn keys(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
 }
 
 /// Shows the folder `path` in Atlas.
-fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
+pub(super) fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
     keys(vm, &["ctrl-l"])?;
     vm.type_text(&format!("{path}\n"))?;
     std::thread::sleep(SHOWS);
@@ -139,7 +151,7 @@ fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
 /// Has the shell in the terminal wait until `test` is true and say `mark`,
 /// with what `answer` prints. The terminal is the window that was used
 /// before Atlas, and Atlas is in front again afterwards.
-fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
+pub(super) fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
     vm.type_text(&format!("until {test}; do sleep 1; done; logger \"{mark}: $({answer})\"\n"))?;
@@ -176,7 +188,19 @@ fn small_work(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["ctrl-a", "delete"])?;
     on_the_disk(vm, "thrown away", empty, "ls .local/share/Trash/files | wc -l")?;
     keys(vm, &["ctrl-z"])?;
-    on_the_disk(vm, "back", copied, "true")
+    on_the_disk(vm, "back", copied, "true")?;
+
+    // The shell's trash(1) has the same Trash, and what it did Atlas undoes.
+    let throws = "trash w/to/two.txt";
+    let listed = "trash --list | grep -q /w/to/two.txt && echo listed";
+    on_the_disk(vm, "by command", throws, listed)?;
+    vm.expect("listed")?;
+    keys(vm, &["ctrl-z"])?;
+    on_the_disk(vm, "back again", copied, "true")?;
+    let puts_back = format!("{throws} && trash --put-back two.txt && {copied}");
+    on_the_disk(vm, "put back", &puts_back, "true")?;
+    on_the_disk(vm, "emptied", "trash --empty --yes", "trash --list")?;
+    vm.expect("The Trash is empty.")
 }
 
 /// A copy to a folder where only an administrator may write.
@@ -240,7 +264,7 @@ fn against_the_clock(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// How long it is from the line `first` to the line `then`.
-fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
+pub(super) fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
     vm.expect(first)?;
     let from = Instant::now();
     vm.expect(then)?;
@@ -249,7 +273,7 @@ fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
 
 /// Presses `keys` in Atlas, and how long after the last of them `test` is
 /// true in the terminal's shell, which says `mark` then.
-fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration, String> {
+pub(super) fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration, String> {
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
     vm.type_text(&format!("(until {test}; do sleep 0.1; done; logger {mark}) &\n"))?;
@@ -261,7 +285,7 @@ fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration,
     Ok(from.elapsed())
 }
 
-fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
+pub(super) fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
     println!("    {what} took {took:.1?} of {limit:.1?}");
     if took > limit {
         return Err(format!("{what} took {took:.1?}, more than {limit:.1?}"));
@@ -272,14 +296,9 @@ fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
 /// The power goes in the middle of a copy to the stick, and the copy goes on
 /// after the next sign-in.
 fn cut_off(vm: &mut Vm) -> Result<(), String> {
-    goes_to(vm, "~")?;
-    vm.type_text("large.bin")?;
-    keys(vm, &["ctrl-c"])?;
-    goes_to(vm, &format!("/volumes/{STICK}"))?;
-    vm.monitor(&format!("block_set_io_throttle disk0 {SLOW} 0 0 0 0 0"))?;
-    vm.press(&["ctrl-v"])?;
+    copies_slowly(vm, "large")?;
     std::thread::sleep(BEFORE_THE_CUT);
-    vm.monitor("block_set_io_throttle disk0 0 0 0 0 0 0")?;
+    at_full_speed(vm)?;
     vm.monitor("system_reset")?;
 
     let (alice, _) = alice_has_a_desktop(vm)?;
@@ -287,18 +306,43 @@ fn cut_off(vm: &mut Vm) -> Result<(), String> {
     let place = format!("/volumes/{STICK}/large.bin");
     vm.type_text(&format!("[ ! -e {place} ]; logger \"half a copy has no name: $?\"\n"))?;
     vm.expect("alice: half a copy has no name: 0")?;
+    goes_on(vm, "large")
+}
+
+/// Copies `name`.bin to the stick in Atlas, whose disk is made slow for it.
+pub(super) fn copies_slowly(vm: &mut Vm, name: &str) -> Result<(), String> {
+    goes_to(vm, "~")?;
+    vm.type_text(&format!("{name}.bin"))?;
+    keys(vm, &["ctrl-c"])?;
+    goes_to(vm, &format!("/volumes/{STICK}"))?;
+    vm.monitor(&format!("block_set_io_throttle disk0 {SLOW} 0 0 0 0 0"))?;
+    vm.press(&["ctrl-v"])
+}
+
+pub(super) fn at_full_speed(vm: &mut Vm) -> Result<(), String> {
+    vm.monitor("block_set_io_throttle disk0 0 0 0 0 0 0").map(drop)
+}
+
+/// Whether the copy of `name`.bin on the stick is whole, for the shell.
+pub(super) fn is_whole(name: &str) -> String {
+    format!("cksum </volumes/{STICK}/{name}.bin 2>/dev/null | cmp -s - {name}.sum")
+}
+
+/// From the terminal, once the desktop has said that the copy of `name`.bin
+/// was cut off, the window with the work is opened, and Space has it go on.
+pub(super) fn goes_on(vm: &mut Vm, name: &str) -> Result<(), String> {
     vm.type_text(&format!(
         "until notifications | grep -q 'A copy to {STICK} was cut off'; do sleep 1; done; \
          logger offered\n"
     ))?;
     vm.expect("alice: offered")?;
     vm.type_text(&format!(
-        "(until cksum <{place} 2>/dev/null | cmp -s - large.sum; do sleep 1; done; \
-         logger whole) &\n"
+        "(until {}; do sleep 1; done; logger {name} is whole) &\n",
+        is_whole(name)
     ))?;
     vm.type_text("atlas atlas://work\n")?;
     window_shows(vm)?;
     std::thread::sleep(SHOWS);
     vm.press(&["spc"])?;
-    vm.expect("alice: whole")
+    vm.expect(&format!("alice: {name} is whole"))
 }

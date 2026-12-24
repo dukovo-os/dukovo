@@ -7,7 +7,7 @@
 # there. docd(8) runs from the sign-in on, as the desktop follows it, and
 # each piece of work is a file-job(8). What a key does in every place, the
 # administrator's prompt and a power cut are the boot test's: atlas-files.
-about = "Atlas, the file manager, on the machine's screens (ADRs 1220, 1224): the lab account signs in there and docd runs for it; Super+E opens Atlas; a folder of 1,000 files copied in it is the same as its source, thrown away it is gone from its folder at once, and an undo brings it back whole. Check the screenshot atlas by hand: the sidebar, the address, and the copied folder in the view"
+about = "Atlas, the file manager, on the machine's screens (ADRs 1220, 1224): the lab account signs in there and docd runs for it; Super+E opens Atlas; a folder of 1,000 files copied in it is the same as its source, thrown away it is gone from its folder at once, and an undo brings it back whole, as trash(1) does. Check the screenshot atlas by hand: the sidebar, the address, and the copied folder in the view"
 time = "13m"
 fresh = true
 host_needs = ["scp"]
@@ -95,6 +95,18 @@ wait = "5s"
 [[step]]
 run = "sh -c 'diff -r ~/lab-atlas/from ~/lab-atlas/to && echo still the same'"
 expect = "still the same"
+
+# trash(1), over SSH here, has the same Trash.
+[[step]]
+run = "trash /users/lab/lab-atlas/to/many"
+[[step]]
+run = "trash --list"
+expect = "/users/lab/lab-atlas/to/many/"
+[[step]]
+run = "trash --put-back /users/lab/lab-atlas/to/many"
+[[step]]
+run = "sh -c 'diff -r ~/lab-atlas/from ~/lab-atlas/to && echo back by command'"
+expect = "back by command"
 
 # Every file-job has ended with its work.
 [[step]]
