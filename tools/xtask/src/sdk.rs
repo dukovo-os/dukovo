@@ -16,12 +16,15 @@
 //! own folders: a build of an app that cannot find a file there wants a
 //! line more in it.
 //!
-//! Beside it goes the `dev` package ([`dev`]). Each folder is packed into a
-//! file beside it, `rust.tar.zst`, the same bytes for the same files, and
-//! [`index`] signs the list of them.
+//! Beside it goes the `dev` package ([`dev`]). The third package is the test
+//! machine's disk ([`machine`]), which takes a whole system to make, so
+//! that `--machine` makes it alone. Each folder is packed into a file beside
+//! it, `rust.tar.zst`, the same bytes for the same files, and [`index`] signs
+//! the list of them.
 
 mod dev;
 mod index;
+pub(crate) mod machine;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -73,14 +76,15 @@ const BESIDE: [&str; 6] = [
 /// The folders of a crate that no build of an app reads.
 const NOT_BUILT: [&str; 4] = ["benches", "examples", "target", "tests"];
 
-/// `./ob sdk [--index --keys DIR [--serial N] | --local FOLDER]
+/// `./ob sdk [--machine | --index --keys DIR [--serial N] | --local FOLDER]
 /// [--channel CHANNEL]`.
 ///
 /// # Errors
 ///
-/// If the ports do not build, a package cannot be written, or the index
-/// cannot be signed.
+/// If the ports or the test machine's system do not build, a package cannot
+/// be written, or the index cannot be signed.
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
+    let machine = args.flag("--machine");
     let signs = args.flag("--index");
     let local = args.value("--local")?;
     let keys = args.value("--keys")?;
@@ -90,7 +94,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let usage = || Error::new("see `./ob help sdk`");
     let plain = keys.is_none() && serial.is_none() && channel.is_none();
     match (signs, local) {
+        (false, None) if plain && machine => machine::package(ctx),
         (false, None) if plain => packages(ctx),
+        _ if machine => Err(usage()),
         (true, None) => {
             let keys = keys.ok_or_else(usage)?;
             index::sign(ctx, Path::new(&keys), serial.as_deref(), channel)
@@ -116,6 +122,9 @@ fn packages(ctx: &Ctx) -> Result<()> {
         pack(ctx, part)?;
     }
     println!("\nSDK packages ready: {}", ctx.display(&sdk));
+    if !archive(ctx, machine::PART).is_file() {
+        println!("The test machine is not among them: `./ob sdk --machine` makes it.");
+    }
     Ok(())
 }
 

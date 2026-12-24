@@ -46,47 +46,10 @@ pub fn keep(me: &ThreadRef, user: &UserThread, signal: u32, code: i32, address: 
     }
     let Some(registers) = Arch::user_registers() else { return };
     let [pc, sp, fp] = Arch::frame_registers(&registers);
-    let space = &user.space;
-    // The stack's room: to its region's end, at most STACK_MAX.
-    let stack_end = space.region_end(sp).unwrap_or(sp).min(sp.saturating_add(u64::from(STACK_MAX)));
-    let stack_room = (stack_end - sp) as usize;
     let Ok(mut record) = radix_mm::bytes::zeroed(RECORD_MAX as usize, heap()) else { return };
-
-    // The mappings, straight after the header.
-    let mut count = 0usize;
-    space.each_running_file(&mut |start, end, offset, name| {
-        if count == MAPPINGS_MAX as usize {
-            return;
-        }
-        let at = Header::SIZE + count * Mapping::SIZE;
-        let mapping = &mut record[at..at + Mapping::SIZE];
-        put(mapping, Mapping::OFFSET_START, &start.to_le_bytes());
-        put(mapping, Mapping::OFFSET_END, &end.to_le_bytes());
-        put(mapping, Mapping::OFFSET_OFFSET, &offset.to_le_bytes());
-        put_path(
-            mapping,
-            Mapping::OFFSET_PATH_FLAGS,
-            Mapping::OFFSET_PATH_LEN,
-            Mapping::OFFSET_PATH,
-            name,
-        );
-        count += 1;
-    });
-
-    // The stack, a page at a time, to the first that is not there.
-    let stack_at = Header::SIZE + count * Mapping::SIZE;
-    let mut copied = 0usize;
-    while copied < stack_room {
-        let from = sp + copied as u64;
-        let chunk = ((PAGE_SIZE - from % PAGE_SIZE) as usize).min(stack_room - copied);
-        let to = &mut record[stack_at + copied..stack_at + copied + chunk];
-        if !Arch::copy_from_user(to, from) {
-            to.fill(0);
-            break;
-        }
-        copied += chunk;
-    }
-    let size = stack_at + copied;
+    // The mappings go straight after the header, and the stack after them.
+    let (count, copied) = put_frames(user, sp, &mut record[Header::SIZE..], STACK_MAX as usize);
+    let size = Header::SIZE + count * Mapping::SIZE + copied;
     record.truncate(size);
 
     // The header, last, with what the rest came to.
@@ -134,6 +97,56 @@ pub fn keep(me: &ThreadRef, user: &UserThread, signal: u32, code: i32, address: 
     put(header, Header::OFFSET_DOMAIN_LEN, &(domain.len() as u32).to_le_bytes());
     put(header, Header::OFFSET_DOMAIN, domain);
     fs::crashes::keep(record);
+}
+
+/// Writes what unwinding the running thread's stack needs into `place`,
+/// which is all zero: a Mapping for each part of a file `user`'s process
+/// has mapped to run, lowest first, at most MAPPINGS_MAX, and straight
+/// after them its stack from `sp` up, a page at a time to the first that
+/// is not there, at most `most` bytes and no further than its region.
+/// Returns how many mappings and how many bytes of stack there are.
+pub(crate) fn put_frames(
+    user: &UserThread,
+    sp: u64,
+    place: &mut [u8],
+    most: usize,
+) -> (usize, usize) {
+    let space = &user.space;
+    let mut count = 0usize;
+    space.each_running_file(&mut |start, end, offset, name| {
+        if count == MAPPINGS_MAX as usize {
+            return;
+        }
+        let at = count * Mapping::SIZE;
+        let mapping = &mut place[at..at + Mapping::SIZE];
+        put(mapping, Mapping::OFFSET_START, &start.to_le_bytes());
+        put(mapping, Mapping::OFFSET_END, &end.to_le_bytes());
+        put(mapping, Mapping::OFFSET_OFFSET, &offset.to_le_bytes());
+        put_path(
+            mapping,
+            Mapping::OFFSET_PATH_FLAGS,
+            Mapping::OFFSET_PATH_LEN,
+            Mapping::OFFSET_PATH,
+            name,
+        );
+        count += 1;
+    });
+
+    let stack = &mut place[count * Mapping::SIZE..];
+    let end = space.region_end(sp).unwrap_or(sp).min(sp.saturating_add(most as u64));
+    let room = ((end - sp) as usize).min(stack.len());
+    let mut copied = 0usize;
+    while copied < room {
+        let from = sp + copied as u64;
+        let chunk = ((PAGE_SIZE - from % PAGE_SIZE) as usize).min(room - copied);
+        let to = &mut stack[copied..copied + chunk];
+        if !Arch::copy_from_user(to, from) {
+            to.fill(0);
+            break;
+        }
+        copied += chunk;
+    }
+    (count, copied)
 }
 
 /// The heap, for a record: it may wait for memory, as the thread is on its

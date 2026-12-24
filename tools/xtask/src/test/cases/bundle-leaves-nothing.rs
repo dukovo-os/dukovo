@@ -90,7 +90,7 @@ const OUTLIVES: &[&str] = &[
     // an ID gets the same folder again (ADR 0930); the history says what
     // bundled did. The rest are empty once nothing is installed, which
     // `bundle list` shows.
-    "/system/state/bundled/(installed|bound|names|developer-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
+    "/system/state/bundled/(installed|bound|names|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
     // One file for each service's file bundled wrote, in a folder that
     // stays.
     "/system/state/bundled/services",

@@ -13,6 +13,17 @@
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
+/// How the version of the SDK's test machine ends (ADR 1243):
+/// `1.0.0-dev`, or `1.0.0-alpha.1-dev`. No release's does.
+pub const TEST_MACHINE: &str = "-dev";
+
+/// Whether `version` is a test machine's, which is not installed and not
+/// updated: a new test machine takes its place.
+#[must_use]
+pub fn is_test_machine(version: &str) -> bool {
+    version.ends_with(TEST_MACHINE)
+}
+
 /// A version, parsed. Two versions are equal when they have the same
 /// precedence: build metadata does not count.
 #[derive(Clone, Debug)]
@@ -127,6 +138,15 @@ impl Ord for Version<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_machines_version_is_one_and_told_from_a_releases() {
+        for release in ["1.0.0", "1.4.1.1", "1.0.0-alpha.1", "1.0.0-dev.2", "1.0.0+dev"] {
+            assert!(!is_test_machine(release), "{release}");
+            let ours = std::format!("{}{TEST_MACHINE}", release.split('+').next().unwrap());
+            assert!(is_test_machine(&ours) && Version::parse(&ours).is_some(), "{ours}");
+        }
+    }
 
     fn v(text: &str) -> Version<'_> {
         Version::parse(text).unwrap_or_else(|| panic!("{text} is a version"))

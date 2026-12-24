@@ -240,7 +240,9 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 
 *dev*
 	The devices: _null_, _zero_, _full_ (reads zeros; a write to it fails
-	with *no_space*, ENOSPC), _random_, _urandom_, _kmsg_ (the kernel
+	with *no_space*, ENOSPC), _random_, _urandom_ (what is written to
+	either is mixed into the random numbers, up to 4 KiB a write;
+	*dukovo-boot*(7)), _kmsg_ (the kernel
 	log, *radix-kernel-log*(2): root's to read, anyone's to write, mode
 	0622), a block device per disk and partition,
 	the terminals: _ptmx_, _tty_ and _pts/_*N* (*radix-posix*(7)), and
