@@ -171,10 +171,18 @@ fn fingers_that_catch_the_desktops_as_they_slide_move_them_on_from_where_they_ar
     let mut world = World::one_screen();
     let _programs = two_desks(&mut world);
     world.motion(true);
-    let second = |shot: &Shot| (-1072..=1072).find(|by| has_moved(shot, *by, 8)).unwrap();
+    let on_screen = |shot: &Shot| (-1072..=1072).find(|by| has_moved(shot, *by, 8));
+    let second = |shot: &Shot| on_screen(shot).unwrap();
     press(&mut world, &SUPER_CTRL, KEY_RIGHT);
-    pass(&mut world, 60);
-    let before = second(&Shot::of(&mut world, 0));
+    // It is caught by where it is and not by the time: when the first frame
+    // of the slide comes hangs on how soon the programs answered.
+    let slid_by = world.now() + 200_000_000;
+    let mut before = None;
+    while before.is_none_or(|by| by > 500) && world.now() < slid_by {
+        world.turn();
+        before = on_screen(&Shot::of(&mut world, 0));
+    }
+    let before = before.unwrap();
     assert!(before > 200, "{before}");
     // A frame or two later they have hold of it.
     let caught = second(&follow(&mut world, 0.0));
