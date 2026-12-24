@@ -478,6 +478,31 @@ fn a_meter_s_tooltip_says_what_its_color_means() {
     assert!(app.surfaces().is_empty(), "the accent means nothing to say");
 }
 
+/// Two things with a tooltip, which for the first repeats its name.
+struct Tipped;
+
+impl Component for Tipped {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let words = Text::verbatim;
+        col![
+            text(words("Eject")).tooltip(words("Eject")),
+            text(words("Drive")).tooltip(words("SD"))
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Tipped>) {}
+}
+
+#[test]
+fn a_tooltip_that_repeats_the_name_is_not_read_after_it() {
+    let mut app = TestApp::showing(Tipped);
+    assert_eq!(app.find(Role::Label, "Eject").description(), "");
+    assert_eq!(app.find(Role::Label, "Drive").description(), "SD");
+}
+
 /// A picture whose file is not there, with a button to load it again.
 struct Gone;
 
