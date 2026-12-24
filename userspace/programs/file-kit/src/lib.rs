@@ -18,7 +18,8 @@
 //!   words for work that runs, waits, met trouble or ended.
 //! - [`drag`]: what a drop does.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
-//!   [`lately`]: the folders that were opened last.
+//!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
+//!   the folders that were opened last.
 //!
 //! What a window shows wrong is wrong here first, and each part is tested
 //! without a screen. A folder whose rows are not as the disk has them
@@ -41,6 +42,7 @@ pub mod places;
 #[cfg(test)]
 mod scratch;
 pub mod settings;
+pub mod sidebar;
 pub mod views;
 pub mod work;
 
