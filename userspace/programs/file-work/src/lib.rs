@@ -24,6 +24,8 @@ pub mod names;
 pub mod places;
 pub mod plan;
 pub mod said;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod trash;
 pub mod wire;
 

@@ -65,6 +65,10 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.openers]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.cut]
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"

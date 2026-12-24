@@ -15,9 +15,11 @@ mod tests;
 
 use dukui::prelude::*;
 use dukui::subscription;
+use file_kit::asking::Asking;
 use file_kit::list::Item;
 use file_kit::menus::{Around, Does, Goal};
 use file_kit::names;
+use file_kit::paste::Pasting;
 use file_kit::places::Where;
 use file_kit::work::words;
 
@@ -39,7 +41,7 @@ use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
 use crate::uninstalling::Uninstalling;
-use crate::working::Working;
+use file_kit::work::Working;
 
 /// How large a window opens, in points.
 const SIZE: (f64, f64) = (980.0, 620.0);
@@ -77,6 +79,9 @@ pub struct Atlas {
     pub(crate) question: Option<Question>,
     /// The names that are being typed for files, a favorite or a drive.
     pub(crate) sheet: Option<Sheet>,
+    /// The files of which the person is asked what becomes of them, in a
+    /// menu where they were dropped.
+    pub(crate) asking: Option<Asking>,
     /// What went wrong, until it is read.
     pub(crate) trouble: Option<Text>,
     /// The instant that dates are said beside: this day's.
@@ -84,6 +89,8 @@ pub struct Atlas {
     pub(crate) full_screen: bool,
     /// What it is to choose, if a program waits for that.
     pub(crate) chooser: Option<Box<Chooser>>,
+    /// What the window was opened to do, until that is begun.
+    pub(crate) first: Option<(Does, About)>,
 }
 
 impl Atlas {
@@ -118,10 +125,12 @@ impl Atlas {
             asker: Asker::default(),
             question: None,
             sheet: None,
+            asking: None,
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
             chooser,
+            first: None,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
@@ -224,11 +233,10 @@ impl Atlas {
         goals: &'a [Goal],
     ) -> Around<'a> {
         let kept = self.kept.get();
-        let clipboard = system::clipboard();
         Around {
             chosen,
             rows: pane.keys().len(),
-            pasting: usize::from(clipboard.has(DataKind::Files)),
+            pasting: Pasting::now(),
             undo: common.back().undo.as_ref(),
             redo: common.back().redo.as_ref(),
             hidden: self.shows_hidden(),
@@ -336,7 +344,7 @@ impl Atlas {
             }
             AtlasCommand::Ask(question) => self.question = Some(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
-            AtlasCommand::Pasted(paste) => self.pasted(paste, cx),
+            AtlasCommand::Pasted(came) => self.pasted(came, cx),
             AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),
             AtlasCommand::Choice(choice) => self.obey(choice.then, cx),
             AtlasCommand::Sidebar(said) => self.in_sidebar(said, cx),
@@ -386,6 +394,7 @@ impl Component for Atlas {
 
     fn run(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
         self.obey(command, cx);
+        self.begin(cx);
         // Whatever it was, the columns go by where each pane is now and by
         // what is chosen there.
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
@@ -395,7 +404,9 @@ impl Component for Atlas {
 
     fn start(&self, cx: &mut Cx<Atlas>) {
         self.note_opened(self.halves(), cx);
-        self.follow_chooser(cx);
+        if self.first.is_some() {
+            cx.run_next(AtlasCommand::Shared);
+        }
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
@@ -438,6 +449,7 @@ impl Component for Atlas {
                 Some(Sheet::Install(sheet)) => sheet.looks(),
                 _ => None,
             },
+            self.chooser_waits(),
         ];
         let looks = self.halves().iter().filter_map(|pane| Some(pane.looking()?.passes(pane.id())));
         news.chain(self.sidebar.news()).chain(looks).fold(all, Subscriptions::add)

@@ -3,6 +3,9 @@
 
 //! The client, against a docd that is played.
 
+use std::time::Duration;
+
+use file_work::apps::{self, Choose, Choosing, Manage, Refused};
 use file_work::ask::{
     Answer, Ask, Back, Doing, End, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
 };
@@ -56,6 +59,29 @@ fn left(path: &str, why: Why) -> Left {
 
 fn copies(count: usize, path: &str) -> Vec<Item> {
     (0..count).map(|n| Item::going(format!("/{n}{path}"), "/b")).collect()
+}
+
+#[test]
+fn a_chooser_waits_for_what_it_is_to_show_and_hears_when_nobody_waits() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut waits = docd.choosing(7);
+    played.accept();
+    assert_eq!(waits.wait(Duration::from_millis(1)), None, "docd has not said it");
+    let choose = Choose {
+        how: apps::How::One,
+        kinds: Vec::new(),
+        title: None,
+        window: "cards".into(),
+        folder: None,
+    };
+    let asked = Choosing { choose, app: None, folder: None };
+    let id = played.asked_for(&Ask::Manage(Manage::Choosing { chooser: 7 }));
+    played.answer(id, Answer::App(apps::Answer::Choosing(Box::new(asked.clone()))));
+    assert_eq!(waits.wait(Duration::from_secs(20)), Some(asked));
+    let mut waits = waits.with_end();
+    played.answer(id, Answer::App(apps::Answer::Refused(Refused::NotAllowed)));
+    assert_eq!(next(&mut waits), None);
 }
 
 #[test]

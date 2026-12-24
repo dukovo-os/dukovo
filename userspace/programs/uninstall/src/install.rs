@@ -5,8 +5,8 @@
 //! it, and says what it is and what it may do ([`Offer`]); the program shows
 //! that in a sheet of its own, and what the person answers goes back.
 //!
-//! [`install`] and [`install_for_everyone`] wait, for the person too, and
-//! each is for a thread of its own.
+//! What bundled does here takes a while, and each step of it is for a thread
+//! that may wait.
 
 use std::fs::File;
 use std::io::{BufReader, Write};
@@ -14,7 +14,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui::{DateTime, Text};
@@ -133,43 +133,63 @@ fn shown(words: &str) -> String {
     words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// bundled's question whether the person wants an app that it looked at.
+/// Letting go of it is a no.
+#[derive(Clone, Debug)]
+pub struct Question(Arc<UnixStream>);
+
+impl PartialEq for Question {
+    fn eq(&self, other: &Question) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Question {
+    /// Says yes, and waits until the app is installed.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not, in words for the person.
+    pub fn agree(self) -> Result<(), Text> {
+        let mut asked = Deadline::each(&*self.0, WAIT).map_err(away)?;
+        asked.write_all(b"yes\n").map_err(away)?;
+        let mut input = BufReader::new(asked);
+        for _ in 0..TOLD_MOST {
+            match next(&mut input)? {
+                Told::Done => return Ok(()),
+                Told::Refused(why) => return Err(why),
+                Told::Document(_) | Told::Asks | Told::Else => {}
+            }
+        }
+        Err(unread())
+    }
+}
+
 /// Has bundled at `socket`, which is [`SOCKET`](crate::SOCKET) but in tests,
-/// install the app in `file` for the person who runs this.
-///
-/// `offered` hears what it is, and `agreed` says whether the person wants
-/// it. When nobody can say so any more, they do not.
+/// look at the app in `file`, to install it for the person who runs this. It
+/// is installed once the person agrees, which one with an [`Offer::refusal`]
+/// does not ask for.
 ///
 /// # Errors
 ///
-/// Why it was not installed, in words for the person.
-pub fn install(
-    socket: &Path,
-    file: &File,
-    offered: impl FnOnce(Offer),
-    agreed: &Receiver<bool>,
-) -> Result<(), Text> {
+/// Why it cannot be installed, in words for the person.
+pub fn offer(socket: &Path, file: &File) -> Result<(Offer, Option<Question>), Text> {
     let stream = UnixStream::connect(socket).map_err(away)?;
     let mut asked = Deadline::each(&stream, WAIT).map_err(away)?;
     asked.send_with_fds(REQUEST.as_bytes(), &[file.as_fd()]).map_err(away)?;
     let mut input = BufReader::new(asked);
-    let mut offered = Some(offered);
+    let mut offer: Option<Offer> = None;
     for _ in 0..TOLD_MOST {
-        match next(&mut input)? {
-            Told::Done => return Ok(()),
-            Told::Refused(why) => return Err(why),
-            Told::Document(facts) => {
-                let offer = Offer::read(&facts).ok_or_else(unread)?;
-                if let Some(offered) = offered.take() {
-                    offered(offer);
-                }
+        match (next(&mut input)?, offer.take()) {
+            (Told::Document(facts), _) => offer = Some(Offer::read(&facts).ok_or_else(unread)?),
+            (Told::Else, before) => offer = before,
+            (Told::Asks, Some(offer)) => {
+                return Ok((offer, Some(Question(Arc::new(stream)))));
             }
-            Told::Asks => {
-                // Nothing is agreed to that was not shown.
-                let yes = offered.is_none() && agreed.recv().unwrap_or(false);
-                let answer: &[u8] = if yes { b"yes\n" } else { b"no\n" };
-                input.get_mut().write_all(answer).map_err(away)?;
-            }
-            Told::Else => {}
+            (Told::Refused(_), Some(offer)) if offer.refusal.is_some() => return Ok((offer, None)),
+            (Told::Refused(why), _) => return Err(why),
+            // Nothing is agreed to that was not shown.
+            (Told::Asks | Told::Done, _) => break,
         }
     }
     Err(unread())
@@ -194,7 +214,6 @@ mod tests {
     use std::io::{BufRead, Read};
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
-    use std::sync::mpsc;
     use std::thread::{self, JoinHandle};
 
     use super::*;
@@ -208,7 +227,11 @@ mod tests {
 
     /// A bundled that says `before` once it was asked, reads an answer if it
     /// asked for one, and says `after`. It gives the lines it read.
-    fn bundled(name: &str, before: String, after: &'static str) -> (PathBuf, JoinHandle<Vec<String>>) {
+    fn bundled(
+        name: &str,
+        before: String,
+        after: &'static str,
+    ) -> (PathBuf, JoinHandle<Vec<String>>) {
         let name = format!("install-{name}-{}", std::process::id());
         let socket = std::env::temp_dir().join(name);
         let _ = std::fs::remove_file(&socket);
@@ -240,59 +263,61 @@ mod tests {
         text.in_english().replace(['\u{2068}', '\u{2069}'], "")
     }
 
+    /// What bundled at `socket` says of an app's file.
+    fn asked(socket: &Path) -> Result<(Offer, Option<Question>), Text> {
+        offer(socket, &File::open("/dev/null").unwrap())
+    }
+
     #[test]
     fn what_is_shown_is_what_the_person_says_yes_to() {
-        for (yes, after) in [(true, "ok installed\n"), (false, "error not installed\n")] {
-            let (socket, heard) = bundled(&format!("yes-{yes}"), offers(FACTS), after);
-            let (say, agreed) = mpsc::channel();
-            let mut shown = None;
-            let file = File::open("/dev/null").unwrap();
-            let done = install(&socket, &file, |offer| {
-                shown = Some(offer);
-                say.send(yes).unwrap();
-            }, &agreed);
-            assert_eq!(done.is_ok(), yes);
-            let answer = if yes { "yes\n" } else { "no\n" };
-            assert_eq!(heard.join().unwrap(), [REQUEST, answer]);
-            let shown = shown.unwrap();
-            assert_eq!((shown.name.as_str(), shown.publisher.as_str()), ("Meander", "Example Inc."));
+        for after in ["ok installed\n", "error the disk is full\n"] {
+            let installs = after.starts_with("ok");
+            let (socket, heard) = bundled(&format!("yes-{installs}"), offers(FACTS), after);
+            let (shown, question) = asked(&socket).unwrap();
+            assert_eq!(
+                (shown.name.as_str(), shown.publisher.as_str()),
+                ("Meander", "Example Inc.")
+            );
             assert_eq!(shown.trust, Trust::Known("2026-10-09T08:00:00Z".parse().ok()));
             let why: Vec<_> = shown.may.iter().map(|may| may.why.as_deref()).collect();
             assert_eq!(why, [Some("To look for other players"), None]);
+            let done = question.unwrap().agree().map_err(|why| english(&why));
+            assert_eq!(done, if installs { Ok(()) } else { Err("the disk is full".into()) });
+            assert_eq!(heard.join().unwrap(), [REQUEST, "yes\n"]);
             std::fs::remove_file(socket).unwrap();
         }
     }
 
     #[test]
     fn a_sheet_that_closed_says_no() {
-        let (socket, heard) = bundled("closed", offers(FACTS), "error not installed, as you said\n");
-        let (say, agreed) = mpsc::channel();
-        let file = File::open("/dev/null").unwrap();
-        let done = install(&socket, &file, |_| drop(say), &agreed);
-        assert_eq!(english(&done.unwrap_err()), "not installed, as you said");
-        assert_eq!(heard.join().unwrap()[1], "no\n");
+        let (socket, heard) = bundled("closed", offers(FACTS), "");
+        drop(asked(&socket).unwrap());
+        assert_eq!(heard.join().unwrap()[1], "", "the connection ended");
         std::fs::remove_file(socket).unwrap();
     }
 
     #[test]
     fn nothing_is_agreed_to_that_was_not_shown() {
-        let (socket, heard) = bundled("unseen", "question\n".into(), "error not installed\n");
-        let (say, agreed) = mpsc::channel();
-        say.send(true).unwrap();
-        let file = File::open("/dev/null").unwrap();
-        assert!(install(&socket, &file, |_| panic!("nothing was offered"), &agreed).is_err());
-        assert_eq!(heard.join().unwrap()[1], "no\n");
-        std::fs::remove_file(socket).unwrap();
+        for before in ["question\n", "ok installed\n"] {
+            let (socket, heard) = bundled("unseen", before.into(), "");
+            assert_eq!(asked(&socket).unwrap_err(), unread());
+            assert_eq!(heard.join().unwrap()[0], REQUEST);
+            std::fs::remove_file(socket).unwrap();
+        }
     }
 
     #[test]
-    fn an_app_that_is_damaged_says_why() {
-        let (socket, heard) = bundled("damaged", "error its signature is wrong\n".into(), "");
-        let (_say, agreed) = mpsc::channel();
-        let file = File::open("/dev/null").unwrap();
-        let done = install(&socket, &file, |_| panic!("nothing was offered"), &agreed);
-        assert_eq!(english(&done.unwrap_err()), "its signature is wrong");
-        assert_eq!(heard.join().unwrap(), [REQUEST]);
+    fn an_app_that_cannot_be_installed_says_why() {
+        let error = "error its signature is wrong\n";
+        let (socket, _heard) = bundled("damaged", error.into(), "");
+        assert_eq!(english(&asked(&socket).unwrap_err()), "its signature is wrong");
+        std::fs::remove_file(socket).unwrap();
+        // What is known of it is shown with the reason.
+        let facts = FACTS.replace(r#""refusal": null"#, r#""refusal": "A newer one is there""#);
+        let told = format!("document {}\n{facts}{error}", facts.len());
+        let (socket, _heard) = bundled("refused", told, "");
+        let (offer, question) = asked(&socket).unwrap();
+        assert_eq!((offer.name.as_str(), question), ("Meander", None));
         std::fs::remove_file(socket).unwrap();
     }
 

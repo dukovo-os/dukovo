@@ -121,9 +121,18 @@ impl MenuName {
             MenuName::Taskbar => {
                 &["every-window", "desktop", "arrange", "locked", "hide", "icons", "settings"]
             }
-            MenuName::Desktop => {
-                &["view", "sort", "new", "terminal", "wallpaper", "display", "settings"]
-            }
+            MenuName::Desktop => &[
+                "view",
+                "sort",
+                "new",
+                "paste",
+                "undo",
+                "terminal",
+                "atlas",
+                "wallpaper",
+                "display",
+                "settings",
+            ],
         }
     }
 }

@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use dukui_platform::{DropEffect, PicturePlace, PointerKind};
 use window_protocols::drag::{FILES_KIND, FILES_TO_CHANGE};
@@ -19,12 +20,14 @@ use crate::file::FileRef;
 use crate::file::service::stand_in::StandIn;
 use crate::layout::Length;
 use crate::testing::{Modifiers, TestApp};
-use crate::{Attributes, Commands, Component, Cx, Text, col, text};
+use crate::{Attributes, Commands, Component, Cx, Text, col, context_menu, menu, stack, text};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Desk {
     Dropped(DropData),
     Done(Option<DropOperation>),
+    Opened,
+    Asked(DropData),
 }
 
 impl Commands for Desk {
@@ -32,6 +35,8 @@ impl Commands for Desk {
         match self {
             Desk::Dropped(_) => "desk.dropped",
             Desk::Done(_) => "desk.done",
+            Desk::Opened => "desk.opened",
+            Desk::Asked(_) => "desk.asked",
         }
     }
 
@@ -70,7 +75,10 @@ impl Component for Window {
             label("Tray")
                 .drop(&[DataKind::Files, DataKind::Text], Desk::Dropped)
                 .drop_words(|_: &Window, offer| words(offer)),
-            label("Shelf").drop(&[DataKind::Image], Desk::Dropped),
+            label("Shelf")
+                .drop(&[DataKind::Image], Desk::Dropped)
+                .spring_loaded(|| Desk::Opened)
+                .springs_for(&[DataKind::Files]),
         ]
         .spacing(20.0)
         .into_element()
@@ -111,6 +119,21 @@ fn served(docd: &StandIn, file: PathBuf) -> TestApp {
     app.start();
     app.engine_mut().host.runtime_mut().hand_over_by(Some(docd.service.clone()));
     app
+}
+
+#[test]
+fn what_opens_under_files_stays_shut_under_anything_else() {
+    let mut app = desk(PathBuf::from("/a/file"));
+    app.hold_from_another_app(&ClipboardData::text("a note"), SHELF);
+    app.advance(Duration::from_secs(1));
+    assert_eq!(ran(), []);
+    drop(app);
+    let mut app = desk(PathBuf::from("/a/file"));
+    app.hold_from_another_app(&ClipboardData::files([FileRef::at("/a/file")]), SHELF);
+    app.advance(Duration::from_millis(500));
+    assert_eq!(ran(), [], "it did not rest for long enough");
+    app.advance(Duration::from_secs(1));
+    assert_eq!(ran(), [Desk::Opened], "once for a rest");
 }
 
 #[test]
@@ -280,4 +303,51 @@ fn a_file_that_changed_since_is_dropped_as_it_is() {
     let files = dropped().files().expect("files by their paths");
     assert_eq!(files[0].path(), file);
     assert_eq!(files[0].read_blocking().unwrap(), b"later");
+}
+
+/// A card that either button drags to a tray, which asks what to do with it.
+struct Asking;
+
+impl Component for Asking {
+    type Command = Desk;
+
+    fn view(&self) -> Element<Desk> {
+        let label = |name| text(Text::verbatim(name)).width(Length::Fixed(120.0));
+        let card = label("Card").drag(|_: &Asking| DragData::own(7_u32)).drag_with_secondary();
+        col![
+            card.context_menu(context_menu![menu::item(Desk::Opened)]),
+            label("Tray").height(Length::Fixed(80.0)).drop(&[DataKind::own::<u32>()], Desk::Asked),
+            stack![].context_menu(context_menu![menu::item(Desk::Done(None))]).id("asks"),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: Desk, cx: &mut Cx<Asking>) {
+        if let Desk::Asked(data) = &command
+            && data.asks()
+        {
+            cx.show_drop_menu("asks", data);
+        }
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_drop_with_the_other_button_opens_a_menu_where_it_was() {
+    ran();
+    let mut app = TestApp::showing(Asking);
+    app.drag_with_secondary(CARD, TRAY);
+    app.expect_none(Role::MenuItem, "desk-opened");
+    let at = app.middle_of(TRAY.0, TRAY.1);
+    let [(_, Some(menu))] = &app.surfaces()[..] else { panic!("one menu") };
+    let away = (f64::from(menu.x) - at.0).hypot(f64::from(menu.y) - at.1);
+    assert!(away < 6.0, "{menu:?} {at:?}");
+    app.click(Role::MenuItem, "desk-done");
+    assert!(matches!(&ran()[..], [Desk::Asked(_), Desk::Done(None)]));
+    // With the first button nothing is asked, and a press of the other
+    // alone opens the menu of what is pressed.
+    app.drag(CARD, TRAY);
+    assert!(app.surfaces().is_empty());
+    app.right_click(CARD.0, CARD.1);
+    app.expect(Role::MenuItem, "desk-opened");
 }

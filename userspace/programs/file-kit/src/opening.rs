@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use file_types::system;
 use file_work::apps::{Start, With};
@@ -71,6 +71,14 @@ impl Table {
         let names = system().opened_as(kind.name());
         let apps = names.iter().find_map(|name| self.kinds.get(name));
         apps.map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the app with this launcher opens files of some kind.
+    #[must_use]
+    pub fn opens_files(&self, launcher: &str) -> bool {
+        // The others are the schemes of links.
+        let mut of_files = self.kinds.iter().filter(|(kind, _)| kind.contains('/'));
+        of_files.any(|(_, apps)| apps.iter().any(|app| app.launcher == launcher))
     }
 
     /// The apps that open links that begin with `scheme`: `https`.
@@ -139,6 +147,30 @@ pub fn command(start: &Start) -> Result<Command, String> {
     let mut command = Command::new(&words[0]);
     command.args(&words[1..]).args(&start.files);
     Ok(command)
+}
+
+/// Starts the app of `start` with its files. It runs on by itself, and what
+/// it says goes nowhere.
+///
+/// # Errors
+///
+/// Why it could not be started.
+pub fn start(start: &Start) -> Result<(), String> {
+    leave(command(start)?).map_err(|why| why.to_string())
+}
+
+/// Starts `program`, which then runs on by itself.
+///
+/// # Errors
+///
+/// Why it could not be started.
+pub fn leave(mut program: Command) -> io::Result<()> {
+    program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = program.spawn()?;
+    // Somebody has to wait for it, or it stays in the list of processes
+    // once it ended.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(test)]

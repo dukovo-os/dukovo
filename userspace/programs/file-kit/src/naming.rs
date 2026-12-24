@@ -4,15 +4,14 @@
 //! What is wrong with a name that a person types for a file: what the drive
 //! refuses, and why.
 
-use dukui::prelude::*;
+use dukui::{Text, t};
 use file_work::names::{NAME_MAX, Names, Refused};
 
-use crate::common::Common;
+use crate::drives::Drive;
 
-/// The names that the drive takes on which the folder at `path` is.
+/// The names that `drive` takes, where the file is.
 #[must_use]
-pub fn rules(path: &str, common: &Common) -> Names {
-    let drive = common.drives().of(path);
+pub fn rules(drive: Option<&Drive>) -> Names {
     // What cannot be asked is found by docd when it gives the name.
     match drive.and_then(|drive| drive.said.format.as_deref()) {
         Some("FAT32" | "FAT16" | "FAT12" | "FAT" | "exFAT" | "NTFS") => Names::Windows,
@@ -25,17 +24,23 @@ pub fn rules(path: &str, common: &Common) -> Names {
 pub fn wrong(name: &str, rules: Names) -> Option<Text> {
     let why = rules.check(name).err()?;
     Some(match why {
-        Refused::Empty => t!("atlas-name-empty"),
-        Refused::Dots => t!("atlas-name-dots"),
-        Refused::Long => t!("atlas-name-long", most = NAME_MAX, has = name.len()),
-        Refused::Character(c) if c.is_control() => t!("atlas-name-control"),
+        Refused::Empty => t!("file-kit-wrong-empty"),
+        Refused::Dots => t!("file-kit-wrong-dots"),
+        Refused::Long => t!("file-kit-wrong-long", most = NAME_MAX, has = name.len()),
+        Refused::Character(c) if c.is_control() => t!("file-kit-wrong-control"),
         Refused::Character(c) if rules == Names::Windows => {
-            t!("atlas-name-character-drive", character = c.to_string())
+            t!("file-kit-wrong-character-drive", character = c.to_string())
         }
-        Refused::Character(c) => t!("atlas-name-character", character = c.to_string()),
-        Refused::End => t!("atlas-name-end"),
-        Refused::Device => t!("atlas-name-device", name = name.to_owned()),
+        Refused::Character(c) => t!("file-kit-wrong-character", character = c.to_string()),
+        Refused::End => t!("file-kit-wrong-end"),
+        Refused::Device => t!("file-kit-wrong-device", name = name.to_owned()),
     })
+}
+
+/// That there is already a file with that name, or a folder if `is_folder`.
+#[must_use]
+pub fn is_there(is_folder: bool) -> Text {
+    if is_folder { t!("file-kit-wrong-folder-there") } else { t!("file-kit-wrong-there") }
 }
 
 #[cfg(test)]

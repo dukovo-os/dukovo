@@ -258,6 +258,14 @@ fn a_field_opens_with_a_part_of_its_value_selected() {
 }
 
 #[test]
+fn a_field_goes_on_after_what_was_begun_elsewhere() {
+    let account = Account { name: "/é".into(), name_goes_on: true, ..<_>::default() };
+    let mut app = showing(account);
+    app.type_text("tc");
+    assert_eq!(name_is(&mut app), "/étc");
+}
+
+#[test]
 fn the_length_limit_stops_typing_and_pasting_and_says_so() {
     let mut app = showing(Account { max_name: Some(3), ..Account::default() });
     app.click(Role::TextField, "Name");

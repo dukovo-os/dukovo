@@ -28,6 +28,8 @@ pub struct Selecting {
     pub(super) one_press: bool,
     /// Whether the app shows itself that the collection has the keyboard.
     pub(super) marked: bool,
+    /// Whether Escape is the window's also while something is selected.
+    pub(super) leaves_escape: bool,
 }
 
 /// When items have check boxes.
@@ -63,6 +65,14 @@ impl Selecting {
     #[must_use]
     pub fn by_frame(mut self) -> Selecting {
         self.frame = true;
+        self
+    }
+
+    /// Leaves Escape to the window also while something is selected, for a
+    /// dialog that Escape closes.
+    #[must_use]
+    pub fn leaves_escape(mut self, leaves: bool) -> Selecting {
+        self.leaves_escape = leaves;
         self
     }
 

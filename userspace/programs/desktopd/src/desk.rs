@@ -19,6 +19,7 @@ use dukui::shell::{
     ShellList, ShellLook, ShellRequest, ShellSession,
 };
 use dukui::{Attributes, ModelCommands, Sender};
+use file_kit::work::Docd;
 use launchers::{Launcher, System};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
@@ -32,6 +33,8 @@ use window_protocols::shell::Progress;
 
 use crate::apps::{self, Apps, Follow};
 use crate::copies::Copies;
+use crate::desktop_files::{DesktopFiles, DesktopFilesCommand};
+use crate::desktop_icons::Id;
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
@@ -529,7 +532,10 @@ impl Desk {
     #[must_use]
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
-        let work = Work::new(person.uid);
+        let work = Work::new(match &places.docd {
+            Some(socket) => Docd::new(socket),
+            None => Docd::of(person.uid),
+        });
         let own = places.home.join(windows::PERSONAL);
         let [favorites, recent] = files::kept_in(&places.home);
         let beside = [Path::new(AUDIO), &places.windows, &own, &favorites, &recent];
@@ -651,6 +657,12 @@ impl Desk {
     #[must_use]
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|page| page.id == id)
+    }
+
+    /// The connection to docd(8).
+    #[must_use]
+    pub fn docd(&self) -> &Docd {
+        self.work.docd()
     }
 
     /// What it follows.
@@ -1118,10 +1130,22 @@ impl Desk {
         typed: &str,
         cx: &mut ModelCx<Desk>,
     ) {
-        self.launched = self.launched.wrapping_add(1);
-        self.launches.insert(self.launched, app.to_owned());
         self.history.starting(app, &self.list.windows, self.now);
         self.usage.opened(app, &self.index.typed(typed), seconds(cx.now()));
+        self.launch(app, task, folder, how, cx);
+    }
+
+    /// Asks for `app` to be started, and tells the person if it is not.
+    fn launch(
+        &mut self,
+        app: &str,
+        task: Option<String>,
+        folder: Option<PathBuf>,
+        how: How,
+        cx: &mut ModelCx<Desk>,
+    ) {
+        self.launched = self.launched.wrapping_add(1);
+        self.launches.insert(self.launched, app.to_owned());
         match self.request(app, task, folder, how) {
             Ok(request) => cx.ask_shell(request),
             Err(why) => {
@@ -1267,8 +1291,8 @@ impl Desk {
             }
         }
         let icons = self.icon_settings().items.iter().map(|item| &item.launcher);
-        let off: Vec<String> =
-            icons.filter(|id| gone.contains(id) || removed(id)).cloned().collect();
+        let off = icons.filter(|id| gone.contains(id) || removed(id)).cloned();
+        let off: Vec<Id> = off.map(Id::App).collect();
         if !off.is_empty()
             && let Err(why) = self.preferences.change_icons(IconChange::Remove(off, Vec::new()))
         {
@@ -1609,6 +1633,7 @@ impl Model for Desk {
             DeskCommand::Apps(Ok(list)) => {
                 self.apps_listed = true;
                 self.listed(list, cx);
+                cx.send(&Shared::<DesktopFiles>::of_app(), DesktopFilesCommand::AppsChanged);
             }
             DeskCommand::Apps(Err(why)) => {
                 self.apps_listed = true;
@@ -1756,9 +1781,10 @@ impl Model for Desk {
         let slide = self.slides_due();
         let times = [self.previews.due(), self.strip.due()];
         let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
-        let [work, waits, room] = self.work_subscriptions();
+        let [work, starts, waits, room] = self.work_subscriptions();
         subscriptions![
             work,
+            starts,
             waits,
             room,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
@@ -1851,6 +1877,8 @@ mod tests {
             bundled: nowhere.clone(),
             sessiond: nowhere.clone(),
             notifyd: None,
+            docd: Some(nowhere.clone()),
+            drives: nowhere.clone(),
             programs: Vec::new(),
             commands: nowhere,
             runtime: None,

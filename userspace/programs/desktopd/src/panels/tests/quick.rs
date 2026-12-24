@@ -25,7 +25,7 @@ const SOUND: &str = r#"{"percent":60,"muted":false,"outputs":[
 pub(super) fn drives(carried: &[(&str, Kind)]) -> String {
     let drive = |name: Option<&str>, place: String, kind| Drive {
         name: name.map(str::to_owned),
-        device: "sdb1".to_owned(),
+        device: name.map_or_else(|| "sda2".to_owned(), |name| format!("{}1", name.to_lowercase())),
         place: Some(place),
         kind,
         state: State::Open,

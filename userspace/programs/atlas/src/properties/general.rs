@@ -13,6 +13,8 @@ use dukui::prelude::*;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
+use file_kit::naming;
+use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_types::marks;
 use file_work::plan::Act;
@@ -73,13 +75,13 @@ impl Properties {
     pub(super) fn wrong_name(&self, thing: &Thing) -> Option<Text> {
         let typed = self.typed.as_deref().filter(|typed| *typed != thing.name)?;
         let folder = thing.folder().unwrap_or("/");
-        let rules = crate::names::rules(folder, &self.common.get());
-        if let Some(why) = crate::names::wrong(typed, rules) {
+        let rules = self.common.get().names_at(folder);
+        if let Some(why) = naming::wrong(typed, rules) {
             return Some(why);
         }
         let beside = &self.read.as_ref()?.beside;
         let (_, is_folder) = beside.iter().find(|(name, _)| name == typed)?;
-        Some(if *is_folder { t!("atlas-name-folder-there") } else { t!("atlas-name-there") })
+        Some(naming::is_there(*is_folder))
     }
 
     /// Gives the file the name that was typed, if it can have it. A name
@@ -304,9 +306,8 @@ impl Properties {
         let Some(thing) = self.one() else { return };
         let Some(target) = &thing.target else { return };
         let title = t!("atlas-choose-target", name = names::shown(&thing.name).into_owned());
-        let then = |to: Option<FileRef>| {
-            PropertiesCommand::PointedTo(to.as_ref().and_then(crate::paths::of))
-        };
+        let then =
+            |to: Option<FileRef>| PropertiesCommand::PointedTo(to.as_ref().and_then(path_of));
         let folder = match target.there {
             Some(what) => what == What::Folder,
             None => {

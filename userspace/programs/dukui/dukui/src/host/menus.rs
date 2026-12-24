@@ -276,17 +276,18 @@ impl WindowHost {
         }
     }
 
-    /// Opens the menus `cx.show_menu` named, as the Menu key would. Says
-    /// whether one was asked for.
+    /// Opens the menus `cx.show_menu` named, as the Menu key would, and
+    /// those `cx.show_drop_menu` named where the drop was. Says whether one
+    /// was asked for.
     pub(super) fn show_named_menus<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let asks = app.runtime.take_menu_asks(self.root);
         let Some(view) = self.view.clone() else { return false };
-        for (instance, name) in &asks {
+        for (instance, name, at) in &asks {
             let Some(path) = named_path(&view, self.root, *instance, name, &mut Vec::new()) else {
                 log::debug(format_args!("cx.show_menu({name:?}) names nothing shown"));
                 continue;
             };
-            let sent = self.tree.show_menu(&path);
+            let sent = self.tree.show_menu(&path, *at);
             if !sent.handled {
                 log::debug(format_args!("cx.show_menu({name:?}) names nothing with a menu"));
             }

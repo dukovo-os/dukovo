@@ -48,8 +48,17 @@ pub enum Opens {
     Folder(PathBuf),
     /// One with what takes the most room in it first.
     BySize(PathBuf),
+    /// The drives and phones of this computer.
+    Computer,
+    /// What is in the Trash.
+    Trash,
     /// The window of the work that runs.
     Work,
+    /// The same, which closes by itself once the work is done.
+    Following,
+    /// The window that asks what becomes of the names that are taken, of the
+    /// job with this number and so many files.
+    Names(u64, u64),
     /// The question whether to empty the Trash.
     EmptyTrash,
 }
@@ -61,7 +70,11 @@ impl Opens {
         let (task, folder) = match self {
             Opens::Folder(folder) => (Some(HERE), Some(folder)),
             Opens::BySize(folder) => (Some(BY_SIZE), Some(folder)),
+            Opens::Computer => (Some(COMPUTER), None),
+            Opens::Trash => (Some("trash"), None),
             Opens::Work => (Some("work"), None),
+            Opens::Following => (Some("following"), None),
+            Opens::Names(job, count) => return (Some(format!("names/{job}-{count}")), None),
             Opens::EmptyTrash => (Some("empty-trash"), None),
         };
         (task.map(str::to_owned), folder)
@@ -72,7 +85,9 @@ impl Opens {
     pub fn icon(&self) -> &'static str {
         match self {
             Opens::Folder(_) | Opens::BySize(_) => "folder",
-            Opens::Work => "folder-copy",
+            Opens::Computer => "computer",
+            Opens::Trash => "user-trash",
+            Opens::Work | Opens::Following | Opens::Names(..) => "folder-copy",
             Opens::EmptyTrash => "user-trash-full",
         }
     }

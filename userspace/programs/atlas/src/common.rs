@@ -25,6 +25,7 @@ use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
+use file_kit::naming;
 use file_kit::opening::Table;
 use file_kit::places::{Places, Where};
 use file_kit::settings::{self, Change, Settings};
@@ -271,6 +272,12 @@ impl Common {
         &self.drives
     }
 
+    /// The names that the drive takes on which the folder at `path` is.
+    #[must_use]
+    pub fn names_at(&self, path: &str) -> file_work::names::Names {
+        naming::rules(self.drives.of(path))
+    }
+
     /// The drive with the device `device`.
     #[must_use]
     pub fn drive(&self, device: &str) -> Option<&Drive> {
@@ -366,16 +373,11 @@ impl Common {
         self.views.view(at, self.files(), &self.places)
     }
 
-    /// Whether the file with this path was cut and not yet pasted.
+    /// Whether the file with this path was cut and is still on the clipboard
+    /// to be pasted.
     #[must_use]
     pub fn is_cut(&self, path: &str) -> bool {
-        self.cut.contains(path)
-    }
-
-    /// Whether `paths` are what was cut, so that a paste moves them.
-    #[must_use]
-    pub fn were_cut(&self, paths: &[String]) -> bool {
-        !paths.is_empty() && paths.iter().all(|path| self.cut.contains(path))
+        self.cut.contains(path) && system::clipboard().has(DataKind::Cut)
     }
 
     /// Notes what a drag that begins carries.

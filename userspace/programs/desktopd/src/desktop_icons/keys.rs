@@ -7,9 +7,11 @@
 
 use std::time::Duration;
 
+use dukui::Text;
 use dukui::prelude::DateTime;
+use file_kit::menus::Does;
 
-use super::{Deed, Icon, Surface};
+use super::{Deed, Icon, Id, Surface};
 
 /// How long letters that are typed count as one word.
 const WORD: Duration = Duration::from_secs(1);
@@ -59,6 +61,8 @@ pub enum Key {
     Delete,
     /// Alt+Enter.
     Details,
+    /// What a key does with files, such as Ctrl+C.
+    Files(Does),
 }
 
 /// The letters typed a moment ago.
@@ -80,8 +84,8 @@ pub fn by_order(a: &Icon, b: &Icon) -> std::cmp::Ordering {
 
 /// The first icon of the grid.
 #[must_use]
-pub fn first(icons: &[Icon]) -> Option<String> {
-    icons.iter().min_by(|a, b| by_order(a, b)).map(|icon| icon.launcher().to_owned())
+pub fn first(icons: &[Icon]) -> Option<Id> {
+    icons.iter().min_by(|a, b| by_order(a, b)).map(|icon| icon.id().clone())
 }
 
 /// The icon that `arrow` leads to from `from`, if there is one that way:
@@ -103,34 +107,48 @@ fn toward<'a>(icons: &'a [Icon], from: &Icon, arrow: Arrow) -> Option<&'a Icon> 
 
 /// The icon whose name starts with `word`, looked for from the icon at
 /// `from` in the grid's order, which itself counts only if `stays`.
-fn named<'a>(icons: &'a [Icon], word: &str, from: Option<&str>, stays: bool) -> Option<&'a Icon> {
+fn named<'a>(
+    icons: &'a [Icon],
+    word: &str,
+    from: Option<&Id>,
+    stays: bool,
+    words: &dyn Fn(&Text) -> String,
+) -> Option<&'a Icon> {
     let mut ordered: Vec<&Icon> = icons.iter().collect();
     ordered.sort_by(|a, b| by_order(a, b));
-    let at = from.and_then(|id| ordered.iter().position(|icon| icon.launcher() == id));
+    let at = from.and_then(|id| ordered.iter().position(|icon| icon.id() == id));
     if let Some(at) = at {
         ordered.rotate_left(at + usize::from(!stays));
     }
-    ordered.into_iter().find(|icon| icon.name.to_lowercase().starts_with(word))
+    ordered.into_iter().find(|icon| words(&icon.name).to_lowercase().starts_with(word))
 }
 
 impl Surface {
-    /// The keyboard goes to `launcher`, which is chosen alone, or with the
-    /// run to it while `extends`.
-    fn go(&mut self, launcher: String, extends: bool, icons: &[Icon]) {
+    /// The keyboard goes to `to`, which is chosen alone, or with the run to
+    /// it while `extends`.
+    fn go(&mut self, to: Id, extends: bool, icons: &[Icon]) {
         if extends {
-            self.run_to(&launcher, false, icons);
-            self.focus = Some(launcher);
+            self.run_to(&to, false, icons);
+            self.focus = Some(to);
         } else {
-            self.only(&launcher);
+            self.only(&to);
         }
     }
 
     /// Does what `key` asks at `now`, with Shift held if `shift`: what is
-    /// not the model's own to do.
-    pub fn key(&mut self, key: &Key, shift: bool, icons: &[Icon], now: DateTime) -> Option<Deed> {
-        let focused = self.focus.as_deref();
-        let focused = focused.and_then(|id| icons.iter().find(|icon| icon.launcher() == id));
-        let id = |icon: &Icon| icon.launcher().to_owned();
+    /// not the model's own to do. `words` says a name in the person's
+    /// language, for the letters that lead to it.
+    pub fn key(
+        &mut self,
+        key: &Key,
+        shift: bool,
+        icons: &[Icon],
+        now: DateTime,
+        words: &dyn Fn(&Text) -> String,
+    ) -> Option<Deed> {
+        let focused = self.focus.as_ref();
+        let focused = focused.and_then(|id| icons.iter().find(|icon| icon.id() == id));
+        let id = |icon: &Icon| icon.id().clone();
         match key {
             Key::Arrow(arrow) => {
                 let to = focused.and_then(|from| toward(icons, from, *arrow)).map(id);
@@ -148,10 +166,10 @@ impl Surface {
                     self.go(to, shift, icons);
                 }
             }
-            Key::Letters(letters) => self.jump(letters, icons, now),
+            Key::Letters(letters) => self.jump(letters, icons, now, words),
             Key::Choose => {
                 if let Some(icon) = focused
-                    && !self.chosen.remove(icon.launcher())
+                    && !self.chosen.remove(icon.id())
                 {
                     self.chosen.insert(id(icon));
                 }
@@ -170,6 +188,7 @@ impl Surface {
                 return Some(Deed::Move(*arrow, moved));
             }
             Key::Undo => return Some(Deed::Undo),
+            Key::Files(does) => return Some(Deed::Files(does.clone())),
             Key::Open | Key::Delete | Key::Rename | Key::Details => {
                 return self.act(key, focused.map(id), icons);
             }
@@ -179,7 +198,7 @@ impl Surface {
 
     /// A key that does something with the chosen icons, or with the one
     /// the keyboard is on when none is.
-    fn act(&self, key: &Key, focused: Option<String>, icons: &[Icon]) -> Option<Deed> {
+    fn act(&self, key: &Key, focused: Option<Id>, icons: &[Icon]) -> Option<Deed> {
         let mut chosen = self.chosen(icons);
         if chosen.is_empty() {
             chosen.extend(focused.clone());
@@ -189,23 +208,33 @@ impl Surface {
             _ if chosen.is_empty() => None,
             Key::Open => Some(Deed::Open(chosen)),
             Key::Delete => Some(Deed::Remove(chosen)),
-            // These are of one icon.
+            // A name is typed under one icon. For those of several files there
+            // is a sheet.
             Key::Rename if chosen.len() == 1 => one().map(Deed::Rename),
-            Key::Details if chosen.len() == 1 => one().map(Deed::Details),
+            Key::Rename if chosen.iter().all(|id| id.file().is_some()) => {
+                Some(Deed::Files(Does::Rename))
+            }
+            Key::Details => Some(Deed::Details(chosen)),
             _ => None,
         }
     }
 
     /// Jumps to a name that starts with what was typed in the last moment.
-    fn jump(&mut self, letters: &str, icons: &[Icon], now: DateTime) {
+    fn jump(
+        &mut self,
+        letters: &str,
+        icons: &[Icon],
+        now: DateTime,
+        words: &dyn Fn(&Text) -> String,
+    ) {
         let before = self.typed.0.take().filter(|(_, then)| now.since(*then) <= WORD);
         let mut word = before.map_or_else(String::new, |(word, _)| word);
         let fresh = word.is_empty();
         word.extend(letters.chars().flat_map(char::to_lowercase));
         word = word.chars().take(LETTERS_MOST).collect();
         // A new word goes on from the icon; a longer one may stay on it.
-        if let Some(to) = named(icons, &word, self.focus.as_deref(), !fresh) {
-            let to = to.launcher().to_owned();
+        if let Some(to) = named(icons, &word, self.focus.as_ref(), !fresh, words) {
+            let to = to.id().clone();
             self.only(&to);
         }
         self.typed.0 = Some((word, now));

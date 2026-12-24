@@ -24,6 +24,7 @@
 //! When nothing that is asked is done, `log docd` says what docd made of it.
 
 mod apps;
+mod asked;
 mod client;
 pub mod jobs;
 #[cfg(test)]
@@ -50,6 +51,7 @@ use futures_core::Stream;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub use apps::Starts;
+pub use asked::{Asked, Then, Working};
 pub(crate) use client::NoLook;
 use client::{Client, Dropped};
 pub use jobs::{Jobs, JobsNews};
@@ -105,6 +107,10 @@ pub enum Step {
     /// a job that was cut off.
     Lost,
 }
+
+/// How long what was done is offered to be undone, which Ctrl+Z does for
+/// longer.
+pub const UNDO_FOR: Duration = Duration::from_secs(8);
 
 /// What docd answers to one request, as it comes: a stream for
 /// [`Cx::stream`](dukui::Cx::stream) or a subscription. Letting go of it

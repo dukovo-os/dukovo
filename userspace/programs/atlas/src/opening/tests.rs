@@ -4,8 +4,9 @@
 //! Files that are opened from a window, with a docd that says what a test
 //! has it say, and a bundled for the sheet that installs an app.
 
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -27,14 +28,17 @@ use launchers::openers::{Opener, Openers, Step};
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
-use crate::scratch::{Played, Scratch};
+use crate::scratch::Scratch;
 use crate::window::Atlas;
+use file_work::testing::{PATIENCE, Played, done};
 
 /// A home with a text and a script in its documents.
 fn home() -> Scratch {
     let home = Scratch::new();
     home.write("documents/plan.txt", "First");
     home.write("documents/setup.sh", "#!/bin/sh\necho set up\n");
+    let runs = Permissions::from_mode(0o755);
+    std::fs::set_permissions(home.path("documents/setup.sh"), runs).unwrap();
     home
 }
 
@@ -83,6 +87,7 @@ fn opens_nothing(home: &Scratch, why: impl Fn(&str) -> NotOpenedWhy + Send + 'st
             let opens = Opens { starts: Vec::new(), left: left.collect() };
             vec![ask::Answer::App(Answer::Opens(opens))]
         }
+        Ask::Do(_) => vec![done(None, Vec::new())],
         _ => Vec::new(),
     })
 }
@@ -117,7 +122,7 @@ fn files_go_to_docd_together_and_open_with_the_app_that_is_chosen() {
     let both = ["documents/list.txt", "documents/plan.txt"].map(|name| home.path(name));
     assert_eq!(asked_to_open(&docd), (both.to_vec(), None, false));
     // Several that were not opened are counted.
-    app.find_containing(Role::Label, "2 files were not opened");
+    app.find_containing(Role::Alert, "2 files were not opened");
 
     app.click(Role::Row, "plan.txt");
     app.press("enter");
@@ -140,7 +145,7 @@ fn a_program_says_what_it_is_and_enter_runs_nothing() {
     app.settle();
     asked_to_open(&docd);
     app.expect(Role::Heading, "“setup.sh” is a program");
-    app.find_containing(Role::Label, "Shell script, 22 B. A program can do everything you can do.");
+    app.find_containing(Role::Label, "Shell script, 1 KB. A program can do everything you can do.");
     app.check_accessibility();
     app.press("enter");
     app.expect_none(Role::Heading, "“setup.sh” is a program");
@@ -268,7 +273,7 @@ fn an_app_s_file_shows_what_it_may_do_and_is_installed_once_the_person_says_so()
     app.check_accessibility();
     app.click(Role::Button, "Install");
     app.settle();
-    assert_eq!(told.recv_timeout(crate::scratch::PATIENCE).unwrap(), "yes\n");
+    assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "yes\n");
     app.settle();
     app.expect_none(Role::Heading, "Meander 1.3.0");
     // Its file has done what it was there for.
@@ -288,7 +293,7 @@ fn a_sheet_that_is_left_installs_nothing() {
     let (mut app, told) = sheet(&home, &docd, meander("null"));
     app.press("escape");
     app.settle();
-    assert_eq!(told.recv_timeout(crate::scratch::PATIENCE).unwrap(), "no\n");
+    assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "", "it hears no yes");
     app.expect_none(Role::Heading, "Meander 1.3.0");
     app.expect_none(Role::Heading, "This app cannot be installed");
 }

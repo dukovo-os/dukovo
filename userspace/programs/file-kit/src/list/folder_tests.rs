@@ -210,6 +210,21 @@ fn what_docd_made_is_told_once_all_of_it_is_there() {
 }
 
 #[test]
+fn a_chooser_s_folder_has_the_folders_and_the_files_with_an_ending() {
+    let mut window =
+        Window::with([file("duke.JPG"), file("jpg"), file("list.txt"), folder("2025")]);
+    window.run(Command::ShowOnly(Only::Endings(["jpg".to_owned()].into())));
+    assert_eq!(window.rows(), ["2025", "duke.JPG"]);
+    assert_eq!(window.heard.gone.len(), 2);
+    window.here([file("coast.jpg"), file("notes.txt")]);
+    assert_eq!(window.rows(), ["2025", "coast.jpg", "duke.JPG"]);
+    window.run(Command::ShowOnly(Only::Folders));
+    assert_eq!(window.rows(), ["2025"]);
+    window.run(Command::ShowOnly(Only::All));
+    assert_eq!(window.rows().len(), 6);
+}
+
+#[test]
 fn hidden_rows_are_counted_and_shown_when_asked_for() {
     let mut window = Window::with([
         file(".profile").with_facts(facts(10, 0)),

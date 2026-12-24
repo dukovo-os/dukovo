@@ -131,7 +131,11 @@ impl SuperMenu {
             .height(Length::Fixed(TILE));
         let element = carried(element, &tile.app).context_menu(self.menu_of(menu)).id(item);
         let at = place.0 - 1;
-        takes(element, move |app| SuperCommand::Drop(app, at))
+        let (app, about) = (tile.app.clone(), (tile.app.as_str(), Text::data(&tile.name)));
+        takes_files::<SuperMenu>(element, &self.files.get(), about, move |landed| match landed {
+            Landed::App(app) => SuperCommand::Drop(app, at),
+            Landed::Files(paths) => SuperCommand::Files(app.clone(), paths),
+        })
     }
 
     /// An app that was open not long ago, with when that was.

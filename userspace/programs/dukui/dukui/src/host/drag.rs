@@ -42,7 +42,7 @@
 //! own, which sends the app its `Move`, and over anything else the drag
 //! carries what the collection's `.drag` gave, or nothing.
 //!
-//! Where a collection lets the secondary button drag
+//! Where a collection or an element lets the secondary button drag
 //! (`.drag_with_secondary`), the menu a press of it opens waits for its
 //! release: the press is held here, and given to the widgets when the
 //! button comes up where it went down.
@@ -65,7 +65,9 @@ use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::Route;
 use crate::controls::badge;
-use crate::drag::{DataKind, DragData, Dragging, DropOperation, DropSpec, Landed, Wanted};
+use crate::drag::{
+    DataKind, DragData, Dragging, DropOperation, DropSpec, Landed, Secondary, Wanted,
+};
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
@@ -326,11 +328,12 @@ impl WindowHost {
     /// What names each element with `.drag` from which no Cut, Copy or
     /// Move To command is reached by keyboard, in the view, a menu or a
     /// shortcut: every drag has such a twin (section 16.4), which the
-    /// accessibility check asks for.
+    /// accessibility check asks for. Behind a modal dialog nothing drags.
     pub(crate) fn drags_without_twin<P: Platform>(&mut self, app: &mut Common<P>) -> Vec<String> {
         use super::keys::Reached;
         use crate::{Commands, Standard};
-        let Some(view) = self.view.clone() else { return Vec::new() };
+        let view = self.view.clone().filter(|_| self.surfaces.modal().is_none());
+        let Some(view) = view else { return Vec::new() };
         let mut sources = Vec::new();
         drag_sources(&view, &mut Vec::new(), &mut sources);
         let twins = [Standard::Cut, Standard::Copy, Standard::MoveTo].map(|twin| twin.id());
@@ -369,7 +372,7 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return false };
         let drags = |dragging: &Dragging| {
             let source = dragging.source.is_some() || dragging.reorder.is_some();
-            source && (button == Button::Primary || dragging.secondary)
+            source && (button == Button::Primary || dragging.secondary != Secondary::Nothing)
         };
         let Some(source) = chain.iter().find(|path| dragging_at(&view, path).is_some_and(drags))
         else {
@@ -387,15 +390,17 @@ impl WindowHost {
         let shown = part.as_deref().unwrap_or(source);
         let corner = self.tree.window_place(shown).map_or(at, |place| place.origin);
         let grab = Point::new(at.x - corner.x, at.y - corner.y);
-        let dragged = part.is_some();
+        let whole = dragging_at(&view, source).is_some_and(|its| its.secondary == Secondary::Whole);
+        let dragged = part.is_some() || whole;
         let part = part.and_then(|part| self.tree.node_ref(&part));
         self.drag.state = State::Pressed(Press { at, source: noted, part, grab, button });
         dragged
     }
 
     /// Holds back the press `event` of the secondary button, at `at` in
-    /// the window over `chain`, where it may begin a drag of a row: the
-    /// collection chooses the row at once, and the rest of what the press
+    /// the window over `chain`, where it may begin a drag of a row or of an
+    /// element: the collection or the element hears of it, to choose what is
+    /// pressed at once, and the rest of what the press
     /// does, as opening a menu, waits for the button to come up. Returns
     /// the commands it sent, or none where the press is not held back.
     pub(super) fn hold_back_press(
@@ -716,8 +721,13 @@ impl WindowHost {
         };
         let wanted: Vec<DataKind> =
             spec.kinds.iter().filter(|kind| session.kinds.contains(kind)).copied().collect();
-        let landed =
-            Landed { place: over.place, operation, point: over.point, asks: session.asks() };
+        let landed = Landed {
+            place: over.place,
+            operation,
+            point: over.point,
+            in_window: session.pointer,
+            asks: session.asks(),
+        };
         let name = self.tree.name_at(&over.named);
         if session.data.needs_later(&wanted) {
             self.make_later(app, *session, (&over.path, spec), (wanted, landed), name);

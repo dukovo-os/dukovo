@@ -35,9 +35,11 @@ use self::grip::{Grip, Pull, grip};
 use super::previews::{self, Buttons};
 use super::super_menu::{self, At};
 use super::{
-    Dragged, acts, banners, center, copies, edit, lay, lines, lists, notice, own_picture, views,
+    Dragged, FILES, acts, banners, center, copies, dropped_on_app, edit, lay, lines, lists, notice,
+    own_picture, views,
 };
 use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
+use crate::desktop_files::DesktopFiles;
 use crate::look::{Asked, Face, Ground, Under, asked, ground, plate};
 use crate::menus::{self, Action, Line};
 use crate::notes::Notes;
@@ -82,6 +84,8 @@ pub(super) enum TaskbarCommand {
     Preview(PreviewCommand),
     /// An app's button was dropped on the place of another, or past them.
     Drop(Option<Dragged>, usize),
+    /// These files were dropped on the button of this app.
+    Files(String, Vec<String>),
     /// The bar itself is dragged.
     Pull(Pull),
     /// The bar kept its size for long enough.
@@ -138,6 +142,7 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Lift(_) => "taskbar.lift",
             TaskbarCommand::Preview(_) => "taskbar.preview",
             TaskbarCommand::Drop(..) => "taskbar.drop",
+            TaskbarCommand::Files(..) => "taskbar.files",
             TaskbarCommand::Pull(_) => "taskbar.pull",
             TaskbarCommand::Rested => "taskbar.rested",
             TaskbarCommand::Act(_) => "taskbar.act",
@@ -214,6 +219,7 @@ enum Held {
 /// The taskbar of one screen.
 pub(super) struct Taskbar {
     desk: Shared<Desk>,
+    files: Shared<DesktopFiles>,
     screen: ScreenId,
     now: DateTime,
     /// What the notice over it says, while one is there.
@@ -262,6 +268,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
     let measures = lay::measures(&desk.get());
     let bar = Taskbar {
         desk,
+        files: Shared::of_app(),
         screen,
         now: system::now(),
         said: None,
@@ -396,9 +403,11 @@ impl Taskbar {
             .width(width)
             .height(height)
             .tooltip(with_keys(t!("super-menu"), desk.keys().shown("super_menu")));
-        asked(orb, &self.asked)
-            .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
-            .id(Part::Orb)
+        let orb = asked(orb, &self.asked);
+        // Its apps take files too.
+        let orb =
+            if open { orb } else { orb.spring_loaded(|| TaskbarCommand::Orb).springs_for(&FILES) };
+        orb.context_menu(lines::menu(&desk, menu, TaskbarCommand::Act)).id(Part::Orb)
     }
 
     /// What clears the desktop, at the end, and looks through the windows
@@ -418,6 +427,8 @@ impl Taskbar {
             .width(width)
             .height(height)
             .tooltip(with_keys(t!("show-desktop"), desk.keys().shown("clear")))
+            .spring_loaded(|| TaskbarCommand::Desktop)
+            .springs_for(&FILES)
             .context_menu(lines::menu(
                 &desk,
                 menus::strip(desk.settings(), desk.rules()),
@@ -736,6 +747,7 @@ impl Component for Taskbar {
                     cx.send(&self.desk, DeskCommand::Drop { key, from, place, screen });
                 }
             }
+            TaskbarCommand::Files(app, paths) => dropped_on_app(&app, paths, cx),
             TaskbarCommand::Pull(pull) => self.pulled(pull, cx),
             TaskbarCommand::Rested => (self.reserve, self.rests) = (self.wants(), None),
             TaskbarCommand::Act(line) => {

@@ -3,9 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use file_kit::menus::Around;
+use file_kit::places::{Places, Where};
+use file_kit::views;
 use launchers::{Launcher, System, Task};
 use notifications::ROOT;
 use settings_file::desktop::Whose;
+use settings_file::files::Files;
 use window_protocols::shell::ScreenId;
 
 use super::desktop::{ground, icon};
@@ -29,6 +33,7 @@ fn apps() -> Apps {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
     };
     let tasks = (0..9).map(|n| Task { id: format!("t{n}"), name: format!("Task {n}") }).collect();
     let own = Launcher { tasks, ..launcher("a/x", "Alpha") };
@@ -555,8 +560,8 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         bar(&desktop, rules),
         clock(&desktop, rules, true),
         strip(&desktop, rules),
-        ground(&apps, &desktop, rules),
-        icon(&["a/x".to_owned()], &apps, &desktop, rules),
+        ground(&apps, &desktop, rules, None),
+        icon(&["a/x".into()], &apps, &desktop, rules),
         desktops(ScreenId(1), vec![Text::data("d")], 0, 16),
         bell(false, rules),
         quiet(false),
@@ -600,6 +605,7 @@ fn systems(ids: &[&str]) -> Apps {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
     };
     let systems: Vec<System> = ids.iter().map(|id| system(id)).collect();
     Apps::join(&[], &systems, &[], &Language::new("en"))
@@ -658,12 +664,17 @@ fn a_folders_menu_opens_it_in_atlas_or_the_terminal() {
 #[test]
 fn edit_this_menu_is_last_in_the_menus_that_can_be_edited_and_lists_every_line() {
     let (apps, desktop) = (apps(), Desktop::default());
+    let places = Places::new("/home/ada");
+    let at = Where::Folder("/home/ada/Desktop".into());
+    let view = views::first(&at, &Files::default(), &places);
+    let folder = Around::new(&places, &at, &view);
     for (name, menu) in [
         (MenuName::SuperButton, orb(&apps, &desktop, rules())),
         (MenuName::App, app("a/x", &apps, &desktop, rules())),
         (MenuName::App, app("own/mine", &apps, &desktop, rules())),
         (MenuName::Taskbar, bar(&desktop, rules())),
-        (MenuName::Desktop, ground(&apps, &desktop, rules())),
+        (MenuName::Desktop, ground(&apps, &desktop, rules(), None)),
+        (MenuName::Desktop, ground(&apps, &desktop, rules(), Some(&folder))),
     ] {
         let Some(Entry::Line(last)) = menu.last() else { panic!("{name:?} has no last line") };
         let Some(Action::Edit(of, lines)) = &last.action else { panic!("{name:?}: {last:?}") };
@@ -804,6 +815,7 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
     };
     let apps = Apps::join(&[], &[system], &[], &Language::new("en"));
     let desktop = Desktop::default();
@@ -846,6 +858,7 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
         program: "/system/commands/atlas".into(),
         arguments: vec![],
         pages: vec![],
+        links: None,
         task_arguments: BTreeMap::new(),
     };
     let apps = Apps::join(&[], &[atlas], &[], &Language::new("en"));

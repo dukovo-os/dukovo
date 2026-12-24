@@ -302,7 +302,6 @@ impl Drags {
                     let [x, y, width, height] = [x, y, width, height].map(f64::from);
                     self.picture = PicturePlace { x, y, width, height };
                 }
-                DragTold::Asked => {}
             }
         }
         let held = (self.held != before.0).then_some(self.held);

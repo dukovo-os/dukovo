@@ -80,9 +80,18 @@ impl Template {
 }
 
 /// The path of the folder with the person's own templates.
-#[must_use]
-pub fn folder(places: &Places) -> String {
+fn folder(places: &Places) -> String {
     file_work::join(places.home(), OWN)
+}
+
+/// The same, which it makes unless the person has one. It waits for the disk,
+/// so it is not for the thread that draws.
+#[must_use]
+pub fn made_folder(places: &Places) -> String {
+    let folder = folder(places);
+    // One that cannot be made is not there, which whoever needs it says.
+    let _ = std::fs::create_dir_all(&folder);
+    folder
 }
 
 /// The person's own templates, by name in their `language`. It reads the
@@ -127,7 +136,7 @@ mod tests {
         let language = Language::new("en-US");
         let own = || own_templates(&places, &language).unwrap();
         assert_eq!(own(), [], "most people have no such folder");
-        std::fs::create_dir_all(folder(&places)).unwrap();
+        assert_eq!(made_folder(&places), folder(&places));
         for name in ["Letter 10.odt", "Letter 9.odt", ".hidden", "invoice"] {
             home.write(&format!("{OWN}/{name}"), "");
         }

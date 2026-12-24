@@ -5,46 +5,23 @@
 //! and back, and for good. Each asks docd for the work; what comes of it is
 //! in `work`.
 
-use dukui::clipboard::{ClipboardData, PasteError};
+use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
+use file_kit::content::Draft;
 use file_kit::list::Item;
-use file_kit::menus::templates_folder;
+use file_kit::menus::made_templates_folder;
 use file_kit::names::{self, Name};
+use file_kit::paste::{self, Came, Paste, on_clipboard, path_of};
 use file_kit::places::{Place, Where};
+use file_kit::work::{Asked, Then};
+use file_work::join;
 use file_work::plan::{Act, Item as Planned};
-use file_work::{join, split};
 
 use crate::commands::{About, AtlasCommand, Said};
 use crate::common::CommonCommand;
 use crate::pane::Pane;
-use crate::paths;
 use crate::questions::{Question, Reply};
 use crate::window::Atlas;
-use crate::working::{Asked, Then};
-
-/// Files that were pasted, or dropped, into a folder.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Paste {
-    /// The folder's path.
-    pub into: String,
-    /// What becomes of them there.
-    pub act: Act,
-    /// Their paths.
-    pub paths: Vec<String>,
-}
-
-impl Paste {
-    /// The items of a plan. What comes back to the folder it is in gets a
-    /// name of its own there, with nothing asked.
-    fn items(&self) -> Vec<Planned> {
-        let one = |path: &String| {
-            let (above, name) = split(path)?;
-            let free = above == self.into || self.act == Act::Link;
-            Some(Planned { free, ..Planned::going(path.clone(), join(&self.into, name)) })
-        };
-        self.paths.iter().filter_map(one).collect()
-    }
-}
 
 impl Atlas {
     /// Asks docd for `act` with `items`, from the pane in use.
@@ -86,9 +63,7 @@ impl Atlas {
         if paths.is_empty() {
             return;
         }
-        let files = ClipboardData::files(paths.iter().map(FileRef::at));
-        // A field that takes no files takes their paths.
-        cx.copy(files.and(ClipboardData::text(paths.join("\n"))));
+        cx.copy(on_clipboard(&paths, cut));
         let cut = if cut { paths } else { Vec::new() };
         cx.send(&self.common, CommonCommand::Cut(cut));
     }
@@ -99,45 +74,53 @@ impl Atlas {
         let paths = self.paths_of(about);
         let count = paths.len();
         cx.copy(ClipboardData::text(paths.join("\n")));
-        cx.show_note(t!("atlas-path-copied", count = count));
+        cx.show_note(paste::path_copied(count));
     }
 
     /// Pastes into the folder in use, `as_links` or whole.
     pub(super) fn paste(&mut self, as_links: bool, cx: &mut Cx<Atlas>) {
         if let Some(folder) = self.folder() {
-            read_clipboard(folder, as_links, cx);
+            Paste::read(folder, as_links, cx, AtlasCommand::Pasted);
         }
     }
 
     /// Pastes into the folder that is chosen.
     pub(super) fn paste_into_chosen(&mut self, cx: &mut Cx<Atlas>) {
         if let Some(folder) = self.chosen_paths().into_iter().next() {
-            read_clipboard(folder, false, cx);
+            Paste::read(folder, false, cx, AtlasCommand::Pasted);
         }
     }
 
-    /// The clipboard's files are here, or there are none any more.
-    pub(crate) fn pasted(&mut self, paste: Option<Paste>, cx: &mut Cx<Atlas>) {
-        let Some(mut paste) = paste.filter(|paste| !paste.paths.is_empty()) else {
-            cx.show_note(t!("atlas-nothing-to-paste"));
-            return;
+    /// What the clipboard holds is here.
+    pub(crate) fn pasted(&mut self, came: Came, cx: &mut Cx<Atlas>) {
+        let paste = match came {
+            Came::Files(paste) => paste.taken(cx),
+            Came::Content(content) => {
+                content.draft(cx, AtlasCommand::Pasted);
+                return;
+            }
+            Came::Draft { into, name, draft } => {
+                self.make_of(&into, &name, draft, cx);
+                return;
+            }
+            Came::Nothing => {
+                cx.show_note(paste::nothing());
+                return;
+            }
+            Came::NotKept(why) => {
+                cx.show_note(paste::not_kept(why));
+                return;
+            }
         };
-        if paste.act == Act::Copy && self.common.get().were_cut(&paste.paths) {
-            paste.act = Act::Move;
-            // They can be moved once.
+        if paste.act == Act::Move {
             cx.send(&self.common, CommonCommand::Cut(Vec::new()));
-            cx.copy(ClipboardData::text(""));
         }
         self.bring(&paste, cx);
     }
 
-    /// Copies, moves or links files into a folder. Moving something to
-    /// where it is does nothing.
+    /// Copies, moves or links files into a folder.
     pub(super) fn bring(&mut self, paste: &Paste, cx: &mut Cx<Atlas>) {
-        let mut items = paste.items();
-        if paste.act == Act::Move {
-            items.retain(|item| item.to.as_ref() != Some(&item.path));
-        }
+        let items = paste.items();
         if !items.is_empty() {
             self.ask(&paste.act, items, cx);
         }
@@ -165,7 +148,7 @@ impl Atlas {
             _ => t!("atlas-choose-put-back"),
         };
         cx.choose_folder(FolderRequest::new().title(title), move |folder| {
-            AtlasCommand::SendTo(act, folder.as_ref().and_then(paths::of))
+            AtlasCommand::SendTo(act, folder.as_ref().and_then(path_of))
         });
     }
 
@@ -219,6 +202,16 @@ impl Atlas {
         self.ask_for(asked.followed_by(then), items, cx);
     }
 
+    /// Makes the file `name` of `draft` in the folder `into`. The person
+    /// gives it a name of their own where they see it.
+    fn make_of(&mut self, into: &str, name: &Text, draft: Draft, cx: &mut Cx<Atlas>) {
+        let then = if self.used().path() == Some(into) { Then::Name } else { Then::Rest };
+        let to = join(into, &cx.words(name));
+        let items = vec![Planned { free: true, ..Planned::going(draft.path(), to) }];
+        let asked = Asked::new(&Act::MakeFile, &items, self.used().place().clone());
+        self.ask_for(asked.followed_by(then).drafted(draft), items, cx);
+    }
+
     /// Puts a copy of the file among the person's templates.
     pub(super) fn use_as_template(&mut self, cx: &mut Cx<Atlas>) {
         self.make_templates(|folder| AtlasCommand::SendTo(Act::Copy, Some(folder)), cx);
@@ -240,16 +233,8 @@ impl Atlas {
         then: impl FnOnce(String) -> AtlasCommand + 'static,
         cx: &mut Cx<Atlas>,
     ) {
-        let folder = templates_folder(self.common.get().places());
-        cx.spawn_blocking(
-            move || {
-                // One that cannot be made is not there, which the work that
-                // needs it says.
-                let _ = std::fs::create_dir_all(&folder);
-                folder
-            },
-            then,
-        );
+        let places = self.common.get().places().clone();
+        cx.spawn_blocking(move || made_templates_folder(&places), then);
     }
 
     /// Opens the field for the name of the row that is chosen, or the sheet
@@ -291,10 +276,15 @@ impl Atlas {
             // What is there goes for good.
             self.ask_to_delete(cx);
         } else if self.common.get().files().ask_trash {
-            self.question = self.about_chosen(Reply::Trash);
+            self.ask_to_trash();
         } else {
             self.trash_now(cx);
         }
+    }
+
+    /// Asks whether what is chosen is to go to the Trash.
+    pub(crate) fn ask_to_trash(&mut self) {
+        self.question = self.about_chosen(Reply::Trash);
     }
 
     pub(crate) fn trash_now(&mut self, cx: &mut Cx<Atlas>) {
@@ -352,14 +342,4 @@ impl Atlas {
             self.send_to(act, &folder, cx);
         }
     }
-}
-
-/// Asks the clipboard for its files, to come into `folder`.
-fn read_clipboard(folder: String, as_links: bool, cx: &mut Cx<Atlas>) {
-    let act = if as_links { Act::Link } else { Act::Copy };
-    cx.paste(&[DataKind::Files], move |read: Result<ClipboardData, PasteError>| {
-        let files = read.ok().and_then(|data| data.as_files());
-        let paths = files.map(|files| files.iter().filter_map(paths::of).collect());
-        AtlasCommand::Pasted(paths.map(|paths| Paste { into: folder, act, paths }))
-    });
 }

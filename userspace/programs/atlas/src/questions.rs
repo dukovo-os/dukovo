@@ -30,7 +30,7 @@ use crate::commands::About;
 use crate::common::Common;
 use crate::opening::First;
 use crate::window::Atlas;
-use crate::working::Asked;
+use file_kit::work::Asked;
 
 /// What is asked or said.
 #[derive(Clone, Debug, PartialEq)]

@@ -42,24 +42,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   </description>
 
   <interface name="dukovo_drag_v1" version="1">
-    <description summary="what a program is told of drags, and tells"/>
+    <description summary="what a program is told of drags"/>
 
     <request name="destroy" type="destructor">
       <description summary="the program is done"/>
-    </request>
-
-    <request name="takes">
-      <description summary="what can be dropped on a window">
-        Answers an asked event, once for each window of the program's that
-        is there: the kinds of data that some place in the window takes
-        from another program, as MIME types with a line feed after each. A
-        window that takes nothing says so with none.
-
-        A window that says nothing is taken for one that may take
-        anything.
-      </description>
-      <arg name="surface" type="object" interface="wl_surface"/>
-      <arg name="kinds" type="string"/>
     </request>
 
     <event name="held">
@@ -82,12 +68,6 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="y" type="int"/>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
-    </event>
-
-    <event name="asked">
-      <description summary="the person looks for a window to drop on">
-        The program answers with takes.
-      </description>
     </event>
 
     <enum name="modifier" bitfield="true">

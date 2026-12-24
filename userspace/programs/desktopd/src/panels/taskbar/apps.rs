@@ -11,7 +11,7 @@ use dukui::prelude::*;
 use dukui::shell::{ShellRequest, state};
 use window_protocols::shell::{Progress, WHOLE};
 
-use super::super::{Dragged, app_icon, drags, lines, takes};
+use super::super::{Dragged, FILES, Landed, app_icon, drags, lines, takes, takes_files};
 use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space, with_keys};
 use crate::desk::{DeskCommand, PreviewCommand};
 use crate::icons::Side;
@@ -211,7 +211,27 @@ impl Taskbar {
         let element =
             asked(element, &self.asked).context_menu(lines::menu(&desk, menu, TaskbarCommand::Act));
         let place = slot.place;
-        let element = takes(element, move |app| TaskbarCommand::Drop(app, place));
+        let element =
+            match id.and_then(|id| desk.apps().get(id)) {
+                Some(app) => {
+                    let (id, name) = (app.launcher.id.clone(), Text::data(&app.launcher.name));
+                    let about = (app.launcher.id.as_str(), name);
+                    takes_files::<Taskbar>(element, &self.files.get(), about, move |landed| {
+                        match landed {
+                            Landed::App(app) => TaskbarCommand::Drop(app, place),
+                            Landed::Files(paths) => TaskbarCommand::Files(id.clone(), paths),
+                        }
+                    })
+                }
+                None => takes(element, move |app| TaskbarCommand::Drop(app, place)),
+            };
+        let (screen, held) = (self.screen, slot.which());
+        let element = if button.open() {
+            let hold = move || PreviewCommand::Hold(screen, held.clone());
+            element.spring_loaded(move || TaskbarCommand::Preview(hold())).springs_for(&FILES)
+        } else {
+            element
+        };
         // The outermost is what the row tells its buttons apart by.
         element.id(Part::App(at)).key((button.key.clone(), slot.window))
     }

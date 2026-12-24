@@ -19,3 +19,8 @@ tasks = [
   { id = "here", name = "Files of this folder", arguments = ["."] },
   { id = "by-size", name = "See what uses space", arguments = ["atlas://by-size", "."] },
 ]
+# What the desktop opens for docd(8) by its number: the chooser of files, and
+# the question what becomes of names that are taken. And the work it asked
+# for, in a window that closes with it.
+pages = ["choose", "names", "following"]
+links = "atlas"

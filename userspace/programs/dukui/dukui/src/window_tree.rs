@@ -736,9 +736,11 @@ impl WindowTree {
     }
 
     /// Opens the menu of the widget at `path`, or of the nearest one around
-    /// it that has one, as the Menu key does.
-    pub(crate) fn show_menu(&mut self, path: &[usize]) -> Dispatched {
-        self.deliver(&above(path), &Event::Action(Action::ShowMenu))
+    /// it that has one: at the point `at` of the window, or as the Menu key
+    /// does.
+    pub(crate) fn show_menu(&mut self, path: &[usize], at: Option<Point>) -> Dispatched {
+        let event = at.map_or(Event::Action(Action::ShowMenu), Event::MenuAt);
+        self.deliver(&above(path), &event)
     }
 
     /// The path of the widget whose node is `node`, as the tree holds it:

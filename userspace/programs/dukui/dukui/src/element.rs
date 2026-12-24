@@ -1094,6 +1094,16 @@ pub trait IntoElement<C>: Sized {
         crate::drag::preview(self.into_element(), method)
     }
 
+    /// Lets the secondary button drag the element as well: what it drops
+    /// [asks](crate::drag::DropData::asks) the person what to do, so the
+    /// target opens a menu with "Copy here" and "Move here". The menu that a
+    /// press of that button opens waits for the button to come up. It comes
+    /// with `.drag`.
+    #[track_caller]
+    fn drag_with_secondary(self) -> Element<C> {
+        crate::drag::with_secondary(self.into_element())
+    }
+
     /// Says `method`'s words under what is dragged while a drop on the
     /// element would land, as "Move to Receipts": a method of the
     /// component, given the offer with the operation the drop would
@@ -1120,6 +1130,14 @@ pub trait IntoElement<C>: Sized {
         F: Fn() -> G + 'static,
     {
         crate::drag::spring_loaded(self.into_element(), make)
+    }
+
+    /// Has `.spring_loaded` go by drags alone that carry one of `kinds`, as
+    /// a button that opens under files stays as it is while buttons are put
+    /// in another order.
+    #[track_caller]
+    fn springs_for(self, kinds: &[crate::drag::DataKind]) -> Element<C> {
+        crate::drag::springs_for(self.into_element(), kinds)
     }
 
     /// Asks for an icon in a color from the person's data, a

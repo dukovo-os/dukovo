@@ -24,6 +24,9 @@ pub enum PreviewCommand {
     Unrest,
     /// The keyboard asks for a button's previews.
     Open(ScreenId, Which),
+    /// The person holds something that they drag over a button that has
+    /// windows: the one comes to the front, or their previews open.
+    Hold(ScreenId, Which),
     /// The pointer came onto the previews.
     PanelEnter,
     /// The pointer left them.
@@ -159,6 +162,10 @@ impl Desk {
                 self.open_previews(screen, which, true, cx);
                 Vec::new()
             }
+            PreviewCommand::Hold(screen, which) => match self.cards(screen, &which)[..] {
+                [card] => self.show_card(card),
+                _ => self.previews.open_held(screen, which, now),
+            },
             PreviewCommand::PanelEnter => {
                 self.previews.enter_panel();
                 Vec::new()

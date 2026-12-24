@@ -18,6 +18,7 @@ use super::{Around, Does, Goal, Line, Menu, Part, Template};
 use crate::drives::Drive;
 use crate::list::{Facts, Item, Leads, There, What};
 use crate::order::{Column, Groups};
+use crate::paste::Pasting;
 use crate::places::{Places, Where};
 use crate::scratch::{facts, item, said};
 use crate::settings::Favorite;
@@ -132,11 +133,11 @@ fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
     let text = line(&menu, &Does::NewFrom(templates[0].path.clone()));
     assert_eq!((&*said(&text.words), text.icon), ("Text document", Some("text-x-generic")));
     assert!(line(&menu, &Does::Paste).refusal.is_some(), "the clipboard is empty");
-    let menu = Around { pasting: 2, ..around }.menu();
+    let menu = Around { pasting: Pasting::Files, ..around }.menu();
     assert_eq!(line(&menu, &Does::Paste).refusal, None);
     // Nobody puts something into Dukovo's own folders by hand.
     let window = Window::in_folder("/system/commands", []);
-    let menu = Around { pasting: 2, ..window.around() }.menu();
+    let menu = Around { pasting: Pasting::Files, ..window.around() }.menu();
     for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
         assert!(line(&menu, &does).refusal.is_some(), "{does:?}");
     }
@@ -353,12 +354,13 @@ fn menus_to_edit() -> Vec<Menu> {
     let on = |drive: &Drive| Around { drive: Some(drive), ..computer.around() }.menu();
     vec![
         chosen(vec![file("a.txt")]),
+        chosen(vec![file("a.dkv")]),
         chosen(vec![link(There::Is(What::File))]),
         chosen(vec![link(There::Nothing)]),
         chosen(vec![folder("work")]),
         chosen(vec![link(There::Is(What::Folder))]),
         chosen(vec![program]),
-        chosen(vec![file("a.txt"), folder("work")]),
+        chosen(vec![file("a.txt"), file("b.txt")]),
         chosen(vec![]),
         on(&drive("SANDISK", Kind::Usb, State::Open)),
         on(&drive("SANDISK", Kind::Usb, State::Locked)),
@@ -418,7 +420,7 @@ fn a_menu_has_no_line_that_was_taken_out_and_no_loose_rules() {
     let few = menu.clone().without(&hidden(&["cut", "more", "copy-path", "later-one"]));
     assert_eq!(
         ids(&few),
-        ["copy", "rename", "trash", "open", "add-favorite", "properties", "edit-menu"]
+        ["copy", "rename", "trash", "open", "open-with", "add-favorite", "properties", "edit-menu"]
     );
     let every = EDITED[0].choices().flat_map(|choice| choice.ids);
     let every: Vec<_> = every.chain(["properties", "edit-menu"]).collect();

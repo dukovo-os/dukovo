@@ -342,6 +342,7 @@ mod tests {
             arguments: vec!["-f".into()],
             task_arguments: std::collections::BTreeMap::new(),
             pages: Vec::new(),
+            links: None,
         }
     }
 

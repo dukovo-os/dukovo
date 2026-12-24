@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::allow::Refused;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
-use crate::{apps, lines};
+use crate::{apps, lines, split};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
@@ -329,6 +329,25 @@ pub struct Doing {
     /// The folder they go to, or what the one item becomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+}
+
+impl Doing {
+    /// What doing `act` with `items` is about, before it has a number.
+    #[must_use]
+    pub fn of(act: &Act, items: &[Item]) -> Doing {
+        let first = items.first();
+        let above = |path: &str| split(path).map(|(above, _)| above.to_owned());
+        let to = first.and_then(|item| item.to.as_deref());
+        let named = to.filter(|_| *act != Act::Rename).or(first.map(|item| item.path.as_str()));
+        Doing {
+            id: 0,
+            act: act.clone(),
+            count: items.len() as u64,
+            first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
+            from: first.and_then(|item| above(&item.path)),
+            to: to.and_then(|to| if *act == Act::Rename { Some(to.to_owned()) } else { above(to) }),
+        }
+    }
 }
 
 /// A job as the list of running work shows it.

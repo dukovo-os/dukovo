@@ -29,6 +29,7 @@ mod copies;
 mod desktop;
 mod dialogs;
 mod edges;
+mod files;
 mod follows;
 mod keys;
 mod lists;
@@ -44,6 +45,7 @@ mod super_menu;
 mod taskbar;
 mod titles;
 mod views;
+mod work;
 
 /// The looks of the pictures that are taken in more than one.
 const LOOKS: [(Scheme, u32, Direction); 5] = [
@@ -115,7 +117,7 @@ impl Stage {
         let personal = home.join(settings_file::desktop::PERSONAL);
         fs::create_dir_all(personal.parent().unwrap()).unwrap();
         fs::write(&personal, settings).unwrap();
-        fs::write(home.join("system.json"), PLAIN_PICTURE).unwrap();
+        fs::write(home.join("system.json"), EVERYONES).unwrap();
         made(&home);
         // The list of pages as settings(1) prints it.
         let pages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../settings/search.json");
@@ -129,6 +131,8 @@ impl Stage {
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
             notifyd: Some(home.join("notifyd")).filter(|socket| socket.exists()),
+            docd: Some(home.join("docd")),
+            drives: home.join("drives.json"),
             programs: vec![home.join("commands"), home.join("bin")],
             commands: home.join("commands"),
             runtime: Some(home.join(".run")),
@@ -281,7 +285,11 @@ fn machine() -> Machine {
 /// the screen on the threads that all tests of the process share, which takes
 /// half a second without optimization: many tests at once then pass the time
 /// that one has to settle.
-const PLAIN_PICTURE: &str = r##"{"wallpaper": {"picture": "#102a4c"}}"##;
+///
+/// Only apps have icons on the desktop. The tests of its files show the
+/// others.
+const EVERYONES: &str = r##"{"wallpaper": {"picture": "#102a4c"},
+    "icons": {"home": false, "computer": false, "trash": false}}"##;
 
 /// A folder with a plain picture under the default one's name. No test here
 /// looks at it, and the real one takes seconds to draw without optimization.

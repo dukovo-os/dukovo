@@ -26,7 +26,6 @@ use file_work::plan::{Act, Item as Planned};
 use self::rules::{Entry, Preview, Recipe, RenameSide, RenameWay};
 use crate::choosing::OnChoosing;
 use crate::commands::AtlasCommand;
-use crate::names;
 use crate::window::{Atlas, Sheet};
 
 /// Up to this many files the new names are worked out between two key
@@ -156,7 +155,12 @@ impl SetsValue<u32> for AtlasCommand {
     fn with_value(self, value: u32) -> AtlasCommand {
         match self {
             AtlasCommand::Names(OnNames::Start(_)) => AtlasCommand::Names(OnNames::Start(value)),
-            AtlasCommand::Choosing(_) => AtlasCommand::Choosing(OnChoosing::Shows(value)),
+            AtlasCommand::Choosing(OnChoosing::Kind(_)) => {
+                AtlasCommand::Choosing(OnChoosing::Kind(value))
+            }
+            AtlasCommand::Choosing(OnChoosing::Shows(_)) => {
+                AtlasCommand::Choosing(OnChoosing::Shows(value))
+            }
             other => other,
         }
     }
@@ -292,7 +296,7 @@ impl Atlas {
     pub(crate) fn rename_several(&mut self, chosen: &[Arc<Item>], cx: &mut Cx<Atlas>) {
         let pane = self.used();
         let Some(folder) = pane.path().map(str::to_owned) else { return };
-        let drive = names::rules(&folder, &self.common.get());
+        let drive = self.common.get().names_at(&folder);
         let listed = pane.keys().iter().map(ToString::to_string).collect();
         let sheet = RenameMany::new(chosen).of_folder(&folder, listed, drive);
         let number = sheet.sheet;

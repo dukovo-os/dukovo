@@ -83,7 +83,7 @@ fn the_last_copy_is_offered_when_its_program_ends_with_the_history_off() {
     copies_text(&mut copies, 7, "kept", 0);
     assert!(!copies.on() && copies.entries().is_empty(), "it is off until it is turned on");
     let offered = ended(&mut copies, 7, after(1)).unwrap().offer(false);
-    assert_eq!(&*offered.bytes("text/plain;charset=utf-8").unwrap(), b"kept");
+    assert_eq!(&*offered.bytes("text/plain;charset=utf-8").unwrap().get(), b"kept");
     assert!(ended(&mut copies, 7, after(1)).is_none(), "it is offered once");
 }
 

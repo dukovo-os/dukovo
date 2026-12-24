@@ -10,7 +10,7 @@
 
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use dukui::{Text, t};
 use file_work::apps::Start;
@@ -80,17 +80,11 @@ pub fn settings(page: &str) -> Result<(), Text> {
 
 /// Starts the app of `start` with the files that docd handed it.
 pub fn open(app: &Start) -> Result<(), Text> {
-    let command = file_kit::opening::command(app).map_err(|why| t!("atlas-no-app", why = why))?;
-    start(command, |why| t!("atlas-no-app", why = why))
+    file_kit::opening::start(app).map_err(|why| t!("atlas-no-app", why = why))
 }
 
-fn start(mut program: Command, or: impl FnOnce(String) -> Text) -> Result<(), Text> {
-    program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = program.spawn().map_err(|why| or(why.to_string()))?;
-    // Somebody has to wait for it, or it stays in the list of processes
-    // once it ended.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+fn start(program: Command, or: impl FnOnce(String) -> Text) -> Result<(), Text> {
+    file_kit::opening::leave(program).map_err(|why| or(why.to_string()))
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use dukui::prelude::*;
 use file_kit::names::Name;
+use file_kit::naming;
 use file_kit::places::Where;
 use file_kit::work::words;
 use file_work::apps::How;
@@ -62,7 +63,7 @@ impl Atlas {
     pub(crate) fn chooses(&mut self, said: OnChoosing, cx: &mut Cx<Atlas>) {
         let Some(chooser) = self.chooser.as_deref_mut() else { return };
         match said {
-            OnChoosing::Shows(at) => {
+            OnChoosing::Shows(at) | OnChoosing::Kind(at) => {
                 chooser.turn_to(at as usize);
                 let only = chooser.only();
                 self.halves_mut().iter_mut().for_each(|pane| pane.show_only(&only, cx));
@@ -184,8 +185,8 @@ impl Atlas {
                     let folder = common.places().words(path);
                     return Some(t!("atlas-chooser-not-here", folder = folder));
                 }
-                let rules = crate::names::rules(path, &common);
-                crate::names::wrong(&chooser.full_name(), rules)
+                let rules = common.names_at(path);
+                naming::wrong(&chooser.full_name(), rules)
             }
         }
     }

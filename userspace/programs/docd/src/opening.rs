@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use file_job::files::reach;
+use file_job::files::{Files, reach};
 use file_job::system::System;
 use file_job::why::why;
 use file_types::{ANYTHING, Kind, Look, Opening};

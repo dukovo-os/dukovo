@@ -197,6 +197,7 @@ impl OpenWith {
             .on_submit(says(OnWith::Go))
             .into_element()
             .id(OpenWith::FIELD)
+            .accessible_name(t!("atlas-with-find"))
             .width(Length::Fill);
         let apps = list(Atlas::apps_found, Atlas::app_found)
             .key_by(|app: &Opener| app.launcher.clone())

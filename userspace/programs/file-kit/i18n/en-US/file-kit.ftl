@@ -54,6 +54,8 @@ file-kit-line-in-tab = In a new tab
 file-kit-line-in-window = In a new window
 file-kit-line-open-beside = Open on the other side
 file-kit-line-open-its-folder = Open its folder
+# The same on the desktop, whose files Atlas has too.
+file-kit-line-show = Show in Atlas
 file-kit-line-open-in-terminal = Open in Terminal
 file-kit-line-run = Run…
 file-kit-line-look-inside = Look inside
@@ -167,7 +169,8 @@ file-kit-cannot-reopen = No tab was closed
 file-kit-cannot-alone = There is no other tab
 file-kit-cannot-choose = There is nothing here to choose
 file-kit-cannot-empty = The Trash is empty
-file-kit-cannot-paste = No files were cut or copied
+file-kit-cannot-paste = Nothing was cut or copied
+file-kit-cannot-paste-link = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
@@ -176,6 +179,20 @@ file-kit-cannot-here = Nothing can be put here
 file-kit-name-new-folder = New folder
 file-kit-name-new-file = { $kind }{ $ending }
 file-kit-name-link = Link to { $name }
+file-kit-name-pasted-text = Pasted text.txt
+file-kit-name-pasted-picture = Pasted picture.png
+
+# What is wrong with a name
+file-kit-wrong-empty = A file needs a name
+file-kit-wrong-dots = “.” and “..” are the names of folders already
+file-kit-wrong-long = This is { $has } bytes long, and a name can have { $most }
+file-kit-wrong-control = There is a character in it that cannot be seen
+file-kit-wrong-character = A name cannot hold “{ $character }”
+file-kit-wrong-character-drive = This drive cannot write “{ $character }” in a name
+file-kit-wrong-end = On this drive a name cannot end with a period or a space
+file-kit-wrong-device = Windows keeps “{ $name }” for itself, so this drive cannot use it
+file-kit-wrong-there = There is already a file with that name
+file-kit-wrong-folder-there = There is already a folder with that name
 
 ## Sizes, whose number is written before the unit.
 file-kit-size-kb = { $value } KB
@@ -617,8 +634,20 @@ file-kit-delete-question = { $count ->
 ## What a drop does, beside the pointer
 
 file-kit-drop-into-itself = A folder cannot go into itself
+file-kit-drop-is-there = It is in this folder already
 file-kit-drop-trash = Move to the Trash
 file-kit-drop-move = Move to { $to }
 file-kit-drop-copy = Copy to { $to }
 file-kit-drop-link = Link in { $to }
 file-kit-drop-ask = Drop to choose what to do in { $to }
+
+# What a window says at the end of work
+file-kit-work-lost = The connection to the file service broke. The work may still be going on: “Show running work” in Organize says how far it is.
+file-kit-ending-changed = The ending changed from { $from } to { $to }
+file-kit-ending-gone = The ending { $ending } is gone
+file-kit-path-copied = { $count ->
+    [one] The path is copied
+   *[other] { $count } paths are copied
+}
+file-kit-nothing-to-paste = There is nothing to paste
+file-kit-paste-not-kept = This could not be pasted: { $why }

@@ -22,9 +22,11 @@ mod tests;
 mod view;
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use dukui::prelude::*;
+use dukui::subscription::{self, Subscription};
 use file_kit::kinds;
 use file_kit::list::{Only, What};
 use file_kit::names;
@@ -38,6 +40,7 @@ use file_work::names::stem_and_ending;
 use settings_file::files::Look;
 
 use self::acts::Found;
+use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::halves::Halves;
 use crate::kept::Kept;
@@ -60,9 +63,10 @@ const WAITS: Duration = Duration::from_secs(1);
 /// What is said in a chooser.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnChoosing {
-    /// The files of the kind at this place in the list are to show, or it
-    /// is the one to save as.
+    /// The files of the kind at this place in the list are to show.
     Shows(u32),
+    /// The file is to be saved as the kind at this place in the list.
+    Kind(u32),
     /// This was typed as the name to save under.
     Name(String),
     /// The person is done.
@@ -111,6 +115,8 @@ impl OnChoosing {
             OnChoosing::Replace => t!("atlas-chooser-replace-it"),
             OnChoosing::KeepBoth(_) => t!("atlas-chooser-keep-both"),
             OnChoosing::Back => t!("atlas-chooser-back"),
+            OnChoosing::Kind(_) => t!("atlas-chooser-kind"),
+            OnChoosing::Shows(_) => t!("atlas-chooser-show"),
             _ => return None,
         })
     }
@@ -160,9 +166,9 @@ pub struct Chooser {
     foot: Foot,
     /// What goes along with what is chosen, once docd said that.
     along: Vec<Along>,
-    /// How the window hears that the program waits no longer. It takes this
-    /// when it starts.
-    waits: RefCell<Option<WithEnd<Choosing>>>,
+    /// What the window was made of, which goes on until the program waits no
+    /// longer.
+    waits: Rc<RefCell<Option<WithEnd<Choosing>>>>,
 }
 
 impl Chooser {
@@ -196,7 +202,7 @@ impl Chooser {
             name,
             foot: Foot::Buttons,
             along: Vec::new(),
-            waits: RefCell::new(None),
+            waits: Rc::default(),
         }
     }
 
@@ -355,14 +361,15 @@ impl Atlas {
     }
 
     /// Hears of it when the program waits no longer.
-    pub(crate) fn follow_chooser(&self, cx: &mut Cx<Atlas>) {
-        let waits = self.chooser.as_ref().and_then(|chooser| chooser.waits.take());
-        if let Some(waits) = waits {
-            cx.stream(waits, |asked: Option<Choosing>| {
-                let said = asked.map_or(OnChoosing::Gone, |_| OnChoosing::Heard);
-                crate::commands::AtlasCommand::Choosing(said)
-            });
-        }
+    pub(crate) fn chooser_waits(&self) -> Option<Subscription<AtlasCommand>> {
+        let chooser = self.chooser.as_ref()?;
+        let (waits, number) = (Rc::clone(&chooser.waits), chooser.number);
+        let docd = self.common.get().docd().clone();
+        let waits = move || waits.take().unwrap_or_else(|| docd.choosing(number).with_end());
+        let news = subscription::stream(("atlas.chooser", number), waits);
+        Some(news.map(|asked: Option<Choosing>| {
+            AtlasCommand::Choosing(asked.map_or(OnChoosing::Gone, |_| OnChoosing::Heard))
+        }))
     }
 }
 

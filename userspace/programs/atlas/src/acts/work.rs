@@ -5,32 +5,26 @@
 //! made is chosen, and the bar at the bottom offers to undo it. And undo,
 //! redo, and files that are dropped.
 
-use std::time::Duration;
-
 use dukui::drag::{DataKind, DropData, DropOffer, DropOperation};
-use dukui::{Cx, Place, Text, t};
-use file_kit::drag::{self, Held, Target};
+use dukui::{Cx, Place, Text};
+use file_kit::asking::Asking;
+use file_kit::drag::{self, Target};
 use file_kit::names::Name;
 use file_kit::order::Group;
+use file_kit::paste::{self, Paste};
 use file_kit::places::Where;
-use file_kit::work::{Step, Told, words};
+use file_kit::work::{Asked, Step, Then, Told, UNDO_FOR, words};
 use file_work::ask::{Doing, End, Saying};
 use file_work::plan::{Act, Item as Planned};
 use file_work::{join, split};
 
-use super::files::Paste;
-use crate::commands::AtlasCommand;
+use crate::commands::{AtlasCommand, MenuOf};
 use crate::listed::{self, ListId};
 use crate::pane::Naming;
-use crate::paths;
 use crate::questions::Question;
 use crate::window::Atlas;
 use crate::work_window::{WorkWindow, clashes};
-use crate::working::{Asked, Then};
-
-/// How long what was done is offered to be taken back, which Ctrl+Z does
-/// for longer.
-const UNDO: Duration = Duration::from_secs(8);
+use crate::working;
 
 impl Atlas {
     /// Follows what docd tells of the work `asked`.
@@ -42,7 +36,7 @@ impl Atlas {
 
     /// Dims the rows on the screen that are being deleted for good.
     pub(super) fn mark_deleting(&mut self) {
-        self.working.mark(&mut self.tabs.shown_mut().holds);
+        working::mark(&self.working, &mut self.tabs.shown_mut().holds);
     }
 
     /// docd told something of the work with the number `number`.
@@ -67,7 +61,7 @@ impl Atlas {
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let Some(asked) = self.working.ended(number) else { return };
-        asked.unmark(&mut self.tabs.shown_mut().holds);
+        working::unmark(&asked, &mut self.tabs.shown_mut().holds);
         match step {
             Step::Ended(end) => self.ended(asked, &end, cx),
             // Somebody who closed the prompt needs no word of it.
@@ -76,7 +70,7 @@ impl Atlas {
                 let why = words::refused(&failure, self.common.get().places());
                 self.trouble = Some(why);
             }
-            Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
+            Step::Lost => self.trouble = Some(words::lost()),
             Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
         }
     }
@@ -137,18 +131,10 @@ impl Atlas {
     /// Says at the bottom what was done, with Undo where it can be undone.
     fn offer_undo(&self, doing: &Doing, end: &End, cx: &mut Cx<Atlas>) {
         let common = self.common.get();
-        let said = match (&doing.act, &doing.to) {
-            (Act::Rename, Some(to)) if doing.count == 1 => {
-                // A new name is seen in its row. Only one that makes the
-                // file another kind is worth a word.
-                let Some(changed) = changed_ending(&doing.first, to) else { return };
-                changed
-            }
-            _ => words::ended(doing, end, common.places()),
-        };
+        let Some(said) = words::ended_here(doing, end, common.places()) else { return };
         let note = cx.show_note(said);
         if let Some(act) = end.act {
-            note.stays(UNDO).command(AtlasCommand::TakeBack(act));
+            note.stays(UNDO_FOR).command(AtlasCommand::TakeBack(act));
         }
     }
 
@@ -229,23 +215,22 @@ impl Atlas {
         }
     }
 
-    /// Files were dropped on `target`.
+    /// Files were dropped on `target`: with the other button, the person is
+    /// asked what becomes of them there.
     pub(crate) fn drop_on(&mut self, target: &Where, data: &DropData, cx: &mut Cx<Atlas>) {
-        let files = data.files().unwrap_or_default();
-        let paths: Vec<String> = files.iter().filter_map(paths::of).collect();
-        match (target, data.operation()) {
-            (Where::Trash, _) => {
-                self.ask(&Act::Trash, paths.into_iter().map(Planned::new).collect(), cx);
+        match target {
+            Where::Trash => {
+                let items = paste::paths_of(data).into_iter().map(Planned::new).collect();
+                self.ask(&Act::Trash, items, cx);
             }
-            (Where::Folder(into), operation) => {
-                let act = match operation {
-                    DropOperation::Copy => Act::Copy,
-                    DropOperation::Move => Act::Move,
-                    DropOperation::Link => Act::Link,
-                };
-                self.bring(&Paste { into: into.clone(), act, paths }, cx);
+            Where::Folder(into) if data.asks() => {
+                let paste = Paste::dropped(into.clone(), data);
+                let last = self.common.get().dragged().as_deref().cloned();
+                self.asking = Some(Asking::of(paste, last.as_ref()));
+                cx.show_drop_menu(MenuOf::Dropped, data);
             }
-            (Where::Administrator(_) | Where::Computer, _) => {}
+            Where::Folder(into) => self.bring(&Paste::dropped(into.clone(), data), cx),
+            Where::Administrator(_) | Where::Computer => {}
         }
     }
 
@@ -259,7 +244,7 @@ impl Atlas {
     /// Receipts", or why it cannot be dropped there.
     pub(crate) fn drop_words(&self, target: &Where, offer: &DropOffer) -> Option<Text> {
         match self.drop_does(target, offer)? {
-            Ok(does) => Some(drag::words(does, target_of(target)?, self.common.get().places())),
+            Ok(does) => Some(drag::words(does, Target::of(target)?, self.common.get().places())),
             Err(why) => why,
         }
     }
@@ -270,67 +255,12 @@ impl Atlas {
         offer: &DropOffer,
     ) -> Option<Result<drag::Does, Option<Text>>> {
         let common = self.common.get();
-        let is_ours = offer.kinds().contains(&DataKind::own::<Vec<String>>());
-        if !is_ours {
-            // Of what another program drags only the kind is told until it
-            // is dropped. It is copied, unless the person asks for a move.
-            let does = match target_of(target)? {
-                Target::Trash => drag::Does::Move,
-                Target::Folder(_) if offer.modifiers().shift => drag::Does::Move,
-                Target::Folder(_) => drag::Does::Copy,
-            };
-            return Some(Ok(does));
+        let own = offer.kinds().contains(&DataKind::own::<Vec<String>>());
+        // A drag of this program whose files are not known takes nothing.
+        let dragged = common.dragged().filter(|_| own);
+        if own && dragged.is_none() {
+            return None;
         }
-        let held = Held {
-            ctrl: offer.modifiers().control,
-            shift: offer.modifiers().shift,
-            other_button: false,
-        };
-        Some(drag::on_drop(&*common.dragged()?, target_of(target)?, held, common.places()))
-    }
-}
-
-/// The place `at` as something that takes a drop.
-fn target_of(at: &Where) -> Option<Target<'_>> {
-    match at {
-        Where::Folder(path) => Some(Target::Folder(path)),
-        Where::Trash => Some(Target::Trash),
-        Where::Administrator(_) | Where::Computer => None,
-    }
-}
-
-/// What to say when a file called `from` is at `to` now, with another
-/// ending.
-fn changed_ending(from: &str, to: &str) -> Option<Text> {
-    let ending = |path: &str| {
-        let name = split(path).map_or(path, |(_, name)| name);
-        let at = name.rfind('.').filter(|&at| at > 0)?;
-        Some(name[at..].to_owned())
-    };
-    match (ending(from), ending(to)) {
-        (Some(from), Some(to)) if from != to => {
-            Some(t!("atlas-ending-changed", from = from, to = to))
-        }
-        (Some(from), None) => Some(t!("atlas-ending-gone", ending = from)),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::changed_ending;
-    use crate::scratch::said;
-
-    #[test]
-    fn another_ending_is_worth_a_word() {
-        let says = |from, to| changed_ending(from, to).as_ref().map(said);
-        assert_eq!(says("a.txt", "/x/b.txt"), None);
-        assert_eq!(
-            says("a.txt", "/x/a.jpg").as_deref(),
-            Some("The ending changed from .txt to .jpg")
-        );
-        assert_eq!(says("a.txt", "/x.y/a").as_deref(), Some("The ending .txt is gone"));
-        assert_eq!(says("a", "/x/a.txt"), None);
-        assert_eq!(says(".a", "/x/.b"), None);
+        Some(drag::offered(offer, dragged.as_deref(), Target::of(target)?, common.places()))
     }
 }

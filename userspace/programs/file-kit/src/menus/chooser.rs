@@ -5,7 +5,7 @@
 //! they want, and put it in order on the way. Whatever needs a second tab or
 //! window, starts something or changes how Atlas is set up is left to Atlas.
 
-use super::{Does, Menu, Part, tidy};
+use super::{Does, Menu, keep};
 
 impl Does {
     /// Whether it can be done in a chooser.
@@ -66,20 +66,7 @@ impl Menu {
     #[must_use]
     pub fn for_chooser(mut self) -> Menu {
         self.row.retain(|line| line.does.is_for_chooser());
-        keep(&mut self.parts);
+        keep(&mut self.parts, Does::is_for_chooser);
         self
     }
-}
-
-/// Keeps what a chooser has of `parts`. A menu goes with its last line.
-fn keep(parts: &mut Vec<Part>) {
-    parts.retain_mut(|part| match part {
-        Part::Line(line) => line.does.is_for_chooser(),
-        Part::Rule => true,
-        Part::More { parts, .. } => {
-            keep(parts);
-            !parts.is_empty()
-        }
-    });
-    tidy(parts);
 }

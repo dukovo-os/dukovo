@@ -181,6 +181,14 @@ impl DragData {
         DragData::of(Some(ClipboardData::files(files))).count(count)
     }
 
+    /// Marks files as being on the computer's main disk, all of them, so
+    /// that a target in another program can say beforehand whether a drop
+    /// moves them: [`DropOffer::kinds`] has [`DataKind::MainDisk`] then.
+    #[must_use]
+    pub fn on_main_disk(self) -> DragData {
+        self.and(DragData::of(Some(ClipboardData::mark(DataKind::MainDisk))))
+    }
+
     /// A value of the app's own, any [`CommandArg`], such as the keys of
     /// the messages dragged: a target lists `DataKind::own::<T>()` among
     /// its kinds and reads it with [`DropData::own`]. It never leaves the
@@ -359,6 +367,7 @@ impl DragData {
             place: landed.place,
             operation: landed.operation,
             point: landed.point,
+            in_window: landed.in_window,
             asks: landed.asks,
             shared,
             own,
@@ -381,6 +390,8 @@ pub(crate) struct Landed {
     pub(crate) place: PlaceAny,
     pub(crate) operation: DropOperation,
     pub(crate) point: Point,
+    /// The same point, from the window's corner.
+    pub(crate) in_window: Point,
     /// Whether the person is to be asked what the drop does.
     pub(crate) asks: bool,
 }
@@ -526,6 +537,7 @@ pub struct DropData {
     place: PlaceAny,
     operation: DropOperation,
     point: Point,
+    in_window: Point,
     asks: bool,
     shared: Option<ClipboardData>,
     own: Vec<(DataKind, OwnValue)>,
@@ -558,11 +570,16 @@ impl DropData {
         self.point
     }
 
+    /// Where in the window it was dropped.
+    pub(crate) fn in_window(&self) -> Point {
+        self.in_window
+    }
+
     /// Whether the person is to be asked what the drop does: they dragged
     /// with the secondary button (`.drag_with_secondary`), so the target
-    /// opens a menu at [`DropData::point`] with what it can do, as "Copy
-    /// here" and "Move here", and does what is chosen. The operation is
-    /// then the one a drag with the primary button would have done.
+    /// opens a menu there, with [`Cx::show_drop_menu`](crate::Cx::show_drop_menu),
+    /// that has what it can do, as "Copy here" and "Move here", and does
+    /// what is chosen. The operation is then the one a drag with the primary button would have done.
     #[must_use]
     pub fn asks(&self) -> bool {
         self.asks
@@ -738,6 +755,19 @@ impl DropSpec {
     }
 }
 
+/// What a press of the secondary button may begin a drag of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Secondary {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// The row under it: beside the rows the press does what it does
+    /// elsewhere.
+    Row,
+    /// The element, wherever it is pressed.
+    Whole,
+}
+
 /// An element's drag and drop modifiers.
 #[derive(Clone, Default)]
 pub(crate) struct Dragging {
@@ -746,8 +776,8 @@ pub(crate) struct Dragging {
     /// lets the person put them in another order: nothing, where it has no
     /// `source` that says more.
     pub(crate) reorder: Option<Rc<dyn DragSource>>,
-    /// Whether the secondary button drags as well, for a drop that asks.
-    pub(crate) secondary: bool,
+    /// What the secondary button drags as well, for a drop that asks.
+    pub(crate) secondary: Secondary,
     pub(crate) drop: Option<DropSpec>,
     /// The operations the target supports; all three when not given.
     pub(crate) operations: Option<Vec<DropOperation>>,
@@ -757,6 +787,8 @@ pub(crate) struct Dragging {
     /// What a rest of the pointer over the element sends while a drag is
     /// over it.
     pub(crate) spring: Option<SpringSpec>,
+    /// The kinds of data that `spring` is for; any if there are none.
+    pub(crate) springs_for: Vec<DataKind>,
     /// What is said under what is dragged of a drop here.
     pub(crate) words: Option<Rc<dyn WordsSource>>,
     /// The way that a press has to move more along than along the other for
@@ -805,6 +837,7 @@ impl PartialEq for Dragging {
             && self.accepts.is_some() == other.accepts.is_some()
             && self.preview.is_some() == other.preview.is_some()
             && self.spring.is_some() == other.spring.is_some()
+            && self.springs_for == other.springs_for
             && self.words.is_some() == other.words.is_some()
     }
 }
@@ -915,6 +948,16 @@ where
     let make: SpringMaker = Rc::new(move || Rc::new(make()));
     let spec = SpringSpec { make, route: C::route() };
     dragging(element, |dragging| dragging.spring = Some(spec))
+}
+
+/// `.springs_for(kinds)`.
+pub(crate) fn springs_for<C>(element: Element<C>, kinds: &[DataKind]) -> Element<C> {
+    dragging(element, |dragging| dragging.springs_for = kinds.to_vec())
+}
+
+/// `.drag_with_secondary()`.
+pub(crate) fn with_secondary<C>(element: Element<C>) -> Element<C> {
+    dragging(element, |dragging| dragging.secondary = Secondary::Whole)
 }
 
 /// `element` as `.spring_loaded` makes it, for a control that has its

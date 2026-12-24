@@ -1,43 +1,48 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What can be done to the list of icons. A change names icons by their
-//! launchers and not by their places in the list, so that it holds for the
-//! list that the file has by the time it is written.
+//! What can be done to the icons. A change names them and not their places
+//! in the list, so that it holds for the list that the file has by the time
+//! it is written.
+//!
+//! The apps are a list in desktop.json(5), which [`Change::apply`] changes.
+//! Where the others stand is [`kept`](super::kept) apart from it.
 
 use settings_file::desktop::{At, ICONS_MOST, Item};
 
-/// A change of the list.
+use super::Id;
+
+/// A change of the icons.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// An icon comes, at a place of the grid if it has one, and in the
+    /// An app comes, at a place of the grid if it has one, and in the
     /// list before the icon `before`.
     Add {
         /// Its launcher.
         launcher: String,
         /// Where it stands.
         at: Option<At>,
-        /// The icon it goes before, or none for the end.
+        /// The app it goes before, or none for the end.
         before: Option<String>,
     },
     /// Icons stand at places of the grid.
-    Place(Vec<(String, At)>),
-    /// Icons move in the list to before another, as those of a list that is
+    Place(Vec<(Id, At)>),
+    /// Apps move in the list to before another, as those of a list that is
     /// arranged by itself.
     Insert {
         /// Theirs, in their order.
         launchers: Vec<String>,
-        /// The icon they go before, or none for the end.
+        /// The app they go before, or none for the end.
         before: Option<String>,
     },
     /// Icons go, and others get these places, so that none of them moves
     /// into a cell that is left.
-    Remove(Vec<String>, Vec<(String, At)>),
-    /// Icons come back, each to its place of the list.
-    PutBack(Vec<(usize, Item)>),
-    /// An icon gets a name of the person's, or loses it.
+    Remove(Vec<Id>, Vec<(Id, At)>),
+    /// Icons come back: each app to its place of the list, and these others.
+    PutBack(Vec<(usize, Item)>, Vec<Id>),
+    /// An app gets a name of the person's, or loses it.
     Rename(String, Option<String>),
-    /// Icons come in this order, and none keeps a place of its own.
+    /// The apps come in this order, and no icon keeps a place of its own.
     Order(Vec<String>),
 }
 
@@ -48,9 +53,9 @@ fn before(items: &[Item], launcher: Option<&str>) -> usize {
 }
 
 /// Gives those of `items` that `places` names the places it has for them.
-fn place(items: &mut [Item], places: &[(String, At)]) {
-    for (launcher, at) in places {
-        if let Some(item) = items.iter_mut().find(|item| item.launcher == *launcher) {
+fn place(items: &mut [Item], places: &[(Id, At)]) {
+    for (id, at) in places {
+        if let Some(item) = items.iter_mut().find(|item| id.app() == Some(&item.launcher)) {
             item.at = Some(*at);
         }
     }
@@ -79,11 +84,11 @@ impl Change {
                 let at = before(items, next.as_deref());
                 items.splice(at..at, moved);
             }
-            Change::Remove(launchers, places) => {
+            Change::Remove(ids, places) => {
                 place(items, places);
-                items.retain(|item| !launchers.contains(&item.launcher));
+                items.retain(|item| !ids.iter().any(|id| id.app() == Some(&item.launcher)));
             }
-            Change::PutBack(back) => {
+            Change::PutBack(back, _) => {
                 for (at, item) in back {
                     let there = items.iter().any(|other| other.launcher == item.launcher);
                     if !there && items.len() < ICONS_MOST {
@@ -108,12 +113,40 @@ impl Change {
         }
     }
 
-    /// The icons of `launchers` that `items` has, each with its place in
-    /// the list, for [`Change::PutBack`].
+    /// The apps of `ids` that `items` has, each with its place in the list,
+    /// for [`Change::PutBack`].
     #[must_use]
-    pub fn taken(items: &[Item], launchers: &[String]) -> Vec<(usize, Item)> {
-        let taken = items.iter().enumerate().filter(|(_, item)| launchers.contains(&item.launcher));
+    pub fn taken(items: &[Item], ids: &[Id]) -> Vec<(usize, Item)> {
+        let is_taken = |item: &Item| ids.iter().any(|id| id.app() == Some(&item.launcher));
+        let taken = items.iter().enumerate().filter(|(_, item)| is_taken(item));
         taken.map(|(at, item)| (at, item.clone())).collect()
+    }
+
+    /// Whether something of it is written in desktop.json(5), which has the
+    /// apps and the switches of the others.
+    #[must_use]
+    pub fn is_of_settings(&self) -> bool {
+        let is_app = |(id, _): &(Id, At)| id.app().is_some();
+        match self {
+            Change::Place(places) => places.iter().any(is_app),
+            Change::Remove(ids, places) => {
+                let there = |id: &Id| id.app().is_some() || id.switch().is_some();
+                ids.iter().any(there) || places.iter().any(is_app)
+            }
+            Change::PutBack(items, others) => !items.is_empty() || !others.is_empty(),
+            Change::Add { .. } | Change::Insert { .. } | Change::Rename(..) | Change::Order(_) => {
+                true
+            }
+        }
+    }
+
+    /// The places that it gives to icons.
+    #[must_use]
+    pub fn places(&self) -> &[(Id, At)] {
+        match self {
+            Change::Place(places) | Change::Remove(_, places) => places,
+            _ => &[],
+        }
     }
 }
 
@@ -154,11 +187,11 @@ mod tests {
     #[test]
     fn what_was_removed_comes_back_where_it_was() {
         let mut list = items(&["a", "b", "c", "d"]);
-        let gone = vec!["b".to_owned(), "d".to_owned()];
+        let gone = vec![Id::App("b".into()), Id::App("d".into())];
         let taken = Change::taken(&list, &gone);
         Change::Remove(gone, Vec::new()).apply(&mut list);
         assert_eq!(ids(&list), ["a", "c"]);
-        Change::PutBack(taken).apply(&mut list);
+        Change::PutBack(taken, Vec::new()).apply(&mut list);
         assert_eq!(ids(&list), ["a", "b", "c", "d"]);
     }
 

@@ -1192,9 +1192,10 @@ impl AnyWidget for ContextWidget {
                 (menu_key || shifted).then(|| self.keyed_at(cx))
             }
             Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
+            Event::MenuAt(at) => Some(Rect::new(*at, Size::default())),
             _ => None,
         };
-        let pressed = matches!(event, Event::Pointer(_));
+        let pressed = matches!(event, Event::Pointer(_) | Event::MenuAt(_));
         let wanted = match &self.kind.on_nothing {
             Some(on_nothing) => pressed && on_nothing.get(),
             None => true,

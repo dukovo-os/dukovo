@@ -13,15 +13,14 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
+use dukui::Subscription;
 use dukui::prelude::*;
-use dukui::{Subscription, format};
 use file_kit::names;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
-use uninstall::install::{self, May, Offer, Trust};
+use uninstall::install::{self, May, Offer, Question, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
@@ -68,8 +67,8 @@ pub struct Installing {
     whose: InstallFor,
     /// Whether the file goes to the Trash once the app is installed.
     trash: bool,
-    /// What bundled waits for.
-    answer: Sender<bool>,
+    /// What bundled waits to hear, while it does.
+    question: Option<Question>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,8 +90,9 @@ enum Stage {
 pub enum OnInstall {
     /// Looking at the file takes a while.
     TakesLong,
-    /// What the file of the sheet with this number is.
-    Offered(u64, Box<Offer>),
+    /// What the file of the sheet with this number is, or why it is nothing
+    /// to install.
+    Offered(u64, Result<(Box<Offer>, Option<Question>), Text>),
     /// For whom it is to be installed.
     Whose(InstallFor),
     /// Whether the file goes to the Trash afterwards.
@@ -106,9 +106,8 @@ pub enum OnInstall {
         /// Whether nothing is given up with it, since it cannot be installed.
         close: bool,
     },
-    /// The app of the sheet with this number was installed for them, or was
-    /// not.
-    Ended(u64, InstallFor, Result<(), Text>),
+    /// The app of the sheet with this number was installed, or was not.
+    Ended(u64, Result<(), Text>),
 }
 
 fn says(said: OnInstall) -> AtlasCommand {
@@ -276,26 +275,26 @@ impl Atlas {
     /// sheet that shows it.
     pub(super) fn offer_to_install(&mut self, path: String, cx: &mut Cx<Atlas>) {
         let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
-        let (answer, agreed) = mpsc::channel();
         let socket = Arc::clone(self.common.get().bundled());
-        let (sender, file) = (cx.sender(), path.clone());
-        let install = move || {
+        let file = path.clone();
+        let look = move || {
             let file = File::open(&file)
                 .map_err(|why| t!("atlas-install-not-read", why = why.to_string()))?;
-            let offered = |offer| {
-                sender.send(says(OnInstall::Offered(number, Box::new(offer))));
-            };
-            install::install(&socket, &file, offered, &agreed)
+            let (offer, question) = install::offer(&socket, &file)?;
+            Ok((Box::new(offer), question))
         };
-        // Once the person said yes it goes on, if the window closes too.
-        cx.spawn_blocking(install, move |done| {
-            says(OnInstall::Ended(number, InstallFor::Me, done))
-        })
-        .latest(("install", number));
+        cx.spawn_blocking(look, move |offered| says(OnInstall::Offered(number, offered)))
+            .replacing("install.look");
         let stage = Stage::Looks { long: false };
         let whose = InstallFor::Me;
-        self.sheet =
-            Some(Sheet::Install(Installing { number, path, stage, whose, trash: true, answer }));
+        self.sheet = Some(Sheet::Install(Installing {
+            number,
+            path,
+            stage,
+            whose,
+            trash: true,
+            question: None,
+        }));
     }
 
     /// Something was said in the sheet that installs an app, or of it.
@@ -307,14 +306,18 @@ impl Atlas {
                     *long = true;
                 }
             }
-            OnInstall::Offered(number, offer) if number == sheet.number => {
+            OnInstall::Offered(number, Ok((offer, question))) if number == sheet.number => {
                 if offer.everyone_alone {
                     sheet.whose = InstallFor::Everyone;
                 }
+                sheet.question = question;
                 sheet.stage = match &offer.refusal {
                     Some(why) => Stage::Refused(why.clone()),
                     None => Stage::Offers(offer),
                 };
+            }
+            OnInstall::Offered(number, Err(why)) if number == sheet.number => {
+                sheet.stage = Stage::Refused(why);
             }
             OnInstall::Whose(whose) => sheet.whose = whose,
             OnInstall::Trash(trash) => sheet.trash = trash,
@@ -326,13 +329,8 @@ impl Atlas {
             }
             OnInstall::Leave { .. } if matches!(sheet.stage, Stage::Installs(_)) => {}
             OnInstall::Leave { .. } => self.sheet = None,
-            OnInstall::Ended(number, whose, done) if number == sheet.number => {
+            OnInstall::Ended(number, done) if number == sheet.number => {
                 match (&sheet.stage, done) {
-                    // bundled was told no for the person alone, since
-                    // everyone is to have it.
-                    (Stage::Installs(_), _) if whose != sheet.whose => {}
-                    // Why was said with what it is already.
-                    (Stage::Refused(_), _) => {}
                     (Stage::Installs(offer), Err(why)) => {
                         sheet.stage = Stage::Failed(offer.name.clone(), why);
                     }
@@ -363,17 +361,20 @@ impl Installing {
     /// Has the app installed for `whose`.
     fn go(&mut self, whose: InstallFor, cx: &mut Cx<Atlas>) {
         let Stage::Offers(offer) = &self.stage else { return };
+        let Some(question) = self.question.take() else { return };
         self.whose = whose;
-        // It ends without an answer only if it said why itself.
-        let _ = self.answer.send(whose == InstallFor::Me);
-        if whose == InstallFor::Everyone {
-            let (path, sha256, number) = (self.path.clone(), offer.sha256.clone(), self.number);
-            let install = move || {
+        let (path, sha256, number) = (self.path.clone(), offer.sha256.clone(), self.number);
+        let install = move || match whose {
+            InstallFor::Me => question.agree(),
+            InstallFor::Everyone => {
+                // For the person alone it is a no.
+                drop(question);
                 install::install_for_everyone(Path::new(ELEVATE), Path::new(&path), &sha256)
-            };
-            cx.spawn_blocking(install, move |done| says(OnInstall::Ended(number, whose, done)))
-                .latest(("install-for-everyone", number));
-        }
+            }
+        };
+        // It goes on if the window closes, since the person said yes.
+        cx.spawn_blocking(install, move |done| says(OnInstall::Ended(number, done)))
+            .latest(("install", number));
         self.stage = Stage::Installs(offer.clone());
         cx.announce(t!("atlas-install-installs"));
     }

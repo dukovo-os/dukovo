@@ -84,6 +84,10 @@ pub enum Event {
     /// Only DukUI's own widgets show one.
     #[doc(hidden)]
     Popup(PopupEvent),
+    /// The app opens the context menu of the element at this point of it,
+    /// where something was dropped.
+    #[doc(hidden)]
+    MenuAt(Point),
     /// The widget gained the keyboard's focus (`true`) or lost it
     /// (`false`), whether by a key, a click or the app's own view.
     Focus(bool),
@@ -182,6 +186,7 @@ impl Event {
         match self {
             Event::Pointer(pointer) => Some(pointer.position()),
             Event::Scroll(scroll) => Some(scroll.position()),
+            Event::MenuAt(at) => Some(*at),
             Event::Key(_)
             | Event::Action(_)
             | Event::Text(_)
@@ -226,6 +231,7 @@ impl Event {
         match self {
             Event::Pointer(pointer) => Event::Pointer(pointer.clone().at(position)),
             Event::Scroll(scroll) => Event::Scroll(scroll.at(position)),
+            Event::MenuAt(_) => Event::MenuAt(position),
             Event::Key(_)
             | Event::Action(_)
             | Event::Text(_)

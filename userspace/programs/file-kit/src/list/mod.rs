@@ -360,6 +360,12 @@ impl Folder {
         self.line.want(visible.keys().iter().chain(visible.ahead().iter()).cloned().collect());
     }
 
+    /// The same for a place that shows all its rows at once, or the first of
+    /// them, and has no list.
+    pub fn show_rows(&self, keys: Vec<Name>) {
+        self.line.want(keys);
+    }
+
     /// The order.
     #[must_use]
     pub fn order(&self) -> Order {

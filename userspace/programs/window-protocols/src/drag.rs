@@ -5,9 +5,7 @@
 //! program (`protocols/dukovo-drag-v1.xml`, ADR 1227), and the kinds of data
 //! that files and a program's own drags go by.
 
-use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
-
-use crate::WL_SURFACE;
+use wayland_backend::protocol::{ArgumentType, Interface, MessageDesc};
 
 /// The kind of data of a drag that is for the windows of its own program: no
 /// other program is told of it. A program that offers it draws the drag's
@@ -26,24 +24,14 @@ pub const FILES_TO_CHANGE: &str = "application/x-dukovo-files;change";
 pub static DRAG: Interface = Interface {
     name: "dukovo_drag_v1",
     version: 1,
-    requests: &[
-        MessageDesc {
-            name: "destroy",
-            signature: &[],
-            since: 1,
-            is_destructor: true,
-            child_interface: None,
-            arg_interfaces: &[],
-        },
-        MessageDesc {
-            name: "takes",
-            signature: &[ArgumentType::Object(AllowNull::No), ArgumentType::Str(AllowNull::No)],
-            since: 1,
-            is_destructor: false,
-            child_interface: None,
-            arg_interfaces: &[&WL_SURFACE],
-        },
-    ],
+    requests: &[MessageDesc {
+        name: "destroy",
+        signature: &[],
+        since: 1,
+        is_destructor: true,
+        child_interface: None,
+        arg_interfaces: &[],
+    }],
     events: &[
         MessageDesc {
             name: "held",
@@ -61,14 +49,6 @@ pub static DRAG: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
-        MessageDesc {
-            name: "asked",
-            signature: &[],
-            since: 1,
-            is_destructor: false,
-            child_interface: None,
-            arg_interfaces: &[],
-        },
     ],
     c_ptr: None,
 };
@@ -77,16 +57,12 @@ pub static DRAG: Interface = Interface {
 pub mod object {
     /// The request `destroy`.
     pub const DESTROY: u16 = 0;
-    /// The request `takes`: a window's surface, and the kinds.
-    pub const TAKES: u16 = 1;
 
     /// The event `held`: the modifier keys.
     pub const HELD: u16 = 0;
     /// The event `picture`: where the picture's corner is from the pointer,
     /// and its size.
     pub const PICTURE: u16 = 1;
-    /// The event `asked`.
-    pub const ASKED: u16 = 2;
 }
 
 /// The modifier keys that the person holds while they drag.
@@ -145,12 +121,8 @@ mod tests {
 
     #[test]
     fn the_numbers_are_the_messages_places() {
-        for (place, name) in [(object::DESTROY, "destroy"), (object::TAKES, "takes")] {
-            assert_eq!(DRAG.requests[usize::from(place)].name, name);
-        }
-        let events =
-            [(object::HELD, "held"), (object::PICTURE, "picture"), (object::ASKED, "asked")];
-        for (place, name) in events {
+        assert_eq!(DRAG.requests[usize::from(object::DESTROY)].name, "destroy");
+        for (place, name) in [(object::HELD, "held"), (object::PICTURE, "picture")] {
             assert_eq!(DRAG.events[usize::from(place)].name, name);
         }
     }

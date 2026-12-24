@@ -21,9 +21,11 @@ use uninstall::Facts;
 
 use super::lay::Over;
 use super::{
-    Dragged, EDGE, acts, beside, drags, lay, lines, over, own_picture, points, portrait, takes,
+    Dragged, EDGE, Landed, acts, beside, drags, dropped_on_app, lay, lines, over, own_picture,
+    points, portrait, takes, takes_files,
 };
 use crate::desk::{Desk, DeskCommand, Open, from_seconds};
+use crate::desktop_files::DesktopFiles;
 use crate::icons::Side;
 use crate::look::{Face, Ground, Plate, Stroke, Way, arrow, ground, plate, strokes, words};
 use crate::menus::{self, Action, Entry, Icon, Line};
@@ -77,6 +79,8 @@ pub(super) enum SuperCommand {
     /// An app was dropped among the pins, at this place of them; nothing
     /// is left of it when another panel took it meanwhile.
     Drop(Option<Dragged>, usize),
+    /// These files were dropped on this app.
+    Files(String, Vec<String>),
     /// A line of a menu was chosen, or of what can be done with an app.
     Act(Line),
     /// The desktop's state changed.
@@ -97,6 +101,7 @@ impl Commands for SuperCommand {
             SuperCommand::Jump(_) => "super-menu.jump",
             SuperCommand::Place(..) => "super-menu.place",
             SuperCommand::Drop(..) => "super-menu.drop",
+            SuperCommand::Files(..) => "super-menu.files",
             SuperCommand::Act(_) => "super-menu.act",
             SuperCommand::Look => "super-menu.look",
             SuperCommand::Facts(..) => "super-menu.facts",
@@ -145,6 +150,7 @@ struct DraggedPlace {
 /// The Super menu while it is open.
 pub(super) struct SuperMenu {
     desk: Shared<Desk>,
+    files: Shared<DesktopFiles>,
     screen: ScreenId,
     /// Which opening of the menu this is.
     number: u64,
@@ -176,6 +182,7 @@ fn on(
     let place = place(&held, screen, menu.size());
     let mut shown = SuperMenu {
         desk: desk.clone(),
+        files: Shared::of_app(),
         screen,
         number,
         menu,
@@ -786,6 +793,10 @@ impl Component for SuperMenu {
                 if let Some(app) = app {
                     self.pin(&app.launcher, place, cx);
                 }
+            }
+            SuperCommand::Files(app, paths) => {
+                dropped_on_app(&app, paths, cx);
+                self.close(cx);
             }
             SuperCommand::Act(line) => self.act(line, cx),
             SuperCommand::Look => {

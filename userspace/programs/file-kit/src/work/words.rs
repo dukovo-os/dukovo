@@ -14,6 +14,7 @@ use file_work::ask::{Doing, End, Refusal, Row, State};
 use file_work::places::Keeper;
 use file_work::plan::Act;
 use file_work::said::{Checked, How, Limits, NotKept, Why};
+use file_work::split;
 
 use super::Failure;
 use crate::names::{self, Units};
@@ -237,6 +238,40 @@ fn left_out(end: &End) -> Text {
     }
 }
 
+/// The same where the person sees what became of the files and only wants to
+/// know what can be undone. None for a file with another name, which it shows
+/// itself, unless that makes it another kind.
+#[must_use]
+pub fn ended_here(doing: &Doing, end: &End, places: &Places) -> Option<Text> {
+    match (&doing.act, &doing.to) {
+        (Act::Rename, Some(to)) if doing.count == 1 => changed_ending(&doing.first, to),
+        _ => Some(ended(doing, end, places)),
+    }
+}
+
+/// That docd ended before the work did.
+#[must_use]
+pub fn lost() -> Text {
+    t!("file-kit-work-lost")
+}
+
+/// What to say when a file called `from` is at `to` now, with another
+/// ending.
+fn changed_ending(from: &str, to: &str) -> Option<Text> {
+    let ending = |path: &str| {
+        let name = split(path).map_or(path, |(_, name)| name);
+        let at = name.rfind('.').filter(|&at| at > 0)?;
+        Some(name[at..].to_owned())
+    };
+    match (ending(from), ending(to)) {
+        (Some(from), Some(to)) if from != to => {
+            Some(t!("file-kit-ending-changed", from = from, to = to))
+        }
+        (Some(from), None) => Some(t!("file-kit-ending-gone", ending = from)),
+        _ => None,
+    }
+}
+
 /// What the drive of `to` could not keep of the files that were copied to
 /// it, for the details of the job: "SANDISK does not keep who may use a
 /// file".
@@ -386,4 +421,23 @@ pub fn limits(limits: &Limits, to: &str, places: &Places, units: Units) -> Vec<T
 #[must_use]
 pub fn delete_question(count: u64, first: &str) -> Text {
     t!("file-kit-delete-question", count = count, name = names::shown(first).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_ending;
+    use crate::scratch::said;
+
+    #[test]
+    fn another_ending_is_worth_a_word() {
+        let says = |from, to| changed_ending(from, to).as_ref().map(said);
+        assert_eq!(says("a.txt", "/x/b.txt"), None);
+        assert_eq!(
+            says("a.txt", "/x/a.jpg").as_deref(),
+            Some("The ending changed from .txt to .jpg")
+        );
+        assert_eq!(says("a.txt", "/x.y/a").as_deref(), Some("The ending .txt is gone"));
+        assert_eq!(says("a", "/x/a.txt"), None);
+        assert_eq!(says(".a", "/x/.b"), None);
+    }
 }

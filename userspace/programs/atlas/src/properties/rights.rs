@@ -135,9 +135,9 @@ impl Properties {
     /// Whether the drive that the files are on keeps no rights of its own.
     fn keeps_no_rights(&self) -> bool {
         let common = self.common.get();
-        self.paths().first().is_some_and(|path| {
-            crate::names::rules(path, &common) == file_work::names::Names::Windows
-        })
+        self.paths()
+            .first()
+            .is_some_and(|path| common.names_at(path) == file_work::names::Names::Windows)
     }
 
     /// The page Who may use it.

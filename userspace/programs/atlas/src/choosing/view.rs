@@ -4,6 +4,7 @@
 //! What a chooser shows: what is asked for, the way to the folder, the
 //! sidebar and the files, and at the foot what the person says beside them.
 
+use dukui::TextAlign;
 use dukui::prelude::*;
 use dukui::sheet;
 use file_kit::menus::{Around, Does, Part};
@@ -86,7 +87,7 @@ fn way(atlas: &Atlas, has_sidebar: bool) -> Element<AtlasCommand> {
         parts::ball(atlas, pane, Way::Back),
         parts::ball(atlas, pane, Way::Forward),
         parts::address(atlas, pane),
-        command_bar![places, new, views].into_element().width(Length::Shrink),
+        command_bar![places, new, views].inline(),
     ]
     .spacing(Space::Related)
     .align(Align::Center)
@@ -123,7 +124,9 @@ fn foot(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> {
             Some(&Shown::Kind(at)) => Text::data(&names::shown(&chooser.kinds[at].name)),
             Some(Shown::All) | None => t!("atlas-chooser-all"),
         };
-        let shows = |at| says(OnChoosing::Shows(at));
+        let saves = chooser.saves();
+        let shows =
+            move |at| says(if saves { OnChoosing::Kind(at) } else { OnChoosing::Shows(at) });
         let list = choice(chooser.shows as u32, shows).of(0..chooser.list.len() as u32);
         let list = list.label(label).combo().into_element().accessible_name(words.clone());
         line(words, list)
@@ -152,7 +155,7 @@ fn foot(atlas: &Atlas, chooser: &Chooser) -> Element<AtlasCommand> {
 
 /// `field` with `words` before it.
 fn line(words: Text, field: Element<AtlasCommand>) -> Element<AtlasCommand> {
-    let words = text(words).caption().align(Align::End).width(Length::Fixed(WORDS));
+    let words = text(words).caption().text_align(TextAlign::End).width(Length::Fixed(WORDS));
     row![words, field.width(Length::Fill)]
         .spacing(Space::Related)
         .align(Align::Center)

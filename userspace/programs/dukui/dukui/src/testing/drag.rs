@@ -12,9 +12,8 @@ use crate::clipboard::ClipboardData;
 use crate::drag::DropOperation;
 
 /// A press of the primary button, or its release.
-fn primary(pressed: bool) -> PointerKind {
-    PointerKind::Button { button: Button::Primary, pressed }
-}
+/// The release of the primary button.
+const LET_GO: PointerKind = PointerKind::Button { button: Button::Primary, pressed: false };
 
 impl TestApp {
     /// Drags the element of role `from.0` named `from.1` onto the one of
@@ -39,6 +38,21 @@ impl TestApp {
         let end = self.middle_of(to.0, to.1);
         self.start_drag(from, end, modifiers);
         self.drop_at(end, modifiers);
+    }
+
+    /// [`TestApp::drag`] with the secondary button, for a target that then
+    /// asks what the drop is to do.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`], for either element.
+    pub fn drag_with_secondary(&mut self, from: (Role, &str), to: (Role, &str)) {
+        let end = self.middle_of(to.0, to.1);
+        self.press_and_move(from, end, Button::Secondary, Modifiers::NONE);
+        self.pointer(PointerKind::Move, end, Modifiers::NONE);
+        let let_go = PointerKind::Button { button: Button::Secondary, pressed: false };
+        self.pointer(let_go, end, Modifiers::NONE);
+        self.settle();
     }
 
     /// Drags the element of role `from.0` named `from.1` in the driven
@@ -116,14 +130,40 @@ impl TestApp {
         let brought = platform.drag_in(data.offer(), &effects, false);
         self.carry_drag(PointerKind::Move, at, modifiers);
         self.settle();
-        self.carry_drag(primary(false), at, modifiers);
+        self.carry_drag(LET_GO, at, modifiers);
         self.settle_work();
         brought.finished().flatten().map(DropOperation::of)
+    }
+
+    /// Drags `data` from another app onto the element of role `to.0` named
+    /// `to.1`, and holds it there, for a test that goes on with
+    /// [`TestApp::advance`].
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`], for the element.
+    pub fn hold_from_another_app(&mut self, data: &ClipboardData, to: (Role, &str)) {
+        let at = self.middle_of(to.0, to.1);
+        let effects = DropOperation::ALL.map(DropOperation::effect);
+        let platform = self.engine_mut().host.platform_mut();
+        platform.drag_in(data.offer(), &effects, false);
+        self.carry_drag(PointerKind::Move, at, Modifiers::NONE);
     }
 
     /// Presses the element of role `from.0` named `from.1` and drags it a
     /// little toward `end`, in the window's points, with `modifiers` held.
     pub(super) fn start_drag(&mut self, from: (Role, &str), end: (f64, f64), modifiers: Modifiers) {
+        self.press_and_move(from, end, Button::Primary, modifiers);
+    }
+
+    /// The same with the button `button`.
+    fn press_and_move(
+        &mut self,
+        from: (Role, &str),
+        end: (f64, f64),
+        button: Button,
+        modifiers: Modifiers,
+    ) {
         let start = self.middle_of(from.0, from.1);
         // Twice the distance that starts a drag.
         let (dx, dy) = (end.0 - start.0, end.1 - start.1);
@@ -131,7 +171,7 @@ impl TestApp {
         let step = (crate::host::DRAG_START * 2.0 * self.text_size()).min(length);
         let past = (start.0 + dx / length * step, start.1 + dy / length * step);
         self.pointer(PointerKind::Move, start, modifiers);
-        self.pointer(primary(true), start, modifiers);
+        self.pointer(PointerKind::Button { button, pressed: true }, start, modifiers);
         self.pointer(PointerKind::Move, past, modifiers);
     }
 
@@ -152,7 +192,7 @@ impl TestApp {
     /// go of it there.
     pub(super) fn drop_at(&mut self, end: (f64, f64), modifiers: Modifiers) {
         self.pointer(PointerKind::Move, end, modifiers);
-        self.pointer(primary(false), end, modifiers);
+        self.pointer(LET_GO, end, modifiers);
         self.settle();
     }
 
@@ -178,7 +218,7 @@ impl TestApp {
                 platform.drag_to(window, (x - left, y - top));
             }
             (PointerKind::Move, None) | (PointerKind::Leave, _) => platform.drag_off(),
-            (PointerKind::Button { button: Button::Primary, pressed: false }, _) => {
+            (PointerKind::Button { pressed: false, .. }, _) => {
                 platform.let_go_drag();
                 self.button_down = false;
             }

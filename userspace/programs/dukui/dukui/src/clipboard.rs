@@ -49,6 +49,13 @@ pub enum DataKind {
     Image,
     /// Files, as a list of their paths.
     Files,
+    /// The mark beside files that they were cut, so that a paste moves them
+    /// ([`ClipboardData::cut`]).
+    Cut,
+    /// The mark beside dragged files that all of them are on the computer's
+    /// main disk, where a drop moves them and copies nothing
+    /// ([`DragData::on_main_disk`](crate::drag::DragData::on_main_disk)).
+    MainDisk,
     /// A value of the app's own, which a drag carries within the app
     /// (section 16.4): it has no MIME type, so it never reaches the
     /// clipboard, another app or the window server.
@@ -74,8 +81,14 @@ impl DataKind {
     }
 
     /// Every kind the clipboard holds.
-    pub(crate) const ALL: [DataKind; 4] =
-        [DataKind::Text, DataKind::Rich, DataKind::Image, DataKind::Files];
+    pub(crate) const ALL: [DataKind; 6] = [
+        DataKind::Text,
+        DataKind::Rich,
+        DataKind::Image,
+        DataKind::Files,
+        DataKind::Cut,
+        DataKind::MainDisk,
+    ];
 
     /// The MIME types the kind is copied as and read from, the one that
     /// is read first leading.
@@ -86,6 +99,8 @@ impl DataKind {
             DataKind::Rich => &["text/html"],
             DataKind::Image => &["image/png"],
             DataKind::Files => &[URIS],
+            DataKind::Cut => &["application/x-dukovo-cut"],
+            DataKind::MainDisk => &["application/x-dukovo-main-disk"],
             DataKind::Own(_) => &[],
         }
     }
@@ -208,6 +223,18 @@ impl ClipboardData {
             part.files = Some(Arc::clone(&files));
         }
         data
+    }
+
+    /// Marks files as cut: a program that pastes them moves them, which
+    /// `system::clipboard().has(DataKind::Cut)` tells it beforehand.
+    #[must_use]
+    pub fn cut(self) -> ClipboardData {
+        self.and(ClipboardData::mark(DataKind::Cut))
+    }
+
+    /// The mark `kind`, which says all by being there.
+    pub(crate) fn mark(kind: DataKind) -> ClipboardData {
+        ClipboardData::of(kind, b"1".to_vec())
     }
 
     /// A secret, such as a password a password manager's Copy Password

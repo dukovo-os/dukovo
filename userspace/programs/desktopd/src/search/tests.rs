@@ -106,6 +106,7 @@ fn index(apps: &[Launcher]) -> Index {
             arguments: Vec::new(),
             task_arguments: std::collections::BTreeMap::new(),
             pages: Vec::new(),
+            links: None,
         })
         .collect();
     Index::new(&Apps::join(apps, &system, &[], &language), &language)

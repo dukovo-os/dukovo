@@ -70,6 +70,14 @@ impl Atlas {
         self.context(&common, menu, &About::Chosen)
     }
 
+    /// The menu of the files that were dropped with the other button.
+    pub(crate) fn asking_menu(&self) -> ContextMenu<AtlasCommand> {
+        let common = self.common.get();
+        let Some(asking) = &self.asking else { return dukui::menu::Menu::untitled(|_| {}) };
+        let menu = asking.menu(&self.around(&common, self.used(), &[], &[]));
+        self.context(&common, menu, &About::Chosen)
+    }
+
     /// The row `key` of the list `list`, while it is there.
     fn row(&self, list: ListId, key: &Name) -> Option<&Arc<Item>> {
         self.listed(list)?.get(key)
@@ -96,9 +104,10 @@ impl Atlas {
 /// How files are chosen: with a frame, and as `settings` has it. Of two
 /// folders side by side, `two`, the bright edge shows which has the
 /// keyboard.
-fn selecting(settings: &Files, two: bool) -> Selecting {
+fn selecting(settings: &Files, atlas: &Atlas) -> Selecting {
     let selecting = Selecting::new().by_frame().by_header().one_press(settings.one_press);
-    let selecting = selecting.marked_by_app(two);
+    let selecting = selecting.marked_by_app(atlas.halves().are_two());
+    let selecting = selecting.leaves_escape(atlas.chooser.is_some());
     match settings.check_boxes {
         When::Fitting => selecting.check_boxes_for_fingers(),
         When::Always => selecting.check_boxes(true),
@@ -120,13 +129,14 @@ macro_rules! rows {
         let settings = settings.files();
         $view
             .selection(&$list.chosen, move |change| says(id, OnList::Select(change)))
-            .selecting(super::selecting(settings, $atlas.halves().are_two()))
+            .selecting(super::selecting(settings, $atlas))
             .on_activate(move |key| says(id, OnList::Open(key)))
             .on_middle_press(move |key| Some(says(id, OnList::OpenBehind(key))))
             .row_name(move |atlas: &Atlas, key: &Name| cells::spoken(atlas, id, key))
             .row_state(move |atlas: &Atlas, key: &Name| cells::state(atlas, id, key))
             .edit_row_with(cells::renaming(id))
             .drag(move |atlas: &Atlas, keys: &Keys<Name>| parts::carried(atlas, id, keys))
+            .drag_with_secondary()
             .drag_preview(move |atlas: &Atlas, keys: &Keys<Name>| {
                 parts::drag_preview(atlas, id, keys)
             })

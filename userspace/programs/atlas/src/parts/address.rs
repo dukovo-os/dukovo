@@ -41,9 +41,10 @@ fn said(pane: &Pane, said: OnAddress) -> AtlasCommand {
 fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
-    text_field(&field.text, typed)
-        .selected_to(if field.is_begun { 0 } else { usize::MAX })
-        .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
+    let line = text_field(&field.text, typed);
+    // One that began with a typed letter goes on after it.
+    let line = if field.is_begun { line.caret_at_end() } else { line.selected() };
+    line.suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
         .on_submit(said(pane, OnAddress::Enter))
         .on_cancel(said(pane, OnAddress::Leave))

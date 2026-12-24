@@ -31,7 +31,6 @@ use file_work::plan::Act;
 use settings_file::files::{Files, Look};
 use uninstall::Data;
 
-use crate::acts::Paste;
 use crate::address::beneath::Beneath;
 use crate::address::field::Astray;
 use crate::app::Asked;
@@ -47,6 +46,7 @@ use crate::rename_many::OnNames;
 use crate::sidebar::OnSidebar;
 use crate::tabs::TabId;
 use crate::uninstalling::OnUninstall;
+use file_kit::paste::Came;
 
 /// What reaches a window.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,7 +95,7 @@ pub enum AtlasCommand {
     /// What docd says to the work with this number.
     Work(u64, Step),
     /// The files of the clipboard, or none, are to come into a folder.
-    Pasted(Option<Paste>),
+    Pasted(Came),
     /// What is chosen goes to this folder, if one was chosen for it.
     SendTo(Act, Option<String>),
     /// The link at the path is to lead to this one, if one was chosen.
@@ -161,6 +161,8 @@ pub enum MenuOf {
     Dots(PaneId),
     /// How a pane's folder is sorted.
     Sort(PaneId),
+    /// What becomes of files that were dropped with the other button.
+    Dropped,
 }
 
 /// What is said of a tab.
@@ -394,13 +396,12 @@ impl Commands for AtlasCommand {
             AtlasCommand::Choosing(said) if said.words().is_some() => return Attributes::new(),
             _ => {}
         }
+        if let AtlasCommand::Line(line, _) = self {
+            return line.attributes();
+        }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
-        let icon = match self {
-            AtlasCommand::Line(line, _) => line.icon,
-            _ => does.icon(),
-        };
-        let attributes = match icon {
+        let attributes = match does.icon() {
             Some(icon) => attributes.icon(icon),
             None => attributes,
         };

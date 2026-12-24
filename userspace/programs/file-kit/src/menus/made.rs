@@ -230,7 +230,8 @@ impl Around<'_> {
     }
 
     /// "New", with a folder, the system's templates and the person's own.
-    fn news(&self) -> Part {
+    #[must_use]
+    pub fn news(&self) -> Part {
         let (systems, own): (Vec<_>, Vec<_>) =
             self.templates.iter().partition(|template| template.is_systems());
         let made = |from: Vec<&Template>| {

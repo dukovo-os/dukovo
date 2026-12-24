@@ -19,7 +19,8 @@ use file_work::said::{Checked, Ended, How, Left, Why};
 use super::rights::PropertiesLevel;
 use super::{Accounts, Of, Properties, PropertiesCommand};
 use crate::common::Common;
-use crate::scratch::{Played, Scratch};
+use crate::scratch::Scratch;
+use file_work::testing::Played;
 
 /// The person who looks, in the files of the accounts.
 const ME: u32 = 1000;
@@ -82,7 +83,7 @@ fn said_somewhere(app: &mut TestApp, words: &str) {
 fn a_file_is_said_with_its_name_its_kind_and_its_size() {
     let scratch = Scratch::new();
     scratch.write("docs/notes.txt", &"a".repeat(48_213));
-    let of = Of::Folder(scratch.path("docs/notes.txt"));
+    let of = Of::Files(vec![scratch.path("docs/notes.txt")]);
     let mut app = window(&scratch, of, &no_docd(&scratch));
     assert_eq!(title(&mut app), "Properties of notes.txt");
     assert_eq!(app.find(Role::TextField, "Name").value(), "notes.txt");
@@ -97,7 +98,7 @@ fn a_name_that_cannot_be_is_said_and_nothing_is_asked() {
     scratch.write("docs/a.txt", "a");
     scratch.write("docs/b.txt", "b");
     let docd = Played::new(&scratch, |_| vec![ended(Vec::new())]);
-    let of = Of::Folder(scratch.path("docs/a.txt"));
+    let of = Of::Files(vec![scratch.path("docs/a.txt")]);
     let mut app = window(&scratch, of, &docd.socket);
     app.find(Role::TextField, "Name").perform(dukui::access::Action::Focus);
     app.press("ctrl+a");
@@ -119,7 +120,7 @@ fn a_new_name_goes_to_docd() {
         fs::rename(&moved.0, &moved.1).unwrap();
         vec![ended(Vec::new())]
     });
-    let mut app = window(&scratch, Of::Folder(from.clone()), &docd.socket);
+    let mut app = window(&scratch, Of::Files(vec![from.clone()]), &docd.socket);
     app.find(Role::TextField, "Name").perform(dukui::access::Action::Focus);
     app.press("ctrl+a");
     app.type_text("new.txt");
@@ -150,7 +151,7 @@ fn who_may_use_it_is_said_and_changed_by_docd() {
             }
         }
     });
-    let mut app = window(&scratch, Of::Folder(path.clone()), &docd.socket);
+    let mut app = window(&scratch, Of::Files(vec![path.clone()]), &docd.socket);
     app.click(Role::Tab, "Who may use it");
     said_somewhere(&mut app, "can change this file");
     said_somewhere(&mut app, "Others cannot open it.");
@@ -177,7 +178,7 @@ fn what_docd_refuses_is_said_and_the_disk_keeps_showing() {
             vec![ended(vec![left])]
         }
     });
-    let mut app = window(&scratch, Of::Folder(path), &docd.socket);
+    let mut app = window(&scratch, Of::Files(vec![path]), &docd.socket);
     app.click(Role::Tab, "Who may use it");
     app.click(Role::CheckBox, "May be run as a program");
     app.settle();
@@ -192,7 +193,7 @@ fn a_detailed_right_gives_the_whole_mode() {
     let path = scratch.path("docs/a.txt");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     let docd = Played::new(&scratch, |_| vec![ended(Vec::new())]);
-    let mut app = window(&scratch, Of::Folder(path), &docd.socket);
+    let mut app = window(&scratch, Of::Files(vec![path]), &docd.socket);
     app.click(Role::Tab, "Who may use it");
     app.click(Role::Button, "Detailed rights");
     said_somewhere(&mut app, "rw-r-----");
@@ -207,7 +208,7 @@ fn somebody_is_added_to_the_list_and_may_look() {
     let scratch = Scratch::new();
     scratch.write("docs/a.txt", "a");
     let docd = Played::new(&scratch, |_| vec![ended(Vec::new())]);
-    let of = Of::Folder(scratch.path("docs/a.txt"));
+    let of = Of::Files(vec![scratch.path("docs/a.txt")]);
     let mut app = window(&scratch, of, &docd.socket);
     app.click(Role::Tab, "Who may use it");
     app.click(Role::Button, "Add a person or group…");
@@ -225,7 +226,7 @@ fn a_choice_for_who_left_the_list_meanwhile_gives_nobody_anything() {
     let scratch = Scratch::new();
     scratch.write("docs/a.txt", "a");
     let docd = Played::new(&scratch, |_| vec![ended(Vec::new())]);
-    let of = Of::Folder(scratch.path("docs/a.txt"));
+    let of = Of::Files(vec![scratch.path("docs/a.txt")]);
     let mut app = window(&scratch, of, &docd.socket);
     app.click(Role::Tab, "Who may use it");
     let level =
@@ -248,7 +249,7 @@ fn a_folder_counts_what_it_holds() {
     let scratch = Scratch::new();
     scratch.write("docs/one", "123");
     scratch.write("docs/deep/two", "45");
-    let of = Of::Folder(scratch.path("docs"));
+    let of = Of::Files(vec![scratch.path("docs")]);
     let mut app = window(&scratch, of, &no_docd(&scratch));
     said_somewhere(&mut app, "in 2 files");
 }
@@ -276,7 +277,7 @@ fn window_of_paths(scratch: &Scratch, paths: &[String]) -> TestApp {
     let app = App::new("org.dukovo.atlas.test").model_with(move || common).window(move || {
         let common = Shared::<Common>::of_app();
         let now = Date::new(2026, 12, 23).unwrap().at(Time::new(21, 0));
-        let of = Of::Folder(paths[0].clone());
+        let of = Of::Files(vec![paths[0].clone()]);
         let mut window =
             Properties::new(common, of, now, Docd::new(socket.clone()), ME, accounts.clone());
         window.subject = super::Subject::Files(paths.clone());
@@ -294,7 +295,7 @@ fn a_link_says_where_it_leads_and_whether_that_is_there() {
     scratch.folder("docs/site");
     scratch.write("docs/site/index.html", "x");
     std::os::unix::fs::symlink("site", scratch.path("docs/to site")).unwrap();
-    let of = Of::Folder(scratch.path("docs/to site"));
+    let of = Of::Files(vec![scratch.path("docs/to site")]);
     let mut app = window(&scratch, of, &no_docd(&scratch));
     said_somewhere(&mut app, "Link to a folder");
     said_somewhere(&mut app, "Yes, a folder with 1 item");
@@ -307,7 +308,7 @@ fn a_link_says_where_it_leads_and_whether_that_is_there() {
 fn the_checksum_is_counted_when_asked() {
     let scratch = Scratch::new();
     scratch.write("docs/abc", "abc");
-    let of = Of::Folder(scratch.path("docs/abc"));
+    let of = Of::Files(vec![scratch.path("docs/abc")]);
     let mut app = window(&scratch, of, &no_docd(&scratch));
     app.click(Role::Button, "Count it");
     app.settle();
@@ -320,7 +321,7 @@ fn the_checksum_is_counted_when_asked() {
 fn a_checksum_that_was_copied_before_is_compared() {
     let scratch = Scratch::new();
     scratch.write("docs/abc", "abc");
-    let of = Of::Folder(scratch.path("docs/abc"));
+    let of = Of::Files(vec![scratch.path("docs/abc")]);
     let mut app = window(&scratch, of, &no_docd(&scratch));
     let sum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  abc";
     app.set_clipboard(&ClipboardData::text(sum));
@@ -339,7 +340,7 @@ fn a_download_says_where_it_came_from_until_that_is_forgotten() {
     if sysapi::fs::set_xattr(path.as_ref(), file_types::marks::URL, url).is_err() {
         return;
     }
-    let mut app = window(&scratch, Of::Folder(path), &no_docd(&scratch));
+    let mut app = window(&scratch, Of::Files(vec![path]), &no_docd(&scratch));
     said_somewhere(&mut app, "example.org on");
     app.click(Role::Button, "Forget this");
     app.settle();
@@ -349,7 +350,7 @@ fn a_download_says_where_it_came_from_until_that_is_forgotten() {
 #[test]
 fn what_is_gone_is_said_to_be() {
     let scratch = Scratch::new();
-    let of = Of::Folder(scratch.path("never"));
+    let of = Of::Files(vec![scratch.path("never")]);
     let mut app = window(&scratch, of, &no_docd(&scratch));
     app.expect(Role::Heading, "It is not there any more");
 }

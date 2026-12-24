@@ -31,6 +31,7 @@ use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
+use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
@@ -39,7 +40,7 @@ use crate::global_shortcuts::Proposal;
 use crate::i18n::pieces;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
-use crate::layout::Edge;
+use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{Model, Shared};
 use crate::notification::NotifyCall;
@@ -263,7 +264,9 @@ pub(crate) enum UiCall {
         list: ElementKey,
         key: ElementKey,
     },
-    ShowMenu(ElementKey),
+    /// With the point of the window to open it at, if it is not to open as
+    /// the Menu key opens it.
+    ShowMenu(ElementKey, Option<Point>),
     Announce(Text),
     PickEmoji(Pick),
     Choose(Box<Ask>),
@@ -281,7 +284,7 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. }
-            | UiCall::ShowMenu(name) => Some(name),
+            | UiCall::ShowMenu(name, _) => Some(name),
             UiCall::Announce(_)
             | UiCall::Choose(_)
             | UiCall::Chosen(..)
@@ -296,7 +299,7 @@ impl UiCall {
     pub(crate) fn is_replaced_by(&self, newer: &UiCall) -> bool {
         match (self, newer) {
             (UiCall::Focus(_), UiCall::Focus(_))
-            | (UiCall::ShowMenu(_), UiCall::ShowMenu(_))
+            | (UiCall::ShowMenu(..), UiCall::ShowMenu(..))
             | (UiCall::Announce(_), UiCall::Announce(_))
             | (UiCall::Bar(_), UiCall::Bar(_)) => true,
             (UiCall::Reveal { list: of, .. }, UiCall::Reveal { list, .. })
@@ -910,7 +913,20 @@ impl<T: Component> Cx<T> {
     /// focus on it: for the desktop's own key that opens a menu of a panel's.
     #[cfg(any(test, feature = "shell"))]
     pub fn show_menu<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
-        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name), None));
+    }
+
+    /// Opens the context menu of the element named `name` with `.id`, in the
+    /// rebuilt view, where `dropped` was dropped: what a target does with a
+    /// drop that asks ([`DropData::asks`]). The menu has nothing to do with
+    /// a press on the element, so it is one with no size, which holds the
+    /// menu and shows nothing.
+    pub fn show_drop_menu<N>(&mut self, name: N, dropped: &DropData)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+    {
+        let at = Some(dropped.in_window());
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name), at));
     }
 
     /// Opens the command palette over the window this component is in, as

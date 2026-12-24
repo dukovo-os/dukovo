@@ -24,8 +24,10 @@
 
 mod around;
 mod chooser;
+mod desktop;
 pub mod edited;
 pub mod made;
+pub mod shown;
 pub mod templates;
 #[cfg(test)]
 mod tests;
@@ -34,7 +36,7 @@ use dukui::{Standard, Text, t};
 use settings_file::files::Look;
 
 pub use around::{Around, Goal};
-pub use templates::{Template, folder as templates_folder, own_templates};
+pub use templates::{Template, made_folder as made_templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
 
@@ -69,6 +71,20 @@ macro_rules! does {
         }
 
         impl Does {
+    /// The keys that do the same while they are held in a drag with the
+    /// first button, and Escape, which ends any: the menu of a drop shows
+    /// them, so that it teaches the shorter way.
+    #[must_use]
+    pub fn held(&self) -> Option<&'static str> {
+        match self {
+            Does::DropCopy => Some("Ctrl"),
+            Does::DropMove => Some("Shift"),
+            Does::DropLink => Some("Ctrl+Shift"),
+            Does::NeverMind => Some("Escape"),
+            _ => None,
+        }
+    }
+
             /// The line's name in the settings, which never changes. Lines
             /// that differ only in a folder, a column or a view have one.
             #[must_use]
@@ -600,6 +616,20 @@ fn lines_of(parts: &[Part]) -> Box<dyn Iterator<Item = &Line> + '_> {
         Part::Rule => Box::new(std::iter::empty()),
         Part::More { parts, .. } => lines_of(parts),
     }))
+}
+
+/// Keeps the lines of `parts` that `stays` says. A menu goes with its last
+/// line.
+fn keep(parts: &mut Vec<Part>, stays: fn(&Does) -> bool) {
+    parts.retain_mut(|part| match part {
+        Part::Line(line) => stays(&line.does),
+        Part::Rule => true,
+        Part::More { parts, .. } => {
+            keep(parts, stays);
+            !parts.is_empty()
+        }
+    });
+    tidy(parts);
 }
 
 /// Takes out rules that stand at an end or beside another.

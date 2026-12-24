@@ -10,12 +10,12 @@ use dukui::prelude::*;
 use dukui::style::Token;
 use file_kit::kinds;
 use file_kit::names;
+use file_kit::naming::{self, wrong};
 
 use super::rules::{self, Given, RenameWay, Wrong};
 use super::{Field, OnNames, RenameMany, SHOWN};
 use crate::commands::AtlasCommand;
 use crate::look::{Ground, Inset, Sign, ground, sign, sized, toned};
-use crate::names::wrong;
 use crate::window::{Atlas, Sheet};
 
 /// How wide the sheet is: two names stand beside each other in it.
@@ -59,7 +59,7 @@ fn why(given: &Given, sheet: &RenameMany) -> Option<Text> {
     Some(match given.wrong? {
         Wrong::Refused(_) => wrong(&given.name, sheet.drive)?,
         Wrong::Twice => t!("atlas-names-twice"),
-        Wrong::Taken => t!("atlas-name-there"),
+        Wrong::Taken => naming::is_there(false),
         Wrong::NoDay => t!("atlas-names-no-day"),
     })
 }

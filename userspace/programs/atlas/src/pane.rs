@@ -235,6 +235,12 @@ impl Pane {
         &self.own.chosen
     }
 
+    /// Whether rows are still to be chosen that the place was opened for.
+    #[must_use]
+    pub fn waits_for_rows(&self) -> bool {
+        self.coming.is_some()
+    }
+
     /// The same, to be changed.
     pub fn chosen_mut(&mut self) -> &mut Selection<Name> {
         &mut self.own.chosen

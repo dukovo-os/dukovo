@@ -58,7 +58,7 @@ fn known(kind: &str) -> Openers {
             vec![player, Opener { related, ..opener("org.cut/main", true, None) }]
         }
         "image/png" => vec![opener("org.view/main", true, first)],
-        "text/plain" => vec![opener("nano", true, None)],
+        "text/plain" | "text/x-shellscript" => vec![opener("nano", true, None)],
         _ => Vec::new(),
     };
     Openers { kind: kind.into(), words: format!("a {kind}"), apps }
@@ -437,12 +437,11 @@ fn a_program_is_told_what_opens_a_file() {
     let apps: Vec<_> =
         film.apps.iter().map(|app| (&*app.with.app, app.first, app.confined)).collect();
     assert_eq!(apps, [("org.play", true, true), ("org.cut", false, true)]);
-    // A script is called what it is, though an editor of text opens it, and
-    // nothing does by itself.
+    // Nothing opens a program by itself, though an editor of text can.
     world.write("a.sh", "#!/bin/sh\n");
     fs::set_permissions(world.path("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     let script = ask("a.sh");
     assert_eq!(script.kind, "text/x-shellscript");
-    assert!(!script.words.is_empty() && !script.words.starts_with("a text"));
+    assert_eq!(script.words, "a text/x-shellscript");
     assert_eq!((&*script.apps[0].with.app, script.apps[0].first), ("nano", false));
 }

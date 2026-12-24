@@ -17,6 +17,7 @@ use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
 use crate::drives::Drive;
 use crate::kinds;
 use crate::list::{Item, What};
+use crate::paste::Pasting;
 use crate::places::{Places, Where};
 use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
@@ -51,8 +52,8 @@ pub struct Around<'a> {
     /// The apps that open what is chosen, the one that does so by itself
     /// first.
     pub openers: &'a [Opener],
-    /// How many files the clipboard holds.
-    pub pasting: usize,
+    /// What can be pasted.
+    pub pasting: Pasting,
     /// What Undo undoes and Redo does again, as docd tells it.
     pub undo: Option<&'a Doing>,
     /// What Redo does again.
@@ -92,7 +93,7 @@ impl<'a> Around<'a> {
             drive: None,
             rows: 0,
             openers: &[],
-            pasting: 0,
+            pasting: Pasting::Nothing,
             undo: None,
             redo: None,
             hidden: false,
@@ -109,7 +110,8 @@ impl<'a> Around<'a> {
     }
 
     /// The path of the folder shown, if it is one the person may work in.
-    pub(super) fn folder(&self) -> Option<&'a str> {
+    #[must_use]
+    pub fn folder(&self) -> Option<&'a str> {
         match self.at {
             Where::Folder(path) => Some(path),
             Where::Administrator(_) | Where::Computer | Where::Trash => None,
@@ -192,7 +194,10 @@ impl<'a> Around<'a> {
             Does::EmptyTrash if *self.at == Where::Trash && self.rows == 0 => {
                 Some(t!("file-kit-cannot-empty"))
             }
-            Does::Paste | Does::PasteInto | Does::PasteLink if self.pasting == 0 => {
+            Does::PasteLink if self.pasting != Pasting::Files => {
+                Some(t!("file-kit-cannot-paste-link"))
+            }
+            Does::Paste | Does::PasteInto if self.pasting == Pasting::Nothing => {
                 Some(t!("file-kit-cannot-paste"))
             }
             Does::Paste | Does::PasteLink | Does::NewFolder | Does::NewFrom(_) => self.shut_here(),

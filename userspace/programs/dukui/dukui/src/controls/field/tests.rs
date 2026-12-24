@@ -120,6 +120,8 @@ pub(super) struct Account {
     pub(super) max_name: Option<usize>,
     /// How many bytes of the name are selected as it opens.
     pub(super) name_selected: Option<usize>,
+    /// The name goes on after what it holds.
+    pub(super) name_goes_on: bool,
 }
 
 impl Component for Account {
@@ -140,6 +142,9 @@ impl Component for Account {
         }
         if let Some(bytes) = self.name_selected {
             name = name.selected_to(bytes);
+        }
+        if self.name_goes_on {
+            name = name.caret_at_end();
         }
         col![
             name,

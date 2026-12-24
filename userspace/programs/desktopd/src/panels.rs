@@ -32,12 +32,16 @@ mod switcher;
 mod taskbar;
 mod views;
 
-use dukui::drag::{DataKind, DragData};
+use dukui::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 use dukui::prelude::*;
 use dukui::shell::{Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId};
 use dukui::{icon, image};
+use file_kit::paste::paths_of;
+use file_work::apps::With;
 
-use crate::desk::Desk;
+use crate::desk::{Desk, DeskCommand, WorkCommand};
+use crate::desktop_files::{DesktopFiles, DesktopFilesCommand};
+use crate::files::ATLAS;
 use crate::icons::Side;
 use crate::notes::Notes;
 use crate::pictures::Own;
@@ -54,6 +58,7 @@ const ID: &str = "org.dukovo.desktop";
 #[must_use]
 pub fn desktop(desk: Desk) -> App {
     let quick = Quick::of_desk(&desk);
+    let files = DesktopFiles::of_desk(&desk);
     let windows = vec![
         "/system/settings/windowd.json".into(),
         desk.places().home.join(".config/windowd.json"),
@@ -63,6 +68,7 @@ pub fn desktop(desk: Desk) -> App {
     App::new(ID)
         .model(desk)
         .model(quick)
+        .model(files)
         .model(Notes::new(windows, updates, notifyd))
         .shell(|screen| taskbar::on(screen.id))
         .shell(|screen| desktop::on(screen.id))
@@ -153,6 +159,59 @@ fn takes<C: Commands>(
     make: impl Fn(Option<Dragged>) -> C + 'static,
 ) -> Element<C> {
     element.drop(&[DataKind::own::<Dragged>()], move |data| make(data.own()))
+}
+
+/// What a button opens under. An app's button on its way to another place
+/// opens none.
+const FILES: [DataKind; 1] = [DataKind::Files];
+
+/// What came onto the button of an app.
+enum Landed {
+    /// Another app's button, unless another panel took it meanwhile.
+    App(Option<Dragged>),
+    /// Files, by their paths.
+    Files(Vec<String>),
+}
+
+/// `element` of the panel `T`, the button of the app `launcher` called
+/// `name`: as [`takes`] has it, and files are dropped on it too if the app
+/// opens some.
+fn takes_files<T: Component>(
+    element: Element<T::Command>,
+    files: &DesktopFiles,
+    (launcher, name): (&str, Text),
+    make: impl Fn(Landed) -> T::Command + 'static,
+) -> Element<T::Command> {
+    let own = DataKind::own::<Dragged>();
+    let Some(does) = files.drop_on_app(launcher, name) else {
+        return takes(element, move |app| make(Landed::App(app)));
+    };
+    let is_app = move |offer: &DropOffer| offer.kinds().contains(&own);
+    let element =
+        element.drop(&[own, DataKind::Files], move |data: DropData| match data.own::<Dragged>() {
+            None if data.files().is_some() => make(Landed::Files(paths_of(&data))),
+            app => make(Landed::App(app)),
+        });
+    // The files stay where they are, whichever keys are held.
+    let element = element.accepts(move |_: &T, offer: &DropOffer| {
+        Some(if is_app(offer) { offer.proposed() } else { DropOperation::Copy })
+    });
+    element.drop_words(
+        move |_: &T, offer: &DropOffer| {
+            if is_app(offer) { Text::data("") } else { does.clone() }
+        },
+    )
+}
+
+/// Does what is said at the pointer over the button of the app `launcher`
+/// with the files that were dropped on it.
+fn dropped_on_app<T: Component>(launcher: &str, paths: Vec<String>, cx: &mut Cx<T>) {
+    if launcher == ATLAS {
+        cx.send(&Shared::<DesktopFiles>::of_app(), DesktopFilesCommand::Pin(paths));
+    } else {
+        let open = WorkCommand::Open(paths, Some(With::of(launcher)));
+        cx.send(&Shared::<Desk>::of_app(), DeskCommand::Work(open));
+    }
 }
 
 #[cfg(test)]

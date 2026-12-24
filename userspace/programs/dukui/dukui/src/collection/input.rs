@@ -67,6 +67,7 @@ impl ListWidget {
             | Event::Pasted(_)
             | Event::Standard(_)
             | Event::Popup(_)
+            | Event::MenuAt(_)
             | Event::Pad(_)
             | Event::Focus(_) => Handled::No,
         }
@@ -195,7 +196,8 @@ impl ListWidget {
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| !self.source.selected_indices(snapshot).is_empty());
-        if !self.source.selecting().frame || !chosen {
+        let selecting = self.source.selecting();
+        if !selecting.frame || selecting.leaves_escape || !chosen {
             return Handled::No;
         }
         self.select(cx, Gesture::Nothing);

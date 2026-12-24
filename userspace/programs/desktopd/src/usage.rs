@@ -15,15 +15,13 @@
 //! One that does not read is set aside as `usage.json.bad` and begun again.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store;
+use crate::store::{self, Save, Saves};
 
 /// The record's place below the home folder.
 pub const PERSONAL: &str = ".local/state/desktopd/usage.json";
@@ -115,42 +113,13 @@ pub struct Score {
 /// The record of the person's starts.
 #[derive(Debug)]
 pub struct Usage {
-    file: PathBuf,
     record: Record,
     /// Whether the record holds what no [`Save`] took.
     dirty: bool,
     /// When the last [`Save`] was made, and whether it is under way.
     written: Option<Instant>,
     saving: bool,
-    /// How many were made, and the last that is in the file.
-    saves: u64,
-    last: Arc<Mutex<u64>>,
-}
-
-/// The record as it was, to be written.
-#[derive(Debug)]
-pub struct Save {
-    file: PathBuf,
-    bytes: Vec<u8>,
-    number: u64,
-    last: Arc<Mutex<u64>>,
-}
-
-impl Save {
-    /// Writes it, unless a later one was. It waits for the disk, and is not
-    /// for the thread that draws.
-    ///
-    /// # Errors
-    ///
-    /// Why it was not written.
-    pub fn write(self) -> io::Result<()> {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.number > *last {
-            store::replace(&self.file, &self.bytes)?;
-            *last = self.number;
-        }
-        Ok(())
-    }
+    saves: Saves,
 }
 
 fn clean(text: &str, most: usize) -> bool {
@@ -174,32 +143,9 @@ impl Usage {
     /// is there was not taken.
     #[must_use]
     pub fn load(file: PathBuf) -> (Usage, Option<String>) {
-        let read = match store::read(&file, FILE_MOST) {
-            Ok(bytes) => parse(&bytes),
-            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(Record::default()),
-            Err(why) => Err(why.to_string()),
-        };
-        let (record, wrong) = match read {
-            Ok(record) => (record, None),
-            Err(why) => {
-                let mut aside = file.clone().into_os_string();
-                aside.push(".bad");
-                let kept = match fs::rename(&file, &aside) {
-                    Ok(()) => format!("kept as {}", Path::new(&aside).display()),
-                    Err(err) => format!("it cannot be set aside: {err}"),
-                };
-                (Record::default(), Some(format!("{}: {why}; {kept}", file.display())))
-            }
-        };
-        let usage = Usage {
-            file,
-            record,
-            dirty: false,
-            written: None,
-            saving: false,
-            saves: 0,
-            last: Arc::default(),
-        };
+        let (record, wrong) = store::load(&file, FILE_MOST, parse);
+        let saves = Saves::to(file);
+        let usage = Usage { record, dirty: false, written: None, saving: false, saves };
         (usage, wrong)
     }
 
@@ -383,9 +329,7 @@ impl Usage {
     fn made(&mut self) -> io::Result<Save> {
         let bytes = serde_json::to_vec(&self.record)?;
         (self.dirty, self.saving) = (false, true);
-        self.saves += 1;
-        let (file, last) = (self.file.clone(), Arc::clone(&self.last));
-        Ok(Save { file, bytes, number: self.saves, last })
+        Ok(self.saves.of(bytes))
     }
 
     /// The last [`Save`] ended; one that was not written is made again when
@@ -407,7 +351,9 @@ impl Drop for Usage {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     use super::*;
 

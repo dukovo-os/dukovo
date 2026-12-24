@@ -28,6 +28,7 @@ fn apps_in(language: &str, names: &[&str]) -> Apps {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
     };
     let bundles: Vec<Launcher> =
         names.iter().enumerate().map(|(at, name)| launcher(&format!("b{at}/x"), name)).collect();
@@ -393,6 +394,7 @@ fn systems() -> Apps {
         arguments: vec![],
         task_arguments: std::collections::BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
     };
     Apps::join(&[], &["atlas", "settings", "help"].map(system), &[], &Language::new("en"))
 }

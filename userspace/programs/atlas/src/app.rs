@@ -10,25 +10,30 @@
 //! the work under way (`atlas://home`, `atlas://computer`, `atlas://trash`,
 //! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
 //! named beside it open with the largest first.
+//!
+//! Three links are for the desktop, which has work done on files too: the
+//! work in a window that closes with it (`atlas://following`), the question
+//! about names that are taken (`atlas://names/JOB-COUNT`), and a line of a
+//! menu ([`asked`]).
 
 use std::path::Path;
 
 use dukui::Url;
 use dukui::prelude::*;
+use file_kit::paste::path_of;
 use file_kit::places::{Places, Where};
 use file_work::split;
 
 use crate::address::path;
-use crate::choosing;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::halves::Halves;
 use crate::kept::Kept;
 use crate::pane::{Left, Pane};
-use crate::paths;
 use crate::questions::Question;
 use crate::window::Atlas;
-use crate::work_window::WorkWindow;
+use crate::work_window::{WorkWindow, clashes};
+use crate::{asked, choosing};
 
 /// Atlas's name among the apps.
 const ID: &str = "org.dukovo.atlas";
@@ -52,8 +57,22 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
         .stored::<Kept>()
         .window(|| Atlas::first().window())
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
+        .opens_links(|link| Atlas::asked(link).map(Atlas::window))
+        .opens_links(asked::properties)
         .opens_links(|link| {
-            (own(link)? == "work").then(|| WorkWindow::by_hand(Shared::<Common>::of_app()))
+            let common = Shared::<Common>::of_app();
+            match own(link)? {
+                "work" => Some(WorkWindow::by_hand(common)),
+                "following" => Some(WorkWindow::window(common)),
+                _ => None,
+            }
+        })
+        .opens_links(|link| {
+            let names = (own(link)? == "names").then(|| link.path().trim_start_matches('/'))?;
+            let (job, count) = names.split_once('-')?;
+            let common = Shared::<Common>::of_app();
+            let docd = common.get().docd().clone();
+            Some(clashes::window(common, docd, job.parse().ok()?, count.parse().ok()?))
         })
         .opens_links(|link| (own(link)? == choosing::LINK).then(|| choosing::of_link(link))?)
         .on_open(AtlasCommand::Came)
@@ -88,7 +107,7 @@ pub struct Asked {
 #[must_use]
 pub fn asked(opened: &Opened) -> Asked {
     Asked {
-        places: opened.files().iter().filter_map(paths::of).map(to_show).collect(),
+        places: opened.files().iter().filter_map(path_of).map(to_show).collect(),
         by_size: opened.links().iter().any(|link| own(link) == Some(BY_SIZE)),
         is_new: opened.has_new_window(),
     }

@@ -17,7 +17,8 @@ use super::Atlas;
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
-use crate::scratch::{PATIENCE, Played, Scratch};
+use crate::scratch::Scratch;
+use file_work::testing::{PATIENCE, Played};
 
 mod details;
 mod elsewhere;
@@ -423,7 +424,7 @@ mod dropping {
     use file_work::plan::{Act, Item};
 
     use super::*;
-    use crate::scratch::done;
+    use file_work::testing::done;
 
     /// The keys of the views, and what their rows are to a reader.
     const VIEWS: [(&str, Role); 9] = [
@@ -503,7 +504,7 @@ mod by_the_keys {
     use file_work::plan::{Act, Item};
 
     use super::*;
-    use crate::scratch::done;
+    use file_work::testing::done;
 
     /// Makes the folder that is asked for, as docd does.
     fn makes(ask: &Ask) -> Vec<Answer> {
@@ -642,5 +643,79 @@ mod by_the_keys {
         app.settle();
         assert!(app.find(Role::Row, "ben.txt").is_selected(), "what was chosen stays");
         assert_eq!(app.focused().unwrap().text(), "ben.txt");
+    }
+
+    #[test]
+    fn a_drop_with_the_other_button_asks_what_becomes_of_the_files() {
+        let home = home();
+        let docd = Played::new(&home, |ask| match ask {
+            Ask::Do(_) => vec![done(None, Vec::new())],
+            _ => Vec::new(),
+        });
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("documents")));
+        app.press("Ctrl+6");
+        let rows = [(Role::Row, "plan.txt"), (Role::Row, "work")];
+        for (line, act) in [("Copy here", Act::Copy), ("Link here", Act::Link)] {
+            app.drag_with_secondary(rows[0], rows[1]);
+            app.click(Role::MenuItem, line);
+            let Work { act: asked, .. } = loop {
+                if let Ask::Do(work) = docd.asked() {
+                    break work;
+                }
+            };
+            assert_eq!(asked, act);
+            app.settle();
+        }
+        app.drag_with_secondary(rows[0], rows[1]);
+        let _ = app.snapshot("drop-menu");
+        app.click(Role::MenuItem, "Never mind");
+        app.settle();
+        app.expect_none(Role::MenuItem, "Copy here");
+        while let Some(ask) = docd.asked_yet() {
+            assert!(!matches!(ask, Ask::Do(_)), "{ask:?}");
+        }
+        // The other button alone opens the menu of the file, and its folder
+        // cannot take what is in it already.
+        app.right_click(rows[0].0, rows[0].1);
+        app.expect(Role::MenuItem, "Rename");
+    }
+
+    #[test]
+    fn text_and_pictures_that_are_pasted_make_files_which_wait_for_a_name() {
+        let home = home();
+        // The file it is made of is gone by the time that docd is done, so
+        // it is looked at here.
+        let docd = Played::new(&home, |ask| match ask {
+            Ask::Do(work) => {
+                let item = &work.items.items[0];
+                let to = item.to.clone().unwrap();
+                std::fs::copy(&item.path, &to).unwrap();
+                vec![done(Some(3), vec![to])]
+            }
+            _ => Vec::new(),
+        });
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("documents")));
+        let mut pasted = |data: &ClipboardData, name: &str| {
+            app.set_clipboard(data);
+            app.press("Ctrl+V");
+            app.settle();
+            let Work { act, items, .. } = loop {
+                if let Ask::Do(work) = docd.asked() {
+                    break work;
+                }
+            };
+            let item = &items.items[0];
+            let to = home.path(&format!("documents/{name}"));
+            assert_eq!((act, item.to.as_deref(), item.free), (Act::MakeFile, Some(&*to), true));
+            app.settle();
+            assert!(!std::fs::exists(&item.path).unwrap(), "what it was made of is gone");
+            (std::fs::read(to).unwrap(), app.focused().map(|field| field.value()))
+        };
+        let (text, field) = pasted(&ClipboardData::text("Buy milk"), "Pasted text.txt");
+        assert_eq!((&text[..], field), (&b"Buy milk"[..], Some("Pasted text.txt".into())));
+        let (picture, _) = pasted(&ClipboardData::image(vec![1, 2, 3]), "Pasted picture.png");
+        assert_eq!(picture, [1, 2, 3]);
     }
 }

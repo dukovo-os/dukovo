@@ -6,6 +6,7 @@
 
 use dukui::prelude::*;
 use file_kit::names::{self, Name};
+use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_kit::settings::Change;
 use file_work::names::stem_and_ending;
@@ -16,12 +17,12 @@ use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
 use crate::name_sheet::{NameSheet, Names};
 use crate::pane::{Left, Pane};
+use crate::programs;
 use crate::properties::{Of, Properties};
 use crate::questions::{InTrash, Question};
 use crate::window::{Atlas, Sheet};
 use crate::work_window::WorkWindow;
-use crate::working::Asked;
-use crate::{paths, programs};
+use file_kit::work::Asked;
 
 /// Atlas's page of the settings.
 const SETTINGS_PAGE: &str = "atlas";
@@ -105,7 +106,7 @@ impl Atlas {
                 (!items.is_empty()).then_some(Of::Items { folder, items })
             }
             About::Place(_) | About::Tab(_) => {
-                self.paths_of(about).into_iter().next().map(Of::Folder)
+                self.paths_of(about).into_iter().next().map(|path| Of::Files(vec![path]))
             }
         };
         match of {
@@ -118,10 +119,7 @@ impl Atlas {
 
     pub(super) fn folder_properties(&mut self, cx: &mut Cx<Atlas>) {
         if let Some(path) = self.used().path().map(str::to_owned) {
-            let of = match self.common.get().top_of_drive(&path) {
-                Some(drive) => Of::Drive(drive.said.device.clone()),
-                None => Of::Folder(path),
-            };
+            let of = Of::at(path, &self.common.get());
             cx.open_window(Properties::window(self.common.clone(), of, self.now));
         }
     }
@@ -190,9 +188,8 @@ impl Atlas {
         };
         let link = item.path(self.used().path().unwrap_or("/"));
         let title = t!("atlas-choose-target", name = names::shown(&item.name).into_owned());
-        let then = move |to: Option<FileRef>| {
-            AtlasCommand::PointLink(link, to.as_ref().and_then(paths::of))
-        };
+        let then =
+            move |to: Option<FileRef>| AtlasCommand::PointLink(link, to.as_ref().and_then(path_of));
         let name = split(&leads.to).map_or(&*leads.to, |(_, name)| name);
         if stem_and_ending(name).1.is_empty() {
             cx.choose_folder(FolderRequest::new().title(title), then);

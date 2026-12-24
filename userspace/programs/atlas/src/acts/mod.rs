@@ -21,7 +21,6 @@ use file_work::apps::With;
 use file_work::plan::Act;
 
 pub use drives::TrashOn;
-pub use files::Paste;
 pub use go::FieldId;
 
 use crate::commands::About;
@@ -100,8 +99,12 @@ impl Atlas {
             Does::EmptyTrash => self.ask_to_empty(cx),
             Does::Undo => self.undo(cx),
             Does::Redo => self.redo(cx),
-            // A drag with the first button asks nothing at its end.
-            Does::DropCopy | Does::DropMove | Does::DropLink | Does::NeverMind => {}
+            Does::DropCopy | Does::DropMove | Does::DropLink | Does::NeverMind => {
+                let paste = self.asking.take().and_then(|asking| asking.chosen(&does));
+                if let Some(paste) = paste {
+                    self.bring(&paste, cx);
+                }
+            }
 
             Does::SelectAll => self.select_all(cx),
             Does::SelectOthers => self.select_others(),

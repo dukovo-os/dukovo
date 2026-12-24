@@ -13,6 +13,7 @@ use file_kit::kinds::Class;
 use file_kit::list::{Item, What};
 use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
+use file_kit::naming;
 use file_kit::order::Column;
 use file_kit::places::Place;
 use file_kit::{kinds, marks};
@@ -173,15 +174,10 @@ impl Atlas {
     /// What is wrong with `name` for the row `key` of the list `list`.
     fn wrong_name(&self, list: ListId, key: &Name, name: &str) -> Option<Text> {
         let listed = self.listed(list)?;
-        let item = listed.get(key)?;
         let other = listed.get(name).filter(|other| other.key != *key);
-        let rules = crate::names::rules(listed.path()?, &self.common.get());
-        crate::names::wrong(name, rules).or_else(|| {
-            other.map(|other| match (&item.what, &other.what) {
-                (_, What::Folder) => t!("atlas-name-folder-there"),
-                _ => t!("atlas-name-there"),
-            })
-        })
+        let rules = self.common.get().names_at(listed.path()?);
+        naming::wrong(name, rules)
+            .or_else(|| other.map(|other| naming::is_there(other.what == What::Folder)))
     }
 }
 

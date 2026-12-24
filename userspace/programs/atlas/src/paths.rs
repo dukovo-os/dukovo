@@ -1,28 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The paths of the files that DukUI hands over, from the clipboard, a drop
-//! or a window that asks for a folder.
+//! What files take, for a window that waits for the answer.
 
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
-
-use dukui::FileRef;
-
-/// The path of `file`, unless it has a name that is no text, which docd
-/// cannot be told.
-#[must_use]
-pub fn of(file: &FileRef) -> Option<String> {
-    // Atlas sees every file by its own path, so it is what leads to it from
-    // the top. No names lead to the top itself, which alone is called "/".
-    if file.name() == "/" {
-        return Some("/".into());
-    }
-    let below = FileRef::at("/").path_of(file)?;
-    Some(format!("/{}", below.as_str()))
-}
 
 /// How long what waits for a size waits for it.
 pub const SOON: Duration = Duration::from_millis(500);
@@ -60,17 +44,8 @@ fn of_all(path: &Path, until: Instant) -> Option<u64> {
 mod tests {
     use std::time::Duration;
 
-    use dukui::FileRef;
-
-    use super::{of, taken};
+    use super::taken;
     use crate::scratch::Scratch;
-
-    #[test]
-    fn a_file_has_the_path_it_was_named_by() {
-        for path in ["/a/b c", "/a", "/"] {
-            assert_eq!(of(&FileRef::at(path)).as_deref(), Some(path));
-        }
-    }
 
     #[test]
     fn a_folder_takes_what_its_files_do() {

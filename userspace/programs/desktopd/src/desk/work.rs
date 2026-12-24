@@ -4,16 +4,23 @@
 //! What the desk does for the person's work on files: it follows docd(8),
 //! which has the jobs, and sends the notifications that
 //! [`files::work`](crate::files::work) and
-//! [`files::room`](crate::files::room) make.
+//! [`files::room`](crate::files::room) make. It also starts what an app in a
+//! sandbox asks docd for and cannot start itself: another app with a file, and
+//! the chooser, which is Atlas's (ADR 1226).
+
+use std::process::Command;
 
 use dukui::prelude::*;
 use dukui::shell::ShellWindow;
 use dukui::subscription::{Subscription, stream};
+use file_kit::menus::Does;
+use file_kit::opening;
 use file_kit::places::Places;
-use file_kit::work::{Docd, JobsNews, words};
+use file_kit::work::{Docd, Failure, JobsNews, Starts, words};
+use file_work::apps::{Open, Opens, Start, With};
 use file_work::ask::Saying;
 use notifications::Request;
-use window_protocols::shell::Progress;
+use window_protocols::shell::{How, Progress};
 
 use super::{Desk, DeskCommand, Follows};
 use crate::files::work::Watch;
@@ -35,6 +42,44 @@ pub enum WorkCommand {
     Room,
     /// It was, and notifyd is asked for this.
     Looked(Option<Request>),
+    /// docd has something started.
+    Starts(Starts),
+    /// This app was, or was not, and why.
+    Started(Box<Start>, Result<(), String>),
+    /// The person opens these files with this app, or each with the one that
+    /// opens its kind.
+    Open(Vec<String>, Option<With>),
+    /// docd handed them to the apps, or did not.
+    Opened(Result<Opens, Failure>),
+    /// Atlas starts with these words of its command line.
+    Atlas(Vec<String>),
+    /// It did, or did not, and why.
+    AtlasStarted(Result<(), Text>),
+}
+
+impl WorkCommand {
+    /// Atlas does `does` with what is at `paths`. None if it takes no link
+    /// for that.
+    #[must_use]
+    pub fn atlas(does: &Does, paths: &[String]) -> Option<WorkCommand> {
+        let link = file_kit::asked::link(does, paths).filter(|_| !paths.is_empty())?;
+        Some(WorkCommand::Atlas(vec![link]))
+    }
+}
+
+/// Atlas, as the system starts it.
+const PROGRAM: &str = "/system/commands/atlas";
+
+/// The page of Atlas's launcher that is the chooser. The number docd gave the
+/// question goes after it.
+const CHOOSER: &str = "choose";
+
+/// The launcher of an app that docd has started, as the taskbar knows it.
+fn launcher_of(with: &With) -> String {
+    match &with.launcher {
+        Some(launcher) => format!("{}/{launcher}", with.app),
+        None => with.app.clone(),
+    }
 }
 
 /// The work on files as the desk knows it.
@@ -48,9 +93,13 @@ pub(super) struct Work {
 }
 
 impl Work {
-    /// That of the person with the number `uid`.
-    pub(super) fn new(uid: u32) -> Work {
-        Work { docd: Docd::of(uid), watch: Watch::default(), full: true }
+    /// The work that `docd` does.
+    pub(super) fn new(docd: Docd) -> Work {
+        Work { docd, watch: Watch::default(), full: true }
+    }
+
+    pub(super) fn docd(&self) -> &Docd {
+        &self.docd
     }
 
     pub(super) fn share(&self) -> Option<(Progress, u32)> {
@@ -101,6 +150,62 @@ impl Desk {
                 }
                 ask(asks, cx);
             }
+            WorkCommand::Starts(Starts::Chooser(number)) => {
+                let page = format!("{CHOOSER}/{number}");
+                self.launch(ATLAS, Some(page), None, How::Person, cx);
+            }
+            WorkCommand::Starts(Starts::App(start)) => {
+                let app = launcher_of(&start.with);
+                self.history.starting(&app, &self.list.windows, self.now);
+                let start = Box::new(start);
+                let work = move || (opening::start(&start), start);
+                cx.spawn_blocking(work, |(done, start)| {
+                    DeskCommand::Work(WorkCommand::Started(start, done))
+                });
+            }
+            WorkCommand::Started(start, done) => {
+                if let Err(why) = done {
+                    self.history.failed(&launcher_of(&start.with));
+                    self.refused(t!("work-app-not-started", app = start.name, why = why));
+                }
+            }
+            WorkCommand::Open(files, with) => {
+                let docd = self.work.docd.clone();
+                let open = Open { files, with, read_only: false };
+                cx.spawn(async move { docd.open(open).await }, |opened| {
+                    DeskCommand::Work(WorkCommand::Opened(opened))
+                });
+            }
+            WorkCommand::Opened(Ok(Opens { starts, left })) => {
+                for start in starts {
+                    self.work_command(WorkCommand::Starts(Starts::App(start)), cx);
+                }
+                // Atlas says why, and what there is to do.
+                let left: Vec<String> = left.into_iter().map(|left| left.file).collect();
+                if let Some(atlas) = WorkCommand::atlas(&Does::Open, &left) {
+                    self.work_command(atlas, cx);
+                }
+            }
+            WorkCommand::Opened(Err(why)) => {
+                if let Some(places) = self.file_places() {
+                    self.refused(words::refused(&why, &places));
+                }
+            }
+            // A task of its launcher takes no files, which may be many.
+            WorkCommand::Atlas(arguments) => {
+                let start = move || {
+                    let mut atlas = Command::new(PROGRAM);
+                    atlas.args(arguments);
+                    let started = opening::leave(atlas);
+                    started.map_err(|why| t!("atlas-not-started", why = why.to_string()))
+                };
+                cx.spawn_blocking(start, |done| DeskCommand::Work(WorkCommand::AtlasStarted(done)));
+            }
+            WorkCommand::AtlasStarted(done) => {
+                if let Err(why) = done {
+                    self.refused(why);
+                }
+            }
         }
     }
 
@@ -113,14 +218,20 @@ impl Desk {
         cx.spawn(say, DeskCommand::Done);
     }
 
-    /// What the desk follows for the work: docd, when a job has waited for
-    /// long enough, and the room on the main disk.
-    pub(super) fn work_subscriptions(&self) -> [Option<Subscription<DeskCommand>>; 3] {
+    /// What the desk follows for the work: docd's jobs and what docd has it
+    /// start, when a job has waited for long enough, and the room on the main
+    /// disk.
+    pub(super) fn work_subscriptions(&self) -> [Option<Subscription<DeskCommand>>; 4] {
         let is_system = self.follows == Follows::TheSystem;
         let docd = self.work.docd.clone();
         let jobs = is_system.then(|| {
+            let docd = docd.clone();
             let jobs = stream("work", move || docd.jobs());
             jobs.map(|news| DeskCommand::Work(WorkCommand::Heard(news)))
+        });
+        let starts = is_system.then(|| {
+            let starts = stream("starts", move || docd.starts());
+            starts.map(|starts| DeskCommand::Work(WorkCommand::Starts(starts)))
         });
         let due = self.work.watch.due().filter(|_| !self.atlas_is_in_front());
         let due = due.map(|due| {
@@ -128,7 +239,7 @@ impl Desk {
         });
         let room = is_system
             .then(|| every(room::EVERY, |_| DeskCommand::Work(WorkCommand::Room)).in_background());
-        [jobs, due, room]
+        [jobs, starts, due, room]
     }
 }
 

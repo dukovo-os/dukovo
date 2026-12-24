@@ -94,14 +94,6 @@ atlas-kind-link-gone = Link to { $to }, which is gone
 atlas-deleting = Deleting
 atlas-stop = Stop
 atlas-take-back = Undo
-atlas-work-lost = The connection to the file service broke. The work may still be going on: “Show running work” in Organize says how far it is.
-atlas-ending-changed = The ending changed from { $from } to { $to }
-atlas-ending-gone = The ending { $ending } is gone
-atlas-path-copied = { $count ->
-    [one] The path is copied
-   *[other] { $count } paths are copied
-}
-atlas-nothing-to-paste = There are no files to paste
 atlas-not-written = A setting could not be written, so it is as it was before: { $why }
 
 # Choosing a folder or a file for something.
@@ -124,18 +116,6 @@ atlas-name-favorite-here = The folder itself keeps its name. Leave this empty to
 atlas-name-drive = Name of the drive
 atlas-choose-by-name = Choose by name
 atlas-choose-example = A word that the names hold, or a pattern such as *.jpg
-
-# What is wrong with a name for a file.
-atlas-name-empty = A file needs a name
-atlas-name-dots = “.” and “..” are the names of folders already
-atlas-name-long = This is { $has } bytes long, and a name can have { $most }
-atlas-name-control = There is a character in it that cannot be seen
-atlas-name-character = A name cannot hold “{ $character }”
-atlas-name-character-drive = This drive cannot write “{ $character }” in a name
-atlas-name-end = On this drive a name cannot end with a period or a space
-atlas-name-device = Windows keeps “{ $name }” for itself, so this drive cannot use it
-atlas-name-there = There is already a file with that name
-atlas-name-folder-there = There is already a folder with that name
 
 # The lines under the command bar.
 atlas-greeting = New here? Press a letter to jump to a name, F2 to rename, and Ctrl+? for every key
@@ -728,7 +708,7 @@ atlas-chooser-replace = Replace { $name }? It is from { $when }, { $size }.
 atlas-chooser-replace-size = Replace { $name }? It has { $size }.
 atlas-chooser-replace-it = Replace
 atlas-chooser-keep-both = Keep both
-atlas-chooser-back = Back
+atlas-chooser-back = Another name
 # What a program gets that sees nothing else.
 atlas-chooser-gets-choice = { $app } gets what you choose and nothing else.
 atlas-chooser-gets-one = { $class ->

@@ -8,6 +8,7 @@ use std::fs;
 use std::io::ErrorKind;
 
 use dukui::prelude::*;
+use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_kit::settings::Change;
 use file_kit::sidebar::of_home;
@@ -181,7 +182,7 @@ impl Atlas {
     /// Makes favorites of the folders that were dropped.
     fn keep_dropped(&mut self, data: &DropData, before: Option<&str>, cx: &mut Cx<Atlas>) {
         let files = data.files().unwrap_or_default();
-        for path in files.iter().filter_map(crate::paths::of) {
+        for path in files.iter().filter_map(path_of) {
             let change = Change::Favorite { path, before: before.map(str::to_owned) };
             cx.send(&self.common, CommonCommand::Change(change));
         }

@@ -219,6 +219,7 @@ pub struct CommandBar<C> {
     given: Vec<Slot>,
     optional: Vec<Slot>,
     at_end: Vec<Slot>,
+    inline: bool,
     name: Option<Rc<str>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -235,6 +236,7 @@ pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> 
         given: entries.slots,
         optional: Vec::new(),
         at_end: Vec::new(),
+        inline: false,
         name: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -262,6 +264,15 @@ impl<C> CommandBar<C> {
             slot
         };
         self.at_end.extend(entries.into_bar_entries().0.into_iter().map(at_end));
+        self
+    }
+
+    /// Has the bar as wide as its entries, on the ground it lies on: for a
+    /// few commands beside other controls. Entries still leave it when there
+    /// is less room than that.
+    #[must_use]
+    pub fn inline(mut self) -> CommandBar<C> {
+        self.inline = true;
         self
     }
 
@@ -402,6 +413,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
             known: Rc::new(known),
             in_app_order: Rc::new(in_app_order),
             defaults: Rc::new(defaults),
+            inline: self.inline,
             name: self.name,
             overflow,
         };
@@ -458,6 +470,8 @@ struct BarKind {
     /// back.
     defaults: Rc<Vec<String>>,
     name: Option<Rc<str>>,
+    /// Whether it is as wide as its entries and has no ground.
+    inline: bool,
     overflow: Rc<Overflow>,
 }
 
@@ -692,7 +706,7 @@ impl AnyWidget for BarWidget {
             across += self.put(cx, at, across, height) + GAP;
         }
         let bar = Size::new(
-            if wide.is_finite() { wide } else { across - GAP + PADDING },
+            if wide.is_finite() && !self.kind.inline { wide } else { across - GAP + PADDING },
             height + 2.0 * DOWN,
         );
         self.size = room.fit(bar);
@@ -700,18 +714,9 @@ impl AnyWidget for BarWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        if cx.high_contrast() {
-            painter.fill(&bounds, cx.color(Token::Area));
-        } else {
-            let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
-            painter.fill(&bounds, two_stops(&bounds, top, bottom));
+        if !self.kind.inline {
+            paint_ground(cx, painter);
         }
-        let line = Rect::new(
-            Point::new(bounds.left(), bounds.bottom() - 1.0),
-            Size::new(bounds.width(), 1.0),
-        );
-        painter.fill(&line, cx.color_named("command-bar.border"));
         for at in &self.fitted.placed {
             cx.paint_child(*at, painter);
         }
@@ -826,6 +831,20 @@ impl BarWidget {
             _ => None,
         }
     }
+}
+
+/// Paints what the entries lie on.
+fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+    let bounds = cx.bounds();
+    if cx.high_contrast() {
+        painter.fill(&bounds, cx.color(Token::Area));
+    } else {
+        let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
+        painter.fill(&bounds, two_stops(&bounds, top, bottom));
+    }
+    let line =
+        Rect::new(Point::new(bounds.left(), bounds.bottom() - 1.0), Size::new(bounds.width(), 1.0));
+    painter.fill(&line, cx.color_named("command-bar.border"));
 }
 
 /// One command of the bar, drawn flat.

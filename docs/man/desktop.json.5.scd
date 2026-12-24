@@ -60,7 +60,12 @@ Each is one JSON object, which has no comments:
     "arrange": false,
     "sort": "none",
     "one_press": false,
-    "screens": "main"
+    "screens": "main",
+    "files": true,
+    "home": false,
+    "computer": false,
+    "trash": true,
+    "drives": false
   },
   "wallpaper": {
     "picture": "twilight",
@@ -305,8 +310,11 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 	whatever their *at*. *false* as built.
 
 *icons.sort*
-	The order that was chosen last: *"none"*, *"name"* or *"kind"*. An
-	order is made once, when it is chosen. *"none"* as built.
+	The order that was chosen last: *"none"*, *"name"*, *"changed"*,
+	*"kind"* or *"size"*. An order is made once, when it is chosen: the
+	apps go by it first, then the files of the Desktop folder. An app has
+	no size and no time, so these two leave the apps by name. *"none"* as
+	built, which has files by name.
 
 *icons.one_press*
 	Whether one press opens an icon, in place of two. *false* as built.
@@ -314,6 +322,23 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 *icons.screens*
 	The screens that show the icons: *"main"*, the main screen alone, or
 	*"all"*. *"main"* as built.
+
+*icons.files*
+	Whether what is in the person's Desktop folder stands among the
+	icons, each in the next free place. When there are more files than
+	places, the last place opens the folder. *true* as built.
+
+*icons.home*, *icons.computer*, *icons.trash*
+	Whether the home folder, the drives and phones of this computer, and
+	the Trash each have an icon. *true* for the Trash as built, and
+	*false* for the two others.
+
+*icons.drives*
+	Whether each drive that is plugged in has an icon while it is there.
+	*false* as built.
+
+Where these icons stand is not kept here: a file's place goes by its name,
+and is in *~/.local/state/desktopd/icons.json*.
 
 # WALLPAPER
 
@@ -466,15 +491,17 @@ its program ends, whatever is here.
 	too. Their row of pictures has *"cut"*, *"copy"*, *"rename"* and
 	*"trash"*.
 
-	*"file"* and *"folder"*: those four, *"open"*, *"open-in-tab"*,
-	*"open-in-window"*, *"open-beside"*, *"open-in-terminal"*,
+	*"file"* and *"folder"*: those four, *"open"*, *"open-with"* and
+	*"install"* (of a file), *"open-in-tab"*, *"open-in-window"*,
+	*"open-beside"*, *"open-in-terminal"*,
 	*"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
 	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
 
-	*"program"*: those four, *"run"*, *"open-in-terminal"*,
+	*"program"*: those four, *"run"*, *"open-with"*, *"open-in-terminal"*,
 	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
 
-	*"several-files"*: those four, *"open"*, *"new-folder-with-these"*,
+	*"several-files"*: those four, *"open"*, *"open-with"*,
+	*"new-folder-with-these"*,
 	*"copy-path"* and *"more"*.
 
 	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,

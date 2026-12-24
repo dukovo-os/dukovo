@@ -76,7 +76,7 @@ use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::inspector::record::{Because, Place, Recorder, SystemValue, Via};
 use crate::keep::{self, Here};
 use crate::key::{ElementKey, KeyName, ModelKey};
-use crate::layout::Edge;
+use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
 use crate::network::{self, Connectivity, Network};
@@ -150,7 +150,7 @@ pub(crate) struct Runtime {
     scroll_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Edge>)>,
     /// The menus `cx.show_menu` asked for, each as the window's root, the
     /// component that asked and the name of the element.
-    menu_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
+    menu_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Point>)>,
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
@@ -1429,14 +1429,19 @@ impl Runtime {
             || self.menu_asks.iter().any(|(window, ..)| *window == root)
     }
 
-    /// The elements whose menus `cx.show_menu` asked for in the window whose
-    /// root is `root`: each by the component whose view names it.
-    pub(crate) fn take_menu_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
+    /// The elements whose menus `cx.show_menu` and `cx.show_drop_menu` asked
+    /// for in the window whose root is `root`: each by the component whose
+    /// view names it, with the point of the window to open it at, if the ask
+    /// has one.
+    pub(crate) fn take_menu_asks(
+        &mut self,
+        root: InstanceId,
+    ) -> Vec<(InstanceId, ElementKey, Option<Point>)> {
         let (asked, kept) = std::mem::take(&mut self.menu_asks)
             .into_iter()
             .partition(|(window, ..)| *window == root);
         self.menu_asks = kept;
-        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+        asked.into_iter().map(|(_, instance, name, at)| (instance, name, at)).collect()
     }
 
     /// The scrolls and lists `cx.scroll_to` named in the window whose root
@@ -3552,8 +3557,8 @@ impl Runtime {
                     UiCall::EditRow { list, key } => {
                         self.edit_asks.push((found.window, instance, list, key));
                     }
-                    UiCall::ShowMenu(name) => {
-                        self.menu_asks.push((found.window, instance, name));
+                    UiCall::ShowMenu(name, at) => {
+                        self.menu_asks.push((found.window, instance, name, at));
                     }
                     UiCall::Announce(_)
                     | UiCall::Choose(_)
@@ -3575,7 +3580,7 @@ impl Runtime {
                 }
                 UiCall::ScrollTo { name, edge: None } => format!("scroll_into_sight({name:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
-                UiCall::ShowMenu(name) => format!("show_menu({name:?})"),
+                UiCall::ShowMenu(name, _) => format!("show_menu({name:?})"),
                 UiCall::Announce(_)
                 | UiCall::Choose(_)
                 | UiCall::Chosen(..)

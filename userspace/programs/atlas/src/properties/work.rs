@@ -101,7 +101,7 @@ impl Properties {
         match step {
             Step::Ended(end) => self.ended(pending, &end, cx),
             Step::Refused(failure) => self.refused(&failure),
-            Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
+            Step::Lost => self.trouble = Some(words::lost()),
             Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
         }
         self.read_again(cx);

@@ -58,8 +58,19 @@ pub enum Of {
         /// The rows chosen there.
         items: Vec<Arc<Item>>,
     },
-    /// The folder, or the file, at this path.
-    Folder(String),
+    /// The folders and files at these paths.
+    Files(Vec<String>),
+}
+
+impl Of {
+    /// What is at `path`, which can be a drive's own folder.
+    #[must_use]
+    pub fn at(path: String, common: &Common) -> Of {
+        match common.top_of_drive(&path) {
+            Some(drive) => Of::Drive(drive.said.device.clone()),
+            None => Of::Files(vec![path]),
+        }
+    }
 }
 
 /// How large the window opens, in points: the same for whatever it is about,
@@ -299,7 +310,7 @@ impl Properties {
     ) -> Properties {
         let subject = match of {
             Of::Drive(device) => Subject::Drive(device),
-            Of::Folder(path) => Subject::Files(vec![path]),
+            Of::Files(paths) => Subject::Files(paths),
             Of::Items { folder, items } => {
                 Subject::Files(items.iter().map(|item| item.path(&folder)).collect())
             }

@@ -58,6 +58,7 @@ window-protocols = { path = "../window-protocols" }
 [dev-dependencies]
 # Apps driven without a window server, with golden pictures of the panels.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
+file-work = { path = "../file-work", features = ["testing"] }
 
 [lints]
 workspace = true

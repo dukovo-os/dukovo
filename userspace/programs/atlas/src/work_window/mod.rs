@@ -211,7 +211,7 @@ impl WorkWindow {
             // Somebody who closed the prompt needs no word of it.
             Step::Refused(failure) if failure.is_canceled() => {}
             Step::Refused(failure) => self.refused(&failure),
-            Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
+            Step::Lost => self.trouble = Some(words::lost()),
         }
     }
 

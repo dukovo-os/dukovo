@@ -154,7 +154,7 @@ impl WindowHost {
         let taken = over.as_ref().filter(|over| over.operation.is_some());
         self.tree.set_drop_highlight(taken.and_then(|over| over.highlight));
         let caption = taken.and_then(|over| self.caption_of(app, &view, over, &offered));
-        let rests = self.rest_on(app, &view, &chain, over.as_ref());
+        let rests = self.rest_on(app, &view, (&chain, &offered.kinds), over.as_ref());
         let edge = self.edge_under(&chain, at);
         let now = self.tip_now(app);
         if let State::Dragging(session) = &mut self.drag.state {

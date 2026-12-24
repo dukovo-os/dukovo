@@ -11,7 +11,8 @@ use file_work::ask::{self, Ask};
 
 use super::of_number;
 use crate::kept::Kept;
-use crate::scratch::{Played, Scratch};
+use crate::scratch::Scratch;
+use file_work::testing::Played;
 
 /// The number of the chooser in these tests.
 const NUMBER: u64 = 7;
@@ -89,17 +90,17 @@ fn one_picture_is_chosen_among_pictures_and_the_program_gets_that_alone() {
     let home = home();
     let (mut app, docd) = chooser(&home, asks(How::One, pictures()));
     app.expect(Role::Heading, "Choose a file");
-    app.find(Role::ListItem, "duke.JPG");
-    app.expect_none(Role::ListItem, "list.txt");
+    app.find(Role::GridCell, "duke.JPG");
+    app.expect_none(Role::GridCell, "list.txt");
     assert!(!app.find(Role::Button, "Choose").is_enabled());
     app.find_containing(Role::Label, "gets what you choose and nothing else.");
     app.check_accessibility();
 
     // A second one takes the place of the first.
-    app.click(Role::ListItem, "coast.jpg");
-    app.click_with(Role::ListItem, "duke.JPG", Modifiers::CTRL);
+    app.click(Role::GridCell, "coast.jpg");
+    app.click_with(Role::GridCell, "duke.JPG", Modifiers::CTRL);
     app.settle();
-    assert!(!app.find(Role::ListItem, "coast.jpg").is_selected());
+    assert!(!app.find(Role::GridCell, "coast.jpg").is_selected());
     app.find_containing(Role::Label, "org.example.cards gets this one picture and nothing else.");
     app.click(Role::Button, "Choose");
     app.settle();
@@ -112,9 +113,9 @@ fn a_folder_is_gone_into_and_a_file_that_is_opened_is_the_choice() {
     let home = home();
     home.write("pictures/2025/lake.jpg", "a lake");
     let (mut app, docd) = chooser(&home, asks(How::One, pictures()));
-    app.double_click(Role::ListItem, "2025");
+    app.double_click(Role::GridCell, "2025");
     app.settle();
-    app.double_click(Role::ListItem, "lake.jpg");
+    app.double_click(Role::GridCell, "lake.jpg");
     app.settle();
     assert_eq!(chosen(&docd), [home.path("pictures/2025/lake.jpg")]);
     assert_eq!(app.windows(), 0);
@@ -127,8 +128,8 @@ fn every_file_shows_where_the_person_wants_that_and_several_are_chosen() {
     app.click(Role::ComboBox, "Show");
     app.click(Role::ListItem, "All files");
     app.settle();
-    app.click(Role::ListItem, "fog.png");
-    app.click_with(Role::ListItem, "list.txt", Modifiers::CTRL);
+    app.click(Role::GridCell, "fog.png");
+    app.click_with(Role::GridCell, "list.txt", Modifiers::CTRL);
     app.settle();
     app.find_containing(Role::Label, "gets these 2 files and nothing else.");
     app.click(Role::Button, "Choose");
@@ -141,7 +142,7 @@ fn what_goes_along_is_said() {
     let home = home();
     let along = Along { path: home.path("pictures/duke.srt"), folder: false };
     let (mut app, _docd) = chooser_with(&home, asks(How::One, pictures()), vec![along]);
-    app.click(Role::ListItem, "duke.JPG");
+    app.click(Role::GridCell, "duke.JPG");
     app.settle();
     let words = "gets this file, and “duke.srt”, which belongs to it.";
     app.find_containing(Role::Label, words);
@@ -157,7 +158,7 @@ fn a_file_that_has_the_name_is_asked_about_in_the_same_window() {
     app.press("enter");
     app.settle();
     app.find_containing(Role::Label, "Replace notes.txt? It is from");
-    app.click(Role::Button, "Back");
+    app.click(Role::Button, "Another name");
     app.expect(Role::Button, "Save");
 
     app.click(Role::Button, "Save");
@@ -226,7 +227,7 @@ fn a_folder_is_chosen_by_being_in_it() {
 fn escape_chooses_nothing() {
     let home = home();
     let (mut app, docd) = chooser(&home, asks(How::One, pictures()));
-    app.click(Role::ListItem, "duke.JPG");
+    app.click(Role::GridCell, "duke.JPG");
     app.press("escape");
     app.settle();
     assert_eq!(app.windows(), 0);

@@ -83,6 +83,10 @@ pub struct Places {
     /// The socket of a notifyd that the desktop goes to itself. The system
     /// has none: there the window server hands the connection over.
     pub notifyd: Option<PathBuf>,
+    /// The socket of a docd that is not the person's own.
+    pub docd: Option<PathBuf>,
+    /// volumed's list of the drives.
+    pub drives: PathBuf,
     /// The folders of the programs that a name alone starts, in the order
     /// they are looked in.
     pub programs: Vec<PathBuf>,
@@ -108,6 +112,8 @@ impl Places {
             bundled: crate::apps::SOCKET.into(),
             sessiond: crate::session::SOCKET.into(),
             notifyd: None,
+            docd: None,
+            drives: file_work::drives::PATH.into(),
             // The session's own, as the programs that it starts have it.
             programs: std::env::var_os("PATH")
                 .map_or_else(Vec::new, |path| std::env::split_paths(&path).collect()),

@@ -128,6 +128,7 @@ impl Given {
             clock: CLOCK.into(),
             turn: Arc::default(),
         };
+        let desktop = (desktop::SYSTEM.into(), home.join(desktop::PERSONAL));
         let authd = Authd::at(authd);
         let bundled = Arc::new(Bundled::of(authd.clone()));
         let knows = bundled.clone();
@@ -148,7 +149,7 @@ impl Given {
             },
             apps: Apps { keep: lineage::keep, name: Box::new(name) },
             bundled,
-            desktop: (desktop::SYSTEM.into(), home.join(desktop::PERSONAL)),
+            desktop,
         }
     }
 }

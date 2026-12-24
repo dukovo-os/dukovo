@@ -18,7 +18,7 @@ use dukui::prelude::*;
 use file_kit::menus::Does;
 use file_kit::places::{self, Places, Where};
 
-use crate::commands::AtlasCommand;
+use crate::commands::{AtlasCommand, MenuOf};
 use crate::pane::Pane;
 use crate::window::Atlas;
 
@@ -59,8 +59,17 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
         bar::bar(atlas, kept.sidebar && !is_wide, is_high),
         notices::notices(atlas),
         below(atlas, kept.sidebar && is_wide, kept.details && is_high).height(Length::Fill),
+        drop_menu(atlas),
     ]
     .spacing(0.0)
+}
+
+/// The menu of what was dropped with the other button, on a part of the
+/// window that shows nothing: the menu opens where the drop was.
+fn drop_menu(atlas: &Atlas) -> Option<Element<AtlasCommand>> {
+    atlas.asking.as_ref()?;
+    let nothing = stack![].context_menu(Atlas::asking_menu);
+    Some(nothing.id(MenuOf::Dropped))
 }
 
 /// The sidebar and the folders, with the details under them.

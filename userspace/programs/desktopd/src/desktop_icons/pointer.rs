@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::DateTime;
 
-use super::{Deed, Icon, Surface};
+use super::{Deed, Icon, Id, Surface};
 use crate::overview::DOUBLE_PRESS;
 
 /// What is held down with a press.
@@ -27,10 +27,10 @@ pub struct Held {
 #[derive(Clone, Debug, PartialEq)]
 enum Press {
     /// On an icon, which was chosen alone or with others before.
-    Icon { launcher: String, held: Held },
+    Icon { id: Id, held: Held },
     /// On an empty place, from where a frame is drawn over what was
     /// chosen before.
-    Ground { from: Point, to: Point, before: BTreeSet<String> },
+    Ground { from: Point, to: Point, before: BTreeSet<Id> },
 }
 
 /// What the pointer is doing.
@@ -38,7 +38,7 @@ enum Press {
 pub struct Pointer {
     press: Option<Press>,
     /// The last press on an icon, for a second one to open it.
-    last: Option<(String, DateTime)>,
+    last: Option<(Id, DateTime)>,
 }
 
 impl Pointer {
@@ -53,9 +53,9 @@ impl Pointer {
 
     /// The icon that is pressed, which a drag takes.
     #[must_use]
-    pub fn pressed(&self) -> Option<&str> {
+    pub fn pressed(&self) -> Option<&Id> {
         match &self.press {
-            Some(Press::Icon { launcher, .. }) => Some(launcher),
+            Some(Press::Icon { id, .. }) => Some(id),
             _ => None,
         }
     }
@@ -64,17 +64,17 @@ impl Pointer {
 impl Surface {
     /// The icon the pointer holds down, which a drag takes.
     #[must_use]
-    pub fn pressed(&self) -> Option<&str> {
+    pub fn pressed(&self) -> Option<&Id> {
         self.pointer.pressed()
     }
 
     /// The primary button went down on the icon `hit`, or on an empty
     /// place, at `at`.
-    pub fn down(&mut self, hit: Option<&str>, at: Point, held: Held, icons: &[Icon]) {
+    pub fn down(&mut self, hit: Option<&Id>, at: Point, held: Held, icons: &[Icon]) {
         let press = match hit {
-            Some(launcher) => {
-                self.press_icon(launcher, held, icons);
-                Press::Icon { launcher: launcher.to_owned(), held }
+            Some(id) => {
+                self.press_icon(id, held, icons);
+                Press::Icon { id: id.clone(), held }
             }
             None => {
                 if !held.control && !held.shift {
@@ -86,33 +86,33 @@ impl Surface {
         self.pointer.press = Some(press);
     }
 
-    fn press_icon(&mut self, launcher: &str, held: Held, icons: &[Icon]) {
+    fn press_icon(&mut self, id: &Id, held: Held, icons: &[Icon]) {
         if held.shift {
-            self.run_to(launcher, held.control, icons);
+            self.run_to(id, held.control, icons);
         } else if held.control {
-            if !self.chosen.remove(launcher) {
-                self.chosen.insert(launcher.to_owned());
+            if !self.chosen.remove(id) {
+                self.chosen.insert(id.clone());
             }
-            self.anchor = Some(launcher.to_owned());
-        } else if !self.is_chosen(launcher) {
+            self.anchor = Some(id.clone());
+        } else if !self.is_chosen(id) {
             // One of several chosen stays with them, for them to be dragged.
-            self.only(launcher);
+            self.only(id);
         }
-        self.focus = Some(launcher.to_owned());
+        self.focus = Some(id.clone());
     }
 
-    /// Chooses the run from the anchor to `launcher`, besides what is
-    /// chosen if `adds`.
-    pub(super) fn run_to(&mut self, launcher: &str, adds: bool, icons: &[Icon]) {
-        let place = |id: &str| icons.iter().position(|icon| icon.launcher() == id);
-        let Some(end) = place(launcher) else { return };
-        let start = self.anchor.as_deref().and_then(place).unwrap_or(end);
+    /// Chooses the run from the anchor to `id`, besides what is chosen if
+    /// `adds`.
+    pub(super) fn run_to(&mut self, id: &Id, adds: bool, icons: &[Icon]) {
+        let place = |id: &Id| icons.iter().position(|icon| icon.id() == id);
+        let Some(end) = place(id) else { return };
+        let start = self.anchor.as_ref().and_then(place).unwrap_or(end);
         if !adds {
             self.chosen.clear();
         }
         let run = &icons[start.min(end)..=start.max(end)];
-        self.chosen.extend(run.iter().map(|icon| icon.launcher().to_owned()));
-        self.anchor = icons.get(start).map(|icon| icon.launcher().to_owned());
+        self.chosen.extend(run.iter().map(|icon| icon.id().clone()));
+        self.anchor = icons.get(start).map(|icon| icon.id().clone());
     }
 
     /// The pointer is at `at` with the button down: the frame chooses what
@@ -124,27 +124,26 @@ impl Surface {
         let Some(Press::Ground { before, .. }) = &self.pointer.press else { return };
         self.chosen.clone_from(before);
         let touches = |icon: &&Icon| frame.is_some_and(|f| icon.rect.intersect(&f).is_some());
-        let touched = icons.iter().filter(touches).map(|icon| icon.launcher().to_owned());
+        let touched = icons.iter().filter(touches).map(|icon| icon.id().clone());
         self.chosen.extend(touched);
     }
 
     /// The button came up over the icon `hit`, or over none, at `now`;
     /// with `one_press` one press opens.
-    pub fn up(&mut self, hit: Option<&str>, now: DateTime, one_press: bool) -> Option<Deed> {
+    pub fn up(&mut self, hit: Option<&Id>, now: DateTime, one_press: bool) -> Option<Deed> {
         let press = self.pointer.press.take()?;
-        let Press::Icon { launcher, held } = press else { return None };
-        if hit != Some(launcher.as_str()) || held.control || held.shift {
+        let Press::Icon { id, held } = press else { return None };
+        if hit != Some(&id) || held.control || held.shift {
             return None;
         }
         // One of several that is pressed without a drag is chosen alone.
-        self.only(&launcher);
+        self.only(&id);
         let last = self.pointer.last.take();
-        let twice =
-            last.is_some_and(|(id, then)| id == launcher && now.since(then) <= DOUBLE_PRESS);
+        let twice = last.is_some_and(|(its, then)| its == id && now.since(then) <= DOUBLE_PRESS);
         if one_press || twice {
-            return Some(Deed::Open(vec![launcher]));
+            return Some(Deed::Open(vec![id]));
         }
-        self.pointer.last = Some((launcher, now));
+        self.pointer.last = Some((id, now));
         None
     }
 
@@ -153,13 +152,14 @@ impl Surface {
         self.pointer.press = None;
     }
 
-    /// The menu is asked for on the icon `hit`, which is chosen first if it
-    /// was not, or on an empty place, which chooses nothing.
-    pub fn menu_at(&mut self, hit: Option<&str>) {
-        self.pointer.press = None;
+    /// The other button went down on the icon `hit`, which is chosen first if
+    /// it was not, or on an empty place, which chooses nothing: it asks for
+    /// the menu, or begins a drag of the icon.
+    pub fn menu_at(&mut self, hit: Option<&Id>) {
+        self.pointer.press = hit.map(|id| Press::Icon { id: id.clone(), held: Held::default() });
         match hit {
-            Some(launcher) if self.is_chosen(launcher) => self.focus = Some(launcher.to_owned()),
-            Some(launcher) => self.only(launcher),
+            Some(id) if self.is_chosen(id) => self.focus = Some(id.clone()),
+            Some(id) => self.only(id),
             None => self.clear(),
         }
     }

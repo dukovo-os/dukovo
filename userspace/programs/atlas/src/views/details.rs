@@ -22,7 +22,8 @@ const ICON: f64 = 18.0;
 const ROW: f64 = 24.0;
 /// The least a name has before the other columns leave.
 const NAME: f64 = 250.0;
-/// The same with two folders side by side, each half as wide.
+/// The same with two folders side by side, each half as wide, and in the
+/// small window of the chooser.
 const BESIDE: f64 = 170.0;
 /// The bar that shows a row's part of the whole.
 const BAR: (f64, f64) = (56.0, 6.0);
@@ -32,7 +33,8 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let id = pane.list();
     let layout = columns::layout(pane.view(), pane.place(), &atlas.kept.get());
     let columns = columns::offered(pane.place()).iter().enumerate();
-    let least = if atlas.halves().are_two() { BESIDE } else { NAME };
+    let is_small = atlas.halves().are_two() || atlas.chooser.is_some();
+    let least = if is_small { BESIDE } else { NAME };
     let columns = columns.map(|(at, &column)| {
         described(id, column, at, least).width(columns::width(column, pane.place()))
     });
