@@ -27,6 +27,7 @@
 //!   threads, as Linux's PID namespaces do (ADR 0631);
 //! - [`clocks`]: how far a number space's clocks are from the machine's,
 //!   as Linux's time namespaces have them (ADR 0956);
+//! - [`trace`]: what a trace of refusals records (ADR 1245);
 //! - [`watch`]: what a change does to an event queue's watch, and what a
 //!   look at one reports, as kqueue's (ADR 0353).
 //!
@@ -48,6 +49,7 @@ pub mod ipc;
 pub mod numbers;
 pub mod signal;
 pub mod status;
+pub mod trace;
 pub mod tree;
 pub mod watch;
 

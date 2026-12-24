@@ -228,12 +228,23 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
-*sdk* [*--index* *--keys* _folder_ [*--serial* _n_]] [*--local* _folder_] [*--channel* *stable*|*beta*]
+*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_]] [*--local* _folder_] [*--channel* *stable*|*beta*]
 	Make the packages of the SDK of this tree, which *dukovo*(1) builds
 	apps with where there is no source tree (*dukovo-sdk*(7)), in
 	_out/sdk/_<number>: _rust_ and _dev_, each with a _licenses_ folder
 	and each packed into a _.tar.zst_ file beside it. The same files pack
 	to the same bytes.
+
+	*--machine* makes the third package, _machine_, alone: _disk.qcow2_,
+	the disk of the test machine that *dukovo machine* starts. It is an
+	installed system of this tree, 16 GiB and thin, with an administrator
+	*developer* who is signed in at the screen with no password, a window
+	server that takes test input, and nothing of what a developer's
+	machine does without; the command prints how large it is, and fails
+	when it is more than 450 MiB packed. Its version ends in *-dev*, and
+	neither *dukovo-install*(8) nor *sysupdate*(8) takes it for a release
+	(ADR 1243). It needs *qemu-img*. Whoever reaches such a system is in
+	it: never use it as a release.
 
 	*--index* signs the index of what is packed, and of the programs of
 	*dukovo* in _out/sdk/programs/_, into _out/sdk/repository/_, a folder

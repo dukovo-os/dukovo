@@ -383,8 +383,8 @@ pub struct Place {
 pub struct Ident {
     /// Its model.
     pub model: [u8; 40],
-    /// Its serial number: a SATA or NVMe disk's 20 bytes, or a USB
-    /// device's string, up to [`SERIAL`] bytes of it.
+    /// Its serial number: a SATA, NVMe or virtio disk's 20 bytes, or a
+    /// USB device's string, up to [`SERIAL`] bytes of it.
     pub serial: [u8; SERIAL],
     /// Its firmware's revision.
     pub firmware: [u8; 8],
