@@ -298,10 +298,11 @@ impl Location {
 
     /// The directory under it when it is a view's folder with one (ADR
     /// 0640): the folder shows its status, owner and times, and a change
-    /// of them is the directory's.
+    /// of them is the directory's. Read-only if this is.
     #[inline]
     pub fn under(&self) -> Option<Location> {
-        crate::view::under(&self.mount, &self.node)
+        let below = crate::view::under(&self.mount, &self.node)?;
+        Some(Location { read_only: below.read_only || self.read_only, ..below })
     }
 
     /// Whether it is the same place as `other`.
@@ -436,9 +437,9 @@ fn may_search(who: &Who, node: &dyn crate::Node, kind: Option<Kind>) -> Result<(
 /// looks in.
 #[cold]
 fn under_of(who: &Who, at: &Location) -> Result<Location> {
-    let below = crate::view::under(&at.mount, &at.node).ok_or(Error::NotFound)?;
+    let below = at.under().ok_or(Error::NotFound)?;
     may_search(who, &*below.node, None)?;
-    Ok(Location { read_only: below.read_only || at.read_only, ..below })
+    Ok(below)
 }
 
 /// Makes `at`, a view's folder that `name` is in, the directory under

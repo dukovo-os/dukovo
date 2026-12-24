@@ -41,5 +41,6 @@ and fails with EROFS where either is for reading alone.
 
 - `cp -l` and `ln` out of a folder shown read-only fail in a sandbox, as in
   a container on Linux; `git clone` of such a folder copies.
-- Everything else a view does with a read-only place was held to it
-  already: a write, a removal and a new name in it.
+- Everything else a view does with a read-only place is held to it too: a
+  write, a removal and a new name in it, and a change of an owner, a mode or
+  the times, in the folders the view makes over the place as well.
