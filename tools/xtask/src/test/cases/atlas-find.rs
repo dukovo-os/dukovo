@@ -12,8 +12,8 @@
 //! came, one that went, and a folder that files.json(5) leaves out from now
 //! on. A folder that is in no index is looked through, and search says so.
 //! When findd is killed, the next question finds the same. Last, 3,000 files
-//! more are in the index within [`TAKES`], and one of them is found
-//! [`AT_ONCE`]. The power button ends it.
+//! more are in the index within a minute, and one of them is found at once.
+//! The power button ends it.
 
 use super::super::*;
 
