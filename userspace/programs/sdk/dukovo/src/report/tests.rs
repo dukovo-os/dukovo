@@ -35,6 +35,7 @@ fn job(folder: &Path) -> Job {
             35.0,
             Packed {
                 file: folder.join("notes-1.3.0.dkv"),
+                pictures: folder.join("page"),
                 bytes: 6_100_000,
                 before: Some(5_800_000),
                 is_compared: true,

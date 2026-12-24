@@ -432,8 +432,10 @@ impl Staged {
         let named = |name: String| (name.clone(), why(&name).unwrap_or_default());
         report::Packed {
             file: file.to_path_buf(),
+            pictures: self.builds.join(page::PICTURES),
             bytes,
-            before: Weight::last(&self.builds, &self.project.bundle.id).and_then(|last| last.packed),
+            before: Weight::last(&self.builds, &self.project.bundle.id)
+                .and_then(|last| last.packed),
             is_compared,
             asks: more.unwrap_or_else(all).into_iter().map(named).collect(),
         }

@@ -20,6 +20,7 @@
 mod first;
 mod git;
 mod github;
+mod job;
 pub mod moved;
 mod news;
 pub mod note;
@@ -46,6 +47,7 @@ use crate::say::{Held, Tone, printable, size_in_words};
 use crate::{check, key, test, times, work};
 
 use git::Git;
+use job::is_a_job;
 use place::Place;
 use site::Site;
 
@@ -89,11 +91,6 @@ pub const PUBLISH: Command = Command {
     run: Some(publish),
 };
 
-/// Whether this is a job of a CI system, where nobody can be asked.
-fn is_a_job() -> bool {
-    std::env::var_os("CI").is_some_and(|set| !set.is_empty())
-}
-
 fn publish(env: &Env, given: &Given) -> Result<()> {
     let ways: Vec<_> = WAYS.into_iter().filter(|way| given.has(way)).collect();
     // A test version may be one that another job built.
@@ -108,6 +105,9 @@ fn publish(env: &Env, given: &Given) -> Result<()> {
     let folder = work::app_folder(env)?;
     if let Some(version) = given.value("withdraw") {
         return withdraw(env, given, &folder, version);
+    }
+    if job::is_done(env, given, &Project::read(&folder)?)? {
+        return Ok(());
     }
     if given.has("renew") {
         return renew(env, given, &folder);
@@ -478,25 +478,16 @@ fn withdraw(env: &Env, given: &Given, folder: &Path, version: &str) -> Result<()
 
 /// `dukovo publish --renew`: signs the app's feeds again.
 fn renew(env: &Env, given: &Given, folder: &Path) -> Result<()> {
-    // The weekly job is there from the first day of a project.
-    let nothing = |why: String| match is_a_job() {
-        true => {
-            env.say.news(Tone::Faint, "left", &why, &[]);
-            Ok(())
-        }
-        false => Err(Error::new(why)),
-    };
-    if is_a_job() {
-        let to = Project::read(folder)?.bundle.publish.map(|publish| publish.to);
-        if to.as_deref() != Some(app_build::bundle::GITHUB) {
-            return nothing("the app is not published from this repository".to_string());
-        }
-    }
     let git = Git::of(folder)?;
     let (project, publish) = published(folder)?;
     let site = Site::open(env, given.value("key"), project, publish, git.as_ref(), "")?;
     if site.feed.is_none() {
-        return nothing(format!("nothing is published at {} yet", site.address()));
+        let text = format!("nothing is published at {} yet", site.address());
+        if !is_a_job() {
+            return Err(Error::new(text));
+        }
+        env.say.news(Tone::Notice, "left", &text, &[]);
+        return Ok(());
     }
     sign_again(env, site)
 }

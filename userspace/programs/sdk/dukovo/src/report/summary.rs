@@ -284,11 +284,8 @@ fn differing(out: &mut String, found: &Tested, at: Option<&str>) {
     }
     out.push_str("</ul>\n\n");
     if let Some(at) = at {
-        let _ = write!(
-            out,
-            "<a href=\"{}\"><b>See them beside those before</b></a><br>",
-            escaped(at)
-        );
+        let _ =
+            write!(out, "<a href=\"{}\"><b>See them beside those before</b></a><br>", escaped(at));
     }
     let _ = writeln!(out, "{}", accept(found.differing.len(), &first.name));
 }

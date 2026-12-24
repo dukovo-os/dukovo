@@ -401,7 +401,8 @@ pub fn bundle(kind: Kind, words: &Words) -> String {
     )
 }
 
-/// The two files that have GitHub test a project of `kind`.
+/// The two files that have GitHub test a project of `kind`, publish it at a
+/// tag and renew its feed.
 pub fn github(kind: Kind) -> [(String, String); 2] {
     let run = if kind.has_program() {
         "dukovo check && dukovo test && dukovo pack"
@@ -433,6 +434,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::key::KEY_VARIABLE;
     use crate::project::tests::listing;
 
     fn words(name: &str) -> Words {
@@ -642,19 +644,34 @@ mod tests {
     }
 
     #[test]
-    fn the_github_workflow_tests_checks_and_packs() {
+    fn the_github_workflow_tests_publishes_and_renews() {
         let [(workflow, run), (dependabot, updates)] = github(Kind::App);
         assert_eq!(workflow, ".github/workflows/dukovo.yml");
-        assert!(run.contains("uses: dukovo-os/setup-dukovo@v1"), "{run}");
         // An action of others is one commit, which a moved tag does not
         // replace, with its release beside it for the person and Dependabot.
-        let checkout = run.lines().find(|line| line.contains("actions/checkout@")).unwrap();
-        let (_, pin) = checkout.split_once('@').unwrap();
-        let (commit, release) = pin.split_once(" # v").unwrap();
-        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "{checkout}");
-        assert!(!release.is_empty(), "{checkout}");
-        assert!(run.contains("run: dukovo check && dukovo test && dukovo pack\n"), "{run}");
-        assert!(!run.contains("publish"));
+        let used = run.lines().filter_map(|line| line.split_once("uses: "));
+        for (_, action) in used.filter(|(_, action)| !action.starts_with("dukovo-os/")) {
+            let (_, pin) = action.split_once('@').unwrap();
+            let (commit, release) = pin.split_once(" # v").unwrap();
+            let is_commit = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+            assert!(is_commit && !release.is_empty(), "{action}");
+        }
+        let (before, jobs) = run.split_once("\njobs:\n").unwrap();
+        assert!(before.contains("permissions:\n  contents: read\n"), "{before}");
+        let (test, others) = jobs.split_once("\n  publish:\n").unwrap();
+        let (publish, renew) = others.split_once("\n  renew:\n").unwrap();
+        assert!(test.contains("uses: dukovo-os/setup-dukovo@v1"), "{test}");
+        assert!(test.contains("run: dukovo check && dukovo test && dukovo pack\n"), "{test}");
+        // The job that runs the app's code gets no secret, and those that
+        // have the key run none of it.
+        assert!(!test.contains("secrets."), "{test}");
+        for (job, line) in [(publish, "publish --built "), (renew, "publish --renew\n")] {
+            assert!(job.contains(&format!("run: dukovo {line}")), "{job}");
+            assert!(job.contains(&format!("{KEY_VARIABLE}: ${{{{ secrets.{KEY_VARIABLE} }}}}")));
+            assert!(job.contains("release"), "{job}");
+            assert_eq!(job.matches("run: dukovo ").count(), 1, "{job}");
+            assert!(job.contains("cache: false"), "{job}");
+        }
         assert_eq!(dependabot, ".github/dependabot.yml");
         assert!(updates.contains("package-ecosystem: cargo"), "{updates}");
         let [(_, run), (_, updates)] = github(Kind::Files);

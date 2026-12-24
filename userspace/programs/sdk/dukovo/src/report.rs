@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::cli::{Command, Given, flag};
+use crate::publish::page;
 use crate::{Env, outside, work};
 
 mod summary;
@@ -45,9 +46,14 @@ pub const REPORT: Command = Command {
            GitHub Action sets.\n\
            \n\
            With --gather it copies the package into FOLDER, and the pictures that differ as\n\
-           one page, and prints where each is, as package=FILE and pictures=FILE.",
+           one page, and prints where each is, as package=FILE and pictures=FILE. What a job\n\
+           that publishes takes with --built is in the folder of built=FOLDER.",
     flags: &[
-        flag("gather", Some("FOLDER"), "copy the package and the pictures there, for people to get"),
+        flag(
+            "gather",
+            Some("FOLDER"),
+            "copy the package and the pictures there, for people to get",
+        ),
         flag("mark", Some("WORD"), "what tells this job's files from others', such as pr12"),
         flag("package-at", Some("URL"), "where people get the package"),
         flag("pictures-at", Some("URL"), "where people see the pictures"),
@@ -112,6 +118,8 @@ pub struct Picture {
 pub struct Packed {
     /// The package.
     pub file: PathBuf,
+    /// The folder of the pictures for the app's own page, if it has any.
+    pub pictures: PathBuf,
     /// Its bytes.
     pub bytes: u64,
     /// Those of the version packed before, where that is known.
@@ -275,6 +283,34 @@ fn package_name(packed: &Packed, mark: Option<&str>) -> String {
     format!("{stem}{mark}.{}", dkv::EXTENSION)
 }
 
+/// Copies what `dukovo publish --built` takes of `packed` into a folder below
+/// `to`: the package under its own name, with the pictures of the app's page
+/// beside it.
+fn to_publish(packed: &Packed, to: &Path) -> Result<PathBuf> {
+    let folder = to.join("built");
+    // A package of an earlier run would be a second one.
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).context(|| format!("removing {}", folder.display()))?;
+    }
+    let pictures = folder.join(page::PICTURES);
+    std::fs::create_dir_all(&pictures).context(|| format!("making {}", pictures.display()))?;
+    copy(&packed.file, &folder.join(package_name(packed, None)))?;
+    if packed.pictures.is_dir() {
+        let reading = || format!("reading {}", packed.pictures.display());
+        for entry in std::fs::read_dir(&packed.pictures).context(reading)? {
+            let entry = entry.context(reading)?;
+            copy(&entry.path(), &pictures.join(entry.file_name()))?;
+        }
+    }
+    Ok(folder)
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(from, to)
+        .map(drop)
+        .context(|| format!("copying {} to {}", from.display(), to.display()))
+}
+
 /// Copies what people may want of `job` into the folder `to`, and prints
 /// where each is.
 fn gather(env: &Env, job: &Job, to: &Path, mark: Option<&str>) -> Result<()> {
@@ -289,8 +325,9 @@ fn gather(env: &Env, job: &Job, to: &Path, mark: Option<&str>) -> Result<()> {
     };
     if let Some(packed) = &job.pack.found {
         let path = to.join(package_name(packed, mark));
-        std::fs::copy(&packed.file, &path).context(|| format!("copying {}", path.display()))?;
+        copy(&packed.file, &path)?;
         say("package", &path);
+        say("built", &to_publish(packed, to)?);
     }
     let differing = job.test.found.as_ref().map_or_default(|tested| tested.differing.as_slice());
     if !differing.is_empty() {

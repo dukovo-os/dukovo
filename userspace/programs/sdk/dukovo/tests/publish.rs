@@ -338,10 +338,40 @@ impl Desk {
 
     /// A job of CI that has the developer's key.
     fn job(&self, arguments: &[&str]) -> Output {
+        self.keyless_job(arguments).env("DUKOVO_KEY", self.read("key")).output().unwrap()
+    }
+
+    /// The same in a repository that was not given the key.
+    fn keyless_job(&self, arguments: &[&str]) -> Command {
         let mut job = self.command(PROGRAM);
         job.env("CI", "true").env("DUKOVO_HOME", self.at("home/job"));
-        job.env("DUKOVO_KEY", self.read("key")).arg("--yes").args(arguments).output().unwrap()
+        job.arg("--yes").args(arguments);
+        job
     }
+}
+
+#[test]
+fn a_job_without_the_key_fails_only_when_something_is_left_to_do() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    let job = |arguments: &[&str]| desk.keyless_job(arguments).output().unwrap();
+    let refused = |arguments: &[&str]| {
+        let output = job(arguments);
+        assert!(!output.status.success(), "{}", all(&output));
+        all(&output)
+    };
+    desk.version("1.0.0", "github", &address);
+    let why = refused(&["publish", "--built", "nowhere"]);
+    assert!(why.contains("1.0.0 is not published: this job lacks the app's key"), "{why}");
+    assert!(why.contains("dukovo key github"), "{why}");
+    let left = said(&job(&["publish", "--renew"]));
+    assert!(left.contains("nothing is published at"), "{left}");
+
+    desk.dukovo(&["publish"]);
+    let left = said(&job(&["publish", "--built", "nowhere"]));
+    assert!(left.contains("1.0.0 is out already"), "{left}");
+    let left = said(&job(&["publish", "--renew"]));
+    assert!(left.contains("this job lacks the key to renew it"), "{left}");
 }
 
 #[test]
@@ -406,15 +436,17 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
     let address = desk.on_github();
     fs::write(desk.at("github/pages"), "").unwrap();
     // The weekly job has nothing to do before the first version.
-    desk.write("app/bundle.toml", "id = \"org.example.dunes\"\nname = \"Dunes\"\nkind = \"files\"\n\
-                                   version = \"1.0.0\"\nsdk = \"1.0\"\n");
+    desk.write(
+        "app/bundle.toml",
+        "id = \"org.example.dunes\"\nname = \"Dunes\"\nkind = \"files\"\n\
+                                   version = \"1.0.0\"\nsdk = \"1.0\"\n",
+    );
     let left = said(&desk.job(&["publish", "--renew"]));
     assert!(left.contains("the app is not published from this repository"), "{left}");
     desk.version("1.0.0", "github", &address);
     let left = said(&desk.job(&["publish", "--renew"]));
     assert!(left.contains("nothing is published at"), "{left}");
 
-    let built = desk.at("app/target/dukovo").display().to_string();
     let report = |arguments: &[&str]| {
         let mut dukovo = desk.command(PROGRAM);
         said(&dukovo.env("DUKOVO_REPORT", desk.at("report")).args(arguments).output().unwrap())
@@ -423,7 +455,8 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
     report(&["pack", "--yes"]);
     let gathered = report(&["report", "--gather", "../gathered", "--mark", "pr12"]);
     let package = desk.at("app/../gathered/dunes-1.0.0-pr12.dkv");
-    assert_eq!(gathered, format!("package={}\n", package.display()));
+    let built = desk.at("app/../gathered/built").display().to_string();
+    assert_eq!(gathered, format!("package={}\nbuilt={built}\n", package.display()));
     let text = report(&["report", "--package-at", "https://example.org/1", "--mark", "pr12"]);
     assert!(text.contains("<b>dunes-1.0.0-pr12.dkv</b>"), "{text}");
     assert!(text.contains("Nothing to look at."), "{text}");

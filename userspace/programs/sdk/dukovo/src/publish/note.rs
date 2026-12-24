@@ -26,7 +26,7 @@ const NOTE_MOST: u64 = 16 << 10;
 /// The most notes that are looked at.
 const NOTES_MOST: usize = 1000;
 /// How long before a feed ends the developer is told of it, in seconds.
-const TOLD_BEFORE: i64 = 7 * 24 * 60 * 60;
+pub const TOLD_BEFORE: i64 = 7 * 24 * 60 * 60;
 
 /// What is remembered of one feed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

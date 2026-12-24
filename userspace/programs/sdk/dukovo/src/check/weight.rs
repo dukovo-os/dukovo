@@ -241,7 +241,13 @@ mod tests {
     fn weight(sizes: &[(&str, u64)], ms: u64) -> Weight {
         let opening = Opening { name: "Empty".into(), ms };
         let openings = [("empty::dukui_preview".to_string(), opening)].into();
-        Weight { version: "1.2.0".into(), parts: parts(sizes), computer: "a".into(), openings, packed: None }
+        Weight {
+            version: "1.2.0".into(),
+            parts: parts(sizes),
+            computer: "a".into(),
+            openings,
+            packed: None,
+        }
     }
 
     const MB: u64 = 1_000_000;

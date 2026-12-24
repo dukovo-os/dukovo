@@ -36,9 +36,6 @@ pub fn set_up(env: &Env, project: &Project, git: &Git) -> Result<()> {
             lines(GITHUB, "https://YOU.github.io/APP/")
         ))
     };
-    if super::is_a_job() {
-        return Err(missing());
-    }
     let key = key::get(env)?;
     key::offer_copy(env, &key)?;
     let (to, address) = match github::remote_of(git)? {
