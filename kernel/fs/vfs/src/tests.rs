@@ -3404,6 +3404,43 @@ fn a_file_read_only_in_a_view_gets_no_name_where_the_view_writes() {
     assert_eq!(vfs.stat(&K, &root, "settings/desktop").unwrap().links, 2);
 }
 
+/// Nothing is moved into, out of or over what a view shows for reading
+/// alone, though one filesystem holds both sides.
+#[test]
+fn a_rename_needs_both_places_of_a_view_to_take_writes() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for folder in ["launchers", "launchers/kept", "scratch", "scratch/folder"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    write(&vfs, &root, "launchers/editor", b"hers").unwrap();
+    write(&vfs, &root, "scratch/mine", b"new").unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach(&view, "launchers", &place("launchers"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "scratch", &place("scratch"), &ALICE, RW).unwrap();
+    for (from, to) in [
+        ("scratch/mine", "launchers/new"),
+        ("scratch/mine", "launchers/editor"),
+        ("scratch/mine", "launchers/kept/new"),
+        ("scratch/folder", "launchers/folder"),
+        ("scratch/folder", "launchers/kept"),
+        ("launchers/editor", "scratch/theirs"),
+        ("launchers/editor", "launchers/other"),
+    ] {
+        assert_eq!(
+            vfs.rename(&ALICE, &view, from, &ALICE, &view, to),
+            Err(Error::ReadOnly),
+            "{from} to {to}"
+        );
+    }
+    assert_eq!(read_all(&vfs.resolve(&K, &root, "launchers/editor").unwrap().node), b"hers");
+    assert!(vfs.resolve(&K, &root, "launchers/new").is_err());
+    // Where the view writes, and outside of it, a rename goes on as before.
+    vfs.rename(&ALICE, &view, "scratch/mine", &ALICE, &view, "scratch/folder/mine").unwrap();
+    vfs.rename(&ALICE, &root, "scratch/folder/mine", &ALICE, &root, "launchers/new").unwrap();
+}
+
 /// An access list's attribute value, from (tag, perm, id) entries.
 fn acl_value(entries: &[(u16, u16, u32)]) -> Vec<u8> {
     let mut value = 2u32.to_le_bytes().to_vec();
