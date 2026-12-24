@@ -1605,6 +1605,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "dukui-render",
+ "file-kit",
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
@@ -1727,6 +1728,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "docd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "file-job",
+ "file-work",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
 ]
 
 [[package]]
@@ -2206,6 +2221,48 @@ name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
+
+[[package]]
+name = "file-job"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "acl",
+ "file-work",
+ "libc",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
+name = "file-kit"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "acl",
+ "dukui",
+ "file-job",
+ "file-work",
+ "futures-core",
+ "icu_casemap",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "tokio",
+]
+
+[[package]]
+name = "file-work"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "filetime"
@@ -6358,8 +6415,11 @@ dependencies = [
 name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "desktop-keys",
  "dukui",
+ "file-kit",
+ "file-work",
  "icu_normalizer",
  "input",
  "keymap",
@@ -7676,6 +7736,14 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "volumes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "vte"
