@@ -11,7 +11,7 @@ use crate::geometry::{Rect, Size};
 use crate::scene::Scene;
 use crate::tiles::{CallingThread, Pixels, Renderer};
 
-const COUNT: usize = 188;
+const COUNT: usize = 189;
 
 fn folder() -> PathBuf {
     FilePath::new(env!("CARGO_MANIFEST_DIR")).join("icons")
@@ -104,7 +104,8 @@ fn the_pointing_icons_are_marked_and_the_others_are_not() {
             "edit-undo",
             "folder-copy",
             "go-next",
-            "go-previous"
+            "go-previous",
+            "sidebar-pane"
         ]
     );
 }

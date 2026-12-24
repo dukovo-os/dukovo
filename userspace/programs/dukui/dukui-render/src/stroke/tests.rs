@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 
 use kurbo::{BezPath, PathEl, Point, Shape, StrokeOpts};
 
-use super::{Cap, Join, StrokeStyle, stroke};
+use super::{Cap, Join, Outlines, StrokeStyle, stroke};
 
 /// A small seeded generator (SplitMix64), so every run draws the same paths.
 struct Rng(u64);
@@ -305,4 +305,29 @@ fn no_stroke_source_calls_a_float_method_of_std() {
         let found = forbidden_calls(&fs::read_to_string(&file).unwrap());
         assert!(found.is_empty(), "{}: {found:?}", file.display());
     }
+}
+
+#[test]
+fn the_last_outlines_of_a_stroke_are_kept() {
+    let circle = kurbo::Circle::new((10.0, 10.0), 8.0).to_path(0.01);
+    let style = StrokeStyle::new(2.0);
+    let outlines = Outlines::default();
+    // Whether the outline had to be found.
+    let finds = |tolerance: f64| {
+        let mut found = false;
+        let path = || {
+            found = true;
+            circle.clone()
+        };
+        let outline = outlines.within(tolerance, path, &style);
+        assert_eq!(*outline, stroke(&circle, &style, tolerance));
+        found
+    };
+    let sizes = [0.5, 0.25, 0.1, 0.05, 0.01, 0.001];
+    assert!(sizes.map(finds).iter().all(|found| *found));
+    assert!(!sizes.map(finds).iter().any(|found| *found));
+    // One more takes the place of the first.
+    assert!(finds(0.3));
+    assert!(!finds(0.25));
+    assert!(finds(0.5));
 }

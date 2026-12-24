@@ -13,7 +13,7 @@
 //! The renderer is handed fills only. The structure follows kurbo's files:
 //! this file is `stroke.rs`, and `offset`, `arc`, `arclen`, `cusp` and `solve`
 //! hold the parts of kurbo's `offset`, `arc`, `param_curve`, `cubicbez`,
-//! `quadbez` and `common` that the stroker reaches.
+//! `quadbez` and `common` that the stroker reaches. `kept` is DukUI's own.
 //!
 //! The tests compare the output with kurbo's own on seeded paths and scan
 //! these files for float methods that `std` implements through the C library.
@@ -21,6 +21,7 @@
 mod arc;
 mod arclen;
 mod cusp;
+mod kept;
 mod offset;
 mod solve;
 #[cfg(test)]
@@ -32,6 +33,8 @@ use kurbo::{
     Affine, Arc, BezPath, CubicBez, Line, ParamCurve, PathEl, PathSeg, Point, QuadBez, Vec2,
     common::solve_quadratic,
 };
+
+pub(crate) use kept::Outlines;
 
 /// How two segments of a stroke are connected.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]

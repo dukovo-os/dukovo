@@ -24,7 +24,7 @@ use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
 use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
-use crate::stroke::{self, StrokeStyle};
+use crate::stroke::{self, Outlines, StrokeStyle};
 
 /// The widest a stroke's flattening may stray from the true outline, in
 /// device pixels.
@@ -246,6 +246,35 @@ impl<'a> Painter<'a> {
 
     /// Strokes the outline of `shape` with `paint` in the style `style`.
     pub fn stroke(&mut self, shape: &impl Shape, paint: impl Into<Paint>, style: &StrokeStyle) {
+        let (paint, path) = (paint.into(), shape.to_path());
+        self.stroke_within(&paint, style, |tolerance, device| {
+            map_path(&stroke::stroke(&path.to_kurbo(), style, tolerance), device)
+        });
+    }
+
+    /// Strokes `path` as [`Painter::stroke`] does, with the outlines kept in
+    /// `outlines`, which are of this path and this style.
+    pub(crate) fn stroke_kept(
+        &mut self,
+        path: &Path,
+        paint: &Paint,
+        style: &StrokeStyle,
+        outlines: &Outlines,
+    ) {
+        self.stroke_within(paint, style, |tolerance, device| {
+            map_path(&outlines.within(tolerance, || path.to_kurbo(), style), device)
+        });
+    }
+
+    /// Fills what `outline` gives for a stroke in `style`: its outline in
+    /// device pixels, from how far it may stray from the true one in the
+    /// space drawn in and the way from there to the device.
+    fn stroke_within(
+        &mut self,
+        paint: &Paint,
+        style: &StrokeStyle,
+        outline: impl FnOnce(f64, &Transform) -> BezPath,
+    ) {
         if !style.draws() {
             return;
         }
@@ -255,12 +284,11 @@ impl<'a> Painter<'a> {
         if !(largest > 0.0 && largest.is_finite()) {
             return;
         }
-        let Some(brush) = self.brush(&paint.into()) else {
+        let Some(brush) = self.brush(paint) else {
             return;
         };
-        let outline =
-            stroke::stroke(&shape.to_path().to_kurbo(), style, STROKE_TOLERANCE / largest);
-        let geometry = Geometry::Path(Arc::new(map_path(&outline, &self.device())));
+        let outline = outline(STROKE_TOLERANCE / largest, &self.device());
+        let geometry = Geometry::Path(Arc::new(outline));
         self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
     }
 
