@@ -29,7 +29,7 @@ fn project(name: &str, bundle: &str, files: &[(&str, &str)]) -> Scratch {
 }
 
 fn rules(findings: &[Finding]) -> Vec<(&str, Level)> {
-    findings.iter().map(|finding| (finding.rule, finding.level)).collect()
+    findings.iter().map(|finding| (&*finding.rule, finding.level)).collect()
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn what_the_packing_would_refuse_is_an_error_at_its_place() {
     std::fs::write(folder.0.join(bundle::FILE), BUNDLE).unwrap();
     let project = of_project(&folder.0).unwrap().project.unwrap();
     let finding = of_icon(&project, &folder.0).unwrap();
-    assert_eq!((finding.rule, finding.place.unwrap().line), ("icon", 3));
+    assert_eq!((&*finding.rule, finding.place.unwrap().line), ("icon", 3));
     std::fs::write(folder.0.join("accessories-calculator.svg"), "<svg/>").unwrap();
     assert_eq!(of_icon(&project, &folder.0), None);
 }
@@ -226,18 +226,29 @@ fn an_error_of_a_project_is_where_a_person_can_mend_it() {
         let findings = of_project(&folder.0).unwrap().findings;
         let first = &findings[0];
         let place = first.place.clone().unwrap();
-        (first.rule, place.file, place.line, first.column, first.code.clone().unwrap())
+        (first.rule.to_string(), place.file, place.line, first.column, first.code.clone().unwrap())
     };
     let cargo = "[package]\nname = \"counter\"\nversion = \"0.2.0\"\nhomepage = \"http://a.org\"\n";
-    let expected =
-        ("manifest", "Cargo.toml".into(), 4, Some(1), "homepage = \"http://a.org\"".into());
+    let expected = (
+        "manifest".to_string(),
+        "Cargo.toml".into(),
+        4,
+        Some(1),
+        "homepage = \"http://a.org\"".into(),
+    );
     assert_eq!(found("Cargo.toml", cargo), expected);
-    let expected = ("project", "Cargo.toml".into(), 2, Some(16), "name = \"counter".into());
+    let expected =
+        ("project".to_string(), "Cargo.toml".into(), 2, Some(16), "name = \"counter".into());
     assert_eq!(found("Cargo.toml", "[package]\nname = \"counter\nversion = \"1.0.0\"\n"), expected);
     std::fs::write(folder.0.join("Cargo.toml"), cargo.replace("http:", "https:")).unwrap();
     let no_sdk = BUNDLE.replace("sdk = \"1.1\"\n", "");
-    let expected =
-        ("bundle", "bundle.toml".into(), 1, Some(1), "id = \"org.example.counter\"".into());
+    let expected = (
+        "bundle".to_string(),
+        "bundle.toml".into(),
+        1,
+        Some(1),
+        "id = \"org.example.counter\"".into(),
+    );
     assert_eq!(found("bundle.toml", &no_sdk), expected);
     let findings = of_project(&folder.0).unwrap().findings;
     assert!(findings[0].fix.as_ref().unwrap().contains("sdk = \""), "{findings:?}");
@@ -249,6 +260,20 @@ fn a_version_beside_cargos_is_advice_as_nothing_reads_it() {
     let findings = of_project(&folder.0).unwrap().findings;
     assert_eq!(rules(&findings), [("project", Level::Advice)]);
     assert_eq!(findings[0].place.as_ref().unwrap().line, 5);
+}
+
+#[test]
+fn fix_takes_away_the_line_of_a_version_that_nothing_reads() {
+    let bundle = BUNDLE.replace("icon =", "version = \"9.0.0\"\nicon =");
+    let folder = project("version-line", &bundle, &[]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!(apply(&folder.0, &findings, &|_| ()).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(folder.0.join("bundle.toml")).unwrap(), BUNDLE);
+
+    let bundle = BUNDLE.replace("icon =", "version = \"9.0.0\" # as the web site\nicon =");
+    let folder = project("version-word", &bundle, &[]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!((findings.len(), &findings[0].edit), (1, &None), "the comment is somebody's");
 }
 
 #[test]
@@ -303,6 +328,30 @@ fn sarif_names_a_file_by_its_uri_in_the_repository() {
     let folder = project("repository", BUNDLE, &[(".git/HEAD", ""), ("apps/a/bundle.toml", "")]);
     assert_eq!(in_repository(&folder.0.join("apps/a")), "apps/a/");
     assert_eq!(in_repository(&folder.0), "");
+    assert_eq!(within("apps/a/", "src/main.rs"), "apps/a/src/main.rs");
+    assert_eq!(within("apps/a/", "../../widgets/src/lib.rs"), "widgets/src/lib.rs");
+}
+
+#[test]
+fn what_a_preview_shows_says_where_in_sarif_and_to_a_program() {
+    let mut finding = Finding::new(Level::Error, "contrast", "the words are faint");
+    finding.shows = Some(Shows {
+        previews: vec!["Empty".into()],
+        variants: vec!["light".into()],
+        words: "Seen in \"Empty\", in light.".into(),
+    });
+    let object = finding.object();
+    assert_eq!((&object["previews"], &object["variants"]), (&json!(["Empty"]), &json!(["light"])));
+    let log = sarif(&[finding], "");
+    let text = &log["runs"][0]["results"][0]["message"]["text"];
+    assert_eq!(text, "the words are faint. Seen in \"Empty\", in light.");
+}
+
+#[test]
+fn a_check_without_errors_says_in_how_many_previews() {
+    assert_eq!(outcome(0, 14), "nothing found in 14 previews");
+    assert_eq!(outcome(2, 1), "no errors in 1 preview, 2 to think about");
+    assert_eq!(outcome(0, 0), "nothing found");
 }
 
 #[test]

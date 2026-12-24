@@ -60,13 +60,13 @@ pub(super) fn run(mut app: App) -> Result {
         Err(error) => return Err(Error::new(format!("{id} could not start"), error)),
     };
     let folders = folders(&id, in_bundle);
-    let past = Asked::of(&app, &folders)?;
+    let past = Asked::of(&app, &folders.data)?;
     past.begins(&mut app);
     let data = folders.data.clone();
     let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
     let mut host = app.host(platform, folders, catalog, bundle.clone())?;
     if past.records() {
-        host.shows_beside(Copies::of_this_program(&data, host.waker()));
+        host.shows_beside(Copies::of_this_program(&data, host.waker(), None));
     }
     past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
@@ -95,7 +95,7 @@ fn run_past(
     let to = sysapi::output::take()
         .map_err(|error| Error::new(format!("{id} cannot say that it shows its past"), error))?;
     let folders = folders(&id, bundle.is_some());
-    let past = Asked::of(&app, &folders)?;
+    let past = Asked::of(&app, &folders.data)?;
     past.begins(&mut app);
     let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
     let mut host = app.host(platform, folders, catalog, bundle)?;

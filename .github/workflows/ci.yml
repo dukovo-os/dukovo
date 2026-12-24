@@ -1713,25 +1713,26 @@ jobs:
           path: ${{ runner.temp }}/dukovo-target
           key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
 
-      - name: Build dukovo
+      - name: Install the library that DukUI links
+        if: runner.os == 'Linux'
+        uses: ./tree/.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev
+
+      - name: Build dukovo, and the preview window's program, which it starts
         working-directory: tree
         run: |
           # The host lock as a path Cargo reads on every host.
           lock="$PWD/userspace/programs/host/Cargo.lock"
           if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
-          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml -p dukovo \
-            --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
+          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml \
+            -p dukovo -p dukovo-preview --config "resolver.lockfile-path='$lock'" \
+            --target-dir "$RUNNER_TEMP/dukovo-target"
           exe=""
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/dukovo-target/release/dukovo$exe" "$RUNNER_TEMP/bin/"
+          cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview}"$exe" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      - name: Install the library that DukUI's tests link
-        if: runner.os == 'Linux'
-        uses: ./tree/.github/actions/apt-install
-        with:
-          packages: libxkbcommon-dev
 
       - name: Remove the source tree
         run: rm -rf tree

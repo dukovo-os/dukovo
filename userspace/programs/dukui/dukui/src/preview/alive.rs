@@ -35,7 +35,7 @@ use dukui_platform::WindowOptions;
 
 use super::past::Copies;
 use super::stay::Stay;
-use super::{allow, catalog, named_fonts, shared};
+use super::{allow, catalog, named_fonts, no_window, shared};
 use crate::app::{App, Begin, Folders};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
@@ -196,7 +196,7 @@ fn said(played: &Played) -> Say {
 /// Starts `app` on `stage` as it starts on Dukovo, with its files in
 /// `stay`, and gives its windows, none of which is open yet, and the clock
 /// it reads.
-fn start(
+pub(super) fn start(
     app: App,
     stage: Stage,
     shown: &Shown,
@@ -211,10 +211,7 @@ fn start(
     let (_, mut runtime, windows) =
         app.start_with_window(Box::new(move || reads.get().now()), Rng::from_system(), folders);
     let Some(windows) = windows else {
-        return Err(crate::Error::new(
-            format!("{id} has no window to show"),
-            "`App::window` names the function that makes the app's first window",
-        ));
+        return Err(no_window(&id));
     };
     runtime.use_test_permissions();
     runtime.keep_choosers_within(stay.home());
@@ -227,7 +224,7 @@ fn start(
 
 /// How the app's clock reads the time.
 #[derive(Clone, Copy)]
-enum Reading {
+pub(super) enum Reading {
     Now,
     /// This instant, and the time since it was said.
     From(DateTime, Instant),

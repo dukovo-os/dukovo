@@ -19,7 +19,7 @@ use super::pointer::Pointer;
 use super::reader::Reader;
 use super::typing::Typing;
 use super::view::{self, View};
-use super::{Show, System, links, scheme};
+use super::{On, Show, System, links, scheme};
 use crate::desk::{Desk, Dress, Field, Input, News};
 
 /// What wakes the loop from another thread.
@@ -40,13 +40,25 @@ pub(super) enum Wake {
 /// Starts the app's thread.
 pub(super) type Start = Box<dyn FnOnce() -> io::Result<()>>;
 
-/// The loop, and the look the app begins in.
-pub(super) fn begin(show: &Show) -> Result<(EventLoop<Wake>, Look), ShowError> {
+/// The loop, on this thread, and the look the app begins in.
+pub(super) fn begin(show: &Show, on: On) -> Result<(EventLoop<Wake>, Look), ShowError> {
     error::check()?;
     let mut builder = EventLoop::<Wake>::with_user_event();
+    // winit wants the program's first thread unless it is told.
+    #[cfg(target_os = "linux")]
+    winit::platform::wayland::EventLoopBuilderExtWayland::with_any_thread(
+        &mut builder,
+        on == On::Second,
+    );
+    #[cfg(windows)]
+    winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(
+        &mut builder,
+        on == On::Second,
+    );
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::EventLoopBuilderExtMacOS;
+        let On::First = on;
         // Its Quit would end the program with the app in the middle of its
         // work.
         builder.with_default_menu(false);

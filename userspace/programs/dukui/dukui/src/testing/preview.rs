@@ -9,10 +9,9 @@
 //! test says what the preview is, runs it alive, or shows it in the variants
 //! it is asked for (`crate::preview`).
 
-use std::path::PathBuf;
+use dukui_render::kept::Kind;
 
-use dukui_render::golden::Golden;
-
+use super::pictures::golden;
 use super::{TestApp, Variants};
 use crate::{App, Component};
 
@@ -56,6 +55,7 @@ pub struct Previewed {
 impl Previewed {
     /// The name of its test among those of its program, without the
     /// program's own name.
+    #[cfg(feature = "preview")]
     pub(crate) fn test(&self) -> String {
         let below = self.module.split_once("::").map_or(self.module, |(_, below)| below);
         format!("{below}::dukui_preview")
@@ -82,16 +82,10 @@ pub fn run_preview<P: Preview>(what: &Previewed, make: fn() -> P) {
     let mut app = TestApp::new(make().into_app());
     app.settle();
     if what.golden {
-        let mut golden = Golden::new(picture_folder(), super::pictures::kept_folder());
+        let mut golden = golden(Kind::Pictures);
         app.take(&mut golden, &what.stem(), what.variants, None);
         golden.finish();
     }
-}
-
-/// The folder of the previews' golden pictures: `tests/pictures/` beside the
-/// project's `Cargo.toml`.
-fn picture_folder() -> PathBuf {
-    super::pictures::crate_folder().join("tests/pictures")
 }
 
 /// The test of a preview, which [`preview`](macro@crate::preview) puts beside

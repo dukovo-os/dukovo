@@ -12,8 +12,12 @@
 //! neither ([`News`] says which). A save during a build is built when that
 //! ends, files saved within 50 ms are one change, and files that are again
 //! what the running program was built from stop the build.
+//!
+//! What the built programs show is asked for here too: the previews
+//! ([`previews`]) and their golden pictures ([`pictures`]).
 #![forbid(unsafe_code)]
 
+pub mod alive;
 mod files;
 mod inputs;
 mod job;
@@ -21,12 +25,15 @@ mod kept;
 mod kind;
 mod notices;
 mod once;
+mod opening;
+pub mod pictures;
 pub mod previews;
 mod problem;
 mod steps;
 #[cfg(test)]
 mod testing;
 mod turn;
+mod variants;
 mod watch;
 
 use std::path::PathBuf;
@@ -34,13 +41,17 @@ use std::time::{Duration, SystemTime};
 
 use app_build::cargo::{Cargo, Package};
 use app_build::kit::Kit;
+use serde::{Deserialize, Serialize};
 
+pub use job::in_a_group;
 pub use once::{Built, build_once};
+pub use opening::Opening;
 pub use problem::{Level, Problem};
+pub use variants::variants;
 pub use watch::Watch;
 
 /// An app, and the SDK it is built with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     /// The folder with the app's `bundle.toml`.
     pub folder: PathBuf,

@@ -13,7 +13,7 @@ use dukui_host::serve::Voice;
 use dukui_host::wire::Say;
 
 use crate::Text;
-use crate::host::{Beside, News, PlayedFile, test_text};
+use crate::host::beside::{Beside, News, PlayedFile, test_text};
 use crate::recording::Recording;
 
 /// The copies of the app, which the window shows.

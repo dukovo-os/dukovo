@@ -34,8 +34,8 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
+pub(crate) mod beside;
 #[cfg(feature = "testing")]
-mod beside;
 mod chooser;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
@@ -142,7 +142,7 @@ use crate::{CommandState, DateTime, Text};
 use plan::Planner;
 use sizes::Sizes;
 
-pub(crate) use beside::{Beside, News, PlayedFile, message as beside_message, test_text};
+pub(crate) use beside::{Beside, News};
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 pub(crate) use desktop::MakePanel;

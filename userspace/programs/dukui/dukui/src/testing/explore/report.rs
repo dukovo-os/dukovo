@@ -2,21 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A failed run: the fewest steps that still fail, found by leaving out
-//! ever smaller parts of them, printed as a test to paste.
+//! ever smaller parts of them, printed as a test to paste and left as a
+//! recording to play.
 
 use std::fmt::Write as _;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{fs, io};
+
+use dukui_render::kept::{Kind, shown};
 
 use super::checks::Failure;
 use super::steps::Step;
 use super::{Explore, trial};
+use crate::Recording;
 use crate::encoding::Diagnostic;
-use crate::testing::TestApp;
+use crate::testing::{TestApp, left};
 
 /// The most runs a failure is shrunk with.
 const TRIES_MOST: usize = 200;
+/// The longest a failure is shrunk: `dukovo test --explore` waits a little
+/// longer for the last runs.
+const TIME_MOST: Duration = Duration::from_secs(20);
 
-/// The message of a failed run: the failure, the seed, and the steps.
+/// The message of a failed run: the failure, the seed, the steps, and the
+/// recording, which is left for `dukovo replay`.
 pub(super) fn failure(explore: &mut Explore, failure: Failure, steps: Vec<Step>) -> String {
     let after = steps.len();
     let (failure, steps, which) = shrink(explore, failure, steps);
@@ -36,7 +47,22 @@ pub(super) fn failure(explore: &mut Explore, failure: Failure, steps: Vec<Step>)
         let _ = writeln!(out, "        {},", code(step));
     }
     out.push_str("    ])); // and the failing test's `.check(..)`\n}\n");
+    if let Some(recording) = &failure.recording {
+        let name = format!("{}-{seed}", left::test().replace("::", "-"));
+        out.push_str(&match leave(recording, &left::folder(Kind::Recordings), &name) {
+            Ok(file) => format!("\n`dukovo replay {}` plays them.\n", shown(&file).display()),
+            Err(why) => format!("\nNo recording of them could be left: {why}\n"),
+        });
+    }
     out
+}
+
+/// Writes `recording` to the file `name` in `folder`, and gives its path.
+fn leave(recording: &Recording, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let file = folder.join(format!("{name}.recording"));
+    recording.save(&file)?;
+    Ok(file)
 }
 
 /// The step as a test writes it.
@@ -77,6 +103,7 @@ fn shrink(
     steps: Vec<Step>,
 ) -> (Failure, Vec<Step>, &'static str) {
     let Some(fresh) = explore.fresh.clone() else { return (failure, steps, "all of them") };
+    let began = Instant::now();
     let fails = |explore: &mut Explore, steps: &[Step]| {
         // The app of a failed try may panic again as it goes.
         let tried = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -92,13 +119,19 @@ fn shrink(
     let mut kept = steps;
     let mut found = None;
     let mut tries = 1;
+    let mut goes_on = || {
+        tries += 1;
+        tries <= TRIES_MOST && began.elapsed() < TIME_MOST
+    };
     let mut part = kept.len().div_ceil(2);
-    while part > 0 && tries < TRIES_MOST {
+    while part > 0 {
         let mut at = 0;
-        while at < kept.len() && tries < TRIES_MOST {
+        while at < kept.len() {
+            if !goes_on() {
+                return (found.unwrap_or(failure), kept, "the fewest found in the time there was");
+            }
             let mut rest = kept.clone();
             rest.drain(at..(at + part).min(rest.len()));
-            tries += 1;
             match fails(explore, &rest) {
                 Some(failure) => {
                     kept = rest;

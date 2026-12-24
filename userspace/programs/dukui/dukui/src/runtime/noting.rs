@@ -50,6 +50,13 @@ impl Runtime {
         self.past.as_ref().map(|past| past.recording(left))
     }
 
+    /// As [`Self::recording`], with the batch that a command may have broken
+    /// the app in.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn recording_of_broken(&self) -> Option<Recording> {
+        self.past.as_ref().map(|past| past.recording_of_broken())
+    }
+
     /// Whether what comes in is written down.
     pub(crate) fn is_noted(&self) -> bool {
         self.past.as_ref().is_some_and(|past| past.is_written())

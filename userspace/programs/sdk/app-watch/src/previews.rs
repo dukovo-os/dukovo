@@ -12,7 +12,7 @@
 //! run again for the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -27,7 +27,7 @@ use crate::job;
 /// How long a program may tell nothing while it shows previews. One that
 /// does not come to rest says so itself, after five seconds in each of the
 /// few steps that it is opened in.
-const SILENT_MOST: Duration = Duration::from_secs(40);
+pub(crate) const SILENT_MOST: Duration = Duration::from_secs(40);
 /// More previews than any app has.
 const PREVIEWS_MOST: usize = 10_000;
 /// How many of the last lines a program wrote are told when it ended.
@@ -59,6 +59,9 @@ pub struct Question {
     pub pictures: bool,
     /// What is wrong in each variant is wanted.
     pub findings: bool,
+    /// One is shown after the other, so that the times they take to open
+    /// are their own.
+    pub in_turn: bool,
 }
 
 /// A preview's answer.
@@ -123,7 +126,7 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
         }
         true
     };
-    match program.run(report::LIST.as_ref(), cores(), stop, SILENT_MOST, heard)? {
+    match program.previews(report::LIST.into(), cores(), stop, SILENT_MOST, heard)? {
         End::Ended { good: true, .. } => {}
         End::Ended { good: false, said } => {
             return Err(io::Error::other(format!(
@@ -138,6 +141,14 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
     }
     previews.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     Ok(Some(previews))
+}
+
+/// Whether the person means `preview` with `name`: as they read it, or as
+/// its function is called.
+#[must_use]
+pub fn is_called(preview: &Listed, name: &str) -> bool {
+    let function = preview.test.rsplit("::").nth(1);
+    preview.name.eq_ignore_ascii_case(name) || function == Some(name)
 }
 
 /// Has `program` show `previews` as `question` says, and calls `seen` with
@@ -256,20 +267,21 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
         for (preview, variant) in left {
             previews.entry(self.previews[*preview].test.clone()).or_default().push(*variant);
         }
-        let threads = previews.len().min(cores());
+        let cores = if self.question.in_turn { 1 } else { cores() };
+        let threads = previews.len().min(cores);
         let ask = Ask {
             out: self.folder.to_path_buf(),
             variants: self.question.variants.clone(),
             previews,
             pictures: self.question.pictures,
             findings: self.question.findings,
-            at_once: cores().div_ceil(threads),
+            at_once: cores.div_ceil(threads),
         };
         let file = self.folder.join("ask.json");
         ask.write(&file)?;
         let mut begun = BTreeSet::new();
         let (program, stop, silent_most) = (self.program, self.stop, self.silent_most);
-        let end = program.run(file.as_ref(), threads, stop, silent_most, |line| {
+        let end = program.previews(file.into(), threads, stop, silent_most, |line| {
             let Some(told) = Told::read(line) else { return false };
             let (test, variant) = match &told {
                 Told::Begins { test, variant } => (test, variant),
@@ -313,6 +325,7 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
                 picture: None,
                 findings: Vec::new(),
                 failed: Some(why.to_owned()),
+                opened: Duration::ZERO,
             };
             self.is_there(*which, seen);
         }
@@ -345,7 +358,7 @@ fn tail(said: &str) -> String {
 
 /// How a run of a program ended.
 #[derive(Debug)]
-enum End {
+pub enum End {
     /// By itself.
     Ended {
         /// It says that all is well.
@@ -361,22 +374,40 @@ enum End {
 
 impl Program {
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
-    /// what they are to do, until the program ends or `heard` had no line of
-    /// its output for `silent_most` that it took for an answer.
-    fn run(
+    /// what they are to do, as [`Self::run`] does.
+    fn previews(
         &self,
-        mode: &OsStr,
+        mode: OsString,
         threads: usize,
         stop: &Stop,
         silent_most: Duration,
+        heard: impl FnMut(&str) -> bool,
+    ) -> io::Result<End> {
+        let words = [report::TEST, "--nocapture", "--test-threads", &threads.to_string()];
+        self.run(&words, &[(report::MODE, mode)], silent_most, stop, heard)
+    }
+
+    /// Runs the tests that `words` name with `variables` set, until the
+    /// program ends or `heard` had no line of its output for `silent_most`
+    /// that it took for an answer.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not start, or its output cannot be read.
+    pub fn run(
+        &self,
+        words: &[&str],
+        variables: &[(&str, OsString)],
+        silent_most: Duration,
+        stop: &Stop,
         mut heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
         let Some(own) = stop.next() else { return Ok(End::Stopped) };
         let mut cmd = Command::new(&self.path);
-        cmd.args([report::TEST, "--nocapture", "--test-threads", &threads.to_string()])
+        cmd.args(words)
             .current_dir(&self.project)
             .env(report::PROJECT, &self.project)
-            .env(report::MODE, mode);
+            .envs(variables.iter().map(|(name, value)| (name, value)));
         if let Some(resources) = &self.resources {
             cmd.env(report::RESOURCES, resources);
         }

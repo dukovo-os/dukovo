@@ -131,6 +131,7 @@ pub(crate) enum Culprit {
     /// The element of this serial.
     Element(u64),
     /// The whole window.
+    #[cfg(feature = "preview")]
     Window,
 }
 
@@ -647,5 +648,38 @@ mod tests {
             (2, "Šåvé thé ñôté~~~~~".to_owned(), "Šåvé~~".to_owned()),
         ];
         assert!(lost_labels(&tree, &holds).is_empty());
+    }
+
+    #[test]
+    fn every_rule_is_allowed_by_the_name_it_is_told_by() {
+        // A rule that is not here has no arm of its own, and this does not
+        // compile.
+        macro_rules! allowed {
+            ($($rule:ident ($($word:ident)-+)),+ $(,)?) => {{
+                let name = |rule: Rule| match rule {
+                    $(Rule::$rule => {
+                        #[crate::allow($($word)-+, reason = "a test")]
+                        fn name() -> String {
+                            stringify!($($word)-+).replace(' ', "")
+                        }
+                        name()
+                    })+
+                };
+                $(assert_eq!(name(Rule::$rule), Rule::$rule.name());)+
+            }};
+        }
+        allowed! {
+            Nameless (nameless),
+            Contrast (contrast),
+            CutWords (cut-words),
+            OutOfReach (out-of-reach),
+            SmallTarget (small-target),
+            Overlap (overlap),
+            Names (names),
+            Labels (labels),
+            Drags (drags),
+            Refused (refused),
+            Restless (restless),
+        }
     }
 }

@@ -8,13 +8,15 @@ use std::cell::Cell;
 use std::panic::{self, AssertUnwindSafe};
 use std::time::Duration;
 
+use dukui_render::kept::Kind;
+
 use super::explore::steps_of;
-use super::{Explore, Step, TestApp};
+use super::{Explore, Step, TestApp, left};
 use crate::access::Role;
 use crate::element::IntoElement;
 use crate::{
-    App, CommandState, Commands, Component, Cx, Declare, Element, Subscriptions, Text, Url, button,
-    col, every, queries, subscriptions, text,
+    App, CommandState, Commands, Component, Cx, Declare, Element, Recording, Subscriptions, Text,
+    Url, button, col, every, queries, subscriptions, text,
 };
 
 /// The message a run of `explore` over `app` fails with.
@@ -121,6 +123,63 @@ fn replayed_steps_that_make_the_fault_fail() {
     let explore = Explore::steps(0).replay([add.clone(), remove, add]).check(no_number_twice);
     let message = failure(numbers, explore);
     assert!(message.contains("a number is listed twice"), "{message}");
+}
+
+/// The recording that the failure of the test which runs left.
+fn left_recording(message: &str) -> Recording {
+    // Two tests at once, and two runs of one, each leave their own.
+    let name = left::test().replace("::", "-") + "-1.recording";
+    let file = left::folder(Kind::Recordings).join(&name);
+    let (_, path) = message.split_once("\n`dukovo replay ").expect("the message names the file");
+    assert!(path.trim_end().ends_with(&format!("{name}` plays them.")), "{message}");
+    let recording = Recording::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    recording
+}
+
+#[test]
+fn a_failure_leaves_the_recording_of_its_fewest_steps() {
+    let explore = Explore::steps(200).client(0).check(no_number_twice);
+    let message = failure(numbers, explore);
+    let recording = left_recording(&message);
+    assert_eq!(recording.steps(), printed(&message).len(), "{message}");
+    let mut app = TestApp::new(numbers());
+    let played = app.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    let twice = panic::catch_unwind(AssertUnwindSafe(|| no_number_twice(&mut app)));
+    assert!(twice.is_err(), "the app is as it was when the check failed");
+}
+
+/// An app that breaks when a second number is added.
+struct Brittle {
+    numbers: usize,
+}
+
+impl Component for Brittle {
+    type Command = NumberCommand;
+
+    fn view(&self) -> Element<NumberCommand> {
+        button(NumberCommand::Add).into_element()
+    }
+
+    fn run(&mut self, _: NumberCommand, _: &mut Cx<Brittle>) {
+        self.numbers += 1;
+        assert!(self.numbers < 2, "two numbers are too many");
+    }
+}
+
+#[test]
+fn the_recording_of_an_app_that_broke_breaks_it_again() {
+    let brittle = || App::new("org.example.brittle").window(|| Brittle { numbers: 0 });
+    let message = failure(brittle, Explore::steps(50).client(0));
+    assert!(message.contains("two numbers are too many"), "{message}");
+    let recording = left_recording(&message);
+    let mut app = TestApp::new(brittle());
+    let played = panic::catch_unwind(AssertUnwindSafe(|| app.replay(&recording)));
+    let panic = played.expect_err("the command that broke it is the last of the recording");
+    let said = panic.downcast_ref::<String>().map(String::as_str);
+    let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
+    assert!(said.is_some_and(|said| said.contains("too many")), "{said:?}");
 }
 
 #[test]

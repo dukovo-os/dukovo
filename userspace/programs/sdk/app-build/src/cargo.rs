@@ -19,6 +19,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{make_folder, not_run, read, write};
 use crate::identity::{self, Maps};
 use crate::kit::{self, Kit};
@@ -72,7 +74,7 @@ fn is_of_the_host(name: &str, profile: Profile) -> bool {
 }
 
 /// A package of the developer's, where Cargo finds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Package {
     /// Its `Cargo.toml`.
     pub manifest: PathBuf,
@@ -200,6 +202,16 @@ impl Cargo<'_> {
     pub fn host_with(&self, subcommand: &str, profile: Profile) -> Command {
         let mut cmd = self.host(subcommand);
         self.build_with(&mut cmd, profile);
+        cmd
+    }
+
+    /// `cargo metadata` of what the app's program for Dukovo is made of. A
+    /// crate that only another system's program holds is not in it.
+    #[must_use]
+    pub fn metadata(&self) -> Command {
+        let mut cmd = self.host("metadata");
+        cmd.args(["--format-version", "1", "--filter-platform", TARGET]);
+        cmd.arg("--config").arg(self.flags_setting());
         cmd
     }
 
@@ -355,8 +367,7 @@ impl Cargo<'_> {
             cmd.arg("--config").arg(line);
         };
         config(format!("resolver.lockfile-path={}", toml_text(&crates.lock.display().to_string())));
-        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
-        config(format!("target.{TARGET}.rustflags=[{}]", flags.join(",")));
+        config(self.flags_setting());
         cmd.args(patches::configs(&crates.settled.used));
         let compiler = self.toolchain.join("bin").join(compiler_name());
         let variable = TARGET.replace('-', "_");
@@ -390,6 +401,12 @@ impl Cargo<'_> {
             .env("RUSTC_WRAPPER", self.wrapper)
             .env(MAPS, self.maps().encode());
         cmd
+    }
+
+    /// [`Self::flags`] as a setting of Cargo's.
+    fn flags_setting(&self) -> String {
+        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
+        format!("target.{TARGET}.rustflags=[{}]", flags.join(","))
     }
 
     /// rustc's flags for Dukovo's target. rustc takes a target that is not

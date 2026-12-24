@@ -30,6 +30,8 @@ mod outside;
 mod pack;
 mod packages;
 mod permissions;
+mod preview;
+mod problems;
 mod project;
 mod run;
 mod say;
