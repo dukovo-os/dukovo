@@ -586,7 +586,7 @@ printing takes more stack than such a thread has left (ADR 0523).
 
 It is on by default in debug builds and off in release builds; the
 *lockdep* kernel flag (*dukovo-boot*(7)) overrides either. *ob test*
-boots *bios-usb*, *power-button* and every self-test since Phase 4 with it
+boots *bios-usb*, *slow-end* and every self-test since Phase 4 with it
 on. A report is logged at the error level, each line starting
 *Lock checker:*, with the places where the locks were created and taken:
 

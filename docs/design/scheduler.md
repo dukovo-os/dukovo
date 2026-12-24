@@ -630,8 +630,8 @@ drive and an optical drive each have a thread that carries out their
 requests, and it takes the lock of the list of disks. The power-off once
 flushed each disk with that list locked, and hung when the two met, which
 was seldom. With the duty the checker reports that order each time, met or
-not, and the `power-button` boot test fails on it. A wait for any disk
-counts, whether a thread serves that one or not.
+not, and the `slow-end` boot test fails on it. A wait for any disk counts,
+whether a thread serves that one or not.
 
 Each CPU has a stack of held locks. Spin locks never outlive a thread's
 time on a CPU; mutexes do, so the scheduler moves them into the thread at
@@ -641,9 +641,8 @@ report, or running out of room, turns the checker off: after one report
 the graph may be inconsistent, and follow-on reports would hide the first.
 It is on by default in debug builds and off in release builds; the
 `lockdep` flag overrides either (ADR 0028). The boot tests run every
-Phase 4 case, `bios-usb` and `power-button`, a normal boot to its end,
-with it on, and fail on any report except in the `lockdep` case, which
-seeds them.
+Phase 4 case, `bios-usb` and `slow-end`, a normal boot to its end, with it
+on, and fail on any report except in the `lockdep` case, which seeds them.
 
 ## Resource domains
 
