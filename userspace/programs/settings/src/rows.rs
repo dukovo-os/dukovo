@@ -445,6 +445,14 @@ impl Row {
         }
     }
 
+    /// What it says, if it is a heading.
+    pub(crate) fn heading(&self) -> Option<&Text> {
+        match &self.kind {
+            Kind::Heading(words) => Some(words),
+            _ => None,
+        }
+    }
+
     /// The words that a search shows for it, when it finds it.
     pub(crate) fn title(&self) -> Option<Text> {
         let first = match &self.kind {

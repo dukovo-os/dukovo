@@ -66,8 +66,8 @@ use crate::screen::Image;
 /// file that its standard error is sent to.
 ///
 /// `waits` runs its words twice a second until they succeed, and gives up
-/// after about four minutes on a machine that is slow to answer; the host
-/// hears of that by `FAILED`. The functions before it are what is waited
+/// after a minute and a half by the clock, long before the host does, which
+/// hears by `FAILED` what did not come. The functions before it are what is waited
 /// for: `keyboard 1` is true while a window has the keyboard and `keyboard 0`
 /// while a panel of the desktop has it, whose tree the driver does not read.
 /// `goes` has Settings search for words, whose first row gets the keyboard.
@@ -101,7 +101,7 @@ kept() { [ "$(grep -cx "$1" $HOME/kept)" = "$2" ]; }
 enters() { keys enter; sleep 0.5; kept "$@"; }
 closes() { keys esc; keyboard 1; }
 secret() { keys s; has $O 'secret yours'; }
-waits() { n=0; until "$@"; do n=$((n + 1)); [ $n -le 240 ] || failed "no $*"; sleep 0.5; done; }
+waits() { t=$(($(date +%s) + 90)); until "$@"; do [ $(date +%s) -lt $t ] || failed "no $*"; sleep 0.5; done; }
 opens() { keys "$1"; waits keyboard 0; }
 goes() { keys ctrl+f; types "$1"; keys enter; }
 pastes() { opens super+v; types "$1"; waits enters "$1-copy" "$2"; waits keyboard 1; }

@@ -4,16 +4,19 @@
 //! What the search box finds, and the list by which the desktop's search
 //! finds the pages.
 //!
-//! Every page and every row has words. A search finds what has each of its
-//! own words in them, the pages first; a row that the computer does not
-//! have is not found.
+//! Every page, every row and every heading has words. A search finds what has
+//! each of its own words in them; a heading leads to the first row under it,
+//! and a row that the computer does not have is not found. What is called by
+//! the words that were asked for comes first, then what has them all in one
+//! of its sentences, and last what has them here and there. Of what is equal
+//! in that the pages come first, and then all goes by the order of the tree.
 //!
 //! The list for the desktop is `search.json`: `settings --search-list`
 //! prints it, a test holds the file to that, and it is installed as
 //! `/system/resources/settings/search.json`. It is one JSON list, in the
 //! order of the tree, of a page's `id`, which `settings` takes, its `title`
-//! and `group` to show, and the `words` of the page and its rows, with one
-//! space between them.
+//! and `group` to show, and the `words` of the page, its headings and its rows,
+//! with one space between them.
 
 use dukui::text::contains;
 use dukui::{Text, t};
@@ -50,43 +53,82 @@ fn joined(words: impl IntoIterator<Item = Text>) -> String {
     words.into_iter().map(|words| read(&words)).collect::<Vec<_>>().join(" ")
 }
 
-/// Every word that finds `page` itself.
-fn words_of(page: &Page) -> String {
-    joined([(page.title)(), page.group.title(), (page.words)()])
+/// How near something is to what was asked for, the nearest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Near {
+    /// It is called that.
+    Name,
+    /// One of its sentences has every word.
+    Sentence,
+    /// Its words are in several of them.
+    Words,
 }
 
-/// What `asked` finds, the pages before the rows.
+/// How near what shows as `name` and is found by `words` is to `asked`, if it
+/// has every word of that.
+fn near(asked: &[&str], name: &Text, words: &[Text]) -> Option<Near> {
+    let has = |words: &str| asked.iter().all(|word| contains(words, word));
+    if has(&read(name)) {
+        return Some(Near::Name);
+    }
+    if words.iter().any(|sentence| has(&read(sentence))) {
+        return Some(Near::Sentence);
+    }
+    has(&joined(words.iter().cloned())).then_some(Near::Words)
+}
+
+/// What `asked` finds, the nearest first.
 pub(crate) fn found(asked: &str, store: &Store) -> Vec<Found> {
     let asked: String = asked.chars().take(ASKED_MOST).collect();
     let asked: Vec<&str> = asked.split_whitespace().collect();
     if asked.is_empty() {
         return Vec::new();
     }
-    let has = |words: &str| asked.iter().all(|word| contains(words, word));
-    let pages = PAGES.iter().filter(|page| has(&words_of(page))).map(|page| Found {
-        page: page.id,
-        row: None,
-        title: read(&(page.title)()),
-        icon: page.group.icon(),
-    });
-    let rows = PAGES.iter().flat_map(|page| {
-        let its = (page.rows)().into_iter().filter(|row| row.is_there(store));
-        its.filter(|row| has(&joined(row.found_by()))).filter_map(|row| found_row(page, &row))
-    });
-    pages.chain(rows).collect()
+    let mut all: Vec<(Near, Found)> = Vec::new();
+    for page in PAGES {
+        let title = (page.title)();
+        let words = [title.clone(), page.group.title(), (page.words)()];
+        if let Some(near) = near(&asked, &title, &words) {
+            all.push((near, found_in(page, &title)));
+        }
+    }
+    for page in PAGES {
+        let rows = (page.rows)();
+        let mut heading: Option<Text> = None;
+        for row in rows.iter().filter(|row| row.is_there(store)) {
+            if let Some(words) = row.heading() {
+                heading = Some(words.clone());
+                continue;
+            }
+            // A heading is a way to the row under it, once.
+            let over = heading.take().filter(|_| row.name().is_some());
+            let its =
+                row.title().and_then(|title| Some((near(&asked, &title, &row.found_by())?, title)));
+            let over = over.and_then(|over| Some((near(&asked, &over, &[])?, over)));
+            // One line for the row, by the nearer of the two.
+            let nearer = [its, over].into_iter().flatten().min_by_key(|(near, _)| *near);
+            if let Some((near, title)) = nearer {
+                let title = t!("found-row", row = title, page = (page.title)());
+                all.push((near, Found { row: row.name(), ..found_in(page, &title) }));
+            }
+        }
+    }
+    all.sort_by_key(|(near, _)| *near);
+    all.into_iter().map(|(_, found)| found).collect()
 }
 
-fn found_row(page: &Page, row: &Row) -> Option<Found> {
-    let title = t!("found-row", row = row.title()?, page = (page.title)());
-    Some(Found { page: page.id, row: row.name(), title: read(&title), icon: page.group.icon() })
+/// What shows as `title` of `page`.
+fn found_in(page: &Page, title: &Text) -> Found {
+    Found { page: page.id, row: None, title: read(title), icon: page.group.icon() }
 }
 
 /// The list for the desktop's search, as `search.json` has it.
 #[must_use]
 pub fn list() -> String {
     let page = |page: &Page| {
-        let rows = (page.rows)().iter().flat_map(Row::found_by).collect::<Vec<_>>();
-        let words = joined([(page.words)()].into_iter().chain(rows));
+        let rows = (page.rows)();
+        let its = |row: &Row| row.heading().cloned().into_iter().chain(row.found_by());
+        let words = joined([(page.words)()].into_iter().chain(rows.iter().flat_map(its)));
         json!({
             "id": page.id,
             "title": read(&(page.title)()),

@@ -108,6 +108,26 @@ fn a_search_finds_every_page_by_its_title_and_a_row_by_its_words() {
 }
 
 #[test]
+fn a_search_has_first_what_is_called_that_and_finds_a_heading_s_first_row() {
+    let folder = crate::tests::Folder::with("", "");
+    let store = Store::new(folder.files(), false);
+    let first = |asked: &str| {
+        let found = search::found(asked, &store).into_iter().next();
+        // Without the marks around the words that are filled in.
+        found
+            .map(|found| (found.page, found.row, found.title.replace(['\u{2068}', '\u{2069}'], "")))
+    };
+    let reader = |title: &str| Some(("accessibility", Some("reader"), title.to_owned()));
+    // Shortcuts, a page before it, has these words in the names of three keys.
+    assert_eq!(first("read the screen aloud"), reader("Read the screen aloud (Accessibility)"));
+    assert_eq!(first("Screen reader"), reader("Screen reader (Accessibility)"));
+    // A row that its heading and its own words find is there once.
+    let found = search::found("screen reader", &store);
+    let rows = found.iter().filter(|found| found.row == Some("reader"));
+    assert_eq!(rows.count(), 1);
+}
+
+#[test]
 fn a_search_leaves_out_the_rows_that_the_computer_does_not_have() {
     let folder = crate::tests::Folder::with("", "");
     let of = |store: &Store, row| {

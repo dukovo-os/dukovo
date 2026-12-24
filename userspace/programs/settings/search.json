@@ -3,13 +3,13 @@
     "group": "System",
     "id": "display",
     "title": "Display",
-    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens resolution size of everything scale turn rotate main screen arrange Brightness Night light warm blue light evening tint Warmth"
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange Comfort Brightness Night light warm blue light evening tint Warmth"
   },
   {
     "group": "System",
     "id": "clipboard",
     "title": "Clipboard",
-    "words": "copy paste history copied History Keep what you copy, to paste it again with Super+V Hours a copy stays"
+    "words": "copy paste history copied What was copied History Keep what you copy, to paste it again with Super+V Hours a copy stays What never gets into it"
   },
   {
     "group": "System",
@@ -21,37 +21,37 @@
     "group": "Personalize",
     "id": "wallpaper",
     "title": "Wallpaper",
-    "words": "background picture desktop Picture photo color image How it fits Fill the screen Show all of it Stretch Center Tile Follow the light and the dark theme monitor every screen Slide show change rotate folder"
+    "words": "background picture desktop Picture Picture photo color image How it fits Fill the screen Show all of it Stretch Center Tile Follow the light and the dark theme monitor every screen Slide show Slide show change rotate folder"
   },
   {
     "group": "Personalize",
     "id": "colors",
     "title": "Colors and theme",
-    "words": "dark light mode accent appearance Theme Dark Light High contrast By the time of day Light from Dark from Window color Sky Twilight Steel Lagoon Fern Duke Orchid Graphite Strength Transparency Full Less Bars and words Normal Larger Largest Motion Full Less"
+    "words": "dark light mode accent appearance Colors Theme Dark Light High contrast By the time of day Light from Dark from Windows Window color Sky Twilight Steel Lagoon Fern Duke Orchid Graphite Strength Transparency Full Less Size and motion Bars and words Normal Larger Largest Motion Full Less"
   },
   {
     "group": "Personalize",
     "id": "taskbar",
     "title": "Taskbar",
-    "words": "panel dock bar bottom of the screen Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Titles Never, one button for each app While there is room Always Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
+    "words": "panel dock bar bottom of the screen Place and look Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Buttons Titles Never, one button for each app While there is room Always Notification area Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
   },
   {
     "group": "Personalize",
     "id": "super-menu",
     "title": "Super menu",
-    "words": "start menu launcher apps Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places folders shortcuts"
+    "words": "start menu launcher apps Layout Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places Places folders shortcuts"
   },
   {
     "group": "Devices",
     "id": "mouse",
     "title": "Mouse and touchpad",
-    "words": "pointer cursor trackpad trackpoint click Speed Double press Size Color White Black Yellow Main button Left Right Show where it is when I tap Ctrl Middle press pastes what I selected Use it Always Not while a mouse is plugged in Never Speed Scrolling Tap to press Pages follow my fingers Swipe with three or four fingers Ignore my palm Normal Strictly Not at all Pressing it By fingers and by side By fingers By side Speed Scroll while the middle button is held"
+    "words": "pointer cursor trackpad trackpoint click Pointer Speed Double press Size Color White Black Yellow Main button Left Right Show where it is when I tap Ctrl Middle press pastes what I selected Touchpad Use it Always Not while a mouse is plugged in Never Speed Scrolling Tap to press Pages follow my fingers Swipe with three or four fingers Ignore my palm Normal Strictly Not at all Pressing it By fingers and by side By fingers By side Pointing stick Speed Scroll while the middle button is held"
   },
   {
     "group": "Devices",
     "id": "keyboard",
     "title": "Keyboard",
-    "words": "keys typing language repeat Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing"
+    "words": "keys typing language repeat Typing Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing Keys worth knowing If keys are hard to press"
   },
   {
     "group": "Devices",
@@ -81,6 +81,6 @@
     "group": "Accessibility",
     "id": "accessibility",
     "title": "Accessibility",
-    "words": "a11y vision hearing disability ease of access Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Read the screen aloud Mark what is being read speech voice speak narrator Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
+    "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
   }
 ]
