@@ -733,6 +733,25 @@ file-kit-search-unread = { $count ->
    *[other] { $count } files are not read yet and were looked at by name alone
 }
 
+## Files and folders as they were.
+
+# A folder and when: Documents, December 20.
+file-kit-earlier-title = { $name }, { $when }
+file-kit-earlier-address = { $name } as it was on { $date }, { $time }
+file-kit-earlier-address-today = { $name } as it was today, { $time }
+file-kit-earlier-address-yesterday = { $name } as it was yesterday, { $time }
+# The first of a file's versions, which is there now, and when it changed.
+file-kit-earlier-now = Now, { $date }
+file-kit-earlier-now-today = Now, today { $time }
+file-kit-earlier-now-yesterday = Now, yesterday { $time }
+file-kit-earlier-hourly = A copy is made every hour. These are the ones that differ.
+file-kit-earlier-daily = A copy is made every day. These are the ones that differ.
+file-kit-earlier-no-more = These copies differ. No new ones are made here.
+file-kit-earlier-none-hourly = No earlier versions yet. Copies are made every hour.
+file-kit-earlier-none-daily = No earlier versions yet. Copies are made every day.
+file-kit-earlier-none-off = No earlier versions. No copies are made of what is here.
+file-kit-earlier-none-cannot = No earlier versions. This drive cannot keep copies.
+
 ## Files of one kind, as a search is for them.
 file-kit-class-folders = Folders
 file-kit-class-text = Text

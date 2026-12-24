@@ -17,6 +17,7 @@
 //! - [`work`]: the client of docd(8), which does the work on files, and the
 //!   words for work that runs, waits, met trouble or ended.
 //! - [`search`]: what a window looks for, where, and how far that is.
+//! - [`earlier`]: files and folders as they were.
 //! - [`drag`]: what a drop does.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
 //!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
@@ -31,6 +32,7 @@
 mod bell;
 pub mod drag;
 pub mod drives;
+pub mod earlier;
 pub mod kinds;
 pub mod language;
 pub mod lately;

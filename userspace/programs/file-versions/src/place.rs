@@ -82,6 +82,18 @@ impl Earlier {
         Earlier { top, inner, snapshots }
     }
 
+    /// The top folder of the place.
+    #[must_use]
+    pub fn top(&self) -> &Path {
+        &self.top
+    }
+
+    /// The path from there.
+    #[must_use]
+    pub fn inner(&self) -> &Path {
+        &self.inner
+    }
+
     /// The path itself, as it is now.
     #[must_use]
     pub fn now(&self) -> PathBuf {

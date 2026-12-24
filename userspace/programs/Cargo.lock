@@ -2282,6 +2282,7 @@ dependencies = [
  "acl",
  "dukui",
  "file-job",
+ "file-versions",
  "file-work",
  "finding",
  "futures-core",

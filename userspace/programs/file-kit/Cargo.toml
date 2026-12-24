@@ -17,6 +17,7 @@ dukui = { path = "../dukui/dukui" }
 # What an error of the system means to a person: the same whether a job or
 # a window met it.
 file-job = { path = "../file-job" }
+file-versions = { path = "../file-versions" }
 file-work = { path = "../file-work" }
 finding = { path = "../finding" }
 futures-core = "0.3.34"
