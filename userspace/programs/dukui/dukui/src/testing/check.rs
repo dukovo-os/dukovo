@@ -4,8 +4,10 @@
 //! `check_accessibility`: the window held to the screen reader's rules
 //! (`inspector/check.rs`).
 
+use dukui_render::geometry::Size;
+
 use super::TestApp;
-use crate::inspector::check::{Window, check};
+use crate::inspector::check::{Finding, Window, check};
 
 impl TestApp {
     /// Checks the window against the screen reader's rules: every control
@@ -20,7 +22,9 @@ impl TestApp {
     ///
     /// When any element breaks a rule, naming each element and the rule.
     pub fn check_accessibility(&mut self) {
-        let failures = self.broken_rules();
+        let text_size = self.text_size();
+        let failures: Vec<_> =
+            self.broken_rules(text_size).into_iter().map(|broken| broken.what).collect();
         assert!(
             failures.is_empty(),
             "the window breaks {} of the screen reader's rules:\n  {}",
@@ -30,11 +34,16 @@ impl TestApp {
     }
 
     /// Every rule the window breaks, each naming the element and the rule.
-    pub(super) fn broken_rules(&mut self) -> Vec<String> {
+    /// The finger that needs room is one for text of `text_size`: the
+    /// window's own, or 1 for a finger that does not grow with the text.
+    pub(super) fn broken_rules(&mut self, text_size: f64) -> Vec<Finding> {
         self.start();
-        let text_size = self.text_size();
+        let larger = self.text_size() / text_size;
         let reachable = self.reachable_numbers();
-        let rooms = self.engine().host.shown().tree().rooms_for_a_finger();
+        let mut rooms = self.engine().host.shown().tree().rooms_for_a_finger();
+        for (_, room) in &mut rooms {
+            *room = Size::new(room.width * larger, room.height * larger);
+        }
         let given = self.engine().host.shown().tree().given_names();
         let rows = self.engine().host.shown().tree().row_numbers();
         let twinless = self.engine_mut().host.drags_without_twin();

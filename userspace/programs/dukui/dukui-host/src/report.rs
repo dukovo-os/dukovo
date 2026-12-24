@@ -116,6 +116,9 @@ pub struct Finding {
     pub short: String,
     /// Where in the window: left, top, width and height in points.
     pub place: Option<[i32; 4]>,
+    /// The file and the line where the app made the element, as the compiler
+    /// names them.
+    pub made: Option<(PathBuf, u32)>,
 }
 
 /// A variant's answer.
@@ -257,6 +260,7 @@ mod tests {
                     what: "The words of the button \"New note\" are cut.".into(),
                     short: "the button's words are cut".into(),
                     place: Some([12, 8, 90, 28]),
+                    made: Some(("src/editor.rs".into(), 31)),
                 }],
                 failed: None,
             },

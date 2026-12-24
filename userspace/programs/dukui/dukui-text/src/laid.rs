@@ -41,6 +41,10 @@ pub struct Laid {
     /// Each run's family, which tests check fallback by.
     #[cfg(test)]
     pub(crate) families: Vec<Arc<str>>,
+    /// Its size in logical pixels an em and its weight, which a check of
+    /// its contrast reads.
+    #[cfg(feature = "testing")]
+    pub(crate) letters: (f32, u16),
 }
 
 /// A line of a laid-out text.
@@ -85,6 +89,8 @@ impl Laid {
             glyphs: 0,
             #[cfg(test)]
             families: Vec::new(),
+            #[cfg(feature = "testing")]
+            letters: (0.0, 0),
         }
     }
 
@@ -143,12 +149,18 @@ impl Laid {
         color: Color,
         antialias: Antialias,
     ) {
-        for (run, at) in &self.runs {
-            let by = Vector::new(origin.x + at.x, origin.y + at.y);
-            painter.transform(Transform::translate(by), |painter| {
-                painter.glyphs(run, color, antialias);
-            });
-        }
+        let draw = |painter: &mut Painter<'_>| {
+            for (run, at) in &self.runs {
+                let by = Vector::new(origin.x + at.x, origin.y + at.y);
+                painter.transform(Transform::translate(by), |painter| {
+                    painter.glyphs(run, color, antialias);
+                });
+            }
+        };
+        #[cfg(feature = "testing")]
+        painter.words(|to_scene| crate::words::of(self, origin, to_scene), draw);
+        #[cfg(not(feature = "testing"))]
+        draw(painter);
     }
 
     /// The rectangles that cover the clusters of `range`, a byte range of

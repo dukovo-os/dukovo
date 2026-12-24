@@ -28,7 +28,7 @@ icu_segmenter = { version = "2.4.0", default-features = false, features = ["auto
 
 [features]
 # `Fonts::for_tests`, the fonts of DukUI's tests and apps' own.
-testing = []
+testing = ["dukui-render/testing"]
 
 [lints]
 workspace = true

@@ -19,6 +19,7 @@ use dukui_render::golden;
 use super::stay::Stay;
 use super::{named_fonts, shared};
 use crate::App;
+use crate::inspector::check::Rule;
 use crate::testing::TestApp;
 
 /// The stack of a variant's thread, as large as a program's first.
@@ -88,7 +89,10 @@ fn show(
     let stay = Stay::new()?;
     let app = make();
     let shared = shared(app.image_cache_size());
-    let mut app = TestApp::preview(app, &variant.shown, shared, stay.home());
+    let (mut app, restless) = TestApp::preview(app, &variant.shown, shared, stay.home());
+    if !app.is_open() {
+        return Err(io::Error::other("the app closed its window by itself"));
+    }
     let mut picture = None;
     if ask.pictures {
         let still = app.still(named_fonts().as_deref())?;
@@ -96,15 +100,20 @@ fn show(
         golden::save(&ask.out.join(&file), (still.width, still.height), &still.pixels)?;
         picture = Some(PathBuf::from(file));
     }
-    let wrong = if ask.findings { app.wrong() } else { Vec::new() };
-    let findings = wrong.into_iter().map(|what| Finding {
-        rule: "reader".to_owned(),
+    let (mut findings, rests) = (Vec::new(), restless.is_none());
+    // Whoever looks at the picture is told that it is one of many.
+    findings.extend(restless.map(|why| Finding {
+        rule: Rule::Restless.name().to_owned(),
         level: Level::Error,
-        short: what.clone(),
-        what,
+        what: format!("The window did not come to rest: {why}"),
+        short: "it does not come to rest".to_owned(),
         place: None,
-    });
-    Ok((picture, findings.collect()))
+        made: None,
+    }));
+    if ask.findings {
+        findings.extend(app.wrong(&variant.shown, rests));
+    }
+    Ok((picture, findings))
 }
 
 thread_local! {

@@ -196,7 +196,8 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn drags_without_twin(&mut self) -> Vec<String> {
         self.start();
-        self.engine_mut().host.drags_without_twin()
+        let found = self.engine_mut().host.drags_without_twin();
+        found.into_iter().map(|(_, name)| name).collect()
     }
 
     /// What the source of the last drag that ended was told: the

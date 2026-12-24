@@ -30,6 +30,8 @@ mod setting;
 mod shaper;
 mod style;
 mod trim;
+#[cfg(feature = "testing")]
+mod words;
 
 pub use fonts::{Fonts, IndexProblem};
 pub use laid::{Laid, Line};

@@ -1390,9 +1390,9 @@ impl<P: Platform> AppHost<P> {
         window.drop_files(app, at, paths);
     }
 
-    /// What names each element of the driven window that drags with no
-    /// keyboard twin.
-    pub(crate) fn drags_without_twin(&mut self) -> Vec<String> {
+    /// The serial of each element of the driven window that drags with no
+    /// keyboard twin, and what names it.
+    pub(crate) fn drags_without_twin(&mut self) -> Vec<(u64, String)> {
         let (window, app) = self.split();
         window.drags_without_twin(app)
     }

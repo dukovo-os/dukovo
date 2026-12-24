@@ -76,6 +76,43 @@ fn broken() -> Counter {
     Counter { count: count.expect("a count"), camera: None }
 }
 
+/// A line that is faint, in a window that never comes to rest when each
+/// answer asks `again`.
+struct Uneasy {
+    again: bool,
+}
+
+#[derive(Commands)]
+enum UneasyCommand {
+    /// The answer came.
+    #[command(internal)]
+    Answered,
+}
+
+impl Component for Uneasy {
+    type Command = UneasyCommand;
+
+    fn view(&self) -> Element<UneasyCommand> {
+        col![text(Text::data("It asks and asks")).opacity(0.2)].into_element()
+    }
+
+    fn start(&self, cx: &mut Cx<Self>) {
+        cx.spawn(async {}, |()| UneasyCommand::Answered);
+    }
+
+    fn run(&mut self, _command: UneasyCommand, cx: &mut Cx<Self>) {
+        if self.again {
+            cx.spawn(async {}, |()| UneasyCommand::Answered);
+        }
+    }
+}
+
+/// Uneasy where it is asked for, and at rest as the test that a preview is.
+#[dukui::preview]
+fn uneasy() -> Uneasy {
+    Uneasy { again: std::env::var_os("DUKUI_PREVIEW").is_some() }
+}
+
 #[cfg(feature = "preview")]
 mod asked {
     use std::collections::BTreeMap;
@@ -104,7 +141,7 @@ mod asked {
         let mut listed: Vec<Listed> = out.lines().filter_map(Listed::read).collect();
         listed.sort_by_key(|one| one.line);
         let names: Vec<&str> = listed.iter().map(|one| one.name.as_str()).collect();
-        assert_eq!(names, ["At seven", "The app itself", "Broken"]);
+        assert_eq!(names, ["At seven", "The app itself", "Broken", "Uneasy"]);
         assert_eq!(listed[0].test, "at_seven::dukui_preview");
         assert!(listed[0].file.ends_with("tests/preview.rs"), "{:?}", listed[0].file);
         assert!(!listed[0].golden);
@@ -296,6 +333,42 @@ mod asked {
         if std::env::var_os("DUKUI_KEEP").is_none() {
             std::fs::remove_dir_all(out).unwrap();
         }
+    }
+
+    #[test]
+    fn a_finding_names_the_line_of_the_app_that_made_what_is_wrong() {
+        let out = folder("findings");
+        let test = "uneasy::dukui_preview";
+        let ask = Ask {
+            out: out.clone(),
+            variants: vec![variant("dark", Shown::default())],
+            previews: BTreeMap::from([(test.to_owned(), vec![0])]),
+            pictures: false,
+            findings: true,
+            at_once: 1,
+        };
+        let file = out.join("ask.json");
+        ask.write(&file).unwrap();
+        let ran = program(file.to_str().unwrap(), test).output().unwrap();
+        std::fs::remove_dir_all(out).unwrap();
+        let told = String::from_utf8(ran.stdout).unwrap();
+        let seen = told.lines().filter_map(Told::read).find_map(|told| match told {
+            Told::Seen { seen, .. } => Some(seen),
+            Told::Begins { .. } => None,
+        });
+        let seen = seen.expect("it was seen");
+        assert_eq!(seen.failed, None);
+        let findings = seen.findings;
+        let rules: Vec<&str> = findings.iter().map(|found| found.rule.as_str()).collect();
+        assert_eq!(rules, ["restless", "contrast"], "{findings:?}");
+        let [restless, faint] = &findings[..] else { unreachable!() };
+        assert_eq!(restless.made, None);
+        assert!(restless.what.contains("did not come to rest"), "{}", restless.what);
+
+        let (file, line) = faint.made.as_ref().expect("the app made it");
+        assert!(file.ends_with("tests/preview.rs"), "{file:?}");
+        let made = include_str!("preview.rs").lines().nth(*line as usize - 1);
+        assert!(made.is_some_and(|made| made.contains("It asks and asks")), "{made:?}");
     }
 }
 
