@@ -505,6 +505,29 @@ fn only_an_older_file_is_replaced_if_that_is_the_choice() {
     assert_eq!((list(&model, SHARED), came.asked()), (now.map(String::from).to_vec(), 1));
 }
 
+#[test]
+fn files_that_hold_the_same_are_left_out_but_for_those_chosen_by_hand() {
+    let mut computer = computer(1);
+    for (name, theirs) in [("a", "ours"), ("b", "ours"), ("c", "theirs"), ("d", "ours")] {
+        computer.put(&format!("{HOME}/{name}"), file("ours"));
+        computer.put(&format!("{SHARED}/{name}"), file(theirs));
+    }
+    let model = Model::new(computer);
+    let item = |name| Item::going(format!("{HOME}/{name}"), format!("{SHARED}/{name}"));
+    let mut starter = Starter::new(&model, Choice::KeepBoth);
+    starter.answer = Answer {
+        rows: vec![(0, Choice::KeepBoth)],
+        unchosen: vec![(1, Choice::Replace), (2, Choice::Replace)],
+        others: Choice::KeepBoth,
+        leave_same: true,
+    };
+    Job::new(&model, &mut starter, &plan(Act::Copy)).run(&["a", "b", "c", "d"].map(item), vec![]);
+    // Of the four only the first is there twice, and the third is new.
+    let now = ["a = ours", "a (2) = ours", "b = ours", "c = ours", "d = ours"];
+    assert_eq!(list(&model, SHARED), now.map(|line| format!("{SHARED}/{line}")));
+    assert_eq!(Came::of(starter.said).ended.left, 0);
+}
+
 /// Both names of a file go, though taking the first away gives the file a
 /// new time; what is neither file, folder nor link stays.
 #[test]
