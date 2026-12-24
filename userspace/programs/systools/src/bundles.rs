@@ -1241,6 +1241,9 @@ fn update(ids: &[String], everyone: bool, check: bool, yes: bool) -> Result<i32,
             if let Some(why) = row.rebuild_reason.as_ref().filter(|_| rebuilt) {
                 println!("  rebuilt: {why}");
             }
+            if let Some(news) = &row.news {
+                println!("  new: {news}");
+            }
             // Why, only where the hold keeps a reason.
             if let Some(why) = row.held_reason.as_ref().filter(|_| row.held) {
                 println!("  held: {why}");
