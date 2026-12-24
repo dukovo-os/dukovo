@@ -1,0 +1,13 @@
+format = 1
+prefix = "shop"
+
+[commands.near]
+description = "Looks for shops near the person."
+uses = ["location"]
+
+[commands.settings]
+description = "Opens Settings, where the person can change their mind."
+
+[internal.answered]
+args = [{ name = "value", type = "native" }]
+value = "value"

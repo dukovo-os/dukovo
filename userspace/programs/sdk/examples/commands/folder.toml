@@ -1,0 +1,5 @@
+format = 1
+prefix = "folder"
+
+[commands.read-all]
+description = "Marks every message of the folder as read."

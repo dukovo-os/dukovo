@@ -1,0 +1,26 @@
+format = 1
+prefix = "player"
+
+[commands.play]
+flags = ["view"]
+description = "Starts or pauses the music."
+shortcut = ["Ctrl+P"]
+
+[commands.volume]
+flags = ["view"]
+description = "Sets how loud the music is, from 0 to 100."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+range = "0..=100"
+
+[commands.add]
+description = "Adds a track and answers with its ID."
+returns = "track-id"
+
+[commands.remove]
+standard = "Delete"
+flags = ["destructive"]
+description = "Removes the last track."
+
+[types.track-id]
+type = "u64"

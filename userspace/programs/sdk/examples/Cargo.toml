@@ -11,7 +11,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
-dukui = { path = "../../dukui/dukui", features = ["preview"] }
+dukui = { path = "../../dukui/dukui", features = ["preview", "unstable-widget-api"] }
 
 [lints]
 workspace = true

@@ -18,6 +18,18 @@ unwritten = [
     "IndexedParallelIterator", "IntoParallelIterator", "Map",
     "ParallelIterator", "ParallelSlice", "ParallelSliceMut", "RangeIter",
     "SliceIter", "WithMinLen", "Zip",
+    # app
+    "Noting", "Recipient", "Sending", "library",
+    # commands
+    "ModelCommands",
+    # ai-clients
+    "DocumentId",
+    # windows
+    "OpenAnswer",
+    # menus
+    "IntoMenuSource", "KeepVisible", "Kept", "MenuCommand",
+    # clipboard
+    "OwnKind",
 ]
 
 words = """
