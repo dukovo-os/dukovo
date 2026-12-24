@@ -61,6 +61,8 @@ impl Atlas {
     }
 
     fn hear(&mut self, id: PaneId, list: ListId, news: News, cx: &mut Cx<Atlas>) {
+        // Whoever wrote to the folder took or gave room on its drive.
+        self.common.get().drives().ask_room();
         let docd = self.common.get().docd().clone();
         let Some(pane) = self.pane_mut(id) else { return };
         let is_read = pane.hear(list, news, cx);
