@@ -3,8 +3,8 @@
 
 //! A Dukovo's half of `dukovo run --watch` and `dukovo replay` (ADR 1247),
 //! which the developer's `dukovo` asks of it through `bundle develop`. alice
-//! signs in and starts a window server built for test images, as in the test
-//! `dukui-window`, and it runs a script as the desktop's command.
+//! signs in and starts a window server built for test images, which runs a
+//! script as the desktop's command.
 //!
 //! The app is the counter that `dukui new` writes, built twice with the
 //! checks of a developer's build: the second version's Increment adds ten.
