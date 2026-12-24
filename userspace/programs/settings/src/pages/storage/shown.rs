@@ -14,7 +14,7 @@ use file_kit::places;
 use file_kit::work::{jobs, words};
 
 use super::{Question, Storage, StorageCommand, works_on};
-use crate::look::{Face, press, title, warning};
+use crate::look::{Face, Ground, press, title, warning};
 
 /// The least room of a drive's card: under it, the cards stand one under the
 /// other.
@@ -29,7 +29,8 @@ const TRASH: f64 = 20.0;
 /// How high the bar of a drive's room is.
 const BAR: f64 = 11.0;
 
-/// The room between two cards, and between an icon and what is beside it.
+/// The room between two cards, between an icon and what is beside it, and
+/// around both in a card.
 const BETWEEN: f64 = 12.0;
 
 /// All that the page draws itself.
@@ -54,6 +55,11 @@ pub(super) fn page(storage: &Storage) -> Element<StorageCommand> {
 /// `name`, an icon of the system's, as large as `points`.
 fn picture(name: &str, points: f64) -> Element<StorageCommand> {
     decorative(name).width(Length::Fixed(points)).height(Length::Fixed(points))
+}
+
+/// The card that has `its` parts beside each other.
+fn flat(its: Element<StorageCommand>) -> Element<StorageCommand> {
+    Ground::Card.under(its.spacing(BETWEEN).align(Align::Center).padding(BETWEEN))
 }
 
 fn units(storage: &Storage) -> Units {
@@ -88,8 +94,7 @@ fn drive_card(storage: &Storage, drive: &Drive) -> Element<StorageCommand> {
         uses,
     ];
     let below = below.spacing(Space::Tight).width(Length::Fill);
-    card(row![picture(drive.icon(), DRIVE), below].spacing(BETWEEN).align(Align::Center))
-        .into_element()
+    flat(row![picture(drive.icon(), DRIVE), below])
 }
 
 /// How full `drive` is, amber when it is nearly full; nothing while its room
@@ -146,8 +151,7 @@ fn trash(storage: &Storage) -> Element<StorageCommand> {
         (None, Phase::Refused(_)) => button(StorageCommand::Again),
         _ => button(StorageCommand::Empty),
     };
-    let its = row![picture(icon, TRASH), below, size, act.min_width(90.0)];
-    card(its.spacing(BETWEEN).align(Align::Center)).into_element()
+    flat(row![picture(icon, TRASH), below, size, act.min_width(90.0)])
 }
 
 /// What is asked; nothing about a drive that is gone by now.
