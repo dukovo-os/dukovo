@@ -43,7 +43,7 @@ test('a bay is chosen with its button, and the bar blinks it and makes it a spar
   await press(byKey(world, 'picked-spare'));
   assert.deepEqual(world.raidRuns(), [
     ['storage.raid-blink', { controller: 0, bays: '7', to: 'on' }],
-    ['storage.raid-spare', { controller: 0, bay: '7' }],
+    ['storage.raid-spare', { controller: 0, bay: '7', serial: 'WFK0A7' }],
   ]);
   await press(byKey(world, 'picked-clear'));
   assert.doesNotMatch(text(world.card('bays')), /chosen/);
@@ -62,7 +62,7 @@ test('a volume in use has Delete off with its reason, and another is deleted onl
   typed.value = 'boot';
   typed.fire('input');
   await press(confirm);
-  assert.deepEqual(world.raidRuns(), [['storage.raid-delete', { controller: 0, volume: 0, confirm: 'boot' }]]);
+  assert.deepEqual(world.raidRuns(), [['storage.raid-delete', { controller: 0, volume: 0, size: raid.controllers[0].volumes[0].size, confirm: 'boot' }]]);
 });
 
 test('clearing foreign setups asks for the controller\'s name', async (context) => {
@@ -138,7 +138,7 @@ test('the walk from the banner blinks the failed bay, follows the disk as it goe
   await world.tick(30_000);
   assert.match(text(dialog), /passed every check/);
   await press(buttonOf(dialog, 'Next'));
-  assert.deepEqual(world.raidRuns().at(-1), ['storage.raid-spare', { controller: 0, bay: '4', volume: 1 }]);
+  assert.deepEqual(world.raidRuns().at(-1), ['storage.raid-spare', { controller: 0, bay: '4', serial: 'NEW', volume: 1 }]);
   assert.match(text(dialog), /Step 4 of 4/);
   await press(buttonOf(dialog, 'Close'));
   assert.equal(world.dialog(), null);

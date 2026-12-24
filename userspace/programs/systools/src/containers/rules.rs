@@ -14,6 +14,7 @@
 //! since Podman keeps a source's path and follows it again.
 
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use sysapi::dir::Dir;
@@ -91,10 +92,19 @@ pub fn check_name(what: &str, name: &str) -> Result<(), Fail> {
 }
 
 /// Whether `id` is an image's ID, or the start of one: 12 to 64 lowercase
-/// hex digits.
+/// hex digits, as a container's, a network's and a secret's are too.
 pub fn is_image_id(id: &str) -> bool {
     (12..=64).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `asked` names what is called `name` and has the ID `id`: by the
+/// whole name, or by enough of the ID ([`is_image_id`]). Podman takes any
+/// start of an ID for the whole where no name matches, so `db`, once its
+/// container is gone, would reach another one whose ID starts with those
+/// digits.
+pub fn is_named(asked: &str, name: &str, id: &str) -> bool {
+    asked == name || (is_image_id(asked) && id.starts_with(asked))
 }
 
 /// Checks `reference`, an image to pull or run: its full name, with the
@@ -293,6 +303,50 @@ pub fn source_rule(caller: &Caller, path: &str) -> Result<String, String> {
     Ok(clean)
 }
 
+/// Refuses `path`, which [`allowed_source`] has passed, where a container
+/// service that acts as root would not reach it. Spark gives such a service
+/// no right to pass a file's permissions: it is the owner of what is root's
+/// and, to what is a person's, anyone else. So beneath a folder that others
+/// may not go through, as a home folder is, it would fail at every start.
+///
+/// # Errors
+///
+/// CTR-110, naming the folder or file that is in the way.
+pub fn reached_by_a_service(path: &str) -> Result<(), Fail> {
+    let look = |at: &str| {
+        let status = std::fs::symlink_metadata(at)?;
+        Ok((status.uid(), status.gid(), status.mode()))
+    };
+    reached(path, look)
+        .map_err(|why| fail(format!("{path} may not be given to a service: {why} (CTR-110)")))
+}
+
+/// [`reached_by_a_service`], where `look` gives the owner, the group and the
+/// mode of a path.
+fn reached(path: &str, look: impl Fn(&str) -> io::Result<(u32, u32, u32)>) -> Result<(), String> {
+    let parts = parts(path)?;
+    for n in 0..parts.len() {
+        let at = joined(&parts[..=n]);
+        let (owner, group, mode) =
+            look(&at).map_err(|error| format!("{at}: {}", util::strip_os_error(&error)))?;
+        let class = match (owner, group) {
+            (0, _) => 6,
+            (_, 0) => 3,
+            _ => 0,
+        };
+        // Search of a folder, read of a file.
+        let folder = mode & libc::S_IFMT == libc::S_IFDIR;
+        let (needed, does) = if folder { (0o1, "go through") } else { (0o4, "read") };
+        if (mode >> class) & needed == 0 {
+            return Err(format!(
+                "{at} lets only {} {does} it, and a service has no more rights to it than others",
+                util::user_name(owner)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The folder `name` in `dir`, opened without following a link: ELOOP
 /// for a link, which Linux gives as ENOTDIR when a folder is asked for.
 ///
@@ -330,6 +384,43 @@ mod tests {
             let refused = check_name("container", bad).unwrap_err();
             assert!(refused.usage, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_service_reaches_what_others_reach_and_no_home_folder() {
+        const FOLDER: u32 = libc::S_IFDIR;
+        let look = |at: &str| {
+            Ok(match at {
+                "/users" | "/shared" => (0, 0, FOLDER | 0o755),
+                "/users/alice" => (1000, 1000, FOLDER | 0o700),
+                "/shared/root" => (0, 0, FOLDER | 0o700),
+                "/shared/group" => (1000, 0, FOLDER | 0o710),
+                "/shared/secret" => (1000, 1000, libc::S_IFREG | 0o600),
+                "/shared/gone" => return Err(io::ErrorKind::NotFound.into()),
+                "/shared/web/html/page" => (1000, 1000, libc::S_IFREG | 0o644),
+                _ => (1000, 1000, FOLDER | 0o755),
+            })
+        };
+        for path in ["/shared/web", "/shared/web/html/page", "/shared/root/x", "/shared/group/x"] {
+            assert_eq!(reached(path, look), Ok(()), "{path}");
+        }
+        for (path, at) in [
+            ("/users/alice/site/html", "/users/alice lets only"),
+            ("/users/alice", "/users/alice lets only"),
+            ("/shared/secret", "/shared/secret lets only"),
+            ("/shared/gone", "/shared/gone: "),
+        ] {
+            let why = reached(path, look).unwrap_err();
+            assert!(why.starts_with(at), "{path}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_thing_is_named_by_its_whole_name_or_enough_of_its_id() {
+        let id = "db0123456789abcdef";
+        assert!(is_named("web", "web", id) && is_named("db0123456789", "web", id));
+        assert!(!is_named("db", "web", id) && !is_named("db012345678", "web", id));
+        assert!(is_named("db", "db", "0a"), "a name of hex digits is a name");
     }
 
     #[test]

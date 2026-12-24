@@ -14,7 +14,6 @@
 //! Elsewhere, as under an overlay, the list draws everything into the
 //! window's scene at the scroll the UI thread knows.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use dukui_render::geometry::Transform;
@@ -25,8 +24,10 @@ use crate::controls::look::LookState;
 use crate::layout::{Point, Rect, Size, Vector, paint_bar, pixels, record, rows, thumb_layer};
 use crate::render::{Follower, Follows, Painter, ScrollLayer, StrokeStyle};
 use crate::widget::PaintCx;
+use crate::window_tree::paint::Scrolls;
 
 use super::entries::Entry;
+use super::selecting::Selecting;
 use super::widget::ListWidget;
 
 /// What the number of the ring's layer differs by from that of the list's
@@ -66,7 +67,7 @@ impl ListWidget {
         &self,
         cx: &PaintCx<'_>,
         painter: &mut Painter<'_>,
-        layers: &RefCell<Vec<ScrollLayer>>,
+        layers: &Scrolls,
     ) {
         let bounds = cx.bounds();
         let scale = cx.scale();
@@ -83,7 +84,7 @@ impl ListWidget {
             thumb_layer(cx, &bar)
         });
         self.paint_parts(cx, painter);
-        layers.borrow_mut().push(ScrollLayer {
+        layers.push(ScrollLayer {
             serial: cx.serial(),
             at: (bounds.left() * scale, bounds.top() * scale),
             size: (pixels(bounds.width() * scale), pixels(bounds.height() * scale)),
@@ -172,7 +173,8 @@ impl ListWidget {
     /// its rows does, inside its edges, where rows and the edges of a
     /// window are close to it. Else the window draws it around the list.
     fn paint_own_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        if !self.source.selecting().frame || !cx.ringed() || self.keyboard_entry().is_some() {
+        let Selecting { frame, marked, .. } = self.source.selecting();
+        if !frame || marked || !cx.ringed() || self.keyboard_entry().is_some() {
             return;
         }
         let bounds = cx.bounds();

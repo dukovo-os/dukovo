@@ -21,11 +21,11 @@ export function makeEnvironment(view, owner, name) {
   let values = null;
   let drawn = null;
   const body = h('div', { class: 'svc-body' });
-  const problem = h('div', {});
-  const button = h('button', { class: 'btn small', type: 'button' }, 'Show values');
+  const problem = h('div', { class: 'ct-notes' });
+  const button = h('button', { class: 'btn link small', type: 'button' }, 'Show values');
   const inline = view.api.inline(actionId(owner, 'env'), { name });
   const element = h('section', { class: 'card', id: 'environment', 'aria-labelledby': 'environment-h' },
-    h('h2', { id: 'environment-h' }, 'Environment'), body, problem, h('div', { class: 'svc-action' }, button, inline));
+    h('h2', { id: 'environment-h' }, 'Environment', h('span', { class: 'more' }, button)), body, problem, inline);
 
   function draw() {
     const rows = envRows(names, values);
@@ -84,10 +84,15 @@ const PROCESS_COLUMNS = Object.freeze(['PID', 'User', 'CPU', 'Memory', 'Command'
 /** The Processes card, only for a container that is up: `set(container)`. */
 export function makeProcesses(view, owner, name) {
   const body = h('div', { class: 'svc-body' });
-  const problem = h('div', {});
-  const button = h('button', { class: 'btn small', type: 'button' }, 'Show processes');
+  const problem = h('div', { class: 'ct-notes' });
+  const button = h('button', { class: 'btn link small', type: 'button' });
   const element = h('section', { class: 'card', id: 'processes', 'aria-labelledby': 'processes-h' },
-    h('h2', { id: 'processes-h' }, 'Processes'), body, problem, h('div', { class: 'btns' }, button));
+    h('h2', { id: 'processes-h' }, 'Processes', h('span', { class: 'more' }, button)), body, problem);
+
+  function unread() {
+    fill(body, quiet('They are read when you ask for them.'));
+    button.textContent = 'Show processes';
+  }
 
   button.addEventListener('click', async () => {
     button.disabled = true;
@@ -107,14 +112,12 @@ export function makeProcesses(view, owner, name) {
     }
   });
 
+  unread();
   return {
     element,
     set(container) {
       element.hidden = !isUp(container);
-      if (!isUp(container)) {
-        fill(body);
-        button.textContent = 'Show processes';
-      }
+      if (element.hidden) unread();
     },
   };
 }

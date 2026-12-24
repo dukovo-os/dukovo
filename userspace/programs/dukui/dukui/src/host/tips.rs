@@ -160,8 +160,12 @@ impl WindowHost {
     /// The element a tip is wanted for now, and its tip: under the
     /// pointer, or else under the focus while its ring shows. An element
     /// whose popover is open wants none, and under an open menu only what
-    /// is in a menu does.
+    /// is in a menu does. None is wanted while something is dragged: the
+    /// words at the pointer are what the drop does.
     fn tip_wanted(&self) -> Option<(NodeRef, Tip)> {
+        if self.drag.dragging() {
+            return None;
+        }
         if let Some(shown) = &self.tips.shown
             && self.hovers_card(shown)
         {

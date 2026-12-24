@@ -22,6 +22,7 @@ mod bring_up;
 mod change;
 mod commands;
 mod faults;
+mod follow;
 mod fusion_frames;
 mod ids;
 mod mfi_frames;
@@ -54,7 +55,8 @@ pub fn device(family: Family) -> u16 {
 pub fn try_new(sim: &Arc<Sim>, msix: bool) -> Result<MegaRaid, Error> {
     let mut alloc = |pages: usize| sim.alloc(pages);
     let mut wait = sim.waiter();
-    MegaRaid::new(sim.regs(), device(sim.family()), msix, &mut alloc, &mut wait)
+    let mut stop_dma = sim.dma_stopper();
+    MegaRaid::new(sim.regs(), device(sim.family()), msix, &mut alloc, &mut wait, &mut stop_dma)
 }
 
 /// A controller of `family` with two volumes (targets 0 and 2) and a

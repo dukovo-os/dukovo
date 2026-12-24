@@ -46,6 +46,21 @@
 //! that process, reads a link of /proc/N/ns, and makes the segment (Dukovo has
 //! no System V message queues, so the segment is shared memory).
 //!
+//! linux-core, the program of `linux-programs`, runs the cases that need a
+//! container: in alpine, with a network of its own, its credentials, two of
+//! its users kept apart, and its host name; under the seccomp filter of
+//! the first container, that filter; and in a container like the first,
+//! whose 64 MiB it fills, what linuxd still answers (ADR 0953).
+//!
+//! The steps on what a container is given and what ends it (ADR 0635): a
+//! device named by its number, to read alone; `/dev/shm` read-only; a mask
+//! over a folder with a bind beneath it; the file mode mask and the
+//! flag `no_new_privs` without a profile; and `/tmp` and `/` bound, with Hull's
+//! state hidden in both. `hull exec` goes past a pipe in `PATH`. A container
+//! ends at a signal that comes before its start, and when its keeper is
+//! killed, and `delete --force` then leaves nothing of it: one alone, and one
+//! that joined the number space of another, which lives on.
+//!
 //! Each wait is bounded by 30 seconds. The script says a line for each
 //! step that failed and then that every step passed or how many did not;
 //! every step's line is in /tmp/containers-runtime.txt, and what each
@@ -71,6 +86,7 @@ const NS_MASK_FILE: &str = "ns-mask.sh";
 const NS_SANDBOX_FILE: &str = "ns-sandbox.sh";
 const HOLD_FILE: &str = "hold.sh";
 const JOIN_FILE: &str = "join.sh";
+const GIVEN_FILE: &str = "given.sh";
 
 /// The C program the namespace steps use for what the shells of Dukovo
 /// cannot do: it makes a process in a user and a network namespace of its
@@ -78,6 +94,9 @@ const JOIN_FILE: &str = "join.sh";
 /// on the build machine as a static Linux program, like the programs of
 /// `linux-programs`, and sits on the disk as [`HELPER_FILE`].
 pub(super) const HELPER_FILE: &str = "ns-probe";
+
+/// linux-core on the disk, for its cases that run in a container alone.
+const CORE_FILE: &str = "linux-core";
 
 /// How long the script may take, in seconds: the unpacking of two images,
 /// three containers and each of its waits at its limit.
@@ -248,6 +267,26 @@ check uid-map-outside '^uidmap: outside \[Operation not permitted\] map \[\]$' "
 outside=$(stat -c %u "$HOME/alpine-work/owned" 2>/dev/null)
 if [ "$outside" = "$own" ]; then pass owner-outside; else fail owner-outside "owned by '$outside', not $own"; fi
 
+# linux-core's cases that need a container, in alpine with a network of its
+# own and with set-user-ID programs that give what they say: its files are
+# in the folder of alice's.
+c=$bundles/core
+mkdir -p "$c"
+sed -e 's|"noNewPrivileges": true|"noNewPrivileges": false|' \
+	-e 's|"args": \["sh", "/probe/alpine.sh"\]|"args": ["/probe/linux-core", "credentials", "users", "uts"]|' \
+	-e 's|"env": \[|"env": ["TMPDIR=/work", |' \
+	-e 's|"namespaces": \[|"namespaces": [{"type": "network"}, |' "$a/config.json" > "$c/config.json"
+hull run --bundle "$c" core > "$out/core.log" 2>&1 < /dev/null
+for about in credentials users uts; do
+	check "core-$about" "^linux-core: $about ok\$" "$out/core.log"
+done
+step core-filter-spec bundle core-filter '"-c", "exec /probe/linux-core --no-files exec_filter"'
+hull run --bundle "$bundles/core-filter" core-filter > "$out/core-filter.log" 2>&1 < /dev/null
+check core-filter '^linux-core: exec_filter ok$' "$out/core-filter.log"
+step core-full-spec bundle core-full '"-c", "exec /probe/linux-core --no-files memory_full"'
+hull run --bundle "$bundles/core-full" core-full > "$out/core-full.log" 2>&1 < /dev/null
+check core-full '^linux-core: memory_full ok$' "$out/core-full.log"
+
 # alpine twice from a writable snapshot of its layer: new names at the top
 # of the root and in /dev, and the file at the top kept for the next run.
 w=$bundles/alpine-writable
@@ -371,9 +410,83 @@ config join-net join.sh "$(with network /proc/$np/ns/net)"
 hull run --bundle "$bundles/join-net" join-net > "$out/join-net.log" 2>&1 < /dev/null
 same join-net-link "$("$probe" link /proc/$np/ns/net 2>&1)" "$(sed -n 's/^join: net //p' "$out/join-net.log")"
 kill "$np" 2>/dev/null
+
+# A pipe the container leaves in PATH is no program, and no one waits for
+# its other end.
+step pipe hull exec hold mkfifo -m 755 /work/true
+step exec-past-pipe timeout 30 hull exec --env PATH=/work:/usr/bin:/bin hold true
+timeout 30 hull exec hold /work/true > "$out/exec-pipe.log" 2>&1
+check exec-pipe-refused 'permission denied' "$out/exec-pipe.log"
 step hold-kill hull kill hold TERM
 if status hold stopped; then pass hold-stopped; else fail hold-stopped "hull state hold says not stopped"; fi
 step hold-delete hull delete hold
+
+# What a container is given: urandom by its number with a rule to read it
+# (null and zero take writes on a read-only place too), /dev/shm read-only,
+# and a mask over a folder with a bind beneath it.
+config given given.sh "$every" '"/deep", "/tmp"'
+number='"type": "c", "major": 1, "minor": 9'
+sed -i -e "s|\"mounts\": \[|\"mounts\": [{\"destination\": \"/deep/in\", \"type\": \"bind\", \"source\": \"$disk\", \"options\": [\"rbind\"]},|" \
+	-e "s|\"maskedPaths\"|\"devices\": [{\"path\": \"/dev/seeds\", $number}], \"readonlyPaths\": [\"/dev/shm\"], \"resources\": {\"devices\": [{\"allow\": false, \"access\": \"rwm\"}, {\"allow\": true, $number, \"access\": \"r\"}]}, \"maskedPaths\"|" \
+	"$bundles/given/config.json"
+hull run --bundle "$bundles/given" given > "$out/given.log" 2>&1 < /dev/null
+check given-umask '^g: umask 0022$' "$out/given.log"
+check given-no-new-privs '^g: NoNewPrivs: 1$' "$out/given.log"
+check given-device '^g: device 8$' "$out/given.log"
+check given-device-write '^g: device refuses$' "$out/given.log"
+check given-read-only '^g: shm refuses$' "$out/given.log"
+check given-masked '^g: masked 0 0$' "$out/given.log"
+
+# Hull's state, which it trusts, in a bind of the folder above it, and of
+# the root of a session, which is a view's own and is bound by its entries.
+for hidden in "hidden-tmp /tmp /work" "hidden-root / /work/tmp"; do
+	set -- $hidden
+	config "$1" given.sh "$every"
+	sed -i -e "s|\"source\": \"$work\"|\"source\": \"$2\"|" \
+		-e "s|\"/probe/given.sh\"|\"-c\", \"ls -A $3/hull; touch $3/containers-runtime/$1\"|" "$bundles/$1/config.json"
+	hull run --bundle "$bundles/$1" "$1" > "$out/$1.log" 2>&1 < /dev/null
+	if [ ! -s "$out/$1.log" ] && [ -e "$out/$1" ]; then pass "$1"; else fail "$1" "$(tail -n 1 "$out/$1.log")"; fi
+done
+
+# A signal to a container that has not started ends it.
+config made hold.sh "$every"
+hull create --bundle "$bundles/made" made > "$out/made.log" 2>&1 < /dev/null
+step made-kill hull kill made TERM
+if status made stopped; then pass made-stopped; else fail made-stopped "hull state made says not stopped"; fi
+step made-delete hull delete made
+
+# A container does not outlive its keeper: lone, and guest, which joined the
+# number space of host, whose process 1 is not guest's to end and lives on.
+# The two have IDs that are alike in all that their domains' names hold.
+host=myservice-production-web-1
+guest=myservice-production-web-2
+# held NAME NAMESPACES: the container NAME runs hold.sh, with process 1's
+# number in $first.
+held() {
+	config "$1" hold.sh "$2"
+	hull create --bundle "$bundles/$1" "$1" > "$out/$1.log" 2>&1 < /dev/null
+	step "$1-start" hull start "$1"
+	if written "$out/$1.log" '^hold: ready'; then pass "$1-ready"; else fail "$1-ready" "$(tail -n 1 "$out/$1.log")"; fi
+	first=$(hull state "$1" | sed -n 's/.*"pid": *\([0-9][0-9]*\).*/\1/p')
+	if [ -n "$first" ] && [ -e "/processes/$first" ]; then pass "$1-running"; else fail "$1-running" "no process '$first'"; fi
+}
+# unkept NAME: the container NAME, whose process 1 is $first, ends once its
+# keeper is killed, and is deleted.
+unkept() {
+	step "$1-keeper" kill -9 "$(sed -n 's/.*"keeper": *\([0-9][0-9]*\).*/\1/p' "/tmp/hull/$1/state.json")"
+	step "$1-delete" hull delete --force "$1"
+	if [ -e "/processes/$first" ]; then fail "$1-gone" "process $first still runs"; else pass "$1-gone"; fi
+}
+held lone "$every"
+unkept lone
+held $host "$every"
+hostpid=$first
+held $guest "$(with pid /proc/$hostpid/ns/pid)"
+paths=$(sed -n 's/^domain: //p' "/processes/$hostpid/status" "/processes/$first/status" | sort -u | wc -l)
+if [ "$paths" = 2 ]; then pass domains-differ; else fail domains-differ "the two containers' domains have $paths names"; fi
+unkept $guest
+if [ -e "/processes/$hostpid" ] && status $host running; then pass host-lives; else fail host-lives "process $hostpid ended with $guest's keeper"; fi
+step host-delete hull delete --force $host
 
 if [ "$failed" -eq 0 ]; then
 	echo "containers-runtime: every step passed"
@@ -571,6 +684,16 @@ echo "join: net $(readlink /proc/self/ns/net)"
 echo "join: shm $(ipcs -m | grep -c 0x00004d4b)"
 "#;
 
+/// What the container runs that shows what it was given: a line for each.
+const GIVEN: &str = r#"#!/bin/sh
+echo "g: umask $(umask)"
+echo "g: NoNewPrivs: $(sed -n 's/^NoNewPrivs:[^0-9]*//p' /proc/self/status)"
+echo "g: device $(head -c 8 /dev/seeds | wc -c)"
+if { echo x > /dev/seeds; } 2> /dev/null; then echo "g: device takes"; else echo "g: device refuses"; fi
+if touch /dev/shm/made 2> /dev/null; then echo "g: shm takes"; else echo "g: shm refuses"; fi
+echo "g: masked $(ls -A /deep | wc -l) $(ls -A /tmp | wc -l)"
+"#;
+
 /// The C program of [`HELPER_FILE`], by what it is given: `unshare FILE`
 /// does what `unshare --user --net --fork sleep` does and writes the
 /// number of the sleeper, here a process that waits to be killed, to FILE;
@@ -701,7 +824,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-runtime",
-    about: "Hull, Dukovo's container runtime (ADR 0635), runs OCI containers as alice: hull image unpack makes busybox's and alpine's layers snapshots in her Btrfs home; hull spec --rootless, edited with sed, gives the host name box, 64 MiB, 32 threads and a seccomp filter; create, state, list, start, kill TERM and delete; inside, id, the host name, /proc/self/status, ps, memory.max, mount, System V and the filter say what the container is; a memory hog fails its allocation and memory.events counts it; alpine's apk runs without a network, an owner set inside is alice's outside, and a user namespace its root makes sees the files by its own ids (ADR 0639); from a writable snapshot, alpine makes a file and a folder at the top of its root and a file in /dev, and the file is there when it runs again (ADR 0640); in a container with /etc/shadow masked, unshare -m gives its root a copy of the mounts to bind, mount, unmount, chroot and pivot_root in, with the container's view unchanged, the mask cannot be detached or left out of a copy, a mask its root made is locked after unshare -Urm, a sandbox of unshare -Urmnpf --mount-proc has its own process 1, lo and links, and nsenter into a sibling sandbox's network is refused; alpine's unshare -r gives root 0, a map written once and several lines within the container's ids; containers join another's ipc and cgroup by /proc/PID/ns path and see its links and System V segment, and one joins the network namespace of a process of alice's, while a mount namespace path is refused (ADRs 0638 and 0639)",
+    about: "Hull, Dukovo's container runtime (ADR 0635), runs OCI containers as alice: hull image unpack makes busybox's and alpine's layers snapshots in her Btrfs home; hull spec --rootless, edited with sed, gives the host name box, 64 MiB, 32 threads and a seccomp filter; create, state, list, start, kill TERM and delete; inside, id, the host name, /proc/self/status, ps, memory.max, mount, System V and the filter say what the container is; a memory hog fails its allocation and memory.events counts it; alpine's apk runs without a network, an owner set inside is alice's outside, and a user namespace its root makes sees the files by its own ids (ADR 0639); from a writable snapshot, alpine makes a file and a folder at the top of its root and a file in /dev, and the file is there when it runs again (ADR 0640); in a container with /etc/shadow masked, unshare -m gives its root a copy of the mounts to bind, mount, unmount, chroot and pivot_root in, with the container's view unchanged, the mask cannot be detached or left out of a copy, a mask its root made is locked after unshare -Urm, a sandbox of unshare -Urmnpf --mount-proc has its own process 1, lo and links, and nsenter into a sibling sandbox's network is refused; alpine's unshare -r gives root 0, a map written once and several lines within the container's ids; containers join another's ipc and cgroup by /proc/PID/ns path and see its links and System V segment, and one joins the network namespace of a process of alice's, while a mount namespace path is refused (ADRs 0638 and 0639); linux-core's cases for a container pass in one: its credentials, two of its users who reach no process of each other's and see nothing of it in /proc but what everyone does, set-user-ID programs and scripts, its host name and its seccomp filter (ADRs 0632 and 0634), and /proc and netlink sockets that linuxd still answers once the container's memory is full (ADR 0953); hull exec goes past a pipe in PATH, a container has a file mode mask of 022, no_new_privs without a profile, urandom by its number to read alone, a read-only /dev/shm and an empty folder over a masked one with a bind in it, a bind of /tmp or of / shows no state of Hull's, and a container whose keeper is killed ends and is deleted, one that joined another's number space too, while the other lives on (ADR 0635)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -743,6 +866,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         (NS_SANDBOX_FILE, NS_SANDBOX),
         (HOLD_FILE, HOLD),
         (JOIN_FILE, JOIN),
+        (GIVEN_FILE, GIVEN),
         (super::containers_monitor::SCRIPT_FILE, super::containers_monitor::SCRIPT),
         (super::containers_monitor::TALK_FILE, super::containers_monitor::TALK),
     ];
@@ -751,6 +875,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         std::fs::write(&file, text).map_err(|err| format!("writing {}: {err}", file.display()))?;
     }
     build_helper(ctx, &staged.join(HELPER_FILE))?;
+    super::linux_programs::build_core_with(ctx, "cc", &staged.join(CORE_FILE))?;
     let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
     mkfs.args(["-F", "32", "-n", disk.label, "-i", "494d4753", "-C"])
         .arg(path)
@@ -834,6 +959,19 @@ mod tests {
     }
 
     #[test]
+    fn linux_core_runs_every_case_that_needs_a_container() {
+        let source = include_str!("../../../../../userspace/linux/core.c");
+        let table = source.split_once("NAMED_ONLY[] = {").unwrap().1.split_once("};").unwrap().0;
+        for line in table.lines().filter_map(|line| line.trim().strip_prefix("{\"")) {
+            let case = line.split_once('"').unwrap().0;
+            assert!(SCRIPT.contains(&format!("/probe/{CORE_FILE}")));
+            let named = SCRIPT.contains(&format!("\"{case}\""))
+                || SCRIPT.contains(&format!("--no-files {case}"));
+            assert!(named, "no container runs linux-core's case {case}");
+        }
+    }
+
+    #[test]
     fn each_wait_is_bounded_by_30_seconds() {
         assert_eq!(SCRIPT.matches("while [ $i -lt 30 ]").count(), 2);
         assert!(SCRIPT.contains("sleep 1"));
@@ -845,7 +983,7 @@ mod tests {
 
     #[test]
     fn the_namespace_steps_run_their_programs_from_the_disk() {
-        for file in [NS_FILE, HOLD_FILE, JOIN_FILE] {
+        for file in [NS_FILE, HOLD_FILE, JOIN_FILE, GIVEN_FILE] {
             assert!(SCRIPT.contains(&format!(" {file} ")), "{file} is no bundle's program");
         }
         assert!(NS.contains(&format!("/probe/{NS_MOUNT_FILE}")));
@@ -862,6 +1000,9 @@ mod tests {
         }
         for line in ["join: ipc ", "join: cgroup ", "join: net ", "join: shm "] {
             assert!(JOIN.contains(line), "{line}");
+        }
+        for line in ["umask", "NoNewPrivs:", "device refuses", "shm refuses", "masked"] {
+            assert!(GIVEN.contains(&format!("echo \"g: {line}")), "{line}");
         }
     }
 

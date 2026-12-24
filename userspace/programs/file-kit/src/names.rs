@@ -217,6 +217,13 @@ pub fn day(day: Date, today: Date) -> Text {
     }
 }
 
+/// A day within a year that is still to come, which needs no year to be
+/// known: "Today" or "January 22".
+#[must_use]
+pub fn coming(day: Date, today: Date) -> Text {
+    if day == today { t!("file-kit-today") } else { format::long_month_day(day) }
+}
+
 /// Since when something is, within a sentence: "9:38 PM" for today, else
 /// the day.
 #[must_use]
@@ -354,6 +361,11 @@ mod tests {
         assert_eq!(when("2026-12-02", 9), "December 2");
         assert_eq!(when("2025-12-02", 9), "December 2, 2025");
         assert_eq!(when("2026-12-24", 9), "December 24", "a clock was wrong");
+        let comes = |day: &str| said(&coming(day.parse().unwrap(), now.date()));
+        assert_eq!(
+            (comes("2026-12-23"), comes("2027-01-22")),
+            ("Today".into(), "January 22".into())
+        );
         assert_eq!(next_day(now), "2026-12-24".parse::<Date>().unwrap().at(Time::new(0, 0)));
         assert_eq!(instant(moment(now)), now);
         let before = Moment(-5, 0);

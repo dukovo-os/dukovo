@@ -135,8 +135,9 @@ const addArgs = (values) => {
 /** Only what differs from `bond`, for `network bond set`. */
 export function setArgs(bond, values) {
   const args = { name: bond.name };
-  const before = bond.ports.map((one) => one.name);
-  if (before.join(' ') !== values.ports.join(' ')) args.ports = values.ports.join(' ');
+  // The bond and the port answers may name the ports in different orders.
+  const set = (names) => [...names].sort().join(' ');
+  if (set(bond.ports.map((one) => one.name)) !== set(values.ports)) args.ports = values.ports.join(' ');
   if (values.mode !== bond.mode) args.mode = values.mode;
   if (values.hash && values.hash !== bond.hash) args.hash = values.hash;
   if (values.rate && values.rate !== bond.rate) args.rate = values.rate;

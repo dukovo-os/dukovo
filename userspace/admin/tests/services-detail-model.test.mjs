@@ -13,7 +13,7 @@ import test from 'node:test';
 import { makeTime } from '../lib/time.js';
 import {
   bannerOf, BOOT_HINT, complaintOf, consoleCommand, consoleWords, controlsOf, explainable, healthOf, holdsRows, needsRows, nowMsOf, READER_LINE,
-  readyWords, restartWords, runsOf, triedOf, unknownService, unknownWords, wordsFor,
+  readyWords, restartWords, runsOf, TIMER_HINT, triedOf, unknownService, unknownWords, wordsFor,
 } from '../pages/services/detail-model.js';
 import { fileOf, limitsRows, socketsRows, tryCommand } from '../pages/services/limits-model.js';
 import {
@@ -47,8 +47,8 @@ test('each button runs the action of its name', () => {
 });
 
 test('the switch Starts at boot turns it on or off by what the file says, and names the action it runs', () => {
-  assert.deepEqual(controlsOf(service('a', '', 'running', 1), true).boot, { on: true, action: 'service.disable', fixed: false });
-  assert.deepEqual(controlsOf(service('a', '', 'running', 1, { enabled: false }), true).boot, { on: false, action: 'service.enable', fixed: false });
+  assert.deepEqual(controlsOf(service('a', '', 'running', 1), true).boot, { on: true, action: 'service.disable', fixed: false, timer: false });
+  assert.deepEqual(controlsOf(service('a', '', 'running', 1, { enabled: false }), true).boot, { on: false, action: 'service.enable', fixed: false, timer: false });
   assert.equal(controlsOf(service('a', '', 'stopped', 1, { enabled: false }), true).note, null);
 });
 
@@ -66,7 +66,7 @@ test('admind and authd cannot be stopped, restarted or turned off from the page,
 test('a console service that is not running may be run, and one that is off may be turned on', () => {
   const down = controlsOf(service('authd', '', 'failed', 1, { enabled: false }), true);
   assert.deepEqual(ids(down), ['start']);
-  assert.deepEqual(down.boot, { on: false, action: 'service.enable', fixed: false });
+  assert.deepEqual(down.boot, { on: false, action: 'service.enable', fixed: false, timer: false });
   assert.equal(down.note, null, 'nothing is refused, so nothing is said');
 });
 
@@ -85,6 +85,17 @@ test('each action has the words of what it does, with the name in them', () => {
   assert.match(BOOT_HINT, /also starts the service now.*also stops it/);
 });
 
+test('a service that its timer starts is turned on and off as a timer: nothing says that it starts at boot or now', () => {
+  assert.deepEqual(controlsOf(service('a', '', 'stopped', 1, { timer: true }), true).boot, { on: true, action: 'service.disable', fixed: false, timer: true });
+  for (const action of ['service.enable', 'service.disable']) {
+    const words = wordsFor(action, 'tidy', true);
+    assert.deepEqual(Object.keys(words).sort(), Object.keys(wordsFor(action, 'tidy')).sort());
+    for (const said of [...Object.values(words), TIMER_HINT]) assert.doesNotMatch(said, /boot|now/);
+  }
+  assert.equal(wordsFor('service.enable', 'tidy', true).done, 'The timer of tidy is on.');
+  assert.equal(wordsFor('service.start', 'tidy', true).done, 'tidy started.');
+});
+
 test('a service that is not running or done is explained', () => {
   const yes = ['failed', 'stopped', 'disabled', 'pending', 'waiting', 'stopping'];
   for (const state of ['running', 'starting', 'listening', 'done', ...yes]) assert.equal(explainable({ state }), yes.includes(state), state);
@@ -97,6 +108,10 @@ test('the banner is the explanation: the sentence, the fix and the service behin
   const behind = { sentence: 'db is stopped: it requires disk, which failed.', chain: ['db', 'disk'], root: 'disk', fix: null };
   assert.deepEqual(bannerOf(service('db', '', 'stopped', 1), behind), { kind: 'warn', sentence: behind.sentence, fix: null, root: 'disk' });
   assert.equal(bannerOf(service('db', '', 'stopped', 1), { ...behind, fix: '' }).fix, null);
+  // A timer's service is stopped between its times, which is no fault.
+  const timed = { enabled: true, timer: true };
+  assert.equal(bannerOf(service('tidy', '', 'stopped', 1, timed), explanation).kind, 'info');
+  assert.equal(bannerOf(service('tidy', '', 'failed', 1, timed), explanation).kind, 'bad');
 });
 
 test('when the explanation cannot be read, Spark\'s own words of the service are the banner', () => {

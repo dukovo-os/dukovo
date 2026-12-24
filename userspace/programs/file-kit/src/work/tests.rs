@@ -78,6 +78,35 @@ fn work_is_asked_and_its_steps_are_told() {
 }
 
 #[test]
+fn who_asked_is_told_once_that_the_job_goes_on_and_no_administrator_is_asked() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let _jobs = docd.jobs();
+    played.accept();
+    let list = played.asked_for(&Ask::Jobs);
+    let is = |id, state| Answer::Row(Box::new(row(id, state)));
+    played.answer(list, Answer::Jobs(Group { rows: Vec::new(), more: false }));
+    let mut told = docd.act(Act::Copy, copies(1, ""));
+    let asked = played.asked().id;
+    played.answer(list, is(3, State::Asking));
+    played.answer(asked, Answer::Job(3));
+    played.answer(list, is(4, State::Running));
+    assert_eq!(next(&mut told), Step::Job(3));
+    played.answer(list, is(3, State::Running));
+    assert_eq!(next(&mut told), Step::GoesOn);
+    played.answer(list, is(3, State::Paused));
+    played.answer(asked, Answer::Ended(end(1)));
+    assert_eq!(next(&mut told), Step::Ended(end(1)));
+    // The list may say it first.
+    let mut told = docd.act(Act::Copy, copies(1, ""));
+    let asked = played.asked().id;
+    played.answer(list, is(5, State::Running));
+    played.answer(asked, Answer::Job(5));
+    assert_eq!(next(&mut told), Step::Job(5));
+    assert_eq!(next(&mut told), Step::GoesOn);
+}
+
+#[test]
 fn many_items_go_in_lines_that_docd_takes() {
     let mut played = Played::new();
     let docd = played.docd();
@@ -187,13 +216,15 @@ fn the_last_answers_of_a_docd_that_ends_are_heard() {
 fn a_docd_that_ends_again_and_again_is_not_asked_all_the_time() {
     let mut played = Played::new();
     let docd = played.docd();
-    let _jobs = docd.jobs();
+    let mut jobs = docd.jobs();
     let mut waits = Vec::new();
     for _ in 0..4 {
         let began = std::time::Instant::now();
         played.accept();
         waits.push(began.elapsed());
         played.end();
+        // What is asked before the end was noticed is lost with it.
+        assert_eq!(next(&mut jobs), JobsNews::Away);
     }
     assert!(waits[3] > std::time::Duration::from_millis(900), "{waits:?}");
     // The next try would be in two seconds, but a person asks now.

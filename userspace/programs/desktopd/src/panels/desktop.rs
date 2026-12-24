@@ -450,6 +450,7 @@ impl Desktop {
             name: Text::data(&icon.name),
             icon: side,
             chosen,
+            resting: self.in_window,
             shaded,
             position: (n + 1, icons.len()),
         };
@@ -529,7 +530,8 @@ fn picture(desk: &Desk, launcher: &str) -> Element<DesktopCommand> {
 
 /// The name under an icon.
 fn name(words: &str) -> Element<DesktopCommand> {
-    crate::look::words(Text::data(words)).two_lines(LINE).centered().halo().into_element()
+    let words = crate::look::words(Text::data(words)).style(TextStyle::caption());
+    words.two_lines(LINE).centered().halo().into_element()
 }
 
 impl Component for Desktop {

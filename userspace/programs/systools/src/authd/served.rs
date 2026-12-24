@@ -116,7 +116,7 @@ impl Served {
         let connection = File::options().read(true).write(true).open("/devices/fuse")?;
         let slot = sysapi::kernel::slot_of(&connection);
         let root = sysapi::kernel::new_descriptor(|to| {
-            directory::serve_fuse(&SYS, startup::SLOT_ROOT, slot, to)
+            directory::serve_fuse(&SYS, startup::SLOT_ROOT, slot, to, 0)
         });
         let root = root.map_err(sysapi::kernel::io_error)?;
         connection::begin(&connection, &root, (user.uid, user.gid))?;
@@ -145,18 +145,19 @@ impl Served {
         self.server = None;
         if in_peace {
             (self.short, self.rest) = (0, None);
-            return connection::resend(&self.connection);
-        }
-        // Who waits at its socket hears that nobody comes, and the next
-        // server gets another socket.
-        self.listener = None;
-        if ran >= SOON {
-            (self.short, self.rest) = (0, None);
         } else {
-            let rest = Duration::from_secs(1 << self.short.min(5)).min(REST_MAX);
-            (self.short, self.rest) = (self.short + 1, Some(now + rest));
+            // Who waits at its socket hears that nobody comes, and the next
+            // server gets another socket.
+            self.listener = None;
+            if ran >= SOON {
+                (self.short, self.rest) = (0, None);
+            } else {
+                let rest = Duration::from_secs(1 << self.short.min(5)).min(REST_MAX);
+                (self.short, self.rest) = (self.short + 1, Some(now + rest));
+            }
         }
-        connection::fail_taken(&self.connection)
+        // What the server was asked and did not answer.
+        connection::resend(&self.connection)
     }
 }
 

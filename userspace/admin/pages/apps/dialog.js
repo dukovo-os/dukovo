@@ -66,6 +66,8 @@ export function openQuestion(view, {
   });
   dialog.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    // A second press or Enter while the change runs would run it twice.
+    if (working) return;
     fill(errors);
     working = true;
     let done = false;

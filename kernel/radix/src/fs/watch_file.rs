@@ -15,6 +15,15 @@
 //! on Linux; an event equal to the last one queued is not queued again.
 //! `control`'s FIONREAD gives the bytes the records waiting take.
 //!
+//! What the queue takes is charged to the account of the process that made
+//! the file, whoever makes the changes it is told of: a process that never
+//! reads fills its own domain's memory and no one else's. An event its
+//! domain has no room for is lost as one past the queue's most is. An
+//! account has [`WATCH_FILES_MAX`] watch files at most, as Linux's
+//! `max_user_instances` has it for a user.
+//!
+//! [`WATCH_FILES_MAX`]: radix_abi::file::WATCH_FILES_MAX
+//!
 //! A watch file is a node of the pipe filesystem, as a tunnel's file is. Its
 //! watches are in `super::notify`'s table too, which tells its [`Inbox`]
 //! of a change: the inbox is what the watches know of the file, and the
@@ -38,6 +47,7 @@ use radix_linux::notify::{
     EVENT_SIZE, IN_ALL_EVENTS, IN_EXCL_UNLINK, IN_IGNORED, IN_MASK_ADD, IN_MASK_CREATE, IN_ONESHOT,
     IN_Q_OVERFLOW,
 };
+use radix_mm::ring::Ring;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::{Mutex, SpinLock};
 use radix_vfs::mount::Location;
@@ -46,10 +56,10 @@ use radix_vfs::{Access, In, KArc, Kind, Node, NodeRef, Out, Stat, mem, next_id};
 use super::notify::{self, Watch};
 use super::{Description, FileObject, pipe};
 use crate::sched::{self, wait::WaitCount};
-use crate::user::account::Account;
+use crate::user::UserRef;
+use crate::user::account::{Account, AccountRef, Charge, WatchSlot};
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
-use crate::user::{Fifo, UserRef};
 
 /// The name of an event's entry: shared by the events of every watch
 /// file a change tells.
@@ -59,17 +69,27 @@ pub type Name = KArc<Vec<u8, Kmalloc>>;
 /// its NUL, padded to a multiple of 16.
 const RECORD_MAX: usize = EVENT_SIZE + 256;
 
+/// What a name takes beside its bytes: the block of its own that they are
+/// in, and the one it is counted and found by.
+const NAME_BYTES: u64 = 64;
+
+/// The slots a queue has at first.
+const QUEUE_FIRST: usize = 16;
+
 /// One event a program has yet to read.
 struct Event {
     wd: i32,
     mask: u32,
     cookie: u32,
     name: Option<Name>,
+    /// What its name takes, while the queue holds it.
+    charge: Option<Charge>,
 }
 
 impl Event {
     /// The event that stands for those the queue had no room for.
-    const OVERFLOW: Event = Event { wd: -1, mask: IN_Q_OVERFLOW, cookie: 0, name: None };
+    const OVERFLOW: Event =
+        Event { wd: -1, mask: IN_Q_OVERFLOW, cookie: 0, name: None, charge: None };
 
     fn name(&self) -> &[u8] {
         self.name.as_deref().map_or(&[], |name| &name[..])
@@ -93,7 +113,11 @@ impl Event {
 
 /// What a watch file holds unread, behind its lock.
 struct Events {
-    queue: Fifo<Event>,
+    /// Told and read with the lock held, whoever changes a watched file
+    /// waiting for it, so that nothing in it moves however full it is.
+    queue: Ring<Event, Kmalloc>,
+    /// What the queue's slots take, used or not.
+    slots: Option<Charge>,
     /// How many bytes the records of the queue take.
     bytes: usize,
     /// Whether an `IN_Q_OVERFLOW` event is queued.
@@ -113,30 +137,60 @@ enum Next {
 }
 
 impl Events {
-    /// Queues `event`, unless the queue is full, when one overflow event
-    /// stands for it, or it repeats the last.
-    fn enqueue(&mut self, event: Event) {
+    /// Queues `event`, charged to `account`, unless the queue is full or
+    /// the account's domain is, when one overflow event stands for it, or
+    /// it repeats the last.
+    fn enqueue(&mut self, mut event: Event, account: &AccountRef) {
         if self.queue.len() >= WATCH_QUEUE_MAX as usize {
-            self.overflow();
+            self.overflow(account);
             return;
         }
         if self.queue.back().is_some_and(|last| event.repeats(last)) {
             return;
         }
+        if event.name.is_some() {
+            event.charge = Account::charge(account, NAME_BYTES + event.name().len() as u64).ok();
+            if event.charge.is_none() {
+                self.overflow(account);
+                return;
+            }
+        }
         let size = event.record_len();
-        if self.queue.push_back(event).is_ok() {
+        if self.make_room(account) && self.queue.push_back(event).is_ok() {
             self.bytes += size;
         } else {
-            self.overflow();
+            self.overflow(account);
         }
     }
 
+    /// Makes room in the queue for one more event, doubling its slots when
+    /// all are in use, charged to `account` first; says whether it could.
+    fn make_room(&mut self, account: &AccountRef) -> bool {
+        let slots = self.queue.slots();
+        if self.queue.len() < slots {
+            return true;
+        }
+        // The overflow event is the one past the most.
+        let left = (WATCH_QUEUE_MAX as usize + 1).saturating_sub(slots);
+        let more = slots.max(QUEUE_FIRST).min(left);
+        let bytes = (more * Ring::<Event, Kmalloc>::SLOT_BYTES) as u64;
+        let Ok(charge) = Account::charge(account, bytes) else { return false };
+        if more == 0 || !self.queue.grow(more) {
+            return false;
+        }
+        match &mut self.slots {
+            Some(slots) => slots.absorb(charge),
+            None => self.slots = Some(charge),
+        }
+        true
+    }
+
     /// Notes that events were lost: queues an overflow event, once.
-    fn overflow(&mut self) {
+    fn overflow(&mut self, account: &AccountRef) {
         if self.overflow_queued || self.overflow_owed {
             return;
         }
-        if self.queue.push_back(Event::OVERFLOW).is_ok() {
+        if self.make_room(account) && self.queue.push_back(Event::OVERFLOW).is_ok() {
             self.overflow_queued = true;
             self.bytes += EVENT_SIZE;
         } else {
@@ -181,6 +235,10 @@ impl Events {
 /// waits and polls on it. A watch holds it by a reference that does not
 /// keep it, so that the file goes with its last description.
 pub struct Inbox {
+    /// The file's place among those of the account of the process that
+    /// made it, which its events are charged to. It keeps the account, so
+    /// that no charge that goes with the lock below held is its last.
+    maker: WatchSlot,
     events: SpinLock<Events>,
     /// How many records are waiting, and the bytes they take, as the
     /// queue says, for the waits, polls and FIONREAD.
@@ -191,10 +249,16 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    fn new() -> Inbox {
-        let events =
-            Events { queue: Fifo::new(), bytes: 0, overflow_queued: false, overflow_owed: false };
+    fn new(maker: WatchSlot) -> Inbox {
+        let events = Events {
+            queue: Ring::new_in(HEAP.with(Flags::ATOMIC)),
+            slots: None,
+            bytes: 0,
+            overflow_queued: false,
+            overflow_owed: false,
+        };
         Inbox {
+            maker,
             events: SpinLock::new(events),
             waiting: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
@@ -211,9 +275,9 @@ impl Inbox {
     /// with [`Inbox::changed`], once for all it queued.
     pub fn queue(&self, number: u32, mask: u32, cookie: u32, name: Option<Name>) {
         // A watch's number is at most i32::MAX (`WatchFile::add`).
-        let event = Event { wd: number as i32, mask, cookie, name };
+        let event = Event { wd: number as i32, mask, cookie, name, charge: None };
         let mut events = self.events.lock();
-        events.enqueue(event);
+        events.enqueue(event, self.maker.account());
         self.publish(&events);
     }
 
@@ -328,10 +392,12 @@ pub fn watch_file_of(node: &NodeRef) -> Option<&WatchFile> {
 ///
 /// # Errors
 ///
-/// no_memory, and the slot's status if the file cannot go there.
+/// no_room past the account's share of watch files, no_memory, and the
+/// slot's status if the file cannot go there.
 pub fn make(user: &UserRef, to: u32, flags: PipeFlags) -> Result<(), Status> {
     let no_memory = |_| Kernel::NoMemory.status(0);
-    let inbox = mem::arc(Inbox::new()).map_err(no_memory)?;
+    let maker = Account::take_watch_file(user.process.account())?;
+    let inbox = mem::arc(Inbox::new(maker)).map_err(no_memory)?;
     let held = Held { watches: Vec::new_in(HEAP.with(Flags::MAY_SLEEP)), next: 1 };
     let node: NodeRef =
         mem::arc(WatchFile { id: next_id(), inbox, held: Mutex::new(held) }).map_err(no_memory)?;

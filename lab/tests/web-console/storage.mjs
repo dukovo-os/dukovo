@@ -293,7 +293,8 @@ async function scrubMirror(t, page, mirror) {
   for (;;) {
     const words = (await scrubButton(page).innerText()).split("\n")[0].trim();
     if (words === "Scrub the mirror") break;
-    ensure(/^Scrubbing…/.test(words), `the scrub's button says ${JSON.stringify(words)}`);
+    // It starts before it scrubs, and a small mirror is scrubbed at once.
+    ensure(/^(Starting|Scrubbing)…/.test(words), `the scrub's button says ${JSON.stringify(words)}`);
     ensure(Date.now() < until, "the scrub was not done within 8 minutes");
     await sleep(1000);
   }

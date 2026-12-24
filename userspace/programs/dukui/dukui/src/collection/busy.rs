@@ -254,6 +254,10 @@ impl AnyWidget for Chip {
         node.set_name(self.words.clone());
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn due(&self) -> Option<Duration> {
         Some(self.next)
     }

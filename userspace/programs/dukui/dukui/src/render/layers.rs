@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use dukui_render::damage::Damage;
 use dukui_render::layer::{Change, Constraint, LayerId, Property, Scrolling, Section, Spec, Track};
 use dukui_render::motion::Motion;
 use dukui_render::scene::Scene;
@@ -387,7 +388,8 @@ impl Layering {
             constraint: None,
         };
         if !told.spec.as_ref().is_some_and(|last| same(last, &spec)) {
-            changes.push(Change::Set { layer, spec: spec.clone(), changed: None });
+            let changed = told.spec.as_ref().and_then(|last| changed(last, &spec));
+            changes.push(Change::Set { layer, spec: spec.clone(), changed });
             told.spec = Some(spec);
         }
         for (index, (property, lift)) in LIFTED.into_iter().zip(element.lifts).enumerate() {
@@ -578,7 +580,8 @@ fn set(
 ) {
     let last = specs.get(&layer);
     if !last.is_some_and(|(last, _, _)| same(last, &spec)) {
-        changes.push(Change::Set { layer, spec: spec.clone(), changed: None });
+        let changed = last.and_then(|(last, _, _)| changed(last, &spec));
+        changes.push(Change::Set { layer, spec: spec.clone(), changed });
     }
     let (x, y) = last.map_or((f64::NAN, f64::NAN), |(_, x, y)| (*x, *y));
     if x != at.0 {
@@ -589,6 +592,14 @@ fn set(
         changes.push(Change::Jump { layer, property: Property::Y, value: at.1 });
     }
     specs.insert(layer, (spec, at.0, at.1));
+}
+
+/// The pixels of the scene of `spec`, of a layer that was `last`, that look
+/// different: none when any may, as in a layer of another size, or whose
+/// scene has other rows.
+fn changed(last: &Spec, spec: &Spec) -> Option<Damage> {
+    let in_place = last.size == spec.size && last.scrolling == spec.scrolling;
+    if in_place { spec.scene.changes_from(&last.scene) } else { None }
 }
 
 /// Whether two specs make the same layer: the same pixels, in the same

@@ -17,7 +17,7 @@ use crate::common::CommonCommand;
 use crate::name_sheet::{NameSheet, Names};
 use crate::pane::{Left, Pane};
 use crate::properties::{Of, Properties};
-use crate::questions::Question;
+use crate::questions::{InTrash, Question};
 use crate::window::{Atlas, Sheet};
 use crate::work_window::WorkWindow;
 use crate::working::Asked;
@@ -149,13 +149,11 @@ impl Atlas {
 
     /// Asks whether all that is in the Trash is to go for good.
     pub(super) fn ask_to_empty(&mut self, _cx: &mut Cx<Atlas>) {
+        // The list on the screen has counted the folders in it.
         let pane = self.used();
         let rows = pane.rows().filter(|_| *pane.place() == Where::Trash);
-        let count = rows.map(|rows| {
-            let count = rows.count();
-            count.folders + count.files
-        });
-        self.question = Some(Question::Empty { drive: None, count });
+        let there = rows.or(self.sidebar.trash()).map(InTrash::of);
+        self.question = Some(Question::Empty { drive: None, there });
     }
 
     /// Empties the Trash, or all of it that is on the drive attached at

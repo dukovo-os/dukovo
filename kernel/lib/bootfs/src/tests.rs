@@ -3,7 +3,7 @@
 
 use proptest::prelude::*;
 
-use super::write::{END, Headers, Writer, padding};
+use super::write::{END, Headers, Packer, Writer, padding};
 use super::*;
 
 /// The archive `ob` writes, in small.
@@ -126,6 +126,96 @@ fn keeps_symbolic_links() {
     assert_eq!(names, ["coreutils", "ls", "sh"]);
 }
 
+/// A file of two pieces, the first of which `ob` packed (to bytes that
+/// are no frame: the reader does not look), and the second not.
+fn packer() -> Packer {
+    let mut packer = Packer::new();
+    packer.add(&vec![1; PIECE], b"a frame").unwrap();
+    packer.add(&[2; 600], &[0; 89]).unwrap();
+    packer
+}
+
+#[test]
+fn a_packed_file_is_read_piece_by_piece() {
+    let mut w = Writer::new();
+    w.directory("system", 0o755, 1).unwrap();
+    w.packed("system/large", 0o755, 2, &packer()).unwrap();
+    w.file("system/plain", 0o644, 3, b"plain").unwrap();
+    let bytes = w.finish();
+    let archive = open(&bytes).unwrap();
+    let large = archive.find("system/large").unwrap();
+    assert_eq!((large.size(), large.mode, large.mtime), (PIECE as u64 + 600, 0o755, 2));
+    assert_eq!(large.data, b"");
+    let Kind::Packed(packed) = large.kind else { panic!("{:?}", large.kind) };
+    let pieces: Vec<Piece<'_>> = packed.pieces().collect();
+    assert_eq!(pieces, [Piece::Zstd(b"a frame"), Piece::Plain(&[2; 600])]);
+    assert_eq!((packed.piece_len(0), packed.piece_len(1), packed.piece_len(2)), (PIECE, 600, 0));
+    assert_eq!(packed.piece(2), None);
+    assert_eq!(packed.piece(usize::MAX), None);
+    // The next entry is found behind it, with its own bytes.
+    let plain = archive.find("system/plain").unwrap();
+    assert_eq!((plain.kind, plain.data, plain.size()), (Kind::File, &b"plain"[..], 5));
+}
+
+#[test]
+fn a_file_that_packing_does_not_make_smaller_stays_as_it_is() {
+    // Smaller by a byte less than a block, and an empty file.
+    let mut packer = Packer::new();
+    packer.add(&[7; 700], &[0; 700 - BLOCK + 1]).unwrap();
+    let mut w = Writer::new();
+    w.packed("a", 0o644, 1, &packer).unwrap();
+    packer.clear();
+    w.packed("b", 0o644, 1, &packer).unwrap();
+    let mut plain = Writer::new();
+    plain.file("a", 0o644, 1, &[7; 700]).unwrap();
+    plain.file("b", 0o644, 1, b"").unwrap();
+    assert_eq!(w.finish(), plain.finish());
+}
+
+#[test]
+fn a_packed_files_pieces_are_added_whole_and_in_order() {
+    let mut packer = Packer::new();
+    assert_eq!(packer.add(b"", b""), Err(Error::BadPacking));
+    assert_eq!(packer.add(&vec![0; PIECE + 1], b"x"), Err(Error::BadPacking));
+    packer.add(&vec![0; PIECE], b"x").unwrap();
+    packer.add(b"the last", b"x").unwrap();
+    assert_eq!(packer.add(b"one more", b"x"), Err(Error::BadPacking));
+    assert_eq!(packer.size(), PIECE as u64 + 8);
+}
+
+#[test]
+fn a_packed_files_table_must_describe_its_pieces() {
+    let size = PIECE as u64 + 600;
+    let stored = |ends: &[u32], pieces: usize| {
+        let mut bytes: Vec<u8> = ends.iter().flat_map(|end| end.to_le_bytes()).collect();
+        bytes.resize(bytes.len() + pieces, 0);
+        bytes
+    };
+    let whole = PIECE as u32;
+    assert!(Packed::new(size, &stored(&[7, 8], 8)).is_ok());
+    assert!(Packed::new(size, &stored(&[whole, whole + 600], PIECE + 600)).is_ok());
+    let bad = [
+        // A piece of nothing, one that ends before it starts, one longer
+        // than what it holds, in the middle and at the end.
+        stored(&[0, 8], 8),
+        stored(&[7, 7], 7),
+        stored(&[7, 6], 7),
+        stored(&[whole + 1, whole + 2], PIECE + 2),
+        stored(&[7, 608], 608),
+        // Bytes past the last piece, and a piece past the last byte.
+        stored(&[7, 8], 9),
+        stored(&[7, 8], 7),
+        // Part of a table, and none.
+        stored(&[7], 3),
+        Vec::new(),
+    ];
+    for (i, bytes) in bad.iter().enumerate() {
+        assert_eq!(Packed::new(size, bytes), Err(Error::BadPacking), "case {i}");
+    }
+    assert_eq!(Packed::new(0, &[]), Err(Error::BadPacking));
+    assert_eq!(Packed::new(u64::MAX, &stored(&[7, 8], 8)), Err(Error::BadPacking));
+}
+
 #[test]
 fn refuses_what_it_must() {
     // The third entry, system/bin/spark, starts at block 2.
@@ -163,6 +253,15 @@ fn refuses_what_it_must() {
         (patched(at, |h| set(h, MODE, b"12a")), Error::BadNumber),
         (patched(at, |h| set(h, (257, 6), b"tar\0\0\0")), Error::NotUstar),
         (patched(0, |h| set(h, SIZE, b"1")), Error::BadNumber),
+        // A packed file says its own size, and holds its pieces.
+        (patched(at, |h| h[TYPE] = packed::PACKED), Error::BadNumber),
+        (
+            patched(at, |h| {
+                h[TYPE] = packed::PACKED;
+                set(h, packed::UNPACKED, b"2000");
+            }),
+            Error::BadPacking,
+        ),
     ];
     for (i, (bytes, want)) in cases.iter().enumerate() {
         assert_eq!(open(bytes).err(), Some(*want), "case {i}");
@@ -208,9 +307,17 @@ proptest! {
     /// and in order.
     #[test]
     fn accepted_archives_keep_their_promises(
-        changes in proptest::collection::vec((0usize..7 * BLOCK, any::<u8>()), 0..6)
+        changes in proptest::collection::vec((0usize..7 * BLOCK, any::<u8>()), 0..6),
+        packed in any::<bool>(),
     ) {
-        let mut bytes = sample();
+        let mut bytes = if packed {
+            let mut w = Writer::new();
+            w.packed("large", 0o755, 2, &packer()).unwrap();
+            w.packed("small", 0o755, 2, &packer()).unwrap();
+            w.finish()
+        } else {
+            sample()
+        };
         for (at, value) in changes {
             bytes[at] = value;
         }
@@ -224,6 +331,15 @@ proptest! {
                 if !entry.data.is_empty() {
                     let data = entry.data.as_ptr() as usize - bytes.as_ptr() as usize;
                     prop_assert!(data + entry.data.len() <= bytes.len());
+                }
+                if let Kind::Packed(packed) = entry.kind {
+                    let mut size = 0;
+                    for (i, piece) in packed.pieces().enumerate() {
+                        let (Piece::Plain(stored) | Piece::Zstd(stored)) = piece;
+                        prop_assert!(!stored.is_empty() && stored.len() <= packed.piece_len(i));
+                        size += packed.piece_len(i) as u64;
+                    }
+                    prop_assert_eq!(size, entry.size());
                 }
                 last = Some(parts);
             }

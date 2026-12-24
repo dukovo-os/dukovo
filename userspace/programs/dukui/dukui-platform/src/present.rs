@@ -90,6 +90,7 @@ impl Canvas<'_> {
         let pass: usize = parts.iter().map(|rows| bytes(rows).len()).sum();
         if pass > 0 {
             let Some(last) = self.last else { return false };
+            measure!(crate::measure::copied(pass));
             let writer = sysapi::memory::rows::RowWriter::for_pass(pass);
             for span in parts.iter().filter(|rows| !rows.is_empty()).map(bytes) {
                 writer.write(&mut self.pixels[span.clone()], &last[span]);
@@ -114,6 +115,9 @@ pub struct Commit<'a> {
     pub configure: Option<u32>,
     /// Pixels to a point: the window shows at its size in points.
     pub scale: f64,
+    /// Whether every pixel of the frame is known to be opaque, so that
+    /// the window server copies it and draws nothing under it.
+    pub covers: bool,
 }
 
 /// The buffers a window holds, as its tests and its frame timeline count

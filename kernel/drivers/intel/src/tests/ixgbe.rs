@@ -18,7 +18,7 @@ use radix_nic::{Error, Filtered, Nic, Receive};
 use super::beyond::Beyond;
 use super::i2c::Wires;
 use super::wire::{self, Sender, Vectors};
-use super::{entry, macs, with_resources};
+use super::{entry, macs, with_resources, write_mem};
 use crate::Card as Running;
 use crate::ixgbe::{self, Mac, Phy, Port};
 use crate::{Interrupt, Lane};
@@ -491,6 +491,27 @@ fn damaged_frames_are_dropped() {
     assert!(card.deliver(&frame(3), 0));
     let len = nic.receive(&mut buffer).unwrap();
     assert_eq!(&buffer[..len], &frame(3)[..]);
+    assert_eq!(nic.dropped(), 2);
+}
+
+/// What the card did not write of a frame is never handed on: it would be
+/// what the buffer held before.
+#[test]
+fn frames_in_pieces_that_do_not_fit_their_slots_are_dropped() {
+    let card = Card::new(Mac::X540);
+    let mut nic = start(&card, Interrupt::Polled).unwrap();
+    let ring = u64::from(card.reg(RDBAL)) | (u64::from(card.reg(RDBAL + 4)) << 32);
+    // The first says that it is longer than its slot; the second goes on in
+    // the third, though it does not fill its own.
+    for n in 1..=4 {
+        assert!(card.deliver(&frame(n), 0));
+    }
+    write_mem(ring + 12, &9_000u16.to_le_bytes());
+    write_mem(ring + 16 + 8, &[0x01, 0, 0, 0]);
+    let mut buffer = [0xee; 9_728];
+    let len = nic.receive(&mut buffer).unwrap();
+    assert_eq!(&buffer[..len], &frame(4)[..]);
+    assert!(buffer[len..].iter().all(|byte| *byte == 0xee));
     assert_eq!(nic.dropped(), 2);
 }
 

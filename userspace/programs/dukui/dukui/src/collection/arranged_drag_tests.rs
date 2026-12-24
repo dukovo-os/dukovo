@@ -153,7 +153,10 @@ impl Things {
 
     fn allows(&self, offer: &DropOffer) -> Option<DropOperation> {
         let folder = matches!(offer.place::<u32, ()>(), Place::On(key) if key.is_multiple_of(2));
-        folder.then_some(offer.proposed())
+        // The keys held say what it does, as where the place has its say in
+        // it too.
+        let does = if offer.modifiers().control { offer.proposed() } else { DropOperation::Move };
+        folder.then_some(does)
     }
 
     fn says(&self, offer: &DropOffer) -> Text {
@@ -466,6 +469,15 @@ fn what_a_drop_does_is_said_at_the_pointer_with_the_key_that_changes_it() {
     assert_eq!(app.drag_caption(), None, "an order says nothing");
     let_go(&mut app, Button::Primary, beside);
     assert_eq!(app.drag_caption(), None);
+}
+
+#[test]
+fn a_press_that_became_a_drag_is_no_half_of_a_double_click() {
+    let mut app = Things { out: true, ..Things::shown(Shown::List) }.show();
+    app.drag((Role::ListItem, "Alpha"), (Role::Label, "Beside"));
+    app.click(Role::ListItem, "Alpha");
+    let sent = sent();
+    assert!(!sent.iter().any(|command| matches!(command, Desk::Open(_))), "{sent:?}");
 }
 
 #[test]

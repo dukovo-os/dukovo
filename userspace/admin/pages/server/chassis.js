@@ -8,7 +8,8 @@
 // link each. On a phone the same parts are drawn small and the list gives
 // the words.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { makeCard, open } from './cards.js';
 import {
   backOf, CHASSIS_HINT, emptySlotsWords, frontOf, identifyWords, layoutOf, layoutWords, LEGEND,
@@ -18,8 +19,8 @@ import { needsOf } from './model.js';
 const led = (kind = '') => h('span', { class: `sv-led ${kind}`.trim(), 'aria-hidden': 'true' });
 
 /** A part's button: `label` is what a screen reader says; it opens `href` when there is one. */
-function partButton(ctx, className, label, href, ...children) {
-  const one = h('button', { class: className, type: 'button', 'aria-label': label }, ...children);
+function partButton(ctx, key, className, label, href, ...children) {
+  const one = h('button', { class: className, type: 'button', 'aria-label': label, 'data-focus': key }, ...children);
   one.addEventListener('click', () => open(ctx, href));
   return one;
 }
@@ -30,7 +31,7 @@ function bayItem(ctx, bay) {
   }
   const second = { fail: 'bad', rebuild: 'amber' }[bay.kind] ?? '';
   const first = bay.kind === 'fail' ? '' : 'ok';
-  return h('li', {}, partButton(ctx, `sv-bay ${bay.kind}`, bay.label, bay.href,
+  return h('li', {}, partButton(ctx, `bay:${bay.number}`, `sv-bay ${bay.kind}`, bay.label, bay.href,
     h('span', { class: 'sv-ledrow', 'aria-hidden': 'true' }, led(first), led(second)),
     h('b', { class: 'sv-name', 'aria-hidden': 'true' }, bay.name),
     h('b', { class: 'sv-num', 'aria-hidden': 'true' }, String(bay.number)),
@@ -41,21 +42,21 @@ function bayItem(ctx, bay) {
     h('span', { class: 'sv-grip', 'aria-hidden': 'true' })));
 }
 
-function jack(ctx, one) {
+function jack(ctx, cardName, one) {
   const ledKind = { ok: 'ok', slow: 'amber', down: '' }[one.kind];
-  return h('li', {}, partButton(ctx, `sv-jack ${one.kind}`, one.label, one.href,
+  return h('li', {}, partButton(ctx, `jack:${cardName}:${one.number}`, `sv-jack ${one.kind}`, one.label, one.href,
     led(ledKind), h('b', { 'aria-hidden': 'true' }, String(one.number)), h('span', { class: 'sv-sub', 'aria-hidden': 'true' }, one.kind === 'down' ? 'No link' : one.words)));
 }
 
 function supplyItem(ctx, one) {
   if (one.empty) return h('li', {}, h('div', { class: 'sv-part off', role: 'img', 'aria-label': one.label }, h('b', {}, one.name), h('span', { 'aria-hidden': 'true' }, 'Not there')));
   const ledKind = { ok: 'ok', fail: 'bad', warn: 'amber' }[one.kind] ?? '';
-  return h('li', {}, partButton(ctx, `sv-part ${one.kind}`, one.label, one.href,
+  return h('li', {}, partButton(ctx, `supply:${one.name}`, `sv-part ${one.kind}`, one.label, one.href,
     h('span', { class: 'sv-partname', 'aria-hidden': 'true' }, led(ledKind), h('b', {}, one.name)),
     h('span', { class: one.kind === 'fail' ? 'sv-word' : '', 'aria-hidden': 'true' }, one.line)));
 }
 
-const rowOf = (ctx, name, cardName, jacks) => [h('span', { class: 'sv-rowname' }, name), h('ul', { class: 'sv-jacks', 'aria-label': `${cardName} ports` }, jacks.map((one) => jack(ctx, one)))];
+const rowOf = (ctx, name, cardName, jacks) => [h('span', { class: 'sv-rowname' }, name), h('ul', { class: 'sv-jacks', 'aria-label': `${cardName} ports` }, jacks.map((one) => jack(ctx, cardName, one)))];
 
 function slotRows(ctx, back) {
   const rows = [];
@@ -65,7 +66,7 @@ function slotRows(ctx, back) {
   for (const slot of back.slots.filter((one) => !one.empty)) rows.push(...rowOf(ctx, slot.name, `${slot.name}, ${slot.device}`, slot.jacks));
   if (back.bmc) {
     rows.push(h('span', { class: 'sv-rowname' }, 'BMC'), h('ul', { class: 'sv-jacks', 'aria-label': 'BMC port' },
-      h('li', {}, partButton(ctx, 'sv-jack ok', back.bmc.label, back.bmc.href, led('ok'), h('b', { 'aria-hidden': 'true' }, 'BMC'), h('span', { class: 'sv-sub', 'aria-hidden': 'true' }, back.bmc.address)))));
+      h('li', {}, partButton(ctx, 'bmc-port', 'sv-jack ok', back.bmc.label, back.bmc.href, led('ok'), h('b', { 'aria-hidden': 'true' }, 'BMC'), h('span', { class: 'sv-sub', 'aria-hidden': 'true' }, back.bmc.address)))));
   }
   return rows;
 }
@@ -73,11 +74,12 @@ function slotRows(ctx, back) {
 /** The card, drawn from `ctx` (see page.js). Gives `{element, errors, draw}`; `draw` reads `ctx.data.server`. */
 export function makeChassis(ctx) {
   const card = makeCard('chassis', 'Chassis');
+  const set = stable(card.body);
 
   function need(items) {
     if (items.length === 0) return null;
     return h('ul', { class: 'sv-need', 'aria-label': 'Parts that need a look' }, items.map((one) => h('li', {},
-      h('a', { href: one.href, onclick: (event) => { if (one.href.startsWith('#')) { event.preventDefault(); ctx.show(one.href.slice(1)); } } },
+      h('a', { href: one.href, 'data-focus': `need:${one.href}:${one.words}`, onclick: (event) => { if (one.href.startsWith('#')) { event.preventDefault(); ctx.show(one.href.slice(1)); } } },
         h('i', { class: 'ic ic-warn', 'aria-hidden': 'true' }), h('span', { class: `sv-needtone ${one.tone}` }, one.words), h('span', { class: 'go', 'aria-hidden': 'true' }, '›')))));
   }
 
@@ -89,7 +91,8 @@ export function makeChassis(ctx) {
     const back = backOf(server, layout);
     const empty = emptySlotsWords(back.emptySlots);
     const hasBack = back.supplies.length + back.slots.length + back.onboard.length + back.connectors.length > 0 || back.bmc;
-    fill(card.body,
+    const needs = needsOf(server);
+    set([layoutWords(layout), front, back, empty, needs], () => [
       h('figure', { class: 'sv-figure' },
         h('figcaption', {}, 'Front'),
         h('div', { class: 'sv-chassis' },
@@ -103,10 +106,10 @@ export function makeChassis(ctx) {
           h('div', { class: 'sv-portrows' }, slotRows(ctx, back)),
           back.connectors.length > 0 && h('div', { class: 'sv-tags' }, back.connectors.map((name) => h('span', {}, name)))),
         empty && h('p', { class: 'small muted' }, empty)),
-      need(needsOf(server)),
+      need(needs),
       (hasBack || front.bays.length > 0) && h('ul', { class: 'legend', 'aria-label': 'What the colors mean' }, LEGEND.map((one) => h('li', {}, h('span', { class: `sv-swatch ${one.kind}`, 'aria-hidden': 'true' }), one.words))),
       h('p', { class: 'hint' }, CHASSIS_HINT),
-      h('p', { class: 'hint' }, layoutWords(layout)));
+      h('p', { class: 'hint' }, layoutWords(layout))]);
   }
 
   return { element: card.element, errors: card.errors, draw };

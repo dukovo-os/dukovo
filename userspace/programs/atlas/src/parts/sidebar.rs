@@ -48,6 +48,7 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
         .expanded(&unfolded(atlas), move |rows| said(OnSidebar::Unfold(rows)))
         .on_middle_press(move |row| Some(said(OnSidebar::Middle(row))))
         .row_name(|atlas: &Atlas, row| atlas.side_name(row).0)
+        .empty_item(|_, row| (*row == Row::Favorites).then(|| t!("atlas-no-favorites")))
         .reorder(move |moved| said(OnSidebar::Moved(moved)))
         .drop(&[DataKind::Files], move |data| said(OnSidebar::Dropped(data)))
         .accepts(|atlas: &Atlas, offer: &DropOffer| atlas.sidebar_takes(offer))
@@ -187,13 +188,15 @@ impl Atlas {
                     Around { drive: Some(drive), ..self.around(&common, self.used(), &[], &[]) };
                 let eject = AtlasCommand::line(&around.line(Does::Eject), &about);
                 let words = eject.message().unwrap_or_else(words::none);
-                let picture =
-                    Inset::of(2.0, 2.0).around(sized(icon::decorative("media-eject"), 12.0));
+                let picture = Inset::of(2.0, 2.0).around(sign(Sign::Eject, 11.0, Token::Muted));
                 Some(press(Face::Sign, words.clone(), eject).holds(picture).tooltip(words))
             }
             Row::Trash => {
                 let count = self.sidebar.in_trash();
-                (count > 0).then(|| text(dukui::format::number(count)).caption().into_element())
+                (count > 0).then(|| {
+                    let count = text(dukui::format::number(count)).caption();
+                    Inset { end: 4.0, ..Inset::default() }.around(count)
+                })
             }
             _ => None,
         }

@@ -349,7 +349,7 @@ impl Ext4Node {
         } else if xattr::is_default(index) {
             self.default_acl.forget();
         } else {
-            // A `user.` name, which may be the owner record's.
+            // The owner record's name, it may be, or the capabilities'.
             self.owner.forget();
         }
         changed
@@ -1234,6 +1234,10 @@ impl Node for Ext4Node {
 
     fn owner_record(&self) -> Option<OwnerRecord> {
         self.owner.get(u64::from(self.ino), || self.get_attribute(owners::RECORD))
+    }
+
+    fn owner_cell(&self) -> Option<&OwnerCell> {
+        Some(&self.owner)
     }
 
     fn default_list(&self) -> Result<Option<KArc<Acl>>> {
