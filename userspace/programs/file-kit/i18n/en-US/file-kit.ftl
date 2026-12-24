@@ -681,6 +681,28 @@ file-kit-delete-question = { $count ->
    *[other] Delete { $count } items for good?
 }
 
+## Phones and cameras
+
+file-kit-phone-connected = { $name } is connected
+file-kit-phone-new = { $count ->
+    [1] 1 new photo.
+   *[other] { $count } new photos.
+}
+file-kit-phone-all-here = All photos of { $name } are here already
+file-kit-phone-all-here-camera = All photos of the { $name } are here already
+file-kit-phone-came-before = { $count } came in before.
+file-kit-phone-no-photos = No photos on this phone
+file-kit-phone-no-photos-camera = No photos on this camera
+file-kit-phone-no-photos-player = No photos on this player
+file-kit-phone-no-files = It shows no files. There may be no card in it.
+file-kit-phone-unlock = Unlock { $name }
+file-kit-phone-choose = Then choose File transfer on the phone.
+file-kit-phone-unlock-iphone = Unlock the iPhone and tap Allow or Trust
+file-kit-phone-allow-iphone = Its photos show up here after that.
+file-kit-phone-bring-in = Bring in photos
+file-kit-phone-open = Open
+file-kit-phone-disconnect = Disconnect
+
 ## What a drop does, beside the pointer
 
 file-kit-drop-into-itself = A folder cannot go into itself

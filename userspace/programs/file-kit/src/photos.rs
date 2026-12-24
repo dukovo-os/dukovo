@@ -16,13 +16,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
+use std::path::Path;
 
 use dukui::DateTime;
 use dukui::time::Date;
 use file_work::ask::{Items, Work};
 use file_work::phones::Photo;
 use file_work::plan::{Act, Item, Moment};
-use file_work::{join, split};
+use file_work::{join, ledger, split};
 use serde::{Deserialize, Serialize};
 
 use crate::names;
@@ -77,8 +78,19 @@ impl Before {
         before
     }
 
+    /// What the ledger of the person whose home folder is `home` says. One
+    /// that is not there, or cannot be read, says that nothing came.
+    #[must_use]
+    pub fn read(home: &Path) -> Before {
+        let path = home.to_str().map(|home| ledger::path(home, LEDGER));
+        // What was cut short may end within a character.
+        let text = path.and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        Before::of(&String::from_utf8_lossy(&text))
+    }
+
     /// Whether `photo` came in, from this phone or another.
-    fn has(&self, photo: &Photo) -> bool {
+    #[must_use]
+    pub fn has(&self, photo: &Photo) -> bool {
         let same = |&(size, taken): &(u64, Option<i64>)| {
             let is_near = match (taken, photo.taken) {
                 (Some(one), Some(other)) => one.abs_diff(other) <= SAME_DAY,
@@ -333,8 +345,6 @@ impl Photos {
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    use file_work::ledger;
 
     use super::*;
 
