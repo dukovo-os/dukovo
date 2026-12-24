@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What files.json(5) holds: how Atlas and the desktop show files, how long
-//! the Trash keeps them, and which drives are for everyone.
+//! the Trash keeps them, what is in the index they are found with, and
+//! which drives are for everyone.
 //!
 //! Two files hold it, as desktop.json(5) is held: the system's, [`SYSTEM`],
 //! for everyone, and the person's own, [`PERSONAL`] in their home folder,
-//! which is laid over it key by key. Atlas, the Settings program, docd and
-//! volumed read it here, so that all of them take it for the same.
+//! which is laid over it key by key. Atlas, the Settings program, docd,
+//! findd and volumed read it here, so that all of them take it for the
+//! same.
 //!
 //! Which view a folder has of its own is no setting but the state of a
 //! window, and is not in it.
@@ -31,8 +33,7 @@ pub const SYSTEM: &str = "/system/settings/files.json";
 /// The person's own file, in their home folder.
 pub const PERSONAL: &str = ".config/files.json";
 
-/// How many favorites, and how many folders the sidebar leaves out, the
-/// files have at the most.
+/// How many entries each list of folders in the files has at the most.
 pub const PLACES_MOST: usize = 256;
 
 /// How many days the Trash keeps a file at the most.
@@ -176,6 +177,37 @@ pub struct Trash {
     pub days: Option<u32>,
 }
 
+/// What is in the index that files are found with, as findd(8) keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    /// Whether there is an index. Without one, folders are looked through
+    /// at each question.
+    pub files: bool,
+    /// Whether what is inside files is in it, and not their names alone.
+    pub inside: bool,
+    /// Whether files are read for it while a battery runs down.
+    pub battery: bool,
+    /// The folders beside the home that are in it.
+    pub add: Vec<String>,
+    /// The folders that are left out.
+    pub skip: Vec<String>,
+    /// Whether Atlas remembers what the person looked for.
+    pub remember: bool,
+}
+
+impl Default for Search {
+    fn default() -> Search {
+        Search {
+            files: true,
+            inside: true,
+            battery: true,
+            add: Vec::new(),
+            skip: Vec::new(),
+            remember: false,
+        }
+    }
+}
+
 /// What is done with drives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Drives {
@@ -215,6 +247,8 @@ pub struct Files {
     pub sidebar: Sidebar,
     /// `trash`.
     pub trash: Trash,
+    /// `search`.
+    pub search: Search,
     /// `drives`.
     pub drives: Drives,
     /// The keys that the person's file does not change, such as
@@ -244,6 +278,7 @@ impl Default for Files {
                 hidden: Vec::new(),
             },
             trash: Trash { days: Some(30) },
+            search: Search::default(),
             drives: Drives::default(),
             fixed: BTreeSet::new(),
         }
@@ -286,6 +321,16 @@ const KEYS: &[(&str, Lay<Files>)] = &[
         put(&mut set.sidebar.hidden, file.paths(key, value));
     }),
     ("trash.days", |set, file, key, value| put(&mut set.trash.days, file.days(key, value))),
+    ("search.files", |set, file, key, value| put(&mut set.search.files, file.flag(key, value))),
+    ("search.inside", |set, file, key, value| put(&mut set.search.inside, file.flag(key, value))),
+    ("search.battery", |set, file, key, value| {
+        put(&mut set.search.battery, file.flag(key, value));
+    }),
+    ("search.add", |set, file, key, value| put(&mut set.search.add, file.paths(key, value))),
+    ("search.skip", |set, file, key, value| put(&mut set.search.skip, file.paths(key, value))),
+    ("search.remember", |set, file, key, value| {
+        put(&mut set.search.remember, file.flag(key, value));
+    }),
     ("drives.everyone", |set, file, key, value| {
         put(&mut set.drives.everyone, file.drives(key, value));
     }),
@@ -524,6 +569,14 @@ mod tests {
                 "hidden": ["/home/dana/videos"],
             },
             "trash": {"days": 7},
+            "search": {
+                "files": false,
+                "inside": false,
+                "battery": false,
+                "add": ["/shared/b"],
+                "skip": ["/home/dana/old"],
+                "remember": true,
+            },
         });
         let (files, wrong) = laid(&json!({"drives": {"everyone": ["1A2B-3C4D"]}}), &person);
         let favorite = |path: &str, name: Option<&str>| Favorite {
@@ -550,6 +603,14 @@ mod tests {
                 hidden: vec!["/home/dana/videos".to_owned()],
             },
             trash: Trash { days: Some(7) },
+            search: Search {
+                files: false,
+                inside: false,
+                battery: false,
+                add: vec!["/shared/b".to_owned()],
+                skip: vec!["/home/dana/old".to_owned()],
+                remember: true,
+            },
             drives: Drives { everyone: BTreeSet::from(["1A2B-3C4D".to_owned()]) },
             fixed: BTreeSet::new(),
         };

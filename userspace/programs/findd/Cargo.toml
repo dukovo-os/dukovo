@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "findd"
+description = "Finds the files of one person by name and by what is inside them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+accounts = { path = "../accounts" }
+file-work = { path = "../file-work" }
+finding = { path = "../finding" }
+libc = "0.2.191"
+rusqlite = { version = "=0.41.1", default-features = false, features = ["cache"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+settings-file = { path = "../settings-file" }
+supplies = { path = "../supplies" }
+sysapi = { path = "../sysapi" }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

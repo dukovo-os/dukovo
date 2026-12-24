@@ -104,6 +104,13 @@ impl Names {
         self.starts.clear();
     }
 
+    /// Name `number`, folded.
+    #[must_use]
+    pub fn name(&self, number: usize) -> &str {
+        // Each name was text when it was added.
+        std::str::from_utf8(&self.text[self.place(number)]).unwrap_or_default()
+    }
+
     /// The bytes of `text` that name `number` has.
     fn place(&self, number: usize) -> std::ops::Range<usize> {
         let start = number.checked_sub(1).map_or(0, |before| self.ends[before] as usize + 1);
@@ -203,9 +210,7 @@ impl Names {
     /// it; signs and spaces between words are all one.
     #[must_use]
     pub fn begins(&self, number: usize, text: &str) -> Begins {
-        // Each name was text.
-        let name = std::str::from_utf8(&self.text[self.place(number)]).unwrap_or_default();
-        let Some(rest) = after(name, text) else { return Begins::Not };
+        let Some(rest) = after(self.name(number), text) else { return Begins::Not };
         match rest.strip_prefix('.') {
             Some(ending) if !ending.contains('.') => Begins::Whole,
             _ if rest.is_empty() => Begins::Whole,

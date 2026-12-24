@@ -78,7 +78,7 @@ pub fn walk<'a>(
         each,
         names: Names::default(),
         enters_hidden: hidden,
-        finds_hidden: hidden || question.wanted().any(|word| word.text.starts_with('.')),
+        finds_hidden: hidden || question.finds_hidden(),
         seen: 0,
         found: false,
         near: Vec::new(),

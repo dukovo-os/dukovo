@@ -184,6 +184,15 @@ impl Held {
     }
 }
 
+/// The words of `question` that `name` does not hold, by a bit for each,
+/// the first the lowest.
+#[must_use]
+pub fn missing_in(name: &str, question: &Question) -> u16 {
+    let mut names = Names::default();
+    names.add(name);
+    Typed::new(question).held(&names).missing(0)
+}
+
 /// Where a file stands among those that were found: the least comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {

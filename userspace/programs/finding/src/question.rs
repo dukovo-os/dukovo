@@ -192,6 +192,12 @@ impl Question {
         wanted().filter(move |word| !letters || word.has_letters())
     }
 
+    /// Whether it asks for something hidden, as `.profile` does.
+    #[must_use]
+    pub fn finds_hidden(&self) -> bool {
+        self.wanted().any(|word| word.text.starts_with('.'))
+    }
+
     /// The words that must not be there.
     pub fn unwanted(&self) -> impl Iterator<Item = &Word> {
         self.words.iter().filter(|word| word.not)

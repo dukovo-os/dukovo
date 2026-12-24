@@ -32,7 +32,7 @@ impl Files {
     /// the file's.
     #[must_use]
     pub fn value(&self, key: &str) -> Option<Value> {
-        let sidebar = &self.sidebar;
+        let (sidebar, search) = (&self.sidebar, &self.search);
         Some(match key {
             "open_at" => json!(self.open_at.word()),
             "new_in" => word(&NewIn::WORDS, &self.new_in),
@@ -52,6 +52,12 @@ impl Files {
             "sidebar.order" => json!(sidebar.order),
             "sidebar.hidden" => json!(sidebar.hidden),
             "trash.days" => self.trash.days.map_or(json!("never"), |days| json!(days)),
+            "search.files" => json!(search.files),
+            "search.inside" => json!(search.inside),
+            "search.battery" => json!(search.battery),
+            "search.add" => json!(search.add),
+            "search.skip" => json!(search.skip),
+            "search.remember" => json!(search.remember),
             "drives.everyone" => json!(self.drives.everyone),
             _ => return None,
         })
@@ -72,6 +78,8 @@ mod tests {
         "sidebar": {"join": false, "order": ["/home/dana/music"], "hidden": ["/home/dana/videos"],
             "favorites": ["/volumes/a", {"path": "/shared/b", "name": "Ours"}]},
         "trash": {"days": "never"},
+        "search": {"files": false, "inside": false, "battery": false, "add": ["/shared/b"],
+            "skip": ["/home/dana/old"], "remember": true},
         "drives": {"everyone": ["1A2B-3C4D"]}
     }"#;
 

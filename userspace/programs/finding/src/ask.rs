@@ -248,8 +248,13 @@ pub enum Waits {
     Battery,
     /// It saves power.
     Saving,
-    /// The drive is almost full.
+    /// The drive is full.
     Full,
+    /// The index has the size it may have.
+    Large,
+    /// The index could not be written, for another reason, and is tried
+    /// again.
+    Drive,
 }
 
 #[cfg(test)]

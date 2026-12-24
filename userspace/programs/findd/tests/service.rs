@@ -1,0 +1,285 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The service, as a program meets it at the socket.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use findd::inside::Plain;
+use findd::keeper::Times;
+use findd::power::Places;
+use findd::service::{Given, serve, socket};
+use findd::shared::Shared;
+use finding::ask::{Answer, Answered, Ask, Does, Done, Find, Inside, Row, Status};
+use finding::client::{Asks, connect};
+use finding::question::Question;
+use sysapi::deadline::Quiet;
+
+/// How long a test waits for what is to come.
+const WAITS: Duration = Duration::from_secs(5);
+
+/// A home whose files are found, with the service that finds them.
+struct Trial {
+    top: PathBuf,
+    starter: Option<UnixStream>,
+    serves: Option<JoinHandle<()>>,
+}
+
+impl Trial {
+    fn new(name: &str) -> Trial {
+        let top = std::env::temp_dir().join(format!("findd-service-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        fs::create_dir_all(top.join("home")).unwrap();
+        Trial { top, starter: None, serves: None }
+    }
+
+    /// Starts the service as docd does.
+    fn start(&mut self) {
+        let at = self.top.join("find");
+        let _ = fs::remove_file(&at);
+        let listener = UnixListener::bind(&at).unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        sysapi::net::send_with_fds(&ours, &[0], &[listener.as_fd()]).unwrap();
+        self.starter = Some(ours);
+        let given = Given {
+            uid: sysapi::process::uid(),
+            home: self.home(""),
+            settings: (self.top.join("system.json"), self.top.join("person.json")),
+            power: Places {
+                supplies: self.top.join("supplies"),
+                changes: self.top.join("changes"),
+                saving: self.top.join("now.toml"),
+            },
+            times: Times {
+                quiet: Duration::from_millis(10),
+                quiet_most: Duration::from_millis(50),
+                unchanged: Duration::from_millis(10),
+                after_question: Duration::ZERO,
+                rests: 0,
+                ..Times::default()
+            },
+        };
+        let index = self.top.join("index");
+        self.serves = Some(std::thread::spawn(move || {
+            let listener = socket(&theirs).unwrap();
+            let shared = Shared::new(index, given.rules(), Box::new(Plain), Box::new(Vec::new));
+            serve(&listener, &theirs, &given, &Arc::new(shared)).unwrap();
+        }));
+    }
+
+    fn stop(&mut self) {
+        self.starter = None;
+        if let Some(serves) = self.serves.take() {
+            serves.join().unwrap();
+        }
+    }
+
+    fn home(&self, name: &str) -> String {
+        let home = self.top.join("home");
+        let path = if name.is_empty() { home } else { home.join(name) };
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.home(name);
+        fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn set(&self, settings: &str) {
+        fs::write(self.top.join("person.json"), settings).unwrap();
+    }
+
+    fn connect(&self) -> Client {
+        let (asks, answers) = connect(&self.top.join("find")).unwrap();
+        let (hears, heard) = channel();
+        std::thread::spawn(move || {
+            // The client goes away with its test.
+            answers.flatten().try_for_each(|answered| hears.send(answered))
+        });
+        Client { asks, heard }
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        self.starter = None;
+        let _ = fs::remove_dir_all(&self.top);
+    }
+}
+
+/// A program that asks.
+struct Client {
+    asks: Asks,
+    heard: Receiver<Answered>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.asks.close();
+    }
+}
+
+impl Client {
+    fn answer(&mut self) -> (u32, Answer) {
+        let answered = self.heard.recv_timeout(WAITS).expect("an answer");
+        (answered.id, answered.answer)
+    }
+
+    fn find(&mut self, typed: &str, folders: Vec<String>, inside: Inside) -> (Vec<Row>, Done) {
+        let find = Find { question: Question::read(typed), folders, inside, most: 100 };
+        let asked = self.asks.ask(Ask::Find(find)).unwrap();
+        let mut rows = Vec::new();
+        loop {
+            match self.answer() {
+                (id, Answer::Found(more)) if id == asked => rows.extend(more),
+                (id, Answer::Done(done)) if id == asked => return (rows, done),
+                _ => {}
+            }
+        }
+    }
+
+    fn names(&mut self, typed: &str, inside: Inside) -> Vec<String> {
+        let (rows, _) = self.find(typed, Vec::new(), inside);
+        rows.iter().map(|row| row.path.rsplit('/').next().unwrap().to_owned()).collect()
+    }
+
+    /// Waits until the service says a state of which `is_so`.
+    fn wait_for(&mut self, is_so: impl Fn(&Status) -> bool) -> Status {
+        self.asks.ask(Ask::Status).unwrap();
+        loop {
+            if let (_, Answer::Status(status)) = self.answer()
+                && is_so(&status)
+            {
+                return *status;
+            }
+        }
+    }
+}
+
+fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let since = Instant::now();
+    while !is_so() {
+        assert!(since.elapsed() < WAITS, "not {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn what_is_written_is_found_by_its_name_and_by_what_is_inside() {
+    let mut trial = Trial::new("found");
+    trial.write("documents/tax.txt", "due in april");
+    trial.start();
+    let mut client = trial.connect();
+    let status = client.wait_for(|status| status.does == Does::Keeps);
+    assert_eq!((status.read, status.unread, status.broken), (1, 0, None));
+    assert_eq!(client.names("tax", Inside::No), ["tax.txt"]);
+    assert_eq!(client.names("april", Inside::Index), ["tax.txt"]);
+    assert_eq!(client.names("april", Inside::No), [""; 0]);
+
+    trial.write("documents/letter.txt", "until april");
+    wait_until("found", || client.names("april", Inside::Index).len() == 2);
+    fs::remove_file(trial.home("documents/tax.txt")).unwrap();
+    wait_until("gone", || client.names("april", Inside::Index) == ["letter.txt"]);
+
+    let question = Question::read("april");
+    let paths = vec![trial.home("documents/letter.txt"), trial.home("documents/tax.txt")];
+    client.asks.ask(Ask::Lines { question, paths }).unwrap();
+    let (_, Answer::Lines(lines)) = client.answer() else { panic!("no lines") };
+    let texts: Vec<_> = lines.iter().map(|line| line.as_ref().map(|line| &*line.text)).collect();
+    assert_eq!(texts, [Some("until april"), None]);
+}
+
+#[test]
+fn a_newer_question_ends_the_older() {
+    let mut trial = Trial::new("newer");
+    for at in 0..200 {
+        trial.write(&format!(".hidden/{at}/tax {at}.txt"), "");
+    }
+    trial.start();
+    let mut client = trial.connect();
+    let find = |typed: &str| {
+        let folders = vec![trial.home(".hidden")];
+        Ask::Find(Find { question: Question::read(typed), folders, inside: Inside::No, most: 100 })
+    };
+    let ids: Vec<u32> = (0..20).map(|_| client.asks.ask(find("tax")).unwrap()).collect();
+    let mut done = Vec::new();
+    while !done.contains(&ids[19]) {
+        let (id, answer) = client.answer();
+        if matches!(answer, Answer::Done(_)) {
+            done.push(id);
+        }
+    }
+    assert!(done.is_sorted() && done.len() < 20, "{done:?}");
+}
+
+#[test]
+fn the_settings_are_followed_while_it_runs() {
+    let mut trial = Trial::new("settings");
+    trial.write("music/song.txt", "la");
+    trial.write("notes.txt", "la");
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps && status.read == 2);
+    trial.set(&format!(r#"{{"search": {{"skip": ["{}"]}}}}"#, trial.home("music")));
+    // The folder that was left out is still found by its own name.
+    let status = client.wait_for(|status| status.names == 3 && status.does == Does::Keeps);
+    assert_eq!(status.left_out, [trial.home("music")]);
+    assert_eq!(client.names("song", Inside::No), [""; 0]);
+
+    // With no index it walks, and nothing of the index stays on the drive.
+    trial.set(r#"{"search": {"files": false}}"#);
+    client.wait_for(|status| status.does == Does::Nothing);
+    wait_until("gone", || !trial.top.join("index").exists());
+    let (rows, done) = client.find("song", Vec::new(), Inside::No);
+    assert_eq!((rows.len(), done.walked), (1, vec![trial.home("")]));
+}
+
+#[test]
+fn it_ends_with_the_one_who_started_it_and_goes_on_where_it_was() {
+    let mut trial = Trial::new("again");
+    trial.write("a.txt", "one");
+    trial.start();
+    trial.connect().wait_for(|status| status.does == Does::Keeps && status.read == 1);
+    trial.stop();
+    trial.write("b.txt", "two");
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps && status.read == 2);
+    assert_eq!(client.names("two", Inside::Index), ["b.txt"]);
+}
+
+#[test]
+fn what_makes_no_sense_ends_the_connection_and_nothing_else() {
+    let mut trial = Trial::new("sense");
+    trial.write("a.txt", "one");
+    trial.start();
+    trial.connect().wait_for(|status| status.does == Does::Keeps);
+    for said in ["{}\n", "\n", "no json at all\n", "{\"version\":999}\n"] {
+        let stream = UnixStream::connect(trial.top.join("find")).unwrap();
+        let mut stream = Quiet::new(stream, WAITS).unwrap();
+        stream.write_all(said.as_bytes()).unwrap();
+        // The service's own hello, and then its end.
+        let mut heard = String::new();
+        stream.read_to_string(&mut heard).unwrap();
+        assert!(heard.lines().count() <= 1, "{said} is answered {heard}");
+    }
+    // A folder with no whole path is refused.
+    let mut client = trial.connect();
+    let find = |folder: &str| {
+        let folders = vec![folder.to_owned()];
+        Ask::Find(Find { question: Question::read("a"), folders, inside: Inside::No, most: 100 })
+    };
+    let asked = client.asks.ask(find("../a")).unwrap();
+    let (id, answer) = client.answer();
+    assert!(id == asked && matches!(answer, Answer::Refused), "{answer:?}");
+    assert_eq!(client.names("a", Inside::No), ["a.txt"]);
+}
