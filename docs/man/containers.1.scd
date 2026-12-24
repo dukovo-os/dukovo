@@ -146,7 +146,10 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 	The fields of *list*, with *command*, *entrypoint*, *working_dir*,
 	*user*, *restart*, *limits*, *mounts* (each *type*, *source*,
 	*destination*, *read_only*), *environment* (each *name*, *value*,
-	always *null*, and *secret*), *health_log* (each *start*, *end*,
+	always *null*, and *secret*), *network_details* (each *name*,
+	*addresses*, none while it does not run, and *names*, which the others
+	on the network find it by), *health_check* (*command* and *every*, in
+	seconds; *null* without a check), *health_log* (each *start*, *end*,
 	*exit_code* and *output*), *checkpointed* and *can_checkpoint*, with
 	*why* when it cannot. *limits* has *cpus*, *memory* and *processes*,
 	each *null* where there is none.

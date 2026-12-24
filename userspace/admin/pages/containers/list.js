@@ -193,6 +193,8 @@ export async function show(view) {
     box.hidden = groups.length === 0;
 
     // Nothing at all to show is an invitation; a filter that leaves nothing says how to undo itself.
+    // Where no owner here has a Podman to run, neither has anyone a container to make.
+    run.hidden = [read.mine, read.machine].every((found) => !found || found.error);
     const filtering = query.q.trim() !== '' || query.owner !== 'any' || query.state !== 'any';
     const nothing = all.length === 0 && !filtering && !read.mine.error && !read.machine?.error && !read.mine.failed && !read.machine?.failed;
     // The locked line says why the machine's are not listed, which no filter would undo.

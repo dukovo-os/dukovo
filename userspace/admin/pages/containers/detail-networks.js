@@ -7,6 +7,7 @@
 import { h, uniqueId } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
 import { makeCard, quiet, rowsList } from '../services/cards.js';
+import { networkRows } from './detail-model.js';
 import { actionId } from './model.js';
 
 /** Whether the container is on networks of Podman's at all: not the machine's, none, or another container's. */
@@ -64,26 +65,25 @@ async function openDisconnect(view, owner, name, network, done) {
 /** The card: `set(container)`. `done()` is called after a change. */
 export function makeNetworks(view, owner, done) {
   let latest = null;
+  const connect = h('button', { class: 'btn link small', type: 'button' }, 'Connect…');
+  connect.addEventListener('click', () => openConnect(view, owner, latest, done));
   const card = makeCard('networks', 'Networks', ({ networks, joins, mode }) => {
     if (!joins) return quiet(mode === 'host' ? 'It is on the machine\'s network.' : 'It has no network of its own.');
-    const connect = h('button', { class: 'btn small', type: 'button', 'data-focus': 'connect' }, 'Connect…');
-    connect.addEventListener('click', () => openConnect(view, owner, latest, done));
-    return [
-      networks.length === 0 ? quiet('It is on no network.') : rowsList(networks.map((network) => {
-        const button = h('button', {
-          class: 'btn link small', type: 'button', 'aria-label': `Disconnect from ${network}`, 'data-focus': `disconnect:${network}`,
-        }, 'Disconnect');
-        button.addEventListener('click', () => openDisconnect(view, owner, latest.name, network, done));
-        return { label: network, value: button };
-      })),
-      h('div', { class: 'btns' }, connect),
-    ];
-  });
+    if (networks.length === 0) return quiet('It is on no network.');
+    return rowsList(networks.map(({ name, words }) => {
+      const button = h('button', {
+        class: 'btn link small', type: 'button', 'aria-label': `Disconnect from ${name}`, 'data-focus': `disconnect:${name}`,
+      }, 'Disconnect');
+      button.addEventListener('click', () => openDisconnect(view, owner, latest.name, name, done));
+      return { label: name, value: [words !== '' && `${words} · `, button] };
+    }));
+  }, connect);
   return {
     element: card.element,
     set(container) {
       latest = { ...container, networks: container.networks ?? [] };
-      card.set({ networks: latest.networks, joins: hasNetworks(container), mode: container.network_mode });
+      connect.hidden = !hasNetworks(container);
+      card.set({ networks: networkRows(container), joins: hasNetworks(container), mode: container.network_mode });
     },
   };
 }

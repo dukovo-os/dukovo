@@ -23,9 +23,11 @@
 import {
   ensure,
   fetchAsPage,
+  leaveWelcome,
   lookAll,
   mustBe,
   openConsole,
+  signIn,
   signInDone,
   sidewaysScroll,
   sleep,
@@ -77,6 +79,8 @@ const dialogOf = (page, name) => page.getByRole("dialog", { name, exact: true })
 const buttonOf = (scope, name) => scope.getByRole("button", { name, exact: true });
 const itemOf = (page, name) => page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("button", { name, exact: true }));
 const controls = (page) => page.locator(".ct-controls");
+/** The button of a menu: its own name is "More", and the menu it opens says of what. */
+const moreOf = (scope) => scope.getByRole("button", { name: /^More\b/ });
 
 // --- Reading the machine ---
 
@@ -264,7 +268,7 @@ async function lifecycle(t, page, owner) {
   await change(t, page, buttonOf(page.locator("section#health"), "Check now"), `${at}/health`);
   // containers.rename, and back.
   for (const [from, to] of [[WEB, `${WEB}-2`], [`${WEB}-2`, WEB]]) {
-    await buttonOf(page, `More actions for ${from}`).click();
+    await moreOf(controls(page)).click();
     await itemOf(page, "Rename…").click();
     const dialog = dialogOf(page, `Rename ${from}`);
     await dialog.getByLabel("New name", { exact: true }).fill(to);
@@ -440,7 +444,7 @@ async function removal(t, page, owner) {
 
   for (const name of [`${WEB}-copy`, WEB]) {
     await detail(t, page, owner, name);
-    await buttonOf(page, `More actions for ${name}`).click();
+    await moreOf(controls(page)).click();
     await itemOf(page, "Remove…").click();
     const dialog = dialogOf(page, `Remove ${name}?`);
     await dialog.getByLabel("Also remove its unnamed volumes", { exact: true }).check();
@@ -490,7 +494,7 @@ async function service(t, page) {
   ensure(checked.state !== "done" || flaws.status === 200, `the check was done, and the service's image flaws say ${flaws.status}: ${flaws.text}`);
   if (checked.state !== "done") await saysWhy(t, card);
 
-  await buttonOf(page, `More for ${SERVICE}`).click();
+  await moreOf(page.locator(".svc-menu")).click();
   await itemOf(page, "Remove this service").click();
   const remove = dialogOf(page, `Remove ${SERVICE}?`);
   await remove.getByLabel("Also remove its images and volumes", { exact: true }).check();
@@ -500,8 +504,8 @@ async function service(t, page) {
 
 // --- The people and the phone ---
 
-async function signedIn(t, name, options = {}) {
-  const { page, seen } = await openConsole(t, "/", options);
+async function signedIn(t, name) {
+  const { page, seen } = await openConsole(t, "/");
   await signInDone(t, page, name, PASSWORD);
   return { page, seen };
 }
@@ -522,7 +526,11 @@ async function reader(t) {
 
 /** At 390 by 844 the list and a container scroll only down, and every control is 44 px tall. */
 async function phone(t) {
-  const { page } = await signedIn(t, ADMIN, { viewport: PHONE });
+  const { page } = await openConsole(t, "/", { viewport: PHONE });
+  const answer = await signIn(page, ADMIN, PASSWORD);
+  ensure(answer.status() === 200, `${ADMIN} was not signed in on a phone: the console answered ${answer.status()}`);
+  await t.see(page.getByRole("button", { name: "More", exact: true }));
+  await leaveWelcome(t, page);
   for (const [path, heading, what] of [["/containers", "Containers", "list"], [`/containers/yours/wcshop-db`, "wcshop-db", "container"]]) {
     await go(t, page, path, heading);
     ensure((await sidewaysScroll(page)) === 0, `the phone's ${what} scrolls ${await sidewaysScroll(page)} px sideways`);
@@ -537,7 +545,8 @@ function watchForSecret(page) {
   const found = [];
   const reading = [];
   page.context().on("response", (answer) => {
-    if (!new URL(answer.url()).pathname.startsWith("/api/1/") || answer.url().includes("/follow")) return;
+    // A stream of events, as the console holds one open on every page, has no end to wait for.
+    if (!new URL(answer.url()).pathname.startsWith("/api/1/") || answer.headers()["content-type"]?.startsWith("text/event-stream")) return;
     reading.push(answer.text().then((text) => text.includes(SECRET) && found.push(answer.url()), () => {}));
   });
   return async () => {

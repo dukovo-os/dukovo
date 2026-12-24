@@ -67,6 +67,27 @@ test('a locked console says so for the machine\'s and asks nothing; unlocking re
   assert.equal(rows(world).length, 2);
 });
 
+test('an account that may not run Podman is offered no image to pull, until it may', async (context) => {
+  let allowed = false;
+  const world = await open(context, {
+    world: {
+      reads: {
+        [`${MINE}/images`]: () => {
+          if (!allowed) throw refusal('CTR-102', 'Podman is not allowed');
+          return images();
+        },
+      },
+    },
+  });
+  const [pull] = world.view.headed.buttons;
+  assert.equal(pull.hidden, true);
+  allowed = true;
+  await world.press(buttonOf(world.view.main, 'The machine\'s'));
+  assert.equal(pull.hidden, false);
+  await world.press(buttonOf(world.view.main, 'Yours'));
+  assert.equal(pull.hidden, false);
+});
+
 test('a person who is no administrator has no choice of whose, whatever the address says', async (context) => {
   const world = await open(context, { query: 'owner=machine', session: { admin: false } });
   assert.equal(buttonOf(world.view.main, 'The machine\'s'), undefined);

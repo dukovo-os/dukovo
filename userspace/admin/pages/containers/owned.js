@@ -50,6 +50,10 @@ export async function ownedPage(view, {
     }
   }
 
+  // A button that needs a Podman the account may not run could only fail, so it goes until there is one.
+  const headButtons = buttons(() => owner);
+  const offer = (there) => headButtons.forEach((button) => { button.hidden = !there; });
+
   /** Reads what the page shows. Only the last read counts. */
   async function again() {
     latest += 1;
@@ -57,6 +61,7 @@ export async function ownedPage(view, {
     const asked = owner;
     locked = asked.admin && !isUnlocked();
     if (locked) {
+      offer(true);
       set(['locked'], () => lockedWords(view, `the machine's ${plural}`));
       return;
     }
@@ -67,11 +72,13 @@ export async function ownedPage(view, {
       ]);
       if (mine !== latest || view.signal.aborted) return;
       unread.replaceChildren();
+      offer(true);
       // The key holds what is drawn from, so that a button in hand is replaced only when something changed.
       set([asked.key, answers, kept()], () => h('div', {}, draw(asked, answers, again)));
     } catch (error) {
       if (mine !== latest || error?.name === 'AbortError') return;
       if (isPodmanError(error)) {
+        offer(false);
         set([asked.key, error.id], () => podmanWords(error, view.session));
         return;
       }
@@ -91,7 +98,7 @@ export async function ownedPage(view, {
   }
 
   view.head({
-    title, crumbs: [{ title: 'Containers', path: '/containers' }], commands: true, buttons: buttons(() => owner),
+    title, crumbs: [{ title: 'Containers', path: '/containers' }], commands: true, buttons: headButtons,
   });
   markChoice();
   view.main.append(h('div', {}, choice, unread, box));

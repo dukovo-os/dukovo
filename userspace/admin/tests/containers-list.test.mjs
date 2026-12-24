@@ -236,6 +236,7 @@ test('an account that may not run Podman is told the command for the machine\'s 
   const { view } = await openContainers(context, {
     session: { admin: false }, world: { reads: { '/api/1/containers/mine': refusal('CTR-102', 'Podman is not allowed') } },
   });
+  assert.equal(view.headed.buttons[0].hidden, true, 'nothing is offered that can only fail');
   assert.match(view.main.textContent, /only at the machine's own console/);
   assert.equal(view.main.querySelector('pre').textContent, 'bundle grant io.podman.podman runs-with-your-access');
 });

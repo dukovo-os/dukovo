@@ -7,10 +7,12 @@
 import { h } from '../../dom.js';
 import { makeCard, quiet, rowsList } from '../services/cards.js';
 import {
-  hasHealthCheck, healthRows, mountRows, overviewRows,
+  checkWords, hasHealthCheck, healthRows, mountRows, overviewRows,
 } from './detail-model.js';
-import { actionId, healthOf, isUp } from './model.js';
-import { portLine } from './rows.js';
+import {
+  actionId, boundWords, healthOf, isUp,
+} from './model.js';
+import { portOpens } from './rows.js';
 
 const valueOf = (row, container) => {
   if (row.state) {
@@ -38,9 +40,13 @@ export function makePorts() {
     ports, hostNetwork, up, firewall, host,
   }) => {
     if (ports.length === 0) return quiet(hostNetwork ? 'It is on the machine\'s network: what it listens on is reached as the firewall allows.' : 'No port is published.');
-    return h('ul', { class: 'svc-items' }, ports.map((port) => h('li', {}, portLine(port, {
-      up, firewall, host, after: (port.protocol ?? 'tcp') === 'tcp' ? ' TCP' : '',
-    }))));
+    return rowsList(ports.map((port) => {
+      const opens = portOpens(port, { up, firewall, host });
+      return {
+        label: `${port.host} → ${port.container} ${(port.protocol ?? 'tcp').toUpperCase()}`,
+        value: [boundWords(port), opens && [' · ', opens]],
+      };
+    }));
   });
   return {
     element: card.element,
@@ -70,24 +76,23 @@ export function makeStorage() {
 
 /** The Health card, only for a container with a check: `set(container)`. `check(button)` runs one now. */
 export function makeHealth(view, owner, name, check) {
-  const card = makeCard('health', 'Health', (rows) => {
-    const button = h('button', { class: 'btn small', type: 'button', 'data-focus': 'health-check' }, 'Check now');
-    button.addEventListener('click', () => check(button));
-    return [
-      rows.length === 0 ? quiet('No result yet.') : rowsList(rows.map((run) => ({
-        label: run.at === null ? 'When unknown' : view.time.when(run.at),
-        value: [
-          h('span', { class: run.passed ? null : 'bad' }, run.words),
-          !run.passed && run.output !== '' && h('pre', { class: 'cmdtext', tabindex: '0', 'aria-label': 'What the check printed' }, run.output),
-        ],
-      }))),
-      h('div', { class: 'svc-action' }, button, view.api.inline(actionId(owner, 'health'), { name })),
-    ];
-  });
+  const button = h('button', { class: 'btn link small', type: 'button' }, 'Check now');
+  button.addEventListener('click', () => check(button));
+  const card = makeCard('health', 'Health', ({ rows, runs }) => [
+    rows.length === 0 ? quiet('No result yet.') : rowsList(rows.map((run) => ({
+      label: run.at === null ? 'When unknown' : view.time.when(run.at),
+      value: [
+        h('span', { class: run.passed ? null : 'bad' }, run.words),
+        !run.passed && run.output !== '' && h('pre', { class: 'cmdtext', tabindex: '0', 'aria-label': 'What the check printed' }, run.output),
+      ],
+    }))),
+    runs && h('p', { class: 'small muted' }, 'Runs ', h('code', {}, runs.command), ` ${runs.every}.`),
+    view.api.inline(actionId(owner, 'health'), { name }),
+  ], button);
   return {
     element: card.element,
     set(container) {
-      card.set(hasHealthCheck(container) && isUp(container) ? healthRows(container.health_log) : null);
+      card.set(hasHealthCheck(container) && isUp(container) ? { rows: healthRows(container.health_log), runs: checkWords(container.health_check) } : null);
     },
   };
 }

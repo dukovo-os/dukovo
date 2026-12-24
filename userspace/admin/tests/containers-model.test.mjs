@@ -9,14 +9,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  addSample, commandWords, envRows, healthRows, limitsWords, overviewRows, usageSeries,
+  addSample, checkWords, commandWords, envRows, healthRows, limitsWords, networkRows, overviewRows, usageSeries,
 } from '../pages/containers/detail-model.js';
 import { containersEvent, followPath } from '../pages/containers/follow.js';
 import {
   containerRows, filterRows, listAddress, projectsOf, queryOf, servicePort, serviceRows,
 } from '../pages/containers/list-model.js';
 import {
-  actionId, addressOf, binaryWords, countsOf, imageWords, inTrouble, isContainerName, openAddress, OWNERS, ownerOfSlug, portWords, shortId, statsFor, stateOf,
+  actionId, addressOf, binaryWords, boundWords, countsOf, imageWords, inTrouble, isContainerName, openAddress, OWNERS, ownerOfSlug, portWords, shortId, statsFor, stateOf,
   terminalAddress,
 } from '../pages/containers/model.js';
 import { containerOf } from '../pages/containers/page.js';
@@ -75,6 +75,7 @@ test('an image is short in a table, a port is its two numbers, and memory is cou
   assert.equal(portWords({ host_ip: '', host: 8080, container: 80, protocol: 'tcp' }), '8080→80');
   assert.equal(portWords({ host_ip: '127.0.0.1', host: 53, container: 53, protocol: 'udp' }), '127.0.0.1:53→53/udp');
   assert.equal(portWords({ host_ip: '::1', host: 1, container: 2, protocol: 'tcp' }), '[::1]:1→2');
+  assert.deepEqual(['', '0.0.0.0', '127.0.0.1', undefined].map((address) => boundWords({ host_ip: address })), ['All addresses', 'All addresses', '127.0.0.1', 'All addresses']);
   assert.deepEqual([0, 1023, 1024, 25_165_824, 1_610_612_736].map(binaryWords), ['0 B', '1023 B', '1 KiB', '24 MiB', '1.5 GiB']);
 });
 
@@ -159,6 +160,19 @@ test('a secret\'s value is never shown, and a health result says how long it too
   ]);
   assert.deepEqual([last.words, last.output], ['Failed (status 7) in 2.0 s', 'no route']);
   assert.equal(first.words, 'Passed in 9 ms');
+});
+
+test('a network says its addresses and names while the container has some, and a check how often it runs', () => {
+  const details = [
+    { name: 'a', addresses: ['10.0.0.2', 'fd00::2'], names: ['web'] }, { name: 'b', addresses: ['10.1.0.2'], names: [] }, { name: 'c', addresses: [], names: ['web'] },
+  ];
+  assert.deepEqual(networkRows({ networks: ['a', 'b', 'c', 'd'], network_details: details }).map((row) => row.words), ['10.0.0.2 · fd00::2 · name web', '10.1.0.2', '', '']);
+  assert.deepEqual(networkRows({}), []);
+  const check = (command, every) => Object.values(checkWords({ command, every }));
+  assert.deepEqual(check(['test -f "/run/up"'], 90), ['test -f "/run/up"', 'every 90 s']);
+  assert.deepEqual(check(['curl', '-H', 'a b'], 300), ['curl -H "a b"', 'every 5 min']);
+  assert.deepEqual(check(['true'], null), ['true', 'only when asked']);
+  assert.equal(checkWords(null), null);
 });
 
 test('the Usage card keeps five minutes and makes rates of the counters', () => {
