@@ -45,9 +45,16 @@ impl<C: Commands> Widget<C> for Toned {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let width = room.max.width.is_finite().then_some(room.max.width);
-        let laid = cx.layout_text(&cx.words(&self.said.0), &self.said.1, width);
-        let size = Size::new(laid.width(), laid.height());
+        let (words, style) = (cx.words(&self.said.0), &self.said.1);
+        let mut laid = cx.layout_text(&words, style, None);
+        let mut width = laid.width();
+        if width > room.max.width {
+            // Where text runs leftward its lines end at the far side of this
+            // width, so all of it is taken.
+            width = room.max.width;
+            laid = cx.layout_text(&words, style, Some(width));
+        }
+        let size = Size::new(width, laid.height());
         self.laid = Some(laid);
         room.fit(size)
     }

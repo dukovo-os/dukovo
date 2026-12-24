@@ -10,8 +10,12 @@
 //! refresh whose latch it makes. A frame starts at that refresh, less
 //! the lead, the longest of the recent times its work took, half a
 //! millisecond to spare, and how late an idle thread's timed wake comes
-//! (about 260 microseconds, by the pools spike). Times are nanoseconds
-//! on the monotonic clock.
+//! (about 260 microseconds, by the pools spike). What is to spare is there
+//! to be used: a frame that begins late, a thread's wake having taken
+//! longer, is for its refresh as long as the work alone still makes it.
+//! Counted for the one after, it would show at its own all the same, and
+//! the next frame would leave a refresh out. Times are nanoseconds on the
+//! monotonic clock.
 
 use std::time::Duration;
 
@@ -158,10 +162,10 @@ impl Pacing {
     }
 
     /// The refresh a frame the UI thread builds from `now` shows at, one
-    /// after `after`. The thread is awake, so a frame begun a little after
-    /// the start [`Pacing::build_frame`] gave it is still for its refresh.
+    /// after `after`: a frame begun a little after the start
+    /// [`Pacing::build_frame`] gave it is still for its refresh.
     pub(crate) fn built_now(&self, now: u64, after: u64) -> u64 {
-        self.shows_after(now + self.builds.most() + self.renders.most() + MARGIN, after)
+        self.shows_after(now + self.builds.most() + self.renders.most(), after)
     }
 
     /// The least time from one frame to the next of an animation that is
@@ -184,12 +188,12 @@ impl Pacing {
     /// Whether a frame drawn from `now` still makes the latch of the
     /// refresh at `shows`.
     pub(crate) fn makes(&self, now: u64, shows: u64) -> bool {
-        now + self.renders.most() + MARGIN <= shows.saturating_sub(self.lead)
+        now + self.renders.most() <= shows.saturating_sub(self.lead)
     }
 
     /// The refresh a frame drawn from `now` shows at.
     pub(crate) fn drawn_now(&self, now: u64) -> u64 {
-        self.shows_at(now + self.renders.most() + MARGIN)
+        self.shows_at(now + self.renders.most())
     }
 
     /// The refresh after `after` that a frame committed at `ready` shows
@@ -291,6 +295,19 @@ mod tests {
             (late.max(start), 100 * MS + 2 * 16_666_667),
             "too late for the first"
         );
+    }
+
+    #[test]
+    fn a_frame_begun_late_is_for_its_refresh_while_the_work_alone_makes_it() {
+        let mut pacing = sixty();
+        pacing.rendered(3 * MS);
+        let (start, shows) = pacing.render_frame(100 * MS, 0);
+        let last = start + MARGIN + IDLE_WAKE;
+        assert!(pacing.makes(last, shows) && !pacing.makes(last + 1, shows));
+        assert_eq!(pacing.drawn_now(last), shows);
+        assert_eq!(pacing.drawn_now(last + 1), shows + 16_666_667);
+        assert_eq!(pacing.built_now(last, 0), shows);
+        assert_eq!(pacing.built_now(last + 1, 0), shows + 16_666_667);
     }
 
     #[test]

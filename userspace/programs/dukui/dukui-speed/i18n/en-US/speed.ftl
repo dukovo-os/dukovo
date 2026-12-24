@@ -22,6 +22,8 @@ shown-row = Row { $row } of { $tab }
 shown-picture = Picture { $number }
 shown-tab = Tab
 shown-full-screen = Full Screen
+shown-title = Document { $number }
+shown-retitle = Change Title
 
 motion-row = Row { $number }
 motion-mark = Moving
@@ -31,6 +33,7 @@ motion-done = Done
     .tooltip = Close the dialog
 motion-compute = Compute
     .tooltip = Compute on the UI thread
+motion-another = Another Window
 redraw-cool = Cool gradient
 redraw-warm = Warm gradient
 redraw-flip = Change Colors

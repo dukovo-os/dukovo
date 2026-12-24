@@ -17,16 +17,19 @@ use dukui_driver::command::{self, Button};
 use dukui_driver::keys::chord;
 use dukui_driver::tree::{self, Found};
 use dukui_driver::{Driver, Error};
-use window_protocols::client::{NotSent, TestInput, TreeSaid, WindowsSaid};
+use window_protocols::client::{FramesSaid, NotSent, TestInput, TreeSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
 use wire_times::{Relay, Watch, server_socket};
 
 use crate::frames::Listener;
 use crate::machine;
 use crate::rows::Way;
+use crate::shell::{Person, Shell};
 
-/// The folder of the apps of the measuring build, beside that of the apps as
-/// they ship.
+/// The folder of the apps as they ship.
+pub const SHIPPED: &str = "shipped";
+
+/// The folder of the apps of the measuring build, beside it.
 pub const MEASURED: &str = "measured";
 
 /// The window server's program, whose file the machine's processes are
@@ -60,21 +63,25 @@ pub struct Program {
     pub app_id: &'static str,
 }
 
+/// A program that runs, and ends when this is dropped.
+#[derive(Debug)]
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // It may have ended by itself, and there is nothing to kill then.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// An app that runs, and ends when this is dropped.
 #[derive(Debug)]
 struct App {
     program: Program,
-    child: Child,
+    running: Running,
     /// Where it tells its frames, when they are timed.
     frames: Option<Listener>,
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        // It may have ended by itself, and there is nothing to kill then.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// A place on the desktop, in logical pixels.
@@ -127,11 +134,17 @@ pub struct Stage {
     /// Whether two fingers are on the touchpad.
     scrolling: bool,
     apps: Vec<App>,
+    /// What works for the row's apps without a window of its own.
+    services: Vec<Running>,
+    /// The person whose desktop the rows have that have one.
+    person: Person,
+    shell: Option<Shell>,
 }
 
 impl Drop for Stage {
     fn drop(&mut self) {
         self.apps.clear();
+        self.services.clear();
         self.forget_home();
     }
 }
@@ -166,6 +179,9 @@ impl Stage {
             held: Vec::new(),
             scrolling: false,
             apps,
+            services: Vec::new(),
+            person: Person::default(),
+            shell: None,
         };
         stage.send(|input| input.want_trees(false))?;
         Ok(stage)
@@ -196,6 +212,7 @@ impl Stage {
     /// When the folder cannot be made, or the window server is gone.
     pub fn begin(&mut self, way: Way) -> Result<(), String> {
         self.way = way;
+        self.services.clear();
         self.forget_home();
         std::fs::create_dir(&self.home).map_err(|why| format!("{}: {why}", self.home.display()))?;
         // The last row's relay takes its socket away, which has the same path.
@@ -244,6 +261,28 @@ impl Stage {
         let _ = std::fs::remove_dir_all(&self.home);
     }
 
+    /// The home folder of the row's apps, which is new for each row.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// Starts the program `file` with `args`, which works for the row's apps
+    /// and ends with the row, also when they are closed before. Returns its
+    /// process.
+    ///
+    /// # Errors
+    ///
+    /// When it does not start.
+    pub fn serve(&mut self, file: &str, args: &[&str]) -> Result<u32, String> {
+        let path = self.programs.join(file);
+        let mut command = Command::new(&path);
+        command.args(args).env("HOME", &self.home).stdin(Stdio::null());
+        let child = command.spawn().map_err(|why| format!("{}: {why}", path.display()))?;
+        let process = child.id();
+        self.services.push(Running(child));
+        Ok(process)
+    }
+
     /// The window server's processes.
     pub fn window_server(&self) -> &[u32] {
         &self.window_server
@@ -251,12 +290,42 @@ impl Stage {
 
     /// The processes of the apps that run, in the order they were opened.
     pub fn apps(&self) -> Vec<u32> {
-        self.apps.iter().map(|app| app.child.id()).collect()
+        self.apps.iter().map(|app| app.running.0.id()).collect()
     }
 
-    /// Where the open apps tell their frames, if they do.
+    /// Where the open apps tell their frames, if they do, and after them
+    /// the desktop.
     pub fn frames(&self) -> impl Iterator<Item = &Listener> {
-        self.apps.iter().filter_map(|app| app.frames.as_ref())
+        let apps = self.apps.iter().filter_map(|app| app.frames.as_ref());
+        apps.chain(self.shell().and_then(|shell| shell.frames.as_ref()))
+    }
+
+    /// Starts the desktop, until the row ends: the taskbar, the Super menu
+    /// and the other panels, of a person with 500 apps. Its process is there
+    /// when this returns.
+    ///
+    /// # Errors
+    ///
+    /// When it does not start.
+    pub fn start_shell(&mut self) -> Result<(), String> {
+        self.end_shell()?;
+        let shell = self.person.show_desktop(self.server()?, self.timed)?;
+        self.shell = Some(shell);
+        Ok(())
+    }
+
+    /// Ends the desktop before the row does.
+    ///
+    /// # Errors
+    ///
+    /// When it does not end.
+    pub fn end_shell(&mut self) -> Result<(), String> {
+        self.shell.take().map_or(Ok(()), Shell::end)
+    }
+
+    /// The desktop, if the row has started one.
+    pub fn shell(&self) -> Option<&Shell> {
+        self.shell.as_ref()
     }
 
     /// The file of `program`.
@@ -300,13 +369,46 @@ impl Stage {
         env: &[(&str, &str)],
     ) -> Result<u32, String> {
         let before = self.windows(program);
-        let mut command = Command::new(path);
-        command.args(args).env("HOME", &self.home).envs(env.iter().copied());
-        command.stdin(Stdio::null());
+        let mut command = self.command(path, args);
+        command.envs(env.iter().copied());
         let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
         if let Some(frames) = &frames {
             command.env("DUKUI_MEASURE", frames.path());
         }
+        let child = command.spawn().map_err(|why| format!("{}: {why}", path.display()))?;
+        self.apps.push(App { program, running: Running(child), frames });
+        self.new_window(program, &before)
+    }
+
+    /// Starts `program`, which runs, once more with `args`, as the desktop
+    /// does when a person opens it again: the new process has the one that
+    /// runs open a window, and ends. Returns the window's number.
+    ///
+    /// # Errors
+    ///
+    /// When it does not start, shows no window in time, or does not end.
+    pub fn open_again(&mut self, program: Program, args: &[&str]) -> Result<u32, String> {
+        let path = self.file(program);
+        let before = self.windows(program);
+        let child = self.command(&path, args).spawn();
+        let mut again = Running(child.map_err(|why| format!("{}: {why}", path.display()))?);
+        let window = self.new_window(program, &before)?;
+        let until = Instant::now() + PATIENCE;
+        while again.0.try_wait().map_err(|why| why.to_string())?.is_none() {
+            if Instant::now() >= until {
+                return Err(format!("{} runs twice", program.file));
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+        Ok(window)
+    }
+
+    /// The command that starts the app at `path` on this stage.
+    fn command(&self, path: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(path);
+        command.args(args).env("HOME", &self.home).stdin(Stdio::null());
+        // It is set for the desktop.
+        command.env_remove("DUKUI_MEASURE");
         if self.called {
             command.env(CALLED_BY_OWN, "1");
         }
@@ -317,9 +419,7 @@ impl Stage {
             // A connection handed down would go around the relay.
             command.env("WAYLAND_DISPLAY", self.home.join(RELAY)).env_remove("WAYLAND_SOCKET");
         }
-        let child = command.spawn().map_err(|why| format!("{}: {why}", path.display()))?;
-        self.apps.push(App { program, child, frames });
-        self.new_window(program, &before)
+        command
     }
 
     /// Lets go of what the row held, ends every app, and waits for their
@@ -338,6 +438,24 @@ impl Stage {
         }
         let ids: Vec<&str> = self.apps.iter().map(|app| app.program.app_id).collect();
         self.apps.clear();
+        self.end_shell()?;
+        self.wait_until_gone(&ids)
+    }
+
+    /// Ends the app that was opened last, and waits for its windows to go.
+    ///
+    /// # Errors
+    ///
+    /// When none is open, or the window server is gone.
+    pub fn close_last(&mut self) -> Result<(), String> {
+        let app = self.apps.pop().ok_or("no app is open")?;
+        let id = app.program.app_id;
+        drop(app);
+        self.wait_until_gone(&[id])
+    }
+
+    /// Waits until no window is one of the apps `ids`.
+    fn wait_until_gone(&mut self, ids: &[&str]) -> Result<(), String> {
         let gone = self
             .driver
             .wait_for(PATIENCE, |said| {
@@ -348,6 +466,16 @@ impl Stage {
             })
             .map_err(|why| why.to_string())?;
         gone.ok_or_else(|| "an app that ended still has a window".to_owned())
+    }
+
+    /// How the frames of the screens came since this was last asked, as the
+    /// window server counts them.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn screen_frames(&mut self) -> Result<FramesSaid, String> {
+        self.driver.frames().map_err(|why| why.to_string())
     }
 
     /// The numbers of the windows of `program` that are mapped.
@@ -376,6 +504,21 @@ impl Stage {
         })
     }
 
+    /// Waits for `window` to be gone.
+    ///
+    /// # Errors
+    ///
+    /// When it stays.
+    pub fn wait_closed(&mut self, window: u32) -> Result<(), String> {
+        let gone = |said: &WindowsSaid| {
+            said.windows.iter().all(|other| other.number != window).then_some(())
+        };
+        self.driver
+            .wait_for(PATIENCE, gone)
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| format!("a window stayed open: {}", self.standing()))
+    }
+
     /// Brings `window`, which shows what it holds, in front of the window
     /// that has the keyboard, with Alt+Tab as a person would, and waits until
     /// it has it. A window that opens soon after what asked for it has taken
@@ -390,6 +533,20 @@ impl Stage {
             self.press("Alt+Tab")?;
         }
         self.wait_active(window)
+    }
+
+    /// Waits until no window has the keyboard, as when a panel of the desktop
+    /// took it.
+    ///
+    /// # Errors
+    ///
+    /// When a window keeps it.
+    pub fn wait_for_panel(&mut self) -> Result<(), String> {
+        let none = |said: &WindowsSaid| (said.active == 0).then_some(());
+        self.driver
+            .wait_for(PATIENCE, none)
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| format!("no panel took the keyboard: {}", self.standing()))
     }
 
     /// Waits for `window` to have the keyboard, which a window that opens
@@ -454,7 +611,7 @@ impl Stage {
     /// # Errors
     ///
     /// When it has ended.
-    pub fn desktop(&self) -> Result<u32, String> {
+    pub fn server(&self) -> Result<u32, String> {
         for &process in &self.window_server {
             let parent = machine::status(process)?.parent;
             if parent.is_none_or(|parent| !self.window_server.contains(&parent)) {
@@ -473,7 +630,7 @@ impl Stage {
             format!("{keyboard}{} {:?}", window.app_id, window.title)
         });
         let apps = self.apps.iter().map(|app| {
-            let threads = machine::threads(app.child.id()).unwrap_or_default();
+            let threads = machine::threads(app.running.0.id()).unwrap_or_default();
             let ran = threads.iter().map(|thread| format!("{} {:?}", thread.name, thread.cpu));
             format!("{} [{}]", app.program.file, ran.collect::<Vec<_>>().join(", "))
         });

@@ -238,6 +238,34 @@ fn a_link_that_is_pointed_elsewhere_is_there_at_every_moment() {
     }
 }
 
+/// As Ctrl+C and Ctrl+V do in one folder.
+#[test]
+fn a_folder_is_copied_beside_itself_and_never_into_itself() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/a/b/c", file("c"));
+    let model = Model::new(computer);
+    let copy = |item: Item| run(&model, &plan(Act::Copy), &[item], Choice::KeepBoth);
+    let there = Item::going(format!("{HOME}/a"), format!("{HOME}/a"));
+    let beside = copy(Item { free: true, ..there.clone() });
+    assert_eq!(beside.left, []);
+    let all = [
+        "/users/dana/a/",
+        "/users/dana/a (2)/",
+        "/users/dana/a (2)/b/",
+        "/users/dana/a (2)/b/c = c",
+        "/users/dana/a/b/",
+        "/users/dana/a/b/c = c",
+    ];
+    assert_eq!(list(&model, HOME), all);
+    let inside = Item { free: true, ..Item::going(&there.path, format!("{HOME}/a/b/a")) };
+    for item in [there, inside] {
+        let to = item.to.clone();
+        let left = Left { path: format!("{HOME}/a"), to, why: Why::IntoItself };
+        assert_eq!(copy(item).left, [left]);
+    }
+    assert_eq!(list(&model, HOME), all);
+}
+
 /// A folder or file made from the menu goes again with an undo only while
 /// nothing is in it.
 #[test]
@@ -697,4 +725,36 @@ fn rights_for_all_that_is_in_a_home_leave_its_apps_alone() {
     let mode = |path: &str| model.now().facts_of(&format!("{HOME}/{path}")).unwrap().mode & 0o777;
     assert_ne!(mode("documents/letter"), 0o600);
     assert_eq!(mode("applications/game/run"), 0o600);
+}
+
+/// Two disks in the computer, neither of which can be taken out: a copy
+/// there has its name before it is written out.
+#[test]
+fn a_move_to_two_disks_loses_nothing_when_the_power_goes() {
+    const INNER: &str = "/volumes/INNER";
+    let mut at = 0;
+    loop {
+        at += 1;
+        let mut computer = computer(1);
+        computer.put(INNER, folder());
+        computer.attach(INNER, "sdd1", DiskKind::default());
+        let items: Vec<Item> = (0..6)
+            .map(|number| {
+                let into = if number % 2 == 0 { INNER } else { HOME };
+                Item::going(format!("{DISK}/{number}"), format!("{into}/{number}"))
+            })
+            .collect();
+        for item in &items {
+            computer.put(&item.path, file(&item.path));
+        }
+        computer.trouble = Some((at, Trouble::Cut));
+        let model = Model::new(computer);
+        run(&model, &plan(Act::Move), &items, Choice::LeaveOut);
+        let Some(cut) = model.cut.lock().unwrap().take() else { break };
+        for item in &items {
+            let whole = file(&item.path);
+            let is_at = |path: &str| cut.what(path) == Some(&whole);
+            assert!(is_at(&item.path) || item.to.as_deref().is_some_and(is_at), "{at}: {item:?}");
+        }
+    }
 }

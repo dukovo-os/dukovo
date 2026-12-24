@@ -18,8 +18,8 @@ use crate::controls::button;
 use crate::layout::Vector;
 use crate::testing::{Announcement, TestApp};
 use crate::{
-    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Keys, Text, col, row,
-    text,
+    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Keys, Text, col,
+    context_menu, menu, row, text,
 };
 
 thread_local! {
@@ -42,6 +42,8 @@ enum Task {
     },
     /// Adds a task and starts renaming it.
     New,
+    /// Starts renaming the selected task: the one line of the menu.
+    Edit,
     Remove(u32),
     /// Counts one more change in the heading, so the view is built again.
     Touch,
@@ -56,6 +58,7 @@ impl Commands for Task {
             Task::Select(_) => "task.select",
             Task::SetTitle { .. } => "task.set-title",
             Task::New => "task.new",
+            Task::Edit => "task.edit",
             Task::Remove(_) => "task.remove",
             Task::Touch => "task.touch",
             Task::Fold(_) => "task.fold",
@@ -75,6 +78,7 @@ impl Commands for Task {
             Task::Select(_) => "Select",
             Task::SetTitle { .. } => "Rename Task",
             Task::New => "New Task",
+            Task::Edit => "Edit Task",
             Task::Remove(_) => "Remove Task",
             Task::Touch => "Touch",
             Task::Fold(_) => "Fold",
@@ -148,7 +152,8 @@ impl Component for Tasks {
             None => tasks.accessible_name(Text::verbatim("Tasks")).id("tasks"),
         };
         let new = button(Task::New).id("new");
-        col![text(format!("Shopping, changed {} times", self.touched)), tasks, new].into_element()
+        col![text(format!("Shopping, changed {} times", self.touched)), tasks, new]
+            .context_menu(context_menu![menu::item(Task::Edit)])
     }
 
     fn command_state(&self, command: &Task) -> CommandState {
@@ -174,6 +179,10 @@ impl Component for Tasks {
                 self.ids = self.ids.iter().copied().chain([task]).collect();
                 self.titles.insert(task, "New task".to_owned());
                 cx.edit_row("tasks", task);
+            }
+            Task::Edit => {
+                let chosen = self.ids.iter().find(|id| self.selection.contains(id));
+                cx.edit_row("tasks", *chosen.expect("a task is selected"));
             }
             Task::Remove(task) => {
                 self.ids = self.ids.iter().copied().filter(|id| *id != task).collect();
@@ -263,6 +272,24 @@ fn a_row_in_a_section_the_app_folded_is_not_renamed() {
     // Its row is the keyboard's again once it shows.
     app.press("F2");
     assert_eq!(app.find(Role::TextField, "Rename").value(), "Milk");
+}
+
+#[test]
+fn a_rename_chosen_in_a_menu_has_the_focus_in_its_field_and_not_where_the_menu_opened() {
+    let mut app = showing();
+    for by_keyboard in [true, false] {
+        if by_keyboard {
+            app.press("Shift+F10 Enter");
+        } else {
+            app.right_click(Role::ListItem, "Bread");
+            app.click(Role::MenuItem, "Edit Task");
+        }
+        assert!(focus_on(&mut app, Role::TextField, "Rename"), "by keyboard: {by_keyboard}");
+        app.type_text(if by_keyboard { "Bread" } else { "Oats" });
+        app.press("Enter");
+    }
+    assert_eq!(retitled(), [(1, "Bread".to_owned()), (1, "Oats".to_owned())]);
+    assert!(focus_on(&mut app, Role::ListItem, "Oats"));
 }
 
 #[test]

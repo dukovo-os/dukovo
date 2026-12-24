@@ -41,6 +41,7 @@ enum Act {
     Lower,
     Raise(u32),
     Reveal(u32),
+    First(u32),
     ToEnd,
     Rename(u32, String),
 }
@@ -54,6 +55,7 @@ impl Commands for Act {
             Act::Lower => "name.lower",
             Act::Raise(_) => "name.raise",
             Act::Reveal(_) => "name.reveal",
+            Act::First(_) => "name.first",
             Act::ToEnd => "name.to-end",
             Act::Rename(..) => "name.rename",
         }
@@ -148,6 +150,7 @@ impl Component for Names {
             Act::Lower => self.height = 16.0,
             Act::Raise(id) => self.raised = Some(id),
             Act::Reveal(id) => cx.reveal("names", id),
+            Act::First(id) => cx.scroll_to_row("names", id),
             Act::ToEnd => cx.scroll_to("names", Edge::End),
             Act::Rename(..) => {}
         }
@@ -212,6 +215,15 @@ fn a_column_leaves_room_for_the_bar_only_where_there_is_one() {
     assert_eq!(shown(24, false), Some((0, 264)), "the two columns show whole");
     assert_eq!(shown(25, false), Some((200, 0)));
     assert_eq!(shown(25, true), Some((-1, 264)), "fingers' bar lies over the names");
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_column_of_the_name_first_in_view() {
+    let mut app = Names::new(100).show();
+    app.run(Act::First(60));
+    assert_eq!(corner(&mut app, 60).map(|(x, _)| x), Some(0));
+    app.run(Act::First(3));
+    assert_eq!(corner(&mut app, 3), Some((0, 48)));
 }
 
 #[test]

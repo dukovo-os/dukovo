@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sysapi::memory::{MemoryFile, SealedMapping};
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::{wl_buffer, wl_region, wl_shm, wl_shm_pool, wl_surface};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
@@ -57,6 +57,17 @@ pub(super) struct Surfaces {
     pub(super) viewport: Option<wp_viewport::WpViewport>,
     pub(super) acks: Arc<Mutex<Acks>>,
     pub(super) turn: Turn,
+}
+
+impl Surfaces {
+    /// Waits for the turn to commit the surface. None once the UI thread
+    /// closed the window, which it may do amid a frame: a request that
+    /// makes an object, as asking when a frame shows does, ends the
+    /// connection if it names a surface that is gone.
+    fn turn(&self) -> Option<MutexGuard<'_, ()>> {
+        let turn = self.turn.take();
+        self.surface.is_alive().then_some(turn)
+    }
 }
 
 /// What a window's configures are acknowledged through.
@@ -83,6 +94,7 @@ impl Configures {
 /// request a commit applies to the commit itself: the UI thread commits
 /// what it says of the window, such as its limits, between two frames of
 /// the render thread's and never amid one, which would show half of it.
+/// It closes the window in its turn too.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Turn(Arc<Mutex<()>>);
 
@@ -540,7 +552,7 @@ impl Presenter for WaylandPresenter {
         // the buffers as they were.
         drawing.ledger.send(slot, commit.damage);
         let surfaces = &drawing.surfaces;
-        let turn = surfaces.turn.take();
+        let Some(turn) = surfaces.turn() else { return Ok(()) };
         surfaces.surface.attach(Some(&buffer.object), 0, 0);
         for [x, y, width, height] in rects {
             surfaces.surface.damage_buffer(x, y, width, height);
@@ -571,12 +583,12 @@ impl Presenter for WaylandPresenter {
             return Ok(false);
         }
         drawing.lent = None;
+        let Some(turn) = drawing.surfaces.turn() else { return Ok(true) };
         let [alpha, red, green, blue] =
             argb.to_be_bytes().map(|part| u32::from(part) * 0x0101_0101);
         let buffer = colors.create_u32_rgba_buffer(red, green, blue, alpha, &handle, ());
         drawing.ledger.sent_elsewhere();
         drawing.picture_behind = true;
-        let turn = drawing.surfaces.turn.take();
         drawing.surfaces.surface.attach(Some(&buffer), 0, 0);
         drawing.surfaces.surface.damage_buffer(0, 0, 1, 1);
         cover(drawing, alpha == u32::MAX, &whole);
@@ -590,7 +602,7 @@ impl Presenter for WaylandPresenter {
 
     fn configured(&mut self, window: WindowId, serial: u32) -> Result<(), PlatformError> {
         let surfaces = &self.drawing(window)?.surfaces;
-        let _turn = surfaces.turn.take();
+        let Some(_turn) = surfaces.turn() else { return Ok(()) };
         acknowledge(surfaces, Some(serial));
         surfaces.surface.commit();
         Ok(())

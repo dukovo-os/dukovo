@@ -12,13 +12,13 @@ use file_kit::places::{self, Step, Where};
 
 use super::{drops, name_at};
 use crate::acts::FieldId;
+use crate::address::field::{Astray, Field};
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
 use crate::common::Common;
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, sized, steps};
 use crate::menu::context;
 use crate::pane::Pane;
 use crate::window::Atlas;
-use crate::words;
 
 /// How high the field is, in points.
 const HEIGHT: f64 = 24.0;
@@ -29,7 +29,7 @@ const ARROW: f64 = 9.0;
 /// The address of `pane`.
 pub fn address(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     match &pane.field {
-        Some(field) => written(pane, &field.text, field.wrong.as_ref()),
+        Some(field) => written(pane, field),
         None => as_steps(atlas, pane),
     }
     .width(Length::Fill)
@@ -39,21 +39,34 @@ fn said(pane: &Pane, said: OnAddress) -> AtlasCommand {
     AtlasCommand::Pane(pane.id(), Said::Address(said))
 }
 
-fn written(pane: &Pane, text_now: &str, wrong: Option<&Text>) -> Element<AtlasCommand> {
+fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
-    text_field(text_now, typed)
+    text_field(&field.text, typed)
         .selected()
         .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
         .on_submit(said(pane, OnAddress::Enter))
         .on_cancel(said(pane, OnAddress::Leave))
-        .id(FieldId(id))
+        .id(FieldId(id, field.again))
         .popover(
-            wrong.is_some(),
-            |_| said(pane, OnAddress::Edit),
-            || text(wrong.cloned().unwrap_or_else(words::none)).max_width(380.0),
+            field.wrong.is_some(),
+            |_| said(pane, OnAddress::Read),
+            || field.wrong.as_ref().map_or_else(Element::empty, |wrong| astray(pane, wrong)),
         )
+        .leaves_keyboard()
+        .popover_edge(Token::Warn)
+}
+
+/// Why the path that was entered leads nowhere, with a link to the folder
+/// that may have been meant.
+fn astray(pane: &Pane, wrong: &Astray) -> Element<AtlasCommand> {
+    let near = wrong.near.as_ref().map(|near| {
+        let go = AtlasCommand::Pane(pane.id(), Said::Go(near.at.clone()));
+        let question = text(near.question.clone()).filled_in(Token::Link);
+        press(Face::Step, near.question.clone(), go).holds(question)
+    });
+    wrap![text(wrong.why.clone()), near].spacing(Space::Tight)
 }
 
 fn found(atlas: &Atlas, id: crate::pane::PaneId) -> Vec<dukui::Suggestion<AtlasCommand>> {

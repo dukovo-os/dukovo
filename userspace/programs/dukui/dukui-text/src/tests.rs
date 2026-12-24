@@ -330,6 +330,32 @@ fn the_name_of_god_is_one_glyph() {
 }
 
 #[test]
+fn text_fits_on_one_line_in_exactly_its_own_width() {
+    let texts = [
+        "Speed: 1.3 MB a second",
+        "Copying 14 items from Pictures to SANDISK",
+        "About 20 seconds left",
+        "Closing this window does not stop the work.",
+        BASMALA,
+    ];
+    let shaper = shaper();
+    for text in texts {
+        for (size, scale) in (20..60_u8).flat_map(|size| [(size, 1.0), (size, 1.25), (size, 2.0)]) {
+            let style = TextStyle::body().size(f32::from(size) / 2.0);
+            for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+                let options = Options { direction, ..Options::default() };
+                let own = shaper.layout(text, &style, &options, None, scale).size().width;
+                for room in [own, (own * scale).ceil() / scale] {
+                    let laid = shaper.layout(text, &style, &options, Some(room), scale);
+                    let lines = laid.lines().len();
+                    assert_eq!(lines, 1, "{text:?} at {size}, {scale}, {direction:?}, {room}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn right_to_left_text_reads_from_the_right() {
     let text = "مرحبا بالعالم";
     let options = Options { direction: Direction::RightToLeft, ..Options::default() };

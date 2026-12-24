@@ -204,6 +204,12 @@ impl Layer {
         matches!(self.kind, SurfaceKind::Dialog { modal: true })
     }
 
+    /// Whether it is a popover that leaves the keyboard where it is, whose
+    /// controls Tab reaches as part of what it is about.
+    fn is_beside(&self) -> bool {
+        !self.takes_input() && self.takes_pointer() && is_panel(&self.content)
+    }
+
     /// Whether it is a menu.
     fn is_menu(&self) -> bool {
         self.content.kind.name() == menu::MENU
@@ -237,6 +243,7 @@ impl Layer {
     /// for it, as it closes a layer whose widget has gone.
     fn follow(&mut self, root: InstanceId, tree: &WindowTree, view: &Node) {
         let Some(owner) = tree.path_in(view, &self.owner) else { return };
+        let direction = tree.direction_at(&self.owner);
         self.owner = owner;
         let (holders, Some(widget)) = Holders::along(root, view, &self.owner) else { return };
         self.holders = holders;
@@ -247,7 +254,7 @@ impl Layer {
         } else if is_panel(&self.content)
             && let Some(popover) = &widget.modifiers.popover
         {
-            let Surface { content, version, kind } = popover_surface(popover);
+            let Surface { content, version, kind } = popover_surface(popover, direction);
             if version != self.version {
                 (self.content, self.version, self.kind) = (content, version, kind);
             }
@@ -837,11 +844,13 @@ impl WindowHost {
         }
     }
 
-    /// Gives the focus to the widget at `path`; one behind a modal dialog
-    /// has it once the dialog, or what else took the focus from there,
-    /// closes.
+    /// Gives the focus to the widget at `path`, and not back to where a
+    /// surface that just closed took it from: a menu whose command asked
+    /// for this. One behind a modal dialog has it once the dialog, or what
+    /// else took the focus from there, closes.
     pub(super) fn ask_focus(&mut self, path: Vec<usize>) {
         if !self.surfaces.blocked(&path) {
+            self.focus_back = None;
             self.tree.set_focus(Some(path));
             return;
         }
@@ -905,6 +914,9 @@ impl WindowHost {
     fn restack<P: Platform>(&mut self, app: &mut Common<P>) {
         let first = (!self.surfaces.layers.is_empty()).then_some(FIRST);
         self.tree.set_surfaces_from(first, self.surfaces.modal().map(|modal| FIRST + modal));
+        let beside = self.surfaces.open().filter(|(_, layer)| layer.is_beside());
+        self.tree
+            .set_beside(beside.map(|(index, layer)| (FIRST + index, layer.owner_serial)).collect());
         self.show_stack(app);
     }
 
@@ -1214,7 +1226,14 @@ impl WindowHost {
     /// Whether a surface that takes input is open, which an Escape no
     /// widget takes closes.
     pub(super) fn escape_closes_surface(&self) -> bool {
-        self.surfaces.takes_input()
+        self.surfaces.takes_input() || self.focused_beside().is_some()
+    }
+
+    /// The place of the popover that leaves the keyboard alone and that Tab
+    /// took the focus into, which an Escape no widget takes closes.
+    fn focused_beside(&self) -> Option<usize> {
+        let layer = self.tree.focus()?.first()?.checked_sub(FIRST)?;
+        self.surfaces.get(layer).is_some_and(Layer::is_beside).then_some(layer)
     }
 
     /// The place of the last opened surface that takes input.
@@ -1241,11 +1260,13 @@ impl WindowHost {
         in_layer || self.surfaces.get(index).is_some_and(Layer::keeps_focus)
     }
 
-    /// Escape over a surface that takes input dismisses the last opened.
-    /// Returns whether one was open: a dialog with no `on_cancel` takes
-    /// the Escape and stays.
+    /// Escape in a popover that leaves the keyboard alone dismisses it, and
+    /// over a surface that takes input the last opened. Returns whether one
+    /// was open: a dialog with no `on_cancel` takes the Escape and stays.
     pub(super) fn escape_surface<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
-        let Some(index) = self.last_taking_input() else { return false };
+        let Some(index) = self.focused_beside().or_else(|| self.last_taking_input()) else {
+            return false;
+        };
         self.dismiss(app, index);
         true
     }

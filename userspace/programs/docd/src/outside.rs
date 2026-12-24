@@ -33,20 +33,27 @@ use file_work::lines::LINE_MAX;
 use file_work::plan::{Moment, Person, Seen, Word};
 use file_work::{join, split};
 use serde::Deserialize;
+use settings_file::files;
 use sysapi::poll::{PollFd, poll};
+use sysapi::{lineage, net};
 
 use crate::authd::{AsRoot, Authd, Line};
+use crate::bundled::Bundled;
 use crate::desk::Conn;
-use crate::finder::{self, Starts};
+use crate::finder::{self, Starts, findd};
 use crate::jobs::Order;
 use crate::outbox::Outbox;
-use crate::process::{Process, Processes, Start, attend, thread};
+use crate::process::{Process, Processes, Start, attend, file_job, thread};
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
 use crate::service::{Does, Heard, Now, Service};
 use crate::trash::Trash;
 use crate::who::{App, Who};
 
+/// Where docd keeps what it writes down, in the person's home.
+const STATE: &str = ".local/state/files";
+/// What timed(8) says of the clock.
+const CLOCK: &str = "/system/live/timed/status";
 /// How many connections the programs outside a sandbox have at the most, and
 /// how many all apps have. Neither can take what the other needs.
 const CONNS_MAX: usize = 64;
@@ -88,13 +95,54 @@ pub struct Given {
     pub finds: Starts,
 }
 
+/// Finds out which app is at the other end of a connection.
+pub type Name = dyn Fn(&UnixStream) -> io::Result<Option<App>> + Send + Sync;
+
 /// How the apps that connect are told apart.
 pub struct Apps {
     /// Has the kernel keep, from now on, which processes are above the one
     /// that connects to this socket.
     pub keep: fn(&UnixListener) -> io::Result<()>,
     /// Which app is at the other end of a connection, if that can be told.
-    pub name: Box<dyn Fn(&UnixStream) -> io::Result<Option<App>> + Send + Sync>,
+    pub name: Box<Name>,
+}
+
+impl Given {
+    /// What docd has that serves the files of `person`, whom it runs as,
+    /// with authd at `authd`.
+    #[must_use]
+    pub fn of(person: Person, authd: &Path) -> Given {
+        let home = Path::new(&person.home);
+        let state = home.join(STATE);
+        let trash = Trash {
+            person: person.clone(),
+            known: state.join("trash.json"),
+            settings: (files::SYSTEM.into(), home.join(files::PERSONAL)),
+            clock: CLOCK.into(),
+            turn: Arc::default(),
+        };
+        let authd = Authd::at(authd);
+        let bundled = Bundled::of(authd.clone());
+        let name = move |stream: &UnixStream| {
+            let lineage = lineage::of(stream)?;
+            let numbers: Vec<u64> =
+                lineage.processes.iter().map(|process| process.number).collect();
+            bundled.app_of(&numbers)
+        };
+        Given {
+            person,
+            state,
+            trash,
+            authd,
+            start: Box::new(file_job),
+            peer: |stream| {
+                let process = u32::try_from(lineage::peer(stream)?).unwrap_or_default();
+                Ok((process, net::peer_user(stream)?))
+            },
+            apps: Apps { keep: lineage::keep, name: Box::new(name) },
+            finds: findd,
+        }
+    }
 }
 
 /// What comes to the one thread.

@@ -31,7 +31,8 @@
 //! runs that copy inside the window server it finds there. The folder holds
 //!
 //! - `dukui-speed` and `windowd`, built with test input;
-//! - `shipped`: the apps as they ship;
+//! - `shipped`: the apps as they ship, and `speed-desktop`, which is the
+//!   system's desktopd with places of the rows' own;
 //! - `measured`: the apps of the measuring build (the feature `measure`).
 //!
 //! With `scale=N` the desktop's screens draw at that scale. With
@@ -43,14 +44,18 @@
 
 #![forbid(unsafe_code)]
 
+mod apps;
 mod caller;
 mod copy;
 mod cost;
 mod desktop;
 mod frames;
 mod machine;
+mod notices;
 mod report;
 mod rows;
+mod settings;
+mod shell;
 mod soak;
 mod stage;
 mod sweep;
@@ -79,12 +84,12 @@ fn main() -> ExitCode {
         }
         ["desktop", ref rest @ ..] => desktop::scale(rest).and_then(|(scale, rest)| {
             // A mistake is told before the desktop takes the screen.
-            match rest.split_first() {
-                Some((&"sweep", sizes)) => drop(sweep::asked(sizes)?),
-                _ => drop(asked(soak::span(rest)?.1)?),
-            }
+            let way = match rest.split_first() {
+                Some((&"sweep", sizes)) => sweep::asked(sizes).map(|_| Way::Timed)?,
+                _ => asked(soak::span(rest)?.1)?.0,
+            };
             let inside: Vec<&str> = ["run"].into_iter().chain(rest.iter().copied()).collect();
-            desktop::run(&inside, scale).map(|status| status.success())
+            desktop::run(&inside, scale, apps_of(way)).map(|status| status.success())
         }),
         ["run", "sweep", ref sizes @ ..] => {
             sweep::asked(sizes).and_then(|sizes| Ok(sweep::run(&mut stage(Way::Timed)?, &sizes)))
@@ -143,9 +148,17 @@ fn run(way: Way, rows: &[&Row]) -> Result<bool, String> {
 fn stage(way: Way) -> Result<Stage, String> {
     let itself = std::env::current_exe().map_err(|why| format!("this program's path: {why}"))?;
     let folder = itself.parent().ok_or("this program is in no folder")?;
-    let tells = matches!(way, Way::Timed | Way::Frames);
-    let apps = folder.join(if tells { stage::MEASURED } else { "shipped" });
-    Stage::new(&apps, tells)
+    Stage::new(&folder.join(apps_of(way)), tells(way))
+}
+
+/// Whether the apps tell their frames when rows are measured the way `way`.
+fn tells(way: Way) -> bool {
+    matches!(way, Way::Timed | Way::Frames)
+}
+
+/// The folder of the apps that rows measured the way `way` have.
+fn apps_of(way: Way) -> &'static str {
+    if tells(way) { stage::MEASURED } else { stage::SHIPPED }
 }
 
 /// Plays `rows` once and prints their lines. Returns the lines, and whether

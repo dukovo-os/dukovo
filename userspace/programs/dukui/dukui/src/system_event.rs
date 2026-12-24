@@ -35,6 +35,10 @@ pub enum SystemEvent {
     /// It woke: a while passed in which the app did not run, so what it
     /// shows from elsewhere may be old.
     Wake,
+    /// The person came back: one of the app's windows has the keyboard
+    /// after another program's had it. What the app shows that nothing
+    /// tells it of may have changed meanwhile.
+    Returned,
     /// The person allowed the app this or took it back
     /// (`system::permission`).
     Permission(PermissionKind),

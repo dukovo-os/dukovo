@@ -33,6 +33,7 @@ use uninstall::Data;
 
 use crate::acts::Paste;
 use crate::address::beneath::Beneath;
+use crate::address::field::Astray;
 use crate::app::Asked;
 use crate::history::Along;
 use crate::listed::ListId;
@@ -263,7 +264,9 @@ pub enum OnAddress {
     /// What the folders hold that the typed path is in, for this text.
     Found(String, Vec<String>),
     /// Where the typed path leads, or why nowhere.
-    Leads(Result<Arrived, Text>),
+    Leads(Result<Arrived, Astray>),
+    /// Why it leads nowhere was read. What was typed stays, to be mended.
+    Read,
 }
 
 /// Where a path that was typed leads.

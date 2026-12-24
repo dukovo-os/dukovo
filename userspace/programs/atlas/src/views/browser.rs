@@ -74,7 +74,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name) -> Element<AtlasCommand> {
         name.shrink_priority(1),
         goes_on.then(|| sign(Sign::Beneath, 8.0, Token::Muted)),
     ];
-    Inset::of(1.0, 6.0).around(line.spacing(6.0).align(Align::Center))
+    Inset::of(2.0, 6.0).around(line.spacing(6.0).align(Align::Center))
 }
 
 /// What stands in a column with no rows.

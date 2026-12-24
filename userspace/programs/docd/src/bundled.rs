@@ -17,6 +17,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use sysapi::deadline::Quiet;
+
 use crate::authd::Authd;
 use crate::who::{App, AppKey};
 
@@ -37,7 +39,7 @@ type Connect = dyn Fn() -> io::Result<UnixStream> + Send + Sync;
 /// The connection to bundled, once there was something to ask.
 pub struct Bundled {
     connect: Box<Connect>,
-    link: Mutex<Option<BufReader<UnixStream>>>,
+    link: Mutex<Option<BufReader<Quiet>>>,
 }
 
 impl Bundled {
@@ -82,9 +84,7 @@ impl Bundled {
             return Ok(said);
         }
         let stream = (self.connect)()?;
-        stream.set_read_timeout(Some(WAITS))?;
-        stream.set_write_timeout(Some(WAITS))?;
-        let mut open = BufReader::new(stream);
+        let mut open = BufReader::new(Quiet::new(stream, WAITS)?);
         let said = said_to(&mut open, asked)?;
         *link = Some(open);
         Ok(said)
@@ -92,7 +92,7 @@ impl Bundled {
 }
 
 /// Writes `asked` and reads the line that answers it.
-fn said_to(open: &mut BufReader<UnixStream>, asked: &str) -> io::Result<String> {
+fn said_to(open: &mut BufReader<Quiet>, asked: &str) -> io::Result<String> {
     open.get_mut().write_all(asked.as_bytes())?;
     loop {
         let mut line = String::new();
