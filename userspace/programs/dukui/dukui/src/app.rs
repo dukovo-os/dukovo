@@ -324,6 +324,10 @@ impl App {
     /// [`Window::unique`](crate::window::Window::unique), a window that is
     /// open already comes forward instead.
     ///
+    /// An app calls this for each kind of window that has links of its own.
+    /// A link is the first's that gives it a window, in the order of the
+    /// calls.
+    ///
     /// `open` runs on the UI thread and so decides by the link alone, not by
     /// what a disk or the network says of it.
     #[must_use]

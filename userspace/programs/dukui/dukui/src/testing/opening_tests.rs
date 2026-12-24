@@ -361,6 +361,18 @@ fn links_without_a_window_of_their_own_come_as_a_command() {
     assert_eq!(told(), ["one: notes://today for the person"]);
 }
 
+#[test]
+fn each_kind_of_window_takes_the_links_that_are_its_own() {
+    let mut app = TestApp::new(pages().opens_links(|link| {
+        let name = link.as_str().split_once("://")?.1.to_owned();
+        (name == "one" || name == "two").then(|| Window::new(Editor(format!("also {name}"))))
+    }));
+    app.open_link("page://one", Origin::Person);
+    app.open_link("part://two", Origin::Person);
+    assert_eq!(titles(&mut app), ["one", "also two"], "the first that gives a window has it");
+    assert_eq!(told(), Vec::<String>::new());
+}
+
 /// How many seconds a transfer has left.
 struct Transfer(u32);
 

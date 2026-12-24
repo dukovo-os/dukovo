@@ -177,7 +177,8 @@ fn main() -> dukui::Result {
   here, a file that is open already comes forward, also after the app
   saved it. A window that `Restore` brought back is still the file's.
 - `.opens_links(open)` gives a window to each link that `open` returns one
-  for, as for a page of the app that has a window of its own.
+  for, as for a page of the app that has a window of its own. It is called
+  once for each kind of window.
 - `.on_open(make)` sends the rest, or everything without the other
   two, as one command that holds an `Opened`: its `files()`
   and `links()`. It goes to the window the person used last whose

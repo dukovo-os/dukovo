@@ -94,8 +94,9 @@ pub(crate) struct OwnWindows {
 pub(crate) struct Opens {
     /// Makes the window of one file (`App::opens_files`).
     file: Option<Box<dyn Fn(FileRef) -> MadeWindow>>,
-    /// Makes the window of one link, if it has one (`App::opens_links`).
-    link: Option<Box<dyn Fn(&Url) -> Option<MadeWindow>>>,
+    /// Each makes the window of one link, if it has one
+    /// (`App::opens_links`).
+    links: Vec<Box<dyn Fn(&Url) -> Option<MadeWindow>>>,
     /// Makes a command of the rest, of the group of this type
     /// (`App::on_open`).
     command: Option<(TypeId, Box<MakeCommand>)>,
@@ -123,7 +124,7 @@ impl Opens {
         &mut self,
         open: impl Fn(&Url) -> Option<Window<C>> + 'static,
     ) {
-        self.link = Some(Box::new(move |link| open(link).map(MadeWindow::of)));
+        self.links.push(Box::new(move |link| open(link).map(MadeWindow::of)));
     }
 
     /// The windows that files and links of `opened` have, which it takes.
@@ -132,14 +133,12 @@ impl Opens {
         if let Some(open) = &self.file {
             windows.extend(mem::take(&mut opened.files).into_iter().map(open));
         }
-        if let Some(open) = &self.link {
-            opened.links.retain(|link| {
-                let window = open(link);
-                let is_left = window.is_none();
-                windows.extend(window);
-                is_left
-            });
-        }
+        opened.links.retain(|link| {
+            let window = self.links.iter().find_map(|open| open(link));
+            let is_left = window.is_none();
+            windows.extend(window);
+            is_left
+        });
         windows
     }
 
