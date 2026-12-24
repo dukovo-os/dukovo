@@ -9,7 +9,7 @@
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
-use app_build::{Context, Error, Result};
+use app_build::{Context, Error, Result, beside};
 
 /// The text of `path`, of at most `most` bytes.
 ///
@@ -68,15 +68,6 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&beside);
         Error::new(format!("writing {}: {why}", path.display()))
     })
-}
-
-/// The file beside `path` in which this process writes what goes there once
-/// it is whole.
-#[must_use]
-pub fn beside(path: &Path) -> PathBuf {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".{}.new", std::process::id()));
-    PathBuf::from(beside)
 }
 
 /// The folder of the Cargo workspace that `folder` belongs to: the nearest

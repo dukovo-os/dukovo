@@ -118,11 +118,12 @@ impl Files {
 
     /// Looks as [`Self::look`] does, and follows `followed` from here on. A
     /// file that was not followed before is no change, but for one that was
-    /// written `since` that time, and neither is one that is not from now on.
+    /// written after the time that `since` gives for it, and neither is one
+    /// that is not from now on.
     pub(crate) fn follow(
         &mut self,
         followed: Followed,
-        since: Option<SystemTime>,
+        since: impl Fn(&Path) -> Option<SystemTime>,
     ) -> Result<Vec<Change>> {
         // What changed of the files followed until now is told, and what
         // the others hold is learned.
@@ -134,7 +135,8 @@ impl Files {
             // One that is named by itself from now on was met by no walk.
             let was_met = before.holds(path) && !now.files.contains(path);
             let written = self.held.get(path).and_then(|held| held.written);
-            let is_newer = written.zip(since).is_some_and(|(at, since)| may_be_since(at, since));
+            let is_newer =
+                written.zip(since(path)).is_some_and(|(at, since)| may_be_since(at, since));
             now.holds(path) && (known.contains(path) || was_met || is_newer)
         });
         Ok(changes)
@@ -313,6 +315,17 @@ impl Followed {
     }
 }
 
+/// The time by the clock that gives the files in `folder` theirs. For a folder
+/// that is shared it is that of another computer.
+pub(crate) fn now_in(folder: &Path) -> SystemTime {
+    let file = folder.join(format!("dukovo-clock.{}", std::process::id()));
+    let written = std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(&file, []))
+        .and_then(|()| std::fs::metadata(&file)?.modified());
+    let _ = std::fs::remove_file(&file);
+    written.unwrap_or_else(|_| SystemTime::now())
+}
+
 /// Whether a file with the time `written` may have been written `since` that
 /// time, by a clock that may be behind.
 fn may_be_since(written: SystemTime, since: SystemTime) -> bool {
@@ -462,7 +475,7 @@ mod tests {
             files: vec![folder.path().join("Cargo.toml")],
             not: Vec::new(),
         };
-        let changes = files.follow(more, None).unwrap();
+        let changes = files.follow(more, |_| None).unwrap();
         assert_eq!(names(&folder, &changes), ["app/main.rs", "app/more.rs"]);
         folder.write("part/lib.rs", "two");
         folder.write("Cargo.toml", "two");
@@ -487,7 +500,7 @@ mod tests {
                 .unwrap();
         let named = vec![folder.at("old"), folder.at("new")];
         let named = Followed { files: named, ..files.followed().clone() };
-        let changes = files.follow(named, Some(since)).unwrap();
+        let changes = files.follow(named, |_| Some(since)).unwrap();
         assert_eq!(names(&folder, &changes), ["new"]);
         assert!(changes[0].before.is_none() && changes[0].after.is_some());
     }
@@ -515,7 +528,7 @@ mod tests {
             files: Vec::new(),
             not: vec![folder.at("app/other")],
         };
-        assert_eq!(names(&folder, &files.follow(less, None).unwrap()), ["app/main.rs"]);
+        assert_eq!(names(&folder, &files.follow(less, |_| None).unwrap()), ["app/main.rs"]);
     }
 
     #[test]
@@ -554,7 +567,7 @@ mod tests {
         }
         assert_eq!(*files.folders(), [folder.at("a"), folder.at("app")].into());
         let named = Followed { files: vec![folder.at("app/b/more.rs")], ..app };
-        assert_eq!(files.follow(named, None).unwrap(), [], "it is no new file");
+        assert_eq!(files.follow(named, |_| None).unwrap(), [], "it is no new file");
         assert!(files.folders().contains(&folder.at("b")));
         assert!(!files.met(&folder.at("app/b/more.rs")), "it is followed by its name");
         folder.write("b/more.rs", "two");

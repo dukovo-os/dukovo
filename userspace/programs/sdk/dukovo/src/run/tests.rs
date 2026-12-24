@@ -330,6 +330,20 @@ fn what_an_app_writes_is_its_own_where_nothing_was_asked_of_its_past() {
 }
 
 #[test]
+fn a_test_that_is_asked_for_in_other_words_is_told_and_not_shown() {
+    let bench = Bench::new("run-asked");
+    let text = format!("dukovo-test: {{\"step\":1,{}\nand goes on\n", "a\t".repeat(100_000));
+    let news = [started(), News::Err { text }, ended(0, None)];
+    let begins = Begins { recording: "a.recording".into(), to: None };
+    let options = Options { begins: Some(&begins), ..Options::default() };
+    let command =
+        format!("env DUKUI_REPLAY=dukovo-replay.jsonl bundle develop {THERE_OF_APP} --news");
+    let (_, said) = bench.run(Kind::App, &options, &command, script(&news, 0));
+    let wrong = "error: no test was made: the app's recording is not whole";
+    assert_eq!(without_times(&said)[1..3], [wrong, "and goes on"]);
+}
+
+#[test]
 fn two_files_of_one_name_and_a_folder_cannot_be_opened() {
     let bench = Bench::new("run-open");
     for folder in ["a", "b"] {
