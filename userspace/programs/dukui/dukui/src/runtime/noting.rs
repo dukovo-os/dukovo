@@ -14,7 +14,7 @@ use crate::key::ModelKey;
 use crate::recording::batch::{Asked, By, How, Input, Opened, Told};
 use crate::recording::kept::Own;
 use crate::recording::past::{Past, Step, Whose};
-use crate::recording::{Recording, is_own_window};
+use crate::recording::{Left, Recording, is_own_window};
 use crate::task::tasks::Came;
 use crate::{Component, Origin};
 
@@ -42,9 +42,10 @@ impl Runtime {
         self.tasks.count_spawned();
     }
 
-    /// What was written down so far, if anything is.
-    pub(crate) fn recording(&self) -> Option<Recording> {
-        self.past.as_ref().map(|past| past.recording())
+    /// What was written down so far, if anything is, of windows that show
+    /// what `left` has.
+    pub(crate) fn recording(&self, left: Left) -> Option<Recording> {
+        self.past.as_ref().map(|past| past.recording(left))
     }
 
     /// Whether what comes in is written down.
@@ -251,6 +252,11 @@ impl Runtime {
     /// while what comes in is written down.
     pub(crate) fn place_noted(&mut self, root: InstanceId) -> Option<usize> {
         self.written().and_then(|past| past.names.window(root))
+    }
+
+    /// Which window of the app's past, by which it was to open, has `root`.
+    pub(crate) fn nth_window(&self, root: InstanceId) -> Option<usize> {
+        self.past.as_ref()?.names.window(root)
     }
 
     /// `item`, a command that is not of DukUI's own windows, is about to

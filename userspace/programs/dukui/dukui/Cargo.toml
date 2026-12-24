@@ -130,6 +130,10 @@ window-protocols = { path = "../../window-protocols", optional = true }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
 
+[target.'cfg(any(target_os = "radix", target_os = "linux"))'.dependencies]
+# The names of the signals `dukovo run --watch` tells an app by.
+libc = "0.2.191"
+
 [dev-dependencies]
 dukui-platform = { path = "../dukui-platform", features = ["wayland"] }
 dukui-render = { path = "../dukui-render", features = ["testing"] }

@@ -44,11 +44,18 @@ impl Runtime {
         self.permissions.hold_questions(true);
     }
 
+    /// The first check number the app did not come to, by the count of
+    /// commands it stands after.
+    pub(crate) fn play_differs(&self) -> Option<usize> {
+        self.past.as_ref()?.player.as_ref()?.differs
+    }
+
     /// Ends the playing: the app goes on from here by itself, and what is
-    /// still open starts. Returns the first check number it did not come
-    /// to.
-    pub(crate) fn end_play(&mut self) -> Option<usize> {
-        let differs = self.past.as_mut().and_then(|past| past.player.take())?.differs;
+    /// still open starts.
+    pub(crate) fn end_play(&mut self) {
+        if self.past.as_mut().and_then(|past| past.player.take()).is_none() {
+            return;
+        }
         self.input.clear();
         self.later.clear();
         self.now = (self.clock)();
@@ -56,7 +63,6 @@ impl Runtime {
         self.permissions.hold_questions(false);
         self.ask_first();
         self.store.was_played();
-        differs
     }
 
     /// Whether the playing has come to the command it was to go up to.

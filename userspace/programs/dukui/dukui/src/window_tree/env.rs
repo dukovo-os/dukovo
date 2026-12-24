@@ -94,7 +94,6 @@ impl Shared {
 
     /// Has the app's words be `catalog`'s, in the same languages, and its
     /// pictures be read anew.
-    #[cfg(feature = "preview")]
     pub(crate) fn read_again(&mut self, catalog: Catalog) {
         i18n::carry(&catalog);
         self.catalog = Rc::new(catalog);

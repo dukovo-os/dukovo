@@ -866,7 +866,8 @@ impl TestApp {
         let mut played = None;
         let opened = match windows {
             Some(windows) if let Some(recording) = &recording => {
-                host.play(windows, recording).map(|how| played = Some(how))
+                let rehearsed = host.play(windows, recording);
+                host.take_over(rehearsed).map(|how| played = Some(how))
             }
             Some(windows) if panels.is_empty() => {
                 host.open_first(windows, self.asked.take().unwrap_or_default())

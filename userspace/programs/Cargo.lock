@@ -2335,6 +2335,7 @@ dependencies = [
  "intl-memoizer",
  "jiff",
  "keymap",
+ "libc",
  "manifest",
  "reading",
  "ropey",
