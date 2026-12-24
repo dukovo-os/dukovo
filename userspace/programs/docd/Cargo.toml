@@ -13,7 +13,9 @@ publish.workspace = true
 [dependencies]
 accounts = { path = "../accounts" }
 file-job = { path = "../file-job" }
+file-types = { path = "../file-types" }
 file-work = { path = "../file-work" }
+fuser = { version = "0.16.0", default-features = false, features = ["abi-7-31"] }
 libc = "0.2.191"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"

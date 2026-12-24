@@ -1752,7 +1752,9 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "file-job",
+ "file-types",
  "file-work",
+ "fuser",
  "libc",
  "serde",
  "serde_json",

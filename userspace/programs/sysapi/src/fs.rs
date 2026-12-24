@@ -131,6 +131,22 @@ pub fn xattr_names(path: &Path, link: Link) -> io::Result<Vec<OsString>> {
     Ok(listed(&names))
 }
 
+/// The names of the extended attributes of what `fd` holds; none if its
+/// filesystem keeps none.
+///
+/// # Errors
+///
+/// What reading them from the disk fails with.
+pub fn xattr_names_of(fd: impl AsFd) -> io::Result<Vec<OsString>> {
+    let fd = fd.as_fd().as_raw_fd();
+    // SAFETY: the descriptor is open, and the call writes at most
+    // `names.len()` bytes into `names`.
+    match filled(|names| unsafe { flistxattr(fd, names.as_mut_ptr().cast(), names.len()) }) {
+        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => Ok(Vec::new()),
+        names => Ok(listed(&names?)),
+    }
+}
+
 /// The names in `list`, which follow one another, each ended by a NUL.
 fn listed(list: &[u8]) -> Vec<OsString> {
     list.split(|&byte| byte == 0)
@@ -154,17 +170,8 @@ pub fn copy_xattrs(
     to: impl AsFd,
     kept: impl Fn(&OsStr) -> bool,
 ) -> io::Result<()> {
+    let (mut wanted, mut has) = (xattr_names_of(&from)?, xattr_names_of(&to)?);
     let (from, to) = (from.as_fd().as_raw_fd(), to.as_fd().as_raw_fd());
-    let names_of = |fd| {
-        // SAFETY: the descriptor is open, and the call writes at most
-        // `names.len()` bytes into `names`.
-        match filled(|names| unsafe { flistxattr(fd, names.as_mut_ptr().cast(), names.len()) }) {
-            // A filesystem that keeps none.
-            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => Ok(Vec::new()),
-            names => Ok::<_, io::Error>(listed(&names?)),
-        }
-    };
-    let (mut wanted, mut has) = (names_of(from)?, names_of(to)?);
     wanted.retain(|name| kept(name));
     has.retain(|name| kept(name) && !wanted.contains(name));
     for name in &has {

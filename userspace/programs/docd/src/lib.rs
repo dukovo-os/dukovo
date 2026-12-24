@@ -11,6 +11,7 @@
 pub mod authd;
 pub mod bundled;
 pub mod desk;
+pub mod documents;
 pub mod hands;
 pub mod history;
 pub mod jobs;
