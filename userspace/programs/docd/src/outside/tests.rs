@@ -10,6 +10,7 @@ use std::net::Shutdown;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -75,6 +76,7 @@ impl Computer {
                 known: state.join("trash.json"),
                 settings: (self.folder.join("none"), self.folder.join("none")),
                 clock: self.folder.join("clock"),
+                turn: Arc::default(),
             },
             state,
             authd: Authd::at(&self.folder.join("authd")),
