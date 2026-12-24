@@ -181,6 +181,9 @@ pub(crate) struct WindowTree {
 /// between rows, an outline around a row or an element.
 pub(crate) const DROP_LINE: f64 = 2.0;
 
+/// How much of the accent color lies over the place a drop goes to.
+const DROP_GROUND: f32 = 0.18;
+
 /// What changed of a window's pixels.
 enum Damage {
     /// The widgets at these paths look different where they are; a child
@@ -619,16 +622,18 @@ impl WindowTree {
     fn paint_over(&self, painter: &mut Painter<'_>) {
         self.paint_marks(painter);
         if let Some(highlight) = self.drop_highlight {
-            // The outline follows the focus ring's look, in the accent
-            // color, so the place reads as the one a drop goes to. A place
-            // no thicker than the outline is a line between two rows, which
-            // is filled.
+            // The outline follows the focus ring's look, around a ground in
+            // the accent color, so the place reads as the one a drop goes
+            // to. A place no thicker than the outline is a line between two
+            // rows, which is filled.
             let tokens = self.env.tokens();
             let color = paint::color_named(tokens, "focus");
             if highlight.width().min(highlight.height()) <= DROP_LINE {
                 painter.fill(&highlight, color);
             } else {
                 let style = dukui_render::stroke::StrokeStyle::new(DROP_LINE);
+                let ground = paint::color_named(tokens, "accent").with_alpha(DROP_GROUND);
+                painter.fill(&highlight, ground);
                 painter.stroke(&highlight.inset(1.0), color, &style);
             }
         }

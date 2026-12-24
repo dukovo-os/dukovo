@@ -37,7 +37,7 @@ use icu_properties::props::Script;
 use icu_properties::{CodePointMapData, PropertyNamesShort};
 use parley::FontContext;
 
-use crate::style::{TextStyle, UI_FAMILY};
+use crate::style::{Options, TextStyle, UI_FAMILY};
 
 /// A font file's bytes, shared by fontique and the glyph cache.
 type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -284,11 +284,11 @@ impl Fonts {
         }
     }
 
-    /// Reads the faces `text` in `style` needs, and gives the families
+    /// Reads the faces `text` in `style` with `options` needs, and gives the families
     /// Parley tries, in order: the style's, then one for each script of the
     /// text it does not cover. A family the fonts lack gives way to Noto
     /// Sans, and that to the index's first.
-    pub(crate) fn prepare(&self, text: &str, style: &TextStyle, language: Option<&str>) -> Stack {
+    pub(crate) fn prepare(&self, text: &str, style: &TextStyle, options: &Options) -> Stack {
         let mut state = self.state();
         let weight = style.weight_value();
         let primary = state.read_best(|state| {
@@ -308,13 +308,20 @@ impl Fonts {
             if state.faces[primary].face.scripts.contains(&script) {
                 continue;
             }
-            let han = HAN_SCRIPTS.contains(&script).then(|| han_variant(language, &scripts));
+            let han = HAN_SCRIPTS
+                .contains(&script)
+                .then(|| han_variant(options.language.as_deref(), &scripts));
             let fallback = state.read_best(|state| state.fallback(script, han, primary, weight));
             if let Some(face) = fallback {
                 let family = &*state.faces[face].face.family;
                 if !families.iter().any(|known| &**known == family) {
                     families.push(family.into());
                 }
+            }
+        }
+        for (_, weight) in &options.weights {
+            for family in &families {
+                state.read_best(|state| state.best(family, weight.value()));
             }
         }
         Stack { families }
