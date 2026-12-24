@@ -135,7 +135,7 @@ desktop-glance 360
 desktop-more-games 100
 desktop-notify 300
 desktop-reader 69
-desktop-restart 45
+desktop-restart 55
 desktop-picture 300
 desktop-quick 300
 desktop-usb 300

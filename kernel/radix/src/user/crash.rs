@@ -31,7 +31,8 @@ const _: () = assert!(
     Header::SIZE + MAPPINGS_MAX as usize * Mapping::SIZE + STACK_MAX as usize
         == RECORD_MAX as usize
 );
-const _: () = assert!(radix_abi::resource_domain::NAME_MAX == DOMAIN_MAX as u64);
+const _: () =
+    assert!("services/".len() as u64 + radix_abi::resource_domain::NAME_MAX == DOMAIN_MAX as u64);
 
 /// How many of a process's ancestors a record names.
 const ANCESTORS: usize = 4;
@@ -130,9 +131,11 @@ pub fn keep(me: &ThreadRef, user: &UserThread, signal: u32, code: i32, address: 
         image.as_deref(),
     );
     drop(image);
-    let domain = process.account().domain().name().as_str().as_bytes();
+    let mut domain = radix_klog::TextBuf::<{ DOMAIN_MAX as usize }>::new();
+    // One that does not fit is kept as far as it does.
+    let _ = process.account().domain().write_path(&mut domain);
     put(header, Header::OFFSET_DOMAIN_LEN, &(domain.len() as u32).to_le_bytes());
-    put(header, Header::OFFSET_DOMAIN, domain);
+    put(header, Header::OFFSET_DOMAIN, domain.as_str().as_bytes());
     fs::crashes::keep(record);
 }
 

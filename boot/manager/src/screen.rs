@@ -238,9 +238,15 @@ impl<'fw> GraphicsScreen<'fw> {
             Some((filled(0, pixels)?, filled(0, pixels)?, filled(Pixel::default(), width * BAND)?))
         });
         let Some((back, next, band)) = buffers else { return Err(ports) };
+        // Which modes a machine's firmware offers says whether it can show
+        // the menu and the system at the monitor's own size.
+        let mut ports = ports;
+        let number = gop.mode().number;
+        for &mode in &modes {
+            ports.log(&look::mode_line(mode, mode.0 == number));
+        }
         // Nothing of the graphical menu reaches `ConOut`, so the ports it
         // writes to are drawn on here.
-        let mut ports = ports;
         ports.draw_on_mirrored();
         Ok(GraphicsScreen {
             gop,

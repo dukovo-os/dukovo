@@ -15,21 +15,33 @@ use radix_linux::credentials::{Credentials, GROUPS_MAX, Sets};
 use radix_linux::errno::{EINVAL, ESRCH};
 use radix_linux::system::{self as lx, CapSets};
 use radix_vfs::mem::KArc;
-use radix_vfs::owners::OVERFLOW_ID;
 
 use super::{Result, copy_in, copy_out, fail};
 use crate::user::UserRef;
 use crate::user::credentials::change_inside;
-use crate::user::process::ProcessObject;
+use crate::user::posix::orphan_settings;
+use crate::user::process::ProcessRef;
 use crate::user::users::Inside;
 
 /// Makes the change `change` asks of the credentials of `process` inside
-/// its map, and answers what it gives: an errno is the call's.
+/// its map, and answers what it gives: an errno is the call's. One that
+/// leaves its parent behind takes away the signal its parent's end sends it
+/// ([`Credentials::leaves_parent`]).
 fn change(
-    process: &ProcessObject,
+    process: &ProcessRef,
     change: impl Fn(&Credentials, &Inside) -> core::result::Result<(u64, Credentials), i32>,
 ) -> Result<u64> {
-    change_inside(process, |inside| change(&inside.credentials, inside)).or_else(fail)
+    let (answer, leaves) = change_inside(process, |inside| {
+        let (answer, new) = change(&inside.credentials, inside)?;
+        Ok(((answer, inside.credentials.leaves_parent(&new)), new))
+    })
+    .or_else(fail)?;
+    if leaves {
+        // It fails only for a process that has never been in the tree,
+        // which has set no signal.
+        let _ = orphan_settings(process, |_, signal| *signal = 0);
+    }
+    Ok(answer)
 }
 
 /// The id a Linux call gives as -1 for none.
@@ -39,7 +51,7 @@ fn given(id: u64) -> Option<u32> {
 }
 
 /// `setuid(id)`, and `setgid(id)` with `group`.
-pub fn set_id(process: &ProcessObject, id: u64, group: bool) -> Result<u64> {
+pub fn set_id(process: &ProcessRef, id: u64, group: bool) -> Result<u64> {
     change(process, |now, inside| {
         let map = &*inside.map;
         let id = id as u32;
@@ -50,7 +62,7 @@ pub fn set_id(process: &ProcessObject, id: u64, group: bool) -> Result<u64> {
 
 /// `setreuid` and `setresuid` with two or three `ids`, and with `group`
 /// `setregid` and `setresgid`.
-pub fn set_ids(process: &ProcessObject, ids: &[u64], group: bool) -> Result<u64> {
+pub fn set_ids(process: &ProcessRef, ids: &[u64], group: bool) -> Result<u64> {
     change(process, |now, inside| {
         let map = &*inside.map;
         let new = match (ids, group) {
@@ -66,7 +78,7 @@ pub fn set_ids(process: &ProcessObject, ids: &[u64], group: bool) -> Result<u64>
 
 /// `setfsuid(id)`, and `setfsgid(id)` with `group`: the file-system id as
 /// it was, whether it changed or not.
-pub fn set_fs_id(process: &ProcessObject, id: u64, group: bool) -> Result<u64> {
+pub fn set_fs_id(process: &ProcessRef, id: u64, group: bool) -> Result<u64> {
     change(process, |now, inside| {
         let map = &*inside.map;
         let id = id as u32;
@@ -78,20 +90,10 @@ pub fn set_fs_id(process: &ProcessObject, id: u64, group: bool) -> Result<u64> {
     })
 }
 
-/// The id `id`, of a group if `group`, as a process in `inside`'s map sees
-/// it: Linux's overflow id for one the map holds none of, as
-/// `from_kuid_munged` gives it, which is every id until a map made by
-/// `unshare(CLONE_NEWUSER)` has its ranges.
-fn shown(inside: &Inside, group: bool, id: u32) -> u32 {
-    let held = if group { inside.map.map.has_group(id) } else { inside.map.map.has_user(id) };
-    if held { id } else { OVERFLOW_ID }
-}
-
 /// `getuid`, `geteuid`, `getgid` and `getegid`.
 pub fn get_id(inside: &Inside, group: bool, effective: bool) -> u64 {
     let now = &inside.credentials;
-    u64::from(shown(
-        inside,
+    u64::from(inside.shown(
         group,
         match (group, effective) {
             (false, false) => now.user,
@@ -111,7 +113,7 @@ pub fn get_res_ids(inside: &Inside, at: &[u64], group: bool) -> Result<u64> {
         [now.user, now.effective_user, now.saved_user]
     };
     for (&address, id) in at.iter().zip(ids) {
-        copy_out(address, &shown(inside, group, id).to_le_bytes())?;
+        copy_out(address, &inside.shown(group, id).to_le_bytes())?;
     }
     Ok(0)
 }
@@ -130,7 +132,7 @@ pub fn getgroups(inside: &Inside, size: u64, list: u64) -> Result<u64> {
     }
     let mut bytes = [0u8; GROUPS_MAX * 4];
     for (n, group) in groups.iter().enumerate() {
-        bytes[4 * n..4 * n + 4].copy_from_slice(&shown(inside, true, *group).to_le_bytes());
+        bytes[4 * n..4 * n + 4].copy_from_slice(&inside.shown(true, *group).to_le_bytes());
     }
     copy_out(list, &bytes[..groups.len() * 4])?;
     Ok(groups.len() as u64)
@@ -138,7 +140,7 @@ pub fn getgroups(inside: &Inside, size: u64, list: u64) -> Result<u64> {
 
 /// `setgroups(size, list)`: with CAP_SETGID, once the map's groups are
 /// set, each group in the map; EINVAL past [`GROUPS_MAX`].
-pub fn setgroups(process: &ProcessObject, size: u64, list: u64) -> Result<u64> {
+pub fn setgroups(process: &ProcessRef, size: u64, list: u64) -> Result<u64> {
     let Ok(size) = usize::try_from(size as i32) else { return fail(EINVAL) };
     if size > GROUPS_MAX {
         return fail(EINVAL);
@@ -158,12 +160,7 @@ pub fn setgroups(process: &ProcessObject, size: u64, list: u64) -> Result<u64> {
 /// `prctl`'s capability and securebits options, `option` with its
 /// arguments `a`, for `process`, whose place in its map is `inside`: none
 /// for an option that is not one of them.
-pub fn prctl(
-    process: &ProcessObject,
-    inside: &Inside,
-    option: u32,
-    a: &[u64],
-) -> Option<Result<u64>> {
+pub fn prctl(process: &ProcessRef, inside: &Inside, option: u32, a: &[u64]) -> Option<Result<u64>> {
     use radix_linux::credentials as c;
     let arg = a[1];
     let now = &inside.credentials;
@@ -207,7 +204,7 @@ pub fn capget(inside: &Inside, user: &UserRef, pid: u64, own: bool) -> Result<Ca
 /// with one record, a first-version caller's, the high halves are 0, as
 /// Linux reads them.
 pub fn capset(
-    process: &ProcessObject,
+    process: &ProcessRef,
     given: &[u8; 2 * lx::CAP_DATA_SIZE],
     records: usize,
 ) -> Result<u64> {

@@ -219,13 +219,19 @@ impl TestApp {
     /// access keys for.
     #[cfg(test)]
     pub(crate) fn hold_alt(&mut self, held: bool) {
+        self.hold_alt_with(held, dukui_platform::Modifiers::default());
+    }
+
+    /// As [`TestApp::hold_alt`], while the keys of `others` are held.
+    #[cfg(test)]
+    pub(crate) fn hold_alt_with(&mut self, held: bool, others: dukui_platform::Modifiers) {
         use dukui_platform::{Event, Key, KeyEvent, Modifiers, Named};
 
         self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
         let window = engine.window();
-        let modifiers = Modifiers { alt: held, ..Modifiers::default() };
+        let modifiers = Modifiers { alt: held, ..others };
         let key = KeyEvent {
             window,
             key: Key::Named(Named::Alt),

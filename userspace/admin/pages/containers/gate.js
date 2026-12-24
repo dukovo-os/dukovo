@@ -38,7 +38,7 @@ export function podmanWords(error, session) {
 
 /** The line that stands for the machine's containers while the console is locked, with the button that unlocks it. */
 export function lockedWords(view, what = 'the machine\'s containers') {
-  const button = h('button', { class: 'btn small default', type: 'button' }, 'Unlock');
+  const button = h('button', { class: 'btn small default', type: 'button', 'data-focus': 'unlock' }, 'Unlock');
   button.addEventListener('click', () => askToUnlock(view.session, `see ${what}`));
   return h('p', { class: 'ct-locked' }, icon('lock'), h('span', {}, `Unlock to see ${what}.`), button);
 }

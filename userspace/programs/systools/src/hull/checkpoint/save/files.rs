@@ -140,7 +140,7 @@ impl Walk<'_, '_> {
             return Ok(());
         }
         self.refusals(&record, socket).map_err(|why| format!("{}: {why}", named()))?;
-        let own = record.data_size().ok_or_else(|| format!("{}: its queues overflow", named()))?;
+        let own = record.data_size();
         let theirs = match socket {
             Some(socket) => SocketRecord::read(socket)
                 .map_err(|why| format!("{}: its socket record: {}", named(), record_error(why)))?
@@ -218,7 +218,7 @@ impl Walk<'_, '_> {
         let options = self.request.options;
         if let Some(socket) = socket
             && !options.tcp_established
-            && SocketRecord::read(socket).is_ok_and(|read| read.connection.is_some())
+            && SocketRecord::read(socket).is_ok_and(|read| read.holds_connections())
         {
             return Err("an established TCP connection: checkpoint with --tcp-established".into());
         }

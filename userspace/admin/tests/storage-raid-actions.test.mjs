@@ -35,9 +35,8 @@ test('a disk offers what its state allows, and says why something a person would
   assert.deepEqual(offered(entry, 7), ['blink', 'spare', 'spare:0', 'spare:1', 'without-raid', 'create', 'remove']);
   assert.deepEqual(offered(entry, 4), ['blink', 'replace', 'online (The volume data still works, so the disk is rebuilt instead)', 'rebuild', 'remove']);
   assert.deepEqual(offered(entry, 6), ['blink', 'offline (It is being rebuilt)', 'remove (It is being rebuilt)']);
-  assert.deepEqual(offered(entry, 2), ['blink', 'offline', 'remove (It is in the volume data: take it offline first)']);
-  // data has lost a disk, so one more offline takes it away, which is refused while the system uses it.
-  assert.match(offered(entry, 2, show)[1], /^offline \(Taking it offline would take the volume data offline, and it is in use\)$/);
+  // data has lost a disk, so the kernel takes no other from it, used or not.
+  assert.deepEqual(offered(entry, 2), ['blink', 'offline (The volume data would lose its data without it)', 'remove (It is in the volume data: take it offline first)']);
   entry.controller.jbod = false;
   assert.match(offered(entry, 7)[4], /cannot use a disk without RAID/);
 });

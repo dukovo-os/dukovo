@@ -203,7 +203,7 @@ export const NO_FAN = 'No fan speed can be read on this machine.';
 
 /** The line under the table; the disks' sentence comes only when the table has a disk. */
 export const ALERT_WORDS = 'An alert goes out when a sensor stays within 5 °C of its critical limit for 5 minutes (metricsd).';
-export const ALERT_WITH_DISKS = 'Disks are read every 10 minutes, but a sleeping one. An alert goes out when a sensor stays within 5 °C of its critical limit, or a disk at its warning limit, for 5 minutes (metricsd).';
+export const ALERT_WITH_DISKS = 'Each disk that is awake is read every 10 minutes. An alert goes out when a sensor stays within 5 °C of its critical limit, or a disk at its warning limit, for 5 minutes (metricsd).';
 
 /** The names of the RAID controllers' volumes in `raid`, the answer of `storage.raid`: their member disks are read through the controller. */
 const raidVolumeNames = (raid) => new Set(list(raid?.controllers).flatMap((one) => list(one.volumes)).map((volume) => volume.os).filter((os) => typeof os === 'string' && os !== ''));

@@ -397,6 +397,49 @@ fn the_power_a_test_says_is_what_the_programs_hear() {
 }
 
 #[test]
+fn two_fingers_scroll_the_window_under_the_pointer_and_lift() {
+    let (mut world, program, tester) = with_window();
+    let (left, top) = middle((320, 200));
+    let (x, y) = (f64::from(left + 10), f64::from(top + 10));
+    send(&mut world, &tester, move |driver| driver.input().pointer_to(x, y).unwrap()).unwrap();
+    world.heard(&program, |heard| matches!(heard, Heard::Enter(..)));
+    world.told(&program);
+    send(&mut world, &tester, |driver| {
+        for (dx, dy) in [(0.0, 24.0), (-3.0, 6.5), (0.0, 0.0)] {
+            driver.input().fingers(dx, dy).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        world.told(&program),
+        [
+            Heard::Scroll { horizontal: false, by: 24.0 },
+            Heard::Scroll { horizontal: true, by: -3.0 },
+            Heard::Scroll { horizontal: false, by: 6.5 },
+            Heard::ScrollStop { horizontal: true },
+            Heard::ScrollStop { horizontal: false },
+        ]
+    );
+    assert!(world.ask(&program, |client| client.scrolled_by_fingers()));
+}
+
+#[test]
+fn fingers_that_go_too_far_or_by_no_number_end_the_connection() {
+    let sends: [Ask; 4] = [
+        |driver| driver.input().fingers(10_001.0, 0.0).unwrap(),
+        |driver| driver.input().fingers(0.0, -10_001.0).unwrap(),
+        |driver| driver.input().fingers(f64::NAN, 0.0).unwrap(),
+        |driver| driver.input().fingers(0.0, f64::INFINITY).unwrap(),
+    ];
+    for send_it in sends {
+        let (mut world, _program, tester) = with_window();
+        let refused = send(&mut world, &tester, send_it);
+        let Err(Error::Refused(why)) = refused else { panic!("not refused: {refused:?}") };
+        assert!(why.contains("fingers"), "{why}");
+    }
+}
+
+#[test]
 fn a_second_driver_is_told_of_the_windows_that_are_there_and_the_first_still_hears() {
     let (mut world, _program, tester) = with_window();
     let other = start(&mut world);
@@ -462,6 +505,32 @@ fn the_tree_of_a_window_that_described_itself_is_what_its_program_sent() {
     // The window is where the driver puts the pointer to click it.
     let (left, top) = middle((320, 200));
     assert_eq!(tree.at, (i32::try_from(left).unwrap(), i32::try_from(top).unwrap()));
+}
+
+#[test]
+fn no_program_makes_a_tree_for_a_test_that_wants_none() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    windows_of(&mut world, &tester, 1);
+    send(&mut world, &tester, |driver| driver.input().want_trees(false).unwrap()).unwrap();
+    assert!(!world.wants_tree(&program));
+    assert_eq!(tree_of(&mut world, &tester, 1).unwrap(), None);
+
+    // Another test wants them, as each does until it says so.
+    let other = start(&mut world);
+    assert!(world.wants_tree(&program));
+    send(&mut world, &other, |driver| driver.input().want_trees(false).unwrap()).unwrap();
+    assert!(!world.wants_tree(&program));
+
+    // Wanted again, the tree is waited for as after binding.
+    send(&mut world, &tester, |driver| driver.input().want_trees(true).unwrap()).unwrap();
+    assert!(world.wants_tree(&program));
+    let answered = asks_tree(&tester, 1);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    assert!(wait_for(&mut world, &answered).unwrap().is_some());
 }
 
 #[test]

@@ -46,9 +46,6 @@ const ARROW_BASE: f64 = 12.0;
 /// The corner radius of a bubble.
 const RADIUS: f64 = 5.0;
 
-/// How much of the panel's ground shows through when it is translucent.
-const TRANSLUCENT: f32 = 0.88;
-
 /// The panel `.popover(..)` shows while it is open.
 #[derive(Clone)]
 pub(crate) struct Popover {
@@ -173,9 +170,8 @@ pub(crate) enum Ground {
     Tip,
     /// A hover card's: the tip tokens, with room for controls.
     Card,
-    /// A popover's: the menu's ground, translucent unless the person
-    /// reduces transparency, with an arrow on the side that faces the
-    /// element when it has one.
+    /// A popover's: the menu's ground, with an arrow on the side that
+    /// faces the element when it has one.
     Panel { toward: Option<Edge> },
 }
 
@@ -324,14 +320,9 @@ impl AnyWidget for BubbleWidget {
                 painter.stroke(&edge, cx.color(Token::Control), &line);
             }
             Ground::Panel { .. } => {
-                let area = cx.color(Token::Area);
-                let ground = if cx.reduce_transparency() || cx.high_contrast() {
-                    area.with_alpha(1.0)
-                } else {
-                    area.with_alpha(TRANSLUCENT)
-                };
+                let ground = cx.color(Token::Pane);
                 painter.fill(&shape, ground);
-                painter.stroke(&edge, cx.color(Token::AreaBorder), &line);
+                painter.stroke(&edge, cx.color(Token::Control), &line);
                 if let Some(side) = self.arrow() {
                     let along = self.aim.map(f64::from);
                     let tip = arrow_at(bounds, body, side, along);
@@ -433,7 +424,7 @@ fn paint_arrow(
         },
         ground,
     );
-    painter.stroke(&path, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
+    painter.stroke(&path, cx.color(Token::Control), &StrokeStyle::new(1.0));
 }
 
 #[cfg(test)]

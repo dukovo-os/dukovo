@@ -40,9 +40,11 @@ onto.
   mounts is on Linux. radix-directory(2) v8 has three new methods.
   - `make_view` (33) makes an empty one acting for this capability's
     name, and puts a capability to its root in a slot with the read,
-    write, control, copy and transfer rights, and the bypass right if
-    this capability has it, which the view then has too. It needs no
-    right: a view gives nothing its maker does not hold.
+    control, copy and transfer rights, and the write and bypass rights if
+    this capability has them. It needs no right: a view gives nothing its
+    maker does not hold. The write right is the maker's too because a
+    place attached without it still takes a write to a device, a pipe or a
+    System V object there.
   - `attach` (34) attaches the directory, file or device node a
     capability holds at a path in the view, making the view's directories
     on the way (root's, mode 0555; a file's place is a file of mode 0444,

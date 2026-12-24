@@ -214,6 +214,7 @@ static void records(void) {
 	lock = range(F_WRLCK, -1, 1);
 	lock.l_whence = SEEK_END;
 	CHECK(fcntl(a, F_SETLK, &lock) == 0);
+	CHECK(lseek(a, 0, SEEK_CUR) == 40);
 	child = check_fork();
 	if(child == 0) {
 		int mine = open_file(O_RDWR);

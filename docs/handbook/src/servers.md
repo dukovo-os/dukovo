@@ -37,8 +37,9 @@ slots, and every device by the slot it is in. In a shell, `elevate bmc`,
 `hardware processors`, `elevate hardware memory` and `hardware devices` say
 the same. Look at three things on a new server:
 
-- **Memory.** `hardware memory` says when channels are empty or uneven, which
-  costs speed.
+- **Memory.** `hardware memory` says when a processor has no memory of its
+  own and, on a board Dukovo knows (today the Dell PowerEdge R740), when
+  channels are empty or uneven, which costs speed.
 - **Slots.** `hardware devices` says when a card got fewer lanes than it can
   use, which happens in a slot that is wider than its wiring.
 - **The BMC's password.** `hardware check` finds an account that still has the

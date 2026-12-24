@@ -1,0 +1,33 @@
+/*
+ * SPDX-FileCopyrightText: 2026 The Dukovo contributors
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+
+#text {
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: scroll;
+  padding: 4px 6px;
+  outline: none;
+  /*
+   * A run of 200 lines is as tall as it is expected to be, and the lines of
+   * 100 MB stay under the 33 million pixels Chromium lays a box out to.
+   */
+  line-height: 17px;
+  white-space: pre-wrap;
+  caret-animation: manual;
+}
+
+/*
+ * Chromium lays out and paints only the runs of lines in view: the rest are
+ * held at the height they are expected to have.
+ */
+#text > div {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3400px;
+}
+
+/* So that Ctrl+End finds the end of the text, not the start of the last run. */
+#text > div:last-child {
+  content-visibility: visible;
+}

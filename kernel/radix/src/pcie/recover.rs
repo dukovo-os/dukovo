@@ -35,10 +35,10 @@ pub(super) fn mark_below(port: &Entry) -> usize {
     below.len()
 }
 
-/// After a fatal error that marked the function `entry` failed: resets the
-/// link it is behind, or that it is the port of, and has the drivers of
-/// all that is behind the port set them up again, if they all can. From
-/// the `pcie-aer` thread.
+/// After a fatal error that the function `entry` just reported, which marked
+/// it failed: resets the link it is behind, or that it is the port of, and
+/// has the drivers of all that is behind the port set them up again, if they
+/// all can. From the `pcie-aer` thread.
 pub(super) fn after_fatal(entry: &EntryRef) {
     let failed = || entry.failed.load(Ordering::Relaxed);
     if !failed() {
@@ -54,11 +54,13 @@ pub(super) fn after_fatal(entry: &EntryRef) {
         return;
     }
     if let Some(stuck) = below.iter().find(|other| !disk::revives(other.address())) {
-        warn!(
-            "PCIe: the link of {} is not reset: the driver of {} could not set it up again",
-            port.entry.address(),
-            stuck.address()
-        );
+        if aer::may_say(port.entry.address()) {
+            warn!(
+                "PCIe: the link of {} is not reset: the driver of {} could not set it up again",
+                port.entry.address(),
+                stuck.address()
+            );
+        }
         return;
     }
     if port.reset_link() && revive(port) {

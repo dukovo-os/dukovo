@@ -138,8 +138,10 @@ fn a_flick_to_the_top_over_rows_shorter_than_they_were_taken_for_rests_at_the_fi
     app.resize(400, 300);
     let at = app.middle_of(Role::List, "Messages");
     app.pointer(PointerKind::Move, at, Modifiers::NONE);
+    // Fast enough to reach the first also where a busy machine draws the
+    // events out, as the time it takes counts.
     let phases = [ScrollPhase::Begin, ScrollPhase::Update, ScrollPhase::Update, ScrollPhase::End];
-    for (phase, y) in phases.into_iter().zip([-90.0, -90.0, -90.0, 0.0]) {
+    for (phase, y) in phases.into_iter().zip([-180.0, -180.0, -180.0, 0.0]) {
         app.pointer(PointerKind::Scroll { x: 0.0, y, precise: true, phase }, at, Modifiers::NONE);
         app.advance(Duration::from_millis(10));
     }

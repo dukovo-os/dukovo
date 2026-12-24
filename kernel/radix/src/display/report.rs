@@ -26,3 +26,12 @@ pub fn report(text: &mut Text) -> fmt::Result {
     layer.set_time(sched::now_ns());
     layer.describe(&|card: &CardRef| card.wakes.load(Ordering::Relaxed), text)
 }
+
+/// Writes the monitors' serial numbers to `text`.
+///
+/// # Errors
+///
+/// `text`'s, when it is full.
+pub fn serials(text: &mut Text) -> fmt::Result {
+    LAYER.lock().describe_serials(text)
+}

@@ -34,8 +34,9 @@ use radix_abi::process::{self, IN_FLIGHT};
 use radix_abi::startup::SLOT_FD_BASE;
 use radix_cap::{CapError, Capability, ObjectKind, Rights, SlotRef};
 use radix_checkpoint::file::{
-    Counter, FileKind, FileRecord, Flight, LINES_MAX, Line, Lock, Memory, NO_ID, NodeState, Owner,
-    Peer as PeerRecord, PipeEnd, ProcessTarget, QueueWatch, Status, Terminal, Timer, Watch, Way,
+    Counter, FileKind, FileRecord, Flight, LINE_QUEUES_MAX, LINES_MAX, Line, Lock, Memory, NO_ID,
+    NodeState, Owner, Peer as PeerRecord, PipeEnd, ProcessTarget, QueueWatch, Status, Terminal,
+    Timer, Watch, Way,
 };
 use radix_checkpoint::tags::file as tag;
 use radix_checkpoint::{MAX, Writer};
@@ -292,6 +293,7 @@ fn write_data(user: &UserRef, slot: u32, offset: u64, data: &[u8]) -> Result<()>
     let (_, file) = objects::file(user.cspace, slot, Rights::WRITE)?;
     let node = data_node(&file)?;
     file.at.writable().map_err(fs::status)?;
+    crate::user::files::changes_contents(&file)?;
     let mut done = 0;
     while done < data.len() {
         let at = offset.checked_add(done as u64).ok_or(Kernel::InvalidArgument.status(3))?;
@@ -472,6 +474,11 @@ fn describe_socket(
     }
     Ok(CheckpointRefusal::None)
 }
+
+const _: () = assert!(
+    tty::QUEUES.0 == LINE_QUEUES_MAX.0 && tty::QUEUES.1 == LINE_QUEUES_MAX.1,
+    "a record's queues are a terminal's"
+);
 
 /// A side of a terminal: the terminal by token, its number, settings,
 /// session and queues. Both sides carry it all, so that either brings it
@@ -863,8 +870,7 @@ fn queued(
     record: &FileRecord<'_>,
     a: &file::RestoreArgs,
 ) -> Result<(Vec<u8, Kmalloc>, Passed)> {
-    let size = record.data_size().ok_or(Kernel::InvalidArgument.status(0))?;
-    let data = read_data(user, a.data, a.offset, size)?;
+    let data = read_data(user, a.data, a.offset, record.data_size())?;
     let passed = passed_files(user, record, a.passed).inspect_err(|_| fs::drop_deferred())?;
     Ok((data, passed))
 }

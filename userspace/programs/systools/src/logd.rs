@@ -843,8 +843,9 @@ impl Source {
 /// 0663): `PCIe: ` and then a function's address (`0000:3b:00.0 (8086:1572)
 /// corrected error: ...`, `0000:3a:00.0 contained an error below it ...`),
 /// the link that was reset after one (`the link of 0000:3a:00.0 was reset
-/// ...`) or a count of errors left out (`4 more errors of 0000:3b:00.0
-/// ...`), and not the lines that say how the errors are read.
+/// ...`) or a count of what was left out (`4 more errors of 0000:3b:00.0
+/// ...`, `4 more lines about 0000:3a:00.0 ...`), and not the lines that
+/// say how the errors are read.
 fn is_pcie_error(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("PCIe: ") else { return false };
     let rest = rest.strip_prefix("the link of ").unwrap_or(rest);
@@ -859,7 +860,9 @@ fn is_pcie_error(text: &str) -> bool {
     let is_left_out = || {
         !word.is_empty()
             && word.bytes().all(|b| b.is_ascii_digit())
-            && rest[word.len()..].starts_with(" more errors of ")
+            && [" more errors of ", " more lines about "]
+                .iter()
+                .any(|what| rest[word.len()..].starts_with(what))
     };
     is_address() || is_left_out()
 }
@@ -1651,6 +1654,7 @@ mod tests {
             "PCIe: the link of 0000:3a:00.0 was reset after the fatal error, and what is behind it \
              runs again",
             "PCIe: 12 more errors of 0000:3b:00.0 in 64 minutes were left out of the log",
+            "PCIe: 12 more lines about 0000:3a:00.0 in 64 minutes were left out of the log",
         ] {
             assert!(choice.wants(&kernel(text)), "{text}");
         }

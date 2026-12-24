@@ -101,6 +101,31 @@ fn a_set_keeps_its_values_and_undo_entries() {
 }
 
 #[test]
+fn machine_numbers_pass_the_most_a_container_gives_its_own() {
+    // Numbers of a machine that has started many more processes than one
+    // number space holds.
+    let (first, second) = (5_000_000, (1 << 40) + 7);
+    let head = IpcHead { kind: IpcKind::Segment, id: 1, perm: perm(1), ..set_head(4096) };
+    let head = IpcHead { times: Times { used: 1, detached: 2, changed: 3 }, ..head };
+    let state =
+        SegmentState { creator_pid: first, last_pid: second, locked: false, removed: false };
+    let bytes = record(|writer| {
+        head.write(writer);
+        state.write(writer);
+    });
+    assert_eq!(IpcRecord::read(&bytes).unwrap().segment, state);
+    let bytes = record(|writer| {
+        set_head(2).write(writer);
+        write_values(writer, &[1, 2]);
+        write_pids(writer, 2, [first, second].into_iter());
+        write_undo(writer, second, &[1, -1]);
+    });
+    let set = IpcRecord::read(&bytes).unwrap();
+    assert_eq!(set.pids().collect::<Vec<_>>(), [first, second]);
+    assert_eq!(set.undos().map(|undo| undo.pid).collect::<Vec<_>>(), [second]);
+}
+
+#[test]
 fn a_set_refuses_what_semctl_would() {
     let head = set_head(2);
     let whole = |more: &dyn Fn(&mut Writer<'_>)| {

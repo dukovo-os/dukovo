@@ -85,6 +85,21 @@ fn the_desktop_is_as_drawn() {
 }
 
 #[test]
+fn what_is_chosen_shows_fainter_while_the_person_works_in_a_window() {
+    let named = SIX.replace(r#""mail", "#, r#""mail", "name": "Letters From Home", "#);
+    for look in [LOOKS[0], LOOKS[2]] {
+        let mut stage = shown(&named);
+        stage.look(look);
+        stage.app.click(Role::ListItem, "Letters From Home");
+        stage.windows(vec![with(window(1, "terminal"), state::ACTIVE)]);
+        stage.app.settle();
+        let (scheme, text_size, direction) = look;
+        let variant = Variants::one(scheme, text_size, direction);
+        stage.app.snapshot_in("desktop-in-a-window", variant);
+    }
+}
+
+#[test]
 fn a_press_chooses_with_ctrl_and_shift_and_on_the_ground_nothing() {
     let mut stage = shown(SIX);
     stage.app.click(Role::ListItem, "Calculator");
