@@ -315,6 +315,8 @@ pub(crate) struct WindowHost {
     /// Whether the window's lists draw into layers of their own, which the
     /// render thread composes.
     layered: bool,
+    /// Whether a list describes more rows beside its view in the next frame.
+    lists_go_on: bool,
     /// The selections typing to find made in the window's lists, each with
     /// its list's path, which the next layout sends.
     found: Vec<(Vec<usize>, Act)>,
@@ -496,6 +498,7 @@ impl WindowHost {
             guard: Guard::default(),
             layering: Layering::default(),
             layered: true,
+            lists_go_on: false,
             found: Vec::new(),
             size,
             scale: 1.0,
@@ -1041,6 +1044,7 @@ impl WindowHost {
         let logical = |points: u32| f64::from(points) / text_size;
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
         self.find_in_lists(app);
+        self.tree.step_lists();
         let mut relaid = self.tree.layout(size);
         // Deferred views whose room changed their class are built again
         // before their lists are filled; only a layout that ran gives one
@@ -1065,6 +1069,7 @@ impl WindowHost {
             }
             relaid |= self.tree.layout(size);
         }
+        self.lists_go_on = self.tree.lists_go_on();
         // A row whose renaming began has its field once it is filled.
         self.focus_fields();
         if self.show_named_menus(app) {
@@ -1130,6 +1135,7 @@ impl WindowHost {
                 || self.tree.needs_layout()
                 || self.tree.needs_paint()
                 || self.surfaces_due()
+                || self.lists_go_on
                 || self.motion_runs())
     }
 

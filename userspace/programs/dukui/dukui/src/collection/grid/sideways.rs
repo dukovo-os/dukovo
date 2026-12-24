@@ -93,11 +93,12 @@ impl ListWidget {
         Size::new(width, height)
     }
 
-    /// Has every column be as wide as `columns` says, with the one at the
-    /// start of the view kept there.
+    /// Has every column be as wide as `columns` says, which none has to be
+    /// measured for, with the one at the start of the view kept there.
     fn widen_columns(&mut self, columns: Across) {
         let top = self.top_entry();
         self.sideways.after = columns.step - columns.width;
+        self.measured = true;
         if self.entries.estimate() == columns.step && self.entries.uniform() {
             return;
         }

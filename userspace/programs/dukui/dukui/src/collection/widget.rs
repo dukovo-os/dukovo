@@ -37,6 +37,7 @@ use crate::widget::{
 use crate::window_tree::env::Direction;
 
 use super::arranging::Look;
+use super::described::Described;
 use super::entries::{Entries, Entry};
 use super::find::Find;
 use super::frame::Frame;
@@ -114,7 +115,7 @@ pub(crate) struct ListWidget {
     pub(super) snapshot: Option<Snapshot>,
     pub(super) entries: Entries,
     /// Whether a row was measured, so the estimate is a row's height.
-    measured: bool,
+    pub(super) measured: bool,
     /// The entry each child shows, in order.
     pub(super) shown: Vec<Entry>,
     /// How far the content is scrolled, in logical pixels; past an end
@@ -131,8 +132,8 @@ pub(crate) struct ListWidget {
     pub(super) coasting: Coasting,
     /// The child that shows the header pinned at the top, if one is.
     pub(super) pinned: Option<usize>,
-    /// Whether the last layout wants rows its children do not show.
-    asks: bool,
+    /// Which rows its children show, of those wanted (`described.rs`).
+    pub(super) described: Described,
     /// Whether what the reader hears of the rows it shows changed, so the
     /// host fills it again.
     pub(super) restate: bool,
@@ -228,7 +229,7 @@ impl ListWidget {
             touchpad: false,
             coasting: Coasting::default(),
             pinned: None,
-            asks: false,
+            described: Described::default(),
             restate: false,
             cursor: None,
             cell: 0,
@@ -376,6 +377,7 @@ impl ListWidget {
         let Some(filled) = &kind.filled else {
             // An element the host did not fill has no rows.
             self.shown.clear();
+            self.described.shown();
             return;
         };
         let fresh = self
@@ -387,6 +389,7 @@ impl ListWidget {
         }
         self.follow_selection(started.as_ref());
         self.shown.clone_from(&filled.entries);
+        self.described.shown();
         if let Some(aids) = &filled.aids {
             self.take_aids(aids);
         }
@@ -428,6 +431,7 @@ impl ListWidget {
         // Changed items forget every measured height, but for the rows at
         // positions that a `Sorted` says kept their items.
         if snapshot.changed || resized {
+            self.keep_described();
             match &snapshot.changes {
                 Some(places) => self.entries.reset_places(snapshot.len, places),
                 None => self.entries.reset(snapshot.len),
@@ -552,8 +556,7 @@ impl ListWidget {
         let (Some(grid), Some(snapshot)) = (self.source.grid(), &self.snapshot) else { return };
         if let Some(split) = grid.split(snapshot, self.across.count) {
             self.read(split);
-            self.shown.clear();
-            self.redescribe = true;
+            self.describe_all_anew();
         }
     }
 
@@ -662,53 +665,6 @@ impl ListWidget {
                 .find(|at| self.source.section_key(snapshot, *at).as_ref() == Some(key))
                 .map(Entry::Header),
         }
-    }
-
-    /// The entries the next fill describes: those within a screen of the
-    /// view, the header of the section at the top, and the keyboard's row
-    /// with its section's header, in order.
-    pub(crate) fn wanted(&self) -> Vec<Entry> {
-        if self.index.zoom.out {
-            return self.zoomed_wanted();
-        }
-        let count = self.entries.len();
-        if count == 0 {
-            return Vec::new();
-        }
-        let screen = if self.viewport.height > 0.0 { self.viewport.height } else { FIRST_SCREEN };
-        let from = self.entries.at((self.offset - screen).max(0.0));
-        let to = (self.entries.at(self.offset + 2.0 * screen) + 1).min(count);
-        let mut wanted: Vec<usize> = (from..to).collect();
-        let top = self.entries.at(self.offset.max(0.0));
-        let section_of = |at: usize| match self.entries.entry(at) {
-            Entry::Item(item) => self.entries.section_of(item),
-            Entry::Header(_) => None,
-        };
-        // The header of the section at the first row is described too, so
-        // the reader has the name of the group that row is in, and so is
-        // the keyboard's row's, which may be far from the rest.
-        let cursor = self.keyboard_entry().and_then(|entry| self.entries.index_of(entry));
-        let extra = [section_of(top), section_of(from), cursor.and_then(section_of)]
-            .into_iter()
-            .flatten()
-            .map(Entry::Header)
-            .chain(self.keyboard_entry())
-            .filter_map(|entry| self.entries.index_of(entry));
-        // The row being renamed keeps its place among the rows described,
-        // wherever the reader's cursor goes, so its field and draft stay.
-        let renamed = self.renamed_at().and_then(|(entry, _)| self.entries.index_of(entry));
-        for at in extra.chain(renamed) {
-            if let Err(place) = wanted.binary_search(&at) {
-                wanted.insert(place, at);
-            }
-        }
-        wanted.into_iter().map(|at| self.entries.entry(at)).collect()
-    }
-
-    /// Whether the last layout wants rows the list's children do not show,
-    /// or the rows it shows are to be told to the reader anew.
-    pub(crate) fn asks(&self) -> bool {
-        self.asks || self.restate || self.reread || self.redescribe
     }
 
     /// Whether the host reads the items again with the component before it
@@ -997,14 +953,7 @@ impl ListWidget {
             let place = self.unmirrored(area);
             cx.place(child, place.origin, place.size);
         }
-        let mut have: Vec<usize> =
-            self.shown.iter().filter_map(|entry| self.entries.index_of(*entry)).collect();
-        have.sort_unstable();
-        self.asks = self
-            .wanted()
-            .iter()
-            .filter_map(|entry| self.entries.index_of(*entry))
-            .any(|at| have.binary_search(&at).is_err());
+        self.note_described();
     }
 
     /// The bar down the end edge, or under columns side by side, while the
@@ -1052,7 +1001,7 @@ impl ListWidget {
         self.viewport = self.area_from_start(Rect::new(Point::default(), size)).size;
         self.limit = 0.0;
         self.offset = 0.0;
-        self.asks = false;
+        self.described.nothing();
         size
     }
 }

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the items of a collection drew, drawn again while nothing in them
-//! changes: which of them paint at each change, and that the window looks
-//! as it does with all of them painted.
+//! changes, and their icons and grounds, each made once: which items paint
+//! at each change, and that the window looks as it does with everything
+//! painted.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -171,6 +172,7 @@ impl Files {
     fn row(&self, file: &u32) -> Element<Work> {
         row![
             Element::new(Kind::Widget(std::rc::Rc::new(Mark(*file))), Vec::new(), false),
+            crate::icon::decorative("folder"),
             text(self.name(file)).single_line(),
             button(Work::Star(*file, self.starred == Some(*file))),
         ]

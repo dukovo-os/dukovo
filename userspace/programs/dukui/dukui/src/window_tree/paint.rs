@@ -30,6 +30,7 @@ use dukui_render::scene::Scene;
 use dukui_render::stroke::StrokeStyle;
 use dukui_tokens::{Resolved, Token, Value};
 
+use super::drawings::Stamps;
 use super::env::{Direction, Env, Inherited};
 use super::motion::{self, MotionBook};
 use super::pass::overflow;
@@ -67,9 +68,10 @@ pub(crate) struct PaintWalk<'e> {
     pub(crate) motion: &'e MotionBook,
     /// How far down the window lies over its own frame, in logical pixels.
     pub(crate) over_frame: f64,
-    /// Whether an item in which nothing changed may draw again what it drew
-    /// before ([`super::drawings`]).
-    pub(crate) repeats: bool,
+    /// What was drawn so far that others draw alike, where an item in which
+    /// nothing changed may also draw again what it drew before
+    /// ([`super::drawings`]).
+    pub(crate) stamps: Option<&'e Stamps>,
 }
 
 impl PaintWalk<'_> {

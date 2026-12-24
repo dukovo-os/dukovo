@@ -39,7 +39,7 @@ use crate::render::ScrollLayer;
 use crate::standard::Standard;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
-use crate::window_tree::drawings::paint_or_repeat;
+use crate::window_tree::drawings::{Stamp, paint_or_repeat};
 use crate::window_tree::env::{Direction, Env, Inherited};
 use crate::window_tree::paint::{self as painting, PaintWalk};
 use crate::window_tree::pass::{self, Measure, Pass};
@@ -655,6 +655,21 @@ impl PaintCx<'_> {
         let on_selected = selected || self.inherited.on_selected;
         PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
             .paint_child(index, painter);
+    }
+
+    /// Calls `draw` to draw `stamp` at `place`, or draws again what an
+    /// element of that size drew for it before in this frame.
+    pub(crate) fn stamp(
+        &self,
+        stamp: Stamp,
+        place: Rect,
+        painter: &mut Painter<'_>,
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        match self.walk.stamps {
+            Some(stamps) => stamps.draw(stamp, place, painter, draw),
+            None => draw(painter),
+        }
     }
 
     /// Paints child `index` as [`PaintCx::paint_child_of_item`] does, or

@@ -45,7 +45,7 @@ use super::{Common, WindowHost};
 
 /// How many times one layout fills its lists again with the rows they
 /// want, so rows whose heights move what shows are described in the same
-/// frame; one more fill waits for the next frame.
+/// frame; the fills after those wait for the next frame.
 pub(super) const REFILLS: usize = 3;
 
 impl WindowHost {
