@@ -132,7 +132,7 @@ desktop-apps 76
 desktop-games 88
 desktop-more-games 100
 desktop-reader 69
-desktop-restart 45
+desktop-restart 55
 desktop-session 109
 desktop-start 300
 desktop-terminal 75
