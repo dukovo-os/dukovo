@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 
 use app_build::bundle::Bundle;
-use app_build::recorded;
+use app_build::recorded::{self, RECORDING_MOST};
 use app_watch::Project;
 use app_watch::previews::{self, Program, Question, Stop};
 use dukui::RelativePath;
@@ -133,8 +133,9 @@ impl<S: Starts + 'static> Window<S> {
     /// Writes a test into the project that begins after `step` of what is
     /// written down in `recording`.
     pub(super) fn write_test(&mut self, recording: PathBuf, step: u64, cx: &mut Cx<Self>) {
-        let folder = self.session.project().folder.clone();
-        let write = move || test_in(&folder, &recording, step);
+        let project = self.session.project();
+        let (folder, program) = (project.folder.clone(), project.package.program.clone());
+        let write = move || test_in(&folder, &program, &recording, step);
         cx.spawn_blocking(write, |written: Result<(String, Spot), String>| match written {
             Ok((name, spot)) => {
                 PreviewCommand::TestWritten(t!("files-test-written", name = name), spot)
@@ -165,22 +166,24 @@ impl Drop for Writing {
     }
 }
 
-/// The longest recording that a test is made of, in bytes: ten times what an
-/// afternoon in an app takes. It goes into the project, and its history.
-const RECORDING_MOST: u64 = 1 << 20;
-
 /// Writes a test into the project in `folder` that begins after `step` of
-/// the `recording`, and gives its name and where the person writes on.
-fn test_in(folder: &Path, recording: &Path, step: u64) -> Result<(String, Spot), String> {
+/// the `recording` of its `program`, and gives its name and where the person
+/// writes on.
+fn test_in(
+    folder: &Path,
+    program: &str,
+    recording: &Path,
+    step: u64,
+) -> Result<(String, Spot), String> {
     let mut text = String::new();
     let read = File::open(recording)
-        .and_then(|file| file.take(RECORDING_MOST + 1).read_to_string(&mut text));
-    match read.map(|length| length as u64 > RECORDING_MOST) {
+        .and_then(|file| file.take(RECORDING_MOST as u64 + 1).read_to_string(&mut text));
+    match read.map(|length| length > RECORDING_MOST) {
         Ok(false) => {}
         Ok(true) => return Err("there are too many steps before it".to_owned()),
         Err(error) => return Err(error.to_string()),
     }
-    let written = recorded::write(folder, step, &text).map_err(|error| error.message)?;
+    let written = recorded::write(folder, program, step, &text).map_err(|error| error.message)?;
     let line = u32::try_from(written.line).unwrap_or(1);
     Ok((written.name, Spot::new(&folder.join(written.file), line, 1)))
 }
@@ -295,16 +298,16 @@ mod tests {
                     fn main() -> dukui::Result {\n    notes().launch()\n}\n";
         let main = app.write("src/main.rs", main);
         let recording = app.write("steps", "{}\n");
-        let (name, spot) = test_in(&app.0, &recording, 12).unwrap();
+        let (name, spot) = test_in(&app.0, "notes", &recording, 12).unwrap();
         assert_eq!(name, "after_step_12");
         assert_eq!(spot.file, main.display().to_string());
         let written = fs::read_to_string(&main).unwrap();
         let line = written.lines().nth(spot.line as usize - 1).unwrap();
         assert!(line.contains("app.expect("), "{line}");
 
-        let long = "x".repeat(usize::try_from(RECORDING_MOST).unwrap() + 1);
+        let long = "x".repeat(RECORDING_MOST + 1);
         app.write("steps", &long);
-        assert!(test_in(&app.0, &recording, 13).is_err());
+        assert!(test_in(&app.0, "notes", &recording, 13).is_err());
         assert_eq!(fs::read_to_string(&main).unwrap(), written, "the project is as it was");
     }
 

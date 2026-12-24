@@ -271,7 +271,7 @@ fn an_app_that_goes_on_asking_does_not_fill_the_disk() {
     let notes = Notes::new("asking", &[("src/main.rs", MAIN)]);
     let long = "a".repeat(RECORDING_MOST + 1);
     let why = write(&notes.0, "notes", 1, &long).unwrap_err().message;
-    assert_eq!(why, "the recording is longer than an app sends");
+    assert_eq!(why, "there are too many steps before it");
     let recordings = notes.0.join("tests/recordings");
     fs::create_dir_all(&recordings).unwrap();
     for number in 0..RECORDINGS_MOST {

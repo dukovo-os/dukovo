@@ -27,8 +27,9 @@ const RECORDINGS: [&str; 2] = ["tests", "recordings"];
 /// How many files are there at most. An app asks for the tests, and one
 /// that never stops asking must not fill the disk.
 const RECORDINGS_MOST: usize = 200;
-/// The longest recording, in bytes: the most that an app sends.
-const RECORDING_MOST: usize = 1 << 20;
+/// The longest recording that a test is made of, in bytes: ten times what an
+/// afternoon in an app takes. It goes into the project, and its history.
+pub const RECORDING_MOST: usize = 1 << 20;
 /// How many tests are made of the same step.
 const SAME_STEP_MOST: usize = 100;
 /// How long a file of code must stay as it was read before the test goes
@@ -70,7 +71,7 @@ fn write_after(
     quiet: &dyn Fn(),
 ) -> Result<Written> {
     if recording.len() > RECORDING_MOST {
-        return Err(Error::new("the recording is longer than an app sends"));
+        return Err(Error::new("there are too many steps before it"));
     }
     let mut last = Ok(None);
     for _ in 0..TRIES {
