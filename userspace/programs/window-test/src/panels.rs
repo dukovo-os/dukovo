@@ -882,7 +882,11 @@ impl Client {
 }
 
 /// A memory file of `pixels`, as `how` has it.
-fn picture_file(how: PictureFile, pixels: &[u8]) -> std::io::Result<OwnedFd> {
+///
+/// # Errors
+///
+/// When there is no memory for it.
+pub fn picture_file(how: PictureFile, pixels: &[u8]) -> std::io::Result<OwnedFd> {
     if how == PictureFile::Open {
         let mut file = File::from(MemoryFile::new()?.into_fd()?);
         file.write_all(pixels)?;

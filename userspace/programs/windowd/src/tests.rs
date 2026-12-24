@@ -56,6 +56,7 @@ mod screens;
 mod seeing;
 mod session;
 mod shared;
+mod shell_icons;
 mod shell_keys;
 mod shell_launch;
 mod shell_windows;
@@ -583,6 +584,7 @@ fn look(active: bool) -> Look<'static> {
         title: "window-test",
         acting: None,
         active,
+        icon: None,
         elevated: false,
         edited: false,
         kept: false,
