@@ -33,7 +33,7 @@ mod rpm;
 mod sevenz;
 mod tar;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod zip;
 
 /// How long an archive without a table of its members is read through for a
