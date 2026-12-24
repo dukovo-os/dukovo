@@ -489,7 +489,7 @@ kdb: continuing
 A machine that seems to hang while its CPUs are at rest has a thread that
 waits for something that does not come. An NMI has the kernel log where
 each thread waits, its state and the functions down its stack, and every
-CPU's run queue as *kdb*'s *sched* prints it (ADR 0939). A server's NMI
+CPU's run queue as *kdb*'s *sched* prints it (ADR 0947). A server's NMI
 button sends one, as does its BMC (*ipmitool chassis power diag*) and a
 hypervisor (*nmi* in QEMU's monitor, *virsh inject-nmi*). The kernel needs
 no flag for it. It answers one a minute, between these lines:
@@ -501,13 +501,12 @@ Power: the answer to the NMI ends here
 ```
 
 The kernel does the same by itself as the machine powers off, restarts or
-halts. It then writes the filesystems back and quiets the devices, and if
-that comes no further for 90 seconds, no disk finishing a read or a write
-and no step done, it logs where each thread waits and ends the machine
-without the rest:
+halts. It then writes the filesystems back and quiets the devices. If that
+comes no further for 90 seconds, no disk finishing a request and no step
+done, it logs where each thread waits:
 
 ```
-Power: the power-off has come no further for 90 s; the machine ends without the rest of it, once this log says where each thread waits
+Power: the power-off has come no further for 90 s; this log says where each thread waits:
 ...
 Power: thread 31 `spark`, cpu0, blocked (mutex)
 Power:   #0  0xffffffff8c2b22a0  radix::sched::reschedule+0x26e0
@@ -517,10 +516,21 @@ Power:   #2  0xffffffff8c40eac1  radix::user::power::wind_down+0x181
 
 The last thread is the one that ends the machine. What it waits for is in
 the word in parentheses and the functions under it; the thread that should
-have ended the wait is among those before it. After a restart the last lines are in the
-next boot's log too, with the crash log's (see *CRASH LOG*); a machine that
-powers off leaves them only on a serial console. A filesystem that was not
-written back is as a power cut would leave it.
+have ended the wait is among those before it. Then one of these follows:
+
+```
+Power: the power-off goes on, as a disk still has a request
+Power: nothing is at work that it could wait for; the machine ends without the rest of the power-off
+```
+
+A machine that is only slow goes on for as long as a disk has a request, or
+threads run. One where every thread waits for another, for 90 seconds, would
+write nothing more however long it stayed on, so the kernel ends it, and a
+filesystem that was not written back is as a power cut would leave it. It
+also ends one whose disks are written and shut down, but whose other devices
+or firmware do not get done. After a restart the last lines are in the next
+boot's log too, with the crash log's (see *CRASH LOG*); a machine that powers
+off leaves them only on a serial console.
 
 # DEBUG CAPABILITY CONSOLE
 
@@ -907,6 +917,12 @@ boots.
 	for good. The kernel must log where each thread waits after 3 seconds,
 	in place of 90, and then power the machine off (see *A MACHINE THAT
 	HANGS*). Logs *selftest stuck-end*.
+
+*slow-end*
+	Checks nothing. Has the kernel log where each thread waits once an end
+	of the machine has come no further for 3 seconds, in place of 90, for
+	the *slow-end* case of *ob test*, whose disk is slower than that. Logs
+	*selftest slow-end*.
 
 # TRACE POINTS
 

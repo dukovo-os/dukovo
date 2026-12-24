@@ -30,16 +30,17 @@
 //! with [`BATTERY_GRACE_NS`].
 //!
 //! While the machine ends, the thread watches that it comes on ([`watch`],
-//! ADR 0939): one that hangs, as when a wait is never ended, says where
-//! each thread waits and is ended all the same. A server's NMI button has
-//! it say so at any time ([`answer_nmi`]). The `stuck-end` boot test covers
-//! both.
+//! ADR 0947): one that does not says where each thread waits, and one that
+//! hangs, as when a wait is never ended, is ended all the same. A machine
+//! that is only slow, whose disks still hold requests, is left to finish. A
+//! server's NMI button has the thread say where each waits at any time
+//! ([`answer_nmi`]). The `stuck-end` and `slow-end` boot tests cover these.
 //!
 //! `sleep` puts the machine to sleep ([`crate::sleep`], ADR 1180). A press
 //! of the button then wakes it, and does nothing else.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::errors::Kernel;
 use radix_abi::power::{
@@ -52,6 +53,7 @@ use radix_cap::{Capability, ObjectKind, Rights};
 use radix_hal::{Cpu, Devices, Platform, Smp, Timer};
 use radix_klog::crashlog::Ending;
 use radix_klog::{error as log_error, info, warn};
+use radix_sched::end_watch::{EndWatch, Going, Look};
 use radix_sync::{Once, SpinLock};
 
 use super::methods::{Answer, answer};
@@ -72,13 +74,12 @@ pub const OVERHEAT_GRACE_NS: u64 = 30_000_000_000;
 /// services of a server may take a while to stop, and within the minutes
 /// a UPS's low battery still leaves.
 pub const BATTERY_GRACE_NS: u64 = 60_000_000_000;
-/// How long the end of the machine may go without a step done
-/// ([`came_on`]) or a read or write of a disk finished, before the kernel
-/// takes it to hang: as long as systemd gives a service to stop, and longer
-/// than any step takes that goes well. The longest is a MegaRAID
-/// controller's, which has 60 s to write out its cache.
-const STUCK_NS: u64 = 90_000_000_000;
-/// How often the thread looks whether the end came on.
+/// For how many looks in a row, [`LOOK_NS`] apart, the end of the machine
+/// may come no further before the log says so, and may have nothing at work
+/// before the kernel takes it to hang ([`EndWatch`]): as many seconds as systemd gives a
+/// service to stop.
+const PATIENCE: u32 = 90;
+/// How long the thread sleeps between two looks at the end.
 const LOOK_NS: u64 = 1_000_000_000;
 /// How long after its answer to an NMI the thread answers no other, as
 /// failing hardware may send them without end.
@@ -108,6 +109,12 @@ static THREAD: Once<ThreadRef> = Once::new();
 static UNDER_WAY: SpinLock<Option<UnderWay>> = SpinLock::new(None);
 /// The steps of an end done so far.
 static STEPS: AtomicU64 = AtomicU64::new(0);
+/// Whether the end under way has written all there is to the disks and shut
+/// them down, so that ending the machine loses nothing.
+static WRITTEN: AtomicBool = AtomicBool::new(false);
+/// How patient the thread is with the ends Spark asks for: [`PATIENCE`], but
+/// in the `slow-end` boot test.
+static WITH_SPARK: AtomicU32 = AtomicU32::new(PATIENCE);
 /// An NMI nothing expected waits for its answer.
 static NMI_CAME: AtomicBool = AtomicBool::new(false);
 
@@ -124,8 +131,19 @@ enum End {
 struct UnderWay {
     end: End,
     thread: ThreadRef,
-    /// How long it may go without coming on.
-    patience_ns: u64,
+    /// For how many looks it may come no further ([`PATIENCE`]).
+    patience: u32,
+}
+
+impl UnderWay {
+    /// What it is, for the log.
+    fn name(&self) -> &'static str {
+        match self.end {
+            End::PowerOff => "power-off",
+            End::Restart => "restart",
+            End::Halt => "halt",
+        }
+    }
 }
 
 /// Starts the thread, then the power button.
@@ -338,53 +356,93 @@ fn forced_power_off() -> ! {
 }
 
 /// Watches the end `under_way` until its thread gives it up, as when the
-/// firmware cannot power the machine off. If it hangs, says where each
-/// thread waits, for whoever looks for the cause, and ends the machine
-/// without the steps left. A filesystem not written back by then is as a
-/// power cut would leave it. The deadline of a machine that is too hot does
-/// not count meanwhile, as this end does what the thread would do for it.
+/// firmware cannot power the machine off. If it comes no further, the log
+/// says where each thread waits, for whoever looks for the cause; and if it
+/// hangs, by [`EndWatch`]'s judgment, which leaves a slow machine alone, the
+/// machine is ended without the steps left. A filesystem not written back by
+/// then is as a power cut would leave it. The deadline of a machine that is
+/// too hot does not count meanwhile, as this end does what the thread would
+/// do for it.
 fn watch(under_way: &UnderWay) {
-    let mut progress = progress_of_the_end();
-    let mut came_on_ns = Arch::now_ns();
+    let mut watch = EndWatch::new(under_way.patience, look_at(under_way));
     while UNDER_WAY.lock().is_some() {
         sched::block_until(Arch::now_ns().saturating_add(LOOK_NS), "power");
         answer_nmi();
-        let (progress_now, now) = (progress_of_the_end(), Arch::now_ns());
-        if progress_now != progress {
-            (progress, came_on_ns) = (progress_now, now);
-        } else if now.saturating_sub(came_on_ns) >= under_way.patience_ns {
-            end_stuck_machine(under_way);
+        let look = look_at(under_way);
+        match watch.look(look) {
+            // The hardware watchdog gives a machine that hangs its longest
+            // time, and one that comes on that time again.
+            Going::On => {
+                watchdog::pet();
+            }
+            Going::Waits => {}
+            Going::Slow => {
+                say_where_it_waits(under_way, watch.no_further());
+                say_what_works(under_way, look.in_hand);
+            }
+            Going::Hangs => {
+                say_where_it_waits(under_way, watch.no_further());
+                // The log may have taken a slow console a minute.
+                if watch.look(look_at(under_way)) == Going::Hangs {
+                    end_stuck_machine(under_way);
+                }
+                say_what_works(under_way, disk::in_hand());
+            }
         }
     }
 }
 
-/// A number that changes whenever the end of the machine comes on.
-fn progress_of_the_end() -> u64 {
-    [&STEPS, &disk::READS, &disk::WRITES].iter().map(|count| count.load(Ordering::Relaxed)).sum()
+/// What the thread sees of the end `under_way`.
+fn look_at(under_way: &UnderWay) -> Look {
+    let own_ns = sched::current().map_or(0, |thread| thread.runtime_ns());
+    Look {
+        at_ns: Arch::now_ns(),
+        done: STEPS.load(Ordering::Relaxed).wrapping_add(disk::handed_back()),
+        in_hand: disk::in_hand(),
+        ran_ns: under_way.thread.runtime_ns(),
+        others_ns: sched::busy_ns().saturating_sub(own_ns),
+        written: WRITTEN.load(Ordering::Acquire),
+    }
 }
 
 /// A step of the machine's end is done.
-pub fn came_on() {
+fn came_on() {
     STEPS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Ends a machine whose end hangs, once the log says where.
-fn end_stuck_machine(under_way: &UnderWay) -> ! {
-    let what = match under_way.end {
-        End::PowerOff => "power-off",
-        End::Restart => "restart",
-        End::Halt => "halt",
-    };
+/// Has the log say where each thread waits, as the end `under_way` has come
+/// no further for `looks`.
+fn say_where_it_waits(under_way: &UnderWay, looks: u32) {
     log_error!(
-        "Power: the {what} has come no further for {} s; the machine ends without the rest of it, \
-         once this log says where each thread waits",
-        under_way.patience_ns / 1_000_000_000
+        "Power: the {} has come no further for {looks} s; this log says where each thread waits:",
+        under_way.name()
     );
-    // The thread that hangs comes last: the next boot's log has only the
-    // last lines of this one's.
+    // The thread that ends the machine comes last: the next boot's log has
+    // only the last lines of this one's.
     sched::write_waits(Some(&under_way.thread), &mut |line| warn!("Power: {line}"));
     sched::write_queues(&mut |line| warn!("Power: {line}"));
     sched::write_wait(&under_way.thread, &mut |line| warn!("Power: {line}"));
+}
+
+/// Has the log say why the end `under_way` goes on though it comes no
+/// further, with `in_hand` requests at the disks.
+fn say_what_works(under_way: &UnderWay, in_hand: u64) {
+    let name = under_way.name();
+    match in_hand {
+        0 => warn!("Power: the {name} goes on, as threads still run"),
+        1 => warn!("Power: the {name} goes on, as a disk still has a request"),
+        _ => warn!("Power: the {name} goes on, as the disks still have {in_hand} requests"),
+    }
+}
+
+/// Ends the machine without the rest of the end `under_way`, which hangs.
+fn end_stuck_machine(under_way: &UnderWay) -> ! {
+    let why = if WRITTEN.load(Ordering::Acquire) {
+        "the disks are written and shut down"
+    } else {
+        "nothing is at work that it could wait for"
+    };
+    log_error!("Power: {why}; the machine ends without the rest of the {}", under_way.name());
     match under_way.end {
         End::PowerOff => power_off_or_halt(),
         // The crash log is not told of a restart, so the next boot's log
@@ -397,9 +455,10 @@ fn end_stuck_machine(under_way: &UnderWay) -> ! {
 /// Brings the machine to `end`: writes the filesystems back, quiets the
 /// devices and ends it, while the `power` thread watches that it comes on.
 /// Returns only if the machine cannot be powered off.
-fn bring_about(end: End, patience_ns: u64) {
+fn bring_about(end: End, patience: u32) {
+    WRITTEN.store(false, Ordering::Release);
     if let (Some(thread), Some(watcher)) = (sched::current(), THREAD.get()) {
-        *UNDER_WAY.lock() = Some(UnderWay { end, thread, patience_ns });
+        *UNDER_WAY.lock() = Some(UnderWay { end, thread, patience });
         sched::wake(watcher);
     }
     watchdog::ending(matches!(end, End::Halt));
@@ -425,6 +484,8 @@ fn wind_down() {
     }
     came_on();
     disk::shutdown();
+    WRITTEN.store(true, Ordering::Release);
+    came_on();
     crate::usb::shutdown();
     crate::input::shutdown_mouse();
     // The screens are the log's again, whatever program held them, so the
@@ -467,11 +528,19 @@ fn halt() -> ! {
     Arch::halt()
 }
 
+/// How patient the thread is in the boot tests of [`watch`].
+const TEST_PATIENCE: u32 = 3;
+
+/// `selftest=slow-end`: has the thread lose patience with Spark's ends
+/// sooner, for a boot test with a slow disk.
+pub fn selftest_slow_end() {
+    WITH_SPARK.store(TEST_PATIENCE, Ordering::Relaxed);
+    info!("selftest slow-end: an end may come no further for {TEST_PATIENCE} s");
+}
+
 /// `selftest=stuck-end`: powers the machine off while a thread keeps the
 /// list of disks for good, as one does whose wake-up is lost.
-pub fn selftest() {
-    /// How long the test's end may go without coming on.
-    const PATIENCE_NS: u64 = 3_000_000_000;
+pub fn selftest_stuck_end() {
     static KEPT: AtomicBool = AtomicBool::new(false);
 
     fn keep_the_disks(_: usize) {
@@ -487,17 +556,18 @@ pub fn selftest() {
         log_error!("selftest stuck-end: failed; its thread did not start: {err}");
         return;
     }
-    let deadline = Arch::now_ns().saturating_add(PATIENCE_NS);
-    while !KEPT.load(Ordering::Acquire) {
-        if Arch::now_ns() >= deadline {
-            log_error!("selftest stuck-end: failed; there is no disk to keep");
+    for _ in 0..3000 {
+        if KEPT.load(Ordering::Acquire) {
+            info!(
+                "selftest stuck-end: powering off while a thread keeps the list of disks for good"
+            );
+            bring_about(End::PowerOff, TEST_PATIENCE);
+            log_error!("selftest stuck-end: failed; the machine is still on");
             return;
         }
         sched::sleep_ns(1_000_000);
     }
-    info!("selftest stuck-end: powering off while a thread keeps the list of disks for good");
-    bring_about(End::PowerOff, PATIENCE_NS);
-    log_error!("selftest stuck-end: failed; the machine is still on");
+    log_error!("selftest stuck-end: failed; there is no disk to keep");
 }
 
 /// `sleep`: puts the machine to sleep for `user`'s program (ADR 1180).
@@ -601,7 +671,7 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
         End::Halt => "halt",
     };
     info!("Power: `{}` asked to {verb} the machine; syncing the filesystems", user.process.name());
-    bring_about(end, STUCK_NS);
+    bring_about(end, WITH_SPARK.load(Ordering::Relaxed));
     // The firmware gave no way to: the caller restarts or halts.
     warn!("Power: this machine cannot be powered off by the kernel");
     Err(error(Kernel::NotSupported))

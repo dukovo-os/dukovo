@@ -171,10 +171,11 @@ const PANIC_BANNER: &str = "==================== RADIX KERNEL PANIC";
 /// (kernel/radix/src/oom.rs).
 const OUT_OF_MEMORY_STOP: &str = "Out of memory: stopped domain `";
 
-/// What the kernel's log says as it ends a machine whose power-off, restart
-/// or halt hangs (kernel/radix/src/user/power.rs), before it says where each
-/// thread waits.
-const STUCK_END: &str = " has come no further for ";
+/// What the kernel's log says of a power-off, restart or halt that comes no
+/// further (kernel/radix/src/user/power.rs), before it says where each thread
+/// waits; and then, if it hangs, as the kernel ends the machine all the same.
+const SLOW_END: &str = " has come no further for ";
+const STUCK_END: &str = "; the machine ends without the rest of ";
 
 /// What the kernel's log says before and after it answers an NMI with where
 /// each thread waits (kernel/radix/src/user/power.rs).
@@ -8406,7 +8407,7 @@ fn failure_lines(log: &str) -> Vec<&str> {
     // The first report: the replay of one kept from the boot before has
     // the log's prefix in front of each line.
     let banner = lines.iter().position(|line| line.starts_with(PANIC_BANNER));
-    let stuck = lines.iter().position(|line| line.contains(STUCK_END) || line.contains(NMI_ANSWER));
+    let stuck = lines.iter().position(|line| line.contains(SLOW_END) || line.contains(NMI_ANSWER));
     let (from, most) = match (banner, stuck) {
         (Some(banner), _) => (banner.saturating_sub(BEFORE), MOST),
         (None, Some(stuck)) => (stuck.saturating_sub(BEFORE), MOST_OF_THREADS),
@@ -13555,9 +13556,11 @@ mod tests {
             Some("[ 2.0] radix: 3 KiB kernel stack left"),
             "a case that seeds one problem still has the others told"
         );
-        let stuck = "[ 90.0] Power: the power-off has come no further for 90 s; the machine ends\n";
-        assert_eq!(complaint(stuck, None).as_deref(), Some(stuck.trim()));
-        assert_eq!(complaint(stuck, Some(STUCK_END)), None, "the stuck-end case seeds one");
+        let slow = format!("[ 90.0] Power: the power-off{SLOW_END}90 s; this log says\n");
+        assert_eq!(complaint(&slow, None), None, "a slow disk is no fault");
+        let stuck = format!("Power: nothing is at work{STUCK_END}the power-off");
+        assert_eq!(complaint(&format!("{slow}{stuck}\n"), None), Some(stuck.clone()));
+        assert_eq!(complaint(&stuck, Some(STUCK_END)), None, "the stuck-end case seeds one");
     }
 
     #[test]
@@ -13899,11 +13902,11 @@ mod tests {
         assert!(lines[10].starts_with(PANIC_BANNER));
         // An end that hung: from 10 lines before the report of where each
         // thread waits to its end, unless a panic came of it.
-        let hung = format!("[ 95.0] Power: the power-off{STUCK_END}90 s; the machine ends\n");
+        let hung = format!("[ 95.0] Power: the power-off{SLOW_END}90 s; this log says\n");
         let log = format!("{}{hung}{}", numbered(40), numbered(300));
         let lines = failure_lines(&log);
         assert_eq!((lines.len(), lines[0]), (311, "line 30"));
-        assert!(lines[10].contains(STUCK_END));
+        assert!(lines[10].contains(SLOW_END));
         assert_eq!(failure_lines(&format!("{log}{report}")).len(), 42);
         // The answer to an NMI likewise, and the log without it.
         let asked = format!("{}[ 300.0] {NMI_ANSWER}this log says\n", numbered(40));

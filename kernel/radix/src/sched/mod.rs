@@ -2443,6 +2443,11 @@ pub fn cpu_times(cpu: usize) -> Option<CpuTimes> {
     })
 }
 
+/// Nanoseconds the online CPUs have run threads, added up.
+pub fn busy_ns() -> u64 {
+    online().iter().filter_map(cpu_times).map(|times| times.user_ns + times.system_ns).sum()
+}
+
 /// The time now, and how long `slot`'s CPU has been idle by then: the
 /// period under way counts as it goes, so the busy time never falls.
 fn idle_time(slot: &CpuSched) -> (u64, u64) {

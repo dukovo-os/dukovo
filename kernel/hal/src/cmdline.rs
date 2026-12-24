@@ -422,7 +422,7 @@ pub const FLAGS: &[Flag] = &[
         summary: "run a self-test at the end of boot: page-fault, crash-reboot, breakpoint, \
                   mm-stress, stack-overflow, smep, smap, tlb, msr, copy, caps, fpu, sched-fair, \
                   sched-rt, sched-pi, sched-balance, lockdep, rcu, oom, user, ipc, fuzz, bench, \
-                  iommu, net, gpio, i2c, acpi-method, ps2-pad or stuck-end",
+                  iommu, net, gpio, i2c, acpi-method, ps2-pad, stuck-end or slow-end",
         locked: Locked::Refused,
     },
     Flag {
@@ -653,6 +653,7 @@ pub const SELFTESTS: &[&str] = &[
     "acpi-method",
     "ps2-pad",
     "stuck-end",
+    "slow-end",
 ];
 
 /// Why a `memreserve=` value is refused.

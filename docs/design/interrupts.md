@@ -49,7 +49,7 @@ frame. On return it restores the registers and executes `iretq`.
 | 0x40 | ping IPI | counts a ping, EOI |
 | 0x41 | TLB flush IPI | carries out a pending TLB shootdown (`memory.md`) |
 | 0x42 | reschedule IPI | counted, EOI; the way out of the interrupt switches threads |
-| 0x43 | the CPU itself, after an NMI nothing expected | wakes the `power` thread, which logs where each thread waits (ADR 0939), EOI |
+| 0x43 | the CPU itself, after an NMI nothing expected | wakes the `power` thread, which logs where each thread waits (ADR 0947), EOI |
 | 0xFE | local APIC error | reads and clears the error status, trace point |
 | 0xFF | local APIC spurious | ignored, no EOI |
 | others | nothing should send them | trace point `irq.unexpected`, EOI |

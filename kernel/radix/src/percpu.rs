@@ -50,6 +50,11 @@ impl<T> PerCpu<T> {
         &self.slots[cpu].0
     }
 
+    /// Every CPU's value, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.slots.iter().map(|slot| &slot.0)
+    }
+
     /// The value of the CPU running this code. The caller must not move to
     /// another CPU while it uses it: interrupts off, a spin lock held, or
     /// preemption held off.

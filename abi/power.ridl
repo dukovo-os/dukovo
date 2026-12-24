@@ -43,9 +43,9 @@ enum WakeReason: u32 {
 /// The machine's power. Every method needs the control right.
 ///
 /// `power_off`, `restart` and `halt` write the filesystems back first. If
-/// that, or the quieting of the devices after it, comes no further for 90
-/// seconds, the kernel logs where each thread waits and ends the machine
-/// without the rest (ADR 0939).
+/// that, or the quieting of the devices after it, hangs, nothing being at
+/// work for 90 seconds, the kernel logs where each thread waits and ends the
+/// machine without the rest (ADR 0947).
 interface power = 0x000e version 6 {
     kind = power;
     /// Turns the machine off: ACPI's S5 state on a PC. Fails with
