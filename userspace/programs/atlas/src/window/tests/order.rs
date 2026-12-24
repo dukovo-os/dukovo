@@ -70,3 +70,21 @@ fn a_name_that_is_being_typed_is_done_when_the_pointer_puts_the_list_in_another_
     app.press("enter");
     wait_for(&mut app, "the folder did not open", |app| title(app) == "letters");
 }
+
+#[test]
+fn the_menu_and_the_properties_are_of_the_chosen_file_after_a_click_on_a_column_s_header() {
+    let home = home();
+    let mut app = atlas(&home, "documents/letters");
+    app.click(Role::Row, "anna.txt");
+    app.click(Role::ColumnHeader, "Name");
+    app.press("shift+f10 r enter");
+    assert_eq!(app.focused().expect("the name has the keyboard").value(), "anna.txt");
+    app.press("escape");
+    app.click(Role::ColumnHeader, "Name");
+    app.press("alt+enter");
+    assert!(app.window(1).title().contains("anna.txt"));
+    app.press("tab");
+    assert_eq!(app.focused().expect("the name has the keyboard").value(), "anna.txt");
+    app.press("shift+tab escape");
+    app.expect(Role::Row, "anna.txt");
+}
