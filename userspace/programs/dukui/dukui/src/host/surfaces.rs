@@ -513,7 +513,7 @@ impl WindowHost {
         let screen = app.platform.screen();
         let count = self.surfaces.layers.len();
         let bar = self.shared_bar();
-        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), bar);
+        let framed = layer::framed(shown, self.dock_node(shown), self.notice_node(), bar);
         let mut view = self.fill_all(app, &framed, &mut Vec::new(), fresh);
         if let Some(title) = self.title_node(&view) {
             let title = self.fill_all(app, &title, &mut vec![TITLE], fresh);

@@ -248,6 +248,7 @@ ICONS = [
 # icon's name, what it shows and its keywords.
 OWN = [
     ('details-pane', 'A window with a pane at its bottom', 'details layout'),
+    ('insert-link', 'A page with a curved arrow', 'shortcut link'),
     ('sidebar-pane', 'A window with a pane on its left side', 'sidebar places layout'),
     ('starred', 'A yellow star for what the person likes best', 'favorite star best'),
 ]

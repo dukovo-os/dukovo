@@ -15,13 +15,13 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, Options, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{at_start, from_start, paint_icon, two_stops};
+use super::super::look::{at_start, from_start, paint_icon, text_options, two_stops};
 use crate::access::{self, Action, Role, State};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
@@ -52,6 +52,12 @@ const ICON_AT: f64 = 2.0;
 /// Room above and below a row's words.
 const DOWN: f64 = 3.0;
 
+/// The least room between a row's words and the key at its end.
+const KEY_GAP: f64 = 16.0;
+
+/// The icon before a note.
+const WARNING: &str = "dialog-warning";
+
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
@@ -66,16 +72,25 @@ pub(crate) struct Row {
     /// are, of which only `ROWS` show; none for a row that stands for no
     /// choice.
     pub(crate) place: Option<(usize, usize)>,
+    /// The name of the key that takes it, at its end.
+    pub(crate) key: Option<&'static str>,
 }
 
 /// The list: its name and what it says of how many it holds, for the
-/// screen reader, and the rows that show.
-pub(crate) fn list(name: Text, how_many: Text, rows: Vec<Row>, least: f64) -> Rc<Node> {
+/// screen reader, and the rows that show, under `note` if there is one.
+pub(crate) fn list(
+    name: Text,
+    how_many: Text,
+    note: Option<Text>,
+    rows: Vec<Row>,
+    least: f64,
+) -> Rc<Node> {
     let children = rows
         .into_iter()
         .map(|row| Element::<()>::new(Kind::Widget(Rc::new(row)), Vec::new(), false))
         .collect();
-    Element::<()>::new(Kind::Widget(Rc::new(ListKind { name, how_many, least })), children, false)
+    let kind = ListKind { name, how_many, note, least };
+    Element::<()>::new(Kind::Widget(Rc::new(kind)), children, false)
         .border(Border::Strong)
         .shadow(Elevation::Floating)
         .clip(Outline::Rounded(Corner::Field))
@@ -86,6 +101,9 @@ pub(crate) fn list(name: Text, how_many: Text, rows: Vec<Row>, least: f64) -> Rc
 struct ListKind {
     name: Text,
     how_many: Text,
+    /// What is said above the rows. The control that shows the list tells
+    /// the screen reader of it.
+    note: Option<Text>,
     /// The width of the box that opened the list, which the list is at
     /// least.
     least: f64,
@@ -97,12 +115,14 @@ impl ElementKind for ListKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(ListWidget { kind: self.clone() })
+        Box::new(ListWidget { kind: self.clone(), note: None })
     }
 }
 
 struct ListWidget {
     kind: ListKind,
+    /// The note, laid out.
+    note: Option<Arc<Laid>>,
 }
 
 impl AnyWidget for ListWidget {
@@ -111,6 +131,7 @@ impl AnyWidget for ListWidget {
         let Some(kind) = element.downcast_ref::<ListKind>() else { return };
         if *kind != self.kind {
             self.kind = kind.clone();
+            cx.relayout();
             cx.accessibility_changed();
         }
     }
@@ -126,17 +147,39 @@ impl AnyWidget for ListWidget {
         }
         let width = room.fit(Size::new(widest, 0.0)).width;
         let mut down = PADDING;
+        self.note = self.kind.note.as_ref().map(|note| {
+            let across = (width - 2.0 * PADDING - MARK - ACROSS).max(0.0);
+            // It takes as many lines as it needs.
+            let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
+            let words = cx.env().text(note);
+            cx.shaper().layout(&words, &TextStyle::body(), &options, Some(across), cx.scale())
+        });
+        if let Some(note) = &self.note {
+            down += note.size().height + 2.0 * DOWN + GAP;
+        }
         for (index, size) in sizes.into_iter().enumerate() {
             let size = Size::new(width - 2.0 * PADDING, size.height);
             cx.place(index, Point::new(PADDING, down), size);
             down += size.height + GAP;
         }
-        let height = if cx.len() == 0 { 2.0 * PADDING } else { down - GAP + PADDING };
+        let height = if down > PADDING { down - GAP + PADDING } else { 2.0 * PADDING };
         room.fit(Size::new(width, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        painter.fill(&cx.bounds(), cx.color(Token::Pane));
+        let bounds = cx.bounds();
+        painter.fill(&bounds, cx.color(Token::Pane));
+        if let Some(note) = &self.note {
+            let direction = cx.direction();
+            let line = Rect::new(
+                bounds.origin + Vector::new(PADDING, PADDING + DOWN),
+                Size::new(bounds.width() - 2.0 * PADDING, ICON),
+            );
+            paint_icon(cx, painter, WARNING, at_start(line, direction, ICON_AT, ICON));
+            let x = from_start(line, direction, MARK, note.size().width);
+            let at = Point::new(x, line.top());
+            note.paint(painter, at, cx.color(Token::Text), Antialias::Gray);
+        }
         cx.paint_children(painter);
     }
 
@@ -157,20 +200,21 @@ impl ElementKind for Row {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RowWidget { row: self.clone(), text: None })
+        Box::new(RowWidget { row: self.clone(), text: None, key: None })
     }
 }
 
 struct RowWidget {
     row: Row,
     text: Option<Arc<Laid>>,
+    key: Option<Arc<Laid>>,
 }
 
 impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(row) = element.downcast_ref::<Row>() else { return };
-        if row.words != self.row.words {
+        if row.words != self.row.words || row.key != self.row.key {
             cx.relayout();
         } else if row.lit != self.row.lit
             || row.held != self.row.held
@@ -184,10 +228,16 @@ impl AnyWidget for RowWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        self.key = self.row.key.map(|key| cx.line(key, &TextStyle::caption(), None));
+        let key = self.key.as_ref().map_or(0.0, |key| KEY_GAP + key.size().width);
         let available =
-            room.max.width.is_finite().then(|| (room.max.width - MARK - ACROSS).max(0.0));
-        let laid = cx.line(&self.row.words, &TextStyle::body(), available);
-        let size = Size::new(MARK + laid.size().width + ACROSS, laid.size().height + 2.0 * DOWN);
+            room.max.width.is_finite().then(|| (room.max.width - MARK - key - ACROSS).max(0.0));
+        // Isolated, so that a path keeps its slashes where they are in a
+        // region that reads the other way.
+        let words = format!("\u{2068}{}\u{2069}", self.row.words);
+        let laid = cx.line(&words, &TextStyle::body(), available);
+        let across = MARK + laid.size().width + key + ACROSS;
+        let size = Size::new(across, laid.size().height + 2.0 * DOWN);
         self.text = Some(laid);
         room.fit(size)
     }
@@ -223,6 +273,12 @@ impl AnyWidget for RowWidget {
         let x = from_start(bounds, cx.direction(), MARK, laid.size().width);
         let top = bounds.top() + DOWN;
         laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        let Some(key) = &self.key else { return };
+        let ink = if ink == Token::Text { Token::Muted } else { ink };
+        let across = bounds.width() - ACROSS - key.size().width;
+        let x = from_start(bounds, cx.direction(), across, key.size().width);
+        let top = bounds.top() + ((bounds.height() - key.size().height) / 2.0).round();
+        key.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
     }
 
     fn focus(&self) -> Focus {

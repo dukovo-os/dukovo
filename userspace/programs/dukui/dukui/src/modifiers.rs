@@ -105,6 +105,8 @@ pub(crate) struct Modifiers {
     pub(crate) taskbar_progress: Option<Option<f64>>,
     /// What `.panel_place(..)` says.
     pub(crate) panel_place: Option<PanelPlace>,
+    /// Whether the window's notes stand over its foot (`.holds_notes()`).
+    pub(crate) holds_notes: bool,
     /// Whether `.own_focus_ring()` keeps the focus ring from it.
     pub(crate) own_ring: bool,
 }

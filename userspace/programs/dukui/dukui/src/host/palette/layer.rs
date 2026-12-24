@@ -24,6 +24,7 @@ use dukui_tokens::Token;
 
 use crate::Text;
 use crate::access::{self, Role, State};
+use crate::bar::BOX_GAP;
 use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::host::title_bar::{Room, TITLE};
@@ -213,7 +214,9 @@ impl AnyWidget for RootWidget {
     /// The title bar's content stands on the lower edge of a bar that is
     /// shared, or takes its height from the window's top. The notice takes
     /// its height from the window's foot. The app has the rest, with the
-    /// dock over its own foot, and each surface's layer the whole window.
+    /// dock over its own foot, or in the middle over the foot of the element
+    /// of it that holds the notes, and each surface's layer the whole
+    /// window.
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
             if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }
@@ -243,7 +246,14 @@ impl AnyWidget for RootWidget {
             cx.place(TITLE, Point::new(bar.start, top - title.height), title);
         }
         if cx.len() > DOCK {
-            cx.place(DOCK, Point::new(size.width - dock.width, foot - dock.height), dock);
+            let at = match cx.place_within(0, |modifiers| modifiers.holds_notes) {
+                Some(notes) => Point::new(
+                    (notes.center().x - dock.width / 2.0).round(),
+                    (notes.bottom() - BOX_GAP - dock.height).round(),
+                ),
+                None => Point::new(size.width - dock.width, foot - dock.height),
+            };
+            cx.place(DOCK, at, dock);
         }
         if cx.len() > NOTICE {
             cx.place(NOTICE, Point::new(size.width - notice.width, foot), notice);

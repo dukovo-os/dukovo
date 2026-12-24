@@ -34,9 +34,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_platform::{Key, Named};
-use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_render::stroke::{Cap, StrokeStyle};
+use dukui_render::stroke::StrokeStyle;
 use dukui_text::edit::Selection;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token as Ink;
@@ -49,7 +49,7 @@ use super::suggestions::{
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::component::Component;
-use crate::controls::look::{Shown, control_height, from_start, same_act, two_stops};
+use crate::controls::look::{Shown, control_height, from_start, paint_cross, same_act, two_stops};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::standard::Standard;
 use crate::text::Text;
@@ -868,7 +868,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
 
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
-        self.suggesting.surface(name, self.size.width, self.rtl)
+        self.suggesting.surface(name, self.size.width, false, self.rtl)
     }
 
     fn suggestions_ask(&self) -> Option<SuggestionsAsk> {
@@ -1088,14 +1088,8 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
                 Size::new(CHIP_REMOVE, place.height()),
             )
         };
-        let middle = cell.center();
-        let mut cross = Path::new();
-        cross.move_to(Point::new(middle.x - 2.5, middle.y - 2.5));
-        cross.line_to(Point::new(middle.x + 2.5, middle.y + 2.5));
-        cross.move_to(Point::new(middle.x - 2.5, middle.y + 2.5));
-        cross.line_to(Point::new(middle.x + 2.5, middle.y - 2.5));
         let muted = if selected { Ink::OnAccent } else { Ink::Muted };
-        painter.stroke(&cross, cx.color(muted), &StrokeStyle::new(1.2).cap(Cap::Round));
+        paint_cross(painter, cell.center(), (2.5, 1.2), cx.color(muted));
     }
 }
 

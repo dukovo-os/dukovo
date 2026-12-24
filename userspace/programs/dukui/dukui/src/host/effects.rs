@@ -75,6 +75,7 @@ impl WindowHost {
                 Effect::DraftChanged(text) => self.draft_changed(app, serial, &text),
                 Effect::Confirmed(yes) => self.answer_confirm(app, yes),
                 Effect::BarPressed => self.press_bar(app),
+                Effect::BarClosed => self.close_bar(app),
                 Effect::NoticeAnswered(answer) => self.answer_notice(app, answer),
                 Effect::Standard(standard) => self.surfaces.chosen = Some(standard),
                 Effect::Details(path) => self.details_chosen = Some(path),

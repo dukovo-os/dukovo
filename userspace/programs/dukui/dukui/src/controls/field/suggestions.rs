@@ -18,7 +18,9 @@
 //! The reader gets the same list as a combo box's: a list with a row for
 //! each suggestion that shows, told how many there are when the list
 //! opens and each suggestion as the keys reach it, since the focus stays
-//! in the field.
+//! in the field. A field that says there what is wrong with its text
+//! (`.error_in_list()`) shows the list for that alone, and has the reader
+//! say it as every field does.
 //!
 //! When a list does not open, compare the field's `suggestions_ask` with
 //! the text typed; when it shows the wrong suggestions, compare the
@@ -39,6 +41,10 @@ use crate::controls::look::same_act;
 use crate::element::Act;
 use crate::text::Text;
 use crate::widget::{Edge, KeyEvent, KeyPhase, PopupEvent, Surface, SurfaceKind};
+
+/// The least width of the list under a wide field, as one in a bar is: it is
+/// as wide as a narrower field, and as what it lists.
+const WIDE: f64 = 360.0;
 
 /// The most suggestions a list shows, whatever the method gave.
 pub(crate) const MOST: usize = 50;
@@ -211,6 +217,8 @@ pub(crate) enum Keyed {
 pub(crate) struct Suggesting {
     source: Rc<dyn SuggestionSource>,
     items: Vec<Offered>,
+    /// What is wrong with the text, which the list says above its rows.
+    note: Option<Text>,
     /// Whether the person has typed, or asked for the list, and not closed
     /// it since.
     wanted: bool,
@@ -231,6 +239,7 @@ impl Suggesting {
         Suggesting {
             source,
             items: Vec::new(),
+            note: None,
             wanted: false,
             light: None,
             top: 0,
@@ -251,9 +260,21 @@ impl Suggesting {
         self.wanted
     }
 
-    /// Whether the list shows.
+    /// Whether the list shows, for its suggestions or for its note.
     pub(crate) fn showing(&self) -> bool {
-        self.wanted && !self.items.is_empty()
+        self.wanted && (self.note.is_some() || !self.items.is_empty())
+    }
+
+    /// Takes what is wrong with `text`, or that nothing is any more. The
+    /// list opens to say it, with what is suggested instead.
+    pub(crate) fn refuse(&mut self, note: Option<Text>, text: &str) {
+        if note != self.note {
+            self.note = note;
+            self.version += 1;
+            if self.note.is_some() {
+                self.want(text);
+            }
+        }
     }
 
     /// The text changed to `text`, or the person asked for the list: the
@@ -284,6 +305,14 @@ impl Suggesting {
         showed
     }
 
+    /// The person submitted the text, which ends their use of the list. What
+    /// was wrong with the text stays until the text or the view changes.
+    pub(crate) fn submitted(&mut self) {
+        if self.note.is_none() {
+            self.close();
+        }
+    }
+
     /// The text the window is to make suggestions for, if the list wants
     /// an answer.
     pub(crate) fn query_to_ask(&self) -> Option<String> {
@@ -305,7 +334,7 @@ impl Suggesting {
     /// Takes the window's answer. Returns how many suggestions the list
     /// shows when this answer opened it, for the reader to be told.
     pub(crate) fn give(&mut self, items: Vec<Offered>) -> Option<usize> {
-        let showed = self.showing();
+        let had_some = self.wanted && !self.items.is_empty();
         self.answered = self.query.clone();
         if !self.items_differ(&items) {
             return None;
@@ -328,7 +357,7 @@ impl Suggesting {
         self.light = None;
         self.light_at(light);
         self.version += 1;
-        (self.showing() && !showed).then_some(self.items.len())
+        (self.wanted && !had_some && !self.items.is_empty()).then_some(self.items.len())
     }
 
     fn items_differ(&self, items: &[Offered]) -> bool {
@@ -355,7 +384,8 @@ impl Suggesting {
     /// other key is the text's.
     pub(crate) fn key(&mut self, key: &KeyEvent) -> Keyed {
         let held = key.modifiers();
-        if !self.showing()
+        if !self.wanted
+            || self.items.is_empty()
             || !matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat)
             || held.control
             || held.alt
@@ -428,11 +458,13 @@ impl Suggesting {
 
     /// The surface the list shows under the field named `name`, `across`
     /// wide: it hangs from the edge the field starts at, and takes
-    /// neither the keyboard nor the focus.
-    pub(crate) fn surface(&self, name: Text, across: f64, rtl: bool) -> Option<Surface> {
+    /// neither the keyboard nor the focus. `tab` says that Tab takes the
+    /// suggestion the keys are on, or the first.
+    pub(crate) fn surface(&self, name: Text, across: f64, tab: bool, rtl: bool) -> Option<Surface> {
         if !self.showing() {
             return None;
         }
+        let taken = self.light.unwrap_or(0);
         let rows = self
             .items
             .iter()
@@ -445,6 +477,7 @@ impl Suggesting {
                 lit: self.light == Some(at),
                 held: false,
                 place: Some((at + 1, self.items.len())),
+                key: (tab && at == taken).then_some("Tab"),
             })
             .collect();
         let how_many = Text::message("dukui-suggestions-count").arg("count", self.items.len());
@@ -454,7 +487,7 @@ impl Suggesting {
             (Edge::BottomLeft, Edge::BottomRight)
         };
         Some(Surface {
-            content: list(name, how_many, rows, across),
+            content: list(name, how_many, self.note.clone(), rows, across.min(WIDE)),
             version: self.version,
             kind: SurfaceKind::Popup {
                 anchor: None,

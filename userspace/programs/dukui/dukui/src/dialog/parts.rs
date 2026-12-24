@@ -16,14 +16,15 @@ use std::sync::Arc;
 
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_text::{Laid, Options, TextStyle};
+use dukui_text::{Laid, Options, TextStyle, Weight};
 use dukui_tokens::Token;
 
 use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act, text_options,
+    Face, Shown, Touch, button_face, control_height, from_start, paint_cross, same_act,
+    text_options,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::host::NoticeAnswer;
@@ -36,6 +37,9 @@ use crate::widget::{
 
 /// Room between a button's edge and its label.
 const PADDING: f64 = 10.0;
+
+/// The same for one that is drawn as its words alone.
+const WORDS_PADDING: f64 = 7.0;
 
 /// Room around a command link's words.
 const LINK_ACROSS: f64 = 12.0;
@@ -51,6 +55,8 @@ pub(crate) enum Press {
     Confirm(bool),
     /// The button of the bar at the window's foot (`bar.rs`).
     Bar,
+    /// Closes that bar.
+    CloseBar,
     /// A button of a notice (`host/notices.rs`).
     Notice(NoticeAnswer),
 }
@@ -62,23 +68,42 @@ impl Press {
             Press::Act(act) => cx.send(act.clone()),
             Press::Confirm(yes) => cx.effects.push(Effect::Confirmed(*yes)),
             Press::Bar => cx.effects.push(Effect::BarPressed),
+            Press::CloseBar => cx.effects.push(Effect::BarClosed),
             Press::Notice(answer) => cx.effects.push(Effect::NoticeAnswered(*answer)),
         }
     }
 }
 
-/// A button of a dialog's own: its label, what it does, and whether it is
-/// the default button.
+/// How a button of DukUI's own is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dress {
+    /// As a button of an app's.
+    Framed,
+    /// As the default button.
+    Primary,
+    /// Its label alone, in the color of a link, until the pointer is on it.
+    Words,
+    /// A cross in place of the label, as muted as a caption.
+    Cross,
+}
+
+/// A button of a dialog's own: its label, what it does, and how it is
+/// drawn.
 #[derive(Clone)]
 pub(crate) struct OwnButtonKind {
     pub(crate) label: Text,
     pub(crate) press: Press,
-    pub(crate) primary: bool,
+    pub(crate) dress: Dress,
 }
 
 /// The element of one of a dialog's own buttons.
 pub(crate) fn own_button<C>(label: Text, press: Press, primary: bool) -> Element<C> {
-    Element::new(Kind::Widget(Rc::new(OwnButtonKind { label, press, primary })), Vec::new(), false)
+    dressed_button(label, press, if primary { Dress::Primary } else { Dress::Framed })
+}
+
+/// The same drawn as `dress` says.
+pub(crate) fn dressed_button<C>(label: Text, press: Press, dress: Dress) -> Element<C> {
+    Element::new(Kind::Widget(Rc::new(OwnButtonKind { label, press, dress })), Vec::new(), false)
 }
 
 impl ElementKind for OwnButtonKind {
@@ -108,7 +133,7 @@ impl AnyWidget for OwnButton {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<OwnButtonKind>() else { return };
         let label = cx.env.text(&kind.label);
-        let changed = label != self.label || kind.primary != self.kind.primary;
+        let changed = label != self.label || kind.dress != self.kind.dress;
         self.kind = kind.clone();
         self.label = label;
         if changed {
@@ -118,24 +143,41 @@ impl AnyWidget for OwnButton {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        let least = cx.token_size("control-size.button-width");
+        let (style, padding, least) = match self.kind.dress {
+            Dress::Framed | Dress::Primary => {
+                (TextStyle::body(), PADDING, cx.token_size("control-size.button-width"))
+            }
+            Dress::Words => (TextStyle::body().weight(Weight::Semibold), WORDS_PADDING, 0.0),
+            Dress::Cross => return room.fit(Size::new(height, height)),
+        };
         let available =
-            room.max.width.is_finite().then(|| (room.max.width - 2.0 * PADDING).max(0.0));
-        let laid = cx.line(&self.label, &TextStyle::body(), available);
-        let width = (laid.size().width + 2.0 * PADDING).max(least);
+            room.max.width.is_finite().then(|| (room.max.width - 2.0 * padding).max(0.0));
+        let laid = cx.line(&self.label, &style, available);
+        let width = (laid.size().width + 2.0 * padding).max(least);
         self.laid = Some(laid);
         room.fit(Size::new(width, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        button_face(cx, painter, bounds, self.touch.face(), self.kind.primary);
+        let dress = self.kind.dress;
+        let bare = matches!(dress, Dress::Words | Dress::Cross);
+        if !bare || self.touch.face() != Face::Rest {
+            button_face(cx, painter, bounds, self.touch.face(), dress == Dress::Primary);
+        }
+        let ink = match dress {
+            Dress::Framed | Dress::Primary => Token::Text,
+            Dress::Words => Token::Link,
+            Dress::Cross => {
+                return paint_cross(painter, bounds.center(), (3.5, 1.5), cx.color(Token::Muted));
+            }
+        };
         let Some(laid) = &self.laid else { return };
         let width = laid.size().width;
         let x =
             from_start(bounds, cx.direction(), ((bounds.width() - width) / 2.0).max(0.0), width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-        laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
+        laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
     }
 
     fn focus(&self) -> Focus {

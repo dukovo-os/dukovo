@@ -10,10 +10,9 @@
 //! overlay (`palette/layer.rs`), so neither moves a widget of the app's.
 //!
 //! The bar goes when its time ends (`system::accessibility().timeout(..)`
-//! of the bar's five seconds; it starts again while the pointer or the
-//! focus is in the bar),
-//! when another is shown, and when the person does something that records
-//! or undoes a step. The bar is a region, one stop of F6's round (`region_f6`). A command that
+//! of the bar's own; it starts again while the pointer or the focus is in
+//! the bar), when another is shown, when the person closes it, and when
+//! they do something that records or undoes a step. The bar is a region, one stop of F6's round (`region_f6`). A command that
 //! is `confirm` is held when a control sends it; yes sends it again as it
 //! was, no drops it. A drop's command held so tells the drag's source
 //! and the reader how the drag ended only once the person answers
@@ -32,7 +31,7 @@ use super::notices::Told;
 use super::{Common, WindowHost};
 use crate::Origin;
 use crate::access::Politeness;
-use crate::bar::{self, BASE, BarAsk};
+use crate::bar::{self, BarAsk, Stands};
 use crate::command::{AnyCommand, label_message};
 use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
@@ -90,8 +89,20 @@ pub(super) struct Held {
 }
 
 impl WindowHost {
-    /// The dock for the root stack, when there is a bar or a question.
-    pub(super) fn dock_node(&self) -> Option<Rc<Node>> {
+    /// How a bar stands over `view`, what the app shows.
+    fn stands(view: &Node) -> Stands {
+        if bar::holds_notes(view) { Stands::InBox } else { Stands::AtFoot }
+    }
+
+    /// The time from now that the bar stays.
+    fn bar_time(&self) -> Duration {
+        let stands = self.view.as_deref().map_or(Stands::AtFoot, Self::stands);
+        crate::system::accessibility().timeout(stands.time())
+    }
+
+    /// The dock for the root stack over `view`, when there is a bar or a
+    /// question.
+    pub(super) fn dock_node(&self, view: &Node) -> Option<Rc<Node>> {
         let chooser = self.dock.chooser.clone();
         if self.dock.bar.is_none() && self.dock.confirm.is_empty() && chooser.is_none() {
             return None;
@@ -103,7 +114,8 @@ impl WindowHost {
                 } else {
                     shown.command.as_ref().map(|(_, command)| label_message(&**command))
                 };
-                bar::bar(shown.text.clone(), label.map(|label| (label, Press::Bar)))
+                let button = label.map(|label| (label, Press::Bar));
+                bar::bar(shown.text.clone(), button, Self::stands(view))
             }
             None => Element::empty(),
         };
@@ -150,7 +162,7 @@ impl WindowHost {
         let now = self.app_now(app);
         let words = self.tree.env().text(&text);
         self.tree.say(words, Politeness::Polite);
-        let expires = now + crate::system::accessibility().timeout(BASE);
+        let expires = now + self.bar_time();
         self.dock.bar = Some(Shown { text, undo, step, command, expires });
         self.dock.back = None;
     }
@@ -191,10 +203,11 @@ impl WindowHost {
     /// focus is in it, its time starts again.
     pub(super) fn retire_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         let held = self.bar_held();
+        let again = self.app_now(app) + self.bar_time();
         let now = self.app_now(app);
         let Some(shown) = &mut self.dock.bar else { return };
         if held {
-            shown.expires = now + crate::system::accessibility().timeout(BASE);
+            shown.expires = again;
             return;
         }
         if shown.expires > now {
@@ -202,6 +215,13 @@ impl WindowHost {
         }
         self.dock.bar = None;
         self.show_dock(app);
+    }
+
+    /// The person closed the bar.
+    pub(super) fn close_bar<P: Platform>(&mut self, app: &mut Common<P>) {
+        if self.dock.bar.take().is_some() {
+            self.show_dock(app);
+        }
     }
 
     /// The person pressed the bar's button: Undo runs the step Ctrl+Z

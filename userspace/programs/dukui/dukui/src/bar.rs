@@ -9,10 +9,14 @@
 //! it shows and when it goes (`host/dock.rs`) and draws it with these
 //! elements: [`DockKind`] sits at the window's bottom edge and holds the bar
 //! and the question a `confirm` command asks, and [`BarKind`] is the bar.
-//! Its time is [`BASE`] lengthened by `system::accessibility().timeout(..)`.
+//! In a window with an element that `.holds_notes()` it is a small box over
+//! that element's foot ([`Stands::InBox`]), with a button to close it. Its
+//! time is [`Stands::time`] lengthened by
+//! `system::accessibility().timeout(..)`.
 //!
-//! When the bar sits in the wrong place, compare the dock's `align_self`
-//! with the root stack's placement of its children (`layout/layers.rs`).
+//! When the bar sits in the wrong place, compare the root's layout of its
+//! dock (`host/palette/layer.rs`) with the place of the element that holds
+//! the notes.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -27,21 +31,39 @@ use dukui_tokens::Token;
 use crate::Text;
 use crate::access::{self, Role};
 use crate::command::AnyCommand;
-use crate::controls::look::{control_height, from_start, text_options};
-use crate::dialog::{Press, own_button};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::controls::look::{control_height, from_start, text_options, two_stops};
+use crate::dialog::{Dress, Press, dressed_button};
+use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::ids::{Address, StepId};
 use crate::layout::Align;
 use crate::render::Painter;
+use crate::style::{Border, Corner, Elevation, Outline};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Effect, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, UpdateCx,
 };
 
-/// How long the bar stays for a message that takes no more than a glance,
-/// before the person's setting lengthens it (the five seconds are the
-/// undo bar's time in 04-api-start; section 17.4 gives no number).
-pub(crate) const BASE: Duration = Duration::from_secs(5);
+/// How the bar stands in its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// Over the window's whole foot.
+    AtFoot,
+    /// In a small box over the foot of the element that holds the notes.
+    InBox,
+}
+
+impl Stands {
+    /// How long it stays for a message that takes no more than a glance,
+    /// before the person's setting lengthens it: the five seconds are the
+    /// undo bar's time in 04-api-start; section 17.4 gives no number. A box
+    /// covers less and can be closed, so it stays longer.
+    pub(crate) fn time(self) -> Duration {
+        match self {
+            Stands::AtFoot => Duration::from_secs(5),
+            Stands::InBox => Duration::from_secs(8),
+        }
+    }
+}
 
 /// What `cx.offer_undo` and `cx.show_note` ask the window to show.
 pub(crate) struct BarAsk {
@@ -71,21 +93,49 @@ impl std::fmt::Debug for BarAsk {
 /// Room around the bar's message and its button.
 const PADDING: f64 = 8.0;
 
-/// The bar: its message and, as its one child, its button if it has one.
+/// Room above and below the content of a box, how far it stays from the
+/// edges of the element it is over, and the widest it is.
+const BOX_DOWN: f64 = 4.0;
+pub(crate) const BOX_GAP: f64 = 12.0;
+const BOX_WIDEST: f64 = 560.0;
+
+/// The bar: its message and, as its children, its button if it has one and
+/// what closes a box.
 #[derive(Clone)]
 pub(crate) struct BarKind {
-    pub(crate) text: Text,
+    text: Text,
     /// Whether it has a button, which Enter and Space press while the bar
     /// itself has the focus.
-    pub(crate) has_button: bool,
+    has_button: bool,
+    stands: Stands,
 }
 
 /// The element of a bar with `text`, and `button` as its label and press.
-pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>) -> Element<C> {
+pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>, stands: Stands) -> Element<C> {
     let has_button = button.is_some();
-    let children =
-        button.into_iter().map(|(label, press)| own_button::<C>(label, press, false)).collect();
-    Element::new(Kind::Widget(Rc::new(BarKind { text, has_button })), children, false)
+    let dress = match stands {
+        Stands::AtFoot => Dress::Framed,
+        Stands::InBox => Dress::Words,
+    };
+    let button = button.map(|(label, press)| dressed_button::<C>(label, press, dress));
+    let close = (stands == Stands::InBox).then(|| {
+        dressed_button(Text::message("dukui-notice-close"), Press::CloseBar, Dress::Cross)
+    });
+    let children = button.into_iter().chain(close).collect();
+    let kind = BarKind { text, has_button, stands };
+    let bar = Element::new(Kind::Widget(Rc::new(kind)), children, false);
+    match stands {
+        Stands::AtFoot => bar,
+        Stands::InBox => bar
+            .border(Border::Strong)
+            .shadow(Elevation::Floating)
+            .clip(Outline::Rounded(Corner::Field)),
+    }
+}
+
+/// Whether an element of `view` holds the notes.
+pub(crate) fn holds_notes(view: &Node) -> bool {
+    view.modifiers.holds_notes || view.children.iter().any(|child| holds_notes(child))
 }
 
 impl ElementKind for BarKind {
@@ -114,40 +164,59 @@ impl AnyWidget for BarWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let width = if room.max.width.is_finite() { room.max.width } else { 320.0 };
-        let least = control_height(cx.inherited.tokens, cx.control_size()) + 2.0 * PADDING;
-        let mut button = Size::default();
-        if cx.len() > 0 {
-            button = cx.measure(0, Constraints::loose(Size::new(width / 2.0, least)));
+        let boxed = self.kind.stands == Stands::InBox;
+        let mut width = if room.max.width.is_finite() { room.max.width } else { 320.0 };
+        if boxed {
+            width = width.min(BOX_WIDEST);
         }
+        let down = if boxed { BOX_DOWN } else { PADDING };
+        let least = control_height(cx.inherited.tokens, cx.control_size()) + 2.0 * down;
+        let room_for_button = Constraints::loose(Size::new(width / 2.0, least));
+        let buttons: Vec<Size> =
+            (0..cx.len()).map(|index| cx.measure(index, room_for_button)).collect();
         let words = cx.env().text(&self.kind.text);
-        let beside = if cx.len() > 0 { button.width + PADDING } else { 0.0 };
+        let beside: f64 = buttons.iter().map(|button| button.width + PADDING).sum();
         let room_for_words = (width - 2.0 * PADDING - beside).max(0.0);
         // A message that does not fit beside its button takes more lines.
         let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
-        let laid = cx.shaper().layout(
-            &words,
-            &TextStyle::body(),
-            &options,
-            Some(room_for_words),
-            cx.scale(),
-        );
-        let height = least.max(laid.size().height + 2.0 * PADDING);
+        let lay_out = |across: f64| {
+            cx.shaper().layout(&words, &TextStyle::body(), &options, Some(across), cx.scale())
+        };
+        let mut laid = lay_out(room_for_words);
+        if boxed {
+            // A box is as wide as what it holds. The words that read from
+            // the right end where their room does.
+            let across = laid.size().width.ceil();
+            laid = lay_out(across);
+            width = 2.0 * PADDING + across + beside;
+        }
+        let height = least.max(laid.size().height + 2.0 * down);
         self.laid = Some(laid);
-        if cx.len() > 0 {
-            // Places count from the start edge, which a right-to-left region
-            // mirrors.
-            let across = width - PADDING - button.width;
-            cx.place(0, Point::new(across, (height - button.height) / 2.0), button);
+        // Places count from the start edge, which a right-to-left region
+        // mirrors.
+        let mut across = width - PADDING - beside;
+        for (index, button) in buttons.into_iter().enumerate() {
+            across += PADDING;
+            cx.place(index, Point::new(across, (height - button.height) / 2.0), button);
+            across += button.width;
         }
         Size::new(width, height)
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        painter.fill(&bounds, cx.color(Token::Area));
-        let line = Rect::new(bounds.origin, Size::new(bounds.width(), 1.0));
-        painter.fill(&line, cx.color(Token::AreaBorder));
+        match self.kind.stands {
+            Stands::AtFoot => {
+                painter.fill(&bounds, cx.color(Token::Area));
+                let line = Rect::new(bounds.origin, Size::new(bounds.width(), 1.0));
+                painter.fill(&line, cx.color(Token::AreaBorder));
+            }
+            Stands::InBox => {
+                let [top, bottom] = ["tooltip.fill.1", "tooltip.fill.2"];
+                let ground = two_stops(&bounds, cx.color_named(top), cx.color_named(bottom));
+                painter.fill(&bounds, ground);
+            }
+        }
         if let Some(laid) = &self.laid {
             let x = from_start(bounds, cx.direction(), PADDING, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();

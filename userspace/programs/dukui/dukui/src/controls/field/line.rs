@@ -35,7 +35,9 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{Shown, control_height, from_start, same_act, spoken_shortcut};
+use super::super::look::{
+    Shown, control_height, from_start, paint_cross, same_act, spoken_shortcut,
+};
 use super::draft::DraftSteps;
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box, text_box,
@@ -281,6 +283,8 @@ pub struct Field<C, G, V> {
     suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     tab_completes: bool,
+    /// Whether the list of the suggestions says the error.
+    error_in_list: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -402,6 +406,7 @@ where
         error: None,
         suggestions: None,
         tab_completes: false,
+        error_in_list: false,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -517,6 +522,16 @@ impl<C, G: Commands> Field<C, G, String> {
         self
     }
 
+    /// Has the list of the suggestions say what `.error(..)` says, above
+    /// them, in place of a line under the field that would take room: for a
+    /// field in a bar. The list opens as the error arrives, so that the
+    /// method can suggest what the person may have meant.
+    #[must_use]
+    pub fn error_in_list(mut self) -> Field<C, G, String> {
+        self.error_in_list = true;
+        self
+    }
+
     /// Has Tab write the suggestion that is lit, or the first one, into the
     /// field and stay there, as a shell completes a path. With no list open
     /// Tab goes on to the next control.
@@ -601,6 +616,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             numbers: None,
             suggestions: self.suggestions,
             tab_completes: self.tab_completes,
+            error_in_list: self.error_in_list,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -644,6 +660,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     pub(super) tab_completes: bool,
+    /// Whether the list of the suggestions says the error.
+    pub(super) error_in_list: bool,
 }
 
 impl<V: Value> ElementKind for LineKind<V> {
@@ -917,7 +935,8 @@ impl<V: Value> LineWidget<V> {
     /// the field.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes = Vec::new();
-        let error = self.kind.error.as_ref().filter(|_| !self.drafts());
+        let elsewhere = self.drafts() || self.kind.error_in_list;
+        let error = self.kind.error.as_ref().filter(|_| !elsewhere);
         if let Some(error) = error.or(self.refusal.as_ref()) {
             notes.push((env.text(error), NoteKind::Error));
         }
@@ -1091,6 +1110,11 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             && let Some(error) = &kind.error
         {
             cx.announce(error.clone());
+        }
+        if self.kind.error_in_list
+            && let Some(suggesting) = &mut self.suggesting
+        {
+            suggesting.refuse(kind.error.clone(), &self.text);
         }
         let relayout = value_changed
             || rewritten
@@ -1310,7 +1334,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
-        self.suggesting.as_ref()?.surface(name, self.size.width, self.rtl)
+        let tab = self.kind.tab_completes;
+        self.suggesting.as_ref()?.surface(name, self.size.width, tab, self.rtl)
     }
 
     fn suggestions_ask(&self) -> Option<SuggestionsAsk> {
@@ -1433,7 +1458,7 @@ impl<V: Value> LineWidget<V> {
             // Enter with no suggestion lit submits the text, which ends the
             // person's use of the list.
             Key::Named(Named::Enter) if plain && suggesting.lit().is_none() => {
-                suggesting.close();
+                suggesting.submitted();
                 cx.repaint();
                 None
             }
@@ -1620,12 +1645,7 @@ impl<V: Value> LineWidget<V> {
         if let Some(button) = self.button(Part::Clear, direction) {
             let at = Point::new(outer.left() + button.left() + button.width() / 2.0, middle);
             let held = if self.held == Some(Part::Clear) { cx.color(Token::Text) } else { ink };
-            let mut cross = Path::new();
-            cross.move_to(Point::new(at.x - 3.0, at.y - 3.0));
-            cross.line_to(Point::new(at.x + 3.0, at.y + 3.0));
-            cross.move_to(Point::new(at.x - 3.0, at.y + 3.0));
-            cross.line_to(Point::new(at.x + 3.0, at.y - 3.0));
-            painter.stroke(&cross, held, &style);
+            paint_cross(painter, at, (3.0, 1.5), held);
         }
     }
 

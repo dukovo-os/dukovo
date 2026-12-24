@@ -6,11 +6,13 @@
 //! nothing offers none, and its Undo never undoes another step.
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use crate::access::Role;
+use crate::layout::Length;
 use crate::test_gate::Gate;
-use crate::testing::TestApp;
-use crate::{Attributes, Commands, Component, Cx, Element, Text, button, col};
+use crate::testing::{TestApp, Variants};
+use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text};
 
 thread_local! {
     /// The commands that ran, in order.
@@ -65,13 +67,20 @@ impl Commands for Step {
     }
 }
 
-struct Steps;
+/// A window whose notes are at its foot, or over the foot of its buttons,
+/// clear of the line under them.
+struct Steps {
+    boxed: bool,
+}
 
 impl Component for Steps {
     type Command = Step;
 
     fn view(&self) -> Element<Step> {
-        col![button(Step::Trash), button(Step::Move), button(Step::Again), button(Step::Shred),]
+        let steps = [Step::Trash, Step::Move, Step::Again, Step::Shred].map(button);
+        let steps = col(steps).width(Length::Fill).height(Length::Fill);
+        let steps = if self.boxed { steps.holds_notes() } else { steps };
+        col![steps, text(Text::verbatim("Four notes"))].spacing(0.0).into_element()
     }
 
     fn run(&mut self, command: Step, cx: &mut Cx<Steps>) {
@@ -97,10 +106,43 @@ impl Component for Steps {
     }
 }
 
-fn app() -> TestApp {
+fn showing(boxed: bool) -> TestApp {
     RAN.with_borrow_mut(Vec::clear);
     GATE.take();
-    TestApp::showing(Steps)
+    TestApp::showing(Steps { boxed })
+}
+
+fn app() -> TestApp {
+    showing(false)
+}
+
+#[test]
+fn a_box_stands_over_the_foot_of_the_element_that_holds_the_notes() {
+    let mut app = showing(true);
+    app.resize(440, 260);
+    app.click(Role::Button, "Trash");
+    let place = |app: &mut TestApp, role, name: &str| app.find(role, name).place().unwrap();
+    let note = place(&mut app, Role::Status, "Moved to the trash");
+    let under = place(&mut app, Role::Label, "Four notes");
+    let [left, top, width, height] = note;
+    assert!((2 * left + width - 440).abs() <= 2, "{note:?} is in the middle");
+    assert!((under[1] - 12 - top - height).abs() <= 1, "{note:?} is clear of {under:?}");
+    assert!(width < 300, "{note:?} is as wide as its words");
+    app.snapshot_in("undo-box", Variants::ALL);
+}
+
+#[test]
+fn a_box_goes_when_it_is_closed_and_later_than_a_bar_by_itself() {
+    let mut app = showing(true);
+    app.click(Role::Button, "Trash");
+    app.click(Role::Button, "Close");
+    assert_eq!(app.note(), None);
+    assert_eq!(ran(), ["step.trash"], "nothing is undone");
+    app.click(Role::Button, "Trash");
+    app.advance(Duration::from_secs(7));
+    assert!(app.note().is_some());
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.note(), None);
 }
 
 #[test]
